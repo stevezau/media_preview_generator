@@ -9,6 +9,7 @@ import errno
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1116,6 +1117,26 @@ class TestAtomicWriteBytes:
 
         assert [p.name for p in tmp_path.iterdir()] == ["blob"]
         assert (tmp_path / "blob").read_bytes() == b"old"
+
+    @pytest.mark.parametrize("required", [True, False])
+    def test_a_folder_that_cannot_be_synced_fails_only_when_the_caller_needs_it(self, tmp_path, monkeypatch, required):
+        from media_preview_generator import utils
+
+        real_fsync = os.fsync
+
+        def refuse_folders(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.EINVAL, "Invalid argument")
+            real_fsync(fd)
+
+        monkeypatch.setattr(utils.os, "fsync", refuse_folders)
+
+        if required:
+            with pytest.raises(OSError):
+                utils.atomic_write_bytes(str(tmp_path / "blob"), b"new", require_folder_sync=True)
+        else:
+            utils.atomic_write_bytes(str(tmp_path / "blob"), b"new")
+        assert (tmp_path / "blob").read_bytes() == b"new"
 
     def test_does_not_create_a_missing_folder(self, tmp_path):
         from media_preview_generator import utils

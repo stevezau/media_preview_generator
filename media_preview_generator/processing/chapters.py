@@ -31,6 +31,7 @@ from ..output.plex_hash import (
     same_source,
 )
 from ..results_versions.registry import CHAPTER_THUMBNAILS_VERSION
+from ..utils import atomic_write_bytes
 from .chapter_recovery import CHAPTER_IMAGE_WIDTH, inspect_seek_index, recover_bif_frame
 from .ffmpeg_runner import (
     ACTIVE_TIMEOUT_LINE,
@@ -680,15 +681,7 @@ def _write_manifest(
 
 
 def _replace_manifest(plan: ChapterPlan, payload: dict) -> None:
-    fd, name = tempfile.mkstemp(prefix=".mpg-chapters-", suffix=".json", dir=plan.folder)
-    try:
-        with os.fdopen(fd, "w") as output:
-            json.dump(payload, output, separators=(",", ":"))
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(name, plan.manifest_path)
-    finally:
-        Path(name).unlink(missing_ok=True)
+    atomic_write_bytes(str(plan.manifest_path), json.dumps(payload, separators=(",", ":")).encode("utf-8"))
 
 
 def _source_duration_ms(media_info: Any) -> float:

@@ -8,6 +8,7 @@ import tempfile
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -20,7 +21,7 @@ from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
 from ...servers.base import PLEX_SECTION_KINDS
-from ...utils import is_docker_environment
+from ...utils import atomic_write_bytes, is_docker_environment
 from ...worker_groups import legacy_group_view
 from .. import auth
 from ..auth import api_token_required, login_required, setup_or_auth_required
@@ -1907,7 +1908,6 @@ def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool,
 
     # settings.json too: its pre-v4 upgrade creates a schedule, under this same order.
     schedules = get_schedule_manager() if name in ("schedules.json", "settings.json") else None
-    tmp_path = f"{live}.restore.tmp"
     replaced = False
     paused_before = False
     failure = None
@@ -1918,11 +1918,10 @@ def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool,
             setup_finished = settings.is_setup_complete()
             paused_before = settings.processing_paused
             live_servers = settings.get("media_servers")
-            # Copied before the snapshot: trimming the backups to the number kept (or by age) can delete this one.
-            shutil.copy2(src_path, tmp_path)
-            os.chmod(tmp_path, 0o600)
+            # Read before the snapshot: trimming the backups to the number kept (or by age) can delete this one.
+            restored = Path(src_path).read_bytes()
             _snapshot_before_restore(live)
-            os.replace(tmp_path, live)
+            atomic_write_bytes(live, restored)
             replaced = True
             if name == "settings.json":
                 settings.reload()
@@ -1943,9 +1942,6 @@ def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool,
         else:
             failure = f"Restored, but couldn't update it to this version: {exc}. Check the Logs page."
             logger.exception("Restored {} from {}, but updating it to this version failed", live, src_path)
-    finally:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
     # Whenever the file was replaced, even with its update failed: what read the old file must read this one.
     warning = _settings_replaced(settings) if replaced and name == "settings.json" else None
     if replaced and name == "settings.json" and not settings.load_failed:

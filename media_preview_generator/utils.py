@@ -429,21 +429,25 @@ def normalise_server_path(path: object) -> str:
     return sanitize_path(text).replace("\\", "/")
 
 
-def _fsync_dir(path: str) -> None:
-    """Best-effort fsync of a directory so a just-renamed file survives power loss."""
+def _fsync_dir(path: str, *, required: bool = False) -> None:
+    """Fsync a directory so a just-renamed file survives power loss.
+
+    Args:
+        path: The directory.
+        required: Raise when it can't be synced; else the sync is best-effort.
+    """
     try:
         fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
     except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
+        if required:
+            raise
 
 
-def atomic_write_bytes(path: str, data: bytes) -> None:
+def atomic_write_bytes(path: str, data: bytes, *, require_folder_sync: bool = False) -> None:
     """Replace ``path`` with ``data`` so a crash leaves the old file or the new one, never part of one.
 
     The folder must exist: a caller decides whether a missing one is created.
@@ -451,6 +455,8 @@ def atomic_write_bytes(path: str, data: bytes) -> None:
     Args:
         path: Destination file path.
         data: The file's new contents.
+        require_folder_sync: Fail when the folder can't be synced, for a caller that records the file as saved and
+            would lose it in a power cut. The new file is in place by then.
 
     Raises:
         OSError: If the write or replace fails.
@@ -463,7 +469,7 @@ def atomic_write_bytes(path: str, data: bytes) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_path, path)
-        _fsync_dir(parent)
+        _fsync_dir(parent, required=require_folder_sync)
     except BaseException:
         _remove_if_there(tmp_path)
         raise
