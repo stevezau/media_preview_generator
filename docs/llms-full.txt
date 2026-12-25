@@ -1849,7 +1849,8 @@ server, the loudness measurements Plex reports for its audio tracks, and whether
   Under the strip, on the same scale, **Found by this app** shows the app's intro (blue) and credits (orange), then one row per server
   shows what that server gives viewers: this app's markers tinted, a server's own markers outlined in grey. Click a thumbnail to
   see it large. **←** / **→** step and **Esc** closes. Places the preview doesn't cover say **No preview**.
-- **How it was decided** lists every source, what it found and whether it was used. **On your servers** says, per server,
+- **How it was decided** lists every source, what it found and whether it was used, agreed or was not used, with the reason.
+  A file last checked by an earlier version shows the reason after its next Intro & Credits check. **On your servers** says, per server,
   what it shows, its Intro & Credits state and its preview. **File locations** opens to each preview's path (Plex's bundle
   BIF, Emby's BIF next to the video, Jellyfin's trickplay folder).
 - **Loudness** shows each Plex audio track's integrated loudness, true peak, loudness range, threshold and gain offset, and
@@ -3520,7 +3521,7 @@ The row counts your mappings (**2 path mappings configured**, say) and checks th
 
 ## Intro & Credits
 
-These rows appear only for a server that has **Send intro & credits markers to this server** switched on (**Servers → Edit → Processing → Intro & Credits**). Until then the server shows one row, **Intro & Credits is off for this server**, under **All good**, and nothing about markers is checked. If a fact couldn't be read, its row is hidden. For example, a Plex whose database is on another machine shows nothing about Plex Pass until that is fixed.
+These rows appear only for a server that has **Send intro & credits markers to this server** switched on (**Servers → Edit → Processing → Intro & Credits**). Until then the server shows one row, **Intro & Credits is off for this server**, under **All good**, and nothing about markers is checked. If a fact couldn't be read, its row is hidden. For example, a Plex whose database is on another machine shows nothing about Plex Pass until that is fixed. If the check itself fails, the server shows one row, **Couldn't check Intro & Credits** (recommended), with the reason. Open the card again to check once more.
 
 Only Plex's library-setting and detection rows have buttons (**Turn on**, **Set server-wide to Never**). Every other row says what to change and where.
 

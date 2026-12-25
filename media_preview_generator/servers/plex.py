@@ -1382,7 +1382,7 @@ class PlexServer(MediaServer):
         marker_facts = markers_readiness.marker_facts(self, self._server_config)
         if marker_facts.enabled is False:
             sections.append(markers_readiness.off_section())
-        elif marker_facts.on:
+        elif marker_facts.on or marker_facts.check_failed:
             marker_section = markers_readiness.plex_section(marker_facts)
             if marker_section is not None:
                 sections.append(marker_section)

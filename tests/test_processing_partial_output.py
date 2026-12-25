@@ -39,10 +39,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.nodes.temp_problem import TempProblem
-from media_preview_generator.processing.ffmpeg_runner import STALL_WATCHDOG_LINE
+from media_preview_generator.processing.ffmpeg_runner import STALL_WATCHDOG_LINE, create_ffmpeg_runner
 from media_preview_generator.processing.generator import (
     FFMPEG_STALL_TIMEOUT_SEC,
     CancellationError,
+    FfmpegStartError,
     WorkingFolderError,
     _diagnose_ffmpeg_exit_code,
     _folder_write_errno,
@@ -897,3 +898,22 @@ class TestUnchangedPaths:
 
         assert_handed_to_cpu(outcome)
         assert "GPU run stopped part-way" in str(outcome.result)
+
+
+@pytest.mark.parametrize("gpu", [None, "NVIDIA"])
+@pytest.mark.parametrize("code", [126, 127])
+def test_an_ffmpeg_setpriv_could_not_start_is_reported_as_that_and_tried_once(ffmpeg_run, mock_config, gpu, code):
+    mock_config.ffmpeg_path = "/opt/ffmpeg"
+    starts = []
+
+    def popen(args, **kwargs):
+        starts.append(args)
+        kwargs["stderr"].write("setpriv: failed to execute /opt/ffmpeg: No such file or directory\n")
+        kwargs["stderr"].flush()
+        return MagicMock(returncode=code, pid=1, **{"poll.return_value": code})
+
+    with patch("media_preview_generator.processing.ffmpeg_runner.subprocess.Popen", popen):
+        with pytest.raises(FfmpegStartError, match="Couldn't start FFmpeg: /opt/ffmpeg: No such file or directory"):
+            ffmpeg_run([], gpu=gpu, runner_factory=create_ffmpeg_runner)
+
+    assert len(starts) == 1

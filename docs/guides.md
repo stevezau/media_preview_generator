@@ -459,7 +459,8 @@ server, the loudness measurements Plex reports for its audio tracks, and whether
   Under the strip, on the same scale, **Found by this app** shows the app's intro (blue) and credits (orange), then one row per server
   shows what that server gives viewers: this app's markers tinted, a server's own markers outlined in grey. Click a thumbnail to
   see it large. **←** / **→** step and **Esc** closes. Places the preview doesn't cover say **No preview**.
-- **How it was decided** lists every source, what it found and whether it was used. **On your servers** says, per server,
+- **How it was decided** lists every source, what it found and whether it was used, agreed or was not used, with the reason.
+  A file last checked by an earlier version shows the reason after its next Intro & Credits check. **On your servers** says, per server,
   what it shows, its Intro & Credits state and its preview. **File locations** opens to each preview's path (Plex's bundle
   BIF, Emby's BIF next to the video, Jellyfin's trickplay folder).
 - **Loudness** shows each Plex audio track's integrated loudness, true peak, loudness range, threshold and gain offset, and

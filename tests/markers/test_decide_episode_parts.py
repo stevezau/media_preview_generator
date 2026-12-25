@@ -45,7 +45,7 @@ def _credits(start_ms: int) -> Candidate:
 
 
 def _ctx(parts: int) -> DecisionContext:
-    return DecisionContext(1_413_000, False, "medium", frozenset({MarkerType.CREDITS}), (), episode_parts=parts)
+    return DecisionContext(1_413_000, False, frozenset({MarkerType.CREDITS}), (), episode_parts=parts)
 
 
 def test_credits_at_an_episodes_end_in_a_double_episode_are_placed() -> None:

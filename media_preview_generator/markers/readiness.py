@@ -38,6 +38,9 @@ RECOMMENDED = "recommended"
 OFF_REASON = "Nothing here is checked until you switch it on."
 OFF_TOOLTIP = "Turn it on in the Intro & Credits tab to send intro and credits markers to this server."
 
+UNCHECKED_LABEL = "Couldn't check Intro & Credits"
+UNCHECKED_TOOLTIP = "The check for this server didn't finish."
+
 PASS_LABEL = "Skip buttons need Plex Pass"
 PASS_LABEL_OK = "Plex Pass is active"
 PASS_REASON = "Nothing is written until the server has Plex Pass."
@@ -241,8 +244,7 @@ class MarkerFacts:
     """What the Edit tab's capability check knows about one server's Intro & Credits setup.
 
     Attributes:
-        enabled: Whether Intro & Credits is switched on for this server; ``None`` when that couldn't be read
-            (then no Intro & Credits row is emitted at all).
+        enabled: Whether Intro & Credits is switched on for this server; ``None`` when that couldn't be read.
         state: The :class:`~media_preview_generator.markers.publishers.base.Capability` value the check
             returned, or ``"unknown"``.
         details: That report's ``details`` — the facts the rows below are read from.
@@ -252,6 +254,7 @@ class MarkerFacts:
         library_detection: Each library's own "Intro markers" / "Credits markers" settings, as
             :meth:`~media_preview_generator.servers.plex.PlexServer.get_library_marker_detection` returns them;
             None when they weren't read or couldn't be.
+        check_failed: Why the check itself failed, "" when it ran (then :func:`unchecked_section` is the answer).
     """
 
     enabled: bool | None
@@ -261,6 +264,7 @@ class MarkerFacts:
     keep_plex: bool = False
     libraries: tuple[tuple[str, str], ...] = ()
     library_detection: dict[str, dict[str, Any]] | None = None
+    check_failed: str = ""
 
     @property
     def on(self) -> bool:
@@ -406,8 +410,8 @@ def marker_facts(server: Any, config: ServerConfig | None) -> MarkerFacts:
         config: The server's config; ``None`` for a client built from the legacy single-server Config.
 
     Returns:
-        The facts. ``enabled`` is ``None`` when the settings or the status payload couldn't be read — then no
-        Intro & Credits row is emitted rather than a guessed one.
+        The facts. ``enabled`` is ``None`` when the settings or the status payload couldn't be read; ``check_failed``
+        then says so, and also when the capability check itself failed.
     """
     if config is None:
         return MarkerFacts(enabled=None)
@@ -419,8 +423,8 @@ def marker_facts(server: Any, config: ServerConfig | None) -> MarkerFacts:
     try:
         settings = load_server(config.markers, config.type.value)
     except Exception as exc:
-        log_swallowed("DEBUG", "Intro & Credits settings for {} unreadable: {!r}", config.name, exc, exc=exc)
-        return MarkerFacts(enabled=None)
+        log_swallowed("WARNING", "Intro & Credits settings for {} unreadable: {!r}", config.name, exc, exc=exc)
+        return MarkerFacts(enabled=None, check_failed=f"Couldn't read this server's settings ({type(exc).__name__})")
     if not settings.enabled:
         return MarkerFacts(enabled=False)
 
@@ -429,8 +433,8 @@ def marker_facts(server: Any, config: ServerConfig | None) -> MarkerFacts:
     try:
         payload = server_status_payload(server, config)
     except Exception as exc:
-        log_swallowed("DEBUG", "Intro & Credits status for {} failed: {!r}", config.name, exc, exc=exc)
-        return MarkerFacts(enabled=None)
+        log_swallowed("WARNING", "Intro & Credits status for {} failed: {!r}", config.name, exc, exc=exc)
+        return MarkerFacts(enabled=None, check_failed=f"Couldn't check this server ({type(exc).__name__})")
     capability = payload.get("capability") or {}
     details = capability.get("details")
     facts = MarkerFacts(
@@ -439,6 +443,8 @@ def marker_facts(server: Any, config: ServerConfig | None) -> MarkerFacts:
         details=dict(details) if isinstance(details, dict) else {},
         message=str(capability.get("message") or ""),
     )
+    if facts.state == _UNKNOWN_STATE and facts.message:  # the check itself failed (``inspect``)
+        facts = replace(facts, check_failed=facts.message)
     if config.type is not ServerType.PLEX:
         return facts
     from .ownership import marker_libraries
@@ -553,6 +559,23 @@ def off_section() -> dict[str, Any]:
     return _envelope([row])
 
 
+def unchecked_section(reason: str) -> dict[str, Any]:
+    """The one row a server gets when its Intro & Credits check failed: no rows would read as nothing wrong."""
+    row = readiness_row(
+        "markers_unchecked",
+        UNCHECKED_LABEL,
+        severity=RECOMMENDED,
+        ok=False,
+        tooltip=UNCHECKED_TOOLTIP,
+        explanation=(
+            "<p>The check for this server didn't finish, so this card can't say whether markers can be sent to it. "
+            "Open this card again to check once more. The app's log has the details.</p>"
+        ),
+        reason=reason,
+    )
+    return _envelope([row])
+
+
 def agent_check(facts: MarkerFacts) -> dict[str, Any] | None:
     """The Plex database node's row, or None when no node is configured for this server.
 
@@ -604,9 +627,11 @@ def plex_section(facts: MarkerFacts) -> dict[str, Any] | None:
         facts: This server's facts, from :func:`marker_facts`.
 
     Returns:
-        The section to append to Plex's readiness envelope; None when Intro & Credits is off (use
-        :func:`off_section`), or when the capability check couldn't establish a single fact.
+        The section to append to Plex's readiness envelope (:func:`unchecked_section` when the check failed); None
+        when Intro & Credits is off (use :func:`off_section`), or when the check established no fact.
     """
+    if facts.check_failed:
+        return unchecked_section(facts.check_failed)
     if not facts.on:
         return None
     checks: list[dict[str, Any]] = []
@@ -973,8 +998,11 @@ def emby_plugin_section(facts: MarkerFacts, *, catalog_listed: bool | None = Non
             report doesn't (it only carries the fact while the plugin is missing).
 
     Returns:
-        The section, or None when Intro & Credits is off or the plugin's state isn't known.
+        The section (:func:`unchecked_section` when the check failed), or None when Intro & Credits is off or the
+        plugin's state isn't known.
     """
+    if facts.check_failed:
+        return unchecked_section(facts.check_failed)
     if not facts.on:
         return None
     installed = facts.plugin_installed

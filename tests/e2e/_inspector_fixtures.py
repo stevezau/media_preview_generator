@@ -174,7 +174,8 @@ def as_served(item: dict) -> dict:
             label=row["label"],
         )
         worked_out = inspect._evidence_dict(stored, decided, item["duration_ms"])
-        rows.append({**row, "stale": worked_out["stale"], "verdict": worked_out["verdict"]})
+        # A row's own ``verdict`` stands, as a recorded one does.
+        rows.append({**row, "stale": worked_out["stale"], "verdict": row.get("verdict") or worked_out["verdict"]})
     return {**item, "evidence": rows}
 
 

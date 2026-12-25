@@ -58,7 +58,7 @@ from ..decide import (
     MIN_SHORT_OPENING_MS,
     ONLINE_LOGO_BEFORE_MS,
     PLAYS_LATER_REASON,
-    SEASON_CONFIRMED_REASONS,
+    SEASON_CONFIRMED_REASON,
     DecisionStatus,
     copied_opening,
     fits_anywhere,
@@ -1798,7 +1798,7 @@ def season_opening_ends(
     ]
     if not found:
         return SeasonOpenings()
-    if (before := _intro_decided_for(ctx, rec, *SEASON_CONFIRMED_REASONS)) is not None:
+    if (before := _intro_decided_for(ctx, rec, SEASON_CONFIRMED_REASON)) is not None:
         # The marker's end can be another agreeing source's, so season audio's own still counts within their tolerance.
         agreed = tuple(end for end in found if abs(end - before.end_ms) <= INTRO_END_TOLERANCE_MS)
         return SeasonOpenings(confirmed_before=agreed)

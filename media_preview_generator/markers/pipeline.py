@@ -71,7 +71,6 @@ from .credits.detector import (
 from .credits.frames import gpu_failure_lines, tail_length_s
 from .credits.textdet_helper import CHECK_RETRY_S, TextDetState, text_detection_state
 from .decide import (
-    APP_PUBLISH_WHEN,
     AUDIO_OR_SERVER,
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
@@ -89,6 +88,7 @@ from .decide import (
     FileLimits,
     FittedCandidates,
     TypeDecision,
+    answer_outcomes,
     decide,
     episode_parts,
     file_clock_may_matter,
@@ -239,6 +239,7 @@ from .sources.skipdb import SkipDbClient
 from .sources.theintrodb import TheIntroDbClient, episode_address
 from .store import (
     DURATION_REMEASURE_VERSION,
+    DecisionRow,
     EvidenceRow,
     FileRecord,
     ItemPublishStateRow,
@@ -1569,7 +1570,6 @@ def _file_context(
     return DecisionContext(
         rec.duration_ms or 0,
         rec.is_movie,
-        APP_PUBLISH_WHEN,
         types,
         order,
         intro_chapter_limit,
@@ -1578,6 +1578,24 @@ def _file_context(
         frame_rate=_frame_rate(ctx, rec, evidence, order),
         credits_scan_window_ms=credits_scan_window_ms,
         episode_parts=episode_parts(rec.canonical_path) if is_episode else 1,
+    )
+
+
+def _answer_outcomes(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    types: frozenset[MarkerType],
+    decisions: dict[MarkerType, TypeDecision],
+    intro_chapter_limit: int | None,
+) -> dict[MarkerType, list[dict]]:
+    """What the decisions made of every stored answer, for the file page (``decide.answer_outcomes``)."""
+    evidence, order = ctx.store.get_evidence(rec.id), _decision_order(ctx.settings)
+    return answer_outcomes(
+        evidence,
+        _file_context(ctx, rec, types, order, evidence, intro_chapter_limit),
+        decisions,
+        unavailable=frozenset(_unavailable_sources(ctx)),
+        readable_end_ms=_readable_end_ms(rec, ctx),
     )
 
 
@@ -2089,10 +2107,13 @@ def _answers_now(ctx: PipelineContext, rec: FileRecord) -> list[tuple[Candidate,
 
 
 def _decisions_changed(
-    store: MarkerStore, file_id: int, decisions: dict[MarkerType, TypeDecision], fingerprint: str
+    store: MarkerStore,
+    file_id: int,
+    stored: Mapping[MarkerType, DecisionRow],
+    decisions: dict[MarkerType, TypeDecision],
+    fingerprint: str,
 ) -> bool:
     """Whether saving would change anything (``decided_at`` and marker times then mean "last changed")."""
-    stored = store.get_decisions(file_id)
     markers = store.get_markers(file_id)
     for mtype, d in decisions.items():
         row = stored.get(mtype)
@@ -4562,9 +4583,12 @@ class _FileRun:
         decisions = _carry_over(ctx, rec, servers, owners, decisions)
         _log_live(lambda: titled(title, decided_line(decisions, types, ctx.store.evidence_rows(rec.id))), notes=notes)
         fingerprint = ctx.settings.detection_fingerprint()
-        changed = _decisions_changed(ctx.store, rec.id, decisions, fingerprint)
+        stored = ctx.store.get_decisions(rec.id)
+        changed = _decisions_changed(ctx.store, rec.id, stored, decisions, fingerprint)
         if changed:
             ctx.store.save_decisions(rec.id, decisions, settings_fingerprint=fingerprint)
+        answers = _answer_outcomes(ctx, rec, types, decisions, self.intro_limit)
+        ctx.store.save_answers(rec.id, answers, stored={} if changed else stored)
         if ctx.store.version_rerun(rec.id, DECIDE_RULES) != DECIDE_RULES_VERSION:
             # Decided under today's rules: only a start after they change lists it to be decided again
             # (``markers.versions``).

@@ -1029,7 +1029,7 @@ def test_known_file_decisions_and_evidence(store, factory):
             "fetched_at": FETCHED,
             "label": "Opening",
             "stale": False,
-            "verdict": {"kind": "used", "gap_ms": 0, "section": 0},
+            "verdict": {"kind": "used", "gap_ms": 0, "section": 0, "edges": ["start", "end"]},
         },
         {
             "source": "theintrodb",
@@ -1054,11 +1054,21 @@ def test_known_file_decisions_and_evidence(store, factory):
         (T.INTRO, Source.SKIPDB, (11_000, 67_000), {"kind": "differs", "gap_ms": 30_000, "section": 0}),
         (T.INTRO, Source.SKIPDB, (25_000, 37_000), {"kind": "agrees", "gap_ms": 0, "section": 0}),
         (T.INTRO, Source.SKIPDB, (11_000, 42_001), {"kind": "differs", "gap_ms": 5_001, "section": 0}),
-        (T.INTRO, Source.CHAPTERS, (11_000, 67_000), {"kind": "used", "gap_ms": 30_000, "section": 0}),
+        (
+            T.INTRO,
+            Source.CHAPTERS,
+            (11_000, 67_000),
+            {"kind": "used", "gap_ms": 30_000, "section": 0, "edges": ["start"]},
+        ),
         # Credits are judged on their start, against the nearest decided section.
         (T.CREDITS, Source.SKIPDB, (1_010_000, DURATION), {"kind": "agrees", "gap_ms": 10_000, "section": 0}),
         (T.CREDITS, Source.SKIPDB, (1_279_000, None), {"kind": "differs", "gap_ms": 11_000, "section": 1}),
-        (T.CREDITS, Source.CHAPTERS, (1_289_000, None), {"kind": "used", "gap_ms": 1_000, "section": 1}),
+        (
+            T.CREDITS,
+            Source.CHAPTERS,
+            (1_289_000, None),
+            {"kind": "used", "gap_ms": 1_000, "section": 1, "edges": ["start", "end"]},
+        ),
         (T.RECAP, Source.SKIPDB, (0, 9_000), None),
     ],
 )
@@ -1080,6 +1090,26 @@ def test_an_evidence_row_says_what_the_decision_made_of_it(store, factory, mtype
     )
 
     assert (row["verdict"], row["stale"]) == (verdict, False)
+
+
+def test_an_evidence_row_shows_what_the_last_check_recorded(store, factory):
+    rec = _known_file(store)
+    recorded = {"source": "chapters", "origin": "Opening", "start_ms": 11_000, "end_ms": 37_000}
+    recorded |= {"kind": "set_aside", "why": "a reason from the check"}
+    store.save_answers(rec.id, {T.INTRO: [recorded]}, stored=store.get_decisions(rec.id))
+
+    rows = inspect.item_payload(PATH, registry=_registry(), store=store)["evidence"]
+
+    assert next(r for r in rows if r["source"] == "chapters")["verdict"] == recorded
+
+
+def test_a_recorded_outcome_goes_with_the_decision_it_was_recorded_for(store, factory):
+    rec = _known_file(store)
+    store.save_answers(rec.id, {T.INTRO: [{"source": "chapters"}]}, stored=store.get_decisions(rec.id))
+
+    store.save_decisions(rec.id, {T.INTRO: _decided(INTRO)}, settings_fingerprint="g")
+
+    assert store.get_decisions(rec.id)[T.INTRO].answers == ()
 
 
 def test_a_server_marker_made_for_an_earlier_file_is_flagged(store, factory):

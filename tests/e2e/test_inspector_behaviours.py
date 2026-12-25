@@ -1357,6 +1357,18 @@ class TestEvidenceNotes:
         row = authed_page.locator("#inspEvidence .insp-ev[data-source='credits_text']")
         expect(row.locator(":scope > div").nth(2).locator(".insp-small")).to_have_text("Not used")
 
+    def test_an_answer_set_aside_says_the_reason_the_check_gave(self, authed_page: Page, app_url: str) -> None:
+        file, item = fx.checked_episode()
+        why = "it times the intro on a release with more or less before it"
+        verdict = {"kind": "set_aside", "why": why}
+        item["evidence"] = [fx.evidence_row("introdb", "intro", 171_000, 209_000, verdict=verdict)]
+        fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+
+        row = authed_page.locator("#inspEvidence .insp-ev[data-source='introdb']")
+        expect(row.locator(".insp-ev-note")).to_have_text(f"Not used: {why}")
+        expect(row.locator(".insp-ev-icon i")).to_have_class("bi bi-dash-lg")
+
     def test_an_empty_card_says_why(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
         item["evidence"] = []
@@ -1696,7 +1708,7 @@ class TestKeyboardFocus:
 
         api.release_writes()
 
-        expect(row.locator(".insp-cell-preview")).to_have_text("Ready · 4,089 frames")
+        expect(row.locator(".insp-cell-preview")).to_have_text("Ready · 4,089 thumbnails")
         expect(row).to_be_focused()
 
 

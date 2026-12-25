@@ -15,7 +15,6 @@ from typing import Any
 
 from loguru import logger
 
-from .decide import APP_PUBLISH_WHEN
 from .models import Source
 from .sources.theintrodb import sendable_api_key
 
@@ -154,9 +153,9 @@ class GlobalMarkersSettings:
         """
         payload = {
             "detect": [self.detect_intro, self.detect_credits, self.detect_recap],
-            # The level every decision is made at now. Still hashed, so an install that was at "medium" keeps the hash
-            # it had, and one that was at "high" (the removed setting) decides its files again.
-            "publish_when": APP_PUBLISH_WHEN,
+            # A removed setting's one remaining value. Still hashed, so an install that was at "medium" keeps the hash
+            # it had, and one that was at "high" decides its files again.
+            "publish_when": "medium",
             "sources": [[s.id, s.enabled, bool(s.api_key)] for s in self.sources],
         }
         if self.credits_tv_s is not None or self.credits_movie_s is not None:
@@ -321,7 +320,7 @@ def validate_global(raw: object, existing: object) -> tuple[dict | None, str]:
     """Validate and normalise a posted global ``markers`` block.
 
     Keys it doesn't know are dropped, including ``publish_when``: an older settings.json (or client) still has it, and
-    every decision is now made at :data:`~.decide.APP_PUBLISH_WHEN` whatever it says.
+    every decision is now made the way "medium" decided, whatever it says.
 
     Args:
         raw: The posted block.

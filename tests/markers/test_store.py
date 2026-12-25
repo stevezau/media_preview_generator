@@ -331,7 +331,7 @@ class TestUserMarkers:
         from media_preview_generator.markers.decide import DecisionContext, decide
 
         locked = Marker(T.INTRO, 1_000, 30_000, ("user",), locked=True)
-        ctx = DecisionContext(1_320_000, False, "medium", frozenset({T.INTRO}), ("chapters",), None)
+        ctx = DecisionContext(1_320_000, False, frozenset({T.INTRO}), ("chapters",), None)
         assert decide([], ctx, {T.INTRO: (locked,)})[T.INTRO].reason == store_mod.LOCKED_BY_USER
 
     def test_a_save_whose_decision_write_fails_leaves_no_marker_either(self, store):
@@ -362,10 +362,12 @@ class TestUserMarkers:
 
         rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=False)
         store.save_user_markers(rec.id, [Marker(T.INTRO, 1_000, 30_000, ("user",))], settings_fingerprint="fp")
-        assert not _decisions_changed(store, rec.id, {T.INTRO: _locked_decision()}, "fp")  # a run changes nothing
+        assert not _decisions_changed(
+            store, rec.id, store.get_decisions(rec.id), {T.INTRO: _locked_decision()}, "fp"
+        )  # a run changes nothing
         store.unlock_markers(rec.id, [T.INTRO])
         same = {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, store_mod.UNLOCKED_PENDING)}
-        assert _decisions_changed(store, rec.id, same, "fp")
+        assert _decisions_changed(store, rec.id, store.get_decisions(rec.id), same, "fp")
 
     def test_unlock_leaves_an_unlocked_marker_and_its_decision_alone(self, store):
         """A mutant dropping ``AND locked=1`` from the DELETE would wipe a detected marker."""
@@ -1482,6 +1484,24 @@ class TestGoneItemsAndDriftTurns:
             assert store.drift_listed_at("plex-1", ["b"]) == {}
         finally:
             store.close()
+
+
+def test_a_just_unlocked_type_leaves_the_replaced_files_marker_to_be_carried(store):
+    """Its "the next job decides this" placeholder is no decision of "no marker"."""
+
+    def file(size):
+        return store.upsert_file(_ident(size=size), duration_ms=1_000_000, season_key=None, is_movie=False)
+
+    rec = file(100)
+    store.save_decisions(rec.id, {T.INTRO: _decided(T.INTRO, 1_000, 30_000)}, settings_fingerprint="f")
+    file(200)
+    lock_marker(store, rec.id, (Marker(T.INTRO, 2_000, 31_000, ("user",), locked=True),))
+    store.unlock_markers(rec.id, [T.INTRO])
+
+    assert store.previous_decisions_of(rec.id) == []
+    file(300)
+
+    assert [(d.type, d.spans) for d in store.replaced_in_place(rec.id)] == [(T.INTRO, ((1_000, 30_000),))]
 
 
 class TestUseOurs:

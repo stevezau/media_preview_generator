@@ -227,7 +227,7 @@ The row counts your mappings (**2 path mappings configured**, say) and checks th
 
 ## Intro & Credits  <a id="intro-credits"></a>
 
-These rows appear only for a server that has **Send intro & credits markers to this server** switched on (**Servers → Edit → Processing → Intro & Credits**). Until then the server shows one row, **Intro & Credits is off for this server**, under **All good**, and nothing about markers is checked. If a fact couldn't be read, its row is hidden. For example, a Plex whose database is on another machine shows nothing about Plex Pass until that is fixed.
+These rows appear only for a server that has **Send intro & credits markers to this server** switched on (**Servers → Edit → Processing → Intro & Credits**). Until then the server shows one row, **Intro & Credits is off for this server**, under **All good**, and nothing about markers is checked. If a fact couldn't be read, its row is hidden. For example, a Plex whose database is on another machine shows nothing about Plex Pass until that is fixed. If the check itself fails, the server shows one row, **Couldn't check Intro & Credits** (recommended), with the reason. Open the card again to check once more.
 
 Only Plex's library-setting and detection rows have buttons (**Turn on**, **Set server-wide to Never**). Every other row says what to change and where.
 

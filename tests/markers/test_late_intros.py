@@ -29,7 +29,7 @@ DUR = 3_600_000
 
 
 def ctx(*, types=(T.INTRO, T.CREDITS, T.RECAP), order=SOURCE_ORDER, duration=DUR):
-    return DecisionContext(duration, False, "medium", frozenset(types), order)
+    return DecisionContext(duration, False, frozenset(types), order)
 
 
 def intro(src, start, end, **kwargs):

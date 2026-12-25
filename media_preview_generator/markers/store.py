@@ -503,6 +503,7 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("theintrodb_shares", "tidb_season", "INTEGER"),
     ("theintrodb_shares", "tidb_episode", "INTEGER"),
     ("decisions", "told_by_others", "INTEGER NOT NULL DEFAULT 0"),
+    ("decisions", "answers", "TEXT NOT NULL DEFAULT '[]'"),
 )
 
 
@@ -646,7 +647,8 @@ class DecisionRow:
 
     ``decided_by`` is what the *proposed* marker was based on (empty when the row proposes nothing): the Inspector's
     editor shows it before the user overrides the proposal, and a proposal never reaches the ``markers`` table.
-    ``told_by_others`` is the decision's (:class:`~.decide.TypeDecision`).
+    ``told_by_others`` is the decision's (:class:`~.decide.TypeDecision`). ``answers`` is what the decision made of
+    each stored answer of the type (:func:`~.decide.answer_outcomes`); empty when it wasn't recorded.
     """
 
     type: MarkerType
@@ -658,6 +660,7 @@ class DecisionRow:
     decided_at: str
     decided_by: tuple[str, ...] = ()
     told_by_others: bool = False
+    answers: tuple[dict, ...] = ()
 
 
 class KeptOwnFile(NamedTuple):
@@ -1348,7 +1351,10 @@ class MarkerStore:
         for r in conn.execute("SELECT * FROM markers WHERE file_id=? ORDER BY start_ms", (file_id,)).fetchall():
             markers.setdefault(r["type"], []).append(r)
         judged: list[tuple[str, tuple[tuple[int, int], ...], tuple[str, ...]]] = []
-        for r in conn.execute("SELECT type, status FROM decisions WHERE file_id=?", (file_id,)).fetchall():
+        # ``unlock_markers`` alone stores an empty fingerprint: its "the next job decides this" is no decision.
+        for r in conn.execute(
+            "SELECT type, status FROM decisions WHERE file_id=? AND settings_fingerprint != ''", (file_id,)
+        ).fetchall():
             if r["status"] not in _JUDGED:
                 continue
             rows = markers.get(r["type"], []) if r["status"] == DecisionStatus.DECIDED.value else []
@@ -2092,9 +2098,28 @@ class MarkerStore:
                 r["decided_at"],
                 tuple(json.loads(r["decided_by"] or "[]")),
                 bool(r["told_by_others"]),
+                tuple(json.loads(r["answers"] or "[]")),
             )
             for r in rows
         }
+
+    def save_answers(
+        self, file_id: int, answers: Mapping[MarkerType, list[dict]], *, stored: Mapping[MarkerType, DecisionRow]
+    ) -> None:
+        """Store what each type's decision made of the file's answers. The decision and its time stay as they are.
+
+        Args:
+            file_id: The file.
+            answers: One type's answers each.
+            stored: The file's decision rows as they are now, so an unchanged check costs no write and no second read;
+                empty after :meth:`save_decisions`, which clears every type's answers.
+        """
+        held = {mtype: list(row.answers) for mtype, row in stored.items()}
+        changed = [(json.dumps(a), file_id, mtype.value) for mtype, a in answers.items() if held.get(mtype, []) != a]
+        if not changed:
+            return
+        with self._tx(season_reads_unchanged=True) as conn:
+            conn.executemany("UPDATE decisions SET answers=? WHERE file_id=? AND type=?", changed)
 
     def set_publish_state(
         self,

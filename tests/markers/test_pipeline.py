@@ -951,6 +951,16 @@ ONLINE_ALONE_REASON = "only TheIntroDB has the {}; an online answer needs a chec
 
 
 class TestEvidenceAndDecisions:
+    def test_what_the_decision_made_of_each_answer_is_stored_with_it(self, store, media):
+        ctx = _ctx(store, _registry(media, ServerType.PLEX))
+
+        _run(ctx, media, {"plex-1": ready_publisher()}, probe=_probe(CHAPTERS_BOTH))
+
+        rows = store.get_decisions(store.get_file(media).id)
+        assert [(a["source"], a["kind"], a["edges"]) for a in rows[MarkerType.INTRO].answers] == [
+            ("chapters", "used", ["start", "end"])
+        ]
+
     def test_chapters_decide_both_and_the_other_sources_are_still_asked(self, store, media):
         reg = _registry(media, ServerType.PLEX, ServerType.JELLYFIN)
         plex, jf = ready_publisher(), ready_publisher("jellyfin_bridge", ("intro", "credits", "recap", "preview"))
@@ -4484,16 +4494,6 @@ class TestSeasonOpenings:
             store.replace_evidence(rec.id, Source.INTRODB, [Candidate(T.INTRO, 0, 10_500, Source.INTRODB)])
         found = 10_900 if later == "season-audio-finds-another-end" else 16_000
         assert self._decided(store, media, sources, found).markers == (first.markers if stays else ())
-
-    @pytest.mark.parametrize(
-        "told", [SEASON_CONFIRMED_REASON, "confirmed by IntroDB or TheIntroDB on two other episodes of the season"]
-    )
-    def test_it_stays_however_an_earlier_build_worded_it(self, store, media, told):
-        self._store(store, media, season_audio=16_000)
-        intro = (Marker(T.INTRO, 0, 16_000, ("season_audio",)),)
-        before = decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, intro, None, f"{told}; single source")
-        store.save_decisions(store.get_file(media).id, {T.INTRO: before}, settings_fingerprint="f")
-        assert self._decided(store, media).markers == intro
 
     def test_a_logo_an_older_version_published_never_counts_as_confirmed(self, store, media):
         self._store(store, media, season_audio=16_000)

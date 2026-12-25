@@ -1710,8 +1710,8 @@ def _migrate_to_v15(sm) -> list:
 def _migrate_to_v16(sm) -> list:
     """Drop ``markers.publish_when``.
 
-    The "Publish when" High/Medium choice is gone: every decision is made at Medium's rules
-    (``markers.decide.APP_PUBLISH_WHEN``), where one source that checks the file itself may decide alone. High was the
+    The "Publish when" High/Medium choice is gone: every decision is made at Medium's rules,
+    where one source that checks the file itself may decide alone. High was the
     default and almost nobody chose it, and it left most of a library in Needs review, so the stored key carries no
     choice worth keeping. A settings.json that still has it reads fine without this step (``validate_global`` drops
     it); the step only tidies it away.

@@ -21,7 +21,6 @@ def context(*, scan_window_ms: int = SCAN_WINDOW_MS, window_ms: int = 0) -> Deci
     return DecisionContext(
         duration_ms=DURATION_MS,
         is_movie=False,
-        publish_when="medium",
         enabled_types=frozenset({CREDITS}),
         source_order=ORDER,
         credits_window_ms=window_ms,

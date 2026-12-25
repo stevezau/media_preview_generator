@@ -339,6 +339,22 @@ class TestPlexMarkersReadiness(_MarkerReadinessHarness):
 
         assert [s["id"] for s in payload["sections"] if s["id"] == "markers"] == []
 
+    def test_a_check_that_failed_says_so_in_one_row(self):
+        server = self._server({"enabled": True, "library_ids": None, "plex": self.CONFIRMED})
+        failed = self._capability("unknown")
+        failed["message"] = "Couldn't check this server (OSError)"
+
+        checks = self._marker_checks(self._readiness(server, failed))
+
+        assert list(checks) == ["markers_unchecked"]
+        row = checks["markers_unchecked"]
+        assert (row["label"], row["ok"], row["severity"], row["reason"]) == (
+            "Couldn't check Intro & Credits",
+            False,
+            "recommended",
+            "Couldn't check this server (OSError)",
+        )
+
     @pytest.mark.parametrize(
         ("state", "message", "details"),
         [
@@ -394,8 +410,8 @@ class TestPlexMarkersReadiness(_MarkerReadinessHarness):
 
         assert "markers_plex_db" not in self._marker_checks(self._readiness(self._server_on(str(tmp_path)), capability))
 
-    def test_unreadable_settings_emit_no_section_rather_than_the_off_row(self, tmp_path):
-        """Settings that can't be read are unknown, not "off" — the card says nothing either way."""
+    def test_unreadable_settings_say_the_check_failed_rather_than_off(self, tmp_path):
+        """Settings that can't be read are unknown, not "off"."""
         server = self._server({"enabled": True, "library_ids": None, "plex": self.CONFIRMED}, str(tmp_path))
 
         def boom(raw, server_type):
@@ -404,15 +420,17 @@ class TestPlexMarkersReadiness(_MarkerReadinessHarness):
         with patch("media_preview_generator.markers.settings.load_server", boom):
             payload = self._readiness(server, self._capability("ready", plex_pass=True, lock_holder=True))
 
-        assert [s["id"] for s in payload["sections"] if s["id"] == "markers"] == []
+        assert list(self._marker_checks(payload)) == ["markers_unchecked"]
 
-    def test_a_failing_status_read_emits_no_section(self, tmp_path):
+    def test_a_failing_status_read_says_the_check_failed(self, tmp_path):
         """The Setup Health card survives an Intro & Credits status that raised."""
         server = self._server({"enabled": True, "library_ids": None, "plex": self.CONFIRMED}, str(tmp_path))
 
         payload = self._readiness(server, RuntimeError("markers.db is unreadable"))
 
-        assert [s["id"] for s in payload["sections"] if s["id"] == "markers"] == []
+        assert (
+            self._marker_checks(payload)["markers_unchecked"]["reason"] == "Couldn't check this server (RuntimeError)"
+        )
         assert payload["overall_ok"] is True
 
     @pytest.mark.parametrize(

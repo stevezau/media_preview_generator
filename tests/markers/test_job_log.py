@@ -19,7 +19,6 @@ from loguru import logger
 
 from media_preview_generator.markers import job_runner, pipeline, titles
 from media_preview_generator.markers.decide import (
-    APP_PUBLISH_WHEN,
     AUDIO_OVER_CHAPTER_REASON,
     KEPT_BEFORE_RULE_CHANGE,
     LATEST_START_REASON,
@@ -1525,7 +1524,7 @@ class TestDecidedLine:
     def test_an_undecided_types_reason_reads_in_plain_words(self, candidates, why):
         order = ("skipdb", "theintrodb", "introdb", "chapters", "credits_text", "server_markers")
         mtype = candidates[0].type
-        ctx = DecisionContext(2_600_000, False, APP_PUBLISH_WHEN, frozenset({mtype}), order)
+        ctx = DecisionContext(2_600_000, False, frozenset({mtype}), order)
         assert type_phrase(decide(candidates, ctx, {})[mtype]) == f"{mtype.value} nothing found ({why})"
 
     def test_two_credits_spans_are_listed_in_order(self):

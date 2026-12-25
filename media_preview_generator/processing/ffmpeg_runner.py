@@ -36,6 +36,7 @@ from ..utils import (
     is_node_mode,
     node_temp_root,
     scratch_dir,
+    setpriv_could_not_start,
     working_folder_hint,
 )
 from .exit_signals import signal_name
@@ -522,6 +523,7 @@ def create_ffmpeg_runner(
         FFMPEG_STALL_TIMEOUT_SEC,
         NO_DECODER_PHRASE,
         STRIP_H264_SEI_BSF,
+        FfmpegStartError,
         _clean_output_images,
         _crash_signal,
         _diagnose_ffmpeg_exit_code,
@@ -947,6 +949,9 @@ def create_ffmpeg_runner(
         gpu_cant_decode = ffmpeg.stopped_by == "caller"
         ffmpeg_output_lines = ffmpeg.kept_lines()
         returncode = ffmpeg.returncode
+        unstarted = setpriv_could_not_start(returncode, ffmpeg_output_lines)
+        if unstarted is not None:
+            raise FfmpegStartError(f"Couldn't start FFmpeg: {unstarted}")
 
         if save_stopped_run_log and (
             stalled
