@@ -61,7 +61,13 @@ from .audio.season import (
     season_opening_ends,
 )
 from .carry_over import ReadNow, carry_over, is_carried_over, previous_decisions
-from .credits.detector import CPU_RECHECK_PHASE, CUT_SHORT, credits_text_spec, readable_end_from_reason
+from .credits.detector import (
+    CPU_RECHECK_PHASE,
+    CUT_SHORT,
+    credits_text_spec,
+    file_credits_limits_ms,
+    readable_end_from_reason,
+)
 from .credits.frames import gpu_failure_lines, tail_length_s
 from .credits.textdet_helper import CHECK_RETRY_S, TextDetState, text_detection_state
 from .decide import (
@@ -83,7 +89,6 @@ from .decide import (
     FileLimits,
     FittedCandidates,
     TypeDecision,
-    credits_limits_ms,
     decide,
     episode_parts,
     file_clock_may_matter,
@@ -1542,13 +1547,9 @@ def _file_context(
 ) -> DecisionContext:
     """What the decision rules take from the file and the settings, whichever of its answers they weigh."""
     # The window of the file's kind, chosen the way the detector chooses it (an episode has a season key); the credit
-    # text detector bounds its reads with the same two numbers (``credits.detector._earliest_start_s``).
+    # text detector bounds its reads with the same two numbers (``credits.detector.file_credits_limits_ms``).
     is_episode = rec.season_key is not None
-    credits_window_ms, movie_cap_ms = credits_limits_ms(
-        is_episode=is_episode,
-        tv_window_s=ctx.settings.credits_tv_s,
-        movie_window_s=ctx.settings.credits_movie_s,
-    )
+    credits_window_ms, movie_cap_ms = file_credits_limits_ms(rec, ctx)
     # Only episodes can use the scan window as an exception, and only when
     # credit text independently corroborates an online start (decide.py).
     credits_scan_window_ms = (
@@ -1861,9 +1862,9 @@ def _may_still_answer(ctx: PipelineContext, rec: FileRecord, source: Source) -> 
 def _answered_at_this_version(ctx: PipelineContext, rec: FileRecord, source: Source) -> bool:
     """Whether a local detector stored an answer under ``source`` for this file at its version now. A detector not
     registered here can't say what its version is, so its stored answer counts as it is. Its ``due`` isn't asked: season
-    audio's reads the whole season, and credit text's is true for an answer stored without ``LOOK_BACK_BASIS`` (no
-    answer of today's version is) or read against another credits chapter than the rules choose now, which a rule
-    waiting for credit text still counts as an answer: its start is the file's own reading either way."""
+    audio's reads the whole season, and credit text's is true for an answer read against another credits chapter than
+    the rules choose now, which a rule waiting for credit text still counts as an answer: its start is the file's own
+    reading either way."""
     if ctx.store.evidence_fetched_at(rec.id, source) is None:
         return False
     return all(

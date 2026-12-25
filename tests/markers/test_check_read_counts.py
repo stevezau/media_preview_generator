@@ -25,8 +25,8 @@ from tests.markers.pipeline_helpers import _run
 EPISODES = 10
 
 # Per checked file, on a steady season of EPISODES episodes, with the season already read by an earlier episode (warm)
-# and with the first episode reading it (cold: its reads are shared by the EPISODES files). Before the season was
-# shared they were 156 statements, 24 stats and 3 listings for every file, and grew with the season's size.
+# and with the first episode reading it (cold: its reads are shared by the EPISODES files). The season is shared between
+# its files, so these don't grow with its size.
 MAX_QUERIES_PER_FILE = {"warm": 35, "cold": 40}
 MAX_STATS_PER_FILE = {"warm": 3, "cold": 6}  # one of them is the season folder's mtime check
 MAX_LISTINGS_PER_FILE = {"warm": 0, "cold": 0.5}

@@ -425,21 +425,35 @@ class TestCreditText:
 
         assert "credit_text" not in worker.gpus()[0]
 
-    def test_reported_from_the_running_pool(self, monkeypatch, tmp_path):
-        backends = {"cuda:0": "webgpu", "/dev/dri/renderD128": "cpu", "/dev/dri/renderD129": None}
+    def test_reported_from_the_running_pool_with_the_pools_own_reason(self, monkeypatch, tmp_path):
+        self_test = "this GPU failed its accuracy check. Previews still use the GPU."
+        back_off = "the GPU crashed (exit code 9) while reading credits. It's tried again shortly."
+        no_vulkan = "Vulkan reports no hardware GPU"
+        rows = [
+            {"key": "cuda:0", "backend": "webgpu", "reason": ""},
+            {"key": "/dev/dri/renderD128", "backend": "cpu", "reason": self_test},
+            {"key": "/dev/dri/renderD129", "backend": "cpu", "reason": back_off},
+            {"key": "/dev/dri/renderD130", "backend": "cpu", "reason": no_vulkan},
+            {"key": "/dev/dri/renderD131", "backend": "untested", "reason": ""},
+        ]
         # Autospecced from the real pool, so a renamed or re-shaped method fails here instead of on a node.
         pool = create_autospec(textdet_helper.TextDetectorPool, instance=True)
-        pool.backend_of.side_effect = lambda gpu, device: backends[device]
-        pool.credits_on_cpu.return_value = [{"key": "/dev/dri/renderD128", "reason": "self-test found other boxes"}]
+        pool.device_status.return_value = rows
         monkeypatch.setattr(textdet_helper, "_pool", pool)
-        detected = [("NVIDIA", "cuda:0", {}), ("AMD", "/dev/dri/renderD128", {}), ("INTEL", "/dev/dri/renderD129", {})]
+        detected = [("NVIDIA", "cuda:0", {})]
+        detected += [("AMD", f"/dev/dri/renderD{number}", {}) for number in range(128, 133)]  # 132: no request yet
         worker = info.WorkerInfo(temp_root=str(tmp_path), detect=lambda: detected)
 
-        nvidia, amd, intel = worker.gpus()
+        notes = [gpu.get("credit_text") for gpu in worker.gpus()]
 
-        assert nvidia["credit_text"] == {"on_gpu": True, "reason": ""}
-        assert amd["credit_text"] == {"on_gpu": False, "reason": "self-test found other boxes"}
-        assert "credit_text" not in intel
+        assert notes == [
+            {"on_gpu": True, "reason": ""},
+            {"on_gpu": False, "reason": self_test},
+            {"on_gpu": False, "reason": back_off},
+            {"on_gpu": False, "reason": no_vulkan},
+            None,
+            None,
+        ]
 
 
 class TestVulkanCheck:

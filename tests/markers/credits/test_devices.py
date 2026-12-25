@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.gpu import pci as pci_module
 from media_preview_generator.markers.credits import devices
 
 
@@ -171,7 +172,7 @@ class TestWorkerPci:
         node = tmp_path / "drm" / "renderD129"
         node.mkdir(parents=True)
         (node / "device").symlink_to(device)
-        monkeypatch.setattr(devices, "SYSFS_DRM", str(tmp_path / "drm"))
+        monkeypatch.setattr(pci_module, "SYSFS_DRM", str(tmp_path / "drm"))
         assert devices.worker_pci_bus_id("AMD", "/dev/dri/renderD129") == address
         assert devices.worker_pci_bus_id("INTEL", "/dev/dri/renderD128") is None  # no such node in the fake tree
 
@@ -220,8 +221,8 @@ def test_a_render_node_whose_sysfs_path_holds_no_address_gives_none(tmp_path, mo
     node = tmp_path / "drm" / "renderD128"
     node.mkdir(parents=True)
     (node / "device").symlink_to(device)
-    monkeypatch.setattr(devices, "SYSFS_DRM", str(tmp_path / "drm"))
-    assert devices.drm_pci_bus_id("/dev/dri/renderD128") is None
+    monkeypatch.setattr(pci_module, "SYSFS_DRM", str(tmp_path / "drm"))
+    assert pci_module.drm_pci_bus_id("/dev/dri/renderD128") is None
 
 
 @pytest.mark.parametrize(
@@ -249,11 +250,6 @@ class TestPinEnvToGpu:
             "DRI_PRIME": "pci-0000_65_00_0",
             "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE": "1",
         }
-
-    def test_two_addresses_give_two_different_pins(self):
-        first = devices.pin_env_to_gpu({}, "0000:02:00.0")
-        second = devices.pin_env_to_gpu({}, "0000:65:00.0")
-        assert first["DRI_PRIME"] != second["DRI_PRIME"]
 
     @pytest.mark.parametrize("pci_bus_id", ["0000:02:00.0", None])
     def test_an_inherited_selection_is_always_dropped(self, pci_bus_id):

@@ -43,6 +43,7 @@ from ...processing.generator import (
     _gpu_hand_off,
     gpu_lacks_the_format,
     hwaccel_in,
+    input_video_stream,
     is_greyscale_h264,
     read_media_info,
     video_has_no_decoder,
@@ -93,8 +94,6 @@ _Y_BYTES = FRAME_W * FRAME_H
 # Every showinfo line is matched, `pts_time:NOPTS` included: a line that can't be read has to drop its own frame's row,
 # never shift later frames onto an earlier frame's timestamp.
 _PTS_RE = re.compile(rb"pts_time:(\S+)")
-# The input's video stream as ffmpeg lists it: "Stream #0:0(eng): Video: hevc (Main 10), yuv420p10le, ...".
-_VIDEO_STREAM_RE = re.compile(r"Stream #\d+:\d+\S*: Video: (\w+)")
 # NVDEC on a Pascal card hands VP9 Profile 2 (10/12-bit) frames back at a quarter (12-bit: a sixteenth) of their values
 # and ffmpeg reports success: no chroma byte of a frame goes above this (a quarter of 255), where real video's sit
 # around 128 (a Quadro P5000, driver 580). Previews check their thumbnails for the same loss (``processing.generator``).
@@ -609,7 +608,8 @@ def _gpu_misdecoded(command: list[str], stderr_file: BinaryIO, frame: bytes) -> 
     """
     if hwaccel_in(command) == "cuda":
         listing = os.pread(stderr_file.fileno(), _STDERR_PEEK_BYTES, 0).decode("utf-8", "replace")
-        if _input_video_codec(listing.splitlines()) == "h264" and _input_is_greyscale_h264(command):
+        video = input_video_stream(listing.splitlines())
+        if video is not None and video.codec == "h264" and _input_is_greyscale_h264(command):
             return GPU_MISDECODES_GRAYSCALE
     if int(np.max(np.frombuffer(frame, dtype=np.uint8))) <= _LOST_COLOUR_CHROMA_MAX:
         return GPU_LOST_COLORS
@@ -820,7 +820,12 @@ def run_decode(
         luma.extend(round(float(plane.mean()), 1) for plane in planes[:, : FRAME_H * scale])
         pending.clear()
 
-    with tempfile.TemporaryFile(dir=scratch_dir()) as stderr_file:
+    try:
+        stderr_file = tempfile.TemporaryFile(dir=scratch_dir())
+    except OSError as exc:
+        # The scratch folder, or too many open files: this machine's trouble, so it isn't recorded as the file's failure.
+        raise ReadStalledError(f"couldn't make a temporary file to decode {name}: {exc}") from exc
+    with stderr_file:
         try:
             run_args, preexec = dies_with_caller(command)
             # Its own session, so a kill reaches everything ffmpeg started; the app's process group is never signalled.
@@ -1001,20 +1006,10 @@ def _gpu_failure(returncode: int, stderr_lines: list[str], name: str, kind: str 
     return _with_ffmpegs_error(f"ffmpeg exited {returncode} decoding {name} on the GPU", stderr_lines)
 
 
-def _input_video_codec(stderr_lines: list[str]) -> str | None:
-    """The codec ffmpeg lists for the input's video ("h264"). Cover art is listed as a video stream too, and is not the
-    video that is decoded."""
-    for line in stderr_lines:
-        found = _VIDEO_STREAM_RE.search(line)
-        if found and "(attached pic)" not in line:
-            return found.group(1)
-    return None
-
-
 def _video_codec(stderr_lines: list[str]) -> str | None:
     """The decoded video stream's codec as people know it (AV1, HEVC, H.264), from ffmpeg's listing of the input."""
-    codec = _input_video_codec(stderr_lines)
-    return None if codec is None else _CODEC_NAMES.get(codec, codec.upper())
+    video = input_video_stream(stderr_lines)
+    return None if video is None else _CODEC_NAMES.get(video.codec, video.codec.upper())
 
 
 def _with_ffmpegs_error(message: str, stderr_lines: list[str]) -> str:

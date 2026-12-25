@@ -58,6 +58,7 @@ MIN_RETIME, MAX_RETIME = 0.5, 2.0
 # The part of a file's start that is fingerprinted: the shorter of the two. The matcher's measured result (91 of 118
 # episodes right) is with this window; a longer title sequence than it covers is missed.
 MAX_WINDOW_S = 900.0
+# The part of the file where an intro counts without a second proof (``decide.LATEST_INTRO_START_PERCENT``).
 WINDOW_FRACTION = 0.35
 # Fingerprinted files one cache sweep looks for on disk (about 28 KiB of markers.db each once gone): a 100k-episode
 # library is gone through every 50 sweeps, at a few seconds of file stats each on a network mount.
@@ -164,8 +165,11 @@ def muxer_state(ffmpeg: str) -> ChromaprintState:
             return cached
         try:
             proc = subprocess.run([ffmpeg, "-hide_banner", "-muxers"], capture_output=True, text=True, timeout=20)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logger.debug("Couldn't list the muxers of {}: {}", ffmpeg, exc)
             proc = None
+        if proc is not None and proc.returncode != 0:
+            logger.debug("Couldn't list the muxers of {}: it exited with code {}", ffmpeg, proc.returncode)
         if proc is None or proc.returncode != 0:
             _chromaprint_answers[ffmpeg] = (ChromaprintState.UNKNOWN, _monotonic() + CHROMAPRINT_RETRY_S)
             return ChromaprintState.UNKNOWN

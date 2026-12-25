@@ -16,7 +16,7 @@ import math
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import numpy as np
@@ -60,9 +60,11 @@ CREDITS_TEXT_VERSION = 18
 # for a window the user chose. The smallest window (300 s) gives 300,000 plus the version, so a chosen window's version
 # never equals Automatic's, and another window's answer is asked again.
 WINDOW_VERSION_STEP = 1000
-# Stored with every answer as what it was based on (``detector_runs``). An answer without it was read when the look-back
-# stopped after one step (:func:`credits_text_due`).
+# Stored with every answer, at the front of what it was based on (``detector_runs``). An answer without it was read
+# when the look-back stopped after one step (:func:`credits_text_due`).
 LOOK_BACK_BASIS = "steps back to the earliest kept start"
+# In a "nothing found"'s basis, after the servers' credits sections it was to check: the check couldn't finish then.
+_UNREAD_SINCE = " unread since "
 # The first step before the tail keeps the one decode's time limit it always had, counted from its start, and every
 # later step gets what is left of it, so a reading's worst case stays what it was (a file with no answer at 320x180 has
 # two readings, :func:`find_credits`). Every later step that would start past it, or runs past it, is a timeout like any
@@ -1019,11 +1021,7 @@ def _proven_server_sections(
                 else:
                     card_s = _first_card_s(piece_s, picks, read, _starts_section)
                 if kind.ends_at_last_card:
-                    # With no card read in it, nothing says where it ends.
-                    cards_at = [at_s for at_s in picks if _is_card(read(at_s))]
-                    if not cards_at:
-                        continue
-                    piece_end_s = cards_at[-1] + step_s
+                    piece_end_s = [at_s for at_s in picks if _is_card(read(at_s))][-1] + step_s
                 elif piece_end_s is not None and not runs_into_answer:
                     piece_end_s = _last_card_end_s(piece_end_s, picks, step_s, read)
                 added.append(Section(card_s, piece_end_s, proof.words))
@@ -2355,7 +2353,7 @@ def detect_credits_text(
     # The process's one pool: never closed here, since closing it ends it for every later file.
     pool = get_textdet_pool()
     name = os.path.basename(rec.canonical_path)
-    ffmpeg = getattr(ctx.config, "ffmpeg_path", None) or "ffmpeg"
+    ffmpeg = ctx.config.ffmpeg_path
     online_starts_ms = online_credits_starts_ms(rec, ctx)
     server_sections_ms = server_credits_sections_ms(rec, ctx)
 
@@ -2450,10 +2448,11 @@ def detect_credits_text(
         raise DetectorUnavailableError(str(exc), this_file=True) from exc
     if result.start_s is None:
         logger.debug("No credit roll in the end of {}", os.path.basename(rec.canonical_path))
-        checked = () if result.server_sections_unread else server_sections_ms
+        unread_at = ctx.now() if result.server_sections_unread else None
         chapter_ms = None if result.story_end_s is None else credits_chapter_hint_ms(rec, ctx)
         story = _chapter_over_story(result, chapter_ms, cast(int, rec.duration_ms))
-        return DetectorAnswer(story, _nothing_found_basis(online_starts_ms, checked, chapter_ms if story else None))
+        basis = _nothing_found_basis(online_starts_ms, server_sections_ms, chapter_ms if story else None, unread_at)
+        return DetectorAnswer(story, basis)
     chapter_ms = credits_chapter_hint_ms(rec, ctx)
     story = _chapter_over_story(result, chapter_ms, cast(int, rec.duration_ms))
     chapter_label = "" if chapter_ms is None or story else chapter_origin(result, chapter_ms)
@@ -2542,11 +2541,13 @@ def _nothing_found_basis(
     online_starts_ms: Sequence[int],
     server_sections_ms: Sequence[tuple[int, int | None]] = (),
     story_chapter_ms: int | None = None,
+    unread_at: datetime | None = None,
 ) -> str:
     """What a "nothing found" is based on (``detector_runs``): the look-back, the online credits starts the frames were
     read at again (:func:`_read_at_online_start`) and the servers' credits sections checked
     (:func:`_proven_server_sections`), so a file the online sources or a server give a start for later, or another
-    one, is read again (:func:`credits_text_due`). Also the credits chapter found on story."""
+    one, is read again (:func:`credits_text_due`). Also the credits chapter found on story, and when the check of the
+    servers' sections couldn't finish (``unread_at``), so it is tried again ``TIMEOUT_RETRY`` later."""
     basis = LOOK_BACK_BASIS
     if online_starts_ms:
         basis += f"; online credits start at {', '.join(f'{ms} ms' for ms in online_starts_ms)}"
@@ -2555,9 +2556,17 @@ def _nothing_found_basis(
             f"{start_ms}-{'' if end_ms is None else end_ms} ms" for start_ms, end_ms in server_sections_ms
         )
         basis += f"; server credits sections at {sections}"
+        if unread_at is not None:
+            basis += f"{_UNREAD_SINCE}{unread_at.isoformat()}"
     if story_chapter_ms is not None:
         basis += f"; credits chapter at {story_chapter_ms} ms"
     return basis
+
+
+def _unread_since(basis: str | None) -> datetime | None:
+    """When the check of the servers' credits sections that ``basis`` records as unfinished was made; None for none."""
+    _, found, rest = (basis or "").partition(_UNREAD_SINCE)
+    return datetime.fromisoformat(rest.partition(";")[0]) if found else None
 
 
 def _basis(chapter_ms: int | None) -> str:
@@ -2565,7 +2574,7 @@ def _basis(chapter_ms: int | None) -> str:
     return LOOK_BACK_BASIS if chapter_ms is None else f"{LOOK_BACK_BASIS}; credits chapter at {chapter_ms} ms"
 
 
-def _credits_limits_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int, int]:
+def file_credits_limits_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int, int]:
     """``decide.credits_limits_ms`` for a file, with the user's windows."""
     return credits_limits_ms(
         is_episode=rec.season_key is not None,
@@ -2587,7 +2596,7 @@ def credits_chapter_hint_ms(rec: FileRecord, ctx: PipelineContext) -> int | None
     """
     if not rec.duration_ms or not ctx.settings.source_enabled(Source.CHAPTERS.value):
         return None
-    window_ms, movie_cap_ms = _credits_limits_ms(rec, ctx)
+    window_ms, movie_cap_ms = file_credits_limits_ms(rec, ctx)
     return credits_chapter_start_ms(
         ctx.store.get_evidence(rec.id),
         duration_ms=rec.duration_ms,
@@ -2689,7 +2698,7 @@ def _tail_s(rec: FileRecord, ctx: PipelineContext) -> float:
 
 def _earliest_start_s(rec: FileRecord, ctx: PipelineContext) -> float:
     """The earliest credits start the decision keeps for a file, from the same numbers the pipeline decides it with."""
-    window_ms, movie_cap_ms = _credits_limits_ms(rec, ctx)
+    window_ms, movie_cap_ms = file_credits_limits_ms(rec, ctx)
     earliest_ms = earliest_credits_start_ms(
         cast(int, rec.duration_ms),
         is_movie=rec.is_movie,
@@ -2717,17 +2726,9 @@ def credits_text_due(rec: FileRecord, ctx: PipelineContext) -> bool:
     """Whether a stored answer of this version is asked again anyway: a found start not read against the credits
     chapter the rules would decide from now (:func:`credits_chapter_hint_ms`; with chapters off or no such chapter, a
     found start is never asked again), a "nothing found" not yet read at the credits starts the online sources give the
-    episode now (:func:`online_credits_starts_ms`; read there once per start, whenever it arrives), a "nothing found"
+    episode now (:func:`online_credits_starts_ms`; read there once per start, whenever it arrives), or a "nothing found"
     that didn't check the servers' credits sections the file has now (:func:`server_credits_sections_ms`; once per set
-    of sections), or a "nothing found" read when the look-back stopped after one step, on a file where a step after the
-    first can be read now.
-
-    A found start is otherwise the same answer: it had story before it within the one step, so the steps after it are
-    never read. For "nothing found" nothing else can differ: where no step of 30 s or more fits between the first step
-    and 30 s before the earliest start the decision keeps (:func:`_next_step_start`) -- every movie on Automatic, whose
-    first step is all before its 900 s cap -- nothing more is read now. A file of unknown kind (no season, not a movie)
-    reads the movie tail but has no cap, so it can be asked. Asked once: the answer it stores is based on
-    :data:`LOOK_BACK_BASIS`.
+    of sections; a check that couldn't finish is tried again ``TIMEOUT_RETRY`` later, as after any timeout).
 
     Args:
         rec: The file.
@@ -2752,15 +2753,12 @@ def credits_text_due(rec: FileRecord, ctx: PipelineContext) -> bool:
     server_sections_ms = server_credits_sections_ms(rec, ctx)
     on_story = any(row.type is not None for row in stored)  # the answer that the file's credits chapter is story
     chapter_ms = credits_chapter_hint_ms(rec, ctx) if on_story else None
-    if (online_starts_ms or server_sections_ms or chapter_ms is not None) and run != _nothing_found_basis(
-        online_starts_ms, server_sections_ms, chapter_ms
-    ):
-        return True
-    if run is not None and run.startswith(LOOK_BACK_BASIS):
+    if not (online_starts_ms or server_sections_ms or chapter_ms is not None):
         return False
-    tail_start = frames.tail_start_s(rec.duration_ms, tail_s=_tail_s(rec, ctx))
-    first_step_s = max(0.0, tail_start - rule_j.READ_BEFORE_TAIL_S)
-    return tail_start > 0 and _next_step_start(first_step_s, _earliest_start_s(rec, ctx)) is not None
+    unread_at = _unread_since(run)
+    if run != _nothing_found_basis(online_starts_ms, server_sections_ms, chapter_ms, unread_at):
+        return True
+    return unread_at is not None and ctx.now() - unread_at >= TIMEOUT_RETRY
 
 
 def credits_text_spec() -> LocalDetectorSpec:

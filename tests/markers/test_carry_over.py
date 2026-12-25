@@ -468,9 +468,9 @@ def _replace(tmp_path, store, *, new_duration=DUR, old_chapters=OPENING, new_cha
 
 
 class TestPipeline:
-    def test_tomb_raider_king_s01e12_keeps_its_opening_after_the_replacement(self, tmp_path, store):
+    def test_the_replaced_files_intro_is_kept_when_the_new_file_has_no_evidence(self, tmp_path, store):
         # The old file's Intro chapter decided 0-92 s; the new WEBRip, identical in length, has no chapters and no
-        # source answered for it. Before: the intro was removed from Plex. Now it is kept, marked as carried over.
+        # source answered for it: the intro is kept, marked as carried over.
         first, out, rec = _replace(tmp_path, store)
         assert first.outcome_key == FileOutcome.PUBLISHED.value
         intro = store.get_decisions(rec.id)[T.INTRO]
@@ -480,7 +480,7 @@ class TestPipeline:
         assert out.outcome_key == FileOutcome.UP_TO_DATE.value
         assert store.get_decisions(rec.id)[T.CREDITS].status is DecisionStatus.NO_EVIDENCE  # the old file had none
 
-    def test_rupauls_drag_race_uk_s08e04_keeps_its_intro_across_a_408_ms_change(self, tmp_path, store):
+    def test_the_intro_is_kept_across_a_length_change_under_a_second(self, tmp_path, store):
         chapters = (Chapter(0, 285_000, "Chapter 1"), Chapter(285_000, 306_000, "Intro"),
                     Chapter(306_000, 4_055_000, "Chapter 2"), Chapter(4_055_000, None, "Credits"))  # fmt: skip
         new_chapters = (Chapter(0, 4_055_000, "Chapter 1"), Chapter(4_055_000, None, "Credits"))
@@ -547,7 +547,7 @@ class TestPipeline:
 
 class TestContentDetectorsReadingTheNewFile:
     """A marker only season audio or credit text decided for the replaced file isn't carried once a newer version of
-    it read the new file and found nothing ; the same version
+    it read the new file and found nothing; the same version
     finding nothing, a read that fails and a cancel leave it carried."""
 
     LOGO = Candidate(T.INTRO, 2_500, 12_012, Source.SEASON_AUDIO, 1.0, "1/1")

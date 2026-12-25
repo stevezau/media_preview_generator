@@ -309,7 +309,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                     if chain_head:
                         _finish_chain(jm, chain_head, cfg, warnings, attempt_id=job_id, spec=spec)
                     return None
-                kind_ffmpeg = spec.pick_ffmpeg(getattr(config, "ffmpeg_path", None) or "ffmpeg")
+                kind_ffmpeg = spec.pick_ffmpeg(config.ffmpeg_path)
                 logger.info("{}: using {}", spec.label, kind_ffmpeg)
                 ctx = spec.make_context(
                     registry=registry,

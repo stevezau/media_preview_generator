@@ -1175,7 +1175,7 @@ def _start_decode_checks(ctx: PipelineContext, config, selected_gpus: Sequence[t
     try:
         decode_check.start_checks(
             [(gpu_type, device) for gpu_type, device, *_info in selected_gpus],
-            ffmpeg=getattr(config, "ffmpeg_path", None) or "ffmpeg",
+            ffmpeg=config.ffmpeg_path,
         )
     except Exception as exc:  # a diagnostic: it never stops the job
         log_swallowed("WARNING", "Couldn't start the credits decoding check: {}", exc, exc=exc)

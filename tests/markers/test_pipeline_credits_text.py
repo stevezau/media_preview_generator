@@ -142,7 +142,9 @@ class TestWorkerHandOff:
         assert call["server_sections_s"] == [(1_200.0, 1_230.0)]
 
     @pytest.mark.parametrize(("unread", "due"), [(False, False), (True, True)])
-    def test_a_nothing_found_that_didnt_check_the_servers_sections_is_read_again(self, store, media, find, unread, due):
+    def test_a_nothing_found_that_didnt_check_the_servers_sections_is_read_again_a_day_later(
+        self, store, media, find, unread, due
+    ):
         ctx = ctx_for(store, media, server_markers=True)
         ctx.registry.configs_by_id["jellyfin-1"] = server_config(
             "jellyfin-1",
@@ -155,7 +157,28 @@ class TestWorkerHandOff:
         ]
         find.answer = detector.CreditsTextResult(None, None, (), (), (), server_sections_unread=unread)
         _run(ctx, media, pubs(), stage="process")
+        assert detector.credits_text_due(store.get_file(media), ctx) is False  # as every other timeout: not at once
+        later = ctx.now() + detector.TIMEOUT_RETRY
+        ctx.now = lambda: later
         assert detector.credits_text_due(store.get_file(media), ctx) is due
+
+    def test_an_unread_check_is_read_again_at_once_when_the_servers_sections_change(self, store, media, find):
+        ctx = ctx_for(store, media, server_markers=True)
+        ctx.registry.configs_by_id["jellyfin-1"] = server_config(
+            "jellyfin-1",
+            ServerType.JELLYFIN,
+            root=pipeline_helpers._media_root(media),
+            markers={"enabled": False, "library_ids": None},
+        )
+        segments = ctx.registry.get("jellyfin-1").get_media_segments
+        segments.return_value = [{"Type": "Outro", "StartTicks": 1_200_000 * 10_000, "EndTicks": 1_230_000 * 10_000}]
+        find.answer = detector.CreditsTextResult(None, None, (), (), (), server_sections_unread=True)
+        _run(ctx, media, pubs(), stage="process")
+        rec = store.get_file(media)
+        store.replace_evidence(
+            rec.id, Source.SERVER_MARKERS, [Candidate(T.CREDITS, 1_100_000, None, Source.SERVER_MARKERS)]
+        )
+        assert detector.credits_text_due(rec, ctx) is True
 
     def test_it_publishes_with_an_agreeing_online_source(self, store, media, find):
         clients = _clients(skipdb=LookupResult("ok", (Candidate(T.CREDITS, 1_295_000, None, Source.SKIPDB),)))

@@ -12,6 +12,8 @@ from enum import Enum
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from loguru import logger
+
 from ...utils import log_swallowed
 from ..models import Marker, MarkerType
 
@@ -244,6 +246,7 @@ RETRY_SOON = "this job tries again in a few minutes"
 LEGACY_NEXT_RUN = "trying again on the next run"
 
 _waits = threading.local()
+_cancel_check_failure_logged = False
 
 
 @contextlib.contextmanager
@@ -267,9 +270,13 @@ def cancellable_waits(cancel_check: Callable[[], bool] | None) -> Iterator[None]
 def wait_cancelled() -> bool:
     """Whether the job this thread's lock wait is for was cancelled (``cancellable_waits``). Never raises."""
     check = getattr(_waits, "cancel_check", None)
+    global _cancel_check_failure_logged
     try:
         return bool(check and check())
-    except Exception:
+    except Exception as exc:
+        if not _cancel_check_failure_logged:  # polled, so once per process is enough
+            _cancel_check_failure_logged = True
+            logger.debug("Couldn't check whether the job was cancelled, so waiting goes on: {!r}", exc)
         return False
 
 

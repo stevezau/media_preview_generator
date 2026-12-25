@@ -865,7 +865,7 @@ class TestFileBlocks:
     @pytest.mark.parametrize("status", ["waiting", "failed"])
     def test_a_later_attempt_that_never_reached_the_server_keeps_our_last_sent(self, store, media, job_log, status):
         # A row's ``markers`` field keeps what an older written attempt stored while a later attempt only got as far
-        # as waiting (``_publish_to``'s own ``_finish``: "rows that don't know the item keep the last one") or failed
+        # as waiting (``_record_not_written``: "rows that don't know the item keep the last one") or failed
         # (a busy database, say). The server was never told to remove them, so the next write must say what changed,
         # not "added".
         reg = _plex(media)
@@ -1014,7 +1014,7 @@ UNUSABLE = {"unusable": "couldn't be used (unreadable, another cut, or its libra
 
 
 def _lines_for(source_ids, rows, notes, *, skipped=None, decisions=NONE_DECIDED, is_episode=True, servers=()):
-    """Every requested source's (or server's) own line, in the order given -- the shape ``_attempt`` logs them in,
+    """Every requested source's (or server's) own line, in the order given -- the shape ``_FileRun`` logs them in,
     live, one at a time, rather than the old batched-and-regrouped rendering."""
     types = BOTH if is_episode else frozenset({T.CREDITS})
     view = make_source_view(rows, notes, skipped or {}, decisions, types)

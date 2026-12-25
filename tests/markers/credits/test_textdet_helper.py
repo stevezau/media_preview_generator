@@ -1273,12 +1273,16 @@ class TestAvailability:
             SimpleNamespace(returncode=1, stdout="", stderr="Traceback"),
         ],
     )
-    def test_a_check_that_does_not_answer_is_unknown_and_asked_again_after_10_minutes(self, monkeypatch, result):
+    def test_a_check_that_does_not_answer_is_unknown_and_asked_again_after_10_minutes(
+        self, monkeypatch, result, loguru_caplog
+    ):
+        loguru_caplog.set_level("DEBUG")
         self._run(monkeypatch, result)
         assert th.text_detection_status() == (
             False,
             "The text detection check didn't answer; it is checked again in 10 minutes",
         )
+        assert "Text detection check" in loguru_caplog.text  # why it didn't answer
         self.now[0] += 599
         assert th.text_detection_state() is TextDetState.UNKNOWN and len(self.runs) == 1
         self.now[0] += 2
@@ -1720,7 +1724,7 @@ class TestHelperProcessBackendChoice:
     )
     def test_a_webgpu_session_error_is_a_cpu_fallback_not_a_crash(self, selftest_clock, adapters, listed):
         # Dawn gave no adapter, whatever Vulkan lists (a GPU Dawn rejects, say): the GPU can't run text detection here,
-        # a verdict for the process rather than a failure retried every hour. A GPU that has served and then comes back
+        # a verdict for the process rather than a failure that is tried again. A GPU that has served and then comes back
         # this way is a failure all the same (_accept_gpu_helper).
         adapters[0] = listed
         stub = StubTextDet(
@@ -1984,6 +1988,17 @@ class TestNoThreadToBeHad:
             th._start(spec, command=lambda _: [sys.executable, "-c", "import time; time.sleep(30)"], popen=popen,
                       start_timeout_s=20.0, request_timeout_s=20.0)  # fmt: skip
         assert started[0].returncode == -signal.SIGKILL and started[0].stdin.closed and started[0].stdout.closed
+
+    def test_no_temporary_file_is_a_helper_that_couldnt_be_started(self, monkeypatch):
+        def refuse(*args, **kwargs):
+            raise OSError(30, "Read-only file system")
+
+        monkeypatch.setattr(th.tempfile, "TemporaryFile", refuse)
+        spec = th.HelperSpec(key="cpu", backend="cpu", pci_bus_id=None, selftest=False, env=None)
+        with pytest.raises(th.HelperStartError, match="temporary file.*Read-only file system") as raised:
+            th._start(spec, command=lambda _: [sys.executable], popen=subprocess.Popen, start_timeout_s=1.0,
+                      request_timeout_s=1.0)  # fmt: skip
+        assert raised.value.plain == th.NOT_SPAWNED
 
     def test_a_request_that_cant_be_sent_is_a_helper_failure(self, monkeypatch):
         proc = SimpleNamespace(stdout=io.BytesIO(b""), stdin=io.BytesIO(), poll=lambda: None, wait=lambda timeout: 0)

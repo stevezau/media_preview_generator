@@ -139,12 +139,14 @@ def test_an_ffmpeg_that_listed_its_muxers_is_never_asked_again(monkeypatch, stdo
     ],
     ids=["timed-out", "couldnt-start", "exited-with-an-error"],
 )
-def test_an_ffmpeg_that_didnt_list_its_muxers_is_asked_again_after_10_minutes(monkeypatch, failure):
+def test_an_ffmpeg_that_didnt_list_its_muxers_is_asked_again_after_10_minutes(monkeypatch, failure, loguru_caplog):
+    loguru_caplog.set_level("DEBUG")
     clock = SettableClock(1_000.0)
     monkeypatch.setattr(fpmod, "_monotonic", clock)
     listed = MagicMock(stdout=" E  chromaprint     Chromaprint\n", returncode=0)
     with patch.object(fpmod.subprocess, "run", **failure) as run:
         assert fpmod.has_chromaprint("/x/ffmpeg") is False
+        assert "Couldn't list the muxers of /x/ffmpeg: " in loguru_caplog.text
         clock.now += fpmod.CHROMAPRINT_RETRY_S - 1
         assert fpmod.has_chromaprint("/x/ffmpeg") is False
         assert run.call_count == 1

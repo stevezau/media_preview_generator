@@ -54,13 +54,14 @@ from typing import Any, BinaryIO
 import numpy as np
 from loguru import logger
 
+from ...gpu.enumeration import WEBGPU_VENDORS
+from ...gpu.pci import drm_pci_bus_id
 from ...shutdown import is_shutting_down, on_shutdown
 from ...utils import redact_secrets, scratch_dir
 from ..locks import KeyedLocks
 from .cards import READ_SCALE, RETRY_SCALE
 from .devices import (
     choose_ep_device,
-    drm_pci_bus_id,
     i915_guc_submission,
     pin_env_to_gpu,
     sync_intel_submissions,
@@ -125,13 +126,12 @@ STDERR_TAIL_BYTES = 1000
 WRITER_UNWIND_S = 1.0
 # A helper this close to its idle exit is replaced before a request instead of racing its exit timer.
 IDLE_RESTART_MARGIN_S = 5.0
-_WEBGPU_VENDORS = frozenset({"NVIDIA", "INTEL", "AMD"})
 # VkPhysicalDeviceType values.
 VK_OTHER, VK_INTEGRATED_GPU, VK_DISCRETE_GPU, VK_VIRTUAL_GPU, VK_CPU = range(5)
 # Vulkan device names of software renderers, whatever device type their driver reports.
 _SOFTWARE_RENDERERS = ("llvmpipe", "lavapipe", "swiftshader", "software")
 NOT_INSTALLED = "Needs ONNX Runtime and OpenCV, which the Docker image includes; they aren't installed here"
-NO_ANSWER = f"The text detection check didn't answer; it is checked again in {round(CHECK_RETRY_S / 60)} minutes"
+NO_ANSWER = f"The text detection check didn't answer; it is checked again in {CHECK_RETRY_S / 60:g} minutes"
 _monotonic = time.monotonic
 _perf_counter = time.perf_counter
 
@@ -252,7 +252,8 @@ def _run_state_check() -> tuple[TextDetState, str]:
             text=True,
             timeout=CHECK_TIMEOUT_S,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.debug("Text detection check didn't answer: {}", exc)
         return TextDetState.UNKNOWN, NO_ANSWER
     if proc.returncode == 0:
         return TextDetState.AVAILABLE, ""
@@ -789,7 +790,10 @@ def _start(spec: HelperSpec, *, command: Callable[[HelperSpec], list[str]], pope
     Raises:
         HelperError: It couldn't be started, or its first line wasn't a ready line.
     """
-    stderr_file = tempfile.TemporaryFile(dir=scratch_dir())
+    try:
+        stderr_file = tempfile.TemporaryFile(dir=scratch_dir())
+    except OSError as exc:
+        raise HelperStartError(f"couldn't make its temporary file: {exc}", plain=NOT_SPAWNED) from exc
     try:
         proc = popen(command(spec), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr_file, env=spec.env,
                      start_new_session=True)  # fmt: skip
@@ -863,6 +867,10 @@ class _GpuState:
     selftest: dict[str, Any] | None = None
     selftest_reason: str = ""
     sync_logged: bool = False
+
+    def on_cpu_now(self) -> bool:
+        """Whether its requests are read on the CPU: a CPU verdict, or waiting out a failure."""
+        return self.verdict == "cpu" or _monotonic() < self.retry_at
 
 
 class TextDetectorPool:
@@ -999,7 +1007,7 @@ class TextDetectorPool:
         self._raise_if_closed()
         if key != CPU_KEY:
             # Before the lock: a probe due again takes seconds, which this device's other workers needn't wait for.
-            vulkan = self._vulkan_info() if gpu in _WEBGPU_VENDORS else None
+            vulkan = self._vulkan_info() if gpu in WEBGPU_VENDORS else None
             # The device's state is read inside its lock: a second worker reading it while the first is still in the
             # self-test would act on a stale "GPU allowed" and start a second, un-self-tested GPU helper.
             with self._locks.hold(key):
@@ -1035,7 +1043,7 @@ class TextDetectorPool:
         """What a worker's text detection runs on now: ``webgpu``, ``cpu``, or None while its device has no verdict
         and isn't waiting out a failure (its next request tries the GPU).
 
-        The app itself only logs it; this is how the tests read it.
+        Only the tests read it; the app reads :meth:`device_status`.
         """
         key = device_key(gpu, gpu_device_path)
         if key == CPU_KEY:
@@ -1044,7 +1052,7 @@ class TextDetectorPool:
             state = self._gpus.get(key)
             if state is None:
                 return None
-            if state.verdict == "cpu" or _monotonic() < state.retry_at:
+            if state.on_cpu_now():
                 return "cpu"
             return state.verdict
 
@@ -1058,7 +1066,7 @@ class TextDetectorPool:
         with self._guard:
             rows = []
             for key, state in sorted(self._gpus.items()):
-                on_cpu = state.verdict == "cpu" or _monotonic() < state.retry_at
+                on_cpu = state.on_cpu_now()
                 backend = "cpu" if on_cpu else state.verdict or "untested"
                 rows.append({"key": key, "backend": backend, "reason": state.cpu_reason if on_cpu else ""})
             return rows
@@ -1117,8 +1125,8 @@ class TextDetectorPool:
         on whether it has Vulkan); None: try it."""
         with self._guard:
             state = self._gpus.setdefault(key, _GpuState())
-            verdict, retry_at = state.verdict, state.retry_at
-        if verdict == "cpu" or _monotonic() < retry_at:
+            verdict, on_cpu_now = state.verdict, state.on_cpu_now()
+        if on_cpu_now:
             return self._cpu_reason(key)
         if verdict is None:
             if vulkan is None:
