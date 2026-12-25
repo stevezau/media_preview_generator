@@ -1321,6 +1321,7 @@ def _lookup_ids(ids: MediaIds, servers: _ItemServers) -> MediaIds:
 
 
 def _enabled_types(settings: GlobalMarkersSettings, ids: MediaIds) -> frozenset[MarkerType]:
+    """The types detection decides for a file. A preview is never one: it comes only from the user's own edit."""
     types = set()
     if settings.detect_credits:
         types.add(MarkerType.CREDITS)
@@ -1408,8 +1409,7 @@ def _readable_end_ms(rec: FileRecord, ctx: PipelineContext) -> int | None:
 
 def _log_fitted(rec: FileRecord, fitted: FittedCandidates, end_ms: int, ctx: PipelineContext) -> None:
     """Say, once a file a job, what a cut-short file's end did to its candidates: a warning for a credits marker skipped
-    and another for one shortened (both when one of each happened), and a debug line, every time, for a preview
-    marker."""
+    and another for one shortened (both when one of each happened)."""
     credits_dropped = [c for c in fitted.dropped if c.type is MarkerType.CREDITS]
     credits_trimmed = [c for c in fitted.trimmed if c.type is MarkerType.CREDITS]
     texts = []
@@ -1425,14 +1425,6 @@ def _log_fitted(rec: FileRecord, fitted: FittedCandidates, end_ms: int, ctx: Pip
         if text not in logged:
             logged.add(text)
             write_line(titled(display_name(rec.canonical_path), text), "WARNING")
-    previews = [c for c in (*fitted.dropped, *fitted.trimmed) if c.type is MarkerType.PREVIEW]
-    if previews:
-        logger.debug(
-            "{}: {} preview marker(s) past the end of the file (it can be read to {}) dropped or shortened",
-            display_name(rec.canonical_path),
-            len(previews),
-            clock(end_ms),
-        )
 
 
 def _decide(

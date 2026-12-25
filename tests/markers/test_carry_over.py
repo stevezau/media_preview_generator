@@ -147,10 +147,10 @@ class TestCarryOver:
         out = co.carry_over(decisions, DUR, lambda wanted: {T.INTRO: _previous(T.INTRO, INTRO)})
         assert out == decisions
 
-    def test_a_carried_preview_overlapping_the_files_own_credits_is_not_carried(self):
-        credits = _decided(T.CREDITS, 1_330_000, 1_400_000, ("credits_text",), reason="single source (credits_text)")
-        decisions = _decisions(credits=credits, preview=_none(T.PREVIEW))
-        out = co.carry_over(decisions, DUR, lambda wanted: {T.PREVIEW: _previous(T.PREVIEW, (1_380_000, 1_417_000))})
+    def test_carried_credits_overlapping_the_users_own_preview_are_not_carried(self):
+        preview = _decided(T.PREVIEW, 1_380_000, 1_417_000, ("user",), reason="set by you")
+        decisions = _decisions(credits=_none(T.CREDITS), preview=preview)
+        out = co.carry_over(decisions, DUR, lambda wanted: {T.CREDITS: _previous(T.CREDITS, (1_330_000, 1_400_000))})
         assert out == decisions
 
     def test_when_it_cant_be_told_now_what_was_carried_stays(self):

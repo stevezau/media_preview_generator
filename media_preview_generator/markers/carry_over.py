@@ -60,12 +60,12 @@ CARRIED_OVER = "carried_over"
 CARRIED_OVER_REASON = "carried over from the file it replaced (same length)"
 MAX_LENGTH_CHANGE_MS = REPLACED_LENGTH_TOLERANCE_MS
 _START_SEGMENTS = (MarkerType.INTRO, MarkerType.RECAP)
-# Types that must not overlap once both are decided (decide's cross-type checks), with how far they may.
+# Per type detection decides, the type it must not overlap once both are decided (decide's cross-type checks) and how
+# far it may. A preview comes only from the user, so it is never carried; the user's own still bounds the credits.
 _PAIRED = {
     MarkerType.INTRO: (MarkerType.RECAP, INTRO_RECAP_MAX_OVERLAP_MS),
     MarkerType.RECAP: (MarkerType.INTRO, INTRO_RECAP_MAX_OVERLAP_MS),
     MarkerType.CREDITS: (MarkerType.PREVIEW, PREVIEW_CREDITS_MAX_OVERLAP_MS),
-    MarkerType.PREVIEW: (MarkerType.CREDITS, PREVIEW_CREDITS_MAX_OVERLAP_MS),
 }
 # ``decided_by`` entries that aren't a source the user can turn off: the user's own marker, and a carried one.
 _ALWAYS_ON = frozenset({Source.USER.value, CARRIED_OVER})

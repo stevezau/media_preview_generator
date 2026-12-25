@@ -1112,7 +1112,7 @@ Media Preview Generator detects where each file's intro and end credits are and 
 
 Plex: Skip Intro and Skip Credits buttons. The server needs Plex Pass, and so do viewers, or a Plex Home whose admin has it. Without it, Plex hides skip buttons altogether. Plex has no way for another app to add markers, so the app writes them into Plex's own database after you confirm once per server. That only works on the Plex machine, so either run the app there or run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) next to Plex.
 
-Jellyfin 10.11 or 12.0: Jellyfin has no intro detection of its own. It shows skip segments that a plugin provides ([Jellyfin docs](https://jellyfin.org/docs/general/server/metadata/media-segments/)), and this app's [Media Preview Bridge plugin](https://mediapreviewgenerator.dev/guides/#jellyfin-the-media-preview-bridge-plugin), the one trickplay uses, provides them. Viewers get Skip Intro and Skip Credits, plus Skip Recap and Skip Preview.
+Jellyfin 10.11 or 12.0: Jellyfin has no intro detection of its own. It shows skip segments that a plugin provides ([Jellyfin docs](https://jellyfin.org/docs/general/server/metadata/media-segments/)), and this app's [Media Preview Bridge plugin](https://mediapreviewgenerator.dev/guides/#jellyfin-the-media-preview-bridge-plugin), the one trickplay uses, provides them. Viewers get Skip Intro and Skip Credits, plus Skip Recap, and Skip Preview for a preview you add in the Inspector.
 
 Emby 4.9, 4.10 or 4.11: Skip Intro, and Skip Credits through Emby's Up Next prompt. It works through this app's [Media Preview Bridge for Emby plugin](https://mediapreviewgenerator.dev/guides/#emby-the-media-preview-bridge-for-emby-plugin). Skip Intro also needs Emby Premiere. The credits prompt doesn't. Emby before 4.11.0.14 has no credits end, so skipping credits goes to the end of the file, past any scene after the credits. On 4.11.0.14 or newer the plugin sends the credits end too, so a scene after the credits stays.
 
@@ -2779,7 +2779,8 @@ read its length.
   straight away. It publishes nothing.
 - Your marker wins over **Keep Plex's** and **Keep Emby's**. The server's row says so, and the Inspector says it before you
   save.
-- Recap and preview markers a job decided stay editable in Adjust. Only Jellyfin shows them. On Emby before 4.11.0.14, an
+- Recap markers a job decided, and preview markers you added, stay editable in Adjust. A preview marker comes only from
+  your own edit: detection never makes one. Only Jellyfin shows recaps and previews. On Emby before 4.11.0.14, an
   edited credits end is accepted, but Emby's Skip Credits always skips to the end of the file, and the message after saving
   says so.
 
@@ -2884,8 +2885,8 @@ them. Setup Health shows a row for it (see [Setup Health](https://mediapreviewge
 
 Jellyfin has no core API for markers. The **Media Preview Bridge** plugin, the same one used for trickplay, also handles
 markers. The Processing tab's status block shows whether it's installed, its version, and an **Install** / **Update** button
-that works like the trickplay install. Markers show as Skip Intro, Skip Credits, Skip Recap or Skip Preview, depending on what
-was decided.
+that works like the trickplay install. Markers show as Skip Intro, Skip Credits or Skip Recap, depending on what
+was decided, and as Skip Preview for a preview you added in the Inspector.
 
 ### Emby: the Media Preview Bridge for Emby plugin
 

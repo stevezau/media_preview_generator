@@ -1389,7 +1389,8 @@ read its length.
   straight away. It publishes nothing.
 - Your marker wins over **Keep Plex's** and **Keep Emby's**. The server's row says so, and the Inspector says it before you
   save.
-- Recap and preview markers a job decided stay editable in Adjust. Only Jellyfin shows them. On Emby before 4.11.0.14, an
+- Recap markers a job decided, and preview markers you added, stay editable in Adjust. A preview marker comes only from
+  your own edit: detection never makes one. Only Jellyfin shows recaps and previews. On Emby before 4.11.0.14, an
   edited credits end is accepted, but Emby's Skip Credits always skips to the end of the file, and the message after saving
   says so.
 
@@ -1494,8 +1495,8 @@ them. Setup Health shows a row for it (see [Setup Health](guides/previews-readin
 
 Jellyfin has no core API for markers. The **Media Preview Bridge** plugin, the same one used for trickplay, also handles
 markers. The Processing tab's status block shows whether it's installed, its version, and an **Install** / **Update** button
-that works like the trickplay install. Markers show as Skip Intro, Skip Credits, Skip Recap or Skip Preview, depending on what
-was decided.
+that works like the trickplay install. Markers show as Skip Intro, Skip Credits or Skip Recap, depending on what
+was decided, and as Skip Preview for a preview you added in the Inspector.
 
 ### Emby: the Media Preview Bridge for Emby plugin
 
