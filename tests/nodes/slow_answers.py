@@ -150,8 +150,8 @@ def headers_dripping_server(
                     if not chunk:
                         return
                     received += chunk
-                pad = b"a" * max(1, round(drip_s / gap_s) - 40)
-                head = b"HTTP/1.1 200 OK\r\nX-Pad: " + pad + b"\r\nContent-Type: application/json\r\n"
+                start, end = b"HTTP/1.1 200 OK\r\nX-Pad: ", b"\r\nContent-Type: application/json\r\n"
+                head = start + b"a" * max(1, round(drip_s / gap_s) - len(start) - len(end)) + end
                 drips = dripped is None or answered[0] < dripped
                 answered[0] += 1
                 if drips:

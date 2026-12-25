@@ -26,6 +26,7 @@ from loguru import logger
 
 # Every interface: the app on another machine is the whole point.
 DEFAULT_HOST = "0.0.0.0"  # nosec B104
+# nodes.protocol.DEFAULT_PORT, written out: the package is imported only after logging is set up.
 DEFAULT_PORT = 9494
 # The node's own default (nodes.server.wsgi.DEFAULT_THREADS): an app's workers send a few dozen requests at once, and
 # with fewer threads they wait in a queue rather than for Plex's database.

@@ -131,6 +131,22 @@ if (-not (Test-Path (Join-Path $Source "PlexDbNode.exe"))) { throw "$Source has 
 $HadTask = (Test-Path (Join-Path $InstallDir $TaskMarker)) -or
     [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
 
+# Another program on the port would answer in the node's place. Asked before anything is stopped, so a node of ours
+# listening there doesn't count: it is stopped further down.
+$taken = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+    ForEach-Object { Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue } |
+    Where-Object { $_.ProcessName -notlike "PlexDbNode*" } |
+    Select-Object -First 1
+if ($taken) {
+    throw "Port $Port is already in use by $($taken.ProcessName), so nothing was changed. Run this again with " +
+        "-Port and a free port."
+}
+# The node's own rules for a key, asked before the running node is stopped: a refused key changes nothing.
+if ($env:NODE_KEY -and $env:NODE_KEY.Trim()) {
+    & (Join-Path $Source "PlexDbNode-debug.exe") --config-dir $NodeDir --store-key
+    if ($LASTEXITCODE) { throw "Couldn't keep NODE_KEY as the node's key (see above), so nothing was changed." }
+}
+
 # A running copy holds its files open; stop it before replacing them. The task's copy runs with this user's full
 # administrator rights when the user has them (Windows applies UAC only to signed-in sessions), so a normal window
 # can't stop it directly; Task Scheduler stops it for the task's own user.
@@ -258,14 +274,26 @@ if (-not $up) {
     throw "The node didn't answer on $healthUrl; see $(Join-Path $NodeDir 'logs\node.log').$why"
 }
 
+if (-not $key -and (Test-Path $identityFile)) {
+    $key = (Get-Content -Raw $identityFile | ConvertFrom-Json).key
+}
+# Any program can answer /v1/health. Only this node takes this key and names the id in its node.json.
+$nodeId = (Get-Content -Raw $identityFile | ConvertFrom-Json).id
+$answered = $null
+try {
+    $headers = @{ Authorization = "Bearer $key"; "X-MPG-Node-Protocol" = "1" }
+    $answered = (Invoke-RestMethod -Uri "http://127.0.0.1:$Port/v1/info" -Headers $headers -TimeoutSec 10).node.id
+} catch { }
+if ($answered -ne $nodeId) {
+    throw "Something else answers on port $Port, so the node isn't reachable there. Stop that program, or run " +
+        "this again with -Port and a free port."
+}
+
 $address = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
     Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
     Select-Object -First 1 -ExpandProperty IPAddress
 if (-not $address) { $address = $env:COMPUTERNAME }
 
-if (-not $key -and (Test-Path $identityFile)) {
-    $key = (Get-Content -Raw $identityFile | ConvertFrom-Json).key
-}
 
 ""
 if ($BootTask) {

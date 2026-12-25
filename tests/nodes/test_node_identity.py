@@ -14,11 +14,7 @@ from loguru import logger
 
 from media_preview_generator.nodes.server import identity, nodelog
 
-
-@pytest.fixture(autouse=True)
-def _clean_env(monkeypatch):
-    for name in ("NODE_KEY", "AGENT_TOKEN", "NODE_NAME", "CONFIG_DIR"):
-        monkeypatch.delenv(name, raising=False)
+pytestmark = pytest.mark.usefixtures("clean_node_env")
 
 
 @pytest.fixture

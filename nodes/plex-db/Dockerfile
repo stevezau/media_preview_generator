@@ -79,7 +79,7 @@ EXPOSE 9494
 # let a read-back and the Edit tab's checks overlap without a second process touching the database; waitress reads
 # each request whole before a thread takes it, so half-sent requests can't hold them (nodes/server/wsgi.py).
 # No --port: the node reads NODE_PORT (or AGENT_PORT) itself, after their FILE__ files (Docker secrets) have a say.
-CMD ["python", "-m", "media_preview_generator.nodes.server.wsgi", "--threads", "8"]
+CMD ["python", "-m", "media_preview_generator.nodes.server.wsgi"]
 
 # It asks where the node listens: with --network host, NODE_HOST may be one address only. Waitress takes :: as IPv6
 # only, so that one is asked on ::1. Each setting is read as the node reads it: its FILE__ file first.

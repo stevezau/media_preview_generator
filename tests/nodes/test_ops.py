@@ -6,7 +6,6 @@ import json
 import os
 import tarfile
 import threading
-import time
 
 import numpy as np
 import pytest
@@ -91,7 +90,14 @@ class TestPreviewFrames:
 
     @pytest.mark.parametrize(
         ("kind", "expected"),
-        [(FALLBACK_CODEC, protocol.KIND_CODEC_NOT_SUPPORTED), (FALLBACK_HWACCEL, protocol.KIND_GPU_FAILED)],
+        [
+            (FALLBACK_CODEC, protocol.KIND_CODEC_NOT_SUPPORTED),
+            (FALLBACK_HWACCEL, protocol.KIND_GPU_FAILED),
+            (generator.FALLBACK_SIGNAL, protocol.KIND_GPU_FAILED),
+            (generator.FALLBACK_STALL, protocol.KIND_CODEC_NOT_SUPPORTED),
+            (generator.FALLBACK_IO_ERROR, protocol.KIND_CODEC_NOT_SUPPORTED),
+            (generator.FALLBACK_STOPPED_PART_WAY, protocol.KIND_CODEC_NOT_SUPPORTED),
+        ],
     )
     def test_a_gpu_hand_off_keeps_its_kind(self, ctx, monkeypatch, kind, expected):
         def fake(*args, **kwargs):
@@ -101,6 +107,15 @@ class TestPreviewFrames:
         with pytest.raises(OpError) as raised:
             ops.preview_frames(ctx, NODE_PATH, self.PARAMS)
         assert raised.value.kind == expected and raised.value.extra == {"fallback_kind": kind}
+
+    def test_a_task_without_a_gpu_never_blames_one(self, tmp_path, monkeypatch):
+        def fake(*args, **kwargs):
+            raise CodecNotSupportedError("GPU processing failed", kind=FALLBACK_HWACCEL)
+
+        monkeypatch.setattr(generator, "generate_images", fake)
+        with pytest.raises(OpError) as raised:
+            ops.preview_frames(FakeTaskContext(str(tmp_path)), NODE_PATH, self.PARAMS)
+        assert raised.value.kind == protocol.KIND_CODEC_NOT_SUPPORTED
 
     def test_cancellation_is_a_cancelled_task(self, ctx, monkeypatch):
         def fake(*args, **kwargs):
@@ -459,57 +474,41 @@ class TestCredits:
         assert ctx.progress_calls[-1]["phase"] == "Reading credits…"
         assert ctx.progress_calls[-1]["fallbacks"] == ["text detection ran on the CPU"]
 
-    @pytest.mark.parametrize(
-        ("sent", "expected"), [({"online_starts_s": [2250.5, 2346.6]}, [2250.5, 2346.6]), ({}, [])]
-    )
-    def test_the_online_credits_start_is_handed_on(self, ctx, monkeypatch, sent, expected):
-        seen = {}
+    @pytest.fixture
+    def find_credits_kwargs(self, monkeypatch):
+        """What ``find_credits`` was called with, filled by the call."""
+        seen: dict = {}
         monkeypatch.setattr(textdet_helper, "get_textdet_pool", _Pool)
         monkeypatch.setattr(
             detector,
             "find_credits",
             lambda path, **kwargs: seen.update(kwargs) or detector.CreditsTextResult(None, None, (), (), ()),
         )
-        ops.credits_find(ctx, NODE_PATH, {**self.PARAMS, **sent})
-        assert seen["online_starts_s"] == expected
+        return seen
 
     @pytest.mark.parametrize(
-        ("sent", "expected"),
-        [({"server_sections_s": [[2100.0, 2160.0], [2300.0, None]]}, [(2100.0, 2160.0), (2300.0, None)]), ({}, [])],
+        ("sent", "name", "expected"),
+        [
+            ({"online_starts_s": [2250.5, 2346.6]}, "online_starts_s", [2250.5, 2346.6]),
+            ({}, "online_starts_s", []),
+            (
+                {"server_sections_s": [[2100.0, 2160.0], [2300.0, None]]},
+                "server_sections_s",
+                [(2100.0, 2160.0), (2300.0, None)],
+            ),
+            ({}, "server_sections_s", []),
+            ({"original_title": "PREZIDENTKA"}, "original_title", "PREZIDENTKA"),
+            ({}, "original_title", None),
+        ],
+        ids=["online", "no-online", "sections", "no-sections", "title", "no-title"],
     )
-    def test_the_servers_credits_sections_are_handed_on(self, ctx, monkeypatch, sent, expected):
-        seen = {}
-        monkeypatch.setattr(textdet_helper, "get_textdet_pool", _Pool)
-        monkeypatch.setattr(
-            detector,
-            "find_credits",
-            lambda path, **kwargs: seen.update(kwargs) or detector.CreditsTextResult(None, None, (), (), ()),
-        )
+    def test_a_parameter_is_handed_on(self, ctx, find_credits_kwargs, sent, name, expected):
         ops.credits_find(ctx, NODE_PATH, {**self.PARAMS, **sent})
-        assert seen["server_sections_s"] == expected
+        assert find_credits_kwargs[name] == expected
 
-    @pytest.mark.parametrize(("sent", "expected"), [({"original_title": "PREZIDENTKA"}, "PREZIDENTKA"), ({}, None)])
-    def test_the_films_original_title_is_handed_on(self, ctx, monkeypatch, sent, expected):
-        seen = {}
-        monkeypatch.setattr(textdet_helper, "get_textdet_pool", _Pool)
-        monkeypatch.setattr(
-            detector,
-            "find_credits",
-            lambda path, **kwargs: seen.update(kwargs) or detector.CreditsTextResult(None, None, (), (), ()),
-        )
-        ops.credits_find(ctx, NODE_PATH, {**self.PARAMS, **sent})
-        assert seen["original_title"] == expected
-
-    def test_no_card_reading_asked_passes_no_reader(self, ctx, monkeypatch):
-        seen = {}
-        monkeypatch.setattr(textdet_helper, "get_textdet_pool", _Pool)
-        monkeypatch.setattr(
-            detector,
-            "find_credits",
-            lambda path, **kw: seen.update(kw) or detector.CreditsTextResult(None, None, (), (), ()),
-        )
+    def test_no_card_reading_asked_passes_no_reader(self, ctx, find_credits_kwargs):
         ops.credits_find(ctx, NODE_PATH, {**self.PARAMS, "read_text": False})
-        assert seen["read_text"] is None
+        assert find_credits_kwargs["read_text"] is None
 
     @pytest.mark.parametrize(
         ("error", "kind", "extra"),
@@ -561,21 +560,16 @@ class TestCredits:
         assert raised.value.extra.get("fallback_kind") == fallback_kind
 
     def test_two_cpu_tasks_on_a_node_detect_text_side_by_side(self, tmp_path, monkeypatch):
-        # A node process: no saved settings, a fresh process pool whose helpers are faked to take a second each.
+        # A node process: no saved settings, a fresh process pool whose helpers are faked.
         from media_preview_generator.web import settings_manager
 
         monkeypatch.setattr(settings_manager, "peek_settings_manager", lambda: None)
         monkeypatch.setattr(textdet_helper, "_pool", None)
-        lock = threading.Lock()
-        inside = {"now": 0, "most": 0}
+        # Each helper waits for the other: run one at a time, the barrier breaks and both tasks report it.
+        both_inside = threading.Barrier(2, timeout=5)
 
         def on_helper(self, key, planes, spec, accept=None, read=False):
-            with lock:
-                inside["now"] += 1
-                inside["most"] = max(inside["most"], inside["now"])
-            time.sleep(1.0)
-            with lock:
-                inside["now"] -= 1
+            both_inside.wait()
             return [() for _ in range(len(planes))]
 
         def find_credits(path, *, detect_boxes, **_kwargs):
@@ -590,7 +584,7 @@ class TestCredits:
         def run() -> None:
             try:
                 ops.credits_find(FakeTaskContext(str(tmp_path), None), NODE_PATH, params)
-            except BaseException as exc:  # noqa: BLE001 - reported by the assert below
+            except BaseException as exc:  # reported by the assert below
                 errors.append(exc)
 
         threads = [threading.Thread(target=run) for _ in range(2)]
@@ -604,7 +598,6 @@ class TestCredits:
                 textdet_helper._pool.close_all()
 
         assert errors == []
-        assert inside["most"] == 2, f"text detection ran {inside['most']} at a time for two CPU tasks"
         assert ops._cpu_credits_running == 0 and ops._cpu_credits_cap() == 2
 
     def test_a_gpu_workers_task_isnt_counted_against_the_cpu_cap(self, ctx, monkeypatch):

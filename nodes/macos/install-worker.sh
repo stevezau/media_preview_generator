@@ -207,16 +207,6 @@ tag_commit() {
     echo "${BASH_REMATCH[1]}"
 }
 
-# The variables version 5.4.0 reads for the models its fetch script writes into $models_dir: that release's script has
-# no --print-env. Delete this table when the first release with --print-env is the minimum version.
-# models_env_5_4_0 <script name>: fails for a script 5.4.0 didn't have.
-models_env_5_4_0() {
-    [[ "$1" == fetch_textdet_model.py ]] || return 1
-    echo "MEDIA_PREVIEW_TEXTDET_MODEL=$models_dir/ch_PP-OCRv4_det_infer.onnx"
-    echo "MEDIA_PREVIEW_TEXTREC_MODEL=$models_dir/latin_PP-OCRv5_rec_mobile.onnx"
-    echo "MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR=$models_dir"
-}
-
 mkdir -p "$install_dir"
 chmod 700 "$install_dir"
 mkdir -p "$mamba_dir/bin" "$config_dir" "$temp_dir" "$models_dir" "$log_dir" "$ffmpeg_root"
@@ -444,14 +434,9 @@ echo "Checking the Intro & Credits and voice activity models."
 model_env=()
 for name in fetch_textdet_model.py fetch_voice_model.py; do
     script="$src_dir/source/scripts/$name"
-    if [[ ! -f "$script" ]]; then
-        echo "Skipped $name: version $version doesn't have it."
-        continue
-    fi
     # The scripts keep a model already there with the pinned size and sha256, and download the rest.
     "$py" -I "$script" --out "$models_dir" >/dev/null || fail "Couldn't download the models with $name."
-    lines="$("$py" -I "$script" --out "$models_dir" --print-env 2>/dev/null)" \
-        || lines="$(models_env_5_4_0 "$name")" \
+    lines="$("$py" -I "$script" --out "$models_dir" --print-env)" \
         || fail "Couldn't work out where version $version looks for the models of $name."
     while IFS= read -r line; do
         [[ -z "$line" ]] || model_env+=("$line")

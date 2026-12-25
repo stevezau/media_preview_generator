@@ -22,10 +22,18 @@ from ..markers.readiness import CRITICAL, RECOMMENDED
 from ..markers.readiness import _row as readiness_row
 from . import protocol
 from .registry import (
+    ACCESS_EMPTY,
+    ACCESS_OK,
+    ACCESS_PROBLEM_RECHECK_S,
+    ACCESS_SKIPPED,
+    ACCESS_UNMAPPED,
+    ACCESS_UNREADABLE,
+    HEALTH_INTERVAL_S,
     OFFLINE_NOT_A_NODE,
     OFFLINE_RATE_LIMITED,
     OFFLINE_RESTARTING,
     OFFLINE_STUCK,
+    OFFLINE_UNREADABLE,
     STATE_ACCESS_PROBLEM,
     STATE_CONNECTING,
     STATE_DISABLED,
@@ -36,8 +44,11 @@ from .registry import (
     STATE_OFFLINE,
     STATE_TEMP_PROBLEM,
     STATE_UPDATE_NEEDED,
+    UPDATE_APP_BEHIND,
     NodeDetails,
     NodeView,
+    library_outcome,
+    minutes_text,
     no_id_reason,
 )
 
@@ -49,18 +60,19 @@ TAB_SETTINGS = "settings"
 # The Settings fields a Fix button focuses (``fix_field``): the node's address and its key.
 FIELD_URL = "url"
 FIELD_KEY = "key"
-# A row that is neither a problem nor a pass of the node (the Nodes page shows it as a note).
+# The severity of a row that is neither a problem nor a pass of the node (:func:`_note`).
 INFO = "info"
 WORKERS_URL = "/settings#section-workers"
 # Where this app's own path mappings and library checks live.
 SERVERS_URL = "/servers"
 # The docs section with the steps to update a node to this app's version.
-UPDATE_DOCS_URL = "https://github.com/stevezau/media_preview_generator/blob/main/docs/guides.md#updating-a-node"
+UPDATE_DOCS_URL = "https://mediapreviewgenerator.dev/guides/#updating-a-node"
 # The last Plex database check of each (address, key hash, saved node id), for the node list (cached_file_checks).
 _last_reports: dict[tuple[str, str, str], Any] = {}
 _last_reports_lock = threading.Lock()
 # The Linux Plex database node's image, still published under the Plex marker agent's name (nodes/plex-db/README.md).
 PLEX_DB_IMAGE = "ghcr.io/stevezau/plex-marker-agent"
+_HEALTH_CHECKS = f"The app checks every node every {HEALTH_INTERVAL_S:g} seconds."
 # Node-only row keys; the shared row builder doesn't know them.
 _NODE_KEYS = ("fix_tab", "fix_field", "suggestion", "help_url", "help_label", "docs_url")
 # An offline node that answered at its address: (row label, where the fix is). A restart ends by itself, and a node
@@ -98,6 +110,13 @@ def _row(
     return row
 
 
+def _note(check_id: str, label: str, *, explanation: str, **extra: Any) -> dict[str, Any]:
+    """A row that is neither a problem nor a pass: the Nodes page shows it on its own line, outside the buckets."""
+    row = _row(check_id, label, severity=INFO, ok=False, explanation=explanation, **extra)
+    row["informational"] = True
+    return row
+
+
 def _section(section_id: str, title: str, checks: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not checks:
         return None
@@ -117,17 +136,19 @@ def _connection(
 ) -> list[dict[str, Any]]:
     view = details.view
     if view.state == STATE_DISABLED:
-        row = _row(
-            "node_disabled",
-            "Turned off: no work is sent",
-            severity=INFO,
-            ok=False,
-            explanation="Nothing is checked or sent to it until you turn it on.",
-        )
-        # Neither a problem nor a pass: one neutral note, not an "All good" bucket around "is turned off".
-        row["informational"] = True
-        return [row]
-    reachable = view.state not in (STATE_OFFLINE, STATE_CONNECTING)
+        return [
+            _note(
+                "node_disabled",
+                "Turned off: no work is sent",
+                explanation="Nothing is checked or sent to it until you turn it on.",
+            )
+        ]
+    if view.state == STATE_CONNECTING:
+        # Its first check since it was added, edited or turned on, or since this app started: nothing has failed yet.
+        return [
+            _note("node_checking", "Checking the node", explanation="No work is sent to it until the check is done.")
+        ]
+    reachable = view.state != STATE_OFFLINE
     answered = _ANSWERED_OFFLINE.get(view.cause) if view.state == STATE_OFFLINE else None
     if answered is not None:
         # It answered at this address, so the address is right: "Check the address" would send the user astray.
@@ -138,7 +159,7 @@ def _connection(
                 label.format(name=view.name),
                 severity=CRITICAL,
                 ok=False,
-                explanation="The app checks every node every 30 seconds.",
+                explanation=_HEALTH_CHECKS,
                 reason=view.reason,
                 fix_where=fix_where,
             )
@@ -147,6 +168,8 @@ def _connection(
         label = f"{view.name} answers"
     elif view.cause == OFFLINE_NOT_A_NODE:
         label = f"Something else answers at {view.name}'s address"
+    elif view.cause == OFFLINE_UNREADABLE:
+        label = f"This app can't read {view.name}'s answer"
     else:
         label = f"{view.name} isn't answering"
     rows = [
@@ -155,7 +178,7 @@ def _connection(
             label,
             severity=CRITICAL,
             ok=reachable,
-            explanation="The app checks every node every 30 seconds.",
+            explanation=_HEALTH_CHECKS,
             reason=None if reachable else view.reason,
             fix_tab=TAB_SETTINGS,
             fix_label="Check the address",
@@ -196,13 +219,13 @@ def _connection(
             )
         )
         return rows
-    from ..markers.publishers.plex_remote import MIN_AGENT_VERSION, agent_older_than
+    from ..markers.publishers.plex_remote import MIN_AGENT_VERSION
 
     # A saved id means a node that gives one answered here before: an older release that gives none is refused.
     rolled_back = view.legacy and bool(node_uid)
     version_ok = view.state != STATE_UPDATE_NEEDED and not rolled_back
-    # A worker node ahead of this app is matched by updating this app, so nothing points at the node's machine.
-    app_behind = not version_ok and protocol.ROLE_WORKER in view.roles and agent_older_than(app_version, view.version)
+    # A node ahead of this app is matched by updating this app, so nothing points at the node's machine.
+    app_behind = not version_ok and view.cause == UPDATE_APP_BEHIND
     # The registry holds a worker to this app's exact version, a Plex database node only to a minimum one.
     worker = protocol.ROLE_WORKER in view.roles or not view.roles
     if worker:
@@ -293,7 +316,8 @@ def _media_access(details: NodeDetails) -> list[dict[str, Any]]:
                 f"{view.name} couldn't see files it was sent",
                 severity=CRITICAL,
                 ok=False,
-                explanation="Its workers are paused until a Test access, or the check every 5 minutes, passes.",
+                explanation="Its workers are paused until a Test access, or the check every "
+                f"{minutes_text(ACCESS_PROBLEM_RECHECK_S)}, passes.",
                 reason=view.reason,
                 fix_tab=TAB_MEDIA,
                 fix_label="Test access",
@@ -315,12 +339,19 @@ def _media_access(details: NodeDetails) -> list[dict[str, Any]]:
             )
         )
         return rows
+    # A result is one folder, so a library with two folders is counted once in each note.
     skipped: list[str] = []
+    unmapped: list[str] = []
     for index, lib in enumerate(result.get("libraries") or []):
         if not isinstance(lib, dict):
             continue
         label = f"{lib.get('server')} · {lib.get('library')}"
-        if not lib.get("checked") and lib.get("empty"):
+        outcome = library_outcome(lib)
+        if outcome in (ACCESS_SKIPPED, ACCESS_UNMAPPED):
+            noted = skipped if outcome == ACCESS_SKIPPED else unmapped
+            if label not in noted:
+                noted.append(label)
+        elif outcome == ACCESS_EMPTY:
             rows.append(
                 _row(
                     f"node_access_{index}",
@@ -331,59 +362,77 @@ def _media_access(details: NodeDetails) -> list[dict[str, Any]]:
                     "nothing to ask the node about.",
                 )
             )
-            continue
-        if not lib.get("checked"):
-            # Nothing was sampled: this app can't open the folder itself or timed out reading it, so the node was
-            # never asked. It isn't the node's problem, so all of them share one neutral line below. A result is one
-            # folder, so a library with two folders is counted once.
-            if label not in skipped:
-                skipped.append(label)
-            continue
-        ok = bool(lib.get("ok"))
-        missing = [f for f in lib.get("files") or [] if isinstance(f, dict) and not f.get("ok")]
-        reason = None
-        if not ok:
-            reason = lib.get("error") or (missing[0].get("message") if missing else None)
-        suggestion = lib.get("suggestion") if isinstance(lib.get("suggestion"), dict) else None
+        elif outcome == ACCESS_UNREADABLE:
+            rows.append(
+                _row(
+                    f"node_access_{index}",
+                    f"{label}: this app can't read one of its mapped folders",
+                    severity=CRITICAL,
+                    ok=False,
+                    explanation="Test access reads a few files in each mapped folder itself before it asks the node "
+                    "for them. Check that the mapping names the right folder and that this app can open it.",
+                    reason=lib.get("error"),
+                    fix_tab=TAB_MEDIA,
+                    fix_label="Open Media",
+                )
+            )
+        else:
+            rows.append(_sampled_library(f"node_access_{index}", label, lib, ok=outcome == ACCESS_OK))
+    if skipped:
+        # This app can't open the folder itself or timed out reading it, so the node was never asked.
+        count = len(skipped)
         rows.append(
-            _row(
-                f"node_access_{index}",
-                f"{label}: the node sees its files" if ok else f"{label}: the node can't see its files",
-                severity=CRITICAL,
-                ok=ok,
-                # The explanation is shown as HTML, so it stays literal; the folder, a media server's path that nobody
-                # escapes, goes in the tooltip, which the page escapes.
-                explanation="Test access checked a few files from this library through this node's folder mappings.",
-                tooltip=f"Checked {lib.get('checked', 0)} file(s) under {lib.get('app_root')}.",
-                current=suggestion.get("from") if suggestion else None,
-                recommended=suggestion.get("to") if suggestion else None,
-                reason=reason,
-                fix_tab=TAB_MEDIA,
-                fix_label="Use the suggested path" if suggestion else "Open Media",
-                suggestion={**suggestion, "app_root": lib.get("app_root")} if suggestion else None,
+            _note(
+                "node_access_skipped",
+                f"{count} {'library' if count == 1 else 'libraries'} skipped: this app can't open "
+                f"{'it' if count == 1 else 'them'}",
+                explanation="Test access needs a file this app sees to ask the node for, so these weren't tested. "
+                "That is about this app's own access to them, not the node: fix it on Servers.",
+                reason=", ".join(skipped),
+                help_url=SERVERS_URL,
+                help_label="Fix on Servers",
             )
         )
-    if skipped:
-        count = len(skipped)
-        row = _row(
-            "node_access_skipped",
-            f"{count} {'library' if count == 1 else 'libraries'} skipped: this app can't open "
-            f"{'it' if count == 1 else 'them'}",
-            severity=INFO,
-            ok=False,
-            explanation="Test access needs a file this app sees to ask the node for, so these weren't tested. That is "
-            "about this app's own access to them, not the node: fix it on Servers.",
-            reason=", ".join(skipped),
-            help_url=SERVERS_URL,
-            help_label="Fix on Servers",
+    if unmapped:
+        count = len(unmapped)
+        rows.append(
+            _note(
+                "node_access_unmapped",
+                f"{count} {'library is' if count == 1 else 'libraries are'} not mapped on this node",
+                explanation="This node is sent no files from a library it has no folder mapping for. Other workers "
+                "take them.",
+                reason=", ".join(unmapped),
+            )
         )
-        # A note, not a problem of the node: shown on its own line, outside the Must fix / Recommended buckets.
-        row["informational"] = True
-        rows.append(row)
     return rows
 
 
-def _members_using(node_id: str, groups: object, resource: str | None = None) -> int:
+def _sampled_library(check_id: str, label: str, lib: dict[str, Any], *, ok: bool) -> dict[str, Any]:
+    """The row of a library whose files the node was asked for; ``ok`` when it saw them all."""
+    missing = [f for f in lib.get("files") or [] if isinstance(f, dict) and not f.get("ok")]
+    reason = None
+    if not ok:
+        reason = lib.get("error") or (missing[0].get("message") if missing else None)
+    suggestion = lib.get("suggestion") if isinstance(lib.get("suggestion"), dict) else None
+    return _row(
+        check_id,
+        f"{label}: the node sees its files" if ok else f"{label}: the node can't see its files",
+        severity=CRITICAL,
+        ok=ok,
+        # The explanation is shown as HTML, so it stays literal; the folder, a media server's path that nobody
+        # escapes, goes in the tooltip, which the page escapes.
+        explanation="Test access checked a few files from this library through this node's folder mappings.",
+        tooltip=f"Checked {lib.get('checked', 0)} file(s) under {lib.get('app_root')}.",
+        current=suggestion.get("from") if suggestion else None,
+        recommended=suggestion.get("to") if suggestion else None,
+        reason=reason,
+        fix_tab=TAB_MEDIA,
+        fix_label="Use the suggested path" if suggestion else "Open Media",
+        suggestion={**suggestion, "app_root": lib.get("app_root")} if suggestion else None,
+    )
+
+
+def _members_using(node_id: str, groups: object, resource: str | None = None, device: str | None = None) -> int:
     if not isinstance(groups, list):
         return 0
     return sum(
@@ -394,11 +443,15 @@ def _members_using(node_id: str, groups: object, resource: str | None = None) ->
         if isinstance(member, dict)
         and member.get("node") == node_id
         and (resource is None or member.get("resource") == resource)
+        and (device is None or member.get("device") == device)
     )
 
 
 def _workers(details: NodeDetails, worker_groups: object) -> list[dict[str, Any]]:
+    from .server.info import GPU_RECHECK_S
+
     view = details.view
+    gpu_checks = f"The node tests each GPU when it starts, every {minutes_text(GPU_RECHECK_S)}, and after a GPU error."
     used = _members_using(view.id, worker_groups) > 0
     rows = [
         _row(
@@ -423,7 +476,7 @@ def _workers(details: NodeDetails, worker_groups: object) -> list[dict[str, Any]
                 f"{name} works" if ok else f"{name} failed its test",
                 severity=CRITICAL,
                 ok=ok,
-                explanation="The node tests each GPU when it starts, every 5 minutes, and after a GPU error.",
+                explanation=gpu_checks,
                 current=gpu.get("status") or "unknown",
                 recommended="ok",
                 reason=None if ok else _gpu_reason(errors.get(gpu.get("device"))),
@@ -431,17 +484,26 @@ def _workers(details: NodeDetails, worker_groups: object) -> list[dict[str, Any]
             )
         )
     explained = any(gpu.get("status") != "ok" for gpu in view.gpus)
-    if view.state == STATE_GPU_LOST and not explained:
-        # The GPU is gone from the node's list, or no detection has worked yet: no GPU row above says why its GPU
-        # workers are paused. A node used only for CPU work has none to pause.
-        paused = _members_using(view.id, worker_groups, resource="gpu") > 0
+    listed = {gpu.get("device") for gpu in view.gpus}
+    gone = [device for device in details.lost_gpus if device not in listed]
+    if view.state == STATE_GPU_LOST and (gone or not explained):
+        # A lost GPU is gone from the node's list, or no detection has worked yet: no GPU row above says why workers
+        # are paused. A node used only for CPU work has none to pause.
+        others_work = any(gpu.get("status") == "ok" and gpu.get("device") not in details.lost_gpus for gpu in view.gpus)
+        if others_work:
+            paused = any(_members_using(view.id, worker_groups, resource="gpu", device=device) for device in gone)
+            named = ", ".join(gone)
+            label = f"{view.name}'s workers on {named} are paused" if paused else f"{view.name} lost GPU {named}"
+        else:
+            paused = _members_using(view.id, worker_groups, resource="gpu") > 0
+            label = f"{view.name}'s GPU workers are paused" if paused else f"{view.name} can't use its GPU"
         rows.append(
             _row(
                 "node_gpu_lost",
-                f"{view.name}'s GPU workers are paused" if paused else f"{view.name} can't use its GPU",
+                label,
                 severity=CRITICAL,
                 ok=False,
-                explanation="The node tests each GPU when it starts, every 5 minutes, and after a GPU error.",
+                explanation=gpu_checks,
                 reason=view.reason,
                 fix_where=FIX_ON_NODE,
             )
@@ -648,6 +710,6 @@ def to_fix(envelope: dict[str, Any]) -> dict[str, int]:
                 continue
             if check.get("severity") == CRITICAL:
                 must_fix += 1
-            elif check.get("severity") == RECOMMENDED and check.get("dismissed") is not True:
+            elif check.get("severity") == RECOMMENDED:
                 recommended += 1
     return {"must_fix": must_fix, "recommended": recommended}
