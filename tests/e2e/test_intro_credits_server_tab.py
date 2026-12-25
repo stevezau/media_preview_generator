@@ -928,7 +928,10 @@ class TestEmbyTab:
         tooltip = _tooltip(can_show.locator(".info-icon"))
         assert tooltip == (
             "Emby before 4.11.0.14 has no credits end: Skip Credits skips to the end of the file, past any scene after "
-            "the credits. On 4.11.0.14 or newer, the newest plugin sends the credits end too."
+            "the credits."
+        )
+        assert "the newest plugin sends the credits end" in can_show.locator(".info-icon").get_attribute(
+            "data-explain-html"
         )
         authed_page.locator("#markersInstallPluginBtn").click()
         expect(block).to_contain_text("Emby is restarting", timeout=5000)

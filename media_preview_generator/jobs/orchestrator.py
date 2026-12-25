@@ -999,7 +999,7 @@ def _run_full_scan_multi_server(
         priority=priority,
         tracker_wait=tracker_wait,
         on_item_complete=on_item_complete,
-        library_name="All Libraries",
+        library_name="All libraries",
     )
 
 

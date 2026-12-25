@@ -57,15 +57,15 @@
 
     <p><strong>Emby:</strong></p>
     <ul>
-        <li><strong>API Key</strong>: create one under Emby Dashboard → Advanced → API Keys and paste it here. It is revocable and needs no password.</li>
-        <li><strong>Username + Password</strong> (default): sent once to get a session token. Only the token is stored. Use it when you can't open the Emby UI to make an API key.</li>
+        <li><strong>API key</strong>: create one under Emby Dashboard → Advanced → API Keys and paste it here. It is revocable and needs no password.</li>
+        <li><strong>Username and password</strong> (default): sent once to get a session token. Only the token is stored. Use it when you can't open the Emby UI to make an API key.</li>
     </ul>
 
     <p><strong>Jellyfin:</strong></p>
     <ul>
         <li><strong>Quick Connect</strong> (recommended): this app shows a code. Enter it on Jellyfin's Quick Connect screen on any signed-in device. No password is typed here.</li>
-        <li><strong>API Key</strong>: create one under Dashboard → API Keys. It is revocable and needs no password.</li>
-        <li><strong>Username + Password</strong>: sent once and exchanged for a token. Only the token is stored.</li>
+        <li><strong>API key</strong>: create one under Dashboard → API Keys. It is revocable and needs no password.</li>
+        <li><strong>Username and password</strong>: sent once and exchanged for a token. Only the token is stored.</li>
     </ul>
 </template>
 
@@ -74,21 +74,25 @@
     <p>By default this app retries 5 times, waiting 1, 2, 5, 15 and 60 minutes (1 h 23 min in total). Change this with <strong>Retry count</strong> and <strong>Initial retry delay</strong> under Settings, Processing options, Retry policy. When the retries run out, the job completes with warnings, or is marked failed if none of its files got a preview. To start over, trigger the source webhook again, for example with a Sonarr or Radarr rescan.</p>
 {% endset %}
 
-<template id="infoRetryChainJellyfinTpl">
+{# The retry ⓘ shows infoRetryChainTpl, then the paragraph of each server type that is waiting (app.js). #}
+<template id="infoRetryChainTpl">
     <p>A file in this job wasn't ready: it wasn't on disk yet, a server hadn't added it to its library, or it failed in a way that may clear. This app tries again.</p>
 {{ retrySchedule }}
-    <p>On Jellyfin, a new file is added after about 45 seconds plus fetching metadata and artwork and probing the video. That is usually 1 to 5 minutes, and 30 minutes or more while Jellyfin is busy with other tasks.</p>
-
-    <p>If every job on Jellyfin runs out of retries, the usual cause is Jellyfin's own <strong>Generate Trickplay Images</strong> scheduled task competing for CPU and database locks. The Setup Health card on the Servers page flags it and offers a Disable button, which is safe when the Media Preview Bridge plugin is installed.</p>
 </template>
 
-<template id="infoRetryChainPlexTpl">
-    <p>A file in this job wasn't ready: it wasn't on disk yet, it has chapter thumbnails to make and Plex hadn't listed it, or it failed in a way that may clear. This app tries again.</p>
-{{ retrySchedule }}
-    <p>Plex previews don't wait for a Plex scan. They're written from the file, and Plex shows them once it has scanned it. Chapter thumbnails are made after Plex lists the file, and this app sends Plex a scan of the folder.</p>
-    <p>A job sent by a Plex webhook can also wait for a Jellyfin server that keeps trickplay in its config folder, until Jellyfin adds the file.</p>
-
+<template id="infoRetryPlexTpl">
+    <p><strong>Plex</strong> previews don't wait for a Plex scan. They're written from the file, and Plex shows them once it has scanned it. Chapter thumbnails are made after Plex lists the file, and this app sends Plex a scan of the folder.</p>
     <p>If every job runs out of retries, check that the folder path maps to the file's location. For chapter thumbnails, check that <em>Settings → Library → Scan my library automatically</em> is on in Plex, and look at Plex's Activity panel for library tasks in progress.</p>
+</template>
+
+<template id="infoRetryEmbyTpl">
+    <p><strong>Emby</strong> has to add a new file to its library before this app can finish with it. This app asks Emby to scan the file.</p>
+    <p>If every job runs out of retries, check that an Emby library covers the file's folder and that the path mappings on the Servers page are right.</p>
+</template>
+
+<template id="infoRetryJellyfinTpl">
+    <p>On <strong>Jellyfin</strong>, a new file is added after about 45 seconds plus fetching metadata and artwork and probing the video. That is usually 1 to 5 minutes, and 30 minutes or more while Jellyfin is busy with other tasks.</p>
+    <p>If every job on Jellyfin runs out of retries, the usual cause is Jellyfin's own <strong>Generate Trickplay Images</strong> scheduled task competing for CPU and database locks. The Setup Health card on the Servers page flags it and offers a Disable button, which is safe when the Media Preview Bridge plugin is installed.</p>
 </template>
 
 <template id="infoThumbnailQualityTpl">

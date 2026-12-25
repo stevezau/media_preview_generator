@@ -20,7 +20,7 @@ let _manualSubmitting = false;
 const _MANUAL_KIND_HELP = {
     previews: 'Creates previews on every server that has these files.',
     intro_credits: 'Finds Intro & Credits markers on enabled servers that have these files.',
-    loudness: 'Analyzes audio loudness on Plex servers that have these files.',
+    loudness: 'Analyses audio loudness on Plex servers that have these files.',
     voice: 'Speech map for subtitle auto-sync, stored in Plex.',
 };
 
@@ -123,7 +123,7 @@ async function _populateManualServerScopePicker() {
         pickers.forEach((select, index) => {
             const chosen = select.value;
             select.replaceChildren(new Option(index ? 'All enabled servers' : 'All servers that have the file', ''));
-            servers.forEach(server => select.add(new Option(`${server.name} (${(server.type || '').toUpperCase()})`, server.id)));
+            servers.forEach(server => select.add(new Option(`${server.name} (${window.MPGShared.serverTypeName(server.type)})`, server.id)));
             if ([...select.options].some(option => option.value === chosen)) select.value = chosen;
         });
     } catch (error) {
@@ -146,7 +146,7 @@ function _manualKindIcon(kind) {
 function _manualServerBadges(servers) {
     const known = ['plex', 'emby', 'jellyfin'];
     return (servers || []).map(s =>
-        `<span class="ov-vtag ov-vtag-${known.includes(s.type) ? s.type : 'other'}" title="${escapeHtml((s.type || '').toUpperCase())}">${escapeHtml(s.name)}</span>`
+        `<span class="ov-vtag ov-vtag-${known.includes(s.type) ? s.type : 'other'}" title="${escapeHtml(window.MPGShared.serverTypeName(s.type))}">${escapeHtml(s.name)}</span>`
     ).join('');
 }
 
@@ -402,7 +402,7 @@ function showManualTriggerModal() {
     manualRenderChips();
     _showManualKindControls();
     _wireManualModal();
-    bootstrap.Modal.getOrCreateInstance(document.getElementById('manualTriggerModal')).show();
+    openModal(document.getElementById('manualTriggerModal'));
 }
 
 async function startManualJob() {

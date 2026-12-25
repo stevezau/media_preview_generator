@@ -72,18 +72,6 @@
         sections.forEach(function (section) { observer.observe(section); });
     }
 
-    function setupSecretToggles() {
-        document.querySelectorAll('[data-toggle-secret]').forEach(function (button) {
-            button.addEventListener('click', function () {
-                const input = button.parentElement.querySelector('input');
-                const reveal = input.type === 'password';
-                input.type = reveal ? 'text' : 'password';
-                button.querySelector('i').className = reveal ? 'bi bi-eye-slash' : 'bi bi-eye';
-                button.setAttribute('aria-pressed', String(reveal));
-            });
-        });
-    }
-
     const PRESET_DAYS = { all: [0, 1, 2, 3, 4, 5, 6], weekdays: [0, 1, 2, 3, 4], weekends: [5, 6] };
 
     // The pause windows are edited by schedules.js; this only draws their week and keeps the nav dot in step.
@@ -143,7 +131,6 @@
     document.addEventListener('DOMContentLoaded', function () {
         setupMobileSections();
         setupScrollSpy();
-        setupSecretToggles();
         setupPauseSchedule();
         const indicator = document.getElementById('saveStatusIndicator');
         if (indicator && !indicator.textContent.trim()) indicator.textContent = 'All changes saved';

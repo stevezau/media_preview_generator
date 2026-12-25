@@ -627,7 +627,7 @@
                     </div>
 
                     <!-- Processing: what this server receives. Intro & Credits and Loudness fill from
-                         markers_server_tab.js / loudness_server_tab.js. -->
+                         server_feature_tabs.js. -->
                     <div class="tab-pane fade" id="edit-tab-processing">
                         <nav class="processing-feature-nav sm-jump" aria-label="Processing features">
                             <a href="#processingPreviewsTitle" data-feature-jump>Previews</a>
@@ -713,7 +713,7 @@
                             </div></div>
                         </section>
 
-                        <!-- Loudness (Plex only): this server's switch. Filled by loudness_server_tab.js; its library choice is
+                        <!-- Loudness (Plex only): this server's switch. Filled by server_feature_tabs.js; its library choice is
                              the Libraries tab's Loudness column. -->
                         <section class="processing-feature sm-sec d-none" id="edit-tab-loudness" aria-labelledby="processingLoudnessTitle">
                             <h3 id="processingLoudnessTitle" class="sm-ph" tabindex="-1">Loudness <small>Plex only · CPU</small></h3>
@@ -737,7 +737,7 @@
                             </div></div>
                         </section>
 
-                        <!-- Voice activity (Plex only): this server's switch. Filled by voice_server_tab.js; its library choice is
+                        <!-- Voice activity (Plex only): this server's switch. Filled by server_feature_tabs.js; its library choice is
                              the Libraries tab's Voice column. -->
                         <section class="processing-feature sm-sec d-none" id="edit-tab-voice" aria-labelledby="processingVoiceTitle">
                             <h3 id="processingVoiceTitle" class="sm-ph" tabindex="-1">Voice activity <small>Plex only · CPU</small></h3>
@@ -894,7 +894,7 @@
 </template>
 <template id="infoEditPlexWebhookUrlTpl">
     <p>The default is the URL you're using now, which works when Plex and this app are on the same host. Change it if Plex is on another machine or behind a proxy. Your Plex server must be able to reach it, not just your browser.</p>
-    <p>Click <strong>Register with Plex</strong>. The webhook secret (set under <a href="/automation#section-webhooks-settings">Triggers &rarr; Settings</a>) is part of the registered URL. After you change the secret, click Register with Plex again.</p>
+    <p>Click <strong>Register with Plex</strong>. The webhook secret (set under <a href="/automation#section-webhooks-settings">Triggers &rarr; Settings</a>) is part of the registered URL. Saving a new secret updates the registered webhook by itself. Click <strong>Re-register with Plex</strong> if that failed, or after changing the access token while no webhook secret is set.</p>
 </template>
 <template id="infoEditChaptersNoteTpl">
     <p>Off by default. Runs as part of preview jobs for the libraries chosen for previews. Writes chapter images into Plex's database. Plex may keep showing older cached images.</p>
@@ -918,7 +918,6 @@
 <script src="{{ url_for('static', filename='js/plex-auth.js') }}"></script>
 <script src="{{ url_for('static', filename='js/plex_webhook_panel.js') }}"></script>
 <script src="{{ url_for('static', filename='js/servers.js') }}"></script>
+<script src="{{ url_for('static', filename='js/server_feature_tabs.js') }}"></script>
 <script src="{{ url_for('static', filename='js/markers_server_tab.js') }}"></script>
-<script src="{{ url_for('static', filename='js/loudness_server_tab.js') }}"></script>
-<script src="{{ url_for('static', filename='js/voice_server_tab.js') }}"></script>
 {% endblock %}

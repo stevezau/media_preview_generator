@@ -5310,14 +5310,14 @@ class TestGetPlexServersConnectionList:
         assert conn["protocol"] == "https"
         assert conn["ssl"] is True
 
-    def test_missing_token_returns_401(self, client):
+    def test_missing_token_returns_400(self, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
         sm.apply_changes(deletes=["plex_token"])
         resp = client.get("/api/plex/servers", headers=_api_headers())
 
-        assert resp.status_code == 401
+        assert resp.status_code == 400
         body = resp.get_json()
         assert body["servers"] == []
         assert "token" in body["error"].lower()

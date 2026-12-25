@@ -7,8 +7,9 @@ import pytest
 import requests
 from playwright.sync_api import Page, expect
 
-from ._helpers import open_add_server
+from ._helpers import expect_modal_shown, open_add_server, watch_modal_shown
 from ._mocks import _fulfill_json, mock_servers_list, mock_servers_refresh_libraries
+from .test_server_modal_redesign import _mock_api, _open_edit, _server, _tab
 
 pytestmark = pytest.mark.e2e
 
@@ -133,6 +134,36 @@ def test_refresh_libraries_says_which_new_libraries_are_off(authed_page: Page, a
     expect(authed_page.locator("#toastTitle")).to_have_text("A new library is off", timeout=5000)
     expect(authed_page.locator("#toastBody")).to_contain_text("Anime: turn on Previews")
     expect(authed_page.locator("#toastBody")).not_to_contain_text("Movies")
+
+
+def test_escape_closes_the_fix_plan_and_leaves_the_edit_server_dialog_open(authed_page: Page, app_url: str) -> None:
+    _mock_api(authed_page, [_server("jellyfin")])
+    _open_edit(authed_page, app_url, "jellyfin-1")
+    _tab(authed_page, "health")
+    watch_modal_shown(authed_page, "readinessFixPlanModal")
+    authed_page.locator("#editReadinessFixAllBtn").click()
+    expect_modal_shown(authed_page, "readinessFixPlanModal")
+
+    authed_page.keyboard.press("Escape")
+
+    expect(authed_page.locator("#readinessFixPlanModal")).to_be_hidden()
+    expect(authed_page.locator("#editServerModal")).to_be_visible()
+
+
+def test_an_expired_session_on_the_servers_page_goes_to_sign_in(authed_page: Page, app_url: str) -> None:
+    authed_page.route("**/api/servers", lambda route: _fulfill_json(route, {"error": "Authentication required"}, 401))
+
+    with authed_page.expect_request("**/login**"):
+        authed_page.goto(f"{app_url}/servers")
+
+
+def test_an_expired_session_in_the_worker_groups_panel_goes_to_sign_in(authed_page: Page, app_url: str) -> None:
+    authed_page.route(
+        "**/api/worker-groups", lambda route: _fulfill_json(route, {"error": "Authentication required"}, 401)
+    )
+
+    with authed_page.expect_request("**/login**"):
+        authed_page.goto(f"{app_url}/settings")
 
 
 class TestServersAPIIntegration:

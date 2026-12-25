@@ -795,7 +795,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const added = event.detail && event.detail.server;
         if (added && added.id) {
             chosenEjServerId = added.id;
-            chosenEjServerName = added.name || (t === 'emby' ? 'Emby' : 'Jellyfin');
+            chosenEjServerName = added.name || window.MPGShared.serverTypeName(t);
         }
         // Hide the Plex-specific config folder block on Step 3; the rest
         // (path mappings + exclude paths) is vendor-neutral.
@@ -917,9 +917,7 @@ document.addEventListener('DOMContentLoaded', function() {
     // Lists the account's servers with the token just signed in with. Without one (after a reload) the app uses the
     // saved token.
     async function getPlexServers() {
-        const response = await fetch('/api/plex/servers', { headers: plexToken ? { 'X-Plex-Token': plexToken } : {} });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(data.error || `The app answered with an error (HTTP ${response.status}).`);
+        const data = await apiGet('/api/plex/servers', plexToken ? { headers: { 'X-Plex-Token': plexToken } } : {});
         return data.servers || [];
     }
 
@@ -1334,18 +1332,10 @@ document.addEventListener('DOMContentLoaded', function() {
             return;
         }
         // Emby / Jellyfin: update the just-added server's record. /api/settings routes these keys to the Plex entry.
-        const response = await fetch(`/api/servers/${encodeURIComponent(chosenEjServerId)}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                path_mappings: setupCollectPathMappingRows(),
-                exclude_paths: setupCollectExcludePathRows(),
-            }),
+        await apiPatch(`/api/servers/${encodeURIComponent(chosenEjServerId)}`, {
+            path_mappings: setupCollectPathMappingRows(),
+            exclude_paths: setupCollectExcludePathRows(),
         });
-        if (!response.ok) {
-            const data = await response.json().catch(() => ({}));
-            throw new Error(data.error || `The app answered with an error (HTTP ${response.status}).`);
-        }
     }
 
     // Jobs check the Plex config folder again when they start and stop on a wrong one, so Next asks first. It is
@@ -1573,14 +1563,17 @@ document.addEventListener('DOMContentLoaded', function() {
             const requestedStep = Math.min(5, Math.max(1, Number(Object.keys(saved).length ? state.step : status.current_step) || 1));
 
             if (saved.chosenEjServerId && ['emby', 'jellyfin'].includes(saved.chosenVendor)) {
-                const response = await fetch(`/api/servers/${encodeURIComponent(saved.chosenEjServerId)}`);
+                let server = null;
+                try {
+                    server = await apiGet(`/api/servers/${encodeURIComponent(saved.chosenEjServerId)}`);
+                } catch (error) {
+                    console.warn('The server of the unfinished setup could not be read:', error);
+                }
                 if (restoreSequence !== navigationSequence) return;
-                if (!response.ok) {
+                if (!server) {
                     showSetupResumeMessage('The server from your previous setup is unavailable. Choose a server to continue.', true);
                     return;
                 }
-                const server = await response.json();
-                if (restoreSequence !== navigationSequence) return;
                 if (server.type !== saved.chosenVendor || server.id !== saved.chosenEjServerId) {
                     showSetupResumeMessage('Your saved setup doesn\'t match this server. Choose a server to continue.', true);
                     return;

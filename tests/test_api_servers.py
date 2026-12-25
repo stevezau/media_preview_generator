@@ -2537,7 +2537,7 @@ class TestPreviewsReadinessMarkerRows:
         monkeypatch.setattr("media_preview_generator.markers.inspect.server_status_payload", status_payload)
 
     def test_route_returns_the_marker_rows_and_none_of_them_are_info(self, client, auth_headers, monkeypatch):
-        """``servers.js _partitionChecks`` drops every ``info`` row — an info row here would never render."""
+        """``splitChecks`` (shared_ui.js) drops every ``info`` row — an info row here would never render."""
         self._seed_emby(self.MARKERS_ON)
         self._probe(
             monkeypatch,

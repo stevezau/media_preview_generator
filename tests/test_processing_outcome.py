@@ -290,6 +290,24 @@ class TestSourceGoneOutcomeMapping:
         assert outcome is ProcessingResult.SKIPPED_SOURCE_GONE
         assert outcome.value == "skipped_source_gone"
 
+    @pytest.mark.parametrize(
+        ("outcome", "expected"),
+        [
+            ({"generated": 2}, "2 generated"),
+            ({"skipped_bif_exists": 1}, "1 already existed"),
+            ({"skipped_not_indexed": 3}, "3 not indexed yet"),
+            ({"skipped_file_not_found": 1}, "1 not found"),
+            ({"failed": 4}, "4 failed"),
+            ({"no_media_parts": 1}, "1 no media parts"),
+            ({"failed": 1, "generated": 2, "skipped_bif_exists": 0}, "2 generated, 1 failed"),
+            ({r.value: 0 for r in ProcessingResult}, "no items processed"),
+        ],
+    )
+    def test_outcome_summary_words_each_outcome_that_happened(self, outcome, expected):
+        from media_preview_generator.jobs.orchestrator import _format_outcome_summary
+
+        assert _format_outcome_summary(outcome) == expected
+
     def test_outcome_summary_counts_files_gone_from_disk(self):
         from media_preview_generator.jobs.orchestrator import _format_outcome_summary
 

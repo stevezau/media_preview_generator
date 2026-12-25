@@ -241,11 +241,11 @@ class TestSchedule:
     def test_specific_time_posts_days_as_cron_and_summarises_them(self, overlay_page, app_url: str) -> None:
         page, writes = overlay_page
         _schedule_page(page, app_url)
-        expect(page.locator("#scheduleWhenSummary")).to_contain_text("Mon to Fri at 02:00")
+        expect(page.locator("#scheduleWhenSummary")).to_have_text("Weekdays at 02:00, app time")
         page.locator("#scheduleName").fill("Nightly")
         page.locator("#scheduleTime").fill("03:30")
         page.locator("#daySat").check()
-        expect(page.locator("#scheduleWhenSummary")).to_contain_text("Mon to Sat at 03:30")
+        expect(page.locator("#scheduleWhenSummary")).to_have_text("Mon, Tue, Wed, Thu, Fri, Sat at 03:30, app time")
         page.locator("#scheduleStopTime").fill("06:00")
         _segment(page, "schedulePriority", "High").click()
         page.locator("#scheduleSubmitBtn").click()
@@ -256,6 +256,19 @@ class TestSchedule:
         assert body["priority"] == 1
         assert body["enabled"] is True
         assert body["config"]["job_type"] == "full_library"
+
+    @pytest.mark.parametrize(
+        ("cron", "summary"),
+        [("0 2 * * 0,1,2,3,4", "Weekdays at 02:00, app time"), ("*/15 * * * *", "Cron */15 * * * *, app time")],
+    )
+    def test_a_custom_cron_is_read_back_in_words_when_it_has_them(
+        self, overlay_page, app_url: str, cron: str, summary: str
+    ) -> None:
+        page, _writes = overlay_page
+        _schedule_page(page, app_url)
+        page.locator("#scheduleTypeCron").check()
+        page.locator("#scheduleCronInput").fill(cron)
+        expect(page.locator("#scheduleWhenSummary")).to_have_text(summary)
 
     def test_interval_posts_minutes_and_drops_the_stop_time(self, overlay_page, app_url: str) -> None:
         page, writes = overlay_page

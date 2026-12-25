@@ -8,7 +8,15 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import _files_response, _job, _serve_jobs, open_job_from_row, show_queue
+from ._helpers import (
+    _files_response,
+    _job,
+    _serve_jobs,
+    expect_modal_shown,
+    open_job_from_row,
+    show_queue,
+    watch_modal_shown,
+)
 from ._mocks import (
     _fulfill_json,
     capture_posts,
@@ -99,6 +107,36 @@ class TestManualTriggerModal:
         dashboard_page.locator("#manualAddSelectedBtn").click()
         # Both picks land as chips.
         expect(dashboard_page.locator("#manualChips .manual-chip")).to_have_count(2)
+
+
+@pytest.mark.e2e
+class TestStackedDialogs:
+    def test_escape_closes_the_folder_picker_and_leaves_the_dialog_under_it(self, dashboard_page: Page) -> None:
+        watch_modal_shown(dashboard_page, "manualTriggerModal")
+        dashboard_page.get_by_role("button", name="Process a file or folder").click()
+        expect_modal_shown(dashboard_page, "manualTriggerModal")
+        watch_modal_shown(dashboard_page, "folderPickerModal")
+        dashboard_page.locator("#manualBrowseBtn").click()
+        expect_modal_shown(dashboard_page, "folderPickerModal")
+
+        dashboard_page.keyboard.press("Escape")
+
+        expect(dashboard_page.locator("#folderPickerModal")).to_be_hidden()
+        expect(dashboard_page.locator("#manualTriggerModal")).to_be_visible()
+        # The dialog underneath gets the keyboard back once the picker has finished closing.
+        expect(dashboard_page.locator("#manualTriggerModal")).to_be_focused()
+        dashboard_page.keyboard.press("Escape")
+        expect(dashboard_page.locator("#manualTriggerModal")).to_be_hidden()
+
+    def test_opening_a_dialog_twice_leaves_one_backdrop(self, dashboard_page: Page) -> None:
+        watch_modal_shown(dashboard_page, "newJobModal")
+        dashboard_page.evaluate("() => { showNewJobModal(); showNewJobModal(); }")
+        expect_modal_shown(dashboard_page, "newJobModal")
+
+        dashboard_page.locator("#newJobModal .btn-close").click()
+
+        expect(dashboard_page.locator("#newJobModal")).to_be_hidden()
+        expect(dashboard_page.locator(".modal-backdrop")).to_have_count(0)
 
 
 @pytest.fixture
@@ -332,11 +370,11 @@ class TestServerDropdownVendorBadges:
         authed_page.wait_for_load_state("domcontentloaded")
         authed_page.get_by_role("button", name="Process a file or folder").click()
         expect(authed_page.locator("#manualServerScope")).to_be_visible(timeout=2000)
-        expect(authed_page.locator("#manualServerScope")).to_contain_text("(JELLYFIN)")
+        expect(authed_page.locator("#manualServerScope")).to_contain_text("(Jellyfin)")
 
         option_texts = authed_page.locator("#manualServerScope option").all_text_contents()
         joined = " | ".join(option_texts)
-        assert "(PLEX)" in joined and "(JELLYFIN)" in joined, option_texts
+        assert "(Plex)" in joined and "(Jellyfin)" in joined, option_texts
 
 
 @pytest.mark.e2e

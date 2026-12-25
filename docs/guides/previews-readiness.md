@@ -56,7 +56,7 @@ Turning this app's chapter option off removes these checks and keeps the images 
 
 **Loudness measurements can be stored** (or **cannot be stored**) checks that this app can write measurements into Plex's database. It also checks that a movie or TV library is on in the **Loudness** column of the server's **Libraries** tab, and that a CPU worker group allows **Plex loudness** with hours outside the Pause schedule.
 
-**Plex also analyzes loudness** (or **Plex's own loudness analysis is off**, or **…is off in this app's libraries**) checks whether Plex repeats this app's work. The fix is **Turn off in this app's libraries** when Plex has other libraries, and **Set to Never** otherwise. [Plex loudness analysis](../plex-loudness-normalization.md#checking-the-results) explains both and when they are offered.
+**Plex also analyses loudness** (or **Plex's own loudness analysis is off**, or **…is off in this app's libraries**) checks whether Plex repeats this app's work. The fix is **Turn off in this app's libraries** when Plex has other libraries, and **Set to Never** otherwise. [Plex loudness analysis](../plex-loudness-normalization.md#checking-the-results) explains both and when they are offered.
 
 ---
 

@@ -39,6 +39,7 @@ from ..shutdown import is_shutting_down
 from ..sqlite_maintenance import add_missing_columns, ensure_incremental_autovacuum, reclaim_space
 from ..utils import get_config_dir, parse_utc, redact_secrets
 from .job_gate import format_wait_message
+from .job_sources import source_label
 
 # This module's clock, so a test can freeze it without freezing every other thread's.
 _monotonic = time.monotonic
@@ -476,6 +477,19 @@ class JobProgress:
         return asdict(self)
 
 
+def _waiting_server_types(publishers: list[dict]) -> list[str]:
+    """The server types with files still waiting for a retry, so the Dashboard can explain the wait for each."""
+    # Imported here: the processing package imports the vendor processors, which this module must not pull in.
+    from ..processing.retry_queue import publisher_retry_count
+
+    types = {
+        str(publisher.get("server_type") or "").lower()
+        for publisher in publishers
+        if isinstance(publisher, dict) and publisher_retry_count(publisher) > 0
+    }
+    return sorted(types - {""})
+
+
 @dataclass
 class Job:
     """Represents a processing job."""
@@ -552,6 +566,11 @@ class Job:
             "server_name": self.server_name,
             "server_type": self.server_type,
             "publishers": list(self.publishers or []),
+            "waiting_server_types": _waiting_server_types(self.publishers or []),
+            # A schedule's Previews job saves no source (the scheduler reads one as "not a whole-library scan").
+            "source_label": source_label(
+                (self.config or {}).get("source") or ("schedule" if self.parent_schedule_id else "")
+            ),
             "progress": chain_waiting_progress(self) or self.progress.to_dict(),
             "error": self.error,
             "config": self.config,
@@ -1027,7 +1046,7 @@ class JobManager:
             if job.status == JobStatus.RUNNING:
                 logger.warning(
                     "Job {} was still running when the app last shut down: marking it as failed. "
-                    "If auto-requeue-on-restart is enabled (Settings → Processing options → Restart recovery), it will be revived shortly; "
+                    "If Restart interrupted jobs is on (Settings → Processing options → Restart recovery), it starts again shortly; "
                     "otherwise re-run it from the Dashboard when you're ready.",
                     job.id,
                 )

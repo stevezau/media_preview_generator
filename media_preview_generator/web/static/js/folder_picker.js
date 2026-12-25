@@ -252,8 +252,6 @@
         _loadPath(initialPath || '/');
         _syncChrome();
         const modalEl = document.getElementById(MODAL_ID);
-        // Browse is often pressed inside another dialog, which would otherwise keep the keyboard.
-        _pauseUnderlyingFocusTraps(modalEl);
-        bootstrap.Modal.getOrCreateInstance(modalEl).show();
+        openModal(modalEl);
     };
 })();

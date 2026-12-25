@@ -23,8 +23,6 @@
         // Numbers each status check, so an answer to an older one is dropped.
         statusSeq: 0,
         statusFailed: false,
-        // Library id → the Intro & Credits switch as the user last left it; empty until they flip one.
-        libraryChoices: new Map(),
         // Library id → default_selected from the status check (null until it answers).
         statusDefaults: null,
         pendingConfirmation: null,
@@ -211,7 +209,7 @@
         const detectionTip = infoIcon(
             'Whether Plex finds intros and credits itself.',
             '<p>The setting is in Plex settings → Library → <em>Generate intro / credits video markers</em>.</p>'
-                + '<p>When on, Plex can analyze a file again and replace this app\'s markers. "When Plex has its own markers" below '
+                + '<p>When on, Plex can analyse a file again and replace this app\'s markers. "When Plex has its own markers" below '
                 + 'decides what happens then.</p>',
         );
         if (detectionOn === true) {
@@ -284,7 +282,8 @@
             rows.push(kvRow('Can show', 'Intro · credits'));
         } else {
             rows.push(kvRow('Can show', 'Intro · credits start'
-                + infoIcon('Emby before 4.11.0.14 has no credits end: Skip Credits skips to the end of the file, past any scene after the credits. On 4.11.0.14 or newer, the newest plugin sends the credits end too.')));
+                + infoIcon('Emby before 4.11.0.14 has no credits end: Skip Credits skips to the end of the file, past any scene after the credits.',
+                    '<p>On Emby 4.11.0.14 or newer, the newest plugin sends the credits end too.</p>')));
         }
         // Only a confirmed "no key": null (Emby couldn't be asked, or has no such route) shows nothing.
         if (details.intro_skip_registered === false) {
@@ -413,7 +412,7 @@
         else if (vendor === 'jellyfin') block.innerHTML = renderJellyfinStatus(status);
         else if (vendor === 'emby') block.innerHTML = renderEmbyStatus(status);
         else block.innerHTML = warningLine(status.capability || {});
-        if (typeof window._initBootstrapTooltips === 'function') window._initBootstrapTooltips($('#edit-tab-markers'));
+        window._initBootstrapTooltips($('#edit-tab-markers'));
     }
 
     function renderStatusError() {
@@ -452,7 +451,7 @@
             tab.statusDefaults = new Map(data.libraries
                 .filter((lib) => typeof lib.default_selected === 'boolean')
                 .map((lib) => [String(lib.id), lib.default_selected]));
-            if (!librariesTouched()) renderLibraryColumn();
+            if (!column.touched()) renderLibraryColumn();
         }
     }
 
@@ -497,68 +496,33 @@
 
     // ---------- libraries ------------------------------------------------------
 
-    function libraryDomId(libraryId) {
-        return `markersLib-${String(libraryId).replace(/[^A-Za-z0-9_-]/g, '_')}`;
-    }
-
-    function librariesTouched() {
-        return tab.libraryChoices.size > 0;
-    }
-
-    function selectedByDefault(id, name, kind) {
+    function selectedByDefault(row) {
+        const id = String(row.dataset.libId);
         if (tab.statusDefaults && tab.statusDefaults.has(id)) return tab.statusDefaults.get(id);
-        return !(SPORTS_NAME_RE.test(name || '') || ['sport', 'sports'].includes(String(kind || '').toLowerCase()));
+        const kind = String(row.dataset.libKind || '').toLowerCase();
+        return !(SPORTS_NAME_RE.test(row.dataset.libName || '') || ['sport', 'sports'].includes(kind));
     }
 
     // Mirrors markers.settings.library_allowed: a Plex Photo library never gets markers.
-    function supportsMarkers(kind) {
-        return String(kind || '').toLowerCase() !== 'photo';
+    function supportsMarkers(row) {
+        return String(row.dataset.libKind || '').toLowerCase() !== 'photo';
     }
+
+    const column = window.MPGShared.libraryColumn({
+        key: 'markers',
+        label: 'Intro & Credits',
+        supported: supportsMarkers,
+        onByDefault: selectedByDefault,
+        isOn: () => !!tab.server && !!$('#markersEnabled')?.checked,
+    });
 
     // Shows the Libraries tab's Intro & Credits column only while this server's switch is on.
     function syncLibraryColumn() {
-        const on = !!tab.server && !!($('#markersEnabled') || {}).checked;
-        $$('#editLibraryTable .markers-lib-col').forEach((el) => el.classList.toggle('d-none', !on));
+        column.sync();
     }
 
-    // Fills the Intro & Credits cell of every row servers.js rendered. A switch the user flipped keeps its state
-    // across a re-render (Refresh libraries); every other one shows the stored choice, or the default when none.
     function renderLibraryColumn() {
-        const stored = storedMarkers(tab.server).library_ids;
-        const chosen = Array.isArray(stored) ? stored.map(String) : null;
-        $$('#editLibraryList tr[data-lib-id]').forEach((row) => {
-            const cell = row.querySelector('.markers-lib-cell');
-            if (!cell) return;
-            const id = String(row.dataset.libId);
-            if (!supportsMarkers(row.dataset.libKind)) {
-                cell.innerHTML = '<span class="small text-muted" title="Intro & Credits supports movie and TV libraries only">Not supported</span>';
-                return;
-            }
-            const byDefault = selectedByDefault(id, row.dataset.libName, row.dataset.libKind);
-            const checked = tab.libraryChoices.has(id)
-                ? tab.libraryChoices.get(id)
-                : (chosen === null ? byDefault : chosen.includes(id));
-            const label = `Intro & Credits for ${row.dataset.libName || id}`;
-            cell.innerHTML = `<div class="form-check form-switch edit-lib-switch">`
-                + `<input type="checkbox" role="switch" class="form-check-input markers-lib-toggle" id="${escapeHtml(libraryDomId(id))}" data-id="${escapeHtml(id)}" data-default="${byDefault ? '1' : '0'}" aria-label="${escapeHtml(label)}"${checked ? ' checked' : ''}>`
-                + '</div>';
-        });
-        syncLibraryColumn();
-    }
-
-    function readLibraryIds(server) {
-        const stored = storedMarkers(server).library_ids;
-        const unsupported = new Set($$('#editLibraryList tr[data-lib-id]')
-            .filter((row) => !supportsMarkers(row.dataset.libKind))
-            .map((row) => String(row.dataset.libId)));
-        const storedIds = Array.isArray(stored) ? stored.map(String).filter((id) => !unsupported.has(id)) : null;
-        const toggles = $$('#editLibraryList .markers-lib-toggle');
-        // Untouched switches keep the stored choice exactly (an explicit list equal to the defaults stays a list).
-        if (!librariesTouched() || !toggles.length) return storedIds;
-        const ticked = toggles.filter((el) => el.checked).map((el) => el.dataset.id);
-        const defaults = toggles.filter((el) => el.dataset.default === '1').map((el) => el.dataset.id);
-        const sameAsDefault = ticked.length === defaults.length && ticked.every((id) => defaults.includes(id));
-        return sameAsDefault ? null : ticked;
+        column.render(storedMarkers(tab.server).library_ids);
     }
 
     // ---------- public surface for servers.js ------------------------------------
@@ -567,7 +531,7 @@
         tab.server = server;
         tab.status = null;
         tab.statusFailed = false;
-        tab.libraryChoices = new Map();
+        column.forget();
         tab.statusDefaults = null;
         tab.loadSeq += 1;
         const markers = storedMarkers(server);
@@ -613,7 +577,7 @@
         if (!tab.server || !server || tab.server.id !== server.id) return { ...storedMarkers(server) };
         const out = {
             enabled: !!($('#markersEnabled') || {}).checked,
-            library_ids: readLibraryIds(server),
+            library_ids: column.read(storedMarkers(server).library_ids),
         };
         if (isPlex(server)) {
             const picked = document.querySelector('input[name="markersPlexRedetect"]:checked');
@@ -693,8 +657,7 @@
         tab.pendingConfirmation = new Promise((resolve) => {
             let accepted = false;
             const okBtn = $('#markersPlexConfirmOk');
-            const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
-            _pauseUnderlyingFocusTraps(modalEl);
+            let modal = null;
             const onOk = () => {
                 accepted = true;
                 if (target) target._markersConfirmedAt = new Date().toISOString();
@@ -721,7 +684,7 @@
             modalEl.addEventListener('hidden.bs.modal', onHidden);
             // Stacked over the Edit dialog: this modal and (once shown) its backdrop sit above it.
             modalEl.style.zIndex = '1065';
-            modal.show();
+            modal = openModal(modalEl);
         });
         return tab.pendingConfirmation;
     }
@@ -748,21 +711,7 @@
                 if (tab.server && markersNeedsPlexConfirmation(tab.server)) confirmPlexMarkers(tab.server);
             });
         }
-        const list = $('#editLibraryList');
-        if (list) {
-            list.addEventListener('change', (event) => {
-                const el = event.target;
-                if (el.classList.contains('markers-lib-toggle')) tab.libraryChoices.set(el.dataset.id, el.checked);
-            });
-        }
-        const pointer = $('#markersLibrariesPointer');
-        if (pointer) {
-            pointer.addEventListener('click', (event) => {
-                if (!event.target.closest('.markers-libraries-link')) return;
-                event.preventDefault();
-                window.MPGShared.activateSection('edit-tab-libraries');
-            });
-        }
+        column.wire();
         const block = $('#markersStatusBlock');
         if (block) {
             block.addEventListener('click', (event) => {

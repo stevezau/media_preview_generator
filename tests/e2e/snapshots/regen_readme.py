@@ -552,6 +552,8 @@ def _install_api_stubs(ctx: BrowserContext, current_version: str) -> None:
                     "latest_version": current_version,
                     "update_available": False,
                     "install_type": "docker",
+                    "label": f"v{current_version.lstrip('v')}",
+                    "state": "current",
                 }
             ),
         )

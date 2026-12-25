@@ -83,7 +83,7 @@ WAITING = "loudness_waiting"
 # A trailer or other extra, as Plex lists it (``plex_db.PLEX_TYPE_EXTRA``), or by its path (``external_ids.is_extra``)
 # when Plex doesn't list the file: Plex reads no loudness for one, as markers check none.
 SKIPPED = "loudness_skipped"
-EXTRAS_NOT_ANALYSED = "Extras aren't analyzed for loudness"
+EXTRAS_NOT_ANALYSED = "Extras aren't analysed for loudness"
 OUTCOME_KEYS = (
     WRITTEN,
     UP_TO_DATE,
@@ -772,10 +772,10 @@ class _ServerRun:
         if self.waiting:
             return server_row(self.cfg, WAITING, "; ".join(self.waiting))
         if self.written:
-            done = [f"{self.written} stream(s)"] + (["item marked analyzed"] if self.marked else []) + self.skipped
+            done = [f"{self.written} stream(s)"] + (["item marked analysed"] if self.marked else []) + self.skipped
             return server_row(self.cfg, WRITTEN, ", ".join(done))
         if self.marked:
-            first = "Item marked analyzed" if self.skipped else "Existing loudness reused; item marked analyzed"
+            first = "Item marked analysed" if self.skipped else "Existing loudness reused; item marked analysed"
             return server_row(self.cfg, UP_TO_DATE, ", ".join([first, *self.skipped]))
         return server_row(self.cfg, UP_TO_DATE, ", ".join(self.skipped))
 

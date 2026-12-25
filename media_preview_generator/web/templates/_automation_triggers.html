@@ -1,4 +1,3 @@
-<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/automation_triggers.css') }}">
 
         {% include "_settings_load_error.html" %}
 
@@ -31,7 +30,7 @@
                         <a href="#section-webhooks-custom" class="btn btn-sm btn-outline-secondary">Use the Custom webhook <i class="bi bi-arrow-right ms-1"></i></a>
                     </div>
                     <div class="decision-row" id="trigger-plex">
-                        <span class="tile" aria-hidden="true"><i class="bi bi-play-circle-fill" style="color:#e5a00d"></i></span>
+                        <span class="tile" aria-hidden="true"><i class="bi bi-play-circle-fill"></i></span>
                         <div class="decision-scenario">
                             <div class="decision-title">You add media manually to <strong>Plex</strong> (drag &amp; drop, Plex import, etc.)</div>
                             <div class="decision-desc">Plex only. Register the Plex Direct webhook from this app.</div>
@@ -39,7 +38,7 @@
                         <a href="/servers" class="btn btn-sm btn-outline-secondary">Servers &rarr; Edit Plex &rarr; Webhook &amp; Scanner <i class="bi bi-arrow-right ms-1"></i></a>
                     </div>
                     <div class="decision-row" id="trigger-emby">
-                        <span class="tile" aria-hidden="true"><i class="bi bi-hdd-network-fill" style="color:#52b54b"></i></span>
+                        <span class="tile" aria-hidden="true"><i class="bi bi-hdd-network-fill"></i></span>
                         <div class="decision-scenario">
                             <div class="decision-title">You add media manually to <strong>Emby</strong></div>
                             <div class="decision-desc">Emby Premiere has built-in webhooks.</div>
@@ -47,7 +46,7 @@
                         <a href="/servers" class="btn btn-sm btn-outline-secondary">Servers &rarr; Edit Emby &rarr; Webhook &amp; Scanner <i class="bi bi-arrow-right ms-1"></i></a>
                     </div>
                     <div class="decision-row" id="trigger-jellyfin">
-                        <span class="tile" aria-hidden="true"><i class="bi bi-collection-play-fill" style="color:#aa5cc3"></i></span>
+                        <span class="tile" aria-hidden="true"><i class="bi bi-collection-play-fill"></i></span>
                         <div class="decision-scenario">
                             <div class="decision-title">You add media manually to <strong>Jellyfin</strong></div>
                             <div class="decision-desc">Install the official <strong>Webhook</strong> plugin.</div>
@@ -304,15 +303,15 @@
                 </div>
 
                 <template id="infoBatchDelayTpl">
-                    <p>The default wait before new files are processed. A URL's <code>delay</code> parameter overrides it, from 1 to 3600 seconds.
+                    <p>A URL's <code>delay</code> parameter overrides it, from 1 to 3600 seconds.
                     Append <code>?delay=30</code> to a bare URL, or <code>&amp;delay=30</code> to a URL that already has a <code>?</code>, such as one with a token or <code>server_id</code>.</p>
 
                     <p>The wait gives the server time to index the file. Without it, the first attempt often fails because the server hasn't added the file yet, and has to be retried.</p>
 
-                    <p>The Radarr, Sonarr, Sportarr, Custom and Plex URLs batch imports from the same app and server selection.
+                    <p>The Radarr, Sonarr, Sportarr, Custom and older <code>/api/webhooks/plex</code> URLs batch imports from the same app and server selection.
                     Each new file restarts the timer, so a season import is processed together. A batch is ready at most ten minutes after its first file.
                     A longer delay extends that limit to the longest delay in the batch, up to one hour, so files that join near the limit can wait less than their full delay.
-                    The <code>/incoming</code> URL and a server's own webhook URL (Servers, Edit, Webhook &amp; Scanner) keep a separate timer for each file version.</p>
+                    The <code>/incoming</code> URL and a server's own webhook URL (Servers, Edit, Webhook &amp; Scanner, which Register with Plex uses) keep a separate timer for each file version.</p>
 
                     <ul>
                         <li><strong>10 to 30 s</strong>: fast, but processing can start before the server has indexed the file.</li>
@@ -320,7 +319,7 @@
                         <li><strong>120 to 300 s</strong>: for very large libraries, slow disks or network-mounted media. Previews appear several minutes after a Sonarr or Radarr import.</li>
                     </ul>
 
-                    <p>Processing still honors pause and worker availability. The delay does not change the wait between retries.</p>
+                    <p>Processing still honours pause and worker availability. The delay does not change the wait between retries.</p>
                 </template>
 
                 <div class="set col">
@@ -333,13 +332,13 @@
     <p>Used by Sonarr/Radarr/Emby/Jellyfin/Custom webhooks and embedded in the Plex Direct webhook URL
         (Servers &rarr; your Plex card &rarr; Webhook &amp; Scanner).</p>
     <p>Without a secret, senders use the access token. <strong>Remove secret</strong> goes back to that.</p>
-    <p>Changing the secret re-registers any Plex Direct webhook at once. Update the other senders yourself.</p>
+    <p>Saving a new secret updates registered Plex webhooks by itself. Click <strong>Re-register with Plex</strong> on the Plex server's card if that failed, or after changing the access token while no webhook secret is set. Update the other senders yourself.</p>
 </template>
                     </div>
                     <div class="r" data-no-autosave>
                         <div class="input-group">
                             <input type="password" class="form-control" id="webhookSecret" placeholder="Optional" disabled>
-                            <button class="btn btn-outline-secondary" type="button" id="webhookSecretToggle" onclick="setSecretShown(this, this.getAttribute('aria-pressed') !== 'true')" aria-pressed="false" aria-label="Show or hide secret" title="Show or hide secret">
+                            <button class="btn btn-outline-secondary" type="button" id="webhookSecretToggle" data-toggle-secret aria-pressed="false" aria-label="Show or hide secret" title="Show or hide secret">
                                 <i class="bi bi-eye"></i>
                             </button>
                         </div>
@@ -356,7 +355,7 @@
                 </div>
 
                 <p class="help mb-0 pt-3">
-                    Retry and queue settings are in <a href="{{ url_for('main.settings') }}#section-processing">Settings &rarr; Processing</a>.
+                    Retry and queue settings are in <a href="{{ url_for('main.settings') }}#section-processing">Settings &rarr; Processing options</a>.
                 </p>
             </div>
         </div>
@@ -398,14 +397,13 @@ async function _populateWebhookServerPicker() {
     var sel = document.getElementById('webhookServerScope');
     if (!sel) return;
     try {
-        var resp = await fetch('/api/servers');
-        var data = await resp.json();
+        var data = await apiGet('/api/servers');
         var servers = (data.servers || []).filter(function(s) { return s.enabled !== false; });
         sel.innerHTML = '<option value="">All servers that have the file</option>';
         servers.forEach(function(s) {
             var opt = document.createElement('option');
             opt.value = s.id;
-            opt.textContent = s.name + ' (' + ((s.type || '') + '').toUpperCase() + ')';
+            opt.textContent = s.name + ' (' + window.MPGShared.serverTypeName(s.type) + ')';
             sel.appendChild(opt);
         });
         sel.addEventListener('change', function() {

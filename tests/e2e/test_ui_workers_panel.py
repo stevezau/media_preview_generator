@@ -110,7 +110,7 @@ class TestWorkerCardPhaseRendering:
                 const speed = card.querySelector('[data-speed]');
                 return {
                     percentText: percent ? percent.textContent : null,
-                    speedDisplay: speed ? speed.parentElement.style.display : null,
+                    speedShown: speed ? speed.parentElement.checkVisibility() : null,
                 };
             }
             """
@@ -123,9 +123,7 @@ class TestWorkerCardPhaseRendering:
             f"as 'worker is hung' (commit 933a26d) — this rendering distinguishes the two."
         )
         # Speed chip is hidden during pre-FFmpeg phase (no meaningful value).
-        assert result["speedDisplay"] == "none", (
-            f"Speed chip must be hidden during pre-FFmpeg phase; got display={result['speedDisplay']!r}"
-        )
+        assert result["speedShown"] is False, "Speed chip must be hidden during pre-FFmpeg phase"
 
     def test_ffmpeg_started_phase_shows_percent_and_speed_normally(self, authed_page: Page, app_url: str) -> None:
         """Mirror test for the contract floor: when FFmpeg HAS started,
@@ -156,7 +154,7 @@ class TestWorkerCardPhaseRendering:
                 return {
                     percentText: percent ? percent.textContent : null,
                     speedText: speed ? speed.textContent : null,
-                    speedDisplay: speed ? speed.parentElement.style.display : null,
+                    speedShown: speed ? speed.parentElement.checkVisibility() : null,
                 };
             }
             """
@@ -167,9 +165,7 @@ class TestWorkerCardPhaseRendering:
             f"FFmpeg-started worker must show percent (NOT phase); got {result['percentText']!r}"
         )
         assert result["speedText"] == "5.2x", f"FFmpeg-started worker must show speed; got {result['speedText']!r}"
-        assert result["speedDisplay"] != "none", (
-            f"Speed chip must be visible during FFmpeg phase; got display={result['speedDisplay']!r}"
-        )
+        assert result["speedShown"] is True, "Speed chip must be visible during FFmpeg phase"
 
     def test_an_unknown_speed_shows_a_dash_not_zero(self, authed_page: Page, app_url: str) -> None:
         """A running file whose speed isn't known yet showed "0.0x" and "-", which read as a stalled worker."""
@@ -304,8 +300,8 @@ class TestChapterWorkerProgress:
                     stage: card.querySelector('[data-chapter-stage]').textContent,
                     width: card.querySelector('[data-progress]').style.width,
                     accessibleValue: card.querySelector('[data-progress-wrap]').getAttribute('aria-valuenow'),
-                    speedHidden: card.querySelector('[data-speed]').parentElement.style.display === 'none',
-                    etaHidden: card.querySelector('[data-eta]').parentElement.style.display === 'none',
+                    speedHidden: !card.querySelector('[data-speed]').parentElement.checkVisibility(),
+                    etaHidden: !card.querySelector('[data-eta]').parentElement.checkVisibility(),
                     cpuIcon: card.querySelector('[data-icon]').classList.contains('bi-cpu'),
                     fits: metrics.scrollWidth <= metrics.clientWidth,
                 };
@@ -358,14 +354,14 @@ class TestChapterWorkerProgress:
                     value: card.querySelector('[data-progress-wrap]').getAttribute('aria-valuenow'),
                     percent: card.querySelector('[data-percent]').textContent,
                     stage: card.querySelector('[data-chapter-stage]').textContent,
-                    speedHidden: card.querySelector('[data-speed]').parentElement.style.display === 'none',
+                    speedHidden: !card.querySelector('[data-speed]').parentElement.checkVisibility(),
                 };
                 Object.assign(worker, {chapter_progress: null, current_phase: '', progress_percent: 12.5});
                 window.updateWorkerStatuses([worker]);
                 return {...first,
                     videoPercent: card.querySelector('[data-percent]').textContent,
                     videoAnimated: card.querySelector('[data-progress]').classList.contains('progress-bar-animated'),
-                    videoSpeedVisible: card.querySelector('[data-speed]').parentElement.style.display !== 'none',
+                    videoSpeedVisible: card.querySelector('[data-speed]').parentElement.checkVisibility(),
                 };
             }""",
             stage,

@@ -34,25 +34,25 @@ _PLEX_LOUDNESS_JOB = PlexNativeJob(
     never_body=(
         "Sets Plex's server-wide <em>Analyze audio tracks for loudness</em> to Never (Plex Settings → Library). "
         "Plex stops creating loudness measurements in every library, including music and unselected movie and TV "
-        "libraries. This app analyzes only its chosen movie and TV libraries and respects your exclusions. "
+        "libraries. This app analyses only its chosen movie and TV libraries and respects your exclusions. "
         "Keep Plex's analysis on if you need it for those other files, music loudness leveling or smart transitions. "
         "Existing measurements remain available. You can restore Plex's schedule in Plex Settings → Library."
     ),
     library_body=(
         "Turns off Plex's <em>Enable Loudness Analysis</em> in {titles} (Library settings → Advanced). "
-        "Plex keeps analyzing every other library. Existing measurements, this app's included, "
+        "Plex keeps analysing every other library. Existing measurements, this app's included, "
         "stay in use for playback leveling. You can turn it back on in each library's settings."
     ),
     label_off="Plex's own loudness analysis is off",
     label_off_in_libraries="Plex's own loudness analysis is off in this app's libraries",
-    label_on="Plex also analyzes loudness",
+    label_on="Plex also analyses loudness",
     tooltip=(
         "Plex's server-wide Analyze audio tracks for loudness setting, or its per-library Enable "
         "Loudness Analysis switch in this app's libraries."
     ),
     explanation=(
         "<p>Plex's <em>Analyze audio tracks for loudness</em> schedule applies server-wide, including music. "
-        "For video libraries with Plex's <em>Enable Loudness Analysis</em> on, Plex analyzes the same files "
+        "For video libraries with Plex's <em>Enable Loudness Analysis</em> on, Plex analyses the same files "
         "this app does.</p>"
         "<p>Either setting stops that repeat work. Never stops Plex's analysis everywhere, so music loudness "
         "leveling and smart transitions lose new measurements. Turning off <em>Enable Loudness Analysis</em> "
@@ -60,10 +60,10 @@ _PLEX_LOUDNESS_JOB = PlexNativeJob(
         "Existing measurements stay available either way.</p>"
     ),
     reason_everywhere=(
-        "Plex also analyzes loudness on its own schedule, repeating this app's work on the Plex machine's CPU."
+        "Plex also analyses loudness on its own schedule, repeating this app's work on the Plex machine's CPU."
     ),
     reason_in=(
-        "Plex also analyzes loudness on its own schedule in {where}, repeating this app's work on the "
+        "Plex also analyses loudness on its own schedule in {where}, repeating this app's work on the "
         "Plex machine's CPU."
     ),
     stored_noun="loudness measurements",
@@ -134,7 +134,7 @@ def loudness_readiness_section(
         noun="loudness analysis",
         job_name="Plex loudness",
         column="Loudness",
-        libraries_tooltip="The movie and TV libraries this app analyzes loudness for.",
+        libraries_tooltip="The movie and TV libraries this app analyses loudness for.",
     )
     # A stored block that can't be read selects nothing: the first row says why, so don't blame the libraries.
     if block_valid:

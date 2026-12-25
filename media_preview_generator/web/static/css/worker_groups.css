@@ -112,7 +112,7 @@
 .dashboard-layout .worker-card-metrics [data-percent] { flex:1; min-width:0; white-space:normal; overflow-wrap:anywhere; font-size:13px; font-weight:600; color:var(--bs-body-color); }
 .dashboard-layout .worker-card-metrics [data-chapter-stage] { order:-1; flex-basis:100%; }
 .dashboard-layout .worker-card-metrics [data-percent].text-truncate { font-size:13px; font-weight:400; color:var(--muted); }
-.dashboard-layout .worker-card-metrics:has(.worker-speed:not([style*="display: none"])) [data-percent] { order:1; flex:0 0 auto; margin-inline-start:auto; text-align:right; }
+.dashboard-layout .worker-card-metrics:has(.worker-speed:not([hidden])) [data-percent] { order:1; flex:0 0 auto; margin-inline-start:auto; text-align:right; }
 .dashboard-layout .worker-card-metrics strong { font-size:14px; font-weight:600; }
 .dashboard-layout .worker-speed strong { color:var(--ok); }
 .dashboard-layout .worker-eta strong { color:var(--bs-body-color); }
@@ -183,7 +183,7 @@
 .dashboard-layout #workerGroupLiveRows.wg-dense .worker-card-metrics > * { white-space:nowrap; }
 .dashboard-layout #workerGroupLiveRows.wg-dense .worker-card-metrics [data-chapter-stage] { order:0; flex:0 1 auto; }
 .dashboard-layout #workerGroupLiveRows.wg-dense .worker-card-metrics [data-percent],
-.dashboard-layout #workerGroupLiveRows.wg-dense .worker-card-metrics:has(.worker-speed:not([style*="display: none"])) [data-percent] { order:0; flex:0 1 auto; min-width:0; margin:0; font-size:12px; text-align:left; overflow:hidden; text-overflow:ellipsis; }
+.dashboard-layout #workerGroupLiveRows.wg-dense .worker-card-metrics:has(.worker-speed:not([hidden])) [data-percent] { order:0; flex:0 1 auto; min-width:0; margin:0; font-size:12px; text-align:left; overflow:hidden; text-overflow:ellipsis; }
 .dashboard-layout #workerGroupLiveRows.wg-dense .worker-speed { margin-inline-start:auto; }
 .dashboard-layout #workerGroupLiveRows.wg-dense .worker-card-metrics strong { font-size:12px; }
 .dashboard-layout #workerGroupLiveRows.wg-dense .worker-eta strong { font-weight:700; }

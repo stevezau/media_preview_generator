@@ -171,8 +171,7 @@ class PlexServerManager {
      * @returns {Promise<Array>}
      */
     async getServers() {
-        // A 401 here says there is no Plex token, not that this session ended.
-        const data = await apiGet('/api/plex/servers', { signInOn401: false });
+        const data = await apiGet('/api/plex/servers');
         return data.servers || [];
     }
 

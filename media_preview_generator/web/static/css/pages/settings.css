@@ -8,13 +8,14 @@
  * Shared tokens (--inset, --line, --muted, --faint, --ok, --bad, --t-*) come from style.css; the two below are the
  * only ones this page defines itself. */
 .settings-page {
-    --settings-nav-h: 3.5rem;
+    --settings-nav-h: var(--navbar-h);
+    --settings-panel: var(--bs-card-bg, var(--bs-body-bg));
     --settings-header-h: 3.4rem;
 }
 
 html { scroll-behavior: smooth; }
 /* Sections land under the navbar and the compact sticky header; the e2e navigation checks read this value. */
-html:has(.settings-page) { scroll-padding-top: 7.25rem; }
+html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 3.75rem); }
 
 /* ───────── Sticky page header ───────── */
 .settings-page .settings-header {
@@ -217,7 +218,6 @@ html:has(.settings-page) { scroll-padding-top: 7.25rem; }
 .form-actions #customTokenResult { margin-right: auto; }
 .form-actions-start { justify-content: flex-start; padding-top: 0.5rem; }
 .form-actions-split { justify-content: flex-start; margin-top: 0.75rem; padding-top: 0.875rem; border-top: 1px solid var(--line); }
-.flex-fill { flex: 1; }
 
 /* ───────── Workers ───────── */
 #workerGroupSettings .wg-toolbar { display: flex; align-items: center; gap: 0.75rem; margin-top: 0.5rem; }
@@ -486,7 +486,7 @@ html:has(.settings-page) { scroll-padding-top: 7.25rem; }
 
 /* ───────── Responsive ───────── */
 @media (max-width: 991.98px) {
-    html:has(.settings-page) { scroll-padding-top: 10.25rem; }
+    html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 6.5rem); }
     .settings-layout { grid-template-columns: minmax(0, 1fr); }
     .settings-page .settings-header { margin: -1rem calc(-1 * var(--page-gutter)) 0.75rem; padding: 0.5rem var(--page-gutter); }
     .settings-page .settings-header .page-subtitle { display: none; }
@@ -526,8 +526,7 @@ html:has(.settings-page) { scroll-padding-top: 7.25rem; }
 @media (max-width: 575.98px) {
     .settings-page .section-card > .card-body { padding: 0.25rem 0.75rem 0.625rem; }
     .settings-page .section-card > .card-header { padding: 0.75rem; }
-    .settings-page { --settings-nav-h: 3.8rem; }
-    html:has(.settings-page) { scroll-padding-top: 10.5rem; }
+    html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 6.75rem); }
 }
 @media (prefers-reduced-motion: reduce) {
     html { scroll-behavior: auto; }

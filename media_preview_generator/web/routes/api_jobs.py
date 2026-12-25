@@ -27,6 +27,7 @@ from ..auth import (
 )
 from ..job_details import chain_attempts
 from ..job_scope import resolve_job_server, set_library_scope
+from ..job_sources import source_label
 from ..job_start import failed_unless_started
 from ..jobs import (
     PRIORITY_NORMAL,
@@ -260,31 +261,6 @@ def _job_rows(
     return rows
 
 
-# The name on a job row's source badge (TRIGGER_SOURCES in app.js), for the Jobs search to match.
-_SOURCE_LABELS = {
-    "radarr": "Radarr",
-    "sonarr": "Sonarr",
-    "sportarr": "Sportarr",
-    "tdarr": "Tdarr",
-    "plex": "Plex Direct",
-    "emby": "Emby webhook",
-    "jellyfin": "Jellyfin webhook",
-    "custom": "Custom webhook",
-    "scheduled": "Scheduled",
-    "schedule": "Scheduled",
-    "recently_added": "Recently added",
-    "scheduled_recently_added": "Scheduled scan",
-    "manual": "Manual",
-    "inspector": "Inspector",
-    "inspector_season": "Inspector season",
-    "reconcile": "Check servers",
-    "results_versions": "Redo older results",
-    "theintrodb_recheck": "TheIntroDB recheck",
-    "version_rerun": "App update",
-    "library_health": "Library Health",
-}
-
-
 def _filter_jobs_by_query(
     jobs: list,
     query: str,
@@ -318,7 +294,7 @@ def _filter_jobs_by_query(
         labels = [job.id, job.library_name, job.server_name, job.server_type, job.kind]
         # Its badge name and the words its job log uses for it.
         source = str(cfg.get("source") or "")
-        labels.extend((JOB_KIND_LABELS.get(job.kind, ""), _SOURCE_LABELS.get(source, ""), source_words(source)))
+        labels.extend((JOB_KIND_LABELS.get(job.kind, ""), source_label(source), source_words(source)))
         if job.id not in scopes:
             scopes[job.id] = job_library_scope(job, configs, path_cache, index=index)
         for pair in scopes[job.id]:
@@ -502,7 +478,7 @@ def get_jobs() -> Any:
     except Exception:
         logger.exception(
             "Could not load the jobs list for the dashboard. "
-            "The Jobs page will show empty until this is resolved: running jobs are unaffected. "
+            "The Dashboard will show no jobs until this is resolved: running jobs are unaffected. "
             "The app log has the traceback; if it persists, please open a GitHub issue "
             "with these lines."
         )

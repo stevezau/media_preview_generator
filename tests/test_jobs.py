@@ -764,6 +764,49 @@ class TestPublishersAttribution:
         assert job.publishers == []
         assert job.to_dict()["publishers"] == []
 
+    @pytest.mark.parametrize(
+        ("publisher", "waiting"),
+        [
+            ({"server_type": "Emby", "counts": {"skipped_not_in_library": 1}}, ["emby"]),
+            ({"server_type": "plex", "counts": {"published_pending_registration": 2}}, ["plex"]),
+            ({"server_type": "plex", "counts": {"published_chapters_failed": 1}}, []),
+            (
+                {
+                    "server_type": "plex",
+                    "counts": {"published_chapters_failed": 1},
+                    "retryable_counts": {"published_chapters_failed": 1},
+                },
+                ["plex"],
+            ),
+            ({"server_type": "jellyfin", "counts": {"published": 3}}, []),
+            ({"server_type": "", "counts": {"skipped_not_indexed": 1}}, []),
+        ],
+    )
+    def test_waiting_server_types_are_those_with_files_left_to_retry(self, config_dir, publisher, waiting):
+        os.makedirs(config_dir, exist_ok=True)
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X")
+        jm.set_publishers(job.id, [{"server_id": "s1", **publisher}])
+
+        assert jm.get_job(job.id).to_dict()["waiting_server_types"] == waiting
+
+    @pytest.mark.parametrize(
+        ("config", "schedule_id", "label"),
+        [
+            ({"source": "results_versions"}, "", "Redo older results"),
+            ({}, "sched-1", "Scheduled"),
+            ({"source": "sonarr"}, "sched-1", "Sonarr"),
+            ({"source": "something_new"}, "", ""),
+            ({}, "", ""),
+        ],
+    )
+    def test_a_job_names_what_started_it(self, config_dir, config, schedule_id, label):
+        os.makedirs(config_dir, exist_ok=True)
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="X", config=config, parent_schedule_id=schedule_id)
+
+        assert job.to_dict()["source_label"] == label
+
     def test_set_publishers_replaces_existing_rows(self, config_dir):
         """set_publishers overwrites (replace), not appends. The
         dispatcher rebuilds a per-server aggregate every task and

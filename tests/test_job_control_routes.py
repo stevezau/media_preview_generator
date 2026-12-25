@@ -251,11 +251,12 @@ def test_routes_that_start_a_job_refuse_a_config_folder_that_cannot_be_written(c
     assert [j.id for j in get_job_manager().get_all_jobs() if j.status == JobStatus.PENDING] == []
 
 
-def test_every_job_source_has_a_name_in_the_search():
+def test_every_job_source_has_a_name():
     from media_preview_generator.library_health.runner import CATCH_UP_SOURCE
     from media_preview_generator.markers import triggers
     from media_preview_generator.markers.job_runner import RECENTLY_ADDED_SOURCE
     from media_preview_generator.markers.reconcile import RECONCILE_SOURCE
+    from media_preview_generator.web.job_sources import source_label
     from media_preview_generator.web.routes.job_runner import RECENTLY_ADDED_JOB_SOURCE
 
     sources = {
@@ -268,9 +269,18 @@ def test_every_job_source_has_a_name_in_the_search():
         "manual",
         "results_versions",
         "schedule",
+        # Webhook senders (web/webhooks.py).
+        "radarr",
+        "sonarr",
+        "sportarr",
+        "tdarr",
+        "plex",
+        "emby",
+        "jellyfin",
+        "custom",
     }
 
-    assert sources - set(api_jobs._SOURCE_LABELS) == set()
+    assert {source for source in sources if not source_label(source)} == set()
 
 
 def test_idle_rows_are_named_and_numbered_like_the_live_pool(client):

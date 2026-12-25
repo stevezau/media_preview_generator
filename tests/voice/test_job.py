@@ -187,9 +187,9 @@ def test_not_in_plex_waiting(env, tmp_path):
 @pytest.mark.parametrize(
     ("metadata_type", "message"),
     [
-        (12, "Extras aren't analyzed for voice activity"),
-        (10, "Music isn't analyzed for voice activity"),
-        (18, "This kind of item isn't analyzed for voice activity"),
+        (12, "Extras aren't analysed for voice activity"),
+        (10, "Music isn't analysed for voice activity"),
+        (18, "This kind of item isn't analysed for voice activity"),
     ],
     ids=["extra", "music", "another-type"],
 )
@@ -303,8 +303,8 @@ def test_process_job_log_has_one_line_per_step(env):
     env.process()
     title = "Film (2020)"
     assert env.lines == [
-        f"{title} · Analyzing audio track 2 (ac3, en-US), the first track in the Plex owner's audio language",
-        f"{title} · Analyzed 10 s of audio, 30% speech",
+        f"{title} · Analysing audio track 2 (ac3, en-US), the first track in the Plex owner's audio language",
+        f"{title} · Analysed 10 s of audio, 30% speech",
         f"{title} · [Plex plex1] Wrote voice activity",
     ]
 

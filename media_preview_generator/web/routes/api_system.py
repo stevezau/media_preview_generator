@@ -620,6 +620,28 @@ def _get_version_info() -> dict:
     return result
 
 
+def _present_version(info: dict) -> dict:
+    """A version check with the words every screen shows: the version's ``label`` and the update ``state``.
+
+    Args:
+        info: ``current_version``, ``install_type``, ``latest_version`` and ``update_available``.
+
+    Returns:
+        ``info`` plus ``label`` (``v3.4.1``, ``dev@a9c8177``, ``PR-12``, ``local build``) and ``state``
+        (``update``, ``current``, ``unreleased`` or ``unknown``).
+    """
+    current = info["current_version"] or "unknown"
+    if info["install_type"] in ("local_docker", "pr_build"):
+        state = "unreleased"
+    elif info["update_available"]:
+        state = "update"
+    elif info["latest_version"]:
+        state = "current"
+    else:
+        state = "unknown"
+    return {**info, "label": f"v{current}" if current[:1].isdigit() else current, "state": state}
+
+
 def navbar_version_info() -> dict:
     """The version every page's navbar shows, built without waiting on GitHub.
 
@@ -628,15 +650,13 @@ def navbar_version_info() -> dict:
     falls back to the installed version with no update flag.
 
     Returns:
-        Dict with label (``v3.4.1``, ``dev@a9c8177``, ``PR-12``, ``local build``),
-        update_available, and latest_version.
+        Dict with label, update_available, and latest_version.
     """
     with _version_cache_lock:
         cached = _version_cache["result"]
     info = cached or {**_installed_build(), "latest_version": None, "update_available": False}
-    current = info["current_version"] or "unknown"
     return {
-        "label": f"v{current}" if current[:1].isdigit() else current,
+        "label": _present_version(info)["label"],
         "update_available": bool(info["update_available"]),
         "latest_version": info["latest_version"],
     }
@@ -649,10 +669,10 @@ def get_version_info():
 
     Returns:
         JSON with current_version, latest_version, update_available,
-        and install_type fields. latest_version may be null if the
+        install_type, label and state fields. latest_version may be null if the
         GitHub API is unreachable. Results are cached for 1 hour.
     """
-    return jsonify(_get_version_info())
+    return jsonify(_present_version(_get_version_info()))
 
 
 @api.route("/health")

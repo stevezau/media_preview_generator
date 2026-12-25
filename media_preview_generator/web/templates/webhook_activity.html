@@ -358,7 +358,7 @@ function renderHistoryPagination() {
     const totalPages = Math.max(1, Math.ceil(total / historyPerPage));
     const start = (historyPage - 1) * historyPerPage + 1;
     const end = Math.min(historyPage * historyPerPage, total);
-    info.textContent = 'Showing ' + start + ' to ' + end + ' of ' + total;
+    info.textContent = `Showing ${start.toLocaleString()} to ${end.toLocaleString()} of ${total.toLocaleString()}`;
 
     renderPager(controls, historyPage, totalPages, goToHistoryPage);
 }

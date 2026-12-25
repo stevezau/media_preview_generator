@@ -55,6 +55,10 @@
     --page-max: 1440px;
     /* Height of the pinned navbar, for anything that sits below it or scrolls to a spot under it. */
     --navbar-h: 57px;
+    /* Each server's logo colour (images/vendors): the -text one is for text and icons. */
+    --v-plex: #e5a00d; --v-plex-text: #e5a00d;
+    --v-emby: #52b54b; --v-emby-text: #58bb51;
+    --v-jellyfin: #aa5cc3; --v-jellyfin-text: #cc90e0;
     --mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, monospace;
     /* Log panes (the Logs page and Job Details) are a dark terminal in both themes. */
     --log-bg: #0b0b14;
@@ -192,6 +196,7 @@ html[data-bs-theme="light"] {
     --log-text: #cbd5e1;
     --log-faint: #94a3b8;
     --log-muted: #cbd5e1;
+    --v-plex-text: #7a4f00; --v-emby-text: #276b22; --v-jellyfin-text: #8a3fa5;
 }
 
 .skip-link {

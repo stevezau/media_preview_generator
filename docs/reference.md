@@ -236,8 +236,8 @@ is refused. `plex_name` names that server when the same save creates it or chang
 | `loudness_nice_level` | Processing options → Job execution → Loudness analysis priority | `10` | How far loudness analysis FFmpeg yields the CPU to previews and Intro & Credits detection. 0-19. `0` runs at the same priority. Applies to the next file analyzed, on worker nodes too. |
 | `webhook_retry_count` | Processing options → Retry policy → Retry count | `5` | Attempts for files a server hasn't indexed yet. 0-10. `0` turns retries off. |
 | `webhook_retry_delay` | Processing options → Retry policy → Initial retry delay | `30` | Base delay in seconds. 10-300. At 30, retries wait 1 min, 2 min, 5 min, 15 min, then 1 h. |
-| `auto_requeue_on_restart` | Processing options → Restart recovery | `true` | Resume jobs that were running or Pending when the app stopped. When `false` they're marked failed, webhook jobs still in their delay included. Jobs waiting for worker capacity come back either way. |
-| `requeue_max_age_minutes` | Processing options → Restart recovery → Max requeue age | `720` | Jobs last active more than this many minutes before the app stopped aren't restarted and are marked failed. Time the app was stopped doesn't count. 5-1440. |
+| `auto_requeue_on_restart` | Processing options → Restart recovery → Restart interrupted jobs | `true` | Resume jobs that were running or Pending when the app stopped. When `false` they're marked failed, webhook jobs still in their delay included. Jobs waiting for worker capacity come back either way. |
+| `requeue_max_age_minutes` | Processing options → Restart recovery → Max restart age | `720` | Jobs last active more than this many minutes before the app stopped aren't restarted and are marked failed. Time the app was stopped doesn't count. 5-1440. |
 | `scan_workers` | Processing options → Library scanning → Files checked at once | `0` (Auto) | Full library jobs: how many files are checked in parallel for an existing preview. This is light disk reading and adds no FFmpeg or GPU load. `0` = Auto (`max(32, workers)`). Otherwise 1-256. Lower it on a single spinning disk. |
 | `thumbnail_interval` | Processing options → Thumbnails | `10` | Seconds between preview images. 1-60. |
 | `thumbnail_quality` | Processing options → Thumbnails | `4` | Preview quality 1-10, passed to FFmpeg as `-q:v`: lower = better quality and larger files. FFmpeg's JPEG encoder treats 1 as 2, so 2 is the best. |
@@ -1693,7 +1693,7 @@ start and stop times.
 | GET | `/api/health` | No | Health check. |
 | GET | `/api/system/status` | Yes | `gpus`, `gpu_check_unfinished` (why the GPUs aren't known yet, empty otherwise), `gpu_check_error` (why the last check failed, empty otherwise), `running_job` and `pending_jobs`. |
 | GET | `/api/system/config` | Yes | Current configuration. |
-| GET | `/api/libraries` | Yes | Libraries across every enabled server, each tagged with `server_id`, `server_name` and `server_type`. `?server_id=` limits it to one server. `?url=&token=&verify_ssl=` lists the Plex server at that address instead (the saved token is only sent to the saved address). |
+| GET | `/api/libraries` | Yes | Libraries across every enabled server, each tagged with `server_id`, `server_name` and `server_type`. `type` is `movie`, `show`, `photo` or empty; `display_type` names the library's kind (for example `sports` or `home_videos`). `?server_id=` limits it to one server. `?url=&token=&verify_ssl=` lists a Plex server that isn't saved yet (the saved token is only sent to the saved address). A server that can't be listed is named in `errors` (`server_id`, `server_name`, `error`) beside the other servers' libraries; with `?server_id=` the answer is `502` with `error`. |
 
 ### Multi-media-server endpoints
 
@@ -2282,7 +2282,7 @@ What an upgrade can redo ([After an upgrade, will files be redone?](faq.md#after
 | GET | `/api/system/config-health` | Whether the config folder is writable, plus advisories and unhealthy media mounts (used by the Dashboard banner). |
 | POST | `/api/system/config-health/dismiss` | Dismiss one non-fatal config-health advisory for good. |
 | POST | `/api/system/rescan-gpus` | Probe all GPUs again (refreshes the `gpu_config` candidate list). Returns `gpus`, `gpu_check_unfinished` and `gpu_check_error`. |
-| GET | `/api/system/version` | `current_version`, `latest_version` (`null` when GitHub can't be reached), `update_available` and `install_type`. |
+| GET | `/api/system/version` | `current_version`, `latest_version` (`null` when GitHub can't be reached), `update_available`, `install_type`, `label` (the version as the navbar shows it) and `state` (`update`, `current`, `unreleased` or `unknown`). |
 | GET | `/api/system/browse` | Folder picker: lists sub-folders of `?path=` (default `/`). `?include_files=1` also returns video files (each entry has `is_dir`). `?show_hidden=1` includes dot entries. System folders (`/proc`, `/sys`, and so on) are denied. |
 | GET | `/api/system/notifications` | The notification list (health checks, deprecations, warnings). |
 | POST | `/api/system/notifications/{id}/dismiss` | Dismiss until the next restart. `400` for an id the app doesn't show. |

@@ -180,33 +180,16 @@ function _scheduleNextRunLabel(dt) {
 // "in 20 minutes", "tomorrow": how far off a run is. formatDate can't say this about the future.
 function _formatRelativeToNow(dt) {
     const diffMs = dt.getTime() - Date.now();
-    const absMs = Math.abs(diffMs);
-    const past = diffMs < 0;
+    if (diffMs < 0) return relativeTimeText(dt.getTime());
+    if (diffMs < 45 * 1000) return 'any moment now';
 
-    if (absMs < 45 * 1000) return past ? 'just now' : 'any moment now';
-
-    const mins = Math.round(absMs / 60000);
-    if (mins < 60) {
-        const unit = mins === 1 ? 'minute' : 'minutes';
-        return past ? mins + ' ' + unit + ' ago' : 'in ' + mins + ' ' + unit;
-    }
+    const mins = Math.round(diffMs / 60000);
+    if (mins < 60) return 'in ' + mins + ' ' + (mins === 1 ? 'minute' : 'minutes');
 
     const hours = Math.round(mins / 60);
-    if (hours < 24) {
-        const unit = hours === 1 ? 'hour' : 'hours';
-        return past ? 'about ' + hours + ' ' + unit + ' ago' : 'in about ' + hours + ' ' + unit;
-    }
+    if (hours < 24) return 'in about ' + hours + ' ' + (hours === 1 ? 'hour' : 'hours');
 
     // 24h+ — prefer day-anchored wording ("tomorrow", "Saturday", "in 2 weeks")
-    if (past) {
-        const days = Math.round(hours / 24);
-        if (days === 1) return 'yesterday';
-        if (days < 7) return days + ' days ago';
-        if (days < 14) return '1 week ago';
-        if (days < 30) return Math.round(days / 7) + ' weeks ago';
-        return days + ' days ago';
-    }
-
     const dayDiff = _dayDiff(dt);
     // Late today, seen just after midnight: over 23.5 hours away but not another day.
     if (dayDiff < 1) return 'in about ' + hours + ' hours';
@@ -427,13 +410,6 @@ function _renderScheduleSummary() {
         '<i class="bi bi-play-fill me-1" aria-hidden="true"></i>Run now</button>';
 }
 
-const _SCHEDULE_KIND_CHIPS = {
-    previews: { icon: 'bi-film' },
-    intro_credits: { icon: 'bi-skip-forward' },
-    loudness: { icon: 'bi-soundwave' },
-    voice: { icon: 'bi-chat-quote' },
-};
-
 // 0.25 -> "last 15 minutes", 1 -> "last 1 hour", 72 -> "last 3 days".
 function _lookbackLabel(hours) {
     const minutes = Math.round(hours * 60);
@@ -456,7 +432,7 @@ function updateScheduleList() {
     _renderScheduleSummary();
 
     // The list is redrawn on a timer: an open tooltip would outlive the row it belongs to.
-    if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(tbody);
+    _disposeBootstrapTooltips(tbody);
 
     if (schedules.length === 0) {
         tbody.innerHTML = `
@@ -495,8 +471,8 @@ function updateScheduleList() {
         const schedPriBadge = priIsDefault ? 'bg-secondary' : (PRIORITY_BADGE_CLASS[rawPri] || 'bg-primary');
         const schedPriTitle = priIsDefault ? SCHEDULE_DEFAULT_PRIORITY_HINT : '';
         const kindChips = kinds.map(kind => {
-            const chip = _SCHEDULE_KIND_CHIPS[kind];
-            return chip ? '<span class="ov-task schedule-kind-badge" data-kind="' + kind + '"><i class="bi ' + chip.icon + '" aria-hidden="true"></i>' + escapeHtml(JOB_KIND_LABELS[kind]) + '</span>' : '';
+            const spec = JOB_KINDS[kind];
+            return spec ? '<span class="ov-task schedule-kind-badge" data-kind="' + kind + '"><i class="bi ' + spec.icon + '" aria-hidden="true"></i>' + escapeHtml(spec.label) + '</span>' : '';
         }).join('');
         const filesText = isRecentlyAdded ? 'Recently added, ' + _lookbackLabel(cfg.lookback_hours || 1) : 'Whole library';
         const typeBadge = '<div class="sched-kinds">' + kindChips + '</div>';
@@ -520,7 +496,7 @@ function updateScheduleList() {
         html += `
             <tr>
                 <td class="sched-name"><div class="sched-name-text"><span class="sched-title">${escapeHtml(schedule.name)}</span>${overlapBadge}${typeBadge}</div></td>
-                <td><span class="sched-main">${escapeHtml(schedule.library_name) || 'All libraries'}</span>${_serverBadge(schedule)}${filesLabel}</td>
+                <td><span class="sched-main">${escapeHtml(scheduleLibraryLabel(schedule))}</span>${_serverBadge(schedule)}${filesLabel}</td>
                 <td><span class="sched-main">${escapeHtml(scheduleInWords(schedule.trigger_type, schedule.trigger_value))}</span>${stopBadge}</td>
                 <td><span class="badge ${schedPriBadge} priority-badge" title="${escapeHtml(schedPriTitle)}">${schedPriLabel}</span></td>
                 <td>${nextRun}</td>
@@ -547,7 +523,7 @@ function updateScheduleList() {
     }
 
     tbody.innerHTML = html;
-    if (typeof _initBootstrapTooltips === 'function') _initBootstrapTooltips(tbody);
+    _initBootstrapTooltips(tbody);
 }
 
 
@@ -591,7 +567,7 @@ async function loadQuietHours() {
     _showQuietHoursLoadError(null);
     _setQuietHoursEditable(true);
     _renderQuietHoursCard();
-    if (typeof updateScheduleList === 'function') updateScheduleList();
+    updateScheduleList();
 }
 window.loadQuietHours = loadQuietHours;
 window.refreshQuietHoursState = async function () {
@@ -702,26 +678,20 @@ async function saveQuietHours() {
     for (let i = 0; i < windows.length; i++) {
         const w = windows[i];
         if (!_parseHHMM(w.start) || !_parseHHMM(w.end)) {
-            if (typeof showToast === 'function') {
-                showToast('Invalid time', 'Window #' + (i + 1) + ' has an invalid time. Use HH:MM, from 00:00 to 23:59.', 'danger');
-            }
+            showToast('Invalid time', 'Window #' + (i + 1) + ' has an invalid time. Use HH:MM, from 00:00 to 23:59.', 'danger');
             return;
         }
         if (w.start === w.end) {
-            if (typeof showToast === 'function') {
-                showToast('Pause schedule', 'Window #' + (i + 1) + ": Pause and Resume can't be the same time.", 'warning');
-            }
+            showToast('Pause schedule', 'Window #' + (i + 1) + ": Pause and Resume can't be the same time.", 'warning');
             return;
         }
         if (enabled && w.days.length === 0) {
-            if (typeof showToast === 'function') {
-                showToast('Pause schedule', 'Window #' + (i + 1) + ': pick at least one day of the week.', 'warning');
-            }
+            showToast('Pause schedule', 'Window #' + (i + 1) + ': pick at least one day of the week.', 'warning');
             return;
         }
     }
     if (enabled && windows.length === 0) {
-        if (typeof showToast === 'function') showToast('Pause schedule', 'Add at least one window or turn the pause schedule off.', 'warning');
+        showToast('Pause schedule', 'Add at least one window or turn the pause schedule off.', 'warning');
         return;
     }
     const btn = document.getElementById('quietHoursSaveBtn');
@@ -732,9 +702,9 @@ async function saveQuietHours() {
     try {
         await apiPost('/api/quiet-hours', { enabled, windows });
         await loadQuietHours();
-        if (typeof showToast === 'function') showToast('Pause schedule', 'Saved', 'success');
+        showToast('Pause schedule', 'Saved', 'success');
     } catch (e) {
-        if (typeof showToast === 'function') showFailure('save the pause schedule', e);
+        showFailure('save the pause schedule', e);
     } finally {
         if (btn) {
             btn.disabled = false;
@@ -829,7 +799,7 @@ function _builtinJobRow(job) {
     return `
         <tr data-builtin-id="${jid}">
             <td class="sched-name"><div class="sched-name-text"><span class="sched-title">${label}</span><div class="sched-kinds">${kindChip}</div></div></td>
-            <td><span class="sched-main">All libraries</span><span class="sched-sub">${librarySub}</span></td>
+            <td><span class="sched-main">${ALL_LIBRARIES_LABEL}</span><span class="sched-sub">${librarySub}</span></td>
             <td><span class="sched-main">${'Daily at ' + escapeHtml(job.time)}</span>${scheduleSub ? '<span class="sched-sub">' + scheduleSub + '</span>' : ''}</td>
             <td>${priorityBadge}</td>
             <td>${nextRun}</td>
@@ -855,9 +825,9 @@ function _builtinJobRow(job) {
 function _renderBuiltinJobs() {
     const tbody = document.getElementById('builtinJobList');
     if (!tbody) return;
-    if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(tbody);
+    _disposeBootstrapTooltips(tbody);
     tbody.innerHTML = _builtinJobs.map(_builtinJobRow).join('');
-    if (typeof _initBootstrapTooltips === 'function') _initBootstrapTooltips(tbody);
+    _initBootstrapTooltips(tbody);
 }
 
 async function runBuiltinJob(jobId) {
@@ -925,7 +895,7 @@ function showBuiltinJobModal(jobId) {
     _updateBuiltinOffHint();
     const modalEl = document.getElementById('builtinJobModal');
     bootstrap.Modal.getOrCreateInstance(modalEl).show();
-    if (typeof _initBootstrapTooltips === 'function') _initBootstrapTooltips(modalEl);
+    _initBootstrapTooltips(modalEl);
 }
 
 async function saveBuiltinJob() {

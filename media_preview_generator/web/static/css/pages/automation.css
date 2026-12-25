@@ -1,6 +1,6 @@
 html {
     scroll-behavior: smooth;
-    scroll-padding-top: 6rem;
+    scroll-padding-top: calc(var(--navbar-h) + 2.5rem);
 }
 .section-card {
     margin-bottom: 1.5rem;
@@ -19,10 +19,14 @@ html {
 .automation-page pre code { padding: 0; border: 0; background: transparent; }
 .automation-page pre.payload { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--inset); border: 1px solid var(--line); font: 12px/1.5 var(--mono); color: var(--muted); overflow-x: auto; }
 
+.automation-page #trigger-plex .tile { color: var(--v-plex-text); }
+.automation-page #trigger-emby .tile { color: var(--v-emby-text); }
+.automation-page #trigger-jellyfin .tile { color: var(--v-jellyfin-text); }
+
 /* Sidebar — amber only on the active link; group labels stay neutral. */
 .automation-sidebar {
-    top: 5rem;
-    max-height: calc(100vh - 6rem);
+    top: calc(var(--navbar-h) + 1.5rem);
+    max-height: calc(100vh - var(--navbar-h) - 2.5rem);
     overflow-y: auto;
     padding-top: 0.5rem;
 }
@@ -107,7 +111,7 @@ html {
 .automation-page .section-card .note { margin-bottom: 0; }
 .automation-page .note strong { display: block; }
 .automation-page .note p { margin: 0; color: var(--muted); font-size: 13px; }
-.automation-page .upgrade-caveat { border-left-width: 1px; background: var(--inset); }
+.automation-page .upgrade-caveat { border-left-width: 1px; background: var(--inset); font-size: 14px; }
 .automation-page .upgrade-caveat .tile { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
 .automation-page .info { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-radius: var(--radius-ctl); background: var(--run-soft); color: var(--run); font-size: 13px; }
 .automation-page .info a { color: inherit; text-decoration: underline; }
@@ -169,10 +173,10 @@ html {
 .automation-page .racts { display: flex; gap: 2px; justify-content: flex-end; }
 
 @media (max-width: 991.98px) {
-    html { scroll-padding-top: 10rem; }
+    html { scroll-padding-top: calc(var(--navbar-h) + 6.25rem); }
     .automation-mobile-nav {
         position: sticky;
-        top: 4.4rem;
+        top: calc(var(--navbar-h) + 8px);
         z-index: 1010;
         display: flex;
         gap: 2px;

@@ -129,8 +129,8 @@
                             <i class="bi bi-wrench-adjustable me-1"></i>Tools
                         </a>
                         <ul class="dropdown-menu" id="navToolsMenu" aria-labelledby="navToolsDropdown">
-                            {# One page for a file's preview frames and its intro & credits. #}
-                            <li>{{ menu_item(url_for('main.inspector'), 'film', 'Inspector', "A file's preview frames and markers", active=request.endpoint == 'main.inspector') }}</li>
+                            {# One page for a file's preview thumbnails and its intro & credits. #}
+                            <li>{{ menu_item(url_for('main.inspector'), 'film', 'Inspector', "A file's preview thumbnails and markers", active=request.endpoint == 'main.inspector') }}</li>
                             <li>{{ menu_item(url_for('main.library_health'), 'clipboard2-pulse', 'Library Health', "What's done and what's left in each library", active=request.endpoint == 'main.library_health') }}</li>
                             <li>{{ menu_item(url_for('main.logs_page'), 'terminal', 'Logs', 'Live application log', active=request.endpoint == 'main.logs_page') }}</li>
                             <li>{{ menu_item(url_for('main.webhook_activity_page'), 'clock-history', 'Webhook activity', 'History of incoming webhooks', active=request.endpoint == 'main.webhook_activity_page') }}</li>
@@ -413,8 +413,8 @@
     </div>
 
     <!-- Bootstrap 5 JS Bundle -->
-    {# Upgrading Bootstrap: app.js _pauseUnderlyingFocusTraps() pauses a dialog's private Modal._focustrap while
-       another is stacked on top; re-check it
+    {# Upgrading Bootstrap: app.js openModal() pauses the private Modal._focustrap of the dialog underneath while
+       another is stacked on it; re-check it
        (tests/e2e/test_intro_credits_server_tab.py::test_escape_closes_only_the_confirmation). #}
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js" integrity="sha384-C6RzsynM9kWDrMNeT87bh95OGNyZPhcTNXj1NW7RuBCsyN/o0jlpcV8Qyq46cDfL" crossorigin="anonymous"></script>
     <!-- Socket.IO -->

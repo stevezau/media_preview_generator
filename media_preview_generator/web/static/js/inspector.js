@@ -29,23 +29,6 @@
     const TYPE_PLURALS = { intro: 'intros', credits: 'credits', recap: 'recaps', preview: 'previews' };
     const TYPE_NOUNS = { intro: 'an intro', credits: 'credits', recap: 'a recap', preview: 'a preview' };
     const VENDOR_TILES = { plex: 'P', jellyfin: 'J', emby: 'E' };
-    const VENDOR_NAMES = { plex: 'Plex', jellyfin: 'Jellyfin', emby: 'Emby' };
-    // Each source's name and what it is, in the words of the "How it was decided" card. The third entry is how a
-    // sentence names it, where lower-casing the name after "the" wouldn't read.
-    const SOURCES = {
-        season_audio: ['Season audio', 'The theme music heard across the season'],
-        season_audio_previous: ['Previous season audio', 'The theme music of the season before'],
-        chapters: ['Chapters', 'Chapter names inside the file'],
-        credits_text: ['Credit text', 'On-screen credits read from the video'],
-        theintrodb: ['TheIntroDB', 'Online database of intros and credits'],
-        introdb: ['IntroDB', 'Online database of intros'],
-        skipdb: ['SkipDB', 'Online database of intros and credits'],
-        server_markers: ['Server markers', 'Markers a server made itself'],
-        server_markers_imported: ['Imported markers', 'Markers a server plugin copied from an online database'],
-        user: ['Your times', 'Times you set by hand', 'your times'],
-        // Not a source that answers: a marker kept from the file this one replaced (markers.carry_over).
-        carried_over: ['Replaced file', 'Markers kept from the file this one replaced', 'the file it replaced'],
-    };
     const SOURCE_ORDER = ['season_audio', 'season_audio_previous', 'chapters', 'credits_text', 'theintrodb', 'introdb',
         'skipdb', 'server_markers', 'server_markers_imported', 'user'];
     const SEARCH_DEBOUNCE_MS = 300;
@@ -181,7 +164,7 @@
         b.setAttribute('aria-label', title);
         b.appendChild(el('i', 'bi bi-info-circle'));
         if (detailHtml) b._explanationHtml = detailHtml;
-        if (typeof window._applyInfoIconAffordance === 'function') window._applyInfoIconAffordance(b);
+        window._applyInfoIconAffordance(b);
         return b;
     }
 
@@ -249,7 +232,7 @@
     }
 
     function serverName(server) {
-        return server.server_name || VENDOR_NAMES[String(server.server_type || '').toLowerCase()] || 'Server';
+        return server.server_name || window.MPGShared.serverTypeName(server.server_type) || 'Server';
     }
 
     function segmentEnd(seg, duration) {
@@ -278,41 +261,27 @@
         return START_TYPES.indexOf(type) !== -1 ? 'intro' : 'credits';
     }
 
+    // apiRequest() and _apiCall() (app.js) send an ended session to the sign-in page. A request with no answer is
+    // status 0 with the reason in data.error.
     async function getJson(url) {
-        const resp = await fetch(url);
-        if (resp.status === 401) {
-            window.location.href = '/login';
-            throw new Error('Authentication required');
-        }
-        const data = await resp.json().catch(function () { return {}; });
-        return { ok: resp.ok, status: resp.status, data: data };
+        const res = await apiRequest('GET', url);
+        return { ok: res.ok, status: res.status, data: res.data || {} };
     }
 
-    async function sendJson(method, url, body) {
-        const resp = await fetch(url, {
-            method: method,
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body || {}),
-        });
-        if (resp.status === 401) {
-            window.location.href = '/login';
-            throw new Error('Authentication required');
-        }
-        const data = await resp.json().catch(function () { return {}; });
-        if (!resp.ok) throw new Error((data && data.error) || `HTTP ${resp.status}`);
-        return data;
+    function sendJson(method, url, body) {
+        return _apiCall(method, url, body || {});
     }
 
     function toast(title, message, kind) {
-        if (typeof showToast === 'function') showToast(title, message, kind || 'info');
+        showToast(title, message, kind || 'info');
     }
 
     function tooltips(root) {
-        if (typeof window._initBootstrapTooltips === 'function') window._initBootstrapTooltips(root);
+        window._initBootstrapTooltips(root);
     }
 
     function untooltip(root) {
-        if (typeof window._disposeBootstrapTooltips === 'function') window._disposeBootstrapTooltips(root);
+        window._disposeBootstrapTooltips(root);
     }
 
     // ------------------------------------------------------------------ focus
@@ -350,15 +319,11 @@
     // ----------------------------------------------------------------- search
 
     async function loadServers() {
-        try {
-            const res = await getJson('/api/servers');
-            state.servers = ((res.data && res.data.servers) || []).filter(function (s) { return s.enabled !== false; });
-        } catch (e) {
-            state.servers = [];
-        }
+        const res = await getJson('/api/servers');
+        state.servers = (res.data.servers || []).filter(function (s) { return s.enabled !== false; });
         const scope = $('inspScope');
         state.servers.forEach(function (s) {
-            const opt = el('option', '', s.name || VENDOR_NAMES[s.type] || s.id);
+            const opt = el('option', '', s.name || window.MPGShared.serverTypeName(s.type) || s.id);
             opt.value = s.id;
             scope.appendChild(opt);
         });
@@ -400,18 +365,10 @@
         showMessage('Searching…');
         const params = new URLSearchParams({ q: query });
         if ($('inspScope').value) params.set('server_id', $('inspScope').value);
-        let res;
-        try {
-            res = await getJson('/api/media/search?' + params.toString());
-        } catch (e) {
-            if (seq !== state.searchSeq) return;
-            showMessage(`Couldn't search: ${e.message}`, 'text-danger');
-            announce(`Couldn't search: ${e.message}`);
-            return;
-        }
+        const res = await getJson('/api/media/search?' + params.toString());
         if (seq !== state.searchSeq) return;
         if (!res.ok) {
-            const reason = (res.data && res.data.error) || `Search failed (HTTP ${res.status})`;
+            const reason = apiReason(res.data) || `Search failed (HTTP ${res.status})`;
             showMessage(reason, 'text-danger');
             announce(reason);
             return;
@@ -455,7 +412,7 @@
     }
 
     function serverNames(r) {
-        return (r.servers || []).map(function (s) { return s.name || VENDOR_NAMES[s.type] || s.id; });
+        return (r.servers || []).map(function (s) { return s.name || window.MPGShared.serverTypeName(s.type) || s.id; });
     }
 
     function kindWord(kind) {
@@ -765,8 +722,8 @@
         render();
         const q = 'path=' + encodeURIComponent(path);
         const [fileRes, itemRes] = await Promise.all([
-            getJson('/api/inspector/file?' + q).catch(function (e) { return { ok: false, status: 0, data: { error: e.message } }; }),
-            getJson('/api/markers/item?' + q).catch(function (e) { return { ok: false, status: 0, data: { error: e.message } }; }),
+            getJson('/api/inspector/file?' + q),
+            getJson('/api/markers/item?' + q),
         ]);
         if (seq !== state.loadSeq) return;
         if (fileRes.ok) {
@@ -774,14 +731,14 @@
             state.job = fileRes.data.job || null;
             if (fileRes.data.exists !== false && fileRes.data.in_library) rememberRecent(path, state.titleHint || fileRes.data.title);
         } else {
-            state.file = { error: (fileRes.data && fileRes.data.error) || `HTTP ${fileRes.status}`, canonical_path: path };
+            state.file = { error: apiReason(fileRes.data) || `HTTP ${fileRes.status}`, canonical_path: path };
         }
         if (itemRes.ok) {
             state.item = itemRes.data;
             state.itemError = '';
         } else {
             state.item = null;
-            state.itemError = (itemRes.data && itemRes.data.error) || `HTTP ${itemRes.status}`;
+            state.itemError = apiReason(itemRes.data) || `HTTP ${itemRes.status}`;
         }
         render();
         announceFile();
@@ -805,12 +762,10 @@
         if (!(options && options.fromHistory)) setUrl(new URLSearchParams({ bif: path }), !!(options && options.replace));
         const seq = ++state.loadSeq;
         render();
-        const res = await getJson('/api/bif/info?path=' + encodeURIComponent(path)).catch(function (e) {
-            return { ok: false, data: { error: e.message } };
-        });
+        const res = await getJson('/api/bif/info?path=' + encodeURIComponent(path));
         if (seq !== state.loadSeq) return;
         if (!res.ok) {
-            state.file = { error: (res.data && res.data.error) || 'Couldn\'t read this preview file', canonical_path: path };
+            state.file = { error: apiReason(res.data) || 'Couldn\'t read this preview file', canonical_path: path };
         } else {
             const d = res.data;
             state.file = {
@@ -1613,7 +1568,7 @@
             types.filter(function (t) { return locked.indexOf(t) === -1; }).forEach(function (t) {
                 spans(t).forEach(function (m) {
                     (m.decided_by || []).forEach(function (s) {
-                        const name = (SOURCES[s] || [s])[0];
+                        const name = sourceInfo(s).name;
                         if (names.indexOf(name) === -1) names.push(name);
                     });
                 });
@@ -1672,7 +1627,7 @@
         const asked = SOURCE_ORDER.filter(function (s) {
             return s !== 'user' && evidence.some(function (e) { return e.source === s; });
         });
-        const names = function (list) { return joinWith(list.map(function (s) { return SOURCES[s][0]; }), 'and'); };
+        const names = function (list) { return joinWith(list.map(function (s) { return sourceInfo(s).name; }), 'and'); };
         const read = asked.filter(function (s) { return VIDEO_SOURCES.indexOf(s) !== -1; });
         if (read.length) return `Video read: ${names(read)}`;
         return asked.length ? `Video not read · used ${names(asked)}` : 'Video not read';
@@ -2553,12 +2508,10 @@
         state.season = null;
         state.seasonError = '';
         render();
-        const res = await getJson('/api/markers/season?path=' + encodeURIComponent(path)).catch(function (e) {
-            return { ok: false, status: 0, data: { error: e.message } };
-        });
+        const res = await getJson('/api/markers/season?path=' + encodeURIComponent(path));
         if (seq !== state.seasonSeq || state.path !== path) return;
         if (res.ok) state.season = res.data;
-        else state.seasonError = (res.data && res.data.error) || `HTTP ${res.status}`;
+        else state.seasonError = apiReason(res.data) || `HTTP ${res.status}`;
         if (state.scope === 'season') render();
     }
 
@@ -2799,7 +2752,7 @@
         for (let attempt = 1; ; attempt++) {
             const res = await getJson(url);
             if (res.ok) return res.data.frames || [];
-            if (res.status !== 503 || attempt >= FRAME_RETRIES) throw new Error((res.data && res.data.error) || `HTTP ${res.status}`);
+            if (res.status !== 503 || attempt >= FRAME_RETRIES) throw new Error(apiReason(res.data) || `HTTP ${res.status}`);
             await new Promise(function (r) { setTimeout(r, 700 * attempt); });
             if (!framesWanted(key)) throw new Error('Frames no longer shown');
         }
@@ -3301,7 +3254,7 @@
         if (took.length) parts.push(`${joinWith(took, 'and')} ${took.length === 1 ? 'has' : 'have'} them now.`);
         if (later.length) parts.push(`Your times are saved. ${capitalise(joinWith(later, 'and'))} ${later.length === 1 ? 'gets' : 'get'} them on the next job.`);
         rows.forEach(function (r) {
-            const vendor = VENDOR_NAMES[String(r.server_type || '').toLowerCase()] || r.server_type;
+            const vendor = window.MPGShared.serverTypeName(r.server_type);
             if ((r.replaced_own || []).length) {
                 parts.push(`Replaced ${vendor}'s own marker. This server is set to keep ${vendor}'s, but a marker you adjust always wins.`);
             }
@@ -3362,10 +3315,15 @@
 
     const SUGGEST_TYPES = ['intro', 'credits'];
 
+    // MARKER_SOURCE_INFO's entry (app.js); a source it doesn't know is shown as stored.
+    function sourceInfo(id) {
+        return MARKER_SOURCE_INFO[id] || { name: id, inline: id, about: '' };
+    }
+
     function sourceName(row) {
         if (row.source === 'server_markers') return `${originName(row)}'s own`;
         if (row.source === 'server_markers_imported') return `${originName(row)}'s imported`;
-        return (SOURCES[row.source] || [row.source])[0];
+        return sourceInfo(row.source).name;
     }
 
     // What the decision did with one answer, in the one wording the "How it was decided" card and the Suggestions list
@@ -3614,10 +3572,10 @@
             return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || (a.start_ms || 0) - (b.start_ms || 0);
         });
         sorted.forEach(function (row) {
-            const info = SOURCES[row.source] || [row.source, ''];
+            const info = sourceInfo(row.source);
             const note = evidenceNote(row, dur);
-            let name = info[0];
-            let explains = info[1];
+            let name = info.name;
+            let explains = info.about;
             const own = row.source === 'server_markers' || row.source === 'server_markers_imported';
             if (row.source === 'server_markers') {
                 name = `${originName(row)}'s own`;
@@ -3658,7 +3616,7 @@
         }
         parts.push(`Checking the ${fileWord()} decides this app's markers.`);
         keep.forEach(function (s) {
-            const vendor = VENDOR_NAMES[s.server_type] || serverName(s);
+            const vendor = window.MPGShared.serverTypeName(s.server_type) || serverName(s);
             const others = servers().filter(function (o) { return o !== s && o.markers_enabled; }).map(serverName);
             parts.push(`With “Keep ${vendor}'s markers” on, ${serverName(s)} keeps its own either way${others.length ? `; ${joinWith(others, 'and')} ${others.length === 1 ? 'gets' : 'get'} this app's markers` : ''}.`);
         });
@@ -3815,7 +3773,7 @@
         card.append(heading, el('p', 'insp-loudness-note',
             'Measurements reported by Plex for this file’s audio tracks.'));
         const labels = {
-            available: 'Available in Plex', not_analysed: 'Not analyzed', partial: 'Partial measurements',
+            available: 'Available in Plex', not_analysed: 'Not analysed', partial: 'Partial measurements',
             unavailable: 'Couldn’t read loudness', unsupported: 'Unsupported',
         };
         const fields = [
@@ -4082,7 +4040,7 @@
             return;
         }
         // An edit is open: only the job banner is brought up to date.
-        const res = await getJson('/api/inspector/file?path=' + encodeURIComponent(path)).catch(function () { return { ok: false }; });
+        const res = await getJson('/api/inspector/file?path=' + encodeURIComponent(path));
         if (!res.ok || state.path !== path) return;
         state.job = res.data.job || null;
         renderJobBanner();

@@ -2315,7 +2315,7 @@ class TestEmbyMarkersReadiness:
         ],
     )
     def test_no_marker_row_is_ever_severity_info(self, state, extra):
-        """``servers.js _partitionChecks`` drops every ``info`` row, so one here would never render."""
+        """``splitChecks`` (shared_ui.js) drops every ``info`` row, so one here would never render."""
         payload = self._readiness(self.MARKERS_ON, self._capability(state, **extra), catalog_listed=True)
 
         rows = [c for s in payload["sections"] for c in s["checks"] if c["id"].startswith("markers_")]

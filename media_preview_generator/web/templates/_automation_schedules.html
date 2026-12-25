@@ -164,9 +164,7 @@
                     <section class="ov-sec" id="scheduleOptionsGroup">
                         <div class="ov-sec-h"><span class="ov-n" aria-hidden="true"></span>Options</div>
                         <div class="ov-fld" id="scheduleFilesGroup">
-                            <div class="ov-lbl" id="scheduleFilesLabel">Files
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About Whole library and Recently added" data-explain-title="Files" data-explain-template="infoScheduleFilesTpl" aria-label="About Whole library and Recently added"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
-                            </div>
+                            <div class="ov-lbl" id="scheduleFilesLabel">Files</div>
                             <div class="ov-seg" role="radiogroup" aria-labelledby="scheduleFilesLabel">
                                 <span class="ov-seg-opt"><input type="radio" name="scheduleFiles" id="scheduleFilesAll" value="full_library" checked onchange="onScheduleFilesChange()"><label for="scheduleFilesAll"><i class="bi bi-collection" aria-hidden="true"></i>Whole library</label></span>
                                 <span class="ov-seg-opt"><input type="radio" name="scheduleFiles" id="scheduleFilesRecent" value="recently_added" onchange="onScheduleFilesChange()"><label for="scheduleFilesRecent"><i class="bi bi-lightning-charge" aria-hidden="true"></i>Recently added</label></span>
@@ -272,10 +270,6 @@ document.addEventListener('DOMContentLoaded', function() {
 </script>
 
 <!-- ⓘ details: each opens in #globalInfoModal from the ⓘ whose data-explain-template names it. -->
-<template id="infoScheduleFilesTpl">
-    <p><strong>Whole library</strong> checks every file in the chosen libraries each time the schedule runs. Files that are already done are skipped.</p>
-    <p><strong>Recently added</strong> only looks at files each server added within the look back time, so it is quick enough to run every few minutes. It runs the ticked jobs on just those files. If Previews is not ticked, no previews are made.</p>
-</template>
 <template id="infoScheduleLookbackTpl">
     <p>How far back to look for newly added items. Items that are already done are skipped, so a long look back is safe.</p>
 </template>

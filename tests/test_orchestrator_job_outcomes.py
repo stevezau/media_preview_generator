@@ -142,7 +142,7 @@ class TestEveryDispatchGetsTheJobsCallbacks:
     @pytest.mark.parametrize(
         ("overrides", "servers", "items", "library"),
         [
-            ({}, [PLEX, {**PLEX, "id": "plex-2"}], "scan", "All Libraries"),
+            ({}, [PLEX, {**PLEX, "id": "plex-2"}], "scan", "All libraries"),
             ({"recently_added_since": orchestrator._utcnow()}, [PLEX], "recent", "Recently added"),
             ({"webhook_paths": ["/media/Movies/a.mkv"]}, [PLEX], None, "Webhook Targets"),
         ],

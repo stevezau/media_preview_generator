@@ -34,13 +34,6 @@ HELPERS = {
 HOVER_TABLES = {("inspector.js", "TIPS"), ("library_health.js", "HEADER_TIP")}
 # One JavaScript string literal.
 LITERAL = r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`"""
-# The opening words of hovers already over the limit. Each must still be over it: shortening one removes its entry.
-AWAITING_SHORTER_COPY = (
-    "Counts chapter thumbnails Plex shows",
-    "Counts loudness measured by this app",
-    "Emby before 4.11.0.14 has no credits end",
-    "This app’s devices come first",
-)
 
 
 def _icons(path: Path) -> list[tuple[int, str]]:
@@ -123,12 +116,8 @@ def test_hover_text_is_short() -> None:
         for name, line, raw in in_templates + in_scripts
         if len(hint := " ".join(html.unescape(raw).replace("\\'", "'").split())) > MAX_HINT
     ]
-    new = [
-        f"{n}:{line}: {len(h)} characters: {h}" for n, line, h in too_long if not h.startswith(AWAITING_SHORTER_COPY)
-    ]
-    assert not new, "move the rest of the hover into the detail a click opens:\n" + "\n".join(new)
-    fixed = [start for start in AWAITING_SHORTER_COPY if not any(h.startswith(start) for _, _, h in too_long)]
-    assert not fixed, f"no longer too long, remove from AWAITING_SHORTER_COPY: {fixed}"
+    found = [f"{n}:{line}: {len(h)} characters: {h}" for n, line, h in too_long]
+    assert not found, "move the rest of the hover into the detail a click opens:\n" + "\n".join(found)
 
 
 @pytest.mark.parametrize(("script", "helper"), HELPERS)

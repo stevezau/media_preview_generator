@@ -156,7 +156,7 @@ function updateJobLibraryChoices(resetSelection = false) {
     if (!select) return;
     const previousLabel = select.selectedOptions[0]?.textContent || 'Previously selected library';
     const choices = jobFilterOptions.libraries.filter(lib => !jobServerFilter || String(lib.server_id) === jobServerFilter);
-    select.replaceChildren(new Option('All libraries', ''), ...choices.map(lib => new Option(`${lib.name} · ${lib.server_name || lib.server_id}`, JSON.stringify([String(lib.server_id), String(lib.id)]))));
+    select.replaceChildren(new Option(ALL_LIBRARIES_LABEL, ''), ...choices.map(lib => new Option(`${lib.name} · ${lib.server_name || lib.server_id}`, JSON.stringify([String(lib.server_id), String(lib.id)]))));
     if (jobLibraryFilter && ![...select.options].some(option => option.value === jobLibraryFilter)) {
         if (resetSelection) jobLibraryFilter = '';
         else select.add(new Option(previousLabel, jobLibraryFilter));
@@ -316,10 +316,21 @@ function sanitizeNotificationHtml(html) {
     return template.innerHTML;
 }
 
-var _libraryTypeLabels = {movie: 'Movies', show: 'TV Shows', sports: 'Sports', other_videos: 'Other Videos', photo: 'Photos'};
+// The words and pill tone for the ``state`` GET /api/system/version reports; null when there is nothing to say.
+function versionStatus(data) {
+    if (data.state === 'update') {
+        return { text: data.latest_version ? `Update ${data.latest_version}` : 'Update available', tone: 'warn' };
+    }
+    if (data.state === 'current') return { text: 'Up to date', tone: 'ok' };
+    if (data.state === 'unreleased') return { text: 'Unreleased build', tone: '' };
+    return null;
+}
+
+var _libraryTypeLabels = {movie: 'Movies', show: 'TV Shows', sports: 'Sports', other_videos: 'Other Videos', photo: 'Photos',
+    home_videos: 'Home videos', music_videos: 'Music videos', mixed: 'Mixed'};
 
 function libraryTypeLabel(lib) {
-    return _libraryTypeLabels[lib.display_type] || _libraryTypeLabels[lib.type] || lib.type;
+    return _libraryTypeLabels[lib.display_type] || _libraryTypeLabels[lib.type] || lib.display_type || lib.type;
 }
 
 async function copyToClipboard(text, successMessage = 'Copied to clipboard', errorMessage = 'Select the text and copy it yourself.') {
@@ -402,6 +413,13 @@ function setSecretShown(button, shown) {
     button.querySelector('i').className = `bi ${shown ? 'bi-eye-slash' : 'bi-eye'}`;
     button.setAttribute('aria-pressed', String(shown));
 }
+
+// Every reveal button on a page carries data-toggle-secret; delegated, so one added later works too.
+function _onSecretToggleClick(event) {
+    const button = event.target.closest('[data-toggle-secret]');
+    if (button) setSecretShown(button, button.getAttribute('aria-pressed') !== 'true');
+}
+document.addEventListener('click', _onSecretToggleClick);
 
 // Initialize dashboard
 function initDashboard() {
@@ -514,6 +532,17 @@ function connectSocket() {
         else loadJobsSoon();
     });
 
+    // Another tab deleting or clearing jobs.
+    socket.on('job_deleted', function() {
+        loadJobs();
+        loadJobStats();
+    });
+
+    socket.on('jobs_cleared', function() {
+        loadJobs();
+        loadJobStats();
+    });
+
     socket.on('job_started', function(job) {
         loadJobs();
         loadJobStats();
@@ -594,7 +623,7 @@ function getCsrfToken() {
  * Send one request to this app and return its answer. It never throws, so a caller can act on any status.
  *
  * An ended session sends the browser to the sign-in page. Pass ``signInOn401: false`` for a background check, which
- * must not move the user, and for GET /api/plex/servers, where a 401 means there is no Plex token.
+ * must not move the user.
  *
  * @param {string} method - HTTP method.
  * @param {string} url - Path on this app.
@@ -612,6 +641,7 @@ async function apiRequest(method, url, body, { signInOn401 = true, text = false,
         options.headers = { 'Content-Type': 'application/json', ...headers };
         options.body = JSON.stringify(body);
     }
+    if (headers) options.headers = { ...options.headers, ...headers };
     let response;
     try {
         response = await fetch(url, options);
@@ -624,12 +654,18 @@ async function apiRequest(method, url, body, { signInOn401 = true, text = false,
     return { ok: response.ok, status: response.status, data };
 }
 
+// The reason an answer gives for a failure: its ``error``, else its ``message``; "" when it gives neither.
+function apiReason(data) {
+    const reason = data?.error || data?.message;
+    return typeof reason === 'string' ? reason.trim() : '';
+}
+
 // apiRequest() for callers that only go on when it worked: returns the body, or throws an Error whose message is the
 // server's own reason when it gave one. The error carries ``status`` and ``data``.
 async function _apiCall(method, url, body, options) {
     const { ok, status, data } = await apiRequest(method, url, body, options);
     if (ok && data !== null) return data;
-    const reason = typeof data?.error === 'string' ? data.error.trim() : '';
+    const reason = apiReason(data);
     const error = new Error(reason || (ok
         ? "The app's answer couldn't be read. Reload the page."
         : `The app answered with an error (HTTP ${status}).`));
@@ -641,6 +677,7 @@ async function _apiCall(method, url, body, options) {
 function apiGet(url, options) { return _apiCall('GET', url, undefined, options); }
 function apiPost(url, data = {}, options) { return _apiCall('POST', url, data, options); }
 function apiPut(url, data = {}, options) { return _apiCall('PUT', url, data, options); }
+function apiPatch(url, data = {}, options) { return _apiCall('PATCH', url, data, options); }
 function apiDelete(url, options) { return _apiCall('DELETE', url, undefined, options); }
 
 // Offered wherever Emby's plugin catalog doesn't list the plugin, so it can't be installed from this app.
@@ -711,6 +748,8 @@ async function checkWorkersConfigured() {
 // (which read the cached `libraries` array) can tell "no libraries" apart
 // from "couldn't load libraries" and show the right message.
 let librariesLoadError = null;
+// The servers GET /api/libraries couldn't list, so a picker says why their libraries are missing.
+let libraryListErrors = [];
 
 // Map a backend status string from /api/system/media-servers into a
 // (label, badge-class) pair so the dashboard renders consistently.
@@ -850,7 +889,7 @@ async function updateMediaServersStatus() {
     const rows = servers.map(s => {
         const badge = _MEDIA_SERVER_STATUS_BADGES[s.status]
             || { label: s.status || 'Unknown', cls: 'bg-secondary' };
-        const typeLabel = (s.type || '').toUpperCase();
+        const typeLabel = window.MPGShared.serverTypeName(s.type);
         const dotClass = _MEDIA_SERVER_DOT_CLASS[s.status] ?? 'warn';
         const stateText = s.error || badge.label;
         // URL is reference info, not the primary anchor — mono and faint under the name.
@@ -876,11 +915,15 @@ async function updateMediaServersStatus() {
     container.innerHTML = `<div class="dash-servers">${rows}</div>`;
 }
 
+function _storeLibraries(data) {
+    libraries = data.libraries || [];
+    libraryListErrors = data.errors || [];
+    librariesLoadError = null;
+}
+
 async function loadLibraries() {
     try {
-        const data = await apiGet('/api/libraries');
-        libraries = data.libraries || [];
-        librariesLoadError = null;
+        _storeLibraries(await apiGet('/api/libraries'));
         if (document.getElementById('newJobModal')?.classList.contains('show')) {
             _renderJobLibraryList(libraries);
             _updateJobScopeBadge();
@@ -992,11 +1035,6 @@ async function _loadJobsPage(request) {
         // Only on the first load: a later poll must not open the ``?job=<id>`` modal again.
         if (wasFirstLoad && typeof _autoOpenModalFromUrl === 'function') {
             _autoOpenModalFromUrl();
-        }
-
-        // Replay any progress events that arrived before the DOM was ready.
-        for (const jid of Object.keys(_pendingProgress)) {
-            updateJobProgress(jid, _pendingProgress[jid]);
         }
     } catch (error) {
         if (sequence !== _jobsLoadSequence) return;
@@ -1425,8 +1463,8 @@ function _serverBadge(item) {
     if (stype || sname) {
         const palette = { plex: 'bg-warning text-dark', emby: 'bg-success', jellyfin: 'bg-info text-dark' };
         const cls = palette[stype] || 'bg-secondary';
-        const label = sname || stype.toUpperCase() || 'Server';
-        const tooltip = stype ? `${stype.toUpperCase()}` : '';
+        const label = sname || window.MPGShared.serverTypeName(stype) || 'Server';
+        const tooltip = window.MPGShared.serverTypeName(stype);
         // Prepend a tiny vendor logo when we have a known type (12px, fits a badge);
         // colour palette stays as the colour-blind-friendly fallback.
         const logoTag = _vendorLogo(stype, 12);
@@ -1434,43 +1472,44 @@ function _serverBadge(item) {
         return ` <span class="badge ${cls} ms-1" title="${escapeHtml(tooltip)}">${logo}${escapeHtml(label)}</span>`;
     }
     // Jobs not pinned to a server show what started them instead.
-    const src = String(item?.config?.source || '').trim().toLowerCase();
-    if (!src) return '';
-    const t = _triggerSource(src);
+    const t = _triggerSource(item);
+    if (!t) return '';
     return ` <span class="badge ${t.cls} ms-1" title="${escapeHtml(t.title)}">${escapeHtml(t.label)}</span>`;
 }
 
-// Every ``config.source`` a job can carry (and the retired ones old history rows still have), for the queue's badge
-// and the job dialog's chip. The job search's labels (api_jobs.py) name the same sources.
+// The colour and icon of each ``config.source`` (and of the retired ones old history rows still have). Its name is
+// the job's ``source_label`` (web/job_sources.py).
 const TRIGGER_SOURCES = {
-    radarr:      { cls: 'bg-warning text-dark', icon: 'film', label: 'Radarr' },
-    sonarr:      { cls: 'bg-info text-dark', icon: 'tv', label: 'Sonarr' },
-    sportarr:    { cls: 'bg-info text-dark', icon: 'tv', label: 'Sportarr' },
-    tdarr:       { cls: 'bg-secondary', icon: 'plug', label: 'Tdarr' },
-    plex:        { cls: 'bg-warning text-dark', icon: 'play-circle', label: 'Plex Direct' },
-    emby:        { cls: 'bg-success', icon: 'plug', label: 'Emby webhook' },
-    jellyfin:    { cls: 'bg-info text-dark', icon: 'plug', label: 'Jellyfin webhook' },
-    custom:      { cls: 'bg-secondary', icon: 'plug', label: 'Custom webhook' },
-    scheduled:   { cls: 'bg-secondary', icon: 'calendar-event', label: 'Scheduled' },
-    schedule:    { cls: 'bg-secondary', icon: 'calendar-event', label: 'Scheduled' },
-    recently_added: { cls: 'bg-secondary', icon: 'clock-history', label: 'Recently added' },
-    scheduled_recently_added: { cls: 'bg-secondary', icon: 'calendar-event', label: 'Scheduled scan' },
-    manual:      { cls: 'bg-secondary', icon: 'person', label: 'Manual' },
-    inspector:   { cls: 'bg-secondary', icon: 'search', label: 'Inspector' },
-    inspector_season: { cls: 'bg-secondary', icon: 'search', label: 'Inspector season' },
-    reconcile:   { cls: 'bg-secondary', icon: 'arrow-repeat', label: 'Check servers' },
-    results_versions: { cls: 'bg-secondary', icon: 'arrow-up-circle', label: 'Redo older results' },
-    theintrodb_recheck: { cls: 'bg-secondary', icon: 'arrow-repeat', label: 'TheIntroDB recheck' },
-    version_rerun: { cls: 'bg-secondary', icon: 'arrow-up-circle', label: 'App update' },
-    library_health: { cls: 'bg-secondary', icon: 'heart-pulse', label: 'Library Health', title: 'Started by the Library Health check' },
+    radarr:      { cls: 'bg-warning text-dark', icon: 'film' },
+    sonarr:      { cls: 'bg-info text-dark', icon: 'tv' },
+    sportarr:    { cls: 'bg-info text-dark', icon: 'tv' },
+    tdarr:       { cls: 'bg-secondary', icon: 'plug' },
+    plex:        { cls: 'bg-warning text-dark', icon: 'play-circle' },
+    emby:        { cls: 'bg-success', icon: 'plug' },
+    jellyfin:    { cls: 'bg-info text-dark', icon: 'plug' },
+    custom:      { cls: 'bg-secondary', icon: 'plug' },
+    scheduled:   { cls: 'bg-secondary', icon: 'calendar-event' },
+    schedule:    { cls: 'bg-secondary', icon: 'calendar-event' },
+    recently_added: { cls: 'bg-secondary', icon: 'clock-history' },
+    scheduled_recently_added: { cls: 'bg-secondary', icon: 'calendar-event' },
+    manual:      { cls: 'bg-secondary', icon: 'person' },
+    inspector:   { cls: 'bg-secondary', icon: 'search' },
+    inspector_season: { cls: 'bg-secondary', icon: 'search' },
+    reconcile:   { cls: 'bg-secondary', icon: 'arrow-repeat' },
+    results_versions: { cls: 'bg-secondary', icon: 'arrow-up-circle' },
+    theintrodb_recheck: { cls: 'bg-secondary', icon: 'arrow-repeat' },
+    version_rerun: { cls: 'bg-secondary', icon: 'arrow-up-circle' },
+    library_health: { cls: 'bg-secondary', icon: 'heart-pulse', title: 'Started by the Library Health check' },
 };
 
-// Badge class, icon, label and tooltip for a source. One this page doesn't know is shown as stored.
-function _triggerSource(source) {
-    const key = String(source || '').trim().toLowerCase();
-    const known = TRIGGER_SOURCES[key];
-    if (known) return { title: 'Triggered by ' + known.label, ...known };
-    return { cls: 'bg-secondary', icon: 'globe2', label: key, title: 'Trigger: ' + key };
+// What started a job: badge class, icon, name and tooltip; null when nothing says. A source without a name is shown
+// as stored.
+function _triggerSource(job) {
+    const key = String(job?.config?.source || (job?.parent_schedule_id ? 'schedule' : '')).trim().toLowerCase();
+    if (!key) return null;
+    const label = job.source_label || key;
+    const title = job.source_label ? `Triggered by ${label}` : `Trigger: ${key}`;
+    return { cls: 'bg-secondary', icon: 'globe2', title, ...TRIGGER_SOURCES[key], label };
 }
 
 // Single source of truth for status chip label + color, shared
@@ -1521,6 +1560,9 @@ const STATUS_META = {
     // Legacy / pipeline-specific outcomes.
     skipped_file_not_found: { footnote: true, label: 'Not found',     cls: 'bg-warning text-dark', tip: 'The file isn\'t on disk.' },
     skipped_source_gone:    { footnote: true, label: 'Gone from disk', cls: 'bg-secondary', tip: 'Deleted or replaced before this job reached it. Any replacement is processed by its own job.' },
+    // No job produces these two; saved job history can still carry them.
+    skipped_excluded:       { footnote: true, label: 'Excluded',      cls: 'bg-secondary', tip: 'The path matches an exclude rule.' },
+    skipped_invalid_hash:   { footnote: true, label: 'Couldn\'t read file',  cls: 'bg-warning text-dark', tip: 'The app couldn\'t read this file to identify it.' },
     unresolved_plex:        { label: 'Not found in Plex',   cls: 'bg-danger', tip: 'Plex doesn\'t list this file.' },
 
     // Intro & Credits — file outcomes (markers.outcomes.FileOutcome) and per-server row statuses (ServerStatus).
@@ -1540,7 +1582,7 @@ const STATUS_META = {
     loudness_no_owners:      { footnote: true, label: 'No server with Loudness on', cls: 'bg-secondary', tip: 'No Plex server with Loudness turned on has this file' },
     loudness_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
     loudness_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
-    loudness_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analyzed for loudness.' },
+    loudness_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analysed for loudness.' },
 
     // Plex voice activity: file outcomes (voice/job.py).
     voice_written:        { label: 'Voice activity written', cls: 'bg-success', tip: 'Voice activity was saved to Plex.' },
@@ -1548,8 +1590,16 @@ const STATUS_META = {
     voice_no_owners:      { footnote: true, label: 'No server with Voice activity on', cls: 'bg-secondary', tip: 'No Plex server with Voice activity turned on has this file.' },
     voice_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
     voice_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
-    voice_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analyzed for voice activity.' },
+    voice_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analysed for voice activity.' },
 };
+
+// What no picked library means, everywhere a job's or a schedule's libraries are named.
+const ALL_LIBRARIES_LABEL = 'All libraries';
+// The stored name is only for picked libraries: a schedule with none reads right whatever was saved with it.
+function scheduleLibraryLabel(schedule) {
+    const picked = schedule.library_ids?.length || schedule.library_id;
+    return (picked && schedule.library_name) || ALL_LIBRARIES_LABEL;
+}
 
 const JOB_KIND_INTRO_CREDITS = 'intro_credits';
 const JOB_KIND_LOUDNESS = 'loudness';
@@ -1580,8 +1630,9 @@ window._hasOwnRunner = _hasOwnRunner;
 // job_kinds.parse_job_kind defaults a missing/unknown kind to previews server-side, so this mirrors that default.
 const JOB_KIND_PREVIEWS = 'previews';
 
-// What each job type is called, how it looks and where it is started, for every place that names one. `force` and
-// `sorted` say which of the dialog's options that type's library job takes.
+// What each job type is called, how it looks and where it is started, for every place that names one, in the order
+// they are listed. `force` and `sorted` say which of the dialog's options that type's library job takes. `cpuOnly`
+// mirrors job_kinds.CPU_ONLY_KINDS; `noun` is how a message names one of those.
 const JOB_KINDS = {
     [JOB_KIND_PREVIEWS]: {
         label: 'Previews', icon: 'bi-film', start: 'Start previews job', defaultPriority: '2',
@@ -1594,10 +1645,12 @@ const JOB_KINDS = {
     [JOB_KIND_LOUDNESS]: {
         label: 'Plex loudness', icon: 'bi-soundwave', start: 'Start loudness job',
         defaultPriority: '3', endpoint: '/api/loudness/jobs', started: 'Started the loudness job.', sorted: true,
+        cpuOnly: true, noun: 'loudness',
     },
     [JOB_KIND_VOICE]: {
         label: 'Plex voice activity', icon: 'bi-chat-quote', start: 'Start voice activity job',
         defaultPriority: '3', endpoint: '/api/voice/jobs', started: 'Started the voice activity job.', sorted: true,
+        cpuOnly: true, noun: 'voice activity',
     },
 };
 const JOB_KIND_LABELS = Object.fromEntries(Object.entries(JOB_KINDS).map(([kind, spec]) => [kind, spec.label]));
@@ -1634,10 +1687,10 @@ function _queueMetadataHtml(job, title) {
     if (associated.length === 1) owners = `<span class="queue-additional-owner" title="Associated library server">${primary ? '+ ' : ''}${ownerBadge(associated[0])}</span>`;
     else if (associated.length > 1) owners = `<details class="queue-owner-details"><summary aria-label="Show associated library servers">${primary ? '+' : ''}${associated.length} servers</summary><div class="queue-owner-list">${associated.map(pair => `<div>${ownerBadge(pair)}</div>`).join('')}</div></details>`;
     const servers = primary || owners ? `<span class="queue-server-group">${primary}${owners}</span>` : '';
-    // A schedule's Previews job carries no config.source (the scheduler reads one as "not a whole-library scan"), only
-    // its schedule id; without this it showed no "Scheduled" tag beside its Intro & Credits job (#444).
-    const trigger = job.config?.source || (job.parent_schedule_id ? 'schedule' : '');
-    const source = trigger ? `<span class="queue-trigger-context">${_serverBadge({config: {source: trigger}})}</span>` : '';
+    const trigger = _serverBadge({
+        config: job.config, parent_schedule_id: job.parent_schedule_id, source_label: job.source_label,
+    });
+    const source = trigger ? `<span class="queue-trigger-context">${trigger}</span>` : '';
     const failedFiles = job.status === 'failed' ? Number(job.progress?.outcome?.failed) || 0 : 0;
     const failure = failedFiles > 0
         ? `<span class="queue-fail-note">${countNoun(failedFiles, 'file')} failed</span>` : '';
@@ -1824,30 +1877,37 @@ function _renderJobFileIssues(outcome) {
 // Intro & Credits "Decided by" counts (progress.marker_sources, markers/source_counts.py): one line per marker type,
 // its source groups biggest first. A group names up to two sources ("TheIntroDB + IntroDB + 1 more"); past five
 // groups the rest add up under "other", listed in its tooltip.
-const MARKER_SOURCE_NAMES = {
-    chapters: 'chapters',
-    theintrodb: 'TheIntroDB',
-    introdb: 'IntroDB',
-    skipdb: 'SkipDB',
-    season_audio: 'season audio',
-    season_audio_previous: 'last season\'s audio',
-    credits_text: 'credit text',
-    server_markers: 'server markers',
-    server_markers_imported: 'server markers',
-    user: 'your edits',
-    // A marker kept from the file this one replaced (markers/carry_over.py; job_log.CARRIED_OVER_LABEL).
-    carried_over: 'the file it replaced',
+// Every marker source (markers.models.Source, and carry_over.CARRIED_OVER), for the job results and the Inspector:
+// its card name, its name inside a sentence (``article``: a sentence puts "the" before that) and what it is.
+const MARKER_SOURCE_INFO = {
+    season_audio: { name: 'Season audio', inline: 'season audio', article: true,
+        about: 'The theme music heard across the season' },
+    season_audio_previous: { name: 'Previous season audio', inline: 'last season\'s audio',
+        about: 'The theme music of the season before' },
+    chapters: { name: 'Chapters', inline: 'chapters', article: true, about: 'Chapter names inside the file' },
+    credits_text: { name: 'Credit text', inline: 'credit text', article: true,
+        about: 'On-screen credits read from the video' },
+    theintrodb: { name: 'TheIntroDB', inline: 'TheIntroDB', about: 'Online database of intros and credits' },
+    introdb: { name: 'IntroDB', inline: 'IntroDB', about: 'Online database of intros' },
+    skipdb: { name: 'SkipDB', inline: 'SkipDB', about: 'Online database of intros and credits' },
+    server_markers: { name: 'Server markers', inline: 'server markers', article: true,
+        about: 'Markers a server made itself' },
+    server_markers_imported: { name: 'Imported markers', inline: 'server markers', article: true,
+        about: 'Markers a server plugin copied from an online database' },
+    user: { name: 'Your times', inline: 'your times', about: 'Times you set by hand' },
+    // Not a source that answers: a marker kept from the file this one replaced.
+    carried_over: { name: 'Replaced file', inline: 'the file it replaced',
+        about: 'Markers kept from the file this one replaced' },
 };
 const MARKER_SOURCE_TYPE_LABELS = { intro: 'Intro', credits: 'Credits', recap: 'Recap', preview: 'Preview' };
 const MARKER_SOURCE_GROUPS_SHOWN = 5;
 const MARKER_SOURCES_TIP = 'Files each source decided in this job.';
 const MARKER_SOURCES_DETAIL = '<p>A file counts once per marker type, under the sources its marker came from. A marker '
     + 'from a chapter set counts as chapters.</p><p>Markers already on your servers appear only when a source needed '
-    + 'them as a second opinion.</p><p>Files that failed or weren\'t checked aren\'t '
-    + 'counted.</p>';
+    + 'them as a second opinion.</p><p>Files that failed or weren\'t checked aren\'t counted.</p>';
 
 function _markerSourceGroupLabel(group) {
-    const names = String(group).split('+').map(function (id) { return MARKER_SOURCE_NAMES[id] || id; });
+    const names = String(group).split('+').map(function (id) { return MARKER_SOURCE_INFO[id]?.inline || id; });
     return names.length > 2 ? `${names[0]} + ${names[1]} + ${names.length - 2} more` : names.join(' + ');
 }
 
@@ -1929,7 +1989,7 @@ function _renderPublishersBlock(job, options) {
     const lines = rows.map(function (entry) {
         const stype = (entry.server_type || '').toLowerCase();
         const logo = _vendorLogo(stype, 18) || '';
-        const sname = entry.server_name || stype.toUpperCase() || 'Server';
+        const sname = entry.server_name || window.MPGShared.serverTypeName(stype) || 'Server';
         const counts = (entry && typeof entry.counts === 'object' && entry.counts) ? entry.counts : {};
         const fs = (entry && typeof entry.frame_sources === 'object' && entry.frame_sources) ? entry.frame_sources : null;
         const chapters = !isMarkers && entry.chapter_counts && typeof entry.chapter_counts === 'object'
@@ -2000,7 +2060,7 @@ function _renderPublishersBlock(job, options) {
                 ['ready', 'Chapters ready', 'bg-success', 'Chapter thumbnails are ready. This older result doesn\'t say whether this job changed them.'],
                 ['none', 'No chapters', 'bg-secondary', 'These files have no chapters to make thumbnails for.'],
                 ['skipped', 'Chapters skipped', 'bg-secondary', 'Chapter thumbnails aren\'t supported for these files (for example a version split into several files, or Dolby Vision without an HDR base layer), or Plex shows another version\'s chapter thumbnails for the title. Open Files for the reason.'],
-                ['waiting', 'Chapters waiting for Plex', 'bg-warning text-dark', 'Plex hasn\'t indexed the source or analyzed its chapters yet. Open Files for the reason.'],
+                ['waiting', 'Chapters waiting for Plex', 'bg-warning text-dark', 'Plex hasn\'t indexed the source or analysed its chapters yet. Open Files for the reason.'],
                 ['incomplete', 'Chapters incomplete', 'bg-warning text-dark', 'Older results don\'t say whether these are waiting or failed. Open Files for each reason.'],
                 ['failed', 'Chapters failed', 'bg-danger', 'Chapter thumbnails failed. Open Files for the reason.']
             ].forEach(function (s) {
@@ -2036,17 +2096,13 @@ function _renderPublishersBlock(job, options) {
     return `<div class="job-results">${header}${servers}${issues}${cpuLine}${sourcesBlock}</div>`;
 }
 
-// Pick the retry-chain info-modal template matching the Job's server
-// type. Plex's wait reason (library scan latency) and Jellyfin's wait
-// reason (LibraryMonitor + Generate Trickplay Images task) are
-// different enough that one tooltip can't honestly describe both —
-// the previous unified template buried Plex users in Jellyfin-specific
-// detail that didn't apply to their setup. Each chain Job carries a
-// single server_type because the retry queue keys by
-// (canonical_path, server_id), so per-chain branching is unambiguous.
+// The templates the retry ⓘ shows: the text every retry shares, then one paragraph for each type of server with
+// files still waiting (``waiting_server_types``, see Job.to_dict). The job's own server_type is the webhook's sender,
+// which needn't be the server that is waiting.
 function _pickRetryInfoTpl(job) {
-    const t = (job && job.server_type || '').toLowerCase();
-    return t === 'plex' ? 'infoRetryChainPlexTpl' : 'infoRetryChainJellyfinTpl';
+    const byType = { plex: 'infoRetryPlexTpl', emby: 'infoRetryEmbyTpl', jellyfin: 'infoRetryJellyfinTpl' };
+    const waiting = (job && job.waiting_server_types) || [];
+    return ['infoRetryChainTpl', ...waiting.filter((type) => byType[type]).map((type) => byType[type])].join(' ');
 }
 
 // Why an Intro & Credits, loudness or voice activity retry chain retries. The preview info templates
@@ -2086,9 +2142,8 @@ function _renderRetryChip(job) {
     }
     // Trailing info-icon opens the shared #globalInfoModal with the
     // full retry-chain explanation (what's happening, why the wait,
-    // backoff schedule, when it gives up). Source of truth lives in
-    // ``_shared_info_templates.html`` — Plex/Jellyfin variants picked
-    // via ``_pickRetryInfoTpl`` above.
+    // backoff schedule, when it gives up). The text lives in
+    // ``_shared_info_templates.html``; ``_pickRetryInfoTpl`` picks the parts.
     return ' <span class="badge bg-warning text-dark ms-1 d-inline-flex align-items-center" '
         + 'title="Retrying. Click the info icon for details.">'
         + '<i class="bi bi-arrow-clockwise me-1"></i>Retry ' + attempt + '/' + max
@@ -2452,7 +2507,7 @@ function updateJobQueue(force) {
             ? (job.library_name || '').replace(/^((?:Retry|Verify): )?Plex (?:loudness|voice activity)(?::| ·) (.+)$/, '$1$2') : (job.library_name || '');
         const nameHtml = (followsId
             ? `<i class="bi bi-arrow-return-right job-follow-arrow" tabindex="0" data-bs-toggle="tooltip" title="${escapeHtml(followTip)}" aria-label="${escapeHtml(followTip)}"></i>` : '')
-            + `<span class="queue-job-title">${escapeHtml(rowTitle) || 'All Libraries'}</span>`;
+            + `<span class="queue-job-title">${escapeHtml(rowTitle) || ALL_LIBRARIES_LABEL}</span>`;
         const wait = job.config?.resource_wait;
         const phase = _queuePhase(job);
         if (phase.detail && !isWaitingRetryRow && !isWaitingWebhookRow && !isActiveRetryChain) progressCell = '';
@@ -2540,8 +2595,8 @@ function renderJobPagination() {
 function renderPager(controls, page, totalPages, onPage) {
     const item = (target, html, {label = '', current = false, disabled = false} = {}) =>
         `<li class="page-item${current ? ' active' : ''}${disabled ? ' disabled' : ''}">`
-        + `<a class="page-link" href="#" data-page="${target}"${label ? ` aria-label="${label}"` : ''}`
-        + `${current ? ' aria-current="page"' : ''}${disabled ? ' aria-disabled="true" tabindex="-1"' : ''}>${html}</a></li>`;
+        + `<button type="button" class="page-link" data-page="${target}"${label ? ` aria-label="${label}"` : ''}`
+        + `${current ? ' aria-current="page"' : ''}${disabled ? ' disabled' : ''}>${html}</button></li>`;
     const gap = '<li class="page-item disabled"><span class="page-link">&hellip;</span></li>';
 
     const maxVisible = 5;
@@ -2556,12 +2611,10 @@ function renderPager(controls, page, totalPages, onPage) {
     html += item(page + 1, '&rsaquo;', {label: 'Next', disabled: page >= totalPages});
 
     controls.onclick = (event) => {
-        const link = event.target.closest('a[data-page]');
-        if (!link) return;
-        event.preventDefault();
-        onPage(Number(link.dataset.page));
+        const button = event.target.closest('button[data-page]');
+        if (button) onPage(Number(button.dataset.page));
     };
-    // A list that reloads on a timer must not drop the focused page link.
+    // A list that reloads on a timer must not drop the focused page button.
     if (controls._renderedHtml === html && controls.firstChild) return;
     controls._renderedHtml = html;
     controls.innerHTML = html;
@@ -2580,23 +2633,14 @@ function changeJobPerPage(value) {
     loadJobs();
 }
 
-// Latest progress of a job that has no row yet, replayed once loadJobs() renders one.
-const _pendingProgress = {};
-
 function updateJobProgress(jobId, progress, publishers) {
     const job = jobs.find(item => String(item.id) === String(jobId));
-    if (!job) {
-        _pendingProgress[jobId] = progress;
-        return;
-    }
+    // A job that isn't listed gets its progress from /api/jobs when it is.
+    if (!job) return;
     job.progress = Object.assign({}, job.progress, progress || {});
     if (publishers !== undefined) job.publishers = publishers;
     const row = document.getElementById('job-row-' + jobId);
-    if (!row) {
-        _pendingProgress[jobId] = progress;
-        return;
-    }
-    delete _pendingProgress[jobId];
+    if (!row) return;
     // Countdown owners keep their own clock, rather than a progress event overwriting the wait label.
     const waiting = row.querySelector('[data-scheduled-at], [data-webhook-fire-at]');
     const pct = Number(job.progress.percent) || 0;
@@ -2946,7 +2990,6 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     //   user watching the row sees a brief phase string flicker by
     //   and assumes "nothing happened" (user-flagged on job
     //   7a9d025b). The green check makes "fast cache hit" obvious.
-    const etaWrap = eta.parentElement;
     const _PHASE_REUSE_RE = /(reusing|reused|already exists|skipped)/i;
     chapterStage.classList.toggle('d-none', !isChapterWork || !chapterProgress);
     if (isChapterWork) {
@@ -2967,12 +3010,12 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
         percent.classList.remove('text-truncate', 'text-success', 'fw-semibold');
         percent.style.flex = '';
         percent.style.minWidth = '';
-        speed.parentElement.style.display = 'none';
-        if (etaWrap) etaWrap.style.display = 'none';
+        speed.parentElement.hidden = true;
+        eta.parentElement.hidden = true;
     } else if (isProcessing && !ffmpegStarted) {
         const phaseRaw = (worker.current_phase || '').trim();
         const isReusePhase = phaseRaw && _PHASE_REUSE_RE.test(phaseRaw);
-        const phaseLabel = loudnessStream ? `Analyzing audio · stream ${loudnessStream[1]}/${loudnessStream[2]}` : phaseRaw || (isLoudnessWork ? 'Analyzing audio…' : 'Working…');
+        const phaseLabel = loudnessStream ? `Analysing audio · stream ${loudnessStream[1]}/${loudnessStream[2]}` : phaseRaw || (isLoudnessWork ? 'Analysing audio…' : 'Working…');
         const phaseDisplay = isReusePhase ? `✓ ${phaseLabel}` : phaseLabel;
         if (percent.textContent !== phaseDisplay) percent.textContent = phaseDisplay;
         if (percent.title !== phaseLabel) percent.title = phaseLabel;
@@ -2985,8 +3028,8 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
         // consistent across the UI.
         percent.classList.toggle('text-success', !!isReusePhase);
         percent.classList.toggle('fw-semibold', !!isReusePhase);
-        speed.parentElement.style.display = 'none';
-        if (etaWrap) etaWrap.style.display = 'none';
+        speed.parentElement.hidden = true;
+        eta.parentElement.hidden = true;
     } else {
         // An Intro & Credits step names itself beside its own percent: the bar restarts with each step.
         const stepLabel = isProcessing && worker.job_kind === 'intro_credits' ? (worker.current_phase || '').trim() : '';
@@ -2998,8 +3041,8 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
         percent.classList.toggle('text-truncate', stepped);
         percent.style.flex = stepped ? '1 1 auto' : '';
         percent.style.minWidth = stepped ? '0' : '';
-        speed.parentElement.style.display = '';
-        if (etaWrap) etaWrap.style.display = '';
+        speed.parentElement.hidden = false;
+        eta.parentElement.hidden = false;
         if (percent.textContent !== percentText) percent.textContent = percentText;
         // The backend's "0.0x" means not measured yet; showing it reads as a stalled worker.
         const speedKnown = worker.speed && worker.speed !== '0.0x';
@@ -3064,8 +3107,7 @@ function showNewJobModal() {
     _updateJobScopeBadge();
     document.getElementById('jobLibrariesError')?.setAttribute('hidden', '');
 
-    const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('newJobModal'));
-    modal.show();
+    openModal(document.getElementById('newJobModal'));
 }
 
 // Start new job (prefix 'job') and the schedule dialog (prefix 'schedule') share the helpers below. Every element id
@@ -3077,6 +3119,15 @@ const _JOB_DIALOG_IDS = {
 
 function _libraryCheckboxes(prefix, checkedOnly = false) {
     return Array.from(document.querySelectorAll(`.${prefix}-library-checkbox${checkedOnly ? ':checked' : ''}`));
+}
+
+function _libraryListErrorsHtml() {
+    if (!libraryListErrors.length) return '';
+    const lines = libraryListErrors.map((e) =>
+        `<div>Couldn't load libraries from <strong>${escapeHtml(e.server_name || e.server_id)}</strong>: ${escapeHtml(e.error)}</div>`).join('');
+    return '<div class="text-warning small d-flex align-items-start gap-2 mb-2" data-library-errors>'
+        + '<i class="bi bi-exclamation-triangle-fill mt-1"></i>'
+        + `<div>${lines}<a href="/servers" class="text-decoration-none">Check the Servers page</a>.</div></div>`;
 }
 
 function _renderJobLibraryList(libs, prefix = 'job') {
@@ -3103,7 +3154,8 @@ function _renderJobLibraryList(libs, prefix = 'job') {
                 '<a href="/servers" class="text-decoration-none">Check the Servers page</a>.</span>' +
                 '</div>';
         } else {
-            listEl.innerHTML = '<div class="text-muted small">No libraries for this server. Add one on the Servers page.</div>';
+            listEl.innerHTML = _libraryListErrorsHtml()
+                || '<div class="text-muted small">No libraries for this server. Add one on the Servers page.</div>';
         }
         return;
     }
@@ -3128,7 +3180,7 @@ function _renderJobLibraryList(libs, prefix = 'job') {
     for (const [_, grp] of groups) {
         const stype = (grp.server_type || '').toLowerCase();
         const logo = _vendorLogo(stype, 14) || '';
-        const head = `<div class="ov-lg-h">${logo}<strong>${escapeHtml(grp.server_name || stype.toUpperCase() || 'Server')}</strong>`
+        const head = `<div class="ov-lg-h">${logo}<strong>${escapeHtml(grp.server_name || window.MPGShared.serverTypeName(stype) || 'Server')}</strong>`
             + `<span class="ov-lg-count">${grp.libs.length}</span>`
             + `<button type="button" class="ov-link ${prefix}-select-server">Select server</button></div>`;
         const rows = grp.libs.map(lib => `
@@ -3145,7 +3197,7 @@ function _renderJobLibraryList(libs, prefix = 'job') {
         `).join('');
         sections.push(`<div class="ov-lg" data-server-group="${escapeHtml(grp.server_id)}">${head}${rows}</div>`);
     }
-    listEl.innerHTML = sections.join('');
+    listEl.innerHTML = _libraryListErrorsHtml() + sections.join('');
 
     // Refresh the scope badge whenever any library tick changes, so the
     // user always knows which server(s) the submit will target.
@@ -3257,7 +3309,7 @@ function _syncJobDialog(prefix = 'job') {
     if (summary) {
         const all = document.getElementById(`${prefix}LibraryAll`)?.checked;
         const picked = _libraryCheckboxes(prefix, true).length;
-        const scope = all ? 'All libraries' : countNoun(picked, 'library', 'libraries');
+        const scope = all ? ALL_LIBRARIES_LABEL : countNoun(picked, 'library', 'libraries');
         const priorityName = PRIORITY_LABELS[parseInt(priority?.value, 10)] || (prefix === 'schedule' ? 'Default priority' : 'Normal');
         const parts = [scope];
         if (prefix === 'schedule') {
@@ -3418,7 +3470,7 @@ async function _submitNewJobs(jobs) {
 // ids repeat across servers (Plex numbers its libraries from "1" on every server, #244), so each tick carries its
 // server. No pairs means All libraries. Null, with the reason shown, when nothing is ticked.
 function _pickedLibraries() {
-    if (document.getElementById('jobLibraryAll').checked) return { pairs: [], label: 'All Libraries' };
+    if (document.getElementById('jobLibraryAll').checked) return { pairs: [], label: ALL_LIBRARIES_LABEL };
     const ticked = Array.from(document.querySelectorAll('.job-library-checkbox:checked'));
     if (!ticked.length) {
         _jobLibrariesMissing();
@@ -3589,7 +3641,12 @@ async function reprocessJob(jobId) {
         }
         loadJobs();
         loadJobStats();
-        showToast('Job re-run started', `Job ${job.id.substring(0, 8)} is pending.`, 'success');
+        const pending = `Job ${job.id.substring(0, 8)} is pending.`;
+        if (job.processing_paused) {
+            showToast('Job re-run started', `${pending} The Pause schedule still holds it.`, 'warning');
+        } else {
+            showToast('Job re-run started', pending, 'success');
+        }
     } catch (error) {
         if (error.status === 409) {
             showToast('Can\'t re-run yet', 'The job is still running or pending.', 'warning');
@@ -3714,17 +3771,18 @@ function formatDate(dateStr) {
 function formatRelativeTime(dateStr) {
     if (!dateStr) return '<span class="text-muted">—</span>';
     const date = new Date(dateStr);
-    const now = Date.now();
-    const diffSec = Math.round((now - date.getTime()) / 1000);
-    let label;
-    if (diffSec < 5) label = 'just now';
-    else if (diffSec < 60) label = `${diffSec}s ago`;
-    else if (diffSec < 3600) label = `${Math.round(diffSec / 60)} min ago`;
-    else if (diffSec < 86400) label = `${Math.round(diffSec / 3600)} h ago`;
-    else if (diffSec < 86400 * 7) label = `${Math.round(diffSec / 86400)} d ago`;
-    else label = date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    const abs = date.toLocaleString();
-    return `<span class="text-nowrap" title="${escapeHtml(abs)}">${label}</span>`;
+    return `<span class="text-nowrap" title="${escapeHtml(date.toLocaleString())}">${relativeTimeText(date.getTime())}</span>`;
+}
+
+// How long ago a moment (epoch milliseconds) was, as every page words it: "5 min ago", the date after a week.
+function relativeTimeText(epochMs) {
+    const diffSec = Math.round((Date.now() - epochMs) / 1000);
+    if (diffSec < 5) return 'just now';
+    if (diffSec < 60) return `${diffSec}s ago`;
+    if (diffSec < 3600) return `${Math.round(diffSec / 60)} min ago`;
+    if (diffSec < 86400) return `${Math.round(diffSec / 3600)} h ago`;
+    if (diffSec < 86400 * 7) return `${Math.round(diffSec / 86400)} d ago`;
+    return new Date(epochMs).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
 // A delayed Intro & Credits verify job checks replaced files again; it isn't a retry of a failure.
@@ -3801,16 +3859,26 @@ function _syncElapsedTimer() {
     }
 }
 
+// Open a dialog. Every dialog opens through this: getOrCreateInstance keeps one Modal object per element (a second
+// one leaves its backdrop on the page), and a dialog opened over another takes the keyboard from it.
+function openModal(modalEl) {
+    const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
+    _pauseUnderlyingFocusTraps(modalEl);
+    modal.show();
+    return modal;
+}
+
 // A dialog opened over another one (an ⓘ or a confirmation inside Start job) must own the keyboard: Bootstrap's focus
 // trap on the dialog underneath pulls focus back into it, so Escape would close the wrong one. Bootstrap has no public
 // API for stacked dialogs, so the underlying traps (private, Bootstrap 5.3.2) are paused until the top one is gone;
-// test_escape_closes_only_the_confirmation catches a break on upgrade.
+// test_escape_closes_only_the_confirmation catches a break on upgrade. Only an active trap is paused: one already
+// paused belongs to the dialog above it, and waking it early would leave it marked active without its listeners.
 function _pauseUnderlyingFocusTraps(topEl) {
     const paused = [];
     document.querySelectorAll('.modal.show').forEach((el) => {
         if (el === topEl) return;
         const trap = window.bootstrap.Modal.getInstance(el)?._focustrap;
-        if (trap && typeof trap.deactivate === 'function') { trap.deactivate(); paused.push({ el, trap }); }
+        if (trap?._isActive) { trap.deactivate(); paused.push({ el, trap }); }
     });
     // A dialog that closed meanwhile must not take the keyboard back.
     topEl.addEventListener('hidden.bs.modal', () => paused.forEach(({ el, trap }) => {
@@ -3867,8 +3935,6 @@ function appConfirm(message, opts = {}) {
     const iconTile = document.getElementById('appConfirmModalIconTile');
     if (iconTile) iconTile.dataset.variant = iconMap[variant] ? variant : 'danger';
 
-    const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
-
     return new Promise((resolve) => {
         let resolved = false;
         const onOk = () => {
@@ -3887,8 +3953,7 @@ function appConfirm(message, opts = {}) {
         modalEl.addEventListener('hidden.bs.modal', onHidden);
         // A destructive answer takes a deliberate move: Cancel holds focus until the user picks the other button.
         modalEl.addEventListener('shown.bs.modal', () => (variant === 'danger' ? cancelBtn : okBtn).focus(), { once: true });
-        _pauseUnderlyingFocusTraps(modalEl);
-        modal.show();
+        const modal = openModal(modalEl);
     });
 }
 
@@ -4032,8 +4097,7 @@ async function checkWhatsNew() {
         body.innerHTML = html;
 
         const modalEl = document.getElementById('whatsNewModal');
-        const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
-        modal.show();
+        openModal(modalEl);
 
         modalEl.addEventListener('hidden.bs.modal', function () {
             apiRequest('POST', '/api/system/whats-new/dismiss');
@@ -4410,7 +4474,7 @@ window.checkConfigHealth = checkConfigHealth;
  *   - with no detail, a click does nothing and the cursor stays default.
  *
  * A detail is attached by any of: a `_explanationHtml` DOM property (set by JS), `data-explain-template="<id>"`
- * naming a `<template>`, or a `data-explain-html` attribute. Authors write only the short sentence; the suffix
+ * naming one `<template>` or several separated by spaces (shown one after another), or a `data-explain-html` attribute. Authors write only the short sentence; the suffix
  * and the class come from `_applyInfoIconAffordance`, so an ⓘ can't say "click" when a click does nothing.
  */
 const INFO_ICON_MORE_HINT = 'Click for more.';
@@ -4421,8 +4485,8 @@ function _infoIconDetailHtml(el) {
     if (el._explanationHtml) return el._explanationHtml;
     const tplId = el.dataset.explainTemplate;
     if (tplId) {
-        const tpl = document.getElementById(tplId);
-        if (tpl && tpl.innerHTML.trim()) return tpl.innerHTML;
+        const html = tplId.split(' ').map((id) => document.getElementById(id)?.innerHTML || '').join('');
+        if (html.trim()) return html;
     }
     return el.dataset.explainHtml || '';
 }
@@ -4516,14 +4580,13 @@ function _openGlobalInfoModal({ title, html, docsHref }) {
             docsLink.classList.add('d-none');
         }
     }
-    // Paused traps wake first (and refocus their dialog), then focus goes back to the ⓘ. Bootstrap restores focus only
-    // for its own data-api triggers, not for dialogs opened from script.
-    _pauseUnderlyingFocusTraps(modalEl);
+    // openModal() first: paused traps wake (and refocus their dialog) before focus goes back to the ⓘ. Bootstrap
+    // restores focus only for its own data-api triggers, not for dialogs opened from script.
     const opener = document.activeElement;
+    openModal(modalEl);
     modalEl.addEventListener('hidden.bs.modal', () => {
         if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
     }, { once: true });
-    bootstrap.Modal.getOrCreateInstance(modalEl).show();
 }
 
 // `.info-modal-link` is a text link ("See how decisions are made") that opens a detail the same way an ⓘ does.

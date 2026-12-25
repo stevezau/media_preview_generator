@@ -1,8 +1,5 @@
 // =========================================================================
 // Job Details dialog: the Logs and Files tabs of one job.
-//
-// Loaded after app.js (base.html), whose globals it uses: jobs, the JOB_KIND_* and server maps, escapeHtml,
-// apiGet, the toasts and the badge renderers.
 // =========================================================================
 
 let logsRefreshInterval = null;
@@ -87,20 +84,16 @@ function _renderModalHeader(job) {
     const cfg = job.config || {};
     const isChain = !!cfg.is_retry_chain;
     const title = cfg.retry_basename || job.library_name || '(Unknown job)';
-    const meta = (typeof _statusMeta === 'function')
-        ? _statusMeta(job.status)
-        : { label: job.status || '?', cls: 'bg-secondary', tip: '' };
+    const meta = _statusMeta(job.status);
     const tone = ({ 'bg-success': 'ok', 'bg-danger': 'bad', 'bg-warning': 'warn', 'bg-primary': 'run', 'bg-info': 'run' })[meta.cls.split(' ')[0]] || '';
     const statusBadge = `<span class="ov-pill ${tone}"`
         + (meta.tip ? ` title="${escapeHtml(meta.tip)}"` : '')
         + `>${escapeHtml(meta.label)}</span>`;
 
     const chips = [];
-    if (typeof _jobKindBadgeHtml === 'function') {
-        chips.push(_jobKindBadgeHtml(job));
-    }
-    if (cfg.source) {
-        const source = _triggerSource(cfg.source);
+    chips.push(_jobKindBadgeHtml(job));
+    const source = _triggerSource(job);
+    if (source) {
         chips.push('<span class="ov-tag" title="' + escapeHtml(source.title) + '">'
             + '<i class="bi bi-' + source.icon + '" aria-hidden="true"></i>' + escapeHtml(source.label) + '</span>');
     }
@@ -167,6 +160,9 @@ const _FILES_BREAKDOWN_OUTCOMES = [
     'skipped_not_indexed',
     'skipped_file_not_found',
     'skipped_source_gone',
+    // Only in saved job history, like its neighbour (see STATUS_META).
+    'skipped_excluded',
+    'skipped_invalid_hash',
     'no_media_parts',
     'failed',
 ];
@@ -215,7 +211,7 @@ function _renderModalContext(job) {
     const requestedCount = Number(cfg.file_paths_count) || (Array.isArray(requested) ? requested.length : 0);
     if (requestedCount) add('Requested paths', requestedCount.toLocaleString());
     for (const [field, label] of [['created_at', 'Created'], ['started_at', 'Started'], ['completed_at', 'Finished']]) {
-        if (job[field]) add(label, typeof formatDate === 'function' ? formatDate(job[field]) : job[field]);
+        if (job[field]) add(label, formatDate(job[field]));
     }
     const waitReason = cfg.resource_wait?.reason;
     const current = waitReason || progress.current_item;
@@ -534,7 +530,7 @@ async function showLogsModal(targetId, { attemptId = null, tab = null, fileView 
 
     document.getElementById('logsAutoScroll').checked = job?.status === 'running';
 
-    bootstrap.Modal.getOrCreateInstance(document.getElementById('logsModal')).show();
+    openModal(document.getElementById('logsModal'));
 
     refreshLogs();
 
@@ -959,7 +955,7 @@ function _renderChainStateChip(chainId) {
 function _setChainChipHtml(chip, html) {
     if (!_setHtml(chip, html)) return;
     const icon = chip.querySelector('.info-icon');
-    if (icon && typeof window._applyInfoIconAffordance === 'function') window._applyInfoIconAffordance(icon);
+    if (icon) window._applyInfoIconAffordance(icon);
 }
 
 // Retry rows cleared from history leave holes in the run numbers; fill them with disabled placeholders.
@@ -1304,9 +1300,7 @@ function _onlyChaptersUpdated(file) {
 
 // Outcome badges take their label and colour from STATUS_META (app.js).
 function _fileOutcomeMeta(key) {
-    var m = (typeof window !== 'undefined' && window._statusMeta)
-        ? window._statusMeta(key)
-        : { label: key, cls: 'bg-secondary' };
+    var m = _statusMeta(key);
     return { label: m.label, badge: m.cls };
 }
 
@@ -1431,7 +1425,7 @@ function _renderRequestedPaths(data) {
         tbody.innerHTML = '<tr><td colspan="5" class="text-body-secondary text-center">No matching requested paths</td></tr>';
     }
     document.getElementById('fileResultsCount').textContent = page.length
-        ? 'Showing ' + (offset + 1).toLocaleString() + ' to ' + (offset + page.length).toLocaleString() + ' of ' + _fileFilteredCount.toLocaleString() + ' requested paths'
+        ? ''
         : '0 of ' + _fileTotal.toLocaleString() + ' requested paths match';
     renderFilePagination();
 }
@@ -1527,16 +1521,10 @@ function renderFileResultsTable(files) {
         return;
     }
 
-    var start = (_filePage - 1) * _filePerPage + 1;
-    var end = start + files.length - 1;
-    var label = 'Showing ' + start.toLocaleString() + ' to ' + end.toLocaleString() + ' of ' + _fileFilteredCount.toLocaleString();
-    if (_fileFilteredCount !== _fileTotal) label += ' (' + _fileTotal.toLocaleString() + ' in list)';
-    if (_fileTruncatedOutcomes.length) label += ' (' + _fileProcessedTotal.toLocaleString() + ' items processed)';
-    countEl.textContent = label;
+    countEl.textContent = '';
 
     // Intro & Credits pills name each server's status: several servers can end differently for one file.
-    var showServerStatus = typeof _hasOwnRunner === 'function'
-        && _hasOwnRunner(_modalJob());
+    var showServerStatus = _hasOwnRunner(_modalJob());
     var rows = [];
     for (var i = 0; i < files.length; i++) {
         var f = files[i];
@@ -1699,7 +1687,7 @@ function _renderFileServerPills(servers, showStatus) {
         var s = servers[i] || {};
         var t = String(s.type || '').toLowerCase();
         var cls = _FILE_SERVER_PALETTE[t] || 'bg-secondary';
-        var label = s.name || (t ? t.charAt(0).toUpperCase() + t.slice(1) : 'Server');
+        var label = s.name || window.MPGShared.serverTypeName(t) || 'Server';
         var status = String(s.status || '').toLowerCase();
         // A server that didn't get the file published is dimmed.
         var dim = (status && status !== 'published' && status !== 'markers_written') ? ' style="opacity:.55;"' : '';
@@ -1732,17 +1720,21 @@ function renderFilePagination() {
     footer.classList.remove('d-none');
     perPageSelect.value = String(_filePerPage);
 
-    var start = (_filePage - 1) * _filePerPage + 1;
-    var end = Math.min(_filePage * _filePerPage, _fileFilteredCount);
-    var base = _fileFilteredCount
-        ? 'Showing ' + start.toLocaleString() + ' to ' + end.toLocaleString() + ' of ' + _fileFilteredCount.toLocaleString()
-        : '0 matches';
-    if (_fileView === 'requested') base += ' requested paths';
-    if (_fileTruncatedOutcomes.length) {
-        base += ' files in list (' + _fileProcessedTotal.toLocaleString()
-             +  ' items processed, list truncated for ' + _fileTruncatedOutcomes.map(_truncatedOutcomeLabel).join(', ') + ')';
+    // The range is written here only; the toolbar above the list speaks up when nothing matches.
+    var label = '';
+    if (_fileFilteredCount) {
+        var start = (_filePage - 1) * _filePerPage + 1;
+        var end = Math.min(_filePage * _filePerPage, _fileFilteredCount);
+        label = 'Showing ' + start.toLocaleString() + ' to ' + end.toLocaleString() + ' of ' + _fileFilteredCount.toLocaleString();
+        if (_fileView === 'requested') label += ' requested paths';
+        var notes = [];
+        if (_fileFilteredCount !== _fileTotal) notes.push(_fileTotal.toLocaleString() + ' in list');
+        if (_fileTruncatedOutcomes.length) {
+            notes.push(_fileProcessedTotal.toLocaleString() + ' items processed, list truncated for ' + _fileTruncatedOutcomes.map(_truncatedOutcomeLabel).join(', '));
+        }
+        if (notes.length) label += ' (' + notes.join('; ') + ')';
     }
-    info.textContent = base;
+    info.textContent = label;
 
     renderPager(controls, _filePage, _fileTotalPages, goToFilePage);
 }

@@ -6,11 +6,7 @@
 // buttons.  Notifications a user dismissed permanently are stored in
 // settings.json and stay dismissed across container restarts.
 //
-// Split out of app.js (which previously held this section at lines 904-1117)
-// so the notification flow can be edited without scrolling past 4K LOC of
-// unrelated dashboard glue. Loaded AFTER app.js in base.html so this file
-// can call escapeHtml / sanitizeNotificationHtml / copyVulkanDiagnosticBundle
-// / showToast / showFailure / apiPost / startPoller as window-level globals defined there.
+// Loaded after app.js (base.html), whose globals it uses.
 // =========================================================================
 
 // The cards on screen, as the answer that drew them: redrawing an unchanged list every minute closed what the
@@ -67,11 +63,7 @@ function renderNotifications(notifications) {
             badge.textContent = '0';
             badge.classList.add('d-none');
         }
-        // Mobile-collapsed bell row: when there's nothing to show,
-        // rename the inline label to "No new notifications" so the
-        // user doesn't waste a tap discovering an empty card. Desktop
-        // keeps the icon-only treatment with tooltip — the dropdown's
-        // own "you're all caught up" state is enough there.
+        // The collapsed mobile menu labels the bell in words, so nobody opens it to find it empty.
         if (mobileLabel) mobileLabel.textContent = 'No new notifications';
         if (countPill) countPill.classList.add('d-none');
         return;
@@ -88,8 +80,7 @@ function renderNotifications(notifications) {
         badge.title = countNoun(notifications.length, 'unread notification');
         badge.classList.remove('d-none');
     }
-    // Mobile-collapsed label includes the count so users see "Notifications (3)"
-    // at a glance without expanding the dropdown.
+    // The collapsed mobile menu shows the count without opening the dropdown.
     if (mobileLabel) {
         mobileLabel.textContent = countNoun(notifications.length, 'notification');
     }

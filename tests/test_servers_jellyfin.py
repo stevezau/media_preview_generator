@@ -2959,7 +2959,7 @@ class TestJellyfinMarkersReadiness:
         assert [c["id"] for c in section["checks"]] == ["plugin_installed"]
         row = section["checks"][0]
         assert row["ok"] is True
-        # Critical + ok renders as a passing "Required" row; info would be dropped by _partitionChecks.
+        # Critical + ok renders as a passing "Required" row; info would be dropped by splitChecks (shared_ui.js).
         assert row["severity"] == "critical"
         assert row["current"] == "10.11.0.3"
         assert payload["overall_ok"] is True

@@ -1,8 +1,6 @@
 /* Library Health: what's done and what's left in each library, per server.
  * Draws GET /api/library-health, polls it (2 s while a check runs, 60 s otherwise, paused while the tab is hidden)
- * and starts the existing job endpoints from the to-do file list. Depends on app.js: apiGet, apiPost, escapeHtml,
- * countNoun, showToast, showFailure, modalOpening, hideModalSafely, _initBootstrapTooltips,
- * _disposeBootstrapTooltips. */
+ * and starts the existing job endpoints from the to-do file list. */
 (function () {
     'use strict';
 
@@ -17,8 +15,8 @@
     const JOB_LABEL = { previews: 'preview', chapters: 'chapter thumbnail', loudness: 'loudness', voice: 'voice activity', intro: 'Intro & Credits', credits: 'Intro & Credits' };
     const HEADER_TIP = {
         previews: 'A preview counts as made when its file is in the server\'s preview folder for that video.',
-        chapters: 'Counts chapter thumbnails Plex shows, whether made by this app or by Plex. Striped: no chapters in the video, or a chapter that can\'t get a thumbnail (for example one that starts after the video ends).',
-        loudness: 'Counts loudness measured by this app or by Plex. Files with no audio aren\'t counted. Files with incomplete Plex loudness data need Plex\'s own analysis. A loudness job here leaves them alone, so they stay to do.',
+        chapters: 'Counts Plex\'s chapter thumbnails, from this app or Plex. Striped: no chapters, or a chapter that can\'t get a thumbnail (for example one that starts after the video ends).',
+        loudness: 'Counts loudness from this app or Plex, not files without audio. Files with incomplete Plex loudness data stay to do: only Plex\'s own analysis fixes them.',
         voice: 'Counts files with voice activity from this app or Plex. Files with no audio aren\'t counted.',
         intro: 'Counts intros from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there is no intro.',
         credits: 'Counts credits from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there are no credits.',

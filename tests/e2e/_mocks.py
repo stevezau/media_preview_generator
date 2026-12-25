@@ -811,6 +811,8 @@ def mock_dashboard_defaults(page: Page, *, with_gpus: bool = True) -> None:
                 "latest_version": "1.0.0",
                 "update_available": False,
                 "install_type": "docker",
+                "label": "v1.0.0",
+                "state": "current",
             },
         ),
     )
@@ -828,6 +830,8 @@ def mock_version_with_update(page: Page) -> None:
                 "latest_version": "2.0.0",
                 "update_available": True,
                 "install_type": "docker",
+                "label": "v1.0.0",
+                "state": "update",
             },
         ),
     )

@@ -673,7 +673,7 @@
         clearFieldErrors();
         clearFormError();
         clearFormError('#saveFormError');
-        $('#authApiKey').type = 'password';
+        setSecretShown(document.getElementById('authApiKeyShow'), false);
     }
 
     // Switch the connection form into "connect to <vendor>" mode and reveal
@@ -771,14 +771,6 @@
             });
         });
 
-        const apiKeyShow = document.getElementById('authApiKeyShow');
-        if (apiKeyShow) {
-            apiKeyShow.addEventListener('click', () => {
-                const input = $('#authApiKey');
-                input.type = input.type === 'password' ? 'text' : 'password';
-                apiKeyShow.innerHTML = `<i class="bi ${input.type === 'password' ? 'bi-eye' : 'bi-eye-slash'}"></i>`;
-            });
-        }
         $('#serverUrl').addEventListener('input', syncVerifySslRow);
         $('#step-connect-test').addEventListener('click', (ev) => whileBusy(ev.currentTarget, testConnection));
         $('#step-result-back').addEventListener('click', () => showStep('step-connect'));
@@ -1857,8 +1849,7 @@
         showEditResult('', '');
 
         const modalEl = document.getElementById('editServerModal');
-        const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
-        modal.show();
+        openModal(modalEl);
         updateEditBadges();
         updateAutomationDot();
     }
@@ -2812,8 +2803,7 @@
             onConfirm();
         });
 
-        const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
-        modal.show();
+        openModal(modalEl);
     }
 
     // Whether an envelope still carries this check, failing: how a plugin update is waited out, since the plugin
@@ -2936,11 +2926,6 @@
             cancelBtn.textContent = 'Cancel';
         }
 
-        const modal = window.bootstrap && window.bootstrap.Modal
-            ? window.bootstrap.Modal.getOrCreateInstance(modalEl)
-            : null;
-        if (!modal) return;
-
         // Wire one-shot Apply handler. Replace the button element to
         // detach any previous listeners — calling .show() with stale
         // listeners would trigger every prior click handler (the modal
@@ -2995,7 +2980,7 @@
             }
         });
 
-        modal.show();
+        openModal(modalEl);
     }
 
     async function refreshLibrariesFromModal(btn) {

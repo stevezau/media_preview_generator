@@ -78,6 +78,23 @@ def test_job_combines_shared_tv_and_movie_filters(filter_page: Page) -> None:
 
 
 @pytest.mark.e2e
+def test_a_library_of_neither_tv_nor_movies_is_named_and_keeps_both_filters(authed_page: Page, app_url: str) -> None:
+    _seed(
+        authed_page,
+        libraries=[
+            {"id": "home", "name": "Clips", "type": "", "display_type": "home_videos", "server_id": "plex-1"},
+        ],
+    )
+    authed_page.goto(app_url)
+    authed_page.wait_for_function("libraries.length === 1")
+    authed_page.locator('.dashboard-quick-card button:has-text("Start new job")').click()
+    authed_page.locator("#jobScanFilters > summary").click()
+    expect(authed_page.locator("#newJobModal .ov-lib-tag")).to_have_text("Home videos")
+    expect(authed_page.locator('#jobScanFilters [data-filter-type="tv"]')).to_be_visible()
+    expect(authed_page.locator('#jobScanFilters [data-filter-type="movie"]')).to_be_visible()
+
+
+@pytest.mark.e2e
 @pytest.mark.parametrize(
     ("kind_id", "endpoint", "sort_by"),
     [("jobKindMarkers", "/api/markers/jobs", None), ("jobKindLoudness", "/api/loudness/jobs", "random")],

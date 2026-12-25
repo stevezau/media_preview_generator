@@ -93,12 +93,12 @@ OUTCOME_KEYS = (
     SOURCE_GONE,
     FAILED,
 )
-EXTRAS_NOT_ANALYSED = "Extras aren't analyzed for voice activity"
+EXTRAS_NOT_ANALYSED = "Extras aren't analysed for voice activity"
 _NOT_ANALYSED_MESSAGES = {
     PLEX_TYPE_EXTRA: EXTRAS_NOT_ANALYSED,
-    PLEX_TYPE_TRACK: "Music isn't analyzed for voice activity",
+    PLEX_TYPE_TRACK: "Music isn't analysed for voice activity",
 }
-NOT_ANALYSED_FALLBACK = "This kind of item isn't analyzed for voice activity"
+NOT_ANALYSED_FALLBACK = "This kind of item isn't analysed for voice activity"
 NO_AUDIO = "No audio track"
 TRACK_WHY = {
     "selected": "the track selected in Plex",
@@ -356,7 +356,7 @@ class _FileRun:
                 self.say(f"[{server_name}] Using the speech map of audio track {track.index} made for another server")
                 return known
             if track is first:
-                self.say(f"Analyzing audio track {_describe(track)}, {why}")
+                self.say(f"Analysing audio track {_describe(track)}, {why}")
             try:
                 bits = self._run(track, seconds, part.duration_ms)
             except analyze.VoiceNoDecoder as exc:
@@ -365,7 +365,7 @@ class _FileRun:
                 continue
             self._results[(track.index, seconds)] = bits
             speech = sum(bits) / len(bits) * 100 if bits else 0.0
-            self.say(f"Analyzed {len(bits)} s of audio, {speech:.0f}% speech")
+            self.say(f"Analysed {len(bits)} s of audio, {speech:.0f}% speech")
             return bits
         assert failure is not None
         raise failure

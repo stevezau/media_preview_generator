@@ -124,15 +124,10 @@
         return `${Math.round(n / 1e6)} MB`;
     }
 
+    // ``seconds`` is epoch seconds; nothing for a moment that never happened.
     function ago(seconds) {
         const t = Number(seconds);
-        if (!t) return '';
-        const s = Math.max(0, Math.round(Date.now() / 1000 - t));
-        if (s < 60) return `${s} s ago`;
-        if (s < 3600) return `${Math.round(s / 60)} min ago`;
-        if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-        const days = Math.round(s / 86400);
-        return `${days} ${days === 1 ? 'day' : 'days'} ago`;
+        return t ? relativeTimeText(t * 1000) : '';
     }
 
     // busy is how many files the node is running right now.
@@ -460,7 +455,6 @@
         return !!folder && (p === folder || p.startsWith(folder === '/' ? '/' : `${folder}/`));
     }
 
-    // One editor for Add node step 2 and the node dialog's Media tab.
     // What to do first when there is no library to map, from media_setup ({servers, libraries}).
     function noLibrariesHtml(setup) {
         const servers = setup && Number(setup.servers);
@@ -470,6 +464,7 @@
         return 'No server yet. <a href="/servers">Add a server</a> first.';
     }
 
+    // One editor for Add node step 2 and the node dialog's Media tab.
     function createMappingEditor(root, { getNodeId, onChange, onTested }) {
         root.innerHTML = `
             <div class="nd-map">

@@ -24,14 +24,15 @@ Coverage matrix (every cell is a separate test):
     describeSchedule and back through showEditScheduleModal)
   * Every-N-minutes / every-N-hours interval display (1, 2, 60, 120, 1440)
   * Hour-of-day arithmetic at boundaries (00:00, 12:00, 23:00)
-  * A Sunday-only schedule shows "Sun"
-  * The _pendingProgress cache
+  * The exact bug shape from 2d29fe9 (Sunday-only must show "Sun")
+  * Live job progress against the job list
 """
 
 from __future__ import annotations
 
 import atexit
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -231,7 +232,9 @@ function loadSchedulesContext(formValues) {
     // exercise here.
     const ctx = {
         document: docStub,
-        window: { _scheduleQuietHoursOverlap: undefined, appConfirm: async () => true },
+        window: { appConfirm: async () => true },
+        _scheduleQuietHoursOverlap: () => '',
+        ALL_LIBRARIES_LABEL: 'All libraries',
         Option: class { constructor(text, value) { this.text = text; this.value = value; } },
         bootstrap: { Modal: class {
             static getInstance() { return { hide: () => {} }; }
@@ -241,7 +244,9 @@ function loadSchedulesContext(formValues) {
         // app.js's dialog helpers, which schedule_modal.js loads after.
         // The dialog counts as open, on its first opening.
         modalOpening: () => ({ count: 1 }),
+        openModal: () => {},
         hideModalSafely: () => {},
+        _storeLibraries: (data) => { ctx.libraries = data.libraries || []; },
         showToast: function (title, msg, level) {
             ctx.__toasts.push({ title, msg, level });
         },
@@ -868,7 +873,7 @@ class TestEditModalDayPrefill:
 
 
 # ---------------------------------------------------------------------------
-# The _pendingProgress cache, which lives in app.js.
+# Live progress against the job list. It lives in app.js, not schedules.js.
 # ---------------------------------------------------------------------------
 
 
@@ -897,48 +902,43 @@ class TestPauseOverlapWarning:
         assert "on Fri," in self._warning("0 23 * * 4", **friday_night)
 
 
-class TestPendingProgressReplay:
-    """A frontend cache holds progress events that arrive before the active-job DOM card exists, so they are replayed
-    once loadJobs() renders the card. Pin the two contract edges:
+class TestJobProgressEvents:
+    """A progress event updates a job that is listed; the list from /api/jobs is what every other job shows."""
 
-      * updateJobProgress with a missing DOM target stashes into
-        _pendingProgress instead of crashing.
-      * After the DOM target appears, a subsequent call clears the cache
-        entry.
+    def _function(self, name: str) -> str:
+        src = APP_JS.read_text(encoding="utf-8")
+        match = re.search(rf"^(?:async )?function {name}\(.*?^}}$", src, re.DOTALL | re.MULTILINE)
+        assert match, f"app.js has no function {name}"
+        return match.group(0)
 
-    updateJobProgress and its cache are extracted from app.js and run
-    under node with a stub ``jobs`` list and ``document``.
-    """
-
-    @pytest.fixture(scope="class")
-    def app_src(self) -> str:
-        return APP_JS.read_text(encoding="utf-8")
-
-    def _run_update_job_progress(self, app_src: str, *, jobs: str, row_exists: bool) -> dict:
-        start = app_src.index("const _pendingProgress = {};")
-        fn_start = app_src.index("function updateJobProgress(", start)
-        source = app_src[start : app_src.index("\n}\n", fn_start) + 3]
-        row = "{ querySelector: () => null }" if row_exists else "null"
+    def test_progress_updates_a_listed_job_and_ignores_an_unlisted_one(self) -> None:
         snippet = f"""
-const jobs = {jobs};
-const document = {{ getElementById: (id) => id === 'job-row-7' ? {row} : null }};
-{source}
-_pendingProgress['7'] = {{ percent: 1 }};
+const jobs = [{{ id: 7, progress: {{ percent: 1, current_item: 'a.mkv' }} }}];
+const document = {{ getElementById: () => null }};
+{self._function("updateJobProgress")}
 updateJobProgress('7', {{ percent: 5 }});
-console.log(JSON.stringify({{ pending: _pendingProgress, jobs }}));
+updateJobProgress('8', {{ percent: 9 }});
+console.log(JSON.stringify(jobs));
 """
-        return json.loads(_run_node(snippet))
+        assert json.loads(_run_node(snippet)) == [{"id": 7, "progress": {"percent": 5, "current_item": "a.mkv"}}]
 
-    def test_progress_for_a_job_not_yet_listed_is_cached(self, app_src: str) -> None:
-        out = self._run_update_job_progress(app_src, jobs="[]", row_exists=False)
-        assert out["pending"] == {"7": {"percent": 5}}
-
-    def test_progress_for_a_job_without_a_dom_row_is_cached_and_applied_to_the_job(self, app_src: str) -> None:
-        out = self._run_update_job_progress(app_src, jobs="[{ id: 7, progress: {} }]", row_exists=False)
-        assert out["pending"] == {"7": {"percent": 5}}
-        assert out["jobs"][0]["progress"] == {"percent": 5}
-
-    def test_progress_clears_the_cache_entry_once_the_dom_row_exists(self, app_src: str) -> None:
-        out = self._run_update_job_progress(app_src, jobs="[{ id: 7, progress: {} }]", row_exists=True)
-        assert out["pending"] == {}
-        assert out["jobs"][0]["progress"] == {"percent": 5}
+    def test_a_fresh_job_list_wins_over_an_earlier_event(self) -> None:
+        # Everything the two functions touch besides the job list is a no-op, supplied by the proxy.
+        body = self._function("updateJobProgress") + "\n" + self._function("_loadJobsPage")
+        snippet = f"""
+const state = {{
+    jobs: [], _jobsLoadSequence: 1, jobPage: 1, document: {{ getElementById: () => null }},
+    apiGet: async () => ({{ jobs: [{{ id: 7, progress: {{ percent: 100 }} }}], total: 1, pages: 1 }}),
+}};
+const own = ['updateJobProgress', '_loadJobsPage'];
+const scope = new Proxy(state, {{
+    has: (target, name) => !own.includes(name),
+    get: (target, name) => name in target ? target[name] : name in globalThis ? globalThis[name] : () => {{}},
+}});
+const run = new Function('scope', 'with (scope) {{' + {json.dumps(body)} + `
+    updateJobProgress('7', {{ percent: 5 }});
+    return _loadJobsPage({{ sequence: 1 }});
+}}`);
+run(scope).then(() => console.log(JSON.stringify(state.jobs)));
+"""
+        assert json.loads(_run_node(snippet)) == [{"id": 7, "progress": {"percent": 100}}]

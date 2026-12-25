@@ -247,3 +247,19 @@ def test_the_follow_pill_says_what_the_viewer_is_doing(authed_page: Page, app_ur
     expect(pill).to_have_css("opacity", "1")
     _fire(page, "connect")
     expect(pill).to_have_text("Follow paused")
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("has_touch", [False, True])
+@pytest.mark.parametrize("width", [390, 820, 1280])
+def test_the_logs_page_fits_the_window(
+    browser, app_url: str, session_cookie: dict, width: int, has_touch: bool
+) -> None:
+    context = browser.new_context(viewport={"width": width, "height": 900}, has_touch=has_touch)
+    context.add_cookies([session_cookie])
+    page = context.new_page()
+    try:
+        page.goto(f"{app_url}/logs")
+        assert page.evaluate("document.documentElement.scrollHeight") == 900
+    finally:
+        context.close()
