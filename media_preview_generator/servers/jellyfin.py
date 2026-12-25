@@ -1907,6 +1907,115 @@ class JellyfinServer(EmbyishHealthClient):
             ],
         }
 
+    # ------------------------------------------------ Scheduled tasks
+    # Jellyfin's ``RefreshTrickplayImages`` task runs daily by default and makes trickplay, with its own FFmpeg pass,
+    # for every video that has none. With the Media Preview Bridge plugin this app registers each preview itself, so
+    # the task only repeats work. Without the plugin it registers what a library scan leaves out (_NO_PLUGIN_PICKUP),
+    # so disabling it there breaks trickplay silently.
+    _TRICKPLAY_TASK_KEY = "RefreshTrickplayImages"
+
+    def get_scheduled_trickplay_state(self) -> dict[str, Any]:
+        """Probe the server's scheduled-trickplay task.
+
+        Returns a dict shape consumed by the readiness card:
+
+          * ``found`` — True when the task exists on this server version.
+          * ``task_id`` — opaque server-side id (needed to POST the
+            triggers update). Empty when ``found=False``.
+          * ``triggers_count`` — number of triggers currently attached.
+            >0 means the task auto-runs; 0 means it only fires when a
+            human clicks "Run" in the dashboard.
+          * ``state`` — Idle / Running / Cancelled (server-reported).
+          * ``description`` — server-emitted description so the readiness
+            row can quote the server's own copy if needed.
+          * ``error`` — short reason when the probe failed (transport
+            error / 404 / parse error). Empty on success.
+
+        Tolerant of every failure mode — the readiness card has to render
+        even when this single probe fails.
+        """
+
+        def missing(error: str = "") -> dict[str, Any]:
+            return {
+                "found": False,
+                "task_id": "",
+                "triggers_count": 0,
+                "state": "",
+                "description": "",
+                "error": error,
+            }
+
+        try:
+            response = self._request("GET", "/ScheduledTasks", params={"IsHidden": "false"})
+        except Exception as exc:
+            return missing(redact_secrets(f"{type(exc).__name__}: {exc}")[:200])
+        if response.status_code != 200:
+            return missing(f"HTTP {response.status_code}")
+        try:
+            payload = response.json()
+        except (ValueError, TypeError) as exc:
+            return missing(redact_secrets(f"bad JSON: {exc}")[:200])
+        if not isinstance(payload, list):
+            return missing("unexpected /ScheduledTasks shape")
+        for task in payload:
+            if not isinstance(task, dict):
+                continue
+            if task.get("Key") != self._TRICKPLAY_TASK_KEY:
+                continue
+            triggers = task.get("Triggers") or []
+            return {
+                "found": True,
+                "task_id": str(task.get("Id") or ""),
+                "triggers_count": len(triggers) if isinstance(triggers, list) else 0,
+                "state": str(task.get("State") or ""),
+                "description": str(task.get("Description") or ""),
+                "error": "",
+            }
+        # Task not present on this server (older Emby version, or feature
+        # disabled by build flag) — not an error, just nothing to flag.
+        return missing()
+
+    def set_scheduled_trickplay_triggers(self, *, enabled: bool) -> dict[str, Any]:
+        """Toggle the scheduled-trickplay task.
+
+        ``enabled=False`` clears all triggers (the task can still be
+        manually invoked but won't auto-run). ``enabled=True`` restores
+        the vendor default of one Daily trigger at 03:00 — matches the
+        out-of-the-box behaviour so users who flip-flop don't end up
+        with a permanently-armed-but-no-trigger task.
+
+        Returns ``{"ok": bool, "error": str}``. Best-effort — the caller
+        (the readiness route) surfaces failures via the standard UI.
+        """
+        state = self.get_scheduled_trickplay_state()
+        if not state.get("found"):
+            return {
+                "ok": False,
+                "error": state.get("error") or "scheduled trickplay task not present on this server",
+            }
+        task_id = state["task_id"]
+        if not task_id:
+            return {"ok": False, "error": "scheduled task id missing from probe"}
+        # 03:00 in .NET DateTime ticks (one tick = 100 ns; 3 hours
+        # = 3 × 3600 × 10^7 = 108_000_000_000). Matches the default
+        # the server ships with, so a user who hits Disable then Enable
+        # gets back to where they started.
+        triggers = [] if not enabled else [{"Type": "DailyTrigger", "TimeOfDayTicks": 108_000_000_000}]
+        try:
+            response = self._request(
+                "POST",
+                f"/ScheduledTasks/{task_id}/Triggers",
+                json_body=triggers,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": redact_secrets(f"{type(exc).__name__}: {exc}")[:200]}
+        if response.status_code not in (200, 204):
+            return {
+                "ok": False,
+                "error": f"HTTP {response.status_code}: {redact_secrets(response.text)[:200]}",
+            }
+        return {"ok": True, "error": ""}
+
     def _scheduled_trickplay_section(self, plugin_installed: bool) -> dict[str, Any] | None:
         """Build the ``scheduled_trickplay`` section for Jellyfin's daily trickplay task.
 

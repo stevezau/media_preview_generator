@@ -234,7 +234,7 @@ class TestVendorExtractionToggle:
 
 class TestScheduledTrickplayToggle:
     """``POST /api/servers/<id>/scheduled-trickplay`` — disable/enable the
-    Emby/Jellyfin daily Generate Trickplay Images scheduled task.
+    Jellyfin daily Generate Trickplay Images scheduled task.
 
     Matrix: enabled=True / enabled=False / bad-body. We assert the
     backend setter is called with the right kwargs (bug-blind risk —
@@ -282,6 +282,27 @@ class TestScheduledTrickplayToggle:
 
         assert response.status_code == 200
         mock_set.assert_called_once_with(enabled=True)
+
+    def test_emby_has_no_such_task(self, client, auth_headers):
+        get_settings_manager().set(
+            "media_servers",
+            [
+                {
+                    "id": "emby-1",
+                    "type": "emby",
+                    "name": "Test Emby",
+                    "enabled": True,
+                    "url": "http://emby:8096",
+                    "auth": {"method": "api_key", "api_key": "key"},
+                    "libraries": [],
+                }
+            ],
+        )
+
+        response = client.post("/api/servers/emby-1/scheduled-trickplay", json={"enabled": False}, headers=auth_headers)
+
+        assert response.status_code == 400
+        assert response.get_json() == {"error": "Emby servers don't have a scheduled trickplay task"}
 
     def test_bad_body_returns_400(self, client, auth_headers):
         _seed_jellyfin_server()

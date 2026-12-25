@@ -1979,6 +1979,38 @@ class TestPreviewsReadinessJellyfin:
         assert issues == [], f"check_settings_health must not surface issues for music libraries; got {issues}"
 
 
+class TestScheduledTrickplayState:
+    """The readiness card reads every key of the answer, so each way the probe can come up empty returns them all."""
+
+    NOT_FOUND = {"found": False, "task_id": "", "triggers_count": 0, "state": "", "description": ""}
+
+    @pytest.mark.parametrize(
+        ("answer", "error"),
+        [
+            pytest.param(requests.ConnectionError("refused"), "ConnectionError: refused", id="no-answer"),
+            pytest.param(MagicMock(status_code=404), "HTTP 404", id="http-error"),
+            pytest.param(
+                MagicMock(status_code=200, json=MagicMock(side_effect=ValueError("cut off"))),
+                "bad JSON: cut off",
+                id="bad-json",
+            ),
+            pytest.param(
+                MagicMock(status_code=200, json=MagicMock(return_value={"Items": []})),
+                "unexpected /ScheduledTasks shape",
+                id="not-a-list",
+            ),
+            pytest.param(
+                MagicMock(status_code=200, json=MagicMock(return_value=[{"Key": "Another"}])), "", id="no-such-task"
+            ),
+        ],
+    )
+    def test_an_empty_probe_says_why(self, answer, error):
+        config = ServerConfig(id="j", type=ServerType.JELLYFIN, name="J", enabled=True, url="http://jf:8096", auth={})
+        server = JellyfinServer(config)
+        with patch.object(JellyfinServer, "_request", side_effect=[answer]):
+            assert server.get_scheduled_trickplay_state() == {**self.NOT_FOUND, "error": error}
+
+
 class TestScheduledTrickplayTaskReadiness:
     """The scheduled "Generate Trickplay Images" task: its advice flips on the plugin.
 

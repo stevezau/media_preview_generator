@@ -129,16 +129,15 @@ The check reports **writable** (good), **missing** (the path isn't mounted in th
 
 ---
 
-### Jellyfin scan-time extraction, Skip Emby's own trickplay generation  <a id="scan-extraction"></a>
-*Jellyfin and Emby, one row per library.*
+### Jellyfin scan-time extraction  <a id="scan-extraction"></a>
+*Jellyfin only, one row per library.*
 
-This is the server's own preview generation during a library scan. Jellyfin calls the setting **Extract trickplay images during the library scan**. The right value depends on the server:
+This is the server's own preview generation during a library scan. Jellyfin calls the setting **Extract trickplay images during the library scan**. The right value depends on the plugin:
 
-- **Jellyfin with the plugin:** turn it **off**. The plugin registers previews itself, so scanning again wastes CPU.
-- **Jellyfin without the plugin:** keep it **on**, so a library scan picks up the previews of a new video. See [how Jellyfin finds previews without the plugin](#jellyfin-without-plugin).
-- **Emby:** turn it **off**. Emby would repeat this app's work.
+- **With the plugin:** turn it **off**. The plugin registers previews itself, so scanning again wastes CPU.
+- **Without the plugin:** keep it **on**, so a library scan picks up the previews of a new video. See [how Jellyfin finds previews without the plugin](#jellyfin-without-plugin).
 
-Turning it off without the plugin on Jellyfin asks you to confirm.
+Turning it off without the plugin asks you to confirm.
 
 ---
 
@@ -184,12 +183,11 @@ Shown when Plex jobs set to a scheduled task make this app hold new previews unt
 
 ---
 
-## Jellyfin's or Emby's daily 'Generate Trickplay Images' task  <a id="scheduled-trickplay"></a>
-*Jellyfin and Emby.*
+## Jellyfin's daily 'Generate Trickplay Images' task  <a id="scheduled-trickplay"></a>
+*Jellyfin only. Emby needs no task: it finds this app's BIF files next to the video.*
 
-Both servers have a daily **Generate Trickplay Images** task (3 AM by default) that finds previews on disk and registers them.
+Jellyfin has a daily **Generate Trickplay Images** task (3 AM by default) that finds previews on disk and registers them.
 
-- **Emby:** keep it enabled. It is the only way Emby finds the BIF files this app writes. With no triggers, previews never appear in the player. **Apply recommended** restores the default daily trigger.
 - **Jellyfin with the plugin:** the task only repeats the plugin's work, so disabling it is recommended. You can still run it by hand in Jellyfin's **Dashboard → Scheduled Tasks**.
 - **Jellyfin without the plugin:** keep it enabled, with a schedule. See [how Jellyfin finds previews without the plugin](#jellyfin-without-plugin).
 
