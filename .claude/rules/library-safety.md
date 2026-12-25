@@ -53,7 +53,7 @@ that break them.
      for a null byte or an escape from the root. Never call `os.path.join` on a user path and write to it directly.
 
 4. **Delete only what this app made.**
-   - Superseded Emby sidecars (an earlier width or interval) are removed only when this app's `.meta` journal sits
+   - Superseded Emby sidecars (an earlier interval) are removed only when this app's `.meta` journal sits
      beside them. A `.bif` without one is Emby's own or older and stays.
    - Orphan sweeps delete, for a video that is gone, only what carries this app's note: a `.bif` with its `.meta`
      beside it, and the sheet folders of `<name>.trickplay` with a `0.jpg.meta` inside (the folder itself once empty).
