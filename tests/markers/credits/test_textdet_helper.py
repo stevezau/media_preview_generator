@@ -2009,6 +2009,52 @@ def test_get_textdet_pool_is_one_pool_for_the_process_closed_at_exit(monkeypatch
     assert pool._cpu_limit is th._cpu_limit and th._cpu_limit_source is None
 
 
+class TestNoThreadToBeHad:
+    """At a process limit ``Thread.start`` raises RuntimeError: a helper must not be left behind, and the request must
+    fail as a helper's failure does, so the CPU fallback runs."""
+
+    def _refuse(self, monkeypatch, name: str) -> None:
+        real_start = threading.Thread.start
+
+        def start(thread):
+            if thread.name == name:
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+
+        monkeypatch.setattr(threading.Thread, "start", start)
+
+    def test_a_helper_whose_output_cant_be_read_is_killed(self, monkeypatch, tmp_path):
+        self._refuse(monkeypatch, "textdet-helper-out")
+        started: list[subprocess.Popen] = []
+
+        def popen(argv, **kwargs):
+            started.append(subprocess.Popen(argv, **kwargs))
+            return started[-1]
+
+        spec = th.HelperSpec(key="cpu", backend="cpu", pci_bus_id=None, selftest=False, env=None)
+        with pytest.raises(th.HelperStartError, match="couldn't start a thread"):
+            th._start(spec, command=lambda _: [sys.executable, "-c", "import time; time.sleep(30)"], popen=popen,
+                      start_timeout_s=20.0, request_timeout_s=20.0)  # fmt: skip
+        assert started[0].returncode == -signal.SIGKILL and started[0].stdin.closed and started[0].stdout.closed
+
+    def test_a_request_that_cant_be_sent_is_a_helper_failure(self, monkeypatch):
+        proc = SimpleNamespace(stdout=io.BytesIO(b""), stdin=io.BytesIO(), poll=lambda: None, wait=lambda timeout: 0)
+        helper = th._Helper(proc, io.BytesIO(), 5.0)
+        self._refuse(monkeypatch, "textdet-helper-in")
+        with pytest.raises(th.HelperError, match="couldn't start a thread"):
+            helper.request(np.zeros((1, 2, 3), np.uint8))
+        assert helper._writer is None  # nothing for close() to join
+
+    def test_no_reaper_thread_does_not_fail_the_close(self, monkeypatch, loguru_caplog):
+        proc = SimpleNamespace(stdout=io.BytesIO(b""), stdin=io.BytesIO(), poll=lambda: None, wait=lambda timeout: 0,
+                               pid=4321)  # fmt: skip
+        helper = th._Helper(proc, io.BytesIO(), 5.0)
+        monkeypatch.setattr(th.os, "killpg", lambda pid, sig: None)
+        self._refuse(monkeypatch, "textdet-helper-reaper")
+        helper.close(0)
+        assert "Couldn't start a thread to collect a text detection helper" in loguru_caplog.text
+
+
 @pytest.mark.parametrize(("saved", "expected"), [(0, 0), (1, 1), (6, 6)])
 def test_the_app_reads_the_saved_cpu_worker_count(monkeypatch, saved, expected):
     from media_preview_generator.web import settings_manager

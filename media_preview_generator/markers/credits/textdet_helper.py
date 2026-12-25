@@ -580,6 +580,9 @@ class _Helper:
             proc: The helper, started with pipes for stdin and stdout.
             stderr_file: The temporary file its stderr goes to (read for the tail of a failure).
             request_timeout_s: Longest wait for one request's answer.
+
+        Raises:
+            HelperStartError: No thread to read its output could be started; the process is killed.
         """
         self.proc = proc
         self.ready: dict[str, Any] = {}
@@ -589,7 +592,12 @@ class _Helper:
         self._next_id = 0
         self._writer: threading.Thread | None = None
         self.last_used = _monotonic()
-        threading.Thread(target=self._pump, daemon=True, name="textdet-helper-out").start()
+        try:
+            threading.Thread(target=self._pump, daemon=True, name="textdet-helper-out").start()
+        except RuntimeError as exc:  # no thread to be had (a process limit): nothing would ever read its answers
+            self.kill()
+            self._close_pipes()
+            raise HelperStartError(f"couldn't start a thread to read it: {exc}", plain=NOT_SPAWNED) from exc
 
     def _pump(self) -> None:
         try:
@@ -682,8 +690,11 @@ class _Helper:
                 failed.append(exc)
 
         writer = threading.Thread(target=write, daemon=True, name="textdet-helper-in")
-        self._writer = writer
-        writer.start()
+        try:
+            writer.start()
+        except RuntimeError as exc:  # no thread to be had (a process limit)
+            raise HelperError(f"couldn't start a thread to send the frames: {exc}", plain=STOPPED_READING) from exc
+        self._writer = writer  # only once started: close() and _reap join it
         budget = max(0.0, deadline - _monotonic())
         writer.join(budget)
         if writer.is_alive():
@@ -749,7 +760,10 @@ class _Helper:
                 self.kill()  # the WebGPU plugin can hang at exit
         if self.proc.poll() is None or (writer is not None and writer.is_alive()):
             logger.warning("A text detection helper didn't stop when killed; leaving it to finish on its own")
-            threading.Thread(target=self._reap, daemon=True, name="textdet-helper-reaper").start()
+            try:
+                threading.Thread(target=self._reap, daemon=True, name="textdet-helper-reaper").start()
+            except RuntimeError as exc:
+                logger.warning("Couldn't start a thread to collect a text detection helper: {}", exc)
             return
         self._close_pipes()
 
@@ -1635,13 +1649,11 @@ def _configured_cpu_workers() -> int:
 
         settings = peek_settings_manager()
         if settings is not None and isinstance(settings.get("worker_groups"), list):
-            from ...worker_groups import group_is_available, member_policies, supports_job
+            from ...worker_groups import configured_cpu_workers_for
 
-            return sum(
-                policy["count"]
-                for policy in member_policies(settings.worker_groups)
-                if policy["resource"] == "cpu" and supports_job(policy, "intro_credits") and group_is_available(policy)
-            )
+            # Each CPU worker's peak over the week, on this machine: a group's hours ending leaves its workers
+            # finishing their files, and a node's members run their own helpers.
+            return configured_cpu_workers_for(settings.worker_groups, "intro_credits")
         return 1 if settings is None else max(0, int(settings.cpu_threads))
     except Exception as exc:  # noqa: BLE001 - a helper count must never fail a request
         logger.debug("Couldn't read the CPU worker count for text detection, so one CPU helper: {}", exc)
@@ -1909,7 +1921,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.check:
             detector = textdet.TextDetector(textdet.cpu_session(args.model, args.threads), backend="cpu")
-            detector.count(textdet.synthetic_frames(1))
+            detector.detect(textdet.synthetic_frames(1))
             paths, _ = usable_script_models(textdet, textrec, args.script_dir)
             reader = textrec.TextReader(
                 detector,
