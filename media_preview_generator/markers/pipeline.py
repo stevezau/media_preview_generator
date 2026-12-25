@@ -38,7 +38,7 @@ from ..servers.ownership import OwnershipMatch
 from ..servers.registry import server_config_from_dict
 from ..web.settings_manager import get_settings_manager
 from . import share
-from .audio.fingerprint import ChromaprintState, chromaprint_state
+from .audio.fingerprint import CHROMAPRINT_RETRY_S, ChromaprintState, chromaprint_state
 from .audio.matcher import QUORUM
 from .audio.season import (
     SeasonReadAhead,
@@ -60,7 +60,7 @@ from .audio.season import (
 from .carry_over import ReadNow, carry_over, is_carried_over, previous_decisions
 from .credits.detector import CPU_RECHECK_PHASE, CUT_SHORT, credits_text_spec, readable_end_from_reason
 from .credits.frames import gpu_failure_lines, tail_length_s
-from .credits.textdet_helper import TextDetState, text_detection_state
+from .credits.textdet_helper import CHECK_RETRY_S, TextDetState, text_detection_state
 from .decide import (
     APP_PUBLISH_WHEN,
     DECIDE_RULES,
@@ -1093,7 +1093,8 @@ def default_local_detectors(
         elif chromaprint is ChromaprintState.UNKNOWN:
             logger.warning(
                 "Season audio is on, but FFmpeg didn't answer the chromaprint check. No episode is matched "
-                "by this job. Saved season audio answers still count, and FFmpeg is checked again in 10 minutes."
+                "by this job. Saved season audio answers still count, and FFmpeg is checked again in "
+                f"{round(CHROMAPRINT_RETRY_S / 60)} minutes."
             )
         else:
             logger.warning(
@@ -1106,7 +1107,8 @@ def default_local_detectors(
         elif credits_text is TextDetState.UNKNOWN:
             logger.warning(
                 "Credit text is on, but the text detection check didn't answer. This job reads no credit "
-                "text. Saved credit text answers still count, and the check runs again in 10 minutes."
+                "text. Saved credit text answers still count, and the check runs again in "
+                f"{round(CHECK_RETRY_S / 60)} minutes."
             )
         else:
             logger.warning(

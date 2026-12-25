@@ -131,7 +131,7 @@ VK_OTHER, VK_INTEGRATED_GPU, VK_DISCRETE_GPU, VK_VIRTUAL_GPU, VK_CPU = range(5)
 # Vulkan device names of software renderers, whatever device type their driver reports.
 _SOFTWARE_RENDERERS = ("llvmpipe", "lavapipe", "swiftshader", "software")
 NOT_INSTALLED = "Needs ONNX Runtime and OpenCV, which the Docker image includes; they aren't installed here"
-NO_ANSWER = "The text detection check didn't answer; it is checked again in 10 minutes"
+NO_ANSWER = f"The text detection check didn't answer; it is checked again in {round(CHECK_RETRY_S / 60)} minutes"
 _monotonic = time.monotonic
 _perf_counter = time.perf_counter
 
