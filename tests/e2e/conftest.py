@@ -285,8 +285,10 @@ def _shared_backend_cookie(_shared_backend_process) -> dict:
 
 @pytest.fixture
 def shared_backend_page(page: Page, context: BrowserContext, shared_backend_app, _shared_backend_cookie) -> Page:
-    """Authenticated page for ``shared_backend_app``, no API mocks installed."""
+    """Authenticated page for ``shared_backend_app``, its API unmocked but for What's new."""
     context.add_cookies([_shared_backend_cookie])
+    # What's new comes from GitHub: when that answers, its dialog opens over the page at any moment and takes clicks.
+    page.route("**/api/system/whats-new", lambda route: route.fulfill(json={"has_new": False, "entries": []}))
     return page
 
 
