@@ -23,7 +23,7 @@ from media_preview_generator.markers.audio.matcher import (
 )
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from media_preview_generator.servers.base import ServerType
-from tests.markers.audio.helpers import SEASON_RAW, Plant, answers, near, noise, pts, record, runs
+from tests.markers.audio.helpers import SEASON_RAW, Plant, answers, near, noise, planted_season, pts, record, runs
 from tests.markers.pipeline_helpers import _ctx, _registry
 
 EPISODES = 5  # a quorum of 2 of the 4 others
@@ -33,14 +33,8 @@ TITLE_AT = (70.0, 85.0, 100.0, 110.0, 120.0)  # the title card floats after a co
 def _season(
     *plants: Plant | Choppy, length_s: float = 240.0, episodes: int = EPISODES
 ) -> tuple[list[str], dict[str, np.ndarray]]:
-    files = [f"/tv/Accused (2020)/Season 03/Accused (2020) - S03E{e:02d}.mkv" for e in range(1, episodes + 1)]
-    points = {}
-    for i, path in enumerate(files):
-        body = noise(1_000 + i, pts(length_s))
-        for plant in plants:
-            plant.into(body, i)
-        points[path] = body
-    return files, points
+    path_format = "/tv/Accused (2020)/Season 03/Accused (2020) - S03E{:02d}.mkv"
+    return planted_season(path_format, *plants, episodes=episodes, length_s=length_s)
 
 
 class Pictures:

@@ -24,18 +24,12 @@ from media_preview_generator.markers.audio.matcher import (
     floats,
     meets_opening_quorum,
 )
-from tests.markers.audio.helpers import Plant, alike, answers, near, noise, pts, runs
+from tests.markers.audio.helpers import Plant, alike, answers, near, planted_season, pts, runs
 
 
 def _season(*plants: Plant, episodes: int, length_s: float = 400.0, names: str = "S01E{:02d}"):
-    files = [f"/tv/Show (2022)/Season 01/Show (2022) - {names.format(e)}.mkv" for e in range(1, episodes + 1)]
-    points = {}
-    for i, path in enumerate(files):
-        body = noise(1_000 + i, pts(length_s))
-        for plant in plants:
-            plant.into(body, i)
-        points[path] = body
-    return files, points
+    path_format = f"/tv/Show (2022)/Season 01/Show (2022) - {names}.mkv"
+    return planted_season(path_format, *plants, episodes=episodes, length_s=length_s)
 
 
 # SPY x FAMILY S01's shape on 10 episodes: E01-E05 open with one theme, E06-E10 with another, each after a cold open of

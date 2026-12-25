@@ -18,13 +18,12 @@ from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web.jobs import JobManager, JobStatus
 from tests.markers import test_job_runner, test_job_runner_real, test_triggers
 from tests.markers.audio import test_season
+from tests.markers.audio.helpers import SEASON_RAW, Audio
+from tests.markers.audio.season_helpers import season_context
 from tests.markers.audio.test_season import (
-    SEASON_RAW,
-    Audio,
     _Chapters,
     _evidence,
     _intro_decision,
-    _season_ctx,
     _write,
 )
 from tests.markers.fakes import ready_publisher, wait_for
@@ -50,17 +49,17 @@ class TestExplicitSeasonRefresh:
         e1, e2 = show(1, 2)
         with Audio():
             for path in (e1, e2):
-                _run(_season_ctx(store, path), path, {"plex-1": ready_publisher()}, stage="process")
+                _run(season_context(store, path), path, {"plex-1": ready_publisher()}, stage="process")
         assert _evidence(store, e1, season.Source.SEASON_AUDIO)[0].origin == "1/1"
         _write(e2, 999)
-        ctx = _season_ctx(store, e1)
+        ctx = season_context(store, e1)
         with Audio():
             for path in (e1, e2):
                 _run(ctx, path, {"plex-1": ready_publisher()}, stage="process")
         assert _evidence(store, e1, season.Source.SEASON_AUDIO) == []
         assert _evidence(store, e2, season.Source.SEASON_AUDIO)[0].origin == "1/1"
         with Audio():
-            _run(_season_ctx(store, e1), e1, {"plex-1": ready_publisher()}, stage="process")
+            _run(season_context(store, e1), e1, {"plex-1": ready_publisher()}, stage="process")
         assert _evidence(store, e1, season.Source.SEASON_AUDIO)[0].origin == "1/1"
 
 

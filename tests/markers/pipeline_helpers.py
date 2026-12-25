@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
@@ -142,6 +143,12 @@ def _ctx(
         # The registry's configs stand in for the saved settings; TestConsentBeforeEachWrite uses the real ones.
         live_config=live_config or registry.get_config,
     )
+
+
+def settle_folder(folder, *, changed_s_ago: float = 3600.0) -> None:
+    """Date a folder's mtime back: the season cache never keeps one changed in the last two minutes."""
+    when = time.time_ns() - int(changed_s_ago * 1e9)
+    os.utime(folder, ns=(when, when))
 
 
 def _media_root(path):

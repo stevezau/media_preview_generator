@@ -21,17 +21,11 @@ from media_preview_generator.markers.season_cache import SeasonCache
 from media_preview_generator.markers.store import MarkerStore
 from tests.markers.audio import test_season
 from tests.markers.audio.helpers import Audio
+from tests.markers.audio.season_helpers import season_context
 from tests.markers.fakes import ready_publisher
-from tests.markers.pipeline_helpers import _run
-from tests.markers.test_season_followups import _season_ctx
+from tests.markers.pipeline_helpers import _run, settle_folder
 
 show = test_season.show
-
-
-def _settled(folder, *, changed_s_ago: float = 3600.0) -> None:
-    """Date a folder's mtime back: one changed in the last two minutes is never kept."""
-    when = time.time_ns() - int(changed_s_ago * 1e9)
-    os.utime(folder, ns=(when, when))
 
 
 class TestListing:
@@ -49,7 +43,7 @@ class TestListing:
         cache = SeasonCache(ttl_s=60.0, clock=lambda: now[0])
         reads, read = self._counted(tmp_path)
         (tmp_path / "Show A").mkdir()
-        _settled(tmp_path)
+        settle_folder(tmp_path)
         assert cache.listing(str(tmp_path), read) == ["Show A"]
         now[0] = 59.9
         assert cache.listing(str(tmp_path), read) == ["Show A"]
@@ -63,7 +57,7 @@ class TestListing:
         cache = SeasonCache(ttl_s=60.0, clock=lambda: 0.0)
         _reads, read = self._counted(tmp_path)
         (tmp_path / "Show A").mkdir()
-        _settled(tmp_path)
+        settle_folder(tmp_path)
         cache.listing(str(tmp_path), read)
         if change == "added":
             (tmp_path / "Show B").mkdir()
@@ -79,7 +73,7 @@ class TestListing:
         cache = SeasonCache(ttl_s=60.0, clock=lambda: 0.0)
         reads, read = self._counted(tmp_path)
         for ago in (0.0, 30.0, -30.0):  # -30: a disk whose clock runs ahead
-            _settled(tmp_path, changed_s_ago=ago)
+            settle_folder(tmp_path, changed_s_ago=ago)
             cache.listing(str(tmp_path), read)
             cache.listing(str(tmp_path), read)
         assert len(reads) == 6
@@ -88,7 +82,7 @@ class TestListing:
         folder = tmp_path / "TV Shows"
         folder.mkdir()
         (folder / "Show A").mkdir()
-        _settled(folder)
+        settle_folder(folder)
         cache = SeasonCache(ttl_s=60.0, clock=lambda: 0.0)
         _reads, read = self._counted(folder)
         assert cache.listing(str(folder), read) == ["Show A"]
@@ -101,7 +95,7 @@ class TestListing:
 
     def test_nothing_is_kept_without_a_ttl(self, tmp_path):
         cache = SeasonCache()
-        _settled(tmp_path)
+        settle_folder(tmp_path)
         reads, read = self._counted(tmp_path)
         cache.listing(str(tmp_path), read)
         cache.listing(str(tmp_path), read)
@@ -109,7 +103,7 @@ class TestListing:
 
     def test_a_folder_that_cant_be_stat_or_read_is_never_kept(self, tmp_path):
         cache = SeasonCache(ttl_s=60.0, clock=lambda: 0.0)
-        _settled(tmp_path)
+        settle_folder(tmp_path)
         missing = str(tmp_path / "gone")
         unstatted = []
 
@@ -228,7 +222,7 @@ class TestSeasonCache:
 def cached(store, show):
     """A season of 4 checked once, with a job context that keeps what it reads of the season."""
     paths = show(1, 4)
-    ctx = _season_ctx(store, paths[0])
+    ctx = season_context(store, paths[0])
     now = [0.0]
     ctx.seasons = SeasonCache(ttl_s=SEASON_CACHE_TTL_S, clock=lambda: now[0])
     publishers = {"plex-1": ready_publisher()}
@@ -308,7 +302,7 @@ class TestSeasonSharedBetweenEpisodes:
 
     def test_a_season_that_cant_be_listed_is_listed_again_by_the_next_episode(self, store, show):
         paths = show(1, 2)
-        ctx = _season_ctx(store, paths[0])
+        ctx = season_context(store, paths[0])
         ctx.seasons = SeasonCache(ttl_s=SEASON_CACHE_TTL_S)
         real = season.folder_videos
 
@@ -543,7 +537,7 @@ class TestSeasonReadAhead:
     @pytest.fixture
     def three_seasons(self, store, show):
         s1, s2, s3 = show(1, 3), show(2, 3), show(3, 3)
-        ctx = _season_ctx(store, s1[0])
+        ctx = season_context(store, s1[0])
         ctx.seasons = SeasonCache(ttl_s=SEASON_CACHE_TTL_S)
         return ctx, s1, s2, s3
 
@@ -728,7 +722,7 @@ class TestSiblingsArrivingTogether:
     def unprobed(self, store, show):
         """A season none of whose files the store has seen: the season step probes each member."""
         paths = show(1, 4)
-        return _season_ctx(store, paths[0]), paths
+        return season_context(store, paths[0]), paths
 
     @staticmethod
     def _probe(path, **kwargs):
