@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 CREDITS_BEFORE_END_NOTE = "Emby skips to the end of the file"
 ONE_CREDITS_START_NOTE = "Emby shows one credits start: the first."
 ONE_CREDITS_SPAN_NOTE = "Emby shows one credits span: the first."
+# The plugin ping's feature of a Bridge that keeps a credits end.
+CREDITS_END_FEATURE = "credits_end"
 CREDENTIALS_REJECTED = credentials_rejected("Emby")
 # Emby's chapter MarkerType values for each type we write (intro start and end come as a pair).
 _ROW_TYPES: dict[MarkerType, tuple[str, ...]] = {
@@ -62,10 +64,14 @@ def _as_shown(markers: Iterable[Marker]) -> list[Marker]:
     return [m for m in markers if m.type is not MarkerType.CREDITS or m is first]
 
 
+def _keeps_credits_end(info: object) -> bool:
+    return isinstance(info, dict) and CREDITS_END_FEATURE in (info.get("features") or [])
+
+
 def native_credits_supported(server: Any) -> bool:
+    """Whether the server's last Bridge ping says it keeps a credits end; False when that isn't known."""
     getter = getattr(server, "get_bridge_info_cached", None)
-    info = getter() if callable(getter) else None
-    return isinstance(info, dict) and "credits_end" in (info.get("features") or [])
+    return _keeps_credits_end(getter() if callable(getter) else None)
 
 
 def credits_note(markers: Iterable[Marker], duration_ms: int | None, *, native: bool = False) -> str:
@@ -337,7 +343,7 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
         info = self._server.get_bridge_info_cached()
         if require_answer and info is None:
             raise PublishError("Could not confirm the Emby Bridge marker format", state=Capability.UNREACHABLE)
-        return isinstance(info, dict) and "credits_end" in (info.get("features") or [])
+        return _keeps_credits_end(info)
 
     def projection_note(self, markers: Iterable[Marker], *, duration_ms: int | None) -> str:
         """Say when Emby's credits skip goes past the end of our credits (see ``credits_note``)."""
@@ -347,7 +353,7 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
         return {"catalog_listed": self._server.bridge_catalog_listed()}
 
     def _ready_details(self, info: dict[str, Any]) -> dict[str, Any]:
-        return {"can_show": ["intro", "credits"], "credits_end": "credits_end" in (info.get("features") or [])}
+        return {"can_show": ["intro", "credits"], "credits_end": _keeps_credits_end(info)}
 
     def _delete_markers(self, item_id: str) -> requests.Response:
         return self._server.delete_emby_markers(item_id)
@@ -407,7 +413,7 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
                 return []
             item = self._server.get_chapters_and_versions(item_id)
             if item is None:
-                raise PublishError("Couldn't read this Emby item; markers not written")
+                raise self._unreadable_item()
             rows, versions = item
             self._confirm_version(item_id, versions, canonical_path)
             replaced_own = (_embys_own_types(rows, wanted, prior, native=native) & locked) if keep else frozenset()
@@ -520,6 +526,18 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
         return compare_shown(
             _as_shown(self.project(ours)), _served(rows, ours, native=self._native_credits()), others_alongside=False
         )
+
+    def _unreadable_item(self) -> PublishError:
+        """Why the item couldn't be read: refused credentials are a problem of the whole server, not of this item."""
+        access = self._server.get_bridge_markers_access()
+        if access == "unauthorized":
+            return PublishError(CREDENTIALS_REJECTED, state=Capability.MISCONFIGURED)
+        if access == "forbidden":
+            return PublishError(
+                "Emby refused this server's API key or user; it needs administrator rights",
+                state=Capability.MISCONFIGURED,
+            )
+        return PublishError("Couldn't read this Emby item; markers not written")
 
     def _post(self, item_id: str, body: dict[str, int | None], *, replace_own: bool) -> dict[str, Any]:
         """POST ``body``; raises on an error answer, and (after removing it again) on a Stale one."""
