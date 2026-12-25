@@ -22,6 +22,7 @@ _monotonic = time.monotonic
 
 if TYPE_CHECKING:
     from .plex import PlexServer
+    from .plex_connection import PlexConnection
 
 # Longer than the held re-reads job's 10-minute tick, which re-reads it fresh, so publishing always finds it cached.
 _SETTINGS_TTL_S = 900.0
@@ -98,7 +99,7 @@ def _settings_from_prefs(prefs: dict[str, Any], libraries: dict[str, dict[str, b
     )
 
 
-def read_library_prefs(server: PlexServer, sections: list[Any] | None = None) -> dict[str, dict[str, bool] | None]:
+def read_library_prefs(server: PlexConnection, sections: list[Any] | None = None) -> dict[str, dict[str, bool] | None]:
     """Each movie and TV library's per-library job switches; raises when Plex can't be read.
 
     A photo library is listed as None: Plex runs none of these jobs on its videos.
@@ -106,7 +107,7 @@ def read_library_prefs(server: PlexServer, sections: list[Any] | None = None) ->
     ``sections`` are the server's library sections when the caller already listed them.
     """
     from ..plex_client import retry_plex_call
-    from .plex import pref_bool
+    from .plex_connection import pref_bool
 
     wanted = {job.library_pref for job in PLEX_JOBS if job.library_pref}
     libraries: dict[str, dict[str, bool] | None] = {}

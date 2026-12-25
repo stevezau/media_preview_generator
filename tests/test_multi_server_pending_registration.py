@@ -26,8 +26,7 @@ from media_preview_generator.processing import multi_server as ms
 from media_preview_generator.processing import preview_publish, publish_results
 from media_preview_generator.processing.preview_publish import _publish_one
 from media_preview_generator.processing.publish_results import PublisherStatus
-from media_preview_generator.servers import ServerRegistry
-from media_preview_generator.servers import jellyfin as jellyfin_module
+from media_preview_generator.servers import ServerRegistry, jellyfin_connection
 from media_preview_generator.servers.base import ServerNoAnswerError
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
@@ -937,7 +936,7 @@ class TestAHungJellyfin:
     def hung(self, mock_config, tmp_path, monkeypatch):
         monkeypatch.setattr(preview_publish, "generate_images", _one_sheet)
         clock = [1000.0]
-        monkeypatch.setattr(jellyfin_module, "_monotonic", lambda: clock[0])
+        monkeypatch.setattr(jellyfin_connection, "_monotonic", lambda: clock[0])
         registry = _jellyfins([str(tmp_path)], "jelly-1")
         jellyfin = _FakeJellyfin()
         asked: list[str] = []

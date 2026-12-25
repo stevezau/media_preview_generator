@@ -182,7 +182,7 @@ def _reset_process_state():
     from media_preview_generator.markers.publishers import plex_db
     from media_preview_generator.plex_db import database
     from media_preview_generator.processing.frame_cache import reset_frame_cache
-    from media_preview_generator.servers import jellyfin, plex_scheduled_jobs
+    from media_preview_generator.servers import jellyfin_connection, plex_scheduled_jobs
 
     def reset() -> None:
         get_gpu_fallback_tracker().reset()
@@ -194,8 +194,8 @@ def _reset_process_state():
         plex_scheduled_jobs._cache.clear()
         lookups._silent.clear()
         vulkan_probe._reset_vulkan_device_cache()
-        jellyfin._full_refresh_sent_at.clear()
-        jellyfin._timeouts.clear()
+        jellyfin_connection._full_refresh_sent_at.clear()
+        jellyfin_connection._timeouts.clear()
         plex_db._ready_file_checks.clear()
         database._schema_read_ok_at.clear()
         # Unlinked by name, without looking first: a test's stand-in for os.stat can still be in place here.

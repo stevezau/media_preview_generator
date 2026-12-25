@@ -10,8 +10,16 @@ import requests
 from loguru import logger
 
 from media_preview_generator.output.jellyfin_trickplay import normalize_trickplay_root
-from media_preview_generator.servers import JellyfinServer, Library, ServerConfig, ServerType
-from media_preview_generator.servers import jellyfin as jellyfin_module
+from media_preview_generator.servers import (
+    JellyfinServer,
+    Library,
+    ServerConfig,
+    ServerType,
+    jellyfin_connection,
+)
+from media_preview_generator.servers import (
+    jellyfin as jellyfin_module,
+)
 from media_preview_generator.servers.base import ServerNoAnswerError
 
 PING = "/MediaPreviewBridge/Ping"
@@ -68,7 +76,7 @@ def log_lines():
 @pytest.fixture
 def clock(monkeypatch):
     now = [1000.0]
-    monkeypatch.setattr(jellyfin_module, "_monotonic", lambda: now[0])
+    monkeypatch.setattr(jellyfin_connection, "_monotonic", lambda: now[0])
     return now
 
 

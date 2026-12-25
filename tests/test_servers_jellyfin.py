@@ -947,7 +947,7 @@ class TestTriggerRefresh:
             assert self._full_refreshes(req) == 2
 
     def test_full_refresh_that_fails_after_its_cooldown_leaves_a_newer_ones_cooldown_alone(self):
-        from media_preview_generator.servers import jellyfin as jellyfin_module
+        from media_preview_generator.servers import jellyfin_connection
 
         ok = MagicMock(raise_for_status=MagicMock(return_value=None))
         now = [1000.0]
@@ -961,13 +961,13 @@ class TestTriggerRefresh:
             if answer is ok:
                 return ok
             # While this request is still out its cooldown ends, and another caller's refresh gets through.
-            now[0] += jellyfin_module._JELLYFIN_FULL_REFRESH_COOLDOWN_S + 1
+            now[0] += jellyfin_connection._JELLYFIN_FULL_REFRESH_COOLDOWN_S + 1
             trigger()
             raise requests.ConnectionError("timed out")
 
         with (
             patch.object(JellyfinServer, "_request", side_effect=self._failing_path_nudge(full_refresh)) as req,
-            patch.object(jellyfin_module, "_monotonic", side_effect=lambda: now[0]),
+            patch.object(jellyfin_connection, "_monotonic", side_effect=lambda: now[0]),
         ):
             trigger()
             now[0] += 1
@@ -986,15 +986,15 @@ class TestTriggerRefresh:
             assert self._full_refreshes(req) == 2
 
     def test_full_refresh_is_sent_again_once_the_cooldown_has_passed(self):
-        from media_preview_generator.servers import jellyfin as jellyfin_module
+        from media_preview_generator.servers import jellyfin_connection
 
         ok = MagicMock(raise_for_status=MagicMock(return_value=None))
-        cooldown = jellyfin_module._JELLYFIN_FULL_REFRESH_COOLDOWN_S
+        cooldown = jellyfin_connection._JELLYFIN_FULL_REFRESH_COOLDOWN_S
         clock = iter([1000.0, 1000.0 + cooldown - 1, 1000.0 + cooldown])
 
         with (
             patch.object(JellyfinServer, "_request", side_effect=self._failing_path_nudge(lambda: ok)) as req,
-            patch.object(jellyfin_module, "_monotonic", side_effect=lambda: next(clock)),
+            patch.object(jellyfin_connection, "_monotonic", side_effect=lambda: next(clock)),
         ):
             sent = []
             for _job in range(3):
@@ -3097,5 +3097,5 @@ def test_silence_forgotten_by_another_thread_mid_read_doesnt_break_the_reader():
         server.forget_silence()
         return 0.0
 
-    with patch("media_preview_generator.servers.jellyfin._monotonic", side_effect=forget_while_reading):
+    with patch("media_preview_generator.servers.jellyfin_connection._monotonic", side_effect=forget_while_reading):
         assert server._silent_lately() == "Timeout: slow"

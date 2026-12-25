@@ -331,7 +331,7 @@ class TestWhatTheJobHears:
             fake.search.side_effect = search
             return fake
 
-        monkeypatch.setattr("media_preview_generator.servers.plex._LIST_ITEMS_PAGE_SIZE", 1)
+        monkeypatch.setattr("media_preview_generator.servers.plex_library._LIST_ITEMS_PAGE_SIZE", 1)
         plex = MagicMock()
         plex.library.sections.return_value = [section("films"), section("shows")]
         monkeypatch.setattr(PlexServer, "connect", lambda _self: plex)

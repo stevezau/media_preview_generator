@@ -743,7 +743,7 @@ def _setting_names_html(names: dict[str, str], types: tuple[str, ...]) -> str:
 
 def _turn_on_action(library_name: str, library_id: str, types: tuple[str, ...]) -> dict[str, Any]:
     """The per-library Turn on action: that library's own "Intro markers" / "Credits markers" for ``types``."""
-    from ..servers.plex import LIBRARY_MARKER_DETECTION_PREFS
+    from ..servers.plex_marker_prefs import LIBRARY_MARKER_DETECTION_PREFS
 
     settings = _setting_names_html(LIBRARY_SETTING_NAMES, types)
     return {

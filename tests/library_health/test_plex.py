@@ -25,7 +25,7 @@ from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.plex_db.codec import encode_extra_data
 from media_preview_generator.plex_db.database import LocalPlexDb
-from media_preview_generator.servers import plex as plex_server_module
+from media_preview_generator.servers import plex_library
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.voice.guard import RemoteVoiceDb
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source
@@ -1143,7 +1143,7 @@ def _paged_answer(videos):
 
 
 def test_the_api_count_asks_for_a_library_a_page_at_a_time(monkeypatch, tmp_path):
-    monkeypatch.setattr(plex_server_module, "_LIST_ITEMS_PAGE_SIZE", 2)
+    monkeypatch.setattr(plex_library, "_LIST_ITEMS_PAGE_SIZE", 2)
     server = _api_server()
     server.connect.return_value.query.side_effect = _paged_answer([_api_video(n, f"/m/{n}.mkv") for n in range(5)])
     cfg = _cfg(tmp_path, [_lib()])
@@ -1171,7 +1171,7 @@ def test_a_page_cut_short_is_asked_for_again(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("fails", [False, True], ids=["between-pages", "while-waiting-to-try-again"])
 def test_a_cancel_stops_the_api_count_before_the_next_page(monkeypatch, tmp_path, fails):
-    monkeypatch.setattr(plex_server_module, "_LIST_ITEMS_PAGE_SIZE", 2)
+    monkeypatch.setattr(plex_library, "_LIST_ITEMS_PAGE_SIZE", 2)
     monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda _seconds: None)
     cancelled = []
     answer = _paged_answer([_api_video(n, f"/m/{n}.mkv") for n in range(6)])

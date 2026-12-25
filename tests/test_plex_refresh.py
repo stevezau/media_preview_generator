@@ -401,7 +401,7 @@ def _movie(*files, previews=None):
 
 @pytest.fixture
 def no_sleep():
-    with patch("media_preview_generator.servers.plex.time.sleep") as sleep:
+    with patch("time.sleep") as sleep:
         yield sleep
 
 

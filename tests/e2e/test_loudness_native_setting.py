@@ -75,7 +75,7 @@ def native_server(served_app, signed_in_client, guarded, monkeypatch):
         }
         return Mock(raise_for_status=Mock(), json=lambda: {"MediaContainer": container})
 
-    monkeypatch.setattr("media_preview_generator.servers.plex.requests.get", get)
+    monkeypatch.setattr("media_preview_generator.servers.plex_connection.requests.get", get)
     get_settings_manager().set("media_servers", [state.cfg])
     try:
         with serve_flask(served_app) as url:

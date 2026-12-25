@@ -62,7 +62,8 @@ Inside `media_preview_generator/`:
   parts are `job_tracker.py` and the `dispatch_*.py` files),
   `worker.py` (`Worker`, `WorkerPool`, `resolve_per_item_pin`), `gpu_fallback.py` (files in a row
   that needed the CPU, per GPU), `file_results.py` (each file's outcome to its job's Files panel).
-- `servers/`: one client per server type (`plex.py`, `emby.py`, `jellyfin.py`) behind `MediaServer` in `base.py`;
+- `servers/`: one client per server type (`plex.py`, `emby.py`, `jellyfin.py`, with their parts in `plex_*.py` and
+  `jellyfin_*.py`) behind `MediaServer` in `base.py`;
   `registry.py` (`ServerRegistry`) and `ownership.py` (`find_owning_servers`) decide who owns a path; `legacy.py`
   reads a single-Plex setup's flat `plex_*` settings as one server.
 - `processing/`: `multi_server.py` (`process_canonical_path`, the per-file entry point), `preview_publish.py` (one

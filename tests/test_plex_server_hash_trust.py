@@ -241,14 +241,14 @@ class TestBundlePartsFromPlexDatabase:
         opened.assert_not_called()
 
     def test_a_failed_read_is_made_again_once_its_ttl_passes(self, tmp_path, monkeypatch):
-        from media_preview_generator.servers import plex as plex_mod
+        from media_preview_generator.servers import plex_item_data
 
         server, tree = _plex_with_database(tmp_path, monkeypatch, [(7, DB_HASH, "/m/a.mkv", 100)])
         real_read = server._read_parts_from_database
         reads = MagicMock(side_effect=[None, real_read()])
         monkeypatch.setattr(server, "_read_parts_from_database", reads)
         assert server.get_bundle_parts("7", quiet=True) == TREE_PARTS
-        _age_read(server, plex_mod._BUNDLE_PARTS_READ_TTL_S - 1)
+        _age_read(server, plex_item_data._BUNDLE_PARTS_READ_TTL_S - 1)
         assert server.get_bundle_parts("7", quiet=True) == TREE_PARTS
         _age_read(server, 2)
         assert server.get_bundle_parts("7", quiet=True) == [(DB_HASH, "/m/a.mkv", 100)]
@@ -259,10 +259,10 @@ class TestBundlePartsFromPlexDatabase:
         import time as real_time
 
         from media_preview_generator.plex_db import database, locks
-        from media_preview_generator.servers import plex as plex_mod
+        from media_preview_generator.servers import plex_item_data
 
         server, tree = _plex_with_database(tmp_path, monkeypatch, [(7, DB_HASH, "/m/a.mkv", 100)])
-        monkeypatch.setattr(plex_mod, "_BUNDLE_PARTS_READ_DEADLINE_S", 0.2)
+        monkeypatch.setattr(plex_item_data, "_BUNDLE_PARTS_READ_DEADLINE_S", 0.2)
         holder = database.LocalPlexDb(lambda: locks.plex_db_path(str(tmp_path / "plex")))
         result = {}
 
@@ -312,7 +312,7 @@ class TestBundlePartsFromPlexDatabase:
         import sqlite3
 
         from media_preview_generator.plex_db.locks import plex_db_path
-        from media_preview_generator.servers import plex as plex_mod
+        from media_preview_generator.servers import plex_item_data
 
         server, tree = _plex_with_database(tmp_path, monkeypatch, [(7, DB_HASH, "/m/a.mkv", 100)])
         assert server.get_bundle_parts("7", quiet=True) == [(DB_HASH, "/m/a.mkv", 100)]
@@ -320,7 +320,7 @@ class TestBundlePartsFromPlexDatabase:
         conn.execute("UPDATE media_parts SET hash = ?", ("5" * 40,))
         conn.commit()
         conn.close()
-        _age_read(server, plex_mod._BUNDLE_PARTS_READ_TTL_S - 1)
+        _age_read(server, plex_item_data._BUNDLE_PARTS_READ_TTL_S - 1)
         assert server.get_bundle_parts("7", quiet=True) == [(DB_HASH, "/m/a.mkv", 100)]
         _age_read(server, 2)
         assert server.get_bundle_parts("7", quiet=True) == [("5" * 40, "/m/a.mkv", 100)]

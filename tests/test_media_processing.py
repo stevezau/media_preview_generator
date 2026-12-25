@@ -2520,7 +2520,7 @@ class TestDisplayMatrixTurn:
 
 
 class TestDisplayTurn:
-    """``generator.display_turn``: one ffprobe of the first video stream's display matrix, None when it can't say."""
+    """``media_details.display_turn``: one ffprobe of the first video stream's matrix, None when it can't say."""
 
     def test_asks_ffprobe_for_the_first_pictures_display_matrix_only(self):
         from media_preview_generator.processing.media_details import display_turn

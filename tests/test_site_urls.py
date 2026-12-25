@@ -23,7 +23,7 @@ OLD_HOST = "stevezau.github.io/media_preview_generator"
 # The app's docs links open the site; a docs file on GitHub is a second copy without its search and navigation.
 DOCS_ON_GITHUB = re.compile(r"github\.com/stevezau/media_preview_generator/blob/[^/\s]+/docs/")
 ALLOWED = {
-    "media_preview_generator/servers/jellyfin.py": "LEGACY_PLUGIN_REPO_URLS recognises installs made before the move",
+    "media_preview_generator/servers/jellyfin_plugin.py": "LEGACY_PLUGIN_REPO_URLS recognises installs made before the move",
     "tests/test_servers_jellyfin.py": "tests that recognition",
     "tests/test_site_urls.py": "this file",
 }

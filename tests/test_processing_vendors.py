@@ -258,7 +258,7 @@ class TestPlexProcessorRecentlyAdded:
     storing that as the item_id doubles the prefix when PlexBundleAdapter
     builds ``/library/metadata/{item_id}/tree``, which silently 404s and
     marks every recently-added item SKIPPED_NOT_INDEXED. The full-library
-    scan path is already protected by ``_plex_item_id`` in servers/plex.py;
+    scan path is already protected by ``_plex_item_id`` in servers/plex_library.py;
     this test asserts the recently-added scan path does the same.
     """
 

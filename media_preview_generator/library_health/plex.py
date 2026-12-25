@@ -36,8 +36,10 @@ from ..plex_db.database import LocalPlexDb
 from ..processing import plex_held_rereads
 from ..processing.plex_refresh import queued_plex_refresh_paths
 from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig
-from ..servers.plex import PlexServer, photo_videos_key, preview_flag_shown
+from ..servers.plex import PlexServer
 from ..servers.plex_chapters import chapter_images_folder, chapter_manifest_path
+from ..servers.plex_item_data import preview_flag_shown
+from ..servers.plex_library import photo_videos_key
 from ..voice.guard import create_voice_db
 from ..voice.plex_db import mark_done, mark_of
 from .disk import DiskLook, unseen_previews

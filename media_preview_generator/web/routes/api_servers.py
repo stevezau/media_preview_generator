@@ -1441,7 +1441,7 @@ def turn_on_plex_library_markers(server_id: str):
     "error": str}`` like the other readiness actions.
     """
     from ...markers.ownership import marker_libraries
-    from ...servers.plex import LIBRARY_MARKER_DETECTION_PREFS
+    from ...servers.plex_marker_prefs import LIBRARY_MARKER_DETECTION_PREFS
 
     body = read_json_object()
     library_id = body.get("library_id")
@@ -1487,7 +1487,7 @@ def set_plex_marker_detection_never(server_id: str):
     Returns ``{"ok": bool, "error": str}`` like the other readiness actions.
     """
     from ...markers.ownership import marker_libraries
-    from ...servers.plex import SERVER_MARKER_DETECTION_PREFS
+    from ...servers.plex_marker_prefs import SERVER_MARKER_DETECTION_PREFS
 
     body = read_json_object()
     types = body.get("types")
