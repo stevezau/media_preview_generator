@@ -97,6 +97,29 @@ def test_ffmpeg_failure_is_voice_error(tmp_path, monkeypatch, capsys):
     assert out.out == ""
 
 
+@pytest.mark.parametrize("code", [251, 127])
+def test_an_ffmpeg_exit_that_isnt_the_files_is_told_apart(tmp_path, monkeypatch, capsys, code):
+    ffmpeg = _fake_ffmpeg(tmp_path, f"sys.exit({code})")
+    exit_code, _out = _run(monkeypatch, capsys, ffmpeg, 5, FakeSession(lambda w: 0.0))
+    assert exit_code == helper.EXIT_FFMPEG_NOT_RUN
+
+
+@pytest.mark.parametrize(
+    ("code", "raised_type"),
+    [
+        (helper.EXIT_FFMPEG, analyze.VoiceUnanalysable),
+        (helper.EXIT_MODEL, analyze.VoiceError),
+        (helper.EXIT_FFMPEG_NOT_RUN, analyze.VoiceError),
+        (-9, analyze.VoiceError),
+    ],
+)
+def test_only_the_helpers_ffmpeg_exit_says_the_file_cant_be_analysed(tmp_path, monkeypatch, code, raised_type):
+    body = "import os; os.kill(os.getpid(), 9)" if code < 0 else f"sys.exit({code})"
+    with pytest.raises(analyze.VoiceError) as raised:
+        _run_fake(monkeypatch, tmp_path, body)
+    assert type(raised.value) is raised_type
+
+
 @pytest.mark.parametrize(("audio_s", "expected_code"), [(10, helper.EXIT_FFMPEG), (92, helper.EXIT_FFMPEG), (93, 0)])
 def test_truncated_audio_is_an_ffmpeg_failure(tmp_path, monkeypatch, capsys, audio_s, expected_code):
     # A file ffmpeg decodes to its end with exit 0 but far short of Plex's duration gets no map: 100 s is expected, so

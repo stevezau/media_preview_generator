@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from .base import Library, MediaServer, ServerConfig, ServerType
+from .legacy import legacy_plex_to_media_server
 from .ownership import OwnershipMatch, find_owning_servers
 
 if TYPE_CHECKING:
@@ -189,9 +190,7 @@ class ServerRegistry:
         Used by the few remaining code paths that haven't been routed through
         the persisted ``media_servers`` array yet.
         """
-        from ..upgrade import _legacy_plex_to_media_server
-
-        # Reuse the migration helper by adapting the Config to a SettingsManager
+        # Reuse the migration's helper by adapting the Config to a SettingsManager
         # protocol — only ``.get(key, default)`` is needed.
         #
         # ``id_override="plex-default"`` keeps this fallback's id stable
@@ -202,7 +201,7 @@ class ServerRegistry:
         # the v7+v12 path and get UUIDs in settings.json; this runtime
         # stub is in-memory only and never reaches the UI.
         snapshot = _ConfigGetterShim(config)
-        entry = _legacy_plex_to_media_server(snapshot, id_override="plex-default")
+        entry = legacy_plex_to_media_server(snapshot, id_override="plex-default")
         if entry is None:
             return cls()
         return cls.from_settings([entry])
@@ -256,7 +255,7 @@ class ServerRegistry:
 class _ConfigGetterShim:
     """Adapt a :class:`Config` instance to the SettingsManager ``.get(key)`` API.
 
-    The migration helper :func:`_legacy_plex_to_media_server` reads its input
+    The migration helper :func:`legacy_plex_to_media_server` reads its input
     via ``sm.get(key, default)``; legacy callers that already hold a
     :class:`Config` shouldn't have to re-instantiate a ``SettingsManager`` to
     reuse that helper. This shim provides just enough surface for that one

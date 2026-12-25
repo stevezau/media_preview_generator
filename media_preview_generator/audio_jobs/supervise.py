@@ -17,7 +17,7 @@ from typing import IO
 from loguru import logger
 
 from ..markers.freeze import Freeze
-from ..markers.probe import _count_stuck, kill_and_collect, stuck_processes
+from ..markers.probe import kill_and_collect, reap_in_background, stuck_processes
 from ..utils import dies_with_caller, niced
 
 MIN_TIMEOUT_S = 600.0
@@ -132,7 +132,7 @@ def run(
             kill_and_collect(proc, what=what, reaper_name=analysis.reaper, wait_s=kill_wait_s)
         else:
             # A reader still owns its pipe, so communicate() would read the same pipe from two threads.
-            _reap_without_reading(proc, what, analysis.reaper)
+            reap_in_background(proc, what=what, reaper_name=analysis.reaper, collect=proc.wait)
         raise
     if kill_group_on_failure and proc.returncode != 0:
         _kill_group(proc)
@@ -160,21 +160,3 @@ def _join(threads: list[threading.Thread], wait_s: float) -> bool:
         if thread.is_alive():
             thread.join(timeout=max(0.0, stop - time.monotonic()))
     return not any(thread.is_alive() for thread in threads)
-
-
-def _reap_without_reading(proc: subprocess.Popen, what: str, reaper: str) -> None:
-    """Collect a killed process in the background with ``wait()``: the readers already own its pipes."""
-    logger.warning("{} still holds its output after being stopped; leaving it to finish on its own", what)
-    _count_stuck(reaper, 1)
-
-    def reap() -> None:
-        try:
-            proc.wait()
-        finally:
-            _count_stuck(reaper, -1)
-
-    try:
-        threading.Thread(target=reap, daemon=True, name=reaper).start()
-    except RuntimeError as exc:
-        _count_stuck(reaper, -1)
-        logger.warning("Couldn't start a thread to collect {}: {}", what, exc)

@@ -1151,7 +1151,7 @@ def _fit_to_server_length(
     return [m for m in wanted if m.type is not MarkerType.CREDITS] + fitted
 
 
-def _same_extra_data(a: str | None, b: str | None) -> bool:
+def same_extra_data(a: str | None, b: str | None) -> bool:
     """Same keys and values, ignoring the derived ``url`` field (no rewrite for a byte difference)."""
     if a == b:
         return True
@@ -2265,7 +2265,7 @@ class LocalPlexDb(PlexDatabase):
             )
             if own_types and part.id in item.calling_part_ids:
                 extra = merge_part_extra_data(extra, [], own_types, duration_ms, previous=request.own_prior)
-            if not _same_extra_data(extra, part.extra_data):
+            if not same_extra_data(extra, part.extra_data):
                 part_updates.append((extra, part.id))
         return _Plan(
             replaced_texts=sorted(replaced),
@@ -2279,6 +2279,19 @@ class LocalPlexDb(PlexDatabase):
             replaced_own=frozenset(t for t in would_keep & locked if _TYPE_TEXT[t] in replaced),
             replaced_stale=frozenset(t for t in replaced_stale if _TYPE_TEXT[t] in replaced),
         )
+
+    def locked_begin_write(self, conn: sqlite3.Connection, deadline: float) -> None:
+        """``_begin_write`` on a connection to this database, naming this database's lock as the one waiting for Plex.
+
+        A caller holding a second database open (``blobs.db``, opened after the library) would otherwise mark that
+        one, and another task's busy message would not name Plex.
+        """
+        held_before = getattr(_thread_state, "holding", None)
+        _thread_state.holding = _db_lock(self._path() or "")  # the database is open, so its path is known
+        try:
+            self._begin_write(conn, deadline)
+        finally:
+            _thread_state.holding = held_before
 
     @staticmethod
     def _begin_write(conn: sqlite3.Connection, deadline: float) -> None:

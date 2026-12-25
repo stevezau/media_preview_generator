@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import threading
+from collections.abc import Callable
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -11,11 +14,13 @@ import pytest
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.audio_jobs.kind import FAILED, FILE_NOT_FOUND, server_row
 from media_preview_generator.job_kinds import ItemOutcome
+from media_preview_generator.jobs import admission
 from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.loudness import job
 from media_preview_generator.markers.job_runner import FILES_SEALED
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.web.jobs import Job, JobStatus
+from media_preview_generator.web.routes import job_runner as web_job_runner
 
 from .conftest import Lifecycle
 
@@ -185,6 +190,60 @@ def test_a_start_from_an_older_config_snapshot_keeps_files_that_joined_since(lif
     assert entry.config[FILES_SEALED] is True
     assert entry.config["force_fire_now"] is True
     assert locked == [True]
+
+
+@pytest.mark.parametrize("resumed", [True, False], ids=["resumed before its thread ended", "still paused"])
+def test_a_job_that_stopped_for_pause_all_starts_again_only_if_already_resumed(
+    lifecycle: Lifecycle, monkeypatch, resumed: bool
+) -> None:
+    entry = _pending(lifecycle, file_paths=["/m/a.mkv"])
+    claimed: set[str] = set()
+    monkeypatch.setattr(audio_runner, "_inflight_jobs", claimed)
+    settings = SimpleNamespace(processing_paused=True)
+    monkeypatch.setattr(audio_runner, "get_settings_manager", lambda: settings)
+    monkeypatch.setattr(web_job_runner, "get_job_manager", lambda: lifecycle.manager)
+    monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", lambda: settings)
+    restarted: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        web_job_runner, "_start_job_async", lambda job_id, _cfg: restarted.append((job_id, job_id in claimed))
+    )
+    threads: list[Callable] = []
+    monkeypatch.setattr(audio_runner.threading, "Thread", lambda target, **_: threads.append(target) or MagicMock())
+    spec = dataclasses.replace(
+        job.LOUDNESS_KIND, run=lambda job_id: audio_runner.run_kind_job(job_id, job.LOUDNESS_KIND)
+    )
+
+    real_finish = admission.finish_admission
+
+    def finish(*args: object) -> None:
+        settings.processing_paused = not resumed  # the resume lands while the job is still claimed
+        real_finish(*args)
+
+    monkeypatch.setattr(admission, "finish_admission", finish)
+    audio_runner.start_kind_job_async(entry.id, spec)
+    threads[0]()
+
+    assert restarted == ([(entry.id, False)] if resumed else [])
+
+
+@pytest.mark.parametrize("status", [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED])
+def test_a_job_that_ended_while_parked_is_not_run_again(lifecycle: Lifecycle, status: JobStatus) -> None:
+    entry = _pending(lifecycle, file_paths=[lifecycle.add_file("a.mkv")])
+    entry.status = status
+
+    job.run_loudness_job(entry.id)
+
+    assert entry.status is status
+    assert lifecycle.analyses == []
+
+
+def test_a_retry_status_that_cant_be_saved_does_not_fail_the_job(lifecycle: Lifecycle, monkeypatch) -> None:
+    monkeypatch.setattr(lifecycle.manager, "upsert_retry_chain_job", MagicMock(side_effect=OSError("disk full")))
+
+    parent = lifecycle.start([lifecycle.add_file("waiting.mkv")])
+
+    assert parent.status is not JobStatus.FAILED
+    assert len(lifecycle.children(parent)) == 1
 
 
 @pytest.mark.parametrize("status", [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED])

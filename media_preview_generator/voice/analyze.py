@@ -11,6 +11,7 @@ import threading
 from collections.abc import Callable
 
 from ..audio_jobs import supervise
+from ..audio_jobs.file_fault import HELPER_EXIT_FILE_FAULT
 from ..audio_jobs.supervise import KILL_WAIT_S
 from ..audio_jobs.supervise import MAX_TIMEOUT_S as MAX_TIMEOUT_S
 from ..audio_jobs.supervise import MIN_TIMEOUT_S as MIN_TIMEOUT_S
@@ -30,7 +31,11 @@ class VoiceError(Exception):
     """The audio couldn't be analysed."""
 
 
-class VoiceNoDecoder(VoiceError):
+class VoiceUnanalysable(VoiceError):
+    """ffmpeg failed on the file, or its audio stops far short of it: the next run fails the same way."""
+
+
+class VoiceNoDecoder(VoiceUnanalysable):
     """ffmpeg has no decoder for the track; another track of the file may have one."""
 
 
@@ -120,7 +125,8 @@ def run(
     Raises:
         VoiceCancelled: The job was cancelled.
         VoiceTimeout: The helper exceeded ``timeout_s``, or ``supervise.MAX_STUCK`` earlier ones are still stuck.
-        VoiceError: The helper couldn't start, ffmpeg failed, the model is unusable, or the output was unreadable.
+        VoiceUnanalysable: ffmpeg failed on the file, or its audio stops far short of it.
+        VoiceError: The helper or ffmpeg couldn't run, the model is unusable, or the output was unreadable.
     """
     name = os.path.basename(path)
     command = _helper_command(ffmpeg, path, stream_index, n_seconds, start_s)
@@ -154,7 +160,8 @@ def run(
             detail = tail[-1] if tail else f"exit {returncode}"
             if any(hint in "\n".join(tail) for hint in _UNDECODABLE_HINTS):
                 raise VoiceNoDecoder(f"Voice activity analysis of {name} failed: {detail[-_ERROR_TAIL:]}")
-            raise VoiceError(f"Voice activity analysis of {name} failed: {detail[-_ERROR_TAIL:]}")
+            error = VoiceUnanalysable if returncode == HELPER_EXIT_FILE_FAULT else VoiceError
+            raise error(f"Voice activity analysis of {name} failed: {detail[-_ERROR_TAIL:]}")
         out.seek(0)
         try:
             return [c == "1" for c in json.loads(out.read().decode("utf-8"))["bits"]]

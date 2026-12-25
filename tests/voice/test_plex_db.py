@@ -21,8 +21,8 @@ DEADLINE = 1e12
 
 
 def _read(plex):
-    parts, in_plex = plex_db.read_parts(plex.db, [FILE], deadline=DEADLINE)
-    assert in_plex
+    parts = plex_db.read_parts(plex.db, [FILE], deadline=DEADLINE)
+    assert parts
     return parts[0]
 
 
@@ -91,8 +91,8 @@ def test_read_parts_other_account_selection_ignored(plex):
 
 
 def test_read_parts_unknown_path(plex):
-    assert plex_db.read_parts(plex.db, ["/nowhere.mkv"], deadline=DEADLINE) == ([], False)
-    assert plex_db.read_parts(plex.db, [], deadline=DEADLINE) == ([], False)
+    assert plex_db.read_parts(plex.db, ["/nowhere.mkv"], deadline=DEADLINE) == []
+    assert plex_db.read_parts(plex.db, [], deadline=DEADLINE) == []
 
 
 def test_read_parts_excludes_optimized_and_deleted(plex):
@@ -100,9 +100,9 @@ def test_read_parts_excludes_optimized_and_deleted(plex):
     execute(plex.lib, "INSERT INTO media_items (id, metadata_item_id, duration, proxy_type) VALUES (2, 1, 5000, 42)")
     execute(plex.lib, "INSERT INTO media_parts (id, media_item_id, file) VALUES (2, 2, ?)", (copy,))
     execute(plex.lib, "INSERT INTO media_parts (id, media_item_id, file, deleted_at) VALUES (3, 1, '/gone.mkv', 5)")
-    assert plex_db.read_parts(plex.db, [copy, "/gone.mkv"], deadline=DEADLINE) == ([], False)
+    assert plex_db.read_parts(plex.db, [copy, "/gone.mkv"], deadline=DEADLINE) == []
     execute(plex.lib, "UPDATE media_parts SET deleted_at = 5 WHERE id = 1")
-    assert plex_db.read_parts(plex.db, [FILE], deadline=DEADLINE) == ([], False)
+    assert plex_db.read_parts(plex.db, [FILE], deadline=DEADLINE) == []
 
 
 def test_extras_and_music_flagged(plex):

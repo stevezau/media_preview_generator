@@ -13,6 +13,7 @@ from collections.abc import Callable
 from loguru import logger
 
 from ..audio_jobs import supervise
+from ..audio_jobs.file_fault import ffmpeg_failed_on_file
 from ..audio_jobs.supervise import KILL_WAIT_S
 from ..audio_jobs.supervise import MAX_TIMEOUT_S as MAX_TIMEOUT_S
 from ..audio_jobs.supervise import MIN_TIMEOUT_S as MIN_TIMEOUT_S
@@ -66,7 +67,11 @@ class LoudnessError(Exception):
     """ffmpeg failed, timed out, was cancelled, or printed no loudnorm report."""
 
 
-class LoudnessCantMeasure(LoudnessError):
+class LoudnessUnmeasurable(LoudnessError):
+    """ffmpeg failed on the file, or gave no usable measurement of it: the next run fails the same way."""
+
+
+class LoudnessCantMeasure(LoudnessUnmeasurable):
     """This ffmpeg can never measure the stream whole; the job remembers it until the file or the ffmpeg changes."""
 
 
@@ -180,11 +185,11 @@ def parse(stderr: str) -> dict[str, str]:
     start = stderr.rfind("{")
     end = stderr.rfind("}")
     if start < 0 or end < start:
-        raise LoudnessError("ffmpeg printed no loudnorm report")
+        raise LoudnessUnmeasurable("ffmpeg printed no loudnorm report")
     try:
         report = json.loads(stderr[start : end + 1])
     except ValueError as exc:
-        raise LoudnessError("ffmpeg printed an unreadable loudnorm report") from exc
+        raise LoudnessUnmeasurable("ffmpeg printed an unreadable loudnorm report") from exc
     return report
 
 
@@ -219,16 +224,16 @@ def parse_many(stderr: str, indices: list[int]) -> dict[int, dict[str, str] | Lo
                 raise ValueError("the named report is missing its JSON object")
             report, _end = json.JSONDecoder().raw_decode(report_text)
         except ValueError as exc:
-            error = LoudnessError(f"ffmpeg printed an unreadable loudnorm report for stream {index}")
+            error = LoudnessUnmeasurable(f"ffmpeg printed an unreadable loudnorm report for stream {index}")
             error.__cause__ = exc
             reports[index] = error
             continue
         if not isinstance(report, dict):
-            reports[index] = LoudnessError(f"ffmpeg printed an invalid loudnorm report for stream {index}")
+            reports[index] = LoudnessUnmeasurable(f"ffmpeg printed an invalid loudnorm report for stream {index}")
             continue
         reports[index] = report
     for index in sorted(expected - reports.keys()):
-        reports[index] = LoudnessError(f"ffmpeg omitted the loudnorm report for stream {index}")
+        reports[index] = LoudnessUnmeasurable(f"ffmpeg omitted the loudnorm report for stream {index}")
     return reports
 
 
@@ -243,16 +248,16 @@ def ln_fields(report: dict[str, str]) -> dict[str, str]:
         try:
             value = float(report[key])
         except (KeyError, TypeError, ValueError) as exc:
-            raise LoudnessError(f"loudnorm report lacks a usable {key}") from exc
+            raise LoudnessUnmeasurable(f"loudnorm report lacks a usable {key}") from exc
         if math.isnan(value):
-            raise LoudnessError(f"loudnorm measured no usable {key}")
+            raise LoudnessUnmeasurable(f"loudnorm measured no usable {key}")
         fields[name] = str(report[key])
     if fields["ln:loudness"] == "-inf":
         # A near-silent track (a mute commentary, say) has no integrated loudness, but loudnorm still prints a finite
         # target_offset from its own normalised output. Plex stores +inf beside -inf loudness every time, so do too.
         fields["ln:gainOffset"] = "inf"
     if not valid_measurements(fields):
-        raise LoudnessError("loudnorm reported unsupported loudness measurements")
+        raise LoudnessUnmeasurable("loudnorm reported unsupported loudness measurements")
     return fields
 
 
@@ -313,8 +318,8 @@ def _run_command(
         LoudnessTimeout: ffmpeg exceeded ``timeout_s``, or ``supervise.MAX_STUCK`` earlier ones are still stuck.
         LoudnessNoDecoder: ffmpeg has no decoder for the stream.
         LoudnessFormatChanged: the audio format changed mid-stream, which ``-reinit_filter 0`` refuses.
-        LoudnessError: ffmpeg could not start, kept its output open, or exited non-zero (behind ``nice``, a missing
-            ffmpeg is ``nice``'s exit 127).
+        LoudnessUnmeasurable: ffmpeg exited non-zero on the file (``file_fault.ffmpeg_failed_on_file``).
+        LoudnessError: ffmpeg could not start, kept its output open, or was stopped by something other than the file.
     """
     name = os.path.basename(path)
     stderr_chunks: list[bytes] = []
@@ -355,7 +360,7 @@ def _run_command(
             raise LoudnessNoDecoder(message)
         if _FORMAT_CHANGED_HINT in text:
             raise LoudnessFormatChanged(message)
-        raise LoudnessError(message)
+        raise (LoudnessUnmeasurable if ffmpeg_failed_on_file(returncode) else LoudnessError)(message)
     return text
 
 
@@ -392,7 +397,8 @@ def run(
         LoudnessTimeout: ffmpeg exceeded its time limit.
         LoudnessNoDecoder: ffmpeg has no decoder for the stream.
         LoudnessTooManyDropped: the audio format changes for too many frames to measure the track without them.
-        LoudnessError: ffmpeg failed, printed no usable report, or didn't say how many frames it dropped.
+        LoudnessUnmeasurable: ffmpeg failed on the file, or printed no usable report.
+        LoudnessError: ffmpeg failed otherwise, or didn't say how many frames it dropped.
     """
 
     def measure(drop_changed: bool) -> str:

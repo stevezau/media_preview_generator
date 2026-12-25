@@ -60,7 +60,7 @@ def _voice_part(mark="2") -> VoicePart:
 
 def _db(parts, blobs=frozenset({66})):
     db = MagicMock(spec=RemoteVoiceDb)
-    db.read_parts.return_value = (parts, bool(parts))
+    db.read_parts.return_value = parts
     db.blob_part_ids.return_value = frozenset(blobs)
     return db
 

@@ -1727,23 +1727,23 @@ class TestLegacyPlexToMediaServer:
     """Tests for the public helper used by the v7 migration."""
 
     def test_returns_none_when_no_plex_configured(self, settings_manager):
-        from media_preview_generator.upgrade import _legacy_plex_to_media_server
+        from media_preview_generator.servers.legacy import legacy_plex_to_media_server
 
-        assert _legacy_plex_to_media_server(settings_manager) is None
+        assert legacy_plex_to_media_server(settings_manager) is None
 
     def test_handles_token_only_install(self, settings_manager):
         """A token without a URL still produces an entry — user can fix the URL later."""
-        from media_preview_generator.upgrade import _legacy_plex_to_media_server
+        from media_preview_generator.servers.legacy import legacy_plex_to_media_server
 
         settings_manager.set("plex_token", "t")
-        entry = _legacy_plex_to_media_server(settings_manager)
+        entry = legacy_plex_to_media_server(settings_manager)
         assert entry is not None
         assert entry["auth"]["token"] == "t"
         assert entry["url"] == ""
 
     def test_falls_back_to_selected_libraries_key(self, settings_manager):
         """The env-migration helper writes to ``selected_libraries``; v7 must read it too."""
-        from media_preview_generator.upgrade import _legacy_plex_to_media_server
+        from media_preview_generator.servers.legacy import legacy_plex_to_media_server
 
         settings_manager.apply_changes(
             updates={
@@ -1753,7 +1753,7 @@ class TestLegacyPlexToMediaServer:
             }
         )
 
-        entry = _legacy_plex_to_media_server(settings_manager)
+        entry = legacy_plex_to_media_server(settings_manager)
         assert entry is not None
         names = [lib["name"] for lib in entry["libraries"]]
         assert names == ["Anime"]

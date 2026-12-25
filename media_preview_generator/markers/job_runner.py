@@ -48,6 +48,7 @@ from ..web.routes.job_runner import (
     _is_force_fire_now_set,
     _retry_job_label,
     fit_pool_to_settings,
+    restart_if_resume_was_missed,
 )
 from ..web.settings_manager import get_settings_manager
 from . import share
@@ -1224,6 +1225,9 @@ class _PassState:
     chain_settled: bool = False
 
 
+# Jobs whose thread stopped for Pause all, until it has given up its in-flight claim.
+_stopped_for_pause: set[str] = set()
+
 _ENDED_STATUSES = (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
 
 
@@ -1261,6 +1265,7 @@ def _run_intro_credits_pass(job_id: str) -> bool | None:
     settings = get_settings_manager()
     if settings.processing_paused:
         logger.info("Intro & Credits job {} not started: processing is paused, so it stays pending.", job_id)
+        _stopped_for_pause.add(job_id)
         return None
     register_job_thread(job_id)
     handler_id = logger.add(
@@ -1995,6 +2000,9 @@ def start_intro_credits_job_async(job_id: str, config_overrides: dict | None = N
             finish_admission(job_id, admission_owner)
             with _inflight_lock:
                 _inflight_jobs.discard(job_id)
+        if job_id in _stopped_for_pause:
+            _stopped_for_pause.discard(job_id)
+            restart_if_resume_was_missed(job_id)
 
     try:
         threading.Thread(target=_run, daemon=True, name=f"run_job_intro_credits_{job_id}").start()

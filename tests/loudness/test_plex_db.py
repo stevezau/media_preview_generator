@@ -264,7 +264,7 @@ def test_a_database_error_while_reading_or_writing_is_a_publish_error(db, monkey
 def test_a_write_the_read_back_doesnt_show_is_an_error(db, monkeypatch):
     for stream_id in (11, 12):
         plex_db.write_stream(db, stream_id, FIELDS, deadline=1e12)
-    monkeypatch.setattr(plex_db, "_same_extra_data", lambda stored, written: False)
+    monkeypatch.setattr(plex_db, "same_extra_data", lambda stored, written: False)
     conn = sqlite3.connect(db._path())
     conn.execute("UPDATE media_streams SET extra_data = ? WHERE id = 12", (BEFORE,))
     conn.commit()

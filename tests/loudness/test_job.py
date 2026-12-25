@@ -1151,7 +1151,7 @@ def _loudness_failures(store):
 
 
 def test_a_track_ffmpeg_cant_read_records_the_file_for_library_health(ctx, db, media, health_store):  # noqa: F811
-    failure = job.analyze.LoudnessError("Conversion failed!")
+    failure = job.analyze.LoudnessUnmeasurable("Conversion failed!")
     with _batch_fails(), patch.object(job.analyze, "run", side_effect=failure):
         outcome = job.process_item(_item(media), ctx=ctx)
 
@@ -1160,15 +1160,18 @@ def test_a_track_ffmpeg_cant_read_records_the_file_for_library_health(ctx, db, m
 
 
 def test_a_streams_own_error_in_a_batch_records_the_file_for_library_health(ctx, media, health_store):
-    with _batch_gives(return_value={1: job.analyze.LoudnessError("Conversion failed!"), 2: FIELDS}):
+    with _batch_gives(return_value={1: job.analyze.LoudnessUnmeasurable("Conversion failed!"), 2: FIELDS}):
         outcome = job.process_item(_item(media), ctx=ctx)
 
     assert outcome.outcome_key == job.FAILED
     assert _loudness_failures(health_store) == {media}
 
 
-@pytest.mark.parametrize("error", [job.analyze.LoudnessCancelled, job.analyze.LoudnessTimeout])
-def test_a_cancelled_or_timed_out_track_is_not_recorded(ctx, db, media, health_store, error):  # noqa: F811
+# The base class is every failure that isn't the file's: ffmpeg couldn't start, was killed, or kept its output open.
+@pytest.mark.parametrize(
+    "error", [job.analyze.LoudnessCancelled, job.analyze.LoudnessTimeout, job.analyze.LoudnessError]
+)
+def test_a_failure_that_isnt_the_files_is_not_recorded(ctx, db, media, health_store, error):  # noqa: F811
     with _batch_fails(), patch.object(job.analyze, "run", side_effect=error("stopped")):
         outcome = job.process_item(_item(media), ctx=ctx)
 
@@ -1179,7 +1182,7 @@ def test_a_cancelled_or_timed_out_track_is_not_recorded(ctx, db, media, health_s
 def test_a_track_failure_with_a_busy_write_is_not_recorded(ctx, db, media, monkeypatch, health_store):  # noqa: F811
     def run(ffmpeg, path, index, **kwargs):
         if index == 1:
-            raise job.analyze.LoudnessError("corrupt first track")
+            raise job.analyze.LoudnessUnmeasurable("corrupt first track")
         return FIELDS
 
     monkeypatch.setattr(job, "write_stream", MagicMock(side_effect=job.DatabaseBusyError("Plex busy")))
@@ -1191,7 +1194,7 @@ def test_a_track_failure_with_a_busy_write_is_not_recorded(ctx, db, media, monke
 
 
 def test_a_file_measured_later_clears_its_record(ctx, db, media, health_store):  # noqa: F811
-    with _batch_gives(return_value={1: job.analyze.LoudnessError("Conversion failed!"), 2: FIELDS}):
+    with _batch_gives(return_value={1: job.analyze.LoudnessUnmeasurable("Conversion failed!"), 2: FIELDS}):
         job.process_item(_item(media), ctx=ctx)
     assert _loudness_failures(health_store) == {media}
 

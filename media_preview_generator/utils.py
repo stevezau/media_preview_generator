@@ -17,7 +17,7 @@ import tempfile
 import time
 import traceback
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -400,6 +400,26 @@ def dies_with_parent(args: list[str]) -> list[str]:
         return args
     setpriv = _setpriv()
     return [setpriv, *_PDEATHSIG_KILL, *args] if setpriv else args
+
+
+# How setpriv, which FFmpeg starts behind in Docker and on a node (``dies_with_caller``), reports a command it could
+# not start; it exits 126 or 127 then. Popen only raises for setpriv itself.
+_SETPRIV_UNSTARTED = "setpriv: failed to execute "
+
+
+def setpriv_could_not_start(returncode: int, lines: Sequence[str]) -> str | None:
+    """setpriv's reason when the exit is its own failure to start the command, else None.
+
+    Args:
+        returncode: The exit code.
+        lines: The process's stderr lines.
+
+    Returns:
+        What setpriv said after "failed to execute ", or None when the command did start.
+    """
+    if returncode not in (126, 127):
+        return None
+    return next((line.removeprefix(_SETPRIV_UNSTARTED) for line in lines if line.startswith(_SETPRIV_UNSTARTED)), None)
 
 
 def _set_parent_death_signal() -> Callable[[], None] | None:

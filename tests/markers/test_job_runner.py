@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, PropertyMock, call, patch
 import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS
-from media_preview_generator.jobs import group_runtime
+from media_preview_generator.jobs import admission, group_runtime
 from media_preview_generator.markers import job_runner
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
@@ -22,6 +22,7 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.scan_filters import ScanFilters
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from media_preview_generator.web.jobs import JobStatus
 from media_preview_generator.web.routes import _helpers
 from media_preview_generator.web.routes import job_runner as preview_runner
 from tests.markers.fakes import FakeRegistry, server_config
@@ -1328,6 +1329,28 @@ class TestRun:
         env.gate.acquire.assert_not_called()
         env.jm.start_job.assert_not_called()
         env.jm.clear_pause_flag.assert_not_called()
+
+    @pytest.mark.parametrize("resumed", [True, False], ids=["resumed before its thread ended", "still paused"])
+    def test_a_job_that_stopped_for_pause_all_starts_again_only_if_already_resumed(self, env, monkeypatch, resumed):
+        claimed, threads, restarted = set(), [], []
+        env.sm.processing_paused = True
+        env.job.status = JobStatus.PENDING
+        monkeypatch.setattr(job_runner, "_inflight_jobs", claimed)
+        monkeypatch.setattr(admission, "claim_admission", MagicMock())
+
+        def finish(*args):
+            env.sm.processing_paused = not resumed  # the resume lands while the job is still claimed
+
+        monkeypatch.setattr(admission, "finish_admission", finish)
+        monkeypatch.setattr(job_runner.threading, "Thread", lambda target, **_: threads.append(target) or MagicMock())
+        monkeypatch.setattr(preview_runner, "get_job_manager", lambda: env.jm)
+        monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", lambda: env.sm)
+        monkeypatch.setattr(preview_runner, "_start_job_async", lambda job_id, _: restarted.append(job_id in claimed))
+
+        job_runner.start_intro_credits_job_async("j1")
+        threads[0]()
+
+        assert restarted == ([False] if resumed else [])
 
     def test_cancel_while_waiting_for_gate(self, env):
         env.gate.acquire.return_value = False
@@ -3616,7 +3639,7 @@ def test_start_job_async_does_not_start_when_the_job_cant_be_read(lookup, monkey
 
 @pytest.mark.parametrize("current_status", [None, "cancelled", "completed", "failed", "pending"])
 def test_start_job_async_rechecks_terminal_or_deleted_job_before_spawning(current_status, monkeypatch):
-    from media_preview_generator.web.jobs import Job, JobStatus
+    from media_preview_generator.web.jobs import Job
 
     queued = Job(id=f"job-reread-{current_status}", kind=JOB_KIND_PREVIEWS, status=JobStatus.PENDING)
     current = Job(id=queued.id, status=JobStatus(current_status)) if current_status else None
@@ -3643,7 +3666,7 @@ def test_start_job_async_rechecks_terminal_or_deleted_job_before_spawning(curren
 
 @pytest.mark.parametrize("known_status", ["pending", "cancelled", "completed", "failed"])
 def test_start_job_async_uses_last_known_status_when_locked_reread_fails(known_status, monkeypatch):
-    from media_preview_generator.web.jobs import Job, JobStatus
+    from media_preview_generator.web.jobs import Job
 
     queued = Job(id=f"job-reread-failure-{known_status}", kind=JOB_KIND_PREVIEWS, status=JobStatus(known_status))
     jm = MagicMock()

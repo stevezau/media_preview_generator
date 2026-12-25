@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -125,22 +126,35 @@ def kill_and_collect(
         return True
     except subprocess.TimeoutExpired:
         pass
+    reap_in_background(proc, what=what, reaper_name=reaper_name, collect=proc.communicate)
+    return False
+
+
+def reap_in_background(proc: subprocess.Popen, *, what: str, reaper_name: str, collect: Callable[[], object]) -> None:
+    """Leave a killed process that still holds its output to a daemon thread, counted in
+    ``stuck_processes(reaper_name)`` until ``collect`` returns.
+
+    Args:
+        proc: The killed process.
+        what: What it was doing, for the warning.
+        reaper_name: The reaper thread's name.
+        collect: Collects the process: ``proc.communicate``, or ``proc.wait`` when other threads read its pipes.
+    """
     logger.warning("{} still holds its output after being stopped; leaving it to finish on its own", what)
     _count_stuck(reaper_name, 1)  # before the reaper starts, so its count-down can never come first
     try:
-        threading.Thread(target=_reap, args=(proc, reaper_name), daemon=True, name=reaper_name).start()
+        threading.Thread(target=_reap, args=(collect, reaper_name), daemon=True, name=reaper_name).start()
     except RuntimeError as exc:
         # Nothing will ever collect it, so nothing could ever count it down: counted, it would stop that kind of
         # process for the rest of the app's run.
         _count_stuck(reaper_name, -1)
         logger.warning("Couldn't start a thread to collect {}: {}", what, exc)
-    return False
 
 
-def _reap(proc: subprocess.Popen, reaper_name: str) -> None:
+def _reap(collect: Callable[[], object], reaper_name: str) -> None:
     try:
         with contextlib.suppress(OSError, ValueError):
-            proc.communicate()
+            collect()
     finally:
         _count_stuck(reaper_name, -1)
 

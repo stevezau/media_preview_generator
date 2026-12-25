@@ -37,7 +37,13 @@ from ..job_kinds import JOB_KIND_VOICE, ItemOutcome, KindHandlers
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..loudness.job import loudness_nice_level
-from ..loudness.plex_db import ANALYSED_TYPES, PLEX_TYPE_EXTRA, SourceChangedError, SourceFingerprint
+from ..loudness.plex_db import (
+    ANALYSED_TYPES,
+    PLEX_TYPE_EXTRA,
+    PLEX_TYPE_TRACK,
+    SourceChangedError,
+    SourceFingerprint,
+)
 from ..loudness.settings import library_chosen
 from ..markers.external_ids import is_extra
 from ..markers.job_log import display_name, titled, write_line
@@ -88,7 +94,7 @@ OUTCOME_KEYS = (
 EXTRAS_NOT_ANALYSED = "Extras aren't analyzed for voice activity"
 _NOT_ANALYSED_MESSAGES = {
     PLEX_TYPE_EXTRA: EXTRAS_NOT_ANALYSED,
-    10: "Music isn't analyzed for voice activity",
+    PLEX_TYPE_TRACK: "Music isn't analyzed for voice activity",
 }
 NOT_ANALYSED_FALLBACK = "This kind of item isn't analyzed for voice activity"
 NO_AUDIO = "No audio track"
@@ -231,8 +237,8 @@ def _lookup(ctx: VoiceContext, cfg: ServerConfig, path: str) -> tuple[dict | Non
             return server_row(cfg, status, why), []
         plex_paths = apply_inverse_path_mappings(path, cfg.path_mappings or [])
         deadline = time.monotonic() + BUSY_TIMEOUT_S
-        parts, in_plex = read_voice_parts(db, plex_paths, deadline=deadline)
-        if not in_plex:
+        parts = read_voice_parts(db, plex_paths, deadline=deadline)
+        if not parts:
             if is_extra(path):
                 return server_row(cfg, SKIPPED, EXTRAS_NOT_ANALYSED), []
             return server_row(cfg, NOT_IN_LIBRARY, "Plex hasn't added this file yet"), []
@@ -338,7 +344,7 @@ class _FileRun:
             part.tracks, selected_stream_id=part.selected_stream_id, default_language=part.default_language
         )
         if chosen is None:
-            raise analyze.VoiceError(f"{self.title} has no audio track")
+            raise analyze.VoiceUnanalysable(f"{self.title} has no audio track")
         first, reason = chosen
         seconds = voice_blob.seconds_for(part.duration_ms or 0)
         attempts = [(first, TRACK_WHY[reason]), *fallback_tracks(part.tracks, first)]
@@ -493,9 +499,11 @@ class _FileRun:
                 except (analyze.VoiceCancelled, analyze.VoiceTimeout) as exc:
                     errors.append(str(exc))
                     break
-                except analyze.VoiceError as exc:
+                except analyze.VoiceUnanalysable as exc:
                     errors.append(str(exc))
                     unanalysable = True
+                except analyze.VoiceError as exc:
+                    errors.append(str(exc))
                 except PublishError as exc:
                     if exc.state is Capability.UNREACHABLE:
                         waiting.append(str(exc))

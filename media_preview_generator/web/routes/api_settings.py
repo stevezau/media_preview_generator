@@ -189,7 +189,7 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
     )
     if plex_index is None:
         # Fresh install: synthesise a new Plex entry. Match the shape
-        # produced by upgrade.py::_legacy_plex_to_media_server so old
+        # produced by servers/legacy.py::legacy_plex_to_media_server so old
         # and new flow result in identical settings.json.
         plex_entry: dict = {
             "id": uuid.uuid4().hex,

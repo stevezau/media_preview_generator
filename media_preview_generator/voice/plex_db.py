@@ -36,12 +36,10 @@ from ..markers.publishers.plex_db import (
     NEWER_PLEX_HINT,
     WORKER_BUSY_TIMEOUT_S,
     LocalPlexDb,
-    _db_lock,
-    _same_extra_data,
-    _thread_state,
     decode_extra_data,
     encode_extra_data,
     publish_error_from_sqlite,
+    same_extra_data,
 )
 from . import blob as voice_blob
 from .tracks import AudioTrack
@@ -84,7 +82,7 @@ class LocalVoiceDb(LocalPlexDb):
         if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
             raise PublishError(self.WAL_REFUSAL, state=Capability.NEEDS_LOCAL_DB)
 
-    def read_parts(self, plex_paths: list[str], *, deadline: float) -> tuple[list[VoicePart], bool]:
+    def read_parts(self, plex_paths: list[str], *, deadline: float) -> list[VoicePart]:
         """``plex_db.read_parts`` on this database."""
         return read_parts(self, plex_paths, deadline=deadline)
 
@@ -142,18 +140,13 @@ class LocalVoiceDb(LocalPlexDb):
             yield library, blobs
 
     @contextmanager
-    def _blobs_database(self, *, read_only: bool, deadline: float) -> Iterator[sqlite3.Connection]:
-        """A connection to ``blobs.db``, which a write opens only while both files pass ``file_checks``.
+    def _blobs_database(self, *, deadline: float) -> Iterator[sqlite3.Connection]:
+        """A read-only connection to ``blobs.db``; writes go through ``_write_connections``.
 
         Raises:
-            PublishError: A file isn't ready, or ``blobs.db`` isn't in WAL mode.
+            PublishError: ``blobs.db`` isn't in WAL mode.
         """
-        if not read_only:
-            report = self.file_checks(deadline=deadline)
-            if not report.ready:
-                failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
-                raise failure(report.message, state=report.state)
-        with self.blobs._database(read_only=read_only, deadline=deadline) as conn:
+        with self.blobs._database(read_only=True, deadline=deadline) as conn:
             self._require_wal(conn)
             yield conn
 
@@ -376,18 +369,18 @@ def _check_schema_for_read(db: LocalVoiceDb, conn: sqlite3.Connection) -> None:
     getattr(db, "check_schema_for_read", check_schema)(conn)
 
 
-def read_parts(db: LocalVoiceDb, plex_paths: list[str], *, deadline: float) -> tuple[list[VoicePart], bool]:
+def read_parts(db: LocalVoiceDb, plex_paths: list[str], *, deadline: float) -> list[VoicePart]:
     """The live parts at these paths (as Plex names them), with their audio tracks and voice activity mark.
 
     Returns:
-        The parts, and whether Plex has a live part there at all. A part of another type than movie or episode comes
-        back with its ``metadata_type`` set; the job skips it.
+        The parts; empty when Plex has no live part there. A part of another type than movie or episode comes back
+        with its ``metadata_type`` set; the job skips it.
 
     Raises:
         PublishError: The database couldn't be read or isn't the tested schema.
     """
     if not plex_paths:
-        return [], False
+        return []
     marks = ",".join("?" * len(plex_paths))
     try:
         with db._database(read_only=True, deadline=deadline) as conn:
@@ -395,13 +388,13 @@ def read_parts(db: LocalVoiceDb, plex_paths: list[str], *, deadline: float) -> t
             parts = _parts(conn, f"mp.file IN ({marks})", plex_paths)
     except sqlite3.Error as exc:
         raise publish_error_from_sqlite(exc) from exc
-    return parts, bool(parts)
+    return parts
 
 
 def blob_part_ids(db: LocalVoiceDb, *, deadline: float) -> frozenset[int]:
     """The ids of the parts that have a voice activity blob, in one query."""
     try:
-        with db._blobs_database(read_only=True, deadline=deadline) as conn:
+        with db._blobs_database(deadline=deadline) as conn:
             check_blobs_schema(conn)
             rows = conn.execute(
                 "SELECT linked_id FROM blobs WHERE linked_type = ? AND blob_type = ?",
@@ -483,7 +476,7 @@ def _swap_blob(blobs: sqlite3.Connection, db: LocalVoiceDb, part_id: int, blob: 
     Raises:
         DatabaseBusyError: Plex kept ``blobs.db``'s write lock past ``deadline``; nothing was changed.
     """
-    db._begin_write(blobs, deadline)
+    db.blobs.locked_begin_write(blobs, deadline)
     try:
         previous = _blob_row(blobs, part_id)
         blobs.execute(
@@ -509,7 +502,7 @@ def _restore_blob(
     """Put the replaced blob row back, or delete ours when there was none. Runs on the open ``blobs.db`` connection
     with no new checks. A failure is logged, not raised: the error that made the write fail is the one to report."""
     try:
-        db._begin_write(blobs, time.monotonic() + WORKER_BUSY_TIMEOUT_S)
+        db.blobs.locked_begin_write(blobs, time.monotonic() + WORKER_BUSY_TIMEOUT_S)
         try:
             now = _blob_row(blobs, part_id)
             if now is not None and now[1] == ours:
@@ -548,18 +541,7 @@ def _merged_extra_data(conn: sqlite3.Connection, part_id: int) -> str | None:
     if ERROR_FIELD in fields:
         fields[ERROR_FIELD] = "0"
     after = encode_extra_data(fields, url_form=url_form)
-    return None if _same_extra_data(before, after) else after
-
-
-def _begin_library_write(db: LocalVoiceDb, library: sqlite3.Connection, deadline: float) -> None:
-    """``BEGIN IMMEDIATE`` on the library, with the library's process lock (not ``blobs.db``'s, opened after it) as the
-    one marked waiting for Plex, so another task's busy message names Plex."""
-    held_before = getattr(_thread_state, "holding", None)
-    _thread_state.holding = _db_lock(db._path() or "")  # the library is open, so its path is known
-    try:
-        db._begin_write(library, deadline)
-    finally:
-        _thread_state.holding = held_before
+    return None if same_extra_data(before, after) else after
 
 
 def _write_both(
@@ -579,7 +561,7 @@ def _write_both(
     out to be done already."""
     check_schema(library)
     check_blobs_schema(blobs)
-    _begin_library_write(db, library, deadline)
+    db.locked_begin_write(library, deadline)
     try:
         if source is not None:
             source.verify()
@@ -611,7 +593,7 @@ def _write_both(
 
 def _read_back(db: LocalVoiceDb, part_id: int, blob: bytes, deadline: float) -> str | None:
     """What Plex's database doesn't show of the write, or None when it shows all of it."""
-    with db._blobs_database(read_only=True, deadline=deadline) as conn:
+    with db._blobs_database(deadline=deadline) as conn:
         row = _blob_row(conn, part_id)
     if row is None or row[1] != blob:
         return "Plex's database doesn't hold the voice activity blob just written"
@@ -667,7 +649,7 @@ def write_part(
         with db._database(read_only=True, deadline=deadline) as conn:
             _check_schema_for_read(db, conn)
             current = _same_part(_read_part(conn, part_id), expected)
-        with db._blobs_database(read_only=True, deadline=deadline) as conn:
+        with db._blobs_database(deadline=deadline) as conn:
             check_blobs_schema(conn)
             existing = _blob_row(conn, part_id)
         if _already_done(current, existing, replace_own):

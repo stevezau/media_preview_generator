@@ -38,7 +38,7 @@ def _ready(monkeypatch, db):
 
 
 def _write(db):
-    parts, _ = plex_db.read_parts(db, [FILE], deadline=1e12)
+    parts = plex_db.read_parts(db, [FILE], deadline=1e12)
     return plex_db.write_part(db, 1, make_blob(seconds=10, speech=(1,)), deadline=1e12, expected=parts[0])
 
 
@@ -57,7 +57,7 @@ def test_identity_mismatch_refused(guarded, monkeypatch):
 def test_a_write_proves_again_which_plex_the_files_belong_to(guarded, monkeypatch):
     db, _, server = guarded
     _ready(monkeypatch, db)
-    parts, _ = plex_db.read_parts(db, [FILE], deadline=1e12)
+    parts = plex_db.read_parts(db, [FILE], deadline=1e12)
     # Re-pointed seconds after the read proved the identity: a read would still trust that proof, a write must not.
     server._connect.return_value.query.return_value = Element(
         "MediaContainer", machineIdentifier="plex-b", version="1.43.6.11212-abc123"
@@ -122,7 +122,7 @@ def _contents(db):
 def test_a_database_out_of_wal_mode_is_never_written(guarded, monkeypatch, which):
     db, _, _ = guarded
     _ready(monkeypatch, db)
-    parts, _ = plex_db.read_parts(db, [FILE], deadline=1e12)
+    parts = plex_db.read_parts(db, [FILE], deadline=1e12)
     _out_of_wal(db, which)
     before = _contents(db)
     with pytest.raises(PublishError, match="Voice activity writes require") as caught:
@@ -140,6 +140,16 @@ def test_write_connections_refuse_a_database_out_of_wal_mode(guarded, monkeypatc
         with db._write_connections(deadline=1e12):
             pytest.fail("a database out of WAL mode was opened for writing")
     assert caught.value.state is Capability.NEEDS_LOCAL_DB
+
+
+def test_a_schema_proof_another_thread_clears_is_read_only_once(guarded, monkeypatch):
+    db, _, _ = guarded
+    reads = iter([time.monotonic(), None])  # cleared right after the first look
+    monkeypatch.setattr(
+        type(db), "_schema_proven_at", property(lambda _: next(reads), lambda _, value: None), raising=False
+    )
+
+    db.check_schema_for_read(MagicMock())
 
 
 def test_capability_checks_both_schemas(guarded, monkeypatch):

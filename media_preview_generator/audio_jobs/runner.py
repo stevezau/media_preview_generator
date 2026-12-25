@@ -24,10 +24,12 @@ from ..markers.job_runner import (
     FILES_SEALED,
     WEBHOOK_FILES,
     build_items,
+    has_ended,
     hold_pause_from_before_restart,
     job_freeze_check,
     sent_by_a_sender,
     server_pin,
+    start_created_job,
     wait_for_retry_time,
     wait_for_tracker,
     worker_cards,
@@ -41,7 +43,13 @@ from ..shutdown import is_shutting_down
 from ..utils import redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import JobLogSink, JobStatus, get_job_manager
-from ..web.routes.job_runner import _build_selected_gpus, _inflight_jobs, _inflight_lock, fit_pool_to_settings
+from ..web.routes.job_runner import (
+    _build_selected_gpus,
+    _inflight_jobs,
+    _inflight_lock,
+    fit_pool_to_settings,
+    restart_if_resume_was_missed,
+)
 from ..web.settings_manager import get_settings_manager
 from . import chain
 from .deleted_sources import confirmed_deleted_paths
@@ -52,10 +60,13 @@ from .kind import FAILED, FILE_NOT_FOUND, AudioJobKind, read_source, trusts_serv
 WEBHOOK_JOIN_LOCK = threading.Lock()
 
 
+# Jobs whose thread stopped for Pause all, until it has given up its in-flight claim.
+_stopped_for_pause: set[str] = set()
+
 # Read-only lookups share the dispatcher's checking threads with preview checks: half of them at most.
 CHECK_SHARE = 0.5
 
-# The progress fields a retry chain's head keeps when it counted its own files.
+# The progress fields a retry chain's head keeps from its own run.
 HEAD_COUNT_KEYS = ("percent", "processed_items", "total_items")
 
 
@@ -147,19 +158,6 @@ def _add_job_log(jm, job_id: str, level: str) -> int:
         raise
 
 
-def _head_keeps_counts(jm, head_id: str) -> bool:
-    """Whether a retry chain's head keeps the file counts of its own run: a retry's "1 of 1" would replace a library
-    job's total. Only a head with no total shows its retry's, marked so the next retry doesn't take the last one's for
-    the head's own."""
-    head = jm.get_job(head_id)
-    if head is not None and (head.config or {}).get("file_counts_from_retry"):
-        return False
-    if head is not None and getattr(head.progress, "total_items", None):
-        return True
-    jm.merge_job_config(head_id, {"file_counts_from_retry": True})
-    return False
-
-
 def _cancel_before_start(jm, job_id: str, waiting: str) -> None:
     """End a job cancelled before it started, with what it was ``waiting`` for in its log."""
     jm.add_log(job_id, f"WARNING - Job cancelled while {waiting}")
@@ -177,18 +175,18 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
     noun = spec.noun.capitalize()
     jm = get_job_manager()
     job = jm.get_job(job_id)
-    if job is None or job.status is JobStatus.CANCELLED or (job.config or {}).get("is_retry_chain"):
+    if job is None or has_ended(job) or (job.config or {}).get("is_retry_chain"):
         return None
     settings = get_settings_manager()
     if settings.processing_paused:
         logger.info("{} job {} not started: processing is paused; job stays pending", noun, job_id)
+        _stopped_for_pause.add(job_id)
         return None
     handler_id: int | None = None
     # Held from the gate until the files are submitted to the dispatcher (or the job ends first).
     slot = {"held": False}
     cfg = dict(job.config or {})
     chain_head = cfg.get("parent_job_id")
-    head_counts_kept = False
 
     def cancel_check() -> bool:
         parent = jm.get_job(chain_head) if chain_head else None
@@ -210,11 +208,10 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
         return jm.is_pause_requested(job_id) or get_settings_manager().processing_paused
 
     def write_head(**kwargs) -> None:
-        # A head with counts of its own keeps them; one without (or borrowing the last retry's) shows this attempt's.
-        if head_counts_kept:
-            kwargs = {key: value for key, value in kwargs.items() if key not in HEAD_COUNT_KEYS}
+        # The head counted its own files before it could queue a retry, whose "1 of 1" would replace that total.
         if chain_head:
-            jm.update_progress(chain_head, **kwargs)
+            own = {key: value for key, value in kwargs.items() if key not in HEAD_COUNT_KEYS}
+            jm.update_progress(chain_head, **own)
 
     def progress_callback(current, total, message, percent_override=None):
         percent = percent_override if percent_override is not None else (current / total * 100 if total else 0)
@@ -254,7 +251,6 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
         jm.update_progress(job_id, current_files=[])
         if chain_head:
             jm.update_progress(chain_head, current_files=[])
-            head_counts_kept = _head_keeps_counts(jm, chain_head)
         with failure_scope(job_id):
             try:
                 cfg = load_file_input(jm.config_dir, cfg)
@@ -598,7 +594,7 @@ def start_kind_job_async(job_id: str, spec: AudioJobKind, config_overrides: dict
             return
         # Read under the lock: a run that just ended has left the set, and its job must not run again.
         current = get_job_manager().get_job(job_id)
-        if current is None or current.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
+        if current is None or has_ended(current):
             return
         _inflight_jobs.add(job_id)
 
@@ -619,6 +615,9 @@ def start_kind_job_async(job_id: str, spec: AudioJobKind, config_overrides: dict
             finish_admission(job_id, admission_owner)
             with _inflight_lock:
                 _inflight_jobs.discard(job_id)
+        if job_id in _stopped_for_pause:
+            _stopped_for_pause.discard(job_id)
+            restart_if_resume_was_missed(job_id)
 
     try:
         threading.Thread(target=_run, daemon=True, name=f"run_job_{spec.kind}_{job_id}").start()
@@ -731,18 +730,27 @@ def create_kind_job(
 
 
 def _chain_state(jm, head_id: str, cfg: dict, state: str, **kwargs) -> None:
-    """Use the shared retry lifecycle: one visible original job, hidden attempt jobs."""
+    """Use the shared retry lifecycle: one visible original job, hidden attempt jobs. Never raises."""
     kwargs.setdefault("next_run_at", None)
     kwargs.setdefault("wait_seconds", None)
-    jm.upsert_retry_chain_job(
-        canonical_path="",
-        basename="",
-        originating_job_id=head_id,
-        attempt=int(cfg.get("retry_attempt") or 0),
-        max_attempts=int(cfg.get("max_retries") or 0),
-        outcome=state,
-        **kwargs,
-    )
+    try:
+        jm.upsert_retry_chain_job(
+            canonical_path="",
+            basename="",
+            originating_job_id=head_id,
+            attempt=int(cfg.get("retry_attempt") or 0),
+            max_attempts=int(cfg.get("max_retries") or 0),
+            outcome=state,
+            **kwargs,
+        )
+    except Exception as exc:
+        # As in the other runners: the retry still runs, the row just doesn't show it.
+        logger.warning(
+            "Couldn't update the retry status ({}) of job {}: {}",
+            state,
+            head_id,
+            redact_secrets(f"{type(exc).__name__}: {exc}"),
+        )
 
 
 def _publisher_rows(row: dict) -> list[dict]:
@@ -977,16 +985,19 @@ def _queue_retry(
                 **redo_options,
             )
         # Started outside the slot: starting takes the job gate's lock, and the gate calls back into the manager.
-        spec.start(retry.id)
-        _chain_state(
-            get_job_manager(),
-            head_id,
-            retry.config,
-            "scheduled",
-            next_run_at=retry.config.get("retry_not_before"),
-            wait_seconds=delay,
-        )
-        return paths
+        started = start_created_job(get_job_manager(), retry.id, spec.start)
+        if started:
+            _chain_state(
+                get_job_manager(),
+                head_id,
+                retry.config,
+                "scheduled",
+                next_run_at=retry.config.get("retry_not_before"),
+                wait_seconds=delay,
+            )
     except Exception as exc:
         what = f"Couldn't queue a retry for {len(paths):,} file(s)"
         raise _RetryNotQueuedError(f"{what}: {_log_failure(what, exc)}") from exc
+    if not started:
+        raise _RetryNotQueuedError(f"Couldn't queue a retry for {len(paths):,} file(s): its job couldn't be started")
+    return paths

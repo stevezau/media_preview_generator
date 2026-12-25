@@ -23,10 +23,10 @@ from ..markers.publishers.base import Capability, PublishError
 from ..markers.publishers.plex_db import (
     NEWER_PLEX_HINT,
     LocalPlexDb,
-    _same_extra_data,
     decode_extra_data,
     encode_extra_data,
     publish_error_from_sqlite,
+    same_extra_data,
 )
 from .analyze import ANALYSIS_VERSION, LoudnessError, ln_fields
 
@@ -333,13 +333,17 @@ _STREAM_SELECT = (
 
 
 # Plex's metadata_type of a trailer, featurette or other extra.
+# Plex's metadata_type values.
+PLEX_TYPE_MOVIE = 1
+PLEX_TYPE_EPISODE = 4
+PLEX_TYPE_TRACK = 10
 PLEX_TYPE_EXTRA = 12
-# What Plex calls an item loudness isn't read for, by its metadata_type (1 movie and 4 episode are).
-_NOT_ANALYSED = {10: "music isn't analyzed", PLEX_TYPE_EXTRA: "trailers and other extras aren't analyzed"}
+# What Plex calls an item loudness isn't read for, by its metadata_type.
+_NOT_ANALYSED = {PLEX_TYPE_TRACK: "music isn't analyzed", PLEX_TYPE_EXTRA: "trailers and other extras aren't analyzed"}
 
 
 # Plex's metadata types that get loudness analysis and voice activity: movies and episodes.
-ANALYSED_TYPES = frozenset({1, 4})
+ANALYSED_TYPES = frozenset({PLEX_TYPE_MOVIE, PLEX_TYPE_EPISODE})
 
 
 def _stream_of(row: tuple, *, marked: bool) -> AudioStream:
@@ -423,10 +427,10 @@ def write_stream(
     source: SourceFingerprint | None = None,
     cancel_check: Callable[[], bool] | None = None,
     replace_silent: bool = False,
-    replace_stored: bool = False,
+    replace_own: str | None = None,
 ) -> bool:
     """Add ``fields`` to one stream's extra_data, keeping its other fields, unless it already has loudness (other than
-    ``-inf`` with ``replace_silent``, or any with ``replace_stored``).
+    ``-inf`` with ``replace_silent``, or the values ``replace_own`` names).
 
     Args:
         db: The server's Plex database (through its Plex database node, the same function runs there).
@@ -438,8 +442,9 @@ def write_stream(
         cancel_check: Checked again inside the transaction before changing the row.
         replace_silent: Also replace loudness the row holds when it is ``-inf`` (``has_silent_loudness``): a stream
             measured again over its whole length. Only a local database does this.
-        replace_stored: Replace any loudness the row holds: a stream an earlier version of this app measured, redone
-            on request. Only a local database does this.
+        replace_own: ``measured.fingerprint`` of the values this app wrote and is redoing on request. The row is
+            replaced only while it still holds them: one Plex measured again meanwhile is Plex's. Only a local
+            database does this.
 
     Returns:
         True when written; False when the stream already had loudness (Plex, or another job, got there first).
@@ -451,16 +456,18 @@ def write_stream(
     if set(fields) != MEASUREMENT_FIELDS | {VERSION_FIELD} or not has_analysis(encode_extra_data(fields)):
         raise PublishError("Refusing an incomplete loudness measurement")
     if not isinstance(db, LocalPlexDb):
-        if replace_silent or replace_stored:
+        if replace_silent or replace_own is not None:
             raise PublishError("A Plex database node can't replace stored loudness")
         return db.write_stream(
             stream_id, fields, deadline=deadline, expected=expected, source=source, cancel_check=cancel_check
         )
+    from .measured import fingerprint  # lazy: ``measured`` imports this module
+
     committed = False
     try:
         with db._database(read_only=False, deadline=deadline) as conn:
             check_schema(conn)
-            db._begin_write(conn, deadline)
+            db.locked_begin_write(conn, deadline)
             try:
                 if source is not None:
                     source.verify()
@@ -477,7 +484,10 @@ def write_stream(
                     raise PublishError(f"Plex's audio stream {stream_id} is gone")
                 before = row[0]
                 existing, url_form = decode_extra_data(before)
-                if has_analysis(before) and not (replace_stored or (replace_silent and has_silent_loudness(before))):
+                replaceable = (replace_own is not None and fingerprint(existing) == replace_own) or (
+                    replace_silent and has_silent_loudness(before)
+                )
+                if has_analysis(before) and not replaceable:
                     conn.execute("ROLLBACK")
                     return False
                 if cancel_check and cancel_check():
@@ -499,7 +509,7 @@ def write_stream(
             stored = conn.execute("SELECT extra_data FROM media_streams WHERE id = ?", (stream_id,)).fetchone()
     except sqlite3.Error as exc:
         raise _database_error(exc, committed) from exc
-    if stored is None or not _same_extra_data(stored[0], after):
+    if stored is None or not same_extra_data(stored[0], after):
         raise WrittenUnconfirmed(f"Plex's audio stream {stream_id} doesn't show the loudness just written")
     return True
 
@@ -521,7 +531,7 @@ def mark_item(
     skipped: frozenset[tuple[str, int, str]] = frozenset(),
 ) -> bool:
     """Mark an item analysed (``ln:loudnessAnalysisVersion`` in its extra_data) once all its audio streams are
-    measured or known undecodable (``skipped``: ``(part hash, stream index, codec)``).
+    measured or known to be one this ffmpeg can't measure (``skipped``: ``(part hash, stream index, codec)``).
 
     All its live parts count, so an item with several versions is marked when the last one is done. Only
     ``extra_data`` is set: Plex's triggers on the table fire on title changes only (``check_schema``).
@@ -546,7 +556,7 @@ def mark_item(
     try:
         with db._database(read_only=False, deadline=deadline) as conn:
             check_schema(conn)
-            db._begin_write(conn, deadline)
+            db.locked_begin_write(conn, deadline)
             try:
                 if source is not None:
                     source.verify()
@@ -589,7 +599,7 @@ def mark_item(
             stored = conn.execute("SELECT extra_data FROM metadata_items WHERE id = ?", (metadata_item_id,)).fetchone()
     except sqlite3.Error as exc:
         raise _database_error(exc, committed) from exc
-    if stored is None or not _same_extra_data(stored[0], after):
+    if stored is None or not same_extra_data(stored[0], after):
         raise WrittenUnconfirmed(f"Plex's item {metadata_item_id} doesn't show the loudness mark just written")
     return True
 

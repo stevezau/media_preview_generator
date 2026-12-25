@@ -268,7 +268,9 @@ def test_two_servers_redo_independently(ctx, db, media, monkeypatch):  # noqa: F
     assert job._redo_older_stream(ctx, cfg_b, db, stream) is True  # B's older record still triggers B's redo
     assert measured.read_records()[("plex2", part_hash, 1, "aac")] == (1, fp)
 
-    plex_db.write_stream(db, 11, {**FIELDS, "ln:loudness": "-19.5"}, deadline=1e12, replace_stored=True)
+    plex_db.write_stream(
+        db, 11, {**FIELDS, "ln:loudness": "-19.5"}, deadline=1e12, replace_own=_fingerprint_of_row(db, 11)
+    )
     stream = _stream_of(db)
     assert job._redo_older_stream(ctx, cfg_b, db, stream) is False  # B's own fingerprint gates the replace
     assert measured.read_records()[("plex1", part_hash, 1, "aac")] == (2, fp)  # and A's record is untouched

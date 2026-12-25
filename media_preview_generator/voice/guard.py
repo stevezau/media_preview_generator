@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, cast
 from xml.etree import ElementTree
 
-from ..loudness.guard import TRUST_S, LoudnessPlexDb, RemoteNodeDb, flag, plex_identity
+from ..loudness.guard import LoudnessPlexDb, RemoteNodeDb, flag, plex_identity, recent
 from ..markers.publishers.base import Capability, CapabilityReport, PublishError
 from ..markers.publishers.plex_db import (
     BUSY_TIMEOUT_S,
@@ -73,8 +73,8 @@ class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
         self.blobs = LocalPlexDb(lambda: plex_blobs_db_path(folder), label=label, mountinfo_path=mountinfo_path)
 
     def check_schema_for_read(self, conn: sqlite3.Connection) -> None:
-        """``check_schema`` for a read, skipped when it passed in the last ``TRUST_S``."""
-        if self._schema_proven_at is not None and time.monotonic() - self._schema_proven_at < TRUST_S:
+        """``check_schema`` for a read, skipped when it passed a moment ago (``loudness.guard.TRUST_S``)."""
+        if recent(self._schema_proven_at):
             return
         self._schema_proven_at = None
         check_schema(conn)
@@ -84,9 +84,9 @@ class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
         self._identity(trust_recent=False)
 
     @contextmanager
-    def _blobs_database(self, *, read_only: bool, deadline: float) -> Iterator[sqlite3.Connection]:
-        self._identity(trust_recent=read_only)
-        with super()._blobs_database(read_only=read_only, deadline=deadline) as conn:
+    def _blobs_database(self, *, deadline: float) -> Iterator[sqlite3.Connection]:
+        self._identity(trust_recent=True)
+        with super()._blobs_database(deadline=deadline) as conn:
             yield conn
 
     def file_checks(self, *, deadline: float) -> CapabilityReport:
@@ -104,7 +104,7 @@ class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
                 return report
             with self._database(read_only=True, deadline=deadline) as conn:
                 check_schema(conn)
-            with self._blobs_database(read_only=True, deadline=deadline) as conn:
+            with self._blobs_database(deadline=deadline) as conn:
                 check_blobs_schema(conn)
         except PublishError as exc:
             return CapabilityReport(exc.state or Capability.UNREACHABLE, str(exc))
@@ -202,14 +202,14 @@ class RemoteVoiceDb(RemoteNodeDb):
     def _node(self, operation: str, body: dict, *, deadline: float) -> dict:
         return self._remote.voice(operation, body, deadline=deadline, needs=VOICE_AGENT_VERSION)
 
-    def read_parts(self, plex_paths: list[str], *, deadline: float) -> tuple[list[VoicePart], bool]:
+    def read_parts(self, plex_paths: list[str], *, deadline: float) -> list[VoicePart]:
         """``plex_db.read_parts``, run on the node."""
         result = self._call("parts", {"plex_paths": list(plex_paths)}, deadline=deadline)
         try:
             raw = result["parts"]
             if not isinstance(raw, list):
                 raise ValueError("parts must be a list")
-            return [part_from_json(part) for part in raw], flag(result, "in_plex", UNREADABLE)
+            return [part_from_json(part) for part in raw]
         except (KeyError, ValueError) as exc:
             raise PublishError(UNREADABLE, state=Capability.AGENT_UNAVAILABLE) from exc
 
@@ -260,9 +260,7 @@ def read_blob_part_ids(db: GuardedVoiceDb | RemoteVoiceDb, *, deadline: float) -
     return db.blob_part_ids(deadline=deadline)
 
 
-def read_voice_parts(
-    db: GuardedVoiceDb | RemoteVoiceDb, plex_paths: list[str], *, deadline: float
-) -> tuple[list[VoicePart], bool]:
+def read_voice_parts(db: GuardedVoiceDb | RemoteVoiceDb, plex_paths: list[str], *, deadline: float) -> list[VoicePart]:
     """``plex_db.read_parts`` on a local database or through the node."""
     return db.read_parts(plex_paths, deadline=deadline)
 

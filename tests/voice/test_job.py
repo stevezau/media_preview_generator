@@ -442,15 +442,23 @@ def test_runs_on_worker_node_when_placed(env, monkeypatch, placed):
 
 
 def test_helper_failure_records_library_health_failure(env):
-    env.run_error[2] = analyze.VoiceError("Voice activity analysis of Film failed: model missing")
+    env.run_error[2] = analyze.VoiceUnanalysable("Voice activity analysis of Film failed: Invalid data found")
     outcome = env.process()
     assert outcome.outcome_key == job.FAILED
     assert env.failures == [((Feature.VOICE,), str(env.path), outcome.message)]
     assert env.blobs() == []
 
 
-@pytest.mark.parametrize("error", [analyze.VoiceCancelled("cancelled"), analyze.VoiceTimeout("timed out")])
-def test_cancel_and_timeout_record_no_failure(env, error):
+@pytest.mark.parametrize(
+    "error",
+    [
+        analyze.VoiceCancelled("cancelled"),
+        analyze.VoiceTimeout("timed out"),
+        # A missing model, a killed helper or a node's unreadable file: not the file's fault.
+        analyze.VoiceError("model missing"),
+    ],
+)
+def test_a_failure_that_isnt_the_files_records_nothing(env, error):
     env.run_error[2] = error
     assert env.process().outcome_key == job.FAILED
     assert env.failures == []

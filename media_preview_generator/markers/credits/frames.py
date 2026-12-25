@@ -22,7 +22,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any, BinaryIO, NamedTuple
 
 import numpy as np
@@ -47,7 +47,7 @@ from ...processing.generator import (
     video_is_damaged,
 )
 from ...processing.hwaccel import hwaccel_decode_args
-from ...utils import cause_chain, dies_with_caller, scratch_dir
+from ...utils import cause_chain, dies_with_caller, scratch_dir, setpriv_could_not_start
 from ..freeze import Freeze
 from ..probe import (
     ProbeError,
@@ -700,18 +700,6 @@ def _release(proc: subprocess.Popen, reader: threading.Thread, stop: threading.E
         proc.stdout.close()
 
 
-# How setpriv, which FFmpeg starts behind in Docker and on a node (``utils.dies_with_caller``), reports a command it
-# could not start; it exits 126 or 127 then. Popen only raises for setpriv itself.
-_SETPRIV_UNSTARTED = "setpriv: failed to execute "
-
-
-def _setpriv_could_not_start(returncode: int, lines: Sequence[str]) -> str | None:
-    """setpriv's reason when the exit is its own failure to start the command, else None."""
-    if returncode not in (126, 127):
-        return None
-    return next((line.removeprefix(_SETPRIV_UNSTARTED) for line in lines if line.startswith(_SETPRIV_UNSTARTED)), None)
-
-
 def run_decode(
     command: list[str],
     *,
@@ -939,7 +927,7 @@ def run_decode(
     if returncode != 0:
         lines = [line for line in stderr.decode("utf-8", "replace").splitlines() if not SAYS_NOTHING_RE.search(line)]
         logger.debug("ffmpeg exited {} decoding {}; its last lines: {}", returncode, name, "\n".join(lines[-8:]))
-        unstarted = _setpriv_could_not_start(returncode, lines)
+        unstarted = setpriv_could_not_start(returncode, lines)
         if unstarted is not None:
             raise FrameDecodeError(f"could not run {command[0]} for {name}: {unstarted}")
         if video_has_no_decoder(lines):

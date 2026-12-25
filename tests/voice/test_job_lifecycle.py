@@ -258,14 +258,11 @@ def test_retry_chain_uses_voice_create(lifecycle, monkeypatch):
     assert lifecycle.analyses == [(path, 1)]
 
 
-@pytest.mark.parametrize("head_counted", [True, False], ids=["head counted its files", "head has no counts"])
-def test_a_voice_retry_wait_keeps_the_heads_counts(lifecycle, monkeypatch, head_counted):
+def test_a_voice_retry_wait_keeps_the_heads_counts(lifecycle, monkeypatch):
     path = lifecycle.add_file("waiting.mkv")
     parent = lifecycle.start([path])
     (child,) = lifecycle.children(parent)
-    lifecycle.manager.update_progress(parent.id, total_items=7 if head_counted else 0)
-    if not head_counted:
-        lifecycle.manager.merge_job_config(parent.id, {"file_counts_from_retry": True})
+    lifecycle.manager.update_progress(parent.id, total_items=7)
     lifecycle.manager.merge_job_config(child.id, {"retry_not_before": "2099-01-01T00:00:00+00:00"})
     monkeypatch.setattr(shared_runner, "_is_force_fire_now_set", lambda *_: True)
     writes = []
@@ -282,8 +279,7 @@ def test_a_voice_retry_wait_keeps_the_heads_counts(lifecycle, monkeypatch, head_
     waiting = next(i for i, kwargs in enumerate(writes) if kwargs.get("retry_eta"))
     countdown = writes[waiting]
     assert countdown["retry_wait_total"] > 0
-    head_was_zeroed = "total_items" in countdown
-    assert head_was_zeroed is not head_counted
+    assert "total_items" not in countdown
 
 
 def test_restart_revives(lifecycle, monkeypatch):
