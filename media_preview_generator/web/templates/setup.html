@@ -1201,10 +1201,6 @@ document.addEventListener('DOMContentLoaded', function() {
     // Path mapping rows mirror the /servers Edit modal (same Browse button +
     // same /api/settings/validate-local-path debounced validation). The
     // shared validator + debouncer come from servers.js via window.MPGShared.
-    function _esc(s) {
-        return (s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
-    }
-
     function setupCreatePathMappingRow(row) {
         // Emits a <tr> (not the old flex <div>) so the wizard renders
         // path-mapping rows through the same DOM shape as the Server-edit
@@ -1217,11 +1213,11 @@ document.addEventListener('DOMContentLoaded', function() {
         const webhookVal = Array.isArray(row.webhook_prefixes) ? row.webhook_prefixes.join('; ') : (row.webhook_prefixes || '');
         tr.innerHTML = `
             <td data-label="Path on the server">
-                <input type="text" class="form-control form-control-sm path-mapping-plex" aria-label="Path on the server" placeholder="e.g. /data" value="${_esc(row.remote_prefix || row.plex_prefix)}">
+                <input type="text" class="form-control form-control-sm path-mapping-plex" aria-label="Path on the server" placeholder="e.g. /data" value="${escapeHtml(row.remote_prefix || row.plex_prefix)}">
             </td>
             <td data-label="Path in this app">
                 <div class="input-group input-group-sm">
-                    <input type="text" class="form-control form-control-sm path-mapping-local" aria-label="Path in this app" placeholder="e.g. /mnt/data" value="${_esc(row.local_prefix)}">
+                    <input type="text" class="form-control form-control-sm path-mapping-local" aria-label="Path in this app" placeholder="e.g. /mnt/data" value="${escapeHtml(row.local_prefix)}">
                     <button type="button" class="btn btn-outline-secondary path-mapping-browse" title="Browse folders">
                         <i class="bi bi-folder2-open"></i>
                     </button>
@@ -1230,16 +1226,17 @@ document.addEventListener('DOMContentLoaded', function() {
                 </div>
             </td>
             <td data-label="Path on Apps (Sonarr, Radarr, Webhooks)">
-                <input type="text" class="form-control form-control-sm path-mapping-webhook" aria-label="Path on Apps (Sonarr, Radarr, Webhooks)" placeholder="Leave blank if same as server" value="${_esc(webhookVal)}">
+                <input type="text" class="form-control form-control-sm path-mapping-webhook" aria-label="Path on Apps (Sonarr, Radarr, Webhooks)" placeholder="Leave blank if same as server" value="${escapeHtml(webhookVal)}">
             </td>
             <td class="text-end">
                 <button type="button" class="btn btn-outline-danger btn-sm path-mapping-remove" title="Remove this row"><i class="bi bi-dash-lg"></i></button>
             </td>
         `;
         tr.querySelector('.path-mapping-remove').addEventListener('click', function() {
-            const parent = tr.closest('.path-mapping-rows');
-            const rows = parent ? parent.querySelectorAll('.path-mapping-row') : [];
-            if (rows.length > 1) tr.remove();
+            const body = tr.parentElement;
+            tr.remove();
+            // Keep one empty row to type into.
+            if (!body.querySelector('.path-mapping-row')) setupRenderPathMappingRows([]);
         });
         const localInput = tr.querySelector('.path-mapping-local');
         const validate = window.MPGShared && window.MPGShared.validateLocalPathInput;
@@ -1293,13 +1290,12 @@ document.addEventListener('DOMContentLoaded', function() {
         const tr = document.createElement('tr');
         tr.className = 'exclude-path-row';
         const typeVal = (row.type || 'path') === 'regex' ? 'regex' : 'path';
-        const valEsc = (row.value || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
         tr.innerHTML = `
             <td>
-                <input type="text" class="form-control form-control-sm exclude-path-value" placeholder="e.g. /mnt/media/foo or .*\\.iso$" value="${valEsc}">
+                <input type="text" class="form-control form-control-sm exclude-path-value" aria-label="Path or pattern" placeholder="e.g. /mnt/media/foo or .*\\.iso$" value="${escapeHtml(row.value)}">
             </td>
             <td>
-                <select class="form-select form-select-sm exclude-path-type">
+                <select class="form-select form-select-sm exclude-path-type" aria-label="Match type">
                     <option value="path" ${typeVal === 'path' ? 'selected' : ''}>Path prefix</option>
                     <option value="regex" ${typeVal === 'regex' ? 'selected' : ''}>Regex</option>
                 </select>
