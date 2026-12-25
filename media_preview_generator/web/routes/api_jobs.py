@@ -31,6 +31,7 @@ from ..jobs import (
     chapter_artifact_statuses,
     get_job_manager,
     is_user_visible_job,
+    job_pause_reasons,
 )
 from ..settings_manager import saved_server_labels
 from . import api
@@ -1402,7 +1403,7 @@ def pause_job(job_id):
 @api_token_required
 @require_writable_config
 def resume_job(job_id):
-    """Clear this job's manual hold, retaining its schedule and global holds."""
+    """Clear this job's manual hold, retaining global holds and the hold of a schedule that will still resume it."""
     job_manager = get_job_manager()
     job = job_manager.get_job(job_id)
     if not job:
@@ -1410,7 +1411,13 @@ def resume_job(job_id):
     from ..settings_manager import get_settings_manager
 
     if not job_manager.request_resume(job_id):
-        return jsonify({"error": "Only pending or running jobs can be resumed"}), 409
+        held = job.status in (JobStatus.PENDING, JobStatus.RUNNING) and "schedule" in job_pause_reasons(job)
+        error = (
+            "This job is paused by its schedule's stop time. The schedule's next start, or Run now, resumes it."
+            if held
+            else "Only pending or running jobs can be resumed"
+        )
+        return jsonify({"error": error}), 409
     global_paused = bool(get_settings_manager().processing_paused)
     current = job_manager.get_job(job_id)
     if current.status == JobStatus.PENDING and not global_paused and not job_manager.is_pause_requested(job_id):

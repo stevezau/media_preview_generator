@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
@@ -137,6 +137,37 @@ def is_live_retry_chain(config: dict | None) -> bool:
     """
     cfg = config or {}
     return bool(cfg.get("is_retry_chain")) and cfg.get("last_outcome") in _CHAIN_LIVE_OUTCOMES
+
+
+def holdable_schedule_jobs(jobs: Iterable["Job"], schedule_id: str) -> list[tuple["Job", "Job"]]:
+    """The unfinished jobs of a schedule that its stop time can hold and its start tick can resume.
+
+    A live retry chain's head does no work and refuses a pause, so its pending or running retry stands for it.
+
+    Args:
+        jobs: Every job (``JobManager.get_all_jobs``).
+        schedule_id: The schedule's id.
+
+    Returns:
+        ``(owner, held)`` pairs: the job carrying the schedule's id, and the job to pause or resume for it.
+    """
+    jobs = list(jobs)
+    active = (JobStatus.PENDING, JobStatus.RUNNING)
+    pairs: list[tuple[Job, Job]] = []
+    for owner in jobs:
+        if owner.parent_schedule_id != schedule_id or owner.status not in active:
+            continue
+        if not is_live_retry_chain(owner.config):
+            pairs.append((owner, owner))
+            continue
+        pairs.extend(
+            (owner, job)
+            for job in jobs
+            if job.status in active
+            and (job.config or {}).get("is_retry")
+            and (job.config or {}).get("parent_job_id") == owner.id
+        )
+    return pairs
 
 
 def _short_duration(seconds: int) -> str:
@@ -3298,22 +3329,48 @@ class JobManager:
         return True
 
     def request_resume(self, job_id: str, *, only_paused_by_schedule: bool = False) -> bool:
-        """Remove only this caller's pause cause; a remaining owner keeps the job held."""
+        """Remove this caller's pause cause; a remaining owner keeps the job held.
+
+        A resume by hand also removes a schedule's hold that the schedule will never clear (deleted, turned off, or
+        changed so its start ticks no longer resume this job).
+
+        Args:
+            job_id: The job.
+            only_paused_by_schedule: The caller is the schedule, clearing its own hold.
+
+        Returns:
+            True when a hold was removed.
+        """
+        # Asked before the lock: the schedule manager has its own.
+        abandoned = not only_paused_by_schedule and not self._schedule_will_resume(job_id)
         with self._lock:
             job = self._jobs.get(job_id)
             if not job or job.status not in (JobStatus.PENDING, JobStatus.RUNNING):
                 return False
             reasons = job_pause_reasons(job)
-            reason = "schedule" if only_paused_by_schedule else "manual"
-            if reason not in reasons:
+            ours = {"schedule"} if only_paused_by_schedule else {"manual"} | ({"schedule"} if abandoned else set())
+            cleared = sorted(reasons & ours)
+            if not cleared:
                 return False
-            reasons.remove(reason)
-            self._set_pause_reasons(job, reasons)
+            self._set_pause_reasons(job, reasons - ours)
             self._persist_job(job)
             self._emit_event("job_paused" if job.paused else "job_resumed", {"job_id": job_id, "paused": job.paused})
-        self.add_log(job_id, f"INFO - {reason.title()} pause cleared.")
-        self._log_pause_change(job, f"resumed ({reason} pause cleared)")
+        for reason in cleared:
+            self.add_log(job_id, f"INFO - {reason.title()} pause cleared.")
+            self._log_pause_change(job, f"resumed ({reason} pause cleared)")
         return True
+
+    def _schedule_will_resume(self, job_id: str) -> bool:
+        """Whether the schedule that holds a job, or the retry chain it belongs to, will still resume it."""
+        from .scheduler import schedule_will_resume
+
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or "schedule" not in job_pause_reasons(job):
+                return True
+            # A retry carries no schedule id of its own: its chain's head does.
+            owner = job if job.parent_schedule_id else self._jobs.get(_retry_parent_id_of(job) or "", job)
+        return schedule_will_resume(owner)
 
     @staticmethod
     def _log_pause_change(job: Job, what: str) -> None:
