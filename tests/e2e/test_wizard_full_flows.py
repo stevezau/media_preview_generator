@@ -67,7 +67,19 @@ class TestPlexHappyPath:
         _finish_with_token(wizard_page, "happy-path-token-1")
 
         saved = mocks.settings_saved
-        assert _saved_with(saved, "selected_libraries") == [{"selected_libraries": ["1", "2"]}]
+        # Step 2's Next saves the signed-in connection and the picks, each with the name and type Plex gave.
+        assert _saved_with(saved, "selected_libraries") == [
+            {
+                "plex_url": "http://plex.local:32400",
+                "plex_name": "Plex Server",
+                "plex_verify_ssl": True,
+                "plex_token": "tok",
+                "selected_libraries": [
+                    {"id": "1", "name": "Movies", "type": "movie"},
+                    {"id": "2", "name": "TV Shows", "type": "show"},
+                ],
+            }
+        ]
         assert _saved_with(saved, "plex_config_folder") == [
             {"plex_config_folder": "/config/plex", "path_mappings": [], "exclude_paths": []}
         ]
