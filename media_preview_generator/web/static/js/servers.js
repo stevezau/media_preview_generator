@@ -783,17 +783,7 @@
 
         // Browse button of the connection form's Plex config folder. /setup has its own field and browse button.
         const plexCfgBrowseBtn = $('#plexConfigFolderBrowseBtn');
-        if (plexCfgBrowseBtn) {
-            plexCfgBrowseBtn.addEventListener('click', () => {
-                const cfgInput = $('#plexConfigFolder');
-                if (!cfgInput) return;
-                const start = (cfgInput.value || '').trim() || '/';
-                window.openFolderPicker(start, (picked) => {
-                    cfgInput.value = picked;
-                    _validateLocalPathInput(cfgInput);
-                });
-            });
-        }
+        if (plexCfgBrowseBtn) plexCfgBrowseBtn.addEventListener('click', () => browseInto($('#plexConfigFolder')));
     });
 
     // ---------- Plex OAuth + auto-discovery ------------------------------------
@@ -1959,13 +1949,7 @@
         const localInput = tr.querySelector('.pm-local');
         localInput.addEventListener('input', _debouncedValidatePath(localInput));
         if (localVal) _validateLocalPathInput(localInput);
-        tr.querySelector('.pm-browse').addEventListener('click', () => {
-            const start = (localInput.value || '').trim() || '/';
-            window.openFolderPicker(start, (picked) => {
-                localInput.value = picked;
-                _validateLocalPathInput(localInput);
-            });
-        });
+        tr.querySelector('.pm-browse').addEventListener('click', () => browseInto(localInput));
         tbody.appendChild(tr);
         _initBootstrapTooltips(tr);
     }
@@ -1981,7 +1965,18 @@
         };
     }
 
+    // Fills `input` with a folder chosen in the picker. The input event marks the Edit dialog as changed, as typing does.
+    function browseInto(input) {
+        window.openFolderPicker((input.value || '').trim() || '/', (picked) => {
+            input.value = picked;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            _validateLocalPathInput(input);
+        });
+    }
+
     async function _validateLocalPathInput(input) {
+        // Checking now replaces a check still waiting for typing to stop.
+        clearTimeout(_validateTimers.get(input));
         const path = (input.value || '').trim();
         const feedback = input.parentElement.querySelector('.invalid-feedback');
         const success = input.parentElement.querySelector('.valid-feedback');
@@ -3294,16 +3289,7 @@
         if (embyPwBtn) embyPwBtn.addEventListener('click', () => _editReauthVerifyPassword('emby'));
 
         const plexBrowseBtn = document.getElementById('editPlexConfigBrowseBtn');
-        if (plexBrowseBtn) {
-            plexBrowseBtn.addEventListener('click', () => {
-                const cfgInput = document.getElementById('editPlexConfigFolder');
-                const start = ((cfgInput && cfgInput.value) || '').trim() || '/';
-                window.openFolderPicker(start, (picked) => {
-                    cfgInput.value = picked;
-                    _validateLocalPathInput(cfgInput);
-                });
-            });
-        }
+        if (plexBrowseBtn) plexBrowseBtn.addEventListener('click', () => browseInto($('#editPlexConfigFolder')));
 
         // Jellyfin off-media: reveal the config-folder field when the toggle
         // is on, and wire its folder-browse button (mirrors the Plex one).
@@ -3315,16 +3301,7 @@
             });
         }
         const jfBrowseBtn = document.getElementById('editJellyfinConfigBrowseBtn');
-        if (jfBrowseBtn) {
-            jfBrowseBtn.addEventListener('click', () => {
-                const cfgInput = document.getElementById('editJellyfinConfigFolder');
-                const start = ((cfgInput && cfgInput.value) || '').trim() || '/';
-                window.openFolderPicker(start, (picked) => {
-                    cfgInput.value = picked;
-                    _validateLocalPathInput(cfgInput);
-                });
-            });
-        }
+        if (jfBrowseBtn) jfBrowseBtn.addEventListener('click', () => browseInto($('#editJellyfinConfigFolder')));
 
         wireEditModalChrome();
     });
@@ -3334,6 +3311,7 @@
     // the IIFE-private helpers.
     window.MPGShared = window.MPGShared || {};
     window.MPGShared.validateLocalPathInput = _validateLocalPathInput;
+    window.MPGShared.browseInto = browseInto;
     window.MPGShared.debouncedValidatePath = _debouncedValidatePath;
     // Used by the /setup wizard's vendor picker to enter the inlined
     // connection form at "step-connect" without going through #step-type
