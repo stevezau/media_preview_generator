@@ -3,6 +3,9 @@
 Each feature keeps its own module (``loudness.measured``, ``voice.written``), its own lock and its own log wording,
 because its value columns differ. Table and column names passed here are constants in those modules, never user data,
 so they are formatted into the statements; values are always bound.
+
+A column added to one of these tables must be nullable or have a default: the writes name their columns, so a
+rolled-back release leaves the new one out and fails on a NOT NULL one.
 """
 
 from __future__ import annotations

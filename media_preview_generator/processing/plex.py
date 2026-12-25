@@ -21,6 +21,7 @@ from loguru import logger
 from ..plex_client import _build_episode_title, _extract_item_locations, retry_plex_call
 from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig, ServerType, different_title
 from ..servers.plex import PlexServer, _listed_original_title, _plex_item_id, photo_videos_key
+from ..utils import to_utc_naive
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .registry import register_processor
 from .types import ProcessableItem
@@ -122,8 +123,6 @@ class PlexProcessor(_MediaServerProcessor):
             # GitHub #226 — see utils.to_utc_naive docstring; comparing
             # a naive UTC cutoff to a naive *local* added_at silently
             # dropped every item on UTC-behind hosts.
-            from ..utils import to_utc_naive
-
             for item in results or []:
                 added_at = getattr(item, "addedAt", None)
                 if isinstance(added_at, datetime):
