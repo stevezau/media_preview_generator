@@ -4145,6 +4145,8 @@ class TestInterruptedUpgrade:
 
         # The older build keeps what it doesn't know and saves the user's change.
         changed = {**json.loads(path.read_text()), "log_level": "DEBUG"}
+        # Cut off between two steps. Cut off inside one, what differs may be that step's half-written work.
+        del changed[upgrade._UPGRADE_IN_PROGRESS_KEY]["half_done"]
         path.write_text(json.dumps(changed))
         restarted = SettingsManager(config_dir=str(tmp_path))
         upgrade._migrate_schema(restarted)
@@ -4155,6 +4157,36 @@ class TestInterruptedUpgrade:
         with patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=restarted):
             body = _build_schema_migration_notification()["body_html"]
         assert notice["backup"] in body and notice["earlier_backup"] in body
+
+    @pytest.mark.parametrize("cut_offs", [1, 2], ids=["once", "again-before-that-step"])
+    def test_a_step_cut_off_halfway_keeps_the_first_copy_and_takes_no_other(self, tmp_path, cut_offs):
+        """What a half-run step wrote isn't the settings from before the upgrade."""
+        from media_preview_generator import upgrade
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        seeded = {"_schema_version": 22, "max_concurrent_jobs": 3}
+        (tmp_path / "settings.json").write_text(json.dumps(seeded))
+
+        def half_a_step(sm):
+            sm.set("half_written", True)
+            raise KeyboardInterrupt
+
+        with patch.object(upgrade, "_migrate_to_v25", half_a_step), pytest.raises(KeyboardInterrupt):
+            upgrade._migrate_schema(SettingsManager(config_dir=str(tmp_path)))
+        if cut_offs == 2:
+            with (
+                patch.object(upgrade, "_migrate_to_v23", side_effect=KeyboardInterrupt),
+                pytest.raises(KeyboardInterrupt),
+            ):
+                upgrade._migrate_schema(SettingsManager(config_dir=str(tmp_path)))
+        restarted = SettingsManager(config_dir=str(tmp_path))
+        upgrade._migrate_schema(restarted)
+
+        notice = restarted.get("_pending_migration_notice")
+        assert json.loads(Path(notice["backup"]).read_text()) == seeded
+        assert "earlier_backup" not in notice
+        assert len(upgrade._pre_upgrade_copies(str(restarted.settings_file))) == 1
+        assert restarted.get(upgrade._UPGRADE_IN_PROGRESS_KEY) is None
 
 
 class TestWrongTypedSettings:
