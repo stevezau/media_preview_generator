@@ -568,17 +568,22 @@ class TestCreditsWindow:
         assert call["is_episode"] is (name == "episode")
 
     @pytest.mark.parametrize(
-        ("season", "window", "scan_ms"),
-        [("s", None, 450_000), ("s", {"tv_s": 600}, 600_000), (None, None, 0)],
-        ids=["episode-automatic", "episode-window", "movie"],
+        ("season", "window", "duration_ms", "scan_ms"),
+        [
+            ("s", None, DUR, 450_000),
+            ("s", None, 6_000_000, 600_000),  # over 75 minutes the detector reads the last 10%
+            ("s", {"tv_s": 600}, DUR, 600_000),
+            (None, None, DUR, 0),
+        ],
+        ids=["episode-automatic", "long-episode-automatic", "episode-window", "movie"],
     )
     def test_the_decision_gets_the_episode_tail_for_agreeing_early_credits(
-        self, store, media, monkeypatch, season, window, scan_ms
+        self, store, media, monkeypatch, season, window, duration_ms, scan_ms
     ):
         seen = []
         monkeypatch.setattr(pipeline, "decide", lambda candidates, dctx, locked, **_kw: seen.append(dctx) or {})
         ctx = ctx_for(store, media, credits_window=window)
-        rec = store.upsert_file(_identity(media), duration_ms=DUR, season_key=season, is_movie=season is None)
+        rec = store.upsert_file(_identity(media), duration_ms=duration_ms, season_key=season, is_movie=season is None)
         pipeline._decide(ctx, rec, frozenset({T.CREDITS}))
         assert {dctx.credits_scan_window_ms for dctx in seen} == {scan_ms}
 

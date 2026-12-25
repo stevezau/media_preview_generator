@@ -1549,7 +1549,9 @@ def _file_context(
     # Only episodes can use the scan window as an exception, and only when
     # credit text independently corroborates an online start (decide.py).
     credits_scan_window_ms = (
-        int(tail_length_s(is_episode=True, tv_s=ctx.settings.credits_tv_s) * 1000) if is_episode else 0
+        int(tail_length_s(is_episode=True, duration_ms=rec.duration_ms, tv_s=ctx.settings.credits_tv_s) * 1000)
+        if is_episode
+        else 0
     )
     return DecisionContext(
         rec.duration_ms or 0,
