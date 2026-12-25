@@ -86,10 +86,16 @@ BINARY_SUFFIXES = (
     "mkv",
     "pdf",
 )
-# Written by a tool from other tracked files, and large: left out of the patch like the binaries. files.txt still lists
-# them, so a reviewer can read one.
-GENERATED_FILES = {"docs/llms-full.txt"}
-LOCKFILE_NAMES = {"package-lock.json", "packages.lock.json", "gemfile.lock", "requirements.lock.txt", "worker-env.lock"}
+# Files a tool writes from other tracked files (the docs dump and lockfiles) are large, so they are left out of the
+# patch like the binaries. files.txt still lists them, so a reviewer can read one. Lowercase file names.
+GENERATED_NAMES = {
+    "llms-full.txt",
+    "package-lock.json",
+    "packages.lock.json",
+    "gemfile.lock",
+    "requirements.lock.txt",
+    "worker-env.lock",
+}
 # The most diff one review job is given. A reviewer handed megabytes reads a small part and still answers: 5.6.0's
 # 2.4 MB release diff passed on about 136,000 cache-read tokens in 11 turns.
 SLICE_BYTES = 250_000
@@ -211,7 +217,7 @@ def patch_excludes(base: str, head: str) -> tuple[str, ...]:
             continue
         added, deleted, path = parts
         lowered = path.lower()
-        generated = path in GENERATED_FILES or lowered.rsplit("/", 1)[-1] in LOCKFILE_NAMES
+        generated = lowered.rsplit("/", 1)[-1] in GENERATED_NAMES
         binary = (added, deleted) == ("-", "-") and lowered.endswith(binary_suffixes)
         if generated or binary:
             excludes.append(f":(exclude,literal){path}")
