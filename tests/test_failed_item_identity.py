@@ -16,10 +16,8 @@ import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from media_preview_generator.jobs import orchestrator
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker, reset_dispatcher
+from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
@@ -213,12 +211,6 @@ class TestWebhookPhaseRetriesTheFailedPaths:
 
 class TestTrackerNamesFailedItems:
     """Every place a dispatcher item can fail records which file it was."""
-
-    @pytest.fixture(autouse=True)
-    def _reset(self):
-        reset_dispatcher()
-        yield
-        reset_dispatcher()
 
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_worker_failure_named_when_middle_item_fails(self, mock_process):

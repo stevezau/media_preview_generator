@@ -14,7 +14,6 @@ import pytest
 from media_preview_generator.jobs.dispatcher import (
     JobDispatcher,
     JobTracker,
-    reset_dispatcher,
 )
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing import (
@@ -182,12 +181,6 @@ class TestJobTracker:
 
 
 class TestJobDispatcher:
-    @pytest.fixture(autouse=True)
-    def _reset(self):
-        reset_dispatcher()
-        yield
-        reset_dispatcher()
-
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_single_job_completes(self, mock_process):
         """A single job with multiple items completes via the dispatcher."""
@@ -918,12 +911,6 @@ class TestReapRetrySkipThroughput:
     within _assign_tasks so the worker can immediately receive the next
     item instead of waiting for the next dispatch cycle."""
 
-    @pytest.fixture(autouse=True)
-    def _reset(self):
-        reset_dispatcher()
-        yield
-        reset_dispatcher()
-
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_fast_items_complete_quickly(self, mock_process):
         """Items that complete nearly instantly (< 1ms) should not each
@@ -988,12 +975,6 @@ class TestReapRetrySkipThroughput:
 class TestPoolReconciliationOnDispatch:
     """Verify that _dispatch_items reconciles the pool with current settings
     even when the pool was originally created with 0 workers."""
-
-    @pytest.fixture(autouse=True)
-    def _reset(self):
-        reset_dispatcher()
-        yield
-        reset_dispatcher()
 
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_pool_gains_workers_via_callback(self, mock_process):
@@ -1084,12 +1065,6 @@ class TestEmitWorkerUpdatesStateChangeBypass:
     ``state_changed = current_busy != self._last_worker_busy_snapshot``
     plus the ``or state_changed`` clause on the throttle check.
     """
-
-    @pytest.fixture(autouse=True)
-    def _reset(self):
-        reset_dispatcher()
-        yield
-        reset_dispatcher()
 
     def _make_dispatcher_with_two_workers(self):
         pool = WorkerPool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
@@ -1237,13 +1212,10 @@ class TestGetOrCreateDispatcher:
     """The shared dispatcher for callers that don't build their own pool (Intro & Credits jobs)."""
 
     @pytest.fixture(autouse=True)
-    def _reset(self, monkeypatch):
+    def _no_settings_manager(self, monkeypatch):
         # This class verifies the legacy embedded-caller fallback, independent
         # of any application SettingsManager another test initialized.
         monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: None)
-        reset_dispatcher()
-        yield
-        reset_dispatcher()
 
     @pytest.mark.parametrize(("gpus", "expected_gpu_workers"), [([], 0), (_make_gpu_list(1), 2)])
     def test_creates_pool_sized_from_worker_settings_when_none_exists(self, gpus, expected_gpu_workers):

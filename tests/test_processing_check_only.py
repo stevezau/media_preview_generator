@@ -18,7 +18,6 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.processing.frame_cache import reset_frame_cache
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
     process_canonical_path,
@@ -29,13 +28,6 @@ from media_preview_generator.servers import (
     ServerType,
 )
 from tests.helpers.multi_server import populate_frames, server_config
-
-
-@pytest.fixture(autouse=True)
-def _reset_frame_cache_singleton():
-    reset_frame_cache()
-    yield
-    reset_frame_cache()
 
 
 @pytest.fixture

@@ -45,13 +45,6 @@ def _failing_process_item(*args, **kwargs):
     raise RuntimeError("ffmpeg crashed")
 
 
-def _codec_error_process_item(*args, **kwargs):
-    """Simulate a GPU codec error that should fall back to CPU."""
-    from media_preview_generator.processing import CodecNotSupportedError
-
-    raise CodecNotSupportedError("HEVC not supported on this GPU")
-
-
 @pytest.fixture()
 def mock_config():
     """Minimal Config mock for worker tests."""
@@ -65,12 +58,6 @@ def mock_config():
 @pytest.fixture()
 def mock_registry():
     """Minimal ServerRegistry mock."""
-    return MagicMock()
-
-
-@pytest.fixture()
-def mock_plex():
-    """Minimal Plex server mock."""
     return MagicMock()
 
 

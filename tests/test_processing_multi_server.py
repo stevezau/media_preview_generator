@@ -55,17 +55,6 @@ from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_fi
 from tests.helpers.multi_server import server_config as _server_config
 
 
-@pytest.fixture(autouse=True)
-def _reset_frame_cache_singleton():
-    """Each test gets a fresh frame-cache singleton so the
-    base_dir-conflict guard in :func:`get_frame_cache` doesn't fire
-    across tests that use different ``tmp_path`` fixtures.
-    """
-    reset_frame_cache()
-    yield
-    reset_frame_cache()
-
-
 @pytest.fixture
 def mock_config_for_processing(mock_config, tmp_path):
     mock_config.working_tmp_folder = str(tmp_path / "tmp")
