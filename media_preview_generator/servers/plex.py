@@ -1,11 +1,4 @@
-"""Plex implementation of the :class:`MediaServer` interface.
-
-This is a thin façade over the existing :mod:`media_preview_generator.plex_client`
-helpers so the rest of the codebase can be migrated to the abstract interface
-without rewriting Plex-specific logic. As the multi-server refactor lands, the
-inline calls in :mod:`processing.generator` and :mod:`web.webhooks` are
-re-routed through this class.
-"""
+"""Plex implementation of the :class:`MediaServer` interface, on top of the :mod:`..plex_client` helpers."""
 
 from __future__ import annotations
 
@@ -76,13 +69,13 @@ _ANALYZE_RETRY_DELAY_S = 2.0
 
 # Libraries are listed one page at a time so a full scan never holds the whole library in memory: one call
 # for a 121k-episode library peaked at ~2 GB per job, and the worker never handed that memory back to the
-# system (prod 2026-12-02: 16.7 GB held after ten nightly runs).
+# system.
 _LIST_ITEMS_PAGE_SIZE = 1000
 
 # A bulk scan reads every part's bundle hash from Plex's database at once instead of asking /tree once per file: Plex
-# answers those one at a time (70-150 ms each under a scan's load, against 0.4 s to read a 117k-file library, measured
-# on a production server 2026-10-15). The same read gives each part's preview flag to any job that skips an existing BIF. Read again once
-# older than this, so a file Plex re-hashes during a long job is seen within that time.
+# answers those one at a time (70-150 ms each under a scan's load, against under a second for a whole library). The same
+# read gives each part's preview flag to any job that skips an existing BIF. Read again once older than this, so a file
+# Plex re-hashes during a long job is seen within that time.
 _BUNDLE_PARTS_READ_TTL_S = 300.0
 # Short: /tree answers while the database is busy (a marker write holding it), so nothing waits on it for long.
 _BUNDLE_PARTS_READ_DEADLINE_S = 2.0
@@ -118,9 +111,9 @@ def preview_flag_shown(extra_data: str) -> bool:
 # SQLite doesn't short-circuit AND, so json_extract sits behind a CASE: it raises on text that isn't JSON.
 _SQL_PREVIEW_FLAG = (
     "CASE WHEN mp.extra_data IS NULL THEN 0"
-    ' WHEN instr(mp.extra_data, \'"mi:indexes":"sd"\') > 0 THEN 1'
+    f" WHEN instr(mp.extra_data, '{_SD_FLAG}') > 0 THEN 1"
     " WHEN json_valid(mp.extra_data) THEN coalesce(json_extract(mp.extra_data, '$.\"mi:indexes\"') = 'sd', 0)"
-    " ELSE instr(mp.extra_data, 'mi%3Aindexes=sd') > 0 END"
+    f" ELSE instr(mp.extra_data, '{_SD_FLAG_URL_FORM}') > 0 END"
 )
 
 
@@ -308,10 +301,8 @@ class PlexServer(MediaServer):
     * A :class:`ServerConfig` (new canonical shape, used by the multi-server
       registry) — internally synthesized into a legacy Config-shaped
       namespace so existing ``plex_client`` helpers keep working unchanged.
-    * A duck-typed legacy ``Config`` (or test mock with ``plex_*`` attrs) —
-      used as-is. Kept for the connection-probe shim in
-      ``api_servers._instantiate_for_probe`` and for tests that build a
-      single-Plex setup from the legacy global config.
+    * A duck-typed legacy ``Config`` (or test mock with ``plex_*`` attrs),
+      used as-is. Only tests build a client this way.
 
     The underlying ``plexapi`` connection is created lazily on first use; the
     class is therefore cheap to instantiate from configuration without paying
@@ -536,18 +527,8 @@ class PlexServer(MediaServer):
     def list_libraries(self) -> list[Library]:
         """Enumerate libraries from Plex, applying the user's enabled-list filter.
 
-        When constructed from a multi-server ``ServerConfig`` (the modern path),
-        prefer the per-library ``enabled`` flag from that snapshot — this
-        matches the Emby/Jellyfin behaviour and respects the user's UI tick
-        even when ALL libraries are unticked. The legacy
-        ``plex_library_ids`` / ``plex_libraries`` selectors stay as a fallback
-        for the duck-typed legacy ``Config`` (and tests that pass a mock).
-
-        Why: previously this method consulted ONLY the synthesized
-        ``plex_library_ids``, which is empty when the user has unticked
-        every library. Empty list was misread as "no filter" → ``enabled=True``
-        for every section, so a Plex-pinned scan happily walked all
-        libraries the user thought they had disabled.
+        A saved ``ServerConfig`` decides with each library's ``enabled`` flag, so unticking every library means none
+        is enabled. The ``plex_library_ids`` / ``plex_libraries`` selectors are the fallback for a client without one.
 
         Raises:
             Exception: Plex couldn't be reached, or refused.
@@ -631,12 +612,8 @@ class PlexServer(MediaServer):
         # Setting value goes to Plex as 0/1 in the query string.
         value = 1 if scan_extraction else 0
         for section in sections:
-            # Issue #237: never write enableBIFGeneration on
-            # music/photo libraries. The setting is video-specific,
-            # and our readiness UI doesn't surface them. But the route
-            # accepts library_ids=None (server-wide apply) and external
-            # callers (curl / Tdarr / API consumers) could trigger
-            # this path — defend at the write-site like Emby/Jellyfin.
+            # The setting is video-only, and the API accepts library_ids=None, so refuse music and photo libraries
+            # here (#237).
             section_type = str(getattr(section, "type", "") or "")
             if section_type not in MOVIE_TV_SECTION_TYPES:
                 continue
@@ -1453,7 +1430,7 @@ class PlexServer(MediaServer):
                 locations = _extract_item_locations(m)
                 if not locations:
                     continue
-                # #268: one MediaItem per version. A Plex item can have
+                # One MediaItem per version (#268). A Plex item can have
                 # several versions (1080p + 4K), each a distinct file in
                 # ``locations``. Emitting one item per file gives every
                 # version its own BIF; the shared ``bundle_metadata`` holds
@@ -1836,7 +1813,7 @@ class PlexServer(MediaServer):
         plex = self._connect()
         targets = [bare_id]
         try:
-            before = self._items_holding_file(plex, bare_id, canonical_path)
+            before = self._preview_flags_by_item(plex, bare_id, canonical_path)
             if before.get(bare_id):
                 targets = []
             targets += [key for key, shown in before.items() if key != bare_id and not shown]
@@ -1851,7 +1828,7 @@ class PlexServer(MediaServer):
                 plex.query(f"/library/metadata/{key}/analyze", method=plex._session.put)
             # Plex finishes Analyze before it answers, so the flag is set by now unless Plex skipped the request.
             try:
-                after = self._items_holding_file(plex, bare_id, canonical_path)
+                after = self._preview_flags_by_item(plex, bare_id, canonical_path)
             except Exception as exc:
                 logger.debug("Could not confirm Plex shows the previews for {}: {}", canonical_path, exc)
                 return True
@@ -1859,10 +1836,11 @@ class PlexServer(MediaServer):
             if not targets:
                 return True
         logger.warning(
-            "{} isn't showing the previews for {} after two re-read requests. "
+            "{} isn't showing the previews for {} after {} re-read requests. "
             "Library Health lists it, and its Review & fix asks again.",
             self.name,
             canonical_path,
+            _ANALYZE_ATTEMPTS,
         )
         return True
 
@@ -1959,7 +1937,7 @@ class PlexServer(MediaServer):
                 return sorted(found)
         return []
 
-    def _items_holding_file(self, plex: Any, bare_id: str, canonical_path: str) -> dict[str, bool]:
+    def _preview_flags_by_item(self, plex: Any, bare_id: str, canonical_path: str) -> dict[str, bool]:
         """Map each Plex item holding this file to whether its copy of the part carries the preview flag.
 
         Plex keeps a separate item, with its own copy of the part, for each episode of a multi-episode file and for
@@ -1998,12 +1976,9 @@ class PlexServer(MediaServer):
         :meth:`PlexBundleAdapter.compute_output_paths`); webhook and path-only jobs hash the file.
 
         ``item_id`` may be either a bare ratingKey (``"557676"``) or a full
-        Plex API path (``"/library/metadata/557676"``); we normalise both so
-        a caller that accidentally passes the URL form doesn't end up
-        querying ``/library/metadata//library/metadata/557676/tree`` (404,
-        previously misreported as ``not_indexed``). The path-form input
-        used to be the silent root cause of every Sonarr/Radarr → Plex
-        webhook returning ``skipped_not_indexed``.
+        Plex API path (``"/library/metadata/557676"``): using the path form as
+        it is would ask for ``/library/metadata//library/metadata/557676/tree``,
+        which is a 404.
 
         With ``quiet=True`` (the per-file fast path in bulk scans) the call is not
         retried and a failure logs at DEBUG: the caller falls back to hashing the

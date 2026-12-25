@@ -98,9 +98,7 @@ class EmbyServer(EmbyishHealthClient):
         Sub-millisecond on libraries of any size, immune to the
         searchTerm full-text index dropping tokens.
 
-        This was confirmed working on Emby; it does NOT work on Jellyfin
-        (the Jellyfin .NET-Core rewrite of ItemsController dropped the
-        ``[FromQuery] string Path`` binding), which is why the Jellyfin
+        Jellyfin's ``/Items`` has no ``Path`` filter, which is why the Jellyfin
         client uses the Media Preview Bridge plugin instead.
 
         Falls back to the base class's library-scoped search when the
