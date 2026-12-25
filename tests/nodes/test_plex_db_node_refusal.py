@@ -153,9 +153,7 @@ def test_loudness(node, tmp_path, monkeypatch, enabled, refused):
     monkeypatch.setattr("requests.Session.post", sent)
     monkeypatch.setattr("requests.Session.get", sent)
     server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
-        "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
-    )
+    server.query.return_value = Element("MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123")
     cfg = _cfg(tmp_path)
     db = create_loudness_db(cfg, server)
     assert isinstance(db, RemoteLoudnessDb)
@@ -216,9 +214,7 @@ class TestLoudnessWithoutANode:
         node(enabled=True)
         get_settings_manager().set("nodes", [])
         server = MagicMock()
-        server._connect.return_value.query.return_value = Element(
-            "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
-        )
+        server.query.return_value = Element("MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123")
         report = loudness_capability(server, _cfg(tmp_path))
         assert report.state is Capability.AGENT_UNAVAILABLE
         assert report.message.startswith("This server has no Plex database node on the Nodes page.")
@@ -257,9 +253,7 @@ class TestTurnedOffAfterTheDatabaseWasOpened:
     def test_loudness(self, node, nothing_sent, tmp_path):
         node(enabled=True)
         server = MagicMock()
-        server._connect.return_value.query.return_value = Element(
-            "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
-        )
+        server.query.return_value = Element("MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123")
         db = create_loudness_db(_cfg(tmp_path), server)
         node(enabled=False)
         with pytest.raises(PublishError) as caught:
@@ -379,9 +373,7 @@ class TestServerRepointedAfterTheDatabaseWasOpened:
     @staticmethod
     def _loudness_server() -> MagicMock:
         server = MagicMock()
-        server._connect.return_value.query.return_value = Element(
-            "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
-        )
+        server.query.return_value = Element("MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123")
         return server
 
     @pytest.mark.parametrize("agent", CHOICES)

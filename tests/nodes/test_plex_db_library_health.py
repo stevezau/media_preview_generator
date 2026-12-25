@@ -131,7 +131,7 @@ class TestWhenTheNodeCantCount:
         monkeypatch.setattr(plex_db_role, "CAPABILITIES", [CHAPTER_CAPABILITY])
         session = _through_node(monkeypatch, node_folder, tmp_path)
         server = MagicMock()
-        server._connect.return_value.query.return_value = ET.fromstring("<MediaContainer/>")
+        server.query.return_value = ET.fromstring("<MediaContainer/>")
 
         result = plex.count_plex(cfg, server, nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None)
 

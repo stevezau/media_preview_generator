@@ -79,9 +79,7 @@ def node(folder, tmp_path):
 
 def _plex(machine: str = MACHINE, version: str = VERSION) -> MagicMock:
     server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
-        "MediaContainer", machineIdentifier=machine, version=version
-    )
+    server.query.return_value = Element("MediaContainer", machineIdentifier=machine, version=version)
     return server
 
 
@@ -250,7 +248,7 @@ def _plex_serving_the_node(folder: Path) -> MagicMock:
         return container
 
     server = MagicMock()
-    server._connect.return_value.query.side_effect = query
+    server.query.side_effect = query
     return server
 
 
@@ -357,7 +355,7 @@ class TestTheNodeProvesWhichPlexItWrites:
 
     def test_a_plex_that_cant_say_who_it_is_is_unreachable_and_nothing_is_sent(self, node):
         server = MagicMock()
-        server._connect.side_effect = OSError("down")
+        server.query.side_effect = OSError("down")
         db, session = _remote(node, server)
         with pytest.raises(PublishError) as ei:
             loudness_db.read_streams(db, [FILE], deadline=_deadline())
