@@ -17,9 +17,11 @@ from media_preview_generator.web.app import (
     _derive_secret,
     _requeue_interrupted_on_startup,
     _resume_interrupted_retry_chains_on_startup,
+    create_app,
     get_cors_origins,
     get_or_create_flask_secret,
     run_scheduled_job,
+    socket_origin_check,
 )
 from media_preview_generator.web.jobs import Job, JobStatus
 from media_preview_generator.web.settings_manager import reset_settings_manager
@@ -62,51 +64,82 @@ def _reset():
 class TestGetCorsOrigins:
     """Test CORS origin resolution."""
 
-    def test_default_returns_wildcard(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (None, None),
+            (" , ", None),
+            ("http://localhost:3000", ["http://localhost:3000"]),
+            ("http://192.168.1.10:8080, http://mynas:8080 ,", ["http://192.168.1.10:8080", "http://mynas:8080"]),
+            ("*", "*"),
+            # flask-cors reads "*" in a list as allow-all; Socket.IO only matches it as the bare string.
+            ("*,http://mynas:8080", "*"),
+        ],
+        ids=["unset", "blank", "one", "list", "wildcard", "wildcard-in-a-list"],
+    )
+    def test_reads_the_variable(self, monkeypatch, value, expected):
+        if value is None:
+            monkeypatch.delenv("CORS_ORIGINS", raising=False)
+        else:
+            monkeypatch.setenv("CORS_ORIGINS", value)
+
+        assert get_cors_origins() == expected
+
+
+class TestSocketOriginCheck:
+    @pytest.mark.parametrize(
+        ("origin", "environ", "allowed"),
+        [
+            ("http://nas:8080", {"HTTP_HOST": "nas:8080"}, True),
+            ("http://NAS:8080", {"HTTP_HOST": "nas:8080"}, True),
+            ("https://media.example", {"HTTP_HOST": "media.example:443"}, True),
+            ("https://media.example", {"HTTP_HOST": "app:8080", "HTTP_X_FORWARDED_HOST": "media.example"}, True),
+            ("http://[::1]:8080", {"HTTP_HOST": "[::1]:8080"}, True),
+            ("http://nas:9000", {"HTTP_HOST": "nas:8080"}, False),
+            ("http://evil.example", {"HTTP_HOST": "nas:8080"}, False),
+            ("null", {"HTTP_HOST": "nas:8080"}, False),
+            (None, {"HTTP_HOST": "nas:8080"}, False),
+        ],
+        ids=[
+            "same-host",
+            "other-case",
+            "default-port",
+            "proxy",
+            "ipv6",
+            "other-port",
+            "other-site",
+            "null",
+            "none",
+        ],
+    )
+    def test_only_this_apps_own_address_is_allowed_without_the_variable(self, origin, environ, allowed):
+        assert socket_origin_check(None)(origin, environ) is allowed
+
+    @pytest.mark.parametrize("cors_origins", ["*", ["http://a:8080", "http://dash.example"]], ids=["any", "listed"])
+    def test_a_configured_origin_is_allowed(self, cors_origins):
+        assert socket_origin_check(cors_origins)("http://dash.example", {"HTTP_HOST": "nas:8080"}) is True
+
+
+@pytest.mark.parametrize(
+    ("cors_origins", "readable"),
+    [(None, False), ("http://dash.example", True)],
+    ids=["unset", "listed"],
+)
+def test_another_sites_page_is_refused_unless_cors_origins_lists_it(tmp_path, monkeypatch, cors_origins, readable):
+    """Over plain http a browser sends no Sec-Fetch-Site, so the Origin is all there is to go by."""
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+    if cors_origins:
+        monkeypatch.setenv("CORS_ORIGINS", cors_origins)
+    else:
         monkeypatch.delenv("CORS_ORIGINS", raising=False)
-        origins, is_default = get_cors_origins()
-        assert origins == "*"
-        assert is_default is True
+    client = create_app(config_dir=str(tmp_path)).test_client()
+    headers = {"Origin": "http://dash.example"}
 
-    def test_env_override(self, monkeypatch):
-        monkeypatch.setenv("CORS_ORIGINS", "http://localhost:3000")
-        origins, is_default = get_cors_origins()
-        assert origins == ["http://localhost:3000"]
-        assert is_default is False
+    handshake = client.get("/socket.io/?EIO=4&transport=polling", headers=headers)
+    read = client.get("/api/auth/status", headers=headers)
 
-    def test_comma_separated_list_is_split_and_trimmed(self, monkeypatch):
-        monkeypatch.setenv("CORS_ORIGINS", "http://192.168.1.10:8080, http://mynas:8080 ,")
-        origins, is_default = get_cors_origins()
-        assert origins == ["http://192.168.1.10:8080", "http://mynas:8080"]
-        assert is_default is False
-
-    def test_explicit_wildcard_stays_a_wildcard(self, monkeypatch):
-        monkeypatch.setenv("CORS_ORIGINS", "*")
-        origins, is_default = get_cors_origins()
-        assert origins == "*"
-        assert is_default is False
-
-    def test_wildcard_inside_a_list_allows_every_origin(self, monkeypatch):
-        """flask-cors reads "*" in a list as allow-all; Socket.IO only matches it as the bare string."""
-        monkeypatch.setenv("CORS_ORIGINS", "*,http://mynas:8080")
-        origins, is_default = get_cors_origins()
-        assert origins == "*"
-        assert is_default is False
-
-    def test_blank_value_falls_back_to_default(self, monkeypatch):
-        monkeypatch.setenv("CORS_ORIGINS", " , ")
-        origins, is_default = get_cors_origins()
-        assert origins == "*"
-        assert is_default is True
-
-    def test_socketio_accepts_each_listed_origin(self, monkeypatch):
-        """The engine Socket.IO runs on must see each origin, not the joined string (#440)."""
-        from engineio.base_server import BaseServer
-
-        monkeypatch.setenv("CORS_ORIGINS", "http://a:8080,http://b:8080")
-        origins, _ = get_cors_origins()
-        server = BaseServer(cors_allowed_origins=origins)
-        assert server._cors_allowed_origins({"HTTP_ORIGIN": "http://b:8080"}) == ["http://a:8080", "http://b:8080"]
+    assert handshake.status_code == (200 if readable else 400)
+    assert ("Access-Control-Allow-Origin" in read.headers) is readable
 
 
 class TestDeriveSecret:
@@ -277,15 +310,12 @@ def _library_server(server_id: str, library_ids: list[str], server_type: str = "
 
 
 class TestScheduledJobServerPin:
-    """Which server a schedule's previews job is pinned to, and that the job is saved the way it is started."""
+    """The pin the scheduler passed is the job's, and the job is saved the way it is started."""
 
     @pytest.mark.parametrize(
         ("library_ids", "server_id", "pin", "server_name"),
         [
-            pytest.param(["1", "2"], None, "plex-1", "Server plex-1", id="several-on-one-server"),
-            pytest.param(["1"], None, "plex-1", "Server plex-1", id="one"),
-            pytest.param(["1", "91"], None, None, None, id="on-two-servers"),
-            pytest.param(["1", "unknown"], None, None, None, id="one-unknown"),
+            pytest.param(["1", "2"], None, None, None, id="unpinned"),
             pytest.param([], None, None, None, id="every-library"),
             pytest.param(["1", "2"], "emby-1", "emby-1", "Server emby-1", id="explicit-server"),
             pytest.param(["1", "2"], "gone", "gone", None, id="deleted-server-keeps-its-pin"),
