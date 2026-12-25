@@ -32,6 +32,7 @@ from ...scan_filters import FILTER_CONFIG_KEYS
 from ...shutdown import is_shutting_down
 from ...utils import parse_utc
 from ..job_gate import format_wait_message, release_slot
+from ..job_start import failed_unless_started
 from ..jobs import (
     RUNNER_STATE_CONFIG_KEYS,
     TERMINAL_STATUSES,
@@ -2423,7 +2424,9 @@ def start_recently_added_job_async(
             parent_schedule_id=schedule_id,
             priority=resolved_priority,
         )
-        start_job_async(job.id, dict(job.config))
+        # Left Pending, a scan that couldn't start would "cover" every later tick.
+        with failed_unless_started(job.id):
+            start_job_async(job.id, dict(job.config))
         return job.id
 
 

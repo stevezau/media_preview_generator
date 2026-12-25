@@ -72,7 +72,7 @@ def run_scheduled_job(
             tick can resume it.
     """
     from .job_scope import set_library_scope
-    from .job_start import start_new_job
+    from .job_start import failed_unless_started
     from .jobs import PRIORITY_NORMAL
     from .settings_manager import saved_server_labels
 
@@ -94,7 +94,10 @@ def run_scheduled_job(
         server_type=labels.get("server_type"),
         parent_schedule_id=parent_schedule_id or "",
     )
-    start_new_job(job.id, job_config)
+    from .routes import start_job_async
+
+    with failed_unless_started(job.id):
+        start_job_async(job.id, job_config)
 
 
 def get_cors_origins() -> tuple[str | list[str], bool]:

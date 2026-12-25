@@ -6,7 +6,6 @@ Pending and try it again.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
 
 from loguru import logger
 
@@ -29,17 +28,3 @@ def failed_unless_started(job_id: str) -> Iterator[None]:
     except Exception as exc:
         logger.exception("Couldn't start job {}. It is marked as failed; reprocess it once the cause is fixed.", job_id)
         fail_unstarted_job(job_id, exc)
-
-
-def start_new_job(job_id: str, config: dict[str, Any]) -> bool:
-    """Start a job that was just created; mark it failed when it can't be started.
-
-    Returns:
-        True when the job was handed to its runner.
-    """
-    from .routes import start_job_async
-
-    with failed_unless_started(job_id):
-        start_job_async(job_id, config)
-        return True
-    return False

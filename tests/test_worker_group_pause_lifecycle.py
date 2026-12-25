@@ -263,6 +263,30 @@ def test_recently_added_schedule_hold_is_cleared_without_new_request(manager, mo
     assert len(manager.get_all_jobs()) == 1
 
 
+def test_a_recently_added_scan_that_cant_be_started_is_failed_and_doesnt_hold_later_ticks(manager, monkeypatch):
+    from media_preview_generator.web.routes import job_runner
+
+    monkeypatch.setattr(job_runner, "get_job_manager", lambda: manager)
+    monkeypatch.setattr("media_preview_generator.web.job_start.get_job_manager", lambda: manager)
+    tick = {
+        "schedule_id": "night",
+        "server_id": "plex",
+        "library_ids": ["1"],
+        "lookback_hours": 1.0,
+        "library_name": "Recently added",
+        "priority": 2,
+    }
+
+    with patch.object(job_runner, "start_job_async", side_effect=RuntimeError("can't start new thread")):
+        failed = manager.get_job(job_runner.start_recently_added_job_async(**tick))
+    with patch.object(job_runner, "start_job_async"):
+        later = job_runner.start_recently_added_job_async(**tick)
+
+    assert failed.status is JobStatus.FAILED
+    assert failed.error == "Couldn't start this job: RuntimeError: can't start new thread. Reprocess the job."
+    assert later != failed.id
+
+
 def test_hidden_retry_wait_is_visible_without_consuming_an_attempt(manager):
     parent = manager.create_job(
         kind="loudness", config={"is_retry_chain": True, "last_outcome": "running", "retry_attempt": 1}
