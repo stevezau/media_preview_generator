@@ -14,6 +14,7 @@ from flask import jsonify, redirect, request, session, url_for
 from loguru import logger
 
 from ..utils import atomic_json_save, backup_file
+from .sign_in_limits import check_credentials
 
 # Default config directory
 CONFIG_DIR = os.environ.get("CONFIG_DIR", "/config")
@@ -499,24 +500,27 @@ def login_required(f):
     return decorated_function
 
 
+# This request's answer: the CSRF check and the route both ask, and one wrong token must count once.
+_TOKEN_HEADER_ANSWER = "media_preview_generator.token_header_ok"
+
+
 def _check_token_headers() -> bool:
     """Validate Authorization Bearer or X-Auth-Token headers against the app token.
 
     Returns:
         True if a valid token was found in the request headers.
 
+    Raises:
+        TooManyRequests: A token was sent by an address that has sent too many wrong ones.
     """
-    auth_header = request.headers.get("Authorization", "")
-    if auth_header.startswith("Bearer "):
-        token = auth_header[7:].strip()
-        if token and validate_token(token):
-            return True
-
-    x_token = request.headers.get("X-Auth-Token", "").strip()
-    if x_token and validate_token(x_token):
-        return True
-
-    return False
+    if _TOKEN_HEADER_ANSWER not in request.environ:
+        auth_header = request.headers.get("Authorization", "")
+        bearer = auth_header[7:] if auth_header.startswith("Bearer ") else ""
+        offered = [token for token in (bearer.strip(), request.headers.get("X-Auth-Token", "").strip()) if token]
+        request.environ[_TOKEN_HEADER_ANSWER] = bool(offered) and check_credentials(
+            lambda: any(validate_token(token) for token in offered)
+        )
+    return request.environ[_TOKEN_HEADER_ANSWER]
 
 
 def api_token_required(f):
