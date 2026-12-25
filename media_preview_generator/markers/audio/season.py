@@ -1959,7 +1959,7 @@ def season_audio_listing_unheard(rec: FileRecord, ctx: PipelineContext) -> bool:
     if not late_listings(rec, _enabled_evidence(ctx, rec)):
         return False
     view = _season_view(ctx, rec.canonical_path)
-    return not view.unreadable and _stored_run(ctx, rec)[1] != _listened_mark(ctx, rec, view)
+    return not view.unreadable and _stored_run(ctx, rec).listened != _listened_mark(ctx, rec, view)
 
 
 def _stretch_over(ctx: PipelineContext, rec: FileRecord, span: tuple[int, int]) -> StoredFingerprint | None:
@@ -4047,23 +4047,50 @@ class _NameRead(NamedTuple):
     shown: title_text.NameShown
 
 
-def _stored_run(ctx: PipelineContext, rec: FileRecord) -> tuple[str, str | None, str, str]:
-    """The parts of the file's stored detector run: the signature of what it was matched with, what was listened to
-    where intros are listed (None for an answer from before anything was), what the frames read for the show's name
-    showed, and when they or a listed stretch couldn't be read (each "" when there is none)."""
-    stored, _sep, failed_at = (ctx.store.get_detector_run(rec.id, Source.SEASON_AUDIO) or "").partition(_OPENING_UNREAD)
-    matched, _sep, reads = stored.partition(_NAME_READ)
-    signature, marked, listened = matched.partition(_LISTENED)
-    return signature, listened if marked else None, reads, failed_at
+class _StoredRun(NamedTuple):
+    """The detector run stored beside a file's answer, as one string (:meth:`to_text`).
+
+    Attributes:
+        signature: What it was matched with: the season's signature, and what it says of the show's other seasons
+            (:func:`_with_other_seasons`).
+        listened: What was listened to where intros are listed (:func:`_listened_mark`, "" when nothing is); None for
+            an answer from before anything was.
+        reads: What the frames read for the show's name showed (:class:`_NameRead`), as JSON; "" when none were.
+        failed_at: When those frames or a listed stretch couldn't be read, in epoch seconds; "" when they could.
+    """
+
+    signature: str
+    listened: str | None
+    reads: str
+    failed_at: str
+
+    def to_text(self) -> str:
+        """The stored form. The pipeline compares it by equality, so a change here makes every stored answer due."""
+        listened = "" if self.listened is None else _LISTENED + self.listened
+        reads = _NAME_READ + self.reads if self.reads else ""
+        failed_at = _OPENING_UNREAD + self.failed_at if self.failed_at else ""
+        return self.signature + listened + reads + failed_at
+
+    @classmethod
+    def from_text(cls, text: str) -> _StoredRun:
+        """The parts of :meth:`to_text`."""
+        stored, _sep, failed_at = text.partition(_OPENING_UNREAD)
+        matched, _sep, reads = stored.partition(_NAME_READ)
+        signature, marked, listened = matched.partition(_LISTENED)
+        return cls(signature, listened if marked else None, reads, failed_at)
+
+
+def _stored_run(ctx: PipelineContext, rec: FileRecord) -> _StoredRun:
+    return _StoredRun.from_text(ctx.store.get_detector_run(rec.id, Source.SEASON_AUDIO) or "")
 
 
 def _names_read_before(ctx: PipelineContext, rec: FileRecord) -> list[_NameRead]:
     """What this version read of the file's frames for the show's name."""
     if ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) != SEASON_AUDIO_ANSWER_VERSION:
         return []
-    _signature_part, _listened, reads, _failed_at = _stored_run(ctx, rec)
     return [
-        _NameRead(start_s, end_s, title_text.NameShown(*shown)) for start_s, end_s, *shown in json.loads(reads or "[]")
+        _NameRead(start_s, end_s, title_text.NameShown(*shown))
+        for start_s, end_s, *shown in json.loads(_stored_run(ctx, rec).reads or "[]")
     ]
 
 
@@ -4088,9 +4115,8 @@ def _read_of(wanted: _ToRead, reads: Sequence[_NameRead]) -> _NameRead | None:
 
 def _completed_before(ctx: PipelineContext, rec: FileRecord) -> bool:
     """Whether the other seasons completed the file's stored season audio answer, and this version made it."""
-    stored, _listened, _reads, _failed_at = _stored_run(ctx, rec)
     current = ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) == SEASON_AUDIO_ANSWER_VERSION
-    return current and stored.partition(_OTHER_SEASONS)[2] == _COMPLETED
+    return current and _stored_run(ctx, rec).signature.partition(_OTHER_SEASONS)[2] == _COMPLETED
 
 
 def _previous_season_points(
@@ -4455,12 +4481,13 @@ def detect_season_audio(
     )
     if of_the_others is not None:
         signature = _with_other_seasons(signature, of_the_others)
-    signature += _LISTENED + _listened_mark(ctx, rec, view)
-    if reads:
-        signature += _NAME_READ + json.dumps([[r.start_s, r.end_s, *r.shown] for r in reads], separators=(",", ":"))
-    if opening_unread or spot_unread:
-        signature += f"{_OPENING_UNREAD}{ctx.now().timestamp():.0f}"
-    return DetectorAnswer(tuple(candidates), signature)
+    run = _StoredRun(
+        signature,
+        _listened_mark(ctx, rec, view),
+        json.dumps([[r.start_s, r.end_s, *r.shown] for r in reads], separators=(",", ":")) if reads else "",
+        f"{ctx.now().timestamp():.0f}" if opening_unread or spot_unread else "",
+    )
+    return DetectorAnswer(tuple(candidates), run.to_text())
 
 
 def season_audio_spec(ffmpeg_path: str | None) -> LocalDetectorSpec | None:
