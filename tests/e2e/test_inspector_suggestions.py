@@ -110,11 +110,12 @@ class TestSuggestions:
         expect(section.nth(0)).to_have_value("25:00")
         expect(section.nth(1)).to_have_value("26:40")
 
-        # Its start is after the end just picked, so the end moves to the file's.
+        # SkipDB has no end, so the whole suggestion runs to the end of the file.
         authed_page.locator("[data-suggest='credits-0'] .insp-sugg-btn").click()
         authed_page.locator(".insp-sugg-row", has_text="SkipDB").click()
         expect(section.nth(0)).to_have_value("27:00")
-        expect(section.nth(1)).to_have_value("27:36")
+        expect(to_end).to_be_checked()
+        expect(authed_page.locator("[data-adjust='credits'] .insp-adjust-range")).to_have_text("27:00 → end of file")
 
     def test_a_click_outside_closes_the_popover(self, authed_page: Page, app_url: str) -> None:
         api = _episode_api()
