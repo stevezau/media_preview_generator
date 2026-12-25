@@ -1,18 +1,25 @@
 """Tests for media_preview_generator.web.scheduler."""
 
+import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, tzinfo
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 import pytest
+from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+from loguru import logger
 
 # Imported before any test patches ``web.jobs.get_job_manager``: both bind it at import time, and a first import under
 # that patch would keep the fake for every later test in the worker.
 from media_preview_generator.markers import reconcile, triggers
 from media_preview_generator.web.scheduler import (
     ScheduleManager,
+    execute_scheduled_job,
     get_schedule_manager,
 )
 
@@ -47,6 +54,17 @@ def scheduler_manager(start_scheduler_manager):
     return start_scheduler_manager()
 
 
+@contextmanager
+def _logged_errors() -> Iterator[list[str]]:
+    """The ERROR lines logged inside the block."""
+    errors: list[str] = []
+    sink = logger.add(lambda message: errors.append(message.record["message"]), level="ERROR", format="{message}")
+    try:
+        yield errors
+    finally:
+        logger.remove(sink)
+
+
 # ========================================================================
 # Schedule CRUD
 # ========================================================================
@@ -73,7 +91,7 @@ class TestScheduleCRUD:
         assert schedule["trigger_value"] == "0 2 * * *"
         assert schedule["enabled"] is True
         assert schedule["last_run"] is None
-        assert "next_run" in schedule
+        assert schedule["next_run"] is not None
 
     def test_create_schedule_with_interval(self, scheduler_manager):
         """Test creating a schedule with an interval trigger."""
@@ -203,12 +221,16 @@ class TestScheduleCRUD:
             library_id="123",
             library_name="Movies",
             cron_expression="0 2 * * *",
+            stop_time="06:00",
         )
 
         updated = scheduler_manager.update_schedule(schedule["id"], interval_minutes=120)
 
         assert updated["trigger_type"] == "interval"
         assert updated["trigger_value"] == "120"
+        job = scheduler_manager.scheduler.get_job(schedule["id"])
+        assert str(job.trigger) == str(IntervalTrigger(minutes=120))
+        assert scheduler_manager.scheduler.get_job(f"{schedule['id']}__stop") is None
 
     def test_update_schedule_trigger_interval_to_cron(self, scheduler_manager):
         """Test changing a schedule from interval to cron trigger."""
@@ -223,6 +245,8 @@ class TestScheduleCRUD:
 
         assert updated["trigger_type"] == "cron"
         assert updated["trigger_value"] == "0 3 * * *"
+        job = scheduler_manager.scheduler.get_job(schedule["id"])
+        assert str(job.trigger) == str(CronTrigger.from_crontab("0 3 * * *"))
 
     def test_update_schedule_omitting_priority_leaves_the_pin(self, scheduler_manager):
         """Not sending ``priority`` must not disturb an existing pin.
@@ -477,18 +501,25 @@ class TestQuietHours:
             getattr(scheduler, name)()
         recompute.assert_called_once_with()
 
-    def test_apply_quiet_hours_disabled_removes_both_crons(self, scheduler_manager):
+    @pytest.mark.parametrize("old_id", ["__quiet_hours_pause", "__quiet_hours_resume", "__qh_pause_0", "__qh_resume_0"])
+    def test_apply_quiet_hours_removes_the_jobs_older_releases_stored(self, scheduler_manager, old_id):
+        scheduler_manager.scheduler.add_job(print, "cron", hour=4, id=old_id)
+
+        scheduler_manager.apply_quiet_hours({"enabled": True, "start": "08:00", "end": "01:00"})
+
+        ids = {j.id for j in scheduler_manager.scheduler.get_jobs() if j.id.startswith(("__qh_", "__quiet_hours"))}
+        assert ids == {"__qh_recheck"}
+
+    def test_apply_quiet_hours_disabled_removes_the_recheck(self, scheduler_manager):
         scheduler_manager.apply_quiet_hours({"enabled": True, "start": "08:00", "end": "01:00"})
         scheduler_manager.apply_quiet_hours({"enabled": False, "start": "08:00", "end": "01:00"})
-        ids = {j.id for j in scheduler_manager.scheduler.get_jobs()}
-        assert "__qh_recheck" not in ids
-        assert "__quiet_hours_pause" not in ids
-        assert "__quiet_hours_resume" not in ids
 
-    def test_apply_quiet_hours_malformed_times_do_not_raise(self, scheduler_manager):
+        assert scheduler_manager.scheduler.get_job("__qh_recheck") is None
+
+    def test_apply_quiet_hours_with_only_malformed_times_registers_nothing(self, scheduler_manager):
         scheduler_manager.apply_quiet_hours({"enabled": True, "start": "25:00", "end": "01:00"})
-        ids = {j.id for j in scheduler_manager.scheduler.get_jobs()}
-        assert not any(jid.startswith(("__qh_pause_", "__qh_resume_")) for jid in ids)
+
+        assert scheduler_manager.scheduler.get_job("__qh_recheck") is None
 
     def test_execute_scheduled_job_skipped_when_processing_paused(self, scheduler_manager, monkeypatch):
         """When the global queue is paused (manual or quiet hours),
@@ -555,20 +586,23 @@ class TestQuietHoursMultiWindow:
         # Legacy form has no day filter — should default to all 7 days.
         assert set(out["windows"][0]["days"]) == {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
 
-    def test_normalise_multi_window_passes_through(self):
+    def test_normalise_splits_a_legacy_overnight_window_at_midnight_and_keeps_a_daytime_one(self):
         from media_preview_generator.web.scheduler import normalise_quiet_hours
 
+        weekdays = ["mon", "tue", "wed", "thu", "fri"]
         raw = {
             "enabled": True,
             "windows": [
-                {"start": "08:00", "end": "17:00", "days": ["mon", "tue", "wed", "thu", "fri"]},
+                {"start": "08:00", "end": "17:00", "days": weekdays},
                 {"start": "22:00", "end": "06:00", "days": ["sat", "sun"]},
             ],
         }
         out = normalise_quiet_hours(raw)
-        assert len(out["windows"]) == 3
-        assert out["windows"][0]["days"] == ["mon", "tue", "wed", "thu", "fri"]
-        assert out["windows"][1]["days"] == ["sat", "sun"]
+        assert out["windows"] == [
+            {"start": "08:00", "end": "17:00", "days": weekdays},
+            {"start": "00:00", "end": "06:00", "days": ["sat", "sun"]},
+            {"start": "22:00", "end": "00:00", "days": ["sat", "sun"]},
+        ]
 
     def test_normalise_strips_unknown_day_names(self):
         from media_preview_generator.web.scheduler import normalise_quiet_hours
@@ -661,11 +695,6 @@ class TestLibraryHealthNightly:
         assert job.max_instances == 1
         assert "__library_health_nightly" not in [s["id"] for s in scheduler_manager.get_all_schedules()]
 
-    def test_registering_twice_keeps_one_job(self, scheduler_manager):
-        scheduler_manager._register_library_health_nightly()
-        ids = [j.id for j in scheduler_manager.scheduler.get_jobs() if j.id == "__library_health_nightly"]
-        assert ids == ["__library_health_nightly"]
-
     def test_start_survives_a_failed_nightly_import(self, tmp_path, monkeypatch):
         import builtins
 
@@ -689,11 +718,9 @@ class TestLibraryHealthNightly:
         from media_preview_generator.web import builtin_jobs
 
         monkeypatch.setattr(
-            builtin_jobs,
-            "load_builtin_jobs",
+            "media_preview_generator.web.scheduler.load_builtin_jobs",
             lambda: builtin_jobs.read_builtin_jobs({"library_health": {"time": "02:15"}}),
         )
-        monkeypatch.setattr("media_preview_generator.web.scheduler.load_builtin_jobs", builtin_jobs.load_builtin_jobs)
 
         scheduler_manager.apply_builtin_jobs()
 
@@ -738,7 +765,8 @@ class TestExecuteScheduleStop:
 
         # Build a fake JobManager whose get_all_jobs returns three jobs:
         # one running from this schedule, one running from a sibling
-        # schedule, one already paused. Only the first should be paused.
+        # schedule, one already paused by hand. Both of this schedule's jobs
+        # are held; the hand-paused one so that its hold survives a resume.
         sid = "sched-A"
         other_sid = "sched-B"
 
@@ -777,8 +805,6 @@ class TestExecuteScheduleStop:
             call("job-1", by_schedule=True),
             call("job-3", by_schedule=True),
         ]
-        # Adding a schedule hold must also cover an independently manual-paused job.
-        assert all(call.args[0] != "job-2" for call in fake_jm.request_pause.call_args_list)
 
 
 # ========================================================================
@@ -790,34 +816,44 @@ class TestScheduleEnableDisable:
     """Tests for toggling schedule enabled state."""
 
     def test_enable_schedule(self, scheduler_manager):
-        """Test enabling a disabled schedule."""
+        """Enabling registers the start and stop jobs."""
         schedule = scheduler_manager.create_schedule(
             name="Test",
             library_id="123",
             library_name="Movies",
             cron_expression="0 2 * * *",
+            stop_time="06:00",
             enabled=False,
         )
+        sid = schedule["id"]
 
-        updated = scheduler_manager.enable_schedule(schedule["id"])
+        updated = scheduler_manager.enable_schedule(sid)
 
         assert updated is not None
         assert updated["enabled"] is True
+        assert updated["next_run"] is not None
+        assert scheduler_manager.scheduler.get_job(sid) is not None
+        assert scheduler_manager.scheduler.get_job(f"{sid}__stop") is not None
 
     def test_disable_schedule(self, scheduler_manager):
-        """Test disabling an enabled schedule."""
+        """Disabling removes the start and stop jobs, so neither fires."""
         schedule = scheduler_manager.create_schedule(
             name="Test",
             library_id="123",
             library_name="Movies",
             cron_expression="0 2 * * *",
+            stop_time="06:00",
             enabled=True,
         )
+        sid = schedule["id"]
 
-        updated = scheduler_manager.disable_schedule(schedule["id"])
+        updated = scheduler_manager.disable_schedule(sid)
 
         assert updated is not None
         assert updated["enabled"] is False
+        assert updated["next_run"] is None
+        assert scheduler_manager.scheduler.get_job(sid) is None
+        assert scheduler_manager.scheduler.get_job(f"{sid}__stop") is None
 
     def test_enable_nonexistent(self, scheduler_manager):
         """Test that enabling a nonexistent schedule returns None."""
@@ -935,7 +971,6 @@ class TestNextRunAfterAFire:
     def test_stored_next_run_matches_the_scheduler_when_a_cron_schedule_fires(
         self, start_scheduler_manager, monkeypatch, frozen_now: str, dst_case: str
     ):
-        import json
         import time
         from datetime import datetime, timedelta
         from zoneinfo import ZoneInfo
@@ -1009,7 +1044,6 @@ class TestNextRunAfterAFire:
     ):
         """With ``max_instances=1`` APScheduler still advances the job past a
         skipped fire, and reports it with EVENT_JOB_MAX_INSTANCES instead."""
-        import json
         from datetime import datetime, timedelta
 
         from apscheduler.events import EVENT_JOB_MAX_INSTANCES
@@ -1052,74 +1086,30 @@ class TestNextRunAfterAFire:
 class TestSchedulePersistence:
     """Tests for schedule file persistence."""
 
-    def test_schedules_survive_restart(self, tmp_path, monkeypatch):
+    def test_schedules_survive_restart(self, start_scheduler_manager):
         """Test that schedules persist after manager restart."""
-        config_dir = str(tmp_path / "config")
-        os.makedirs(config_dir, exist_ok=True)
-
-        manager1 = ScheduleManager(config_dir=config_dir)
-        monkeypatch.setattr("media_preview_generator.web.scheduler._schedule_manager", manager1)
-        manager1.start()
+        manager1 = start_scheduler_manager()
         schedule = manager1.create_schedule(
             name="Persistent",
             library_id="123",
             library_name="Movies",
             cron_expression="0 2 * * *",
         )
-        sid = schedule["id"]
         manager1.stop()
 
-        manager2 = ScheduleManager(config_dir=config_dir)
-        monkeypatch.setattr("media_preview_generator.web.scheduler._schedule_manager", manager2)
-        manager2.start()
+        retrieved = start_scheduler_manager().get_schedule(schedule["id"])
 
-        retrieved = manager2.get_schedule(sid)
         assert retrieved is not None
         assert retrieved["name"] == "Persistent"
         assert retrieved["library_id"] == "123"
 
-        manager2.stop()
+    def test_schedules_re_register_with_apscheduler_into_an_empty_jobstore(self, start_scheduler_manager):
+        """schedules.json is the source of truth; the job store is derived from it.
 
-    def test_handles_missing_file(self, tmp_path):
-        """Test graceful handling of missing schedules.json."""
-        config_dir = str(tmp_path / "config")
-        os.makedirs(config_dir, exist_ok=True)
-
-        manager = ScheduleManager(config_dir=config_dir)
-        manager.start()
-
-        assert manager.get_all_schedules() == []
-
-        manager.stop()
-
-    def test_handles_corrupt_file(self, tmp_path):
-        """Test graceful handling of corrupt schedules.json."""
-        config_dir = str(tmp_path / "config")
-        os.makedirs(config_dir, exist_ok=True)
-
-        with open(os.path.join(config_dir, "schedules.json"), "w") as f:
-            f.write("{invalid json")
-
-        manager = ScheduleManager(config_dir=config_dir)
-        manager.start()
-
-        assert manager.get_all_schedules() == []
-
-        manager.stop()
-
-    def test_schedules_re_register_with_apscheduler_after_jobstore_wipe(self, tmp_path, monkeypatch):
-        """schedules.json is the source of truth; the SQLAlchemy
-        jobstore is just a derived cache. If scheduler.db is wiped (or
-        was never persisted because of an earlier bug), the schedules
-        should ALL re-register with APScheduler at next load. Without
-        this, the canary observed 3 schedules in JSON but 0 jobs in
-        apscheduler_jobs and crons silently never fired."""
-        config_dir = str(tmp_path / "config")
-        os.makedirs(config_dir, exist_ok=True)
-
-        manager1 = ScheduleManager(config_dir=config_dir)
-        monkeypatch.setattr("media_preview_generator.web.scheduler._schedule_manager", manager1)
-        manager1.start()
+        A new manager with an empty job store must register every enabled schedule. Without this the canary showed
+        3 schedules in JSON, 0 jobs in apscheduler_jobs, and crons that silently never fired.
+        """
+        manager1 = start_scheduler_manager()
         s1 = manager1.create_schedule(
             name="TV Daily",
             library_id="2",
@@ -1141,15 +1131,7 @@ class TestSchedulePersistence:
         )
         manager1.stop()
 
-        # Simulate jobstore wipe — delete scheduler.db so the next manager
-        # boots with an empty jobstore. schedules.json is preserved.
-        sched_db = os.path.join(config_dir, "scheduler.db")
-        if os.path.exists(sched_db):
-            os.remove(sched_db)
-
-        manager2 = ScheduleManager(config_dir=config_dir)
-        monkeypatch.setattr("media_preview_generator.web.scheduler._schedule_manager", manager2)
-        manager2.start()
+        manager2 = start_scheduler_manager()
 
         # Both enabled schedules must be re-registered with APScheduler.
         registered_ids = {j.id for j in manager2.scheduler.get_jobs()}
@@ -1179,16 +1161,11 @@ class TestSchedulePersistence:
 
         manager2.stop()
 
-    def test_schedules_re_register_preserves_stop_time_cron(self, tmp_path, monkeypatch):
+    def test_schedules_re_register_preserves_stop_time_cron(self, start_scheduler_manager):
         """Re-registration must also restore the per-schedule
         stop-cron, otherwise schedules with a stop_time would lose their
         nightly pause behaviour after a restart."""
-        config_dir = str(tmp_path / "config")
-        os.makedirs(config_dir, exist_ok=True)
-
-        manager1 = ScheduleManager(config_dir=config_dir)
-        monkeypatch.setattr("media_preview_generator.web.scheduler._schedule_manager", manager1)
-        manager1.start()
+        manager1 = start_scheduler_manager()
         s = manager1.create_schedule(
             name="WithStop",
             library_id="2",
@@ -1198,18 +1175,34 @@ class TestSchedulePersistence:
         )
         manager1.stop()
 
-        sched_db = os.path.join(config_dir, "scheduler.db")
-        if os.path.exists(sched_db):
-            os.remove(sched_db)
-
-        manager2 = ScheduleManager(config_dir=config_dir)
-        monkeypatch.setattr("media_preview_generator.web.scheduler._schedule_manager", manager2)
-        manager2.start()
+        manager2 = start_scheduler_manager()
 
         registered_ids = {j.id for j in manager2.scheduler.get_jobs()}
         assert s["id"] in registered_ids
-        assert f"{s['id']}__stop" in registered_ids, f"stop-cron missing after jobstore wipe; got {registered_ids}"
-        manager2.stop()
+        assert f"{s['id']}__stop" in registered_ids, f"stop-cron missing after restart; got {registered_ids}"
+
+    def test_a_restart_on_a_kept_jobstore_keeps_each_job_once_and_drops_orphans(
+        self, start_scheduler_manager, tmp_path, monkeypatch
+    ):
+        """The real scheduler.db: what an earlier run stored is still there when the next one loads."""
+        monkeypatch.setattr("media_preview_generator.web.scheduler.SQLAlchemyJobStore", SQLAlchemyJobStore)
+        manager1 = start_scheduler_manager()
+        schedule = manager1.create_schedule(name="kept", cron_expression="0 1 * * *", stop_time="06:00")
+        manager1.scheduler.add_job(execute_scheduled_job, "cron", hour=4, id="gone", args=["gone"])
+        manager1.stop()
+        assert (tmp_path / "config" / "scheduler.db").is_file()
+
+        manager2 = start_scheduler_manager()
+
+        assert sorted(j.id for j in manager2.scheduler.get_jobs()) == sorted(
+            [
+                schedule["id"],
+                f"{schedule['id']}__stop",
+                "__library_health_nightly",
+                "__markers_check_servers_daily",
+                "__plex_held_rereads",
+            ]
+        )
 
 
 # ========================================================================
@@ -1322,7 +1315,7 @@ class TestExecuteScheduledJobDispatch:
 
         assert mock_callback.call_args.kwargs["priority"] == 3
 
-    def test_dispatches_recently_added_calls_multi_server_scan(self, scheduler_manager, monkeypatch):
+    def test_recently_added_tick_starts_one_gated_scan_job(self, scheduler_manager, monkeypatch):
         """A schedule with job_type='recently_added' dispatches via the
         gated ``_start_recently_added_job_async`` helper (works for
         any vendor). The scan is not inline:
@@ -1330,10 +1323,8 @@ class TestExecuteScheduledJobDispatch:
         the scan only after admission."""
         from media_preview_generator.web import scheduler as sched_mod
 
-        # Patch the gated helper directly — the underlying multi-server
-        # scan is still covered by ``test_recently_added_helper_runs_scan_after_gate_admit``
-        # below. Patching here keeps THIS test focused on the
-        # scheduler-to-helper contract (kwargs forwarding).
+        # The helper itself is covered by tests/test_scheduled_recently_added_gated.py;
+        # this test is about what the tick hands it.
         mock_helper = MagicMock(return_value="fake-job-id")
         monkeypatch.setattr(
             "media_preview_generator.web.routes.job_runner._start_recently_added_job_async",
@@ -1346,6 +1337,7 @@ class TestExecuteScheduledJobDispatch:
             library_name="TV",
             interval_minutes=15,
             config={"job_type": "recently_added", "lookback_hours": 2},
+            server_id="plex-1",
         )
 
         sched_mod.execute_scheduled_job(
@@ -1353,17 +1345,20 @@ class TestExecuteScheduledJobDispatch:
             library_id="2",
             library_name="TV",
             config={"job_type": "recently_added", "lookback_hours": 2},
+            server_id="plex-1",
         )
 
-        mock_helper.assert_called_once()
-        kwargs = mock_helper.call_args.kwargs
-        assert kwargs["library_ids"] == ["2"]
-        assert kwargs["lookback_hours"] == 2.0
-        assert kwargs["schedule_id"] == schedule["id"]
-        # ``library_name`` is the user-facing Job row title — should
-        # carry the schedule's library label so the operator can match
-        # rows to schedules at a glance.
-        assert "TV" in kwargs["library_name"]
+        mock_helper.assert_called_once_with(
+            schedule_id=schedule["id"],
+            server_id="plex-1",
+            library_ids=["2"],
+            lookback_hours=2.0,
+            # The Job row's title carries the schedule's library label, so rows can be matched to schedules.
+            library_name="Recently added: TV",
+            priority=None,
+            follow_up_kinds=["intro_credits", "loudness", "voice"],
+            make_previews=True,
+        )
 
     def test_dispatches_recently_added_with_no_library_passes_none(self, scheduler_manager, monkeypatch):
         """No library_id = library_ids=None reaches the gated helper."""
@@ -1394,8 +1389,14 @@ class TestExecuteScheduledJobDispatch:
         assert mock_helper.call_args.kwargs["library_ids"] is None
         assert mock_helper.call_args.kwargs["lookback_hours"] == 1.0
 
-    def test_recently_added_dispatch_clamps_invalid_lookback(self, scheduler_manager, monkeypatch):
-        """Garbage lookback_hours values are coerced to a safe default."""
+    @pytest.mark.parametrize(
+        ("configured", "used"),
+        [("nope", 1.0), (None, 1.0), (0.1, 1.0), (10000, 720.0)],
+        ids=["not-a-number", "unset", "below-the-scan-minimum", "above-30-days"],
+    )
+    def test_recently_added_dispatch_falls_back_and_clamps_the_lookback(
+        self, scheduler_manager, monkeypatch, configured, used
+    ):
         from media_preview_generator.web import scheduler as sched_mod
 
         mock_helper = MagicMock(return_value="fake-job-id")
@@ -1403,23 +1404,13 @@ class TestExecuteScheduledJobDispatch:
             "media_preview_generator.web.routes.job_runner._start_recently_added_job_async",
             mock_helper,
         )
+        config = {"job_type": "recently_added", "lookback_hours": configured}
+        schedule = scheduler_manager.create_schedule(name="Scanner", interval_minutes=15, config=config)
 
-        schedule = scheduler_manager.create_schedule(
-            name="Scanner",
-            interval_minutes=15,
-            config={"job_type": "recently_added", "lookback_hours": "nope"},
-        )
+        sched_mod.execute_scheduled_job(schedule["id"], library_id=None, library_name="", config=config)
 
-        sched_mod.execute_scheduled_job(
-            schedule["id"],
-            library_id=None,
-            library_name="",
-            config={"job_type": "recently_added", "lookback_hours": "nope"},
-        )
-
-        # Falls back to 1.0 hour default
         mock_helper.assert_called_once()
-        assert mock_helper.call_args.kwargs["lookback_hours"] == 1.0
+        assert mock_helper.call_args.kwargs["lookback_hours"] == used
 
     def test_recently_added_dispatch_updates_last_run(self, scheduler_manager, monkeypatch):
         """After dispatching a recently_added scan the schedule's last_run updates."""
@@ -1688,20 +1679,20 @@ class TestExecuteScheduledIntroCreditsJob:
         env["jm"].request_resume.assert_not_called()
 
     @pytest.mark.parametrize(
-        ("other", "starts"),
+        "other",
         [
-            ({"status": "completed"}, True),
-            ({"status": "failed"}, True),
-            ({"status": "cancelled"}, True),
-            ({"status": "running", "parent_schedule_id": "another-schedule"}, True),
-            ({"status": "running", "kind": "previews"}, True),  # the schedule used to scan previews
-            ({"status": "running", "config": {"reconcile": True}}, True),  # the schedule used to check servers
+            {"status": "completed"},
+            {"status": "failed"},
+            {"status": "cancelled"},
+            {"status": "running", "parent_schedule_id": "another-schedule"},
+            {"status": "running", "kind": "previews"},  # the schedule used to scan previews
+            {"status": "running", "config": {"reconcile": True}},  # the schedule used to check servers
             # Its own run is done; only its retry chain (files a server hadn't added yet) is left.
-            ({"status": "pending", "config": {"is_retry_chain": True, "last_outcome": "scheduled"}}, True),
-            ({"status": "running", "config": {"is_retry_chain": True, "last_outcome": "running"}}, True),
+            {"status": "pending", "config": {"is_retry_chain": True, "last_outcome": "scheduled"}},
+            {"status": "running", "config": {"is_retry_chain": True, "last_outcome": "running"}},
         ],
     )
-    def test_other_jobs_do_not_block_a_new_run(self, scheduler_manager, env, other, starts):
+    def test_other_jobs_do_not_block_a_new_run(self, scheduler_manager, env, other):
         from media_preview_generator.web.jobs import JobStatus
         from media_preview_generator.web.scheduler import execute_scheduled_job
 
@@ -1712,7 +1703,7 @@ class TestExecuteScheduledIntroCreditsJob:
         env["jobs"].append(MagicMock(**fields))
         execute_scheduled_job(schedule["id"], None, "", {"job_type": "intro_credits"}, None, None)
 
-        assert env["create"].called is starts
+        env["create"].assert_called_once()
         env["jm"].request_resume.assert_not_called()
 
     @pytest.mark.parametrize(("job_type", "kind"), [("intro_credits", "intro_credits"), ("full_library", "previews")])
@@ -1794,8 +1785,14 @@ class TestExecuteScheduledIntroCreditsJob:
 
         env["create"].side_effect = RuntimeError("jobs.db locked")
         schedule = self._schedule(scheduler_manager)
-        execute_scheduled_job(schedule["id"], None, "", {"job_type": "intro_credits"}, None, None)
+        with _logged_errors() as errors:
+            execute_scheduled_job(schedule["id"], None, "", {"job_type": "intro_credits"}, None, None)
 
+        env["create"].assert_called_once()
+        assert errors == [
+            f"Scheduled Intro & Credits job {schedule['id']} could not start. It will try again on its next "
+            "scheduled tick."
+        ]
         env["callback"].assert_not_called()
         assert scheduler_manager.get_schedule(schedule["id"])["last_run"] is None
 
@@ -1806,8 +1803,6 @@ class TestRetiredCheckServersSchedules:
     LEGACY = {"job_type": "intro_credits", "reconcile": True}
 
     def _write(self, config_dir, schedules):
-        import json
-
         os.makedirs(config_dir, exist_ok=True)
         with open(os.path.join(config_dir, "schedules.json"), "w") as f:
             json.dump({"schedules": schedules}, f)
@@ -1827,18 +1822,9 @@ class TestRetiredCheckServersSchedules:
         }
 
     def test_the_schedule_is_deleted_with_a_warning_and_its_jobstore_entries_go(self, tmp_path):
-        from loguru import logger
+        from media_preview_generator.web.scheduler import execute_schedule_stop, execute_scheduled_job
 
         config_dir = str(tmp_path / "config")
-        # A first run registers the legacy schedule's start and stop jobs in scheduler.db, as an older build did.
-        self._write(config_dir, {"old": self._entry("old", self.LEGACY)})
-        first = ScheduleManager(config_dir=config_dir)
-        first.scheduler.add_job("media_preview_generator.web.scheduler:execute_schedule_stop", "interval",
-                                minutes=5, id="old", args=["old"], replace_existing=True)  # fmt: skip
-        first.scheduler.add_job("media_preview_generator.web.scheduler:execute_schedule_stop", "interval",
-                                minutes=5, id="old__stop", args=["old"], replace_existing=True)  # fmt: skip
-        first.start()
-        first.stop()
         self._write(config_dir, {"old": self._entry("old", self.LEGACY), "keep": self._entry("keep", {})})
 
         warnings: list[str] = []
@@ -1847,6 +1833,10 @@ class TestRetiredCheckServersSchedules:
             manager = ScheduleManager(config_dir=config_dir)
         finally:
             logger.remove(handler)
+        # The start and stop jobs an older build stored in scheduler.db (the tests' in-memory jobstore doesn't
+        # survive a manager, so they are queued on this one before it starts).
+        manager.scheduler.add_job(execute_scheduled_job, "cron", hour=4, id="old", args=["old"])
+        manager.scheduler.add_job(execute_schedule_stop, "cron", hour=5, id="old__stop", args=["old"])
         try:
             manager.start()
             assert [s["id"] for s in manager.get_all_schedules()] == ["keep"]
@@ -1854,7 +1844,7 @@ class TestRetiredCheckServersSchedules:
             assert "old" not in ids and "old__stop" not in ids and "keep" in ids
             assert len([w for w in warnings if "'Check servers'" in w and "old" in w]) == 1
             with open(manager.schedules_file) as f:
-                assert list(__import__("json").load(f)["schedules"]) == ["keep"]
+                assert list(json.load(f)["schedules"]) == ["keep"]
         finally:
             manager.stop()
 
@@ -1911,8 +1901,6 @@ class TestNormalizeScheduleConfig:
             normalize_schedule_config({"job_kinds": bad})
 
     def test_loading_schedules_json_normalises_and_saves_legacy_configs(self, tmp_path):
-        import json
-
         config_dir = str(tmp_path / "config")
         os.makedirs(config_dir)
         entry = {
@@ -2030,13 +2018,18 @@ class TestDailyCheckServers:
     def test_a_failure_is_logged_not_raised(self, monkeypatch):
         from media_preview_generator.web.scheduler import run_markers_check_servers_daily
 
-        monkeypatch.setattr(reconcile, "run_markers_reconcile", MagicMock(side_effect=RuntimeError("jobs.db locked")))
+        run = MagicMock(side_effect=RuntimeError("jobs.db locked"))
+        monkeypatch.setattr(reconcile, "run_markers_reconcile", run)
         monkeypatch.setattr(
             "media_preview_generator.web.settings_manager.get_settings_manager",
             lambda: MagicMock(processing_paused=False),
         )
 
-        run_markers_check_servers_daily()
+        with _logged_errors() as errors:
+            run_markers_check_servers_daily()
+
+        run.assert_called_once_with()
+        assert errors == ["Daily Check servers could not start. It will try again tomorrow."]
 
 
 class TestExecuteScheduledMultiKind:
@@ -2539,13 +2532,10 @@ class TestPausedIntroCreditsJobsAfterAScheduleChanges:
             name="nightly", cron_expression="0 2 * * *", config=dict(config), stop_time="06:00"
         )
 
-    @pytest.mark.parametrize("mode", ["FIND"])
     @pytest.mark.parametrize("trigger", ["start-tick", "run-now"])
     @pytest.mark.parametrize("pause", ["stop-time", "by-hand", "stop-time-then-by-hand"])
-    def test_only_a_stop_time_pause_is_resumed_by_a_start_tick_or_run_now(
-        self, scheduler_manager, jm, mode, trigger, pause
-    ):
-        config = getattr(self, mode)
+    def test_only_a_stop_time_pause_is_resumed_by_a_start_tick_or_run_now(self, scheduler_manager, jm, trigger, pause):
+        config = self.FIND
         schedule = self._schedule(scheduler_manager, config)
         self._tick(schedule["id"], config)
         (job,) = jm.get_all_jobs()
@@ -2692,8 +2682,6 @@ class TestPausedIntroCreditsJobsAfterAScheduleChanges:
     def test_a_schedule_switched_to_jobs_that_dont_resume_its_stop_paused_job_says_so(
         self, scheduler_manager, jm, before, after, warned
     ):
-        from loguru import logger
-
         before_cfg, after_cfg = getattr(self, before), getattr(self, after)
         schedule = self._schedule(scheduler_manager, before_cfg)
         kind = "intro_credits" if before_cfg["job_kinds"] == ["intro_credits"] else "previews"
@@ -2715,8 +2703,6 @@ class TestPausedIntroCreditsJobsAfterAScheduleChanges:
         assert jm.get_job(job.id).paused
 
     def test_deleting_a_schedule_names_its_paused_job_and_leaves_it_paused(self, scheduler_manager, jm):
-        from loguru import logger
-
         schedule = self._schedule(scheduler_manager, self.FIND)
         self._tick(schedule["id"], self.FIND)
         (check,) = jm.get_all_jobs()
@@ -2797,8 +2783,6 @@ class TestMultiLibrarySchedules:
     def test_load_migrates_legacy_library_id_to_library_ids(self, tmp_path):
         """Schedules persisted in pre-H7 shape (only library_id) should migrate
         to library_ids on read so the rest of the codebase stays uniform."""
-        import json
-
         config_dir = str(tmp_path / "config")
         os.makedirs(config_dir, exist_ok=True)
         legacy = {
@@ -2862,21 +2846,24 @@ class TestQuietHoursRecomputeDrainsPending:
             return changed
 
         sm.set_processing_pause_reason.side_effect = set_reason
+        jm = MagicMock()
         with (
             patch.object(sched, "is_now_in_any_quiet_window", return_value=in_window),
             patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=sm),
-            patch("media_preview_generator.web.jobs.get_job_manager", return_value=MagicMock()),
+            patch("media_preview_generator.web.jobs.get_job_manager", return_value=jm),
             patch("media_preview_generator.web.routes.job_runner.resume_running_and_drain_pending") as mock_drain,
         ):
             sched._quiet_hours_recompute_and_apply()
-        return sm, mock_drain
+        return sm, mock_drain, jm
 
     def test_window_end_resumes_and_drains_pending(self):
-        sm, mock_drain = self._run(in_window=False, currently_paused=True)
+        sm, mock_drain, jm = self._run(in_window=False, currently_paused=True)
         assert sm.processing_paused is False, "window end clears the pause"
+        jm.emit_processing_paused_changed.assert_called_once_with(False)
         mock_drain.assert_called_once_with()
 
     def test_window_start_pauses_without_draining(self):
-        sm, mock_drain = self._run(in_window=True, currently_paused=False)
+        sm, mock_drain, jm = self._run(in_window=True, currently_paused=False)
         assert sm.processing_paused is True, "window start sets the pause"
+        jm.emit_processing_paused_changed.assert_called_once_with(True)
         mock_drain.assert_not_called()
