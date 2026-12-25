@@ -900,7 +900,7 @@
         $('#addNodeProbe').classList.add('d-none');
         $('#addNodeProbe').innerHTML = '';
         setAddStep(1);
-        bootstrap.Modal.getOrCreateInstance($('#addNodeModal')).show();
+        openModal($('#addNodeModal'));
     }
 
     // Editing the address or key after connecting means the result shown is no longer about these values.
@@ -1281,7 +1281,7 @@
         loadHealth();
         if (wanted === 'log') loadLog();
         if (window.location.hash !== `#node-${node.id}`) history.replaceState(null, '', `#node-${node.id}`);
-        bootstrap.Modal.getOrCreateInstance($('#nodeModal')).show();
+        openModal($('#nodeModal'));
     }
 
     // Not marked as an edit: closing without saving loses nothing, the same rows come back next time.

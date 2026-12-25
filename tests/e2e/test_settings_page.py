@@ -118,35 +118,6 @@ class TestSettingsSteppers:
 
 
 @pytest.mark.e2e
-class TestSettingsLoadFailure:
-    def test_nothing_is_saved_when_the_settings_did_not_load(self, authed_page: Page, app_url: str) -> None:
-        """The page then shows its HTML defaults, which must never be posted over the stored settings."""
-        mock_worker_groups(authed_page)
-        mock_setup_status(authed_page, complete=True, plex_authenticated=True)
-        mock_system_status(authed_page)
-        mock_settings_backups(authed_page)
-        posted = capture_settings_save(authed_page)
-
-        def refuse(route) -> None:
-            if route.request.method == "GET":
-                route.fulfill(status=500, json={"error": "boom"})
-            else:
-                route.fallback()
-
-        authed_page.route("**/api/settings", refuse)
-        authed_page.goto(f"{app_url}/settings")
-        expect(authed_page.locator("#settingsLoadError")).to_be_visible()
-        expect(authed_page.locator("#configBackupKeep")).to_be_disabled()
-
-        field = authed_page.locator("#thumbnailInterval")
-        field.fill("7")
-        field.press("Tab")
-        authed_page.wait_for_timeout(1500)  # past auto-save's debounce
-
-        assert posted == []
-
-
-@pytest.mark.e2e
 class TestSettingsAuth:
     def test_the_set_button_posts_both_copies_of_the_new_token(self, settings_page: Page) -> None:
         captured = mock_token_set(settings_page, ok=True)
@@ -235,6 +206,7 @@ class TestSettingsAutosave:
         error = authed_page.locator("#settingsLoadError")
         expect(error).to_contain_text("The app is restarting")
         expect(authed_page.locator("#section-processing")).to_have_attribute("inert", "")
+        expect(authed_page.locator("#configBackupKeep")).to_be_disabled()
         # Even a change the page hears about saves nothing: the form still shows its defaults.
         authed_page.locator("#thumbnailInterval").dispatch_event("change")
 

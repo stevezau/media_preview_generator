@@ -900,7 +900,7 @@ function showBuiltinJobModal(jobId) {
     document.getElementById('builtinJobEnabled').checked = !!job.enabled;
     _updateBuiltinOffHint();
     const modalEl = document.getElementById('builtinJobModal');
-    bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    openModal(modalEl);
     _initBootstrapTooltips(modalEl);
 }
 

@@ -391,8 +391,6 @@
     function findServer(id) { return servers().find(function (s) { return s.server_id === id; }); }
     function findLibrary(server, id) { return (server.libraries || []).find(function (l) { return l.library_id === id; }); }
 
-    function modalFor(id) { return bootstrap.Modal.getOrCreateInstance($(id)); }
-
     // False once the dialog a request started in was closed, even if it has been opened again since: its footer now
     // belongs to someone else's choice.
     function sameOpening(dialog, opening) {
@@ -413,7 +411,7 @@
         const start = $('lhFixStart');
         start.dataset.server = serverId;
         start.disabled = false;
-        modalFor('lhFixModal').show();
+        openModal($('lhFixModal'));
     }
 
     function openPendingFix() {
@@ -522,7 +520,7 @@
             ? 'Plex is not showing these previews yet. Use Review & fix on the page to ask Plex to re-read them.'
             : 'The list comes from the last check. The job skips files that are already done.';
         resetFilesFooter();
-        modalFor('lhFilesModal').show();
+        openModal($('lhFilesModal'));
         loadFiles(false);
     }
 

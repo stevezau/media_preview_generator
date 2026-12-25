@@ -3861,9 +3861,14 @@ function _syncElapsedTimer() {
 }
 
 // Open a dialog. Every dialog opens through this: getOrCreateInstance keeps one Modal object per element (a second
-// one leaves its backdrop on the page), and a dialog opened over another takes the keyboard from it.
+// one leaves its backdrop on the page), a dialog opened over another takes the keyboard from it, and one still closing
+// opens again once it has closed (Bootstrap would ignore show(), or end the new opening with the old one's `hidden`).
 function openModal(modalEl) {
     const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
+    if (_closingModals.has(modalEl)) {
+        modalEl.addEventListener('hidden.bs.modal', () => openModal(modalEl), { once: true });
+        return modal;
+    }
     _pauseUnderlyingFocusTraps(modalEl);
     modal.show();
     return modal;
@@ -3950,8 +3955,11 @@ function appConfirm(message, opts = {}) {
             modalEl.removeEventListener('hidden.bs.modal', onHidden);
             if (!resolved) resolve(false);
         };
-        okBtn.addEventListener('click', onOk);
-        modalEl.addEventListener('hidden.bs.modal', onHidden);
+        // From this opening on: the same dialog may still be closing after its last question.
+        modalEl.addEventListener('show.bs.modal', () => {
+            okBtn.addEventListener('click', onOk);
+            modalEl.addEventListener('hidden.bs.modal', onHidden);
+        }, { once: true });
         // A destructive answer takes a deliberate move: Cancel holds focus until the user picks the other button.
         modalEl.addEventListener('shown.bs.modal', () => (variant === 'danger' ? cancelBtn : okBtn).focus(), { once: true });
         const modal = openModal(modalEl);
@@ -3960,10 +3968,11 @@ function appConfirm(message, opts = {}) {
 
 // Bootstrap ignores hide() while a dialog is still opening (the backdrop fades in, then the dialog), so hiding one on
 // a quick answer — a save that returns within that ~0.5 s — left it on screen over finished work. Dialogs are tracked
-// from their own events, which bubble to the document: still opening, open (from show until hide), and how many times
-// each has opened, so a late answer can tell whether the dialog it was for is still the one on screen.
+// from their own events, which bubble to the document: still opening, open (from show until hide), still closing, and
+// how many times each has opened, so a late answer can tell whether the dialog it was for is still the one on screen.
 const _openingModals = new WeakSet();
 const _openModals = new WeakSet();
+const _closingModals = new WeakSet();
 const _modalOpenings = new WeakMap();
 document.addEventListener('show.bs.modal', (event) => {
     if (event.defaultPrevented) return;
@@ -3973,12 +3982,15 @@ document.addEventListener('show.bs.modal', (event) => {
 });
 document.addEventListener('shown.bs.modal', (event) => _openingModals.delete(event.target));
 document.addEventListener('hide.bs.modal', (event) => {
-    if (!event.defaultPrevented) _openModals.delete(event.target);
+    if (event.defaultPrevented) return;
+    _openModals.delete(event.target);
+    _closingModals.add(event.target);
 });
+// Before the dialog's own listeners (capture), one of which may open it again.
 document.addEventListener('hidden.bs.modal', (event) => {
     _openingModals.delete(event.target);
-    _openModals.delete(event.target);
-});
+    _closingModals.delete(event.target);
+}, true);
 
 /**
  * Which opening of a dialog a request starts in, to pass to {@link hideModalSafely} with its answer.

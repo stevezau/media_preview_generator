@@ -510,3 +510,20 @@ class TestNotificationsToastsAndInfo:
         expect(page.locator("#appConfirmModalIconTile")).to_have_attribute("data-variant", "danger")
         page.keyboard.press("Escape")
         page.wait_for_function("window._answer === false")
+
+    def test_a_question_asked_while_the_last_one_still_closes_gets_its_own_answer(self, overlay_page) -> None:
+        page, _ = overlay_page
+        watch_modal_shown(page, "appConfirmModal")
+        page.evaluate("() => { appConfirm('First?').then(v => { window._first = v; }); }")
+        expect_modal_shown(page, "appConfirmModal")
+        watch_modal_shown(page, "appConfirmModal")
+        page.evaluate(
+            "() => { document.getElementById('appConfirmModalCancelBtn').click();"
+            " appConfirm('Second?', { confirmText: 'Yes' }).then(v => { window._second = v; }); }"
+        )
+        expect_modal_shown(page, "appConfirmModal")
+        assert page.evaluate("[window._first, window._second]") == [False, None]
+
+        page.locator("#appConfirmModalOkBtn").click()
+        page.wait_for_function("window._second === true")
+        expect(page.locator("#appConfirmModal")).to_be_hidden()
