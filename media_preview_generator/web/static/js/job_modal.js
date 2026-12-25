@@ -84,18 +84,14 @@ function _renderModalHeader(job) {
     const cfg = job.config || {};
     const isChain = !!cfg.is_retry_chain;
     const title = cfg.retry_basename || job.library_name || '(Unknown job)';
-    const meta = (typeof _statusMeta === 'function')
-        ? _statusMeta(job.status)
-        : { label: job.status || '?', cls: 'bg-secondary', tip: '' };
+    const meta = _statusMeta(job.status);
     const tone = ({ 'bg-success': 'ok', 'bg-danger': 'bad', 'bg-warning': 'warn', 'bg-primary': 'run', 'bg-info': 'run' })[meta.cls.split(' ')[0]] || '';
     const statusBadge = `<span class="ov-pill ${tone}"`
         + (meta.tip ? ` title="${escapeHtml(meta.tip)}"` : '')
         + `>${escapeHtml(meta.label)}</span>`;
 
     const chips = [];
-    if (typeof _jobKindBadgeHtml === 'function') {
-        chips.push(_jobKindBadgeHtml(job));
-    }
+    chips.push(_jobKindBadgeHtml(job));
     const source = _triggerSource(job);
     if (source) {
         chips.push('<span class="ov-tag" title="' + escapeHtml(source.title) + '">'
@@ -215,7 +211,7 @@ function _renderModalContext(job) {
     const requestedCount = Number(cfg.file_paths_count) || (Array.isArray(requested) ? requested.length : 0);
     if (requestedCount) add('Requested paths', requestedCount.toLocaleString());
     for (const [field, label] of [['created_at', 'Created'], ['started_at', 'Started'], ['completed_at', 'Finished']]) {
-        if (job[field]) add(label, typeof formatDate === 'function' ? formatDate(job[field]) : job[field]);
+        if (job[field]) add(label, formatDate(job[field]));
     }
     const waitReason = cfg.resource_wait?.reason;
     const current = waitReason || progress.current_item;
@@ -959,7 +955,7 @@ function _renderChainStateChip(chainId) {
 function _setChainChipHtml(chip, html) {
     if (!_setHtml(chip, html)) return;
     const icon = chip.querySelector('.info-icon');
-    if (icon && typeof window._applyInfoIconAffordance === 'function') window._applyInfoIconAffordance(icon);
+    if (icon) window._applyInfoIconAffordance(icon);
 }
 
 // Retry rows cleared from history leave holes in the run numbers; fill them with disabled placeholders.
@@ -1303,9 +1299,7 @@ function _onlyChaptersUpdated(file) {
 
 // Outcome badges take their label and colour from STATUS_META (app.js).
 function _fileOutcomeMeta(key) {
-    var m = (typeof window !== 'undefined' && window._statusMeta)
-        ? window._statusMeta(key)
-        : { label: key, cls: 'bg-secondary' };
+    var m = _statusMeta(key);
     return { label: m.label, badge: m.cls };
 }
 
@@ -1521,8 +1515,7 @@ function renderFileResultsTable(files) {
     countEl.textContent = '';
 
     // Intro & Credits pills name each server's status: several servers can end differently for one file.
-    var showServerStatus = typeof _hasOwnRunner === 'function'
-        && _hasOwnRunner(_modalJob());
+    var showServerStatus = _hasOwnRunner(_modalJob());
     var rows = [];
     for (var i = 0; i < files.length; i++) {
         var f = files[i];

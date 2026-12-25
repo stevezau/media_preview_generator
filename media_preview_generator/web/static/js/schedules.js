@@ -438,7 +438,7 @@ function updateScheduleList() {
     _renderScheduleSummary();
 
     // The list is redrawn on a timer: an open tooltip would outlive the row it belongs to.
-    if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(tbody);
+    _disposeBootstrapTooltips(tbody);
 
     if (schedules.length === 0) {
         tbody.innerHTML = `
@@ -529,7 +529,7 @@ function updateScheduleList() {
     }
 
     tbody.innerHTML = html;
-    if (typeof _initBootstrapTooltips === 'function') _initBootstrapTooltips(tbody);
+    _initBootstrapTooltips(tbody);
 }
 
 
@@ -573,7 +573,7 @@ async function loadQuietHours() {
     _showQuietHoursLoadError(null);
     _setQuietHoursEditable(true);
     _renderQuietHoursCard();
-    if (typeof updateScheduleList === 'function') updateScheduleList();
+    updateScheduleList();
 }
 window.loadQuietHours = loadQuietHours;
 window.refreshQuietHoursState = async function () {
@@ -676,26 +676,20 @@ async function saveQuietHours() {
     for (let i = 0; i < windows.length; i++) {
         const w = windows[i];
         if (!_parseHHMM(w.start) || !_parseHHMM(w.end)) {
-            if (typeof showToast === 'function') {
-                showToast('Invalid time', 'Window #' + (i + 1) + ' has an invalid time. Use HH:MM, from 00:00 to 23:59.', 'danger');
-            }
+            showToast('Invalid time', 'Window #' + (i + 1) + ' has an invalid time. Use HH:MM, from 00:00 to 23:59.', 'danger');
             return;
         }
         if (enabled && w.start === w.end) {
-            if (typeof showToast === 'function') {
-                showToast('Pause schedule', 'Window #' + (i + 1) + ": Pause and Resume can't be the same time.", 'warning');
-            }
+            showToast('Pause schedule', 'Window #' + (i + 1) + ": Pause and Resume can't be the same time.", 'warning');
             return;
         }
         if (enabled && w.days.length === 0) {
-            if (typeof showToast === 'function') {
-                showToast('Pause schedule', 'Window #' + (i + 1) + ': pick at least one day of the week.', 'warning');
-            }
+            showToast('Pause schedule', 'Window #' + (i + 1) + ': pick at least one day of the week.', 'warning');
             return;
         }
     }
     if (enabled && windows.length === 0) {
-        if (typeof showToast === 'function') showToast('Pause schedule', 'Add at least one window or turn the pause schedule off.', 'warning');
+        showToast('Pause schedule', 'Add at least one window or turn the pause schedule off.', 'warning');
         return;
     }
     const btn = document.getElementById('quietHoursSaveBtn');
@@ -706,9 +700,9 @@ async function saveQuietHours() {
     try {
         await apiPost('/api/quiet-hours', { enabled, windows });
         await loadQuietHours();
-        if (typeof showToast === 'function') showToast('Pause schedule', 'Saved', 'success');
+        showToast('Pause schedule', 'Saved', 'success');
     } catch (e) {
-        if (typeof showToast === 'function') showFailure('save the pause schedule', e);
+        showFailure('save the pause schedule', e);
     } finally {
         if (btn) {
             btn.disabled = false;
@@ -828,9 +822,9 @@ function _builtinJobRow(job) {
 function _renderBuiltinJobs() {
     const tbody = document.getElementById('builtinJobList');
     if (!tbody) return;
-    if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(tbody);
+    _disposeBootstrapTooltips(tbody);
     tbody.innerHTML = _builtinJobs.map(_builtinJobRow).join('');
-    if (typeof _initBootstrapTooltips === 'function') _initBootstrapTooltips(tbody);
+    _initBootstrapTooltips(tbody);
 }
 
 async function runBuiltinJob(jobId) {
@@ -898,7 +892,7 @@ function showBuiltinJobModal(jobId) {
     _updateBuiltinOffHint();
     const modalEl = document.getElementById('builtinJobModal');
     bootstrap.Modal.getOrCreateInstance(modalEl).show();
-    if (typeof _initBootstrapTooltips === 'function') _initBootstrapTooltips(modalEl);
+    _initBootstrapTooltips(modalEl);
 }
 
 async function saveBuiltinJob() {

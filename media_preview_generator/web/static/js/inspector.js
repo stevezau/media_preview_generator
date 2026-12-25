@@ -165,7 +165,7 @@
         b.setAttribute('aria-label', title);
         b.appendChild(el('i', 'bi bi-info-circle'));
         if (detailHtml) b._explanationHtml = detailHtml;
-        if (typeof window._applyInfoIconAffordance === 'function') window._applyInfoIconAffordance(b);
+        window._applyInfoIconAffordance(b);
         return b;
     }
 
@@ -274,15 +274,15 @@
     }
 
     function toast(title, message, kind) {
-        if (typeof showToast === 'function') showToast(title, message, kind || 'info');
+        showToast(title, message, kind || 'info');
     }
 
     function tooltips(root) {
-        if (typeof window._initBootstrapTooltips === 'function') window._initBootstrapTooltips(root);
+        window._initBootstrapTooltips(root);
     }
 
     function untooltip(root) {
-        if (typeof window._disposeBootstrapTooltips === 'function') window._disposeBootstrapTooltips(root);
+        window._disposeBootstrapTooltips(root);
     }
 
     // ------------------------------------------------------------------ focus

@@ -128,9 +128,7 @@ function resetPlexWebhookUrl() {
         : '/api/webhooks/incoming';
     input.value = origin + path;
     _urlTyped = true;
-    if (typeof showToast === 'function') {
-        showToast('URL reset', origin + path, 'info');
-    }
+    showToast('URL reset', origin + path, 'info');
 }
 
 async function registerPlexWebhook() {

@@ -362,7 +362,7 @@
 
         // Tooltip init is handled centrally by app.js (_initBootstrapTooltips
         // on DOMContentLoaded). Re-init only for tooltips added by initDashboard().
-        if (window._initBootstrapTooltips) window._initBootstrapTooltips(document);
+        window._initBootstrapTooltips(document);
     });
 
     async function loadDashboardVersionInfo() {

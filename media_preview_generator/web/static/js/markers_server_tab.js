@@ -417,7 +417,7 @@
         else if (vendor === 'jellyfin') block.innerHTML = renderJellyfinStatus(status);
         else if (vendor === 'emby') block.innerHTML = renderEmbyStatus(status);
         else block.innerHTML = warningLine(status.capability || {});
-        if (typeof window._initBootstrapTooltips === 'function') window._initBootstrapTooltips($('#edit-tab-markers'));
+        window._initBootstrapTooltips($('#edit-tab-markers'));
     }
 
     function renderStatusError() {
