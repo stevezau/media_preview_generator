@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -506,6 +506,42 @@ def test_start_merges_changed_overrides_runs_once_and_skips_a_job_in_flight(monk
         audio_runner._inflight_jobs.discard("busy")
     job.start_loudness_job_async("j1", {"priority_hint": 1, "server_id": "plex1"})
     jm.merge_job_config.assert_called_once_with("j1", {"server_id": "plex1"})
+    assert started.wait(2)
+
+
+def test_a_resumes_snapshot_brings_back_no_old_pause_wait_or_checkpoint(monkeypatch):
+    jm = MagicMock()
+    jm.get_job.return_value = Job(id="resumed", config={}, kind="loudness")
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: jm)
+    started = threading.Event()
+    monkeypatch.setattr(job, "run_loudness_job", lambda job_id: started.set())
+    snapshot = {
+        "pause_reasons": ["schedule"],
+        "paused_by_schedule": True,
+        "resource_wait": {"reason": "x"},
+        "parked_checkpoint": "c1",
+    }
+
+    job.start_loudness_job_async("resumed", snapshot)
+
+    assert started.wait(2)
+    jm.merge_job_config.assert_not_called()
+
+
+def test_a_thread_that_cant_start_raises_and_leaves_the_job_startable(monkeypatch):
+    jm = MagicMock()
+    jm.get_job.return_value = Job(id="unstarted", config={}, kind="loudness")
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: jm)
+    started = threading.Event()
+    monkeypatch.setattr(job, "run_loudness_job", lambda job_id: started.set())
+    with patch.object(audio_runner, "threading") as threading_module:
+        threading_module.Thread.return_value.start.side_effect = RuntimeError("can't start new thread")
+        with pytest.raises(RuntimeError, match="can't start new thread"):
+            job.start_loudness_job_async("unstarted")
+    assert "unstarted" not in audio_runner._inflight_jobs
+
+    job.start_loudness_job_async("unstarted")
+
     assert started.wait(2)
 
 
