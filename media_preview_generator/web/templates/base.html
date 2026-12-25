@@ -308,7 +308,7 @@
                     <li class="nav-item offcanvas-foot">
                         <div class="offcanvas-version d-xl-none">
                             <span>Version {{ navbar_version.label }}</span>
-                            {%- if navbar_version.update_available %}<span class="ov-pill run">Update available</span>{% endif %}
+                            {%- if navbar_version.update_available %}<span class="pill run">Update available</span>{% endif %}
                         </div>
                         {# A POST with the page's token: a plain link would let any page sign the user out. #}
                         <form method="post" action="{{ url_for('main.logout') }}" class="m-0">

@@ -5,12 +5,9 @@
 
 .wh-page .section-card { border-radius: var(--radius-card); overflow: hidden; }
 
-.wh-ibtn { width: 32px; height: 32px; display: inline-grid; place-items: center; flex: none; padding: 0; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--muted); transition: background-color .16s ease-out, color .16s ease-out; }
-.wh-ibtn:hover:not(:disabled) { background: var(--inset); color: var(--bs-body-color); }
-.wh-ibtn:disabled { opacity: .5; }
-.wh-ibtn:focus-visible, .wh-fbtn:focus-visible, .wh-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.wh-ibtn.wh-exp { width: 24px; height: 24px; }
-.wh-ibtn.wh-exp i { font-size: 12px; }
+.wh-fbtn:focus-visible, .wh-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ibtn.wh-exp { width: 24px; height: 24px; min-width: 0; min-height: 0; }
+.ibtn.wh-exp i { font-size: 12px; }
 .wh-danger { height: 32px; border-color: var(--line-strong); color: var(--bs-body-color); font-weight: 600; }
 .wh-danger:hover { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
 .wh-btn { height: 32px; border-color: var(--line-strong); color: var(--bs-body-color); font-weight: 600; }
@@ -53,11 +50,6 @@
 .wh-detail { padding: 10px 14px 12px 60px !important; background: var(--inset); }
 .wh-file { color: var(--muted); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
 
-.wh-page .pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--inset); color: var(--muted); white-space: nowrap; }
-.wh-page .pill.ok { background: var(--ok-soft); color: var(--ok); }
-.wh-page .pill.bad { background: var(--bad-soft); color: var(--bad); }
-.wh-page .pill.run { background: var(--run-soft); color: var(--run); }
-.wh-page .pill.warn { background: var(--warn-soft); color: var(--warn); }
 .wh-page .pill i { font-size: 12px; }
 .source-badge { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 7px; font-size: 12px; font-weight: 600; background: var(--inset); color: var(--muted); }
 /* Source chips stay neutral; the icon carries the hue so Status is the only tinted chip in a row. */
@@ -91,7 +83,7 @@
     --bs-pagination-disabled-bg: transparent; --bs-pagination-disabled-border-color: var(--line); --bs-pagination-focus-box-shadow: var(--focus-ring); font-variant-numeric: tabular-nums; }
 
 @media (pointer: coarse) {
-    .wh-ibtn, .wh-fbtn, .wh-btn, .wh-danger, .wh-search input { min-height: 44px; min-width: 44px; }
+    .wh-page .ibtn, .wh-fbtn, .wh-btn, .wh-danger, .wh-search input { min-height: 44px; min-width: 44px; }
     .wh-seg button { height: 40px; }
 }
 @media (max-width: 700px) {

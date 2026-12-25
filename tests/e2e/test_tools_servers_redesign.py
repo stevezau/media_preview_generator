@@ -162,7 +162,7 @@ class TestWebhookActivity:
         )
         assert len(xs) == 2
         assert xs[0] == xs[1]
-        expect(authed_page.locator("#historyBody .wh-ibtn")).to_have_count(1)
+        expect(authed_page.locator("#historyBody .ibtn")).to_have_count(1)
 
     def test_rows_name_what_happened_when_a_webhook_creates_and_starts_a_job(
         self, authed_page: Page, app_url: str

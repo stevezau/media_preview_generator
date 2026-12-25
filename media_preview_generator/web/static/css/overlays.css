@@ -255,11 +255,6 @@ body.modal-open .toast-container { top: calc(var(--navbar-h) + 8px); bottom: aut
 #logsModal .job-details-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 #logsModal .job-details-title { flex: 0 1 auto; min-width: 0; font-size: 18px; font-weight: 600; overflow-wrap: anywhere; }
 #logsModal .job-details-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.ov-pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; background: var(--inset); color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
-.ov-pill.ok { background: var(--ok-soft); color: var(--ok); }
-.ov-pill.bad { background: var(--bad-soft); color: var(--bad); }
-.ov-pill.run { background: var(--run-soft); color: var(--run); }
-.ov-pill.warn { background: var(--warn-soft); color: var(--warn); }
 .ov-tag { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 7px; background: var(--inset); color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .ov-faint { color: var(--faint); font-weight: 500; }
 #logsModal .job-kind-badge { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; margin: 0 !important; border-radius: 7px; background: var(--tk-soft) !important; color: var(--tk) !important; font-size: 12px; font-weight: 600; }

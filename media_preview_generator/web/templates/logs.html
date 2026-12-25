@@ -14,9 +14,9 @@
             <p class="page-subtitle mb-0">Live messages from this app. Filter by level, source or text.</p>
         </div>
         <div class="page-actions">
-            <button type="button" class="log-ibtn danger" id="logClearBtn" aria-label="Clear log buffer" title="Clear log buffer"><i class="bi bi-trash"></i></button>
-            <button type="button" class="log-ibtn" id="logCopyBtn" aria-label="Copy visible logs to clipboard" title="Copy visible logs to clipboard"><i class="bi bi-clipboard"></i></button>
-            <button type="button" class="log-ibtn" id="logDownloadBtn" aria-label="Download logs" title="Download logs"><i class="bi bi-download"></i></button>
+            <button type="button" class="ibtn danger" id="logClearBtn" aria-label="Clear log buffer" title="Clear log buffer"><i class="bi bi-trash"></i></button>
+            <button type="button" class="ibtn" id="logCopyBtn" aria-label="Copy visible logs to clipboard" title="Copy visible logs to clipboard"><i class="bi bi-clipboard"></i></button>
+            <button type="button" class="ibtn" id="logDownloadBtn" aria-label="Download logs" title="Download logs"><i class="bi bi-download"></i></button>
         </div>
     </header>
     <section class="log-toolbar card" aria-label="Log filters">
@@ -51,9 +51,9 @@
 
         <!-- Right-side status group: app log level, visible-line count and one live/connection pill. -->
         <div class="log-status">
-            <span id="serverLevelBadge" class="log-pill" title="App log level (change in Settings)">…</span>
+            <span id="serverLevelBadge" class="pill" title="App log level (change in Settings)">…</span>
             <span id="logCount" class="log-count">0 lines</span>
-            <span class="log-pill warn" id="logConnPill">
+            <span class="pill warn" id="logConnPill">
                 <span id="liveIndicator">Connecting</span>
                 <span id="logConnStatus" class="visually-hidden">connecting...</span>
             </span>
@@ -513,7 +513,7 @@
 
         socket.on('connect', async () => {
             connBadge.textContent = 'connected';
-            connPill.className = 'log-pill ok';
+            connPill.className = 'pill ok';
             drawLiveState();
             socket.emit('set_level', { level: currentLevel });
             await historyLoad;
@@ -523,14 +523,14 @@
 
         socket.on('disconnect', () => {
             connBadge.textContent = 'disconnected';
-            connPill.className = 'log-pill bad';
+            connPill.className = 'pill bad';
             linkState = 'Reconnecting';
             drawLiveState();
         });
 
         socket.on('connect_error', () => {
             connBadge.textContent = 'error';
-            connPill.className = 'log-pill bad';
+            connPill.className = 'pill bad';
             linkState = 'Waiting for connection';
             drawLiveState();
         });
