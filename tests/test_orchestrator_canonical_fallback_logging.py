@@ -1,12 +1,7 @@
-"""Logging breadcrumbs for webhook path → canonical resolution.
+"""The log lines that show how a webhook path became a file path.
 
-A Sonarr webhook for a file that existed on disk once failed as "missing on
-disk" for hours. The diagnosis was slow because the resolver was SILENT — it expanded ``/data/...``
-into the three backing-disk candidates, found none on disk (the media volume
-was a stale bind-mount showing the empty local underlay), and quietly fell
-back to ``matching_candidates[0]`` with no log line. The operator saw only
-the wrong resolved path, never the candidate set nor the "none existed"
-signal that points at a mount problem rather than a mapping typo.
+When no mapped candidate exists on disk the warning names them all, which is what tells a stale mount apart
+from a wrong path mapping.
 """
 
 from __future__ import annotations
@@ -119,13 +114,9 @@ class TestCanonicalFallbackLogging:
         assert "Plex" in infos, infos
 
     def test_no_breadcrumb_logged_when_log_resolution_false(self, loguru_caplog):
-        """Count-only callers (the owning-servers summary) pass
-        ``log_resolution=False`` so the per-path mapping line isn't logged
-        twice per path per job — only the real dispatch pass logs it.
-
-        Uses the candidate-exists path (the INFO branch) — the cell that
-        matches the summary caller on a healthy mount — so a regression that
-        dropped the gate from the ``elif`` INFO branch would be caught."""
+        """Count-only callers (the owning-servers summary) pass ``log_resolution=False``, so a path's mapping line is
+        logged by the dispatch pass alone.
+        """
         configs = [_plex_with_tv_library()]
 
         def _only_disk3_exists(p):

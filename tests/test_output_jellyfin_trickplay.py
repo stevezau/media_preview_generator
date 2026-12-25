@@ -69,10 +69,9 @@ def _make_bundle(canonical_path: str, frame_dir: Path, frame_count: int) -> BifB
 
 class TestNeedsServerMetadata:
     def test_returns_false(self):
-        """Jellyfin tile layout is derived purely from canonical_path.
-        item_id is an optional plugin fast-path, not a publish
-        requirement — the adapter must report this honestly so the
-        dispatcher doesn't pay a 30s Pass-2 cost for nothing."""
+        """The tile layout comes from ``canonical_path`` alone, so the item id is not needed to publish and no
+        lookup should wait for one.
+        """
         assert JellyfinTrickplayAdapter().needs_server_metadata() is False
 
 
@@ -101,10 +100,7 @@ class TestComputeOutputPaths:
         assert paths[0] == Path("/m/Foo.trickplay/480 - 10x10/0.jpg")
 
     def test_missing_item_id_does_not_raise(self, tmp_path):
-        """Item-id is no longer required — the layout is derivable from
-        canonical_path alone. This pins the contract change that lets
-        the dispatcher skip item-id lookups on webhook paths where no
-        hint is available (Sonarr/Radarr never send Jellyfin ids)."""
+        """A missing item id is fine: Sonarr and Radarr never send Jellyfin ids."""
         adapter = JellyfinTrickplayAdapter()
         bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
         paths = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)
@@ -165,9 +161,7 @@ class TestPublish:
         assert [s.name for s in sheet_files] == ["0.jpg", "1.jpg", "2.jpg"]
 
     def test_publish_succeeds_without_item_id(self, tmp_path):
-        """Mirror of the item_id=None path — verifies publish writes
-        tiles successfully when Sonarr/Radarr gave us no Jellyfin id
-        (the 100% common case in practice)."""
+        """Publish writes the tiles with no Jellyfin item id, the usual case for a Sonarr or Radarr webhook."""
         frame_dir = tmp_path / "frames"
         _populate_frames(frame_dir, count=5)
 
@@ -204,13 +198,10 @@ class TestPublish:
         assert (media_dir / "X.trickplay" / "320 - 10x10").is_dir()
 
     def test_atomic_replace_of_existing_trickplay_dir(self, tmp_path):
-        """A prior complete .trickplay/ from an earlier run gets atomically
-        replaced by the new one — stale sheets never survive into the
-        new set, and the directory is never partially visible during the
-        swap (verified in test_no_partial_visibility_during_swap).
+        """A complete ``.trickplay`` folder from an earlier run is replaced as a whole, so no stale sheet survives.
 
-        Prior behaviour wrote in-place: Jellyfin's 3 AM task could adopt
-        a mid-write dir and persist ThumbnailCount wrong forever."""
+        Jellyfin's nightly task would read a half-written folder and keep a wrong ``ThumbnailCount``.
+        """
         frame_dir = tmp_path / "frames"
         _populate_frames(frame_dir, count=15)
 
@@ -698,7 +689,7 @@ class TestOffMediaNeedsServerMetadata:
         assert adapter.needs_server_metadata() is True
 
     def test_media_adjacent_needs_server_metadata_false(self):
-        # Regression: the default (media-adjacent) contract is unchanged.
+        # The default layout: beside the video.
         assert JellyfinTrickplayAdapter().needs_server_metadata() is False
         assert JellyfinTrickplayAdapter(save_with_media=True).needs_server_metadata() is False
 
@@ -783,8 +774,7 @@ class TestOffMediaComputeOutputPaths:
             adapter.compute_output_paths(bundle, server=None, item_id=_GUID)
 
     def test_media_adjacent_path_unchanged(self, tmp_path):
-        """Regression: with save_with_media (default) the path is still the
-        media-adjacent layout and item_id is ignored."""
+        """With ``save_with_media`` (the default) the tiles go beside the video and ``item_id`` is ignored."""
         adapter = JellyfinTrickplayAdapter(width=320, jellyfin_config_folder="/jc")
         bundle = _make_bundle("/m/Foo.mkv", tmp_path, frame_count=0)
         paths = adapter.compute_output_paths(bundle, server=None, item_id=None)
