@@ -307,7 +307,7 @@ class TestSettingsPolish:
         mock_settings_get(authed_page)
         groups = mock_worker_groups(authed_page)["state"]
         held: list = []
-        authed_page.route("**/api/worker-groups", held.append)
+        authed_page.route("**/api/worker-groups", lambda route: held.append(route))
         mock_setup_status(authed_page, complete=True, plex_authenticated=True)
         mock_system_status(authed_page)
         authed_page.goto(f"{app_url}/settings")

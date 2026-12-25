@@ -57,8 +57,13 @@ def test_a_discovered_plex_server_is_picked_one_at_a_time_and_fills_the_form(aut
     picks.nth(0).check()
     expect(picks.nth(1)).not_to_be_checked()
     expect(authed_page.locator("#serverUrl")).to_have_value("http://kraken:32400")
-    # A name already in the field is the user's to keep.
-    expect(authed_page.locator("#serverName")).to_have_value("Calypso 4k")
+    # A name the pick filled in follows the next pick.
+    expect(authed_page.locator("#serverName")).to_have_value("Kraken")
+
+    # A name the user typed is theirs to keep.
+    authed_page.locator("#serverName").fill("Living room")
+    picks.nth(1).check()
+    expect(authed_page.locator("#serverName")).to_have_value("Living room")
 
 
 def test_a_plex_account_with_no_servers_says_to_paste_a_token(authed_page: Page, app_url: str) -> None:

@@ -30,7 +30,7 @@ def test_the_toggle_flips_the_theme_and_the_choice_survives_a_reload(authed_page
 
 
 def test_the_wizard_toggle_is_the_same_switch(authed_page: Page, app_url: str) -> None:
-    authed_page.goto(f"{app_url}/setup")
+    authed_page.goto(f"{app_url}/setup?rerun=1")
     button = authed_page.locator("#setupThemeBtn")
     dark = _theme(authed_page) == "dark"
     chosen = "light" if dark else "dark"
