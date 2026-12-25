@@ -23,6 +23,7 @@ from media_preview_generator.output.plex_hash import calculate_plex_hash, get_so
 from media_preview_generator.processing import chapters, multi_server
 from media_preview_generator.processing.generator import CancellationError
 from media_preview_generator.processing.multi_server import MultiServerStatus, PublisherStatus, process_canonical_path
+from media_preview_generator.results_versions.registry import CHAPTER_THUMBNAILS_VERSION
 from media_preview_generator.servers import ServerRegistry
 from media_preview_generator.servers.base import Library
 from media_preview_generator.servers.plex_chapters import Chapter, ChapterError, ChapterTarget
@@ -63,7 +64,7 @@ def plan(tmp_path, config):
         str(source),
         get_source_fingerprint(source),
         tmp_path / "Chapters",
-        {"version": 1, "width": 1280, "quality": 4, "tonemap": "hable"},
+        {"version": CHAPTER_THUMBNAILS_VERSION, "width": 1280, "quality": 4, "tonemap": "hable"},
         target,
         chapters.ChapterOutcome("queued", total=2),
     )
