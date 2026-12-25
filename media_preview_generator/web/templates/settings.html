@@ -55,7 +55,7 @@
                         <label for="incomingJobPriority" class="sr-title">Incoming job priority
                             <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Priority for jobs started when new media lands: webhooks and Recently added scans." data-explain-title="Incoming job priority" data-explain-template="infoIncomingPriorityTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
-                        <div class="sr-hint">Webhook and Recently added jobs. High puts new imports first.</div>
+                        <div class="sr-hint">High puts new imports first.</div>
                     </div>
                     <div class="sr-control">
                         <select class="form-select" id="incomingJobPriority">
@@ -71,7 +71,7 @@
                         <label for="loudnessNiceLevel" class="sr-title">Loudness analysis priority
                             <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How much CPU loudness analysis gives way to previews and Intro &amp; Credits detection when the CPU is busy." data-explain-title="Loudness analysis priority" data-explain-template="infoLoudnessNiceTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
-                        <div class="sr-hint">0 to 19. Higher lets previews and Intro &amp; Credits go first when the CPU is busy. Default 10.</div>
+                        <div class="sr-hint">0 to 19. Default 10.</div>
                     </div>
                     <div class="sr-control">
                         <input type="number" class="form-control has-stepper" id="loudnessNiceLevel" min="0" max="19" step="1" value="10">
@@ -191,9 +191,9 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="scanWorkers" class="sr-title">Files checked at once
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How many files a job checks at once for an existing preview. 0 = Auto." data-explain-title="Files checked at once" data-explain-template="infoScanWorkersTpl"><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What is checked, and when to lower the number." data-explain-title="Files checked at once" data-explain-template="infoScanWorkersTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
-                        <div class="sr-hint"><strong>0 = Auto</strong> (recommended).<span id="scanWorkersAutoHint" class="faint-note"></span></div>
+                        <div class="sr-hint"><strong>0 = Auto</strong> (recommended). Auto uses at least 32 checks.</div>
                     </div>
                     <div class="sr-control">
                         <div class="input-group">
@@ -323,7 +323,6 @@
                         <label for="frameReuseEnabled" class="sr-title">Enable frame cache
                             <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="On: another server's webhook for the same file reuses the result within the cache window. Off: every webhook runs FFmpeg."><i class="bi bi-info-circle"></i></button>
                         </label>
-                        <div class="sr-hint">Decode once, publish to every server.</div>
                     </div>
                     <div class="sr-control">
                         <div class="form-check form-switch">
@@ -952,12 +951,11 @@
     <p>Choose between 5 minutes and 24 hours.</p>
 </template>
 <template id="infoIncomingPriorityTpl">
-    <p>Priority for jobs this app starts when new media lands: webhooks (Sonarr, Radarr, Plex, Emby, Jellyfin) and Recently added scans.</p>
-    <p>High lets a new episode go ahead of a running full-library job, both in the queue and file by file. Schedules with their own priority keep it.</p>
-    <p>Manual jobs and scheduled full-library jobs keep the priority you give them, so <strong>High</strong> is what lets new imports overtake a long job.</p>
+    <p>High lets a new episode go ahead of a running full-library job, both in the queue and file by file.</p>
+    <p>Manual jobs, Whole library schedules and schedules with their own priority don't use this setting.</p>
 </template>
 <template id="infoLoudnessNiceTpl">
-    <p>Loudness analysis decodes every audio track of a file, which keeps a CPU core busy for minutes. This sets how readily it gives up the CPU when previews or Intro &amp; Credits detection need it.</p>
+    <p>Loudness analysis decodes every audio track of a file, which keeps a CPU core busy for minutes.</p>
     <p>Loudness's share when it and one preview compete for the same busy core:</p>
     <ul>
         <li><strong>0</strong>: even split, same priority as previews.</li>
@@ -981,8 +979,7 @@
     <p>60 s doubles every wait. Retries after the fifth wait 1 h each (at 30 s).</p>
 </template>
 <template id="infoAutoRequeueTpl">
-    <p>When the app restarts, interrupted jobs that were running or Pending start again.
-        The age limit applies to unpaused interrupted work. Jobs held by Pause all or a per-job pause
+    <p>The age limit applies to unpaused interrupted work. Jobs held by Pause all or a per-job pause
         keep their place regardless of age and wait for the hold to clear. With this off,
         interrupted jobs are marked failed; saved waits for worker capacity still survive.
         Use Re-run job to run a failed job again.</p>
@@ -992,7 +989,6 @@
     <p>During a job, how many files are checked in parallel for an existing preview.</p>
     <p>Checking is light disk work and adds no FFmpeg or GPU load. Only the worker counts control how many previews generate at once.</p>
     <p>Higher values speed up skipping already-done files on large libraries. Lower it if a single spinning HDD struggles.</p>
-    <p>0 = Auto, which uses at least 32 checks. Worker groups determine processing capacity.</p>
 </template>
 <template id="infoThumbnailIntervalTpl">
     <p>Lower values give finer scrubbing in your player. Below 10 seconds, a note under the setting explains why some files take longer.</p>
@@ -1023,34 +1019,9 @@ document.addEventListener('DOMContentLoaded', function() {
     // the GPU status fetch in parallel but render after both resolve.
     const gpuPromise = fetchGpuStatus();
     Promise.all([
-        loadSettings().then(() => renderGpuFromFetch(gpuPromise)).then(updateScanWorkersAutoHint),
+        loadSettings().then(() => renderGpuFromFetch(gpuPromise)),
         loadVersionInfo(),
     ]);
-
-    // Keep the "Auto resolves to N" hint live as the inputs that feed the
-    // formula change. GPU worker edits happen inside #gpuConfigList (rendered
-    // by gpu_config_panel.js), so delegate from the container.
-    ['scanWorkers'].forEach((id) => {
-        document.getElementById(id)?.addEventListener('input', updateScanWorkersAutoHint);
-    });
-    const gpuList = document.getElementById('gpuConfigList');
-    gpuList?.addEventListener('input', updateScanWorkersAutoHint);
-    gpuList?.addEventListener('change', updateScanWorkersAutoHint);
-
-    // Mirrors JobDispatcher._resolve_scan_workers: Auto (0) → max(32,
-    // processing workers), where processing workers = enabled GPU workers +
-    // CPU threads. Shows what Auto lands on right now; clears when an explicit
-    // value is set.
-    function updateScanWorkersAutoHint() {
-        const hintEl = document.getElementById('scanWorkersAutoHint');
-        if (!hintEl) return;
-        const raw = parseInt(document.getElementById('scanWorkers').value, 10);
-        if (raw && raw > 0) {
-            hintEl.textContent = '';
-            return;
-        }
-        hintEl.textContent = ' Auto uses at least 32 checks.';
-    }
 
     // Auto-save: all stateful inputs/selects inside .settings-content
     // kick the shared debounced save helper.
@@ -1501,11 +1472,6 @@ async function renderGpuFromFetch(gpuPromise) {
             '<div class="hint-line hint-bad"><i class="bi bi-x-circle" aria-hidden="true"></i>' +
             "<span>Couldn't detect GPUs. Check the Logs page, then use Rescan GPUs.</span></div>";
     }
-}
-
-// Kept for the rescan button which doesn't need parallel loading.
-async function loadGpuInfo() {
-    return renderGpuFromFetch(fetchGpuStatus());
 }
 
 // renderGpuConfigPanel / collectGpuConfig / toggleGpuRow / onGpuWorkersChange
