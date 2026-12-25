@@ -18,6 +18,7 @@ from ..jobs import get_job_manager
 from . import api
 from ._helpers import (
     _ensure_gpu_cache,
+    gpu_check_error,
     gpu_check_unfinished,
     read_json_object,
     rescan_gpu_cache,
@@ -257,7 +258,13 @@ def rescan_gpus():
 
         clear_vulkan_check_cache()
         gpus = rescan_gpu_cache()
-        return jsonify({"gpus": gpus_with_vulkan(gpus), "gpu_check_unfinished": gpu_check_unfinished()})
+        return jsonify(
+            {
+                "gpus": gpus_with_vulkan(gpus),
+                "gpu_check_unfinished": gpu_check_unfinished(),
+                "gpu_check_error": gpu_check_error(),
+            }
+        )
     except Exception:
         logger.exception(
             "GPU re-scan failed. "
@@ -287,6 +294,7 @@ def get_system_status():
         resp = {
             "gpus": gpus,
             "gpu_check_unfinished": gpu_check_unfinished(),
+            "gpu_check_error": gpu_check_error(),
             "gpu_stats": [],
             "running_job": running_job.to_dict() if running_job else None,
             "pending_jobs": job_manager.get_stats()["pending"],

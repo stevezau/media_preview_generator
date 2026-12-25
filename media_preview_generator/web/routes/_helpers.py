@@ -346,6 +346,16 @@ def gpu_check_problem() -> str:
     return gpu_check_unfinished() or _gpu_check_error
 
 
+def gpu_check_error() -> str:
+    """What to tell the user when the last detection ended in an error; empty when it didn't."""
+    if gpu_check_unfinished() or not _gpu_check_error:
+        return ""
+    return (
+        f"The GPU check failed: {redact_secrets(_gpu_check_error)}. The Logs page has the details. "
+        "Use Rescan GPUs to try again."
+    )
+
+
 def _note_unanswered_detection(reason: str) -> None:
     """Remember that the GPUs aren't known and have detection run again. Call while holding ``_gpu_detect_lock``."""
     global _gpu_no_answer, _gpu_retry_running

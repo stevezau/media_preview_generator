@@ -2742,6 +2742,20 @@ class TestSystemAPI:
         assert data["running_job"] is None
         assert data["pending_jobs"] == 0
 
+    @pytest.mark.parametrize("url", ["/api/system/status", "/api/system/rescan-gpus"])
+    def test_a_failed_gpu_check_says_so_instead_of_only_finding_none(self, client, url):
+        failing = RuntimeError("libcuda.so.1 is missing")
+        with patch("media_preview_generator.gpu.detect.detect_all_gpus", side_effect=failing):
+            send = client.post if url.endswith("rescan-gpus") else client.get
+            resp = send(url, headers=_api_headers())
+
+        data = resp.get_json()
+        assert (resp.status_code, data["gpus"], data["gpu_check_unfinished"]) == (200, [], "")
+        assert data["gpu_check_error"] == (
+            "The GPU check failed: RuntimeError: libcuda.so.1 is missing. The Logs page has the details. "
+            "Use Rescan GPUs to try again."
+        )
+
     def test_get_config(self, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 

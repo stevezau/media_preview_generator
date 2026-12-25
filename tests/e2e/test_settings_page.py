@@ -57,6 +57,21 @@ class TestSettingsLayout:
         expect(button).to_be_enabled()
         assert called == [True]
 
+    def test_a_rescan_whose_check_failed_keeps_the_list_and_says_why(self, settings_page: Page) -> None:
+        cards = settings_page.locator("#gpuConfigList .gpu-tuning-threads")
+        expect(cards).to_have_count(2)
+        settings_page.route(
+            "**/api/system/rescan-gpus",
+            lambda route: route.fulfill(
+                json={"gpus": [], "gpu_check_unfinished": "", "gpu_check_error": "The GPU check failed: boom."}
+            ),
+        )
+
+        settings_page.locator("#gpuRescanBtn").click()
+
+        expect(settings_page.locator(".toast").filter(has_text="The GPU check failed: boom.")).to_be_visible()
+        expect(cards).to_have_count(2)
+
     def test_gpu_tuning_does_not_edit_worker_allocation(self, settings_page: Page) -> None:
         expect(settings_page.locator("#gpuDetecting")).to_be_hidden(timeout=3000)
         expect(settings_page.locator(".gpu-workers, .gpu-enable-toggle")).to_have_count(0)
