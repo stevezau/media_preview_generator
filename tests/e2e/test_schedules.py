@@ -1,14 +1,7 @@
 """E2E tests for the Schedules UI on /automation.
 
-Phase E regression: the create-schedule and update-schedule endpoints used
-to reject any schedule pinned to a non-Plex server with a 400. After the
-multi-server completion every vendor's processor implements
-scan_recently_added + list_canonical_paths, so non-Plex schedules now
-save and run.
-
-These tests exercise the UI end-to-end against mocked /api/schedules and
-/api/servers responses to confirm the previously-blocked options now go
-through cleanly.
+/api/schedules and the server list are mocked: these check what the page shows and the body it sends, not what the
+server does with it.
 """
 
 from __future__ import annotations
@@ -36,109 +29,46 @@ def _tick_library(page: Page, server_id: str) -> None:
 
 @pytest.mark.e2e
 class TestScheduleNonPlex:
-    def test_save_recently_added_schedule_against_jellyfin_succeeds(self, authed_page: Page, app_url: str) -> None:
-        """Phase E regression: api_schedules.create_schedule used to 400 on
-        non-Plex pins for recently_added. Now it saves cleanly."""
+    """With no server dropdown, the schedule's server is taken from the ticked library."""
+
+    def test_a_ticked_jellyfin_library_pins_a_recently_added_schedule_to_it(
+        self, authed_page: Page, app_url: str
+    ) -> None:
         _seed_servers_for_schedule_modal(authed_page)
-
-        captured: list[dict] = []
-
-        def handler(route: Route) -> None:
-            method = route.request.method
-            if method == "POST":
-                captured.append(route.request.post_data_json or {})
-                _fulfill_json(
-                    route,
-                    {"id": "sch-1", "name": "Recent JF", "server_id": "jf-1", "enabled": True},
-                    status=201,
-                )
-            elif method == "GET":
-                _fulfill_json(route, {"schedules": []})
-            else:
-                route.continue_()
-
-        authed_page.route("**/api/schedules", handler)
-
-        authed_page.goto(f"{app_url}/automation#schedules")
-        authed_page.wait_for_load_state("domcontentloaded")
-        # Click "Add schedule" — opens the modal.
-        authed_page.locator('button:has-text("Add schedule")').first.click()
-        expect(authed_page.locator("#newScheduleForm")).to_be_visible(timeout=2000)
-
-        # Fill the form: name + Recently added + the Jellyfin library (the server is inferred from it).
+        captured = _capture_schedule_writes(authed_page, [])
+        _open_new_schedule(authed_page, app_url)
         authed_page.locator("#scheduleName").fill("Recent JF")
         authed_page.locator("#scheduleFilesRecent").check()
         _tick_library(authed_page, "jf-1")
-        # Submit — the form's primary button.
-        save_btn = authed_page.locator(
-            "#newScheduleModal button.btn-primary, #newScheduleModal button:has-text('Save')"
-        ).last
-        # Wait for POST to fire so the assertion below isn't racing it.
-        with authed_page.expect_response(
-            lambda r: r.request.method == "POST" and r.url.endswith("/api/schedules"), timeout=5000
-        ) as req_info:
-            save_btn.click()
-        req_info.value  # noqa: B018 — the response landed, so the mock recorded the body
 
-        assert captured, "POST /api/schedules never fired"
-        body = captured[0]
-        assert body.get("server_id") == "jf-1", body
-        cfg = body.get("config") or {}
-        assert cfg == {
+        _save_schedule(authed_page, "/api/schedules")
+
+        ((method, body),) = captured
+        assert method == "POST"
+        assert body["server_id"] == "jf-1", body
+        assert body["config"] == {
             "job_kinds": ["previews"],
             "job_type": "recently_added",
             "lookback_hours": 1,
             "libraries": [{"server_id": "jf-1", "library_id": "lib-1"}],
         }, body
 
-    def test_save_full_library_schedule_against_emby_succeeds(self, authed_page: Page, app_url: str) -> None:
-        """Phase E regression: api_schedules.create_schedule used to 400 on
-        non-Plex pins for full_library too."""
+    def test_a_ticked_emby_library_pins_a_whole_library_schedule_to_it(self, authed_page: Page, app_url: str) -> None:
         _seed_servers_for_schedule_modal(authed_page)
-
-        captured: list[dict] = []
-
-        def handler(route: Route) -> None:
-            method = route.request.method
-            if method == "POST":
-                captured.append(route.request.post_data_json or {})
-                _fulfill_json(
-                    route,
-                    {"id": "sch-2", "name": "Nightly Emby", "server_id": "emby-1", "enabled": True},
-                    status=201,
-                )
-            elif method == "GET":
-                _fulfill_json(route, {"schedules": []})
-            else:
-                route.continue_()
-
-        authed_page.route("**/api/schedules", handler)
-
-        authed_page.goto(f"{app_url}/automation#schedules")
-        authed_page.wait_for_load_state("domcontentloaded")
-        authed_page.locator('button:has-text("Add schedule")').first.click()
-        expect(authed_page.locator("#newScheduleForm")).to_be_visible(timeout=2000)
-
+        captured = _capture_schedule_writes(authed_page, [])
+        _open_new_schedule(authed_page, app_url)
         authed_page.locator("#scheduleName").fill("Nightly Emby")
-        # Whole library is the default; the server is inferred from the ticked library.
         _tick_library(authed_page, "emby-1")
 
-        save_btn = authed_page.locator(
-            "#newScheduleModal button.btn-primary, #newScheduleModal button:has-text('Save')"
-        ).last
-        with authed_page.expect_response(
-            lambda r: r.request.method == "POST" and r.url.endswith("/api/schedules"), timeout=5000
-        ) as req_info:
-            save_btn.click()
-        req_info.value  # noqa: B018 — the response landed, so the mock recorded the body
+        _save_schedule(authed_page, "/api/schedules")
 
-        assert captured, "POST /api/schedules never fired"
-        body = captured[0]
-        assert body.get("server_id") == "emby-1", body
-        cfg = body.get("config") or {}
-        assert cfg["job_kinds"] == ["previews"], body
-        assert cfg["job_type"] == "full_library", body
-        assert cfg["sort_by"] == "default", body
+        ((method, body),) = captured
+        assert method == "POST"
+        assert body["server_id"] == "emby-1", body
+        config = body["config"]
+        assert config["job_kinds"] == ["previews"], body
+        assert config["job_type"] == "full_library", body
+        assert config["sort_by"] == "default", body
 
 
 @pytest.mark.e2e
