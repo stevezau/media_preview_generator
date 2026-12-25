@@ -1238,7 +1238,7 @@ def previews_readiness(server_id: str):
     # into an "All good → Dismissed" subsection. Raw audit state (ok,
     # severity) is preserved — the partition logic on the JS side is
     # what hides the row from the Recommended bucket. Critical checks
-    # are NEVER hidden by a dismissal (the frontend's _partitionChecks
+    # are NEVER hidden by a dismissal (the frontend's splitChecks
     # forces them back into mustFix), so a dismiss on a critical id is
     # a harmless no-op rather than a safety hole.
     dismissals = set(cast(dict, target).get("health_dismissals") or [])

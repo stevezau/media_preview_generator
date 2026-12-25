@@ -6,7 +6,7 @@ Credits switched off is never contacted for them.
 
 Two things ``web/static/js/servers.js`` requires of these rows:
 
-* ``severity`` is never ``"info"``: ``_partitionChecks`` drops an info row on purpose, so an info row would
+* ``severity`` is never ``"info"``: ``splitChecks`` drops an info row on purpose, so an info row would
   simply never render. A row with nothing to fix is ``"recommended"`` with ``ok: True`` and lands in "All good".
 * The Jellyfin and Emby plugin rows live in a section whose ``id`` is ``"plugin"``, whose first check's
   ``current`` is ``"not installed"`` or a version string — the install controls read exactly that.
@@ -534,7 +534,7 @@ def off_section() -> dict[str, Any]:
     """The one row a server with Intro & Credits switched off gets.
 
     Emitted as ``recommended`` + ``ok: True`` so it lands in "All good": an ``info`` row is dropped by
-    ``servers.js _partitionChecks`` and would never render. No ``current``/``recommended`` pair — the label
+    ``shared_ui.js splitChecks`` and would never render. No ``current``/``recommended`` pair — the label
     already says the state.
     """
     row = readiness_row(
