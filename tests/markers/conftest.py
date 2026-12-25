@@ -1,10 +1,8 @@
 """Shared fixtures for Intro & Credits tests."""
 
-import logging
 import os
 
 import pytest
-from loguru import logger
 
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.inspect import clear_capability_cache
@@ -209,26 +207,6 @@ def published(monkeypatch):
     recorder = Recorder()
     monkeypatch.setattr(pipeline, "publish_now", recorder)
     return recorder
-
-
-@pytest.fixture
-def loguru_caplog(caplog):
-    """Forward loguru records into pytest's caplog so tests can assert on them.
-
-    Same pattern as ``tests/test_version_check.py``'s fixture of the same name — loguru doesn't
-    feed stdlib ``logging`` by default, so pytest's ``caplog`` sees nothing without this bridge.
-    """
-
-    class _PropagateHandler(logging.Handler):
-        def emit(self, record):  # pragma: no cover - handler glue
-            logging.getLogger(record.name).handle(record)
-
-    handler_id = logger.add(_PropagateHandler(), level="DEBUG", format="{message}")
-    caplog.set_level(logging.DEBUG)
-    try:
-        yield caplog
-    finally:
-        logger.remove(handler_id)
 
 
 def _forget_session_marker_db() -> None:
