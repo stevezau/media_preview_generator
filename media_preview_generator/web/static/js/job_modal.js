@@ -167,6 +167,7 @@ const _FILES_BREAKDOWN_OUTCOMES = [
     'skipped_not_indexed',
     'skipped_file_not_found',
     'skipped_source_gone',
+    // Only in saved job history, like its neighbour (see STATUS_META).
     'skipped_excluded',
     'skipped_invalid_hash',
     'no_media_parts',

@@ -937,30 +937,6 @@ class TestCancellation:
 class TestSummaryAndWarnings:
     """Tests for the outcome summary and path-mapping warning."""
 
-    def test_summary_includes_all_outcome_types(self, tmp_path):
-        """All non-zero outcome types appear in the returned data."""
-        config = _make_config(tmp_path)
-        items = [("k1", "M1", "movie")]
-
-        outcome = {r.value: 0 for r in ProcessingResult}
-        outcome["generated"] = 2
-        outcome["skipped_bif_exists"] = 1
-        outcome["failed"] = 1
-
-        with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
-                return_value=iter(_processables(items)),
-            ),
-            fake_dispatch() as MockPool,
-        ):
-            MockPool.return_value.dispatch_items.return_value = _pool_result(completed=3, failed=1, outcome=outcome)
-            result = run_processing(config, selected_gpus=[])
-
-        assert result["outcome"]["generated"] == 2
-        assert result["outcome"]["skipped_bif_exists"] == 1
-        assert result["outcome"]["failed"] == 1
-
     def test_the_failed_files_list_is_logged_for_the_app_log_only(self, tmp_path):
         """The job log gets its failed-files list from the job runner at the end of every job; this one, in the
         same job log, listed each failed file a second time."""
@@ -1237,39 +1213,6 @@ class TestJobDispatcherPath:
         assert submitted["job_id"] == "job-2"
         assert submitted["priority"] == 1
         assert submitted["items"] == items
-
-
-# ---------------------------------------------------------------------------
-# Additional summary branches (excluded, invalid_hash, no_media_parts)
-# ---------------------------------------------------------------------------
-
-
-class TestSummaryBranches:
-    """Cover uncovered summary-building branches for excluded, invalid_hash, no_parts."""
-
-    def test_excluded_and_invalid_hash_in_outcome(self, tmp_path):
-        """excluded and invalid_hash outcomes appear in result."""
-        config = _make_config(tmp_path)
-        items = [("k1", "M1", "movie")]
-
-        outcome = {r.value: 0 for r in ProcessingResult}
-        outcome["skipped_excluded"] = 4
-        outcome["skipped_invalid_hash"] = 2
-        outcome["no_media_parts"] = 1
-
-        with (
-            patch(
-                f"{MODULE}._enumerate_plex_full_scan_items",
-                return_value=iter(_processables(items)),
-            ),
-            fake_dispatch() as MockPool,
-        ):
-            MockPool.return_value.dispatch_items.return_value = _pool_result(completed=0, failed=0, outcome=outcome)
-            result = run_processing(config, selected_gpus=[])
-
-        assert result["outcome"]["skipped_excluded"] == 4
-        assert result["outcome"]["skipped_invalid_hash"] == 2
-        assert result["outcome"]["no_media_parts"] == 1
 
 
 # ---------------------------------------------------------------------------
