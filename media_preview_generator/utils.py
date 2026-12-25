@@ -1,10 +1,11 @@
-"""Utility functions for Plex Video Preview Generator.
+"""Utility functions for Media Preview Generator.
 
 Contains general-purpose utility functions that can be reused across
 different modules in the application.
 """
 
 import functools
+import glob
 import json
 import os
 import re
@@ -19,6 +20,8 @@ import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any
+
+from loguru import logger
 
 # A secret's name, then its value up to a separator. The name ends in token, api key, password or secret (so
 # ``plex_token``, ``PlexToken``, ``X-Emby-Token`` and ``client_secret`` count). Three ways to write one:
@@ -186,13 +189,16 @@ def parse_bool(value: object, default: bool) -> bool:
     return word in _TRUE_WORDS or (default and word not in _FALSE_WORDS)
 
 
+# Docker leaves the first in every container, Podman the second.
+_CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")
+
+
 def is_docker_environment() -> bool:
-    """Check if running inside a Docker container."""
+    """Check if running inside a Docker (or Podman) container."""
     return (
-        os.path.exists("/.dockerenv")
+        any(os.path.exists(marker) for marker in _CONTAINER_MARKERS)
         or os.environ.get("container") == "docker"
         or os.environ.get("DOCKER_CONTAINER") == "true"
-        or "docker" in os.environ.get("HOSTNAME", "").lower()
     )
 
 
@@ -417,7 +423,7 @@ def _set_parent_death_signal() -> Callable[[], None] | None:
 def debug_logging_hint() -> str:
     """How to see FFmpeg's detailed output (a node keeps no DEBUG lines for the app to read; its console has them)."""
     if is_node_mode():
-        return "set LOG_LEVEL=DEBUG on the node and read its docker logs"
+        return "set LOG_LEVEL=DEBUG on the node and read its console output (docker logs, or the node's log files on a Mac)"
     return "enable Debug logging (Settings → Logging)"
 
 
@@ -464,11 +470,68 @@ def _fsync_dir(path: str) -> None:
         os.close(fd)
 
 
-def atomic_json_save(filepath: str, data: Any, *, permissions: int | None = None) -> None:
-    """Write JSON data to a file atomically.
+def atomic_write_bytes(path: str, data: bytes) -> None:
+    """Replace ``path`` with ``data`` so a crash leaves the old file or the new one, never part of one.
 
-    Writes to a temporary file in the same directory first, then replaces
-    the target. This prevents corruption if the process is killed mid-write.
+    The folder must exist: a caller decides whether a missing one is created.
+
+    Args:
+        path: Destination file path.
+        data: The file's new contents.
+
+    Raises:
+        OSError: If the write or replace fails.
+    """
+    parent = os.path.dirname(path) or "."
+    fd, tmp_path = tempfile.mkstemp(dir=parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+        _fsync_dir(parent)
+    except BaseException:
+        _remove_if_there(tmp_path)
+        raise
+
+
+def copy_file_atomic(src: str, dst: str) -> None:
+    """Copy ``src`` to ``dst`` with its mode and modified time, leaving no cut-short ``dst`` when the copy fails.
+
+    The copy is made under a ``.tmp`` name beside ``dst``, so it never passes for a finished backup.
+
+    Args:
+        src: The file to copy.
+        dst: Where to put it.
+
+    Raises:
+        OSError: If the copy fails.
+    """
+    parent = os.path.dirname(dst) or "."
+    fd, tmp_path = tempfile.mkstemp(dir=parent, prefix=f"{os.path.basename(dst)}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        shutil.copy2(src, tmp_path)
+        with open(tmp_path, "rb") as copied:
+            os.fsync(copied.fileno())
+        os.replace(tmp_path, dst)
+        _fsync_dir(parent)
+    except BaseException:
+        _remove_if_there(tmp_path)
+        raise
+
+
+def _remove_if_there(path: str) -> None:
+    """Best-effort removal of a temp file after a failed write."""
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def atomic_json_save(filepath: str, data: Any, *, permissions: int | None = None) -> None:
+    """Write JSON data to a file atomically (:func:`atomic_write_bytes`), creating its folder.
 
     Args:
         filepath: Destination file path.
@@ -479,22 +542,8 @@ def atomic_json_save(filepath: str, data: Any, *, permissions: int | None = None
         IOError: If the write or replace fails.
 
     """
-    parent = os.path.dirname(filepath) or "."
-    os.makedirs(parent, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=parent, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, filepath)
-        _fsync_dir(parent)
-    except BaseException:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
+    os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
+    atomic_write_bytes(filepath, json.dumps(data, indent=2).encode("utf-8"))
     if permissions is not None:
         try:
             os.chmod(filepath, permissions)
@@ -502,21 +551,14 @@ def atomic_json_save(filepath: str, data: Any, *, permissions: int | None = None
             pass
 
 
-def _backup_retention() -> int:
-    """How many timestamped backups to keep per file.
+def _backup_limit(key: str, env: str, default: int, low: int, high: int) -> int:
+    """A backup limit: settings.json ``key``, else the ``env`` variable, else ``default``, held to ``low``..``high``.
 
-    Resolution order: settings.json `config_backup_keep` → env
-    `CONFIG_BACKUP_KEEP` → default 10. Imported lazily to avoid an
-    import cycle (utils → settings_manager → utils via atomic save).
-
-    Uses :func:`peek_settings_manager` (a lock-free accessor) rather than
-    :func:`get_settings_manager`. The standard accessor acquires
-    ``_settings_lock``, which ``get_settings_manager`` holds around
-    ``SettingsManager.__init__``, so a save made while the singleton is
-    being built would deadlock re-entering it (every 3.7.5 upgrader hit
-    this once, when ``_load`` saved the ``plex_webhook_*`` move). When the
-    singleton isn't built yet, fall through to env / default — same value
-    a brand-new install gets.
+    The settings manager is imported lazily to avoid an import cycle (utils → settings_manager → utils via atomic
+    save), and read through :func:`peek_settings_manager`, which takes no lock. :func:`get_settings_manager` holds
+    ``_settings_lock`` around ``SettingsManager.__init__``, so a save made while the singleton is being built would
+    deadlock re-entering it (every 3.7.5 upgrader hit this once, when ``_load`` saved the ``plex_webhook_*`` move).
+    When the singleton isn't built yet, this falls through to env / default, as on a brand-new install.
     """
     raw = None
     try:
@@ -524,43 +566,26 @@ def _backup_retention() -> int:
 
         sm = peek_settings_manager()
         if sm is not None:
-            raw = sm.get("config_backup_keep")
+            raw = sm.get(key)
     except Exception:
         raw = None
     if raw in (None, ""):
-        raw = os.environ.get("CONFIG_BACKUP_KEEP", "10")
+        raw = os.environ.get(env, str(default))
     try:
         n = int(raw)
     except (TypeError, ValueError):
-        return 10
-    return max(1, min(n, 100))
+        return default
+    return max(low, min(n, high))
+
+
+def _backup_retention() -> int:
+    """How many timestamped backups to keep per file."""
+    return _backup_limit("config_backup_keep", "CONFIG_BACKUP_KEEP", 10, 1, 100)
 
 
 def _backup_max_age_days() -> int:
-    """Drop backups older than this many days. 0 disables age-based pruning.
-
-    Resolution order: settings.json `config_backup_max_age_days` → env
-    `CONFIG_BACKUP_MAX_AGE_DAYS` → default 0 (disabled).
-
-    Uses :func:`peek_settings_manager` for the same reason as
-    :func:`_backup_retention` — avoids the first-boot deadlock.
-    """
-    raw = None
-    try:
-        from .web.settings_manager import peek_settings_manager
-
-        sm = peek_settings_manager()
-        if sm is not None:
-            raw = sm.get("config_backup_max_age_days")
-    except Exception:
-        raw = None
-    if raw in (None, ""):
-        raw = os.environ.get("CONFIG_BACKUP_MAX_AGE_DAYS", "0")
-    try:
-        n = int(raw)
-    except (TypeError, ValueError):
-        return 0
-    return max(0, min(n, 365))
+    """Drop backups older than this many days. 0 disables age-based pruning."""
+    return _backup_limit("config_backup_max_age_days", "CONFIG_BACKUP_MAX_AGE_DAYS", 0, 0, 365)
 
 
 _BACKUP_SUFFIX_RE = re.compile(r"\.[0-9]{8}-[0-9]{6}\.bak")
@@ -579,8 +604,6 @@ def timestamped_backups(filepath: str) -> list[str]:
     Returns:
         Paths of the app's own backups, oldest first.
     """
-    import glob
-
     return sorted(
         path
         for path in glob.glob(glob.escape(filepath) + ".*.bak")
@@ -604,7 +627,7 @@ def backup_file(filepath: str) -> str:
     # Several saves can land in one second (a settings migration makes about seven). The first copy is the file
     # before any of them; overwriting it would leave only a half-changed state to roll back to.
     if not os.path.exists(bak_path):
-        shutil.copy2(filepath, bak_path)
+        copy_file_atomic(filepath, bak_path)
         # The copy carries the file's modified time; pruning by age (``_prune_old_backups``) would delete the backup
         # of a file last changed before the cutoff as soon as it was made. A backup's time is when it was made.
         os.utime(bak_path)
@@ -619,8 +642,6 @@ def _prune_old_backups(filepath: str, keep: int, max_age_days: int = 0) -> None:
     ``max_age_days=0`` disables age-based pruning so existing installs keep
     behaving exactly as before until the user opts in.
     """
-    import time
-
     backups = timestamped_backups(filepath)
     to_delete: set[str] = set()
 
@@ -675,14 +696,8 @@ def atomic_json_save_with_backup(filepath: str, data: Any, *, permissions: int |
             backup_file(filepath)
             _prune_old_backups(filepath, _backup_retention(), _backup_max_age_days())
         except OSError as exc:
-            # Don't import loguru at module load — keep this dep-light. Log
-            # via stderr so we don't pull in the logging stack just for a
-            # backup hiccup.
-            import sys
-
-            print(
-                f"[atomic_json_save_with_backup] Could not write a backup of {filepath}: {exc}",
-                file=sys.stderr,
+            logger.warning(
+                "Couldn't back up {} before saving it: {}. The save goes ahead without a backup.", filepath, exc
             )
     atomic_json_save(filepath, data, permissions=permissions)
 

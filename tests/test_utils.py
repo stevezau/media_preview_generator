@@ -419,7 +419,7 @@ class TestNodeHints:
         "gpu_details_hint": "this node's Overview tab on the app's Nodes page",
         "log_viewer_hint": "this node's Log tab on the app's Nodes page",
         "working_folder_hint": ("the node's temp folder", "choose another folder (NODE_TEMP_DIR)"),
-        "debug_logging_hint": "set LOG_LEVEL=DEBUG on the node and read its docker logs",
+        "debug_logging_hint": "set LOG_LEVEL=DEBUG on the node and read its console output (docker logs, or the node's log files on a Mac)",
     }
 
     @pytest.mark.parametrize("hint", sorted(APP))
@@ -866,13 +866,20 @@ class TestIsDockerEnvironment:
             assert result is True
 
     @patch("os.path.exists")
-    def test_is_docker_environment_hostname(self, mock_exists):
-        """Test detection via hostname containing 'docker'."""
+    def test_is_docker_environment_podman_marker_file(self, mock_exists):
+        """Podman leaves /run/.containerenv instead of /.dockerenv."""
+        mock_exists.side_effect = lambda path: path == "/run/.containerenv"
+
+        with patch.dict("os.environ", {}, clear=True):
+            assert is_docker_environment() is True
+
+    @patch("os.path.exists")
+    def test_is_docker_environment_ignores_the_host_name(self, mock_exists):
+        """A machine that is merely named like Docker isn't a container."""
         mock_exists.return_value = False
 
-        with patch.dict("os.environ", {"HOSTNAME": "my-docker-container-123"}, clear=True):
-            result = is_docker_environment()
-            assert result is True
+        with patch.dict("os.environ", {"HOSTNAME": "docker-01"}, clear=True):
+            assert is_docker_environment() is False
 
     @patch("os.path.exists")
     def test_is_docker_environment_not_docker(self, mock_exists):
@@ -1203,7 +1210,39 @@ class TestAtomicJsonSaveWithBackup:
         assert timestamped_backups(str(target)) == [written]
         assert (tmp_path / os.path.basename(written)).read_text() == '{"v": 1}'
 
-    def test_backup_failure_does_not_block_primary_write(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("save", ["backup_file", "atomic_json_save_with_backup"])
+    def test_a_copy_that_fails_half_way_leaves_nothing_under_a_backup_name(self, tmp_path, monkeypatch, save):
+        import pathlib
+        import shutil as _shutil
+
+        from media_preview_generator import utils
+
+        target = tmp_path / "config.json"
+        target.write_text('{"v": 1, "padding": "xxxxxxxxxxxxxxxx"}')
+
+        def disk_full(src, dst, **kwargs):
+            pathlib.Path(dst).write_text('{"v"')
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(_shutil, "copy2", disk_full)
+        if save == "backup_file":
+            with pytest.raises(OSError):
+                utils.backup_file(str(target))
+        else:
+            utils.atomic_json_save_with_backup(str(target), {"v": 2})
+
+        assert [p.name for p in tmp_path.iterdir()] == ["config.json"]
+
+    def test_a_backup_keeps_the_files_mode(self, tmp_path):
+        from media_preview_generator.utils import backup_file
+
+        target = tmp_path / "config.json"
+        target.write_text("{}")
+        target.chmod(0o640)
+
+        assert os.stat(backup_file(str(target))).st_mode & 0o777 == 0o640
+
+    def test_backup_failure_does_not_block_primary_write(self, tmp_path, monkeypatch, loguru_caplog):
         """If shutil.copy2 raises, the primary write still happens."""
         import json as _json
         import shutil as _shutil
@@ -1220,6 +1259,8 @@ class TestAtomicJsonSaveWithBackup:
         # This should NOT raise — backup is best-effort.
         utils.atomic_json_save_with_backup(str(target), {"v": 2})
         assert _json.loads(target.read_text())["v"] == 2
+        assert f"Couldn't back up {target}" in loguru_caplog.text
+        assert "fake disk error" in loguru_caplog.text
 
 
 class TestScratchDir:
@@ -1291,3 +1332,39 @@ class TestNiced:
             patch("media_preview_generator.utils.shutil.which", return_value="C:/msys/nice.exe"),
         ):
             assert niced(self.ARGS, 10) == self.ARGS
+
+
+class TestAtomicWriteBytes:
+    def test_writes_the_exact_bytes_and_syncs_before_the_rename(self, tmp_path, monkeypatch):
+        from media_preview_generator import utils
+
+        calls = []
+        real_replace = os.replace
+        monkeypatch.setattr(utils.os, "fsync", lambda fd: calls.append("fsync"))
+        monkeypatch.setattr(utils.os, "replace", lambda src, dst: (calls.append("replace"), real_replace(src, dst)))
+
+        utils.atomic_write_bytes(str(tmp_path / "blob"), b"\x00\xff")
+
+        assert (tmp_path / "blob").read_bytes() == b"\x00\xff"
+        assert calls[:2] == ["fsync", "replace"]
+
+    def test_a_failed_write_keeps_the_old_file_and_no_temp(self, tmp_path, monkeypatch):
+        from media_preview_generator import utils
+
+        (tmp_path / "blob").write_bytes(b"old")
+
+        def no_space(fd):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(utils.os, "fsync", no_space)
+        with pytest.raises(OSError):
+            utils.atomic_write_bytes(str(tmp_path / "blob"), b"new")
+
+        assert [p.name for p in tmp_path.iterdir()] == ["blob"]
+        assert (tmp_path / "blob").read_bytes() == b"old"
+
+    def test_does_not_create_a_missing_folder(self, tmp_path):
+        from media_preview_generator import utils
+
+        with pytest.raises(FileNotFoundError):
+            utils.atomic_write_bytes(str(tmp_path / "gone" / "blob"), b"x")
