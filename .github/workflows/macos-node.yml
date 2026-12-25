@@ -14,9 +14,32 @@ on:
       - "!nodes/macos/lock-worker-env.sh"
       - "media_preview_generator/nodes/**"
       - "media_preview_generator/markers/publishers/plex_*.py"
-      - "media_preview_generator/markers/fs.py"
       - "media_preview_generator/loudness/**"
+      # Every other module the node loads (tests/test_workflow_triggers.py asks scripts/node_release_check.py).
+      - "media_preview_generator/__init__.py"
+      - "media_preview_generator/display_rotation.py"
+      - "media_preview_generator/job_kinds.py"
+      - "media_preview_generator/media_length.py"
+      - "media_preview_generator/utils.py"
+      - "media_preview_generator/worker_groups.py"
+      - "media_preview_generator/library_health/__init__.py"
       - "media_preview_generator/library_health/plex_rows.py"
+      - "media_preview_generator/markers/__init__.py"
+      - "media_preview_generator/markers/decide.py"
+      - "media_preview_generator/markers/freeze.py"
+      - "media_preview_generator/markers/fs.py"
+      - "media_preview_generator/markers/models.py"
+      - "media_preview_generator/markers/probe.py"
+      - "media_preview_generator/markers/progress.py"
+      - "media_preview_generator/markers/settings.py"
+      - "media_preview_generator/markers/speed.py"
+      - "media_preview_generator/markers/publishers/__init__.py"
+      - "media_preview_generator/markers/publishers/base.py"
+      - "media_preview_generator/markers/sources/__init__.py"
+      - "media_preview_generator/markers/sources/online.py"
+      - "media_preview_generator/markers/sources/ratelimit.py"
+      - "media_preview_generator/markers/sources/theintrodb.py"
+      - "media_preview_generator/voice/**"
       - "tests/nodes/**"
       # Every test file the tests job runs (tests/test_workflow_triggers.py checks this list).
       - "media_preview_generator/processing/chapters.py"
@@ -24,6 +47,7 @@ on:
       - "tests/markers/test_plex_db_publisher.py"
       - "tests/markers/test_plex_db_lock.py"
       - "tests/markers/test_plex_remote.py"
+      - "tests/voice/conftest.py"
       - "tests/markers/test_fs.py"
       - ".github/workflows/macos-node.yml"
   workflow_dispatch:
@@ -62,9 +86,7 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          files=()
-          # Files that a later change removes drop out instead of failing the run.
-          for f in \
+          python -m pytest --no-cov -n 2 -q -rfEs -p no:cacheprovider \
             tests/nodes/test_plex_db_macos.py \
             tests/nodes/test_macos_common.py \
             tests/markers/test_plex_db_publisher.py \
@@ -73,12 +95,10 @@ jobs:
             tests/nodes/test_plex_db_role.py \
             tests/test_plex_chapters.py \
             tests/nodes/test_plex_db_loudness.py \
+            tests/nodes/test_plex_db_voice.py \
             tests/nodes/test_plex_db_library_health.py \
             tests/nodes/test_node_identity.py \
-            tests/markers/test_plex_remote.py; do
-            [[ -f "$f" ]] && files+=("$f")
-          done
-          python -m pytest --no-cov -n 2 -q -rfEs -p no:cacheprovider "${files[@]}"
+            tests/markers/test_plex_remote.py
       - name: Build
         env:
           PYTHON: ${{ steps.python.outputs.python-path }}
