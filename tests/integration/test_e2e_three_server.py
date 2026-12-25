@@ -36,7 +36,6 @@ def three_server_registry(emby_credentials, plex_credentials, jellyfin_credentia
 
 @pytest.mark.integration
 @pytest.mark.real_plex_server
-@pytest.mark.slow
 class TestThreeServerFanOut:
     """The headline scenario: Plex + Emby + Jellyfin all configured, sharing media."""
 

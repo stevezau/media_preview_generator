@@ -20,7 +20,6 @@ from tests.integration.conftest import decode_bif
 
 
 @pytest.mark.integration
-@pytest.mark.slow
 class TestHdr4kRealVideo:
     """Real 4K HDR clip → tonemap → real BIF.
 

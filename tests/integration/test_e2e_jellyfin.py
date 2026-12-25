@@ -48,7 +48,6 @@ class TestLiveJellyfinConnection:
 
 
 @pytest.mark.integration
-@pytest.mark.slow
 class TestLiveJellyfinTrickplay:
     """Real FFmpeg → real trickplay tile sheets in Jellyfin's ``<name>.trickplay/`` layout."""
 
@@ -78,7 +77,6 @@ class TestLiveJellyfinTrickplay:
 
 
 @pytest.mark.integration
-@pytest.mark.slow
 class TestJellyfinNativeWebhook:
     def test_jellyfin_itemadded_payload_queues_a_job(self, jellyfin_credentials, media_root, make_webhook_app):
         """jellyfin-plugin-webhook stock ItemAdded → universal router → queued Job."""

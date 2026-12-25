@@ -32,7 +32,6 @@ from tests.journeys.webhook_client import (
 
 
 @pytest.mark.integration
-@pytest.mark.slow
 class TestPartialFailure:
     """One publisher fails; the others still succeed."""
 

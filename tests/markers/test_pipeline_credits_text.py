@@ -512,7 +512,6 @@ class TestAvailability:
         assert [s.source for s in ctx.local_detectors] == ([Source.CREDITS_TEXT] if asked else [])
 
 
-@pytest.mark.slow
 @pytest.mark.timeout(150)  # the subprocess may take up to 120 s on a slow runner; addopts has --timeout=30
 def test_the_web_app_and_the_pipeline_never_load_onnxruntime_or_opencv(tmp_path):
     code = (

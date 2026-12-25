@@ -145,7 +145,6 @@ markers = [
     "real_plex_server: tests that require a live Plex server (opt out of the global Plex mock)",
     "real_gpu_detection: tests that require real GPU detection (opt out of the global GPU mock)",
     "gpu: marks tests that require GPU hardware",
-    "slow: marks tests as slow running",
     "e2e: marks tests as end-to-end browser tests",
     "tooling: repo tooling and docs checks (CI workflows, .claude hooks, docs site, dev scripts); not run in the unit shards, run by the CI `typecheck + tooling` job with -m tooling",
     "real_job_async: opt out of the autouse _start_job_async no-op in conftest",

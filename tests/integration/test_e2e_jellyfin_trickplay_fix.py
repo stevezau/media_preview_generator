@@ -73,7 +73,6 @@ class TestJellyfinTrickplayMisconfigDetection:
 
 
 @pytest.mark.integration
-@pytest.mark.slow
 class TestJellyfinTrickplayAutoFixEndToEnd:
     """The full user-visible loop: publish, fix, verify Jellyfin actually serves it."""
 
