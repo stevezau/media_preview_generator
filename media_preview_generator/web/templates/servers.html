@@ -745,7 +745,7 @@
                                     </div>
                                 </div>
                                 <div class="sm-hint d-none" id="loudnessHelperHint">
-                                    <i class="bi bi-info-circle"></i> <span>Loudness needs Plex database node 1.2.0 or newer. A newer Plex can need a newer node; Setup Health names the version.</span>
+                                    <i class="bi bi-info-circle"></i> <span>Loudness needs Plex database node 1.2.2 or newer.</span>
                                 </div>
                                 <div class="sm-hint" id="loudnessLibrariesPointer">
                                     Once this is on, choose movie or TV libraries on the <a href="#" class="loudness-libraries-link">Libraries</a> tab (not music). <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What viewers need." data-explain-title="Normalize Loudness playback" data-explain-template="infoEditLoudnessPlaybackTpl"><i class="bi bi-info-circle"></i></button>
@@ -917,7 +917,7 @@
     <p>Needs Plex 1.43.4 or newer and supported chapter data. For Plex on another machine, choose its Plex database node in the Connection tab.</p>
 </template>
 <template id="infoEditLoudnessReqTpl">
-    <p>Needs Plex 1.43.4 or newer, with Plex's config folder mounted locally or a Plex database node (version 1.2.0 or newer; a newer Plex can need a newer one, and Setup Health names it) on the Plex machine. Network-mounted databases are not supported. Analysis runs on a CPU worker group that allows Plex loudness, set up in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPUs or change your media files. Turning it on writes loudness measurements to Plex's database. Intro &amp; Credits can stay off.</p>
+    <p>Needs Plex 1.43.4 or newer, with Plex's config folder mounted locally or a Plex database node (version 1.2.2 or newer) on the Plex machine. Network-mounted databases are not supported. Analysis runs on a CPU worker group that allows Plex loudness, set up in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPUs or change your media files. Turning it on writes loudness measurements to Plex's database. Intro &amp; Credits can stay off.</p>
 </template>
 <template id="infoEditLoudnessPlaybackTpl">
     <p>Playing with Normalize Loudness needs Plex Pass or Plex Home and Plex audio transcoding.</p>

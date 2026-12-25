@@ -110,7 +110,7 @@ def loudness_readiness_section(
             "Loudness measurements can be stored" if ready else "Loudness measurements cannot be stored",
             "Checks Plex's database and server identity without changing them.",
             "<p>Loudness requires Plex's config folder mounted locally on the same machine, or a Plex database node "
-            "(version 1.2.0 or newer) beside a Plex on another machine. The database must match the connected "
+            "(version 1.2.2 or newer) beside a Plex on another machine. The database must match the connected "
             "server and supported Plex version.</p>"
             "<p>Intro &amp; Credits can stay off.</p>",
             ready,
