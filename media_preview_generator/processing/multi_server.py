@@ -1824,7 +1824,6 @@ def _process_canonical_path_previews(
                 rebound_path,
             )
             canonical_path = rebound_path
-            source_fingerprint = None
 
             # Re-resolve publishers against the rebound path.
             # The original publisher list was built from the stale path
