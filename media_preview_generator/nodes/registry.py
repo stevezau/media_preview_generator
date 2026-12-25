@@ -33,7 +33,7 @@ from .client import (
     unreachable_advice,
 )
 from .protocol import PathMapping
-from .settings import find_node, node_mappings, server_agent
+from .settings import KEY_PLACES, find_node, node_mappings, server_agent
 from .temp_problem import TEMP_FULL, TEMP_MISSING, TEMP_PERMISSION, TEMP_READ_ONLY
 
 STATE_CONNECTING = "connecting"
@@ -1578,8 +1578,7 @@ class NodeRegistry:
             except NodeAuthError:
                 return _Outcome(
                     STATE_KEY_REFUSED,
-                    f"{name} refused the key. Copy the key from the node's log (Docker) or "
-                    "node.json (Windows and macOS) into this node's key field.",
+                    f"{name} refused the key. Copy the key from {KEY_PLACES} into this node's key field.",
                 )
             except NodeProtocolError as exc:
                 if exc.node is not None:

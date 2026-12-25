@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_settings_nav.html" import settings_mobile_nav, settings_sidebar %}
 
-{% block title %}Nodes · Media Preview Generator{% endblock %}
+{% block title %}Nodes - Media Preview Generator{% endblock %}
 
 {% block head %}
 {# server_modal.css carries the shared dialog parts (.sm-*) and the Setup Health buckets (.readiness-bucket, .rd-row). #}
@@ -83,7 +83,7 @@
                             <input type="password" class="form-control" id="addNodeKey" autocomplete="new-password">
                         </div>
                     </div>
-                    <div class="sm-hint">The node prints its key in its log on first start. On Windows and macOS, node.json holds it.</div>
+                    <div class="sm-hint">The node prints its key in its log on first start. On Windows and macOS, the installer prints it and node.json holds it.</div>
                     <div class="sm-warnline bad d-none" id="addNodeError" role="alert"></div>
                     <div class="sm-card d-none" id="addNodeProbe" role="status"></div>
                 </section>

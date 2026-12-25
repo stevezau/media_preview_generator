@@ -1,6 +1,6 @@
 /* Dashboard job queue: header, status tabs + filters, table, row expander, footer. */
 .dashboard-layout .dash-queue-head { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; min-height: 52px; }
-.dashboard-layout .dash-queue-head small { text-transform: none; letter-spacing: normal; font-weight: 400; font-size: 12px; color: var(--faint); margin-left: .5rem; }
+.dashboard-layout .dash-queue-head small { font-weight: 400; font-size: 12px; color: var(--faint); margin-left: .5rem; }
 .dashboard-layout .dash-queue-head small:empty { display: none; }
 .dashboard-layout .dash-queue-head .dropdown-toggle::after { margin-left: .125rem; }
 
@@ -22,9 +22,9 @@
 .dashboard-layout .queue-filter-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .dashboard-layout .queue-filter-group { display: contents; }
 .dashboard-layout .btn.queue-filters-toggle { display: none; }
-.dashboard-layout .queue-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 18px; background: var(--warn-soft, rgba(245, 158, 11, .12)); color: var(--bs-body-color); border-bottom: 1px solid var(--line); font-size: 13px; }
+.dashboard-layout .queue-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 18px; background: var(--warn-soft); color: var(--bs-body-color); border-bottom: 1px solid var(--line); font-size: 13px; }
 .dashboard-layout .queue-notice.d-none { display: none; }
-.dashboard-layout .queue-notice > .bi { color: var(--warn, #f59e0b); }
+.dashboard-layout .queue-notice > .bi { color: var(--warn); }
 .dashboard-layout .seg { display: inline-flex; min-width: 0; max-width: 100%; padding: 3px; gap: 2px; border-radius: 10px; border: 1px solid var(--line); overflow-x: auto; scrollbar-width: none;
     /* Fade edges appear only on the side that still has hidden tabs (local layers cover the scroll layers at the ends). */
     background:
@@ -54,7 +54,7 @@
 
 /* Table */
 .dashboard-layout .queue-table-wrap { overflow-x: auto; }
-.dashboard-layout .jobs-table { width: 100%; min-width: 980px; table-layout: fixed; border-collapse: collapse; --bs-table-bg: transparent; --bs-table-hover-bg: transparent; --bs-table-striped-bg: transparent; }
+.dashboard-layout .jobs-table { width: 100%; min-width: 980px; table-layout: fixed; border-collapse: collapse; --bs-table-hover-bg: transparent; --bs-table-striped-bg: transparent; }
 .dashboard-layout .jobs-table thead th { position: sticky; top: 0; z-index: 1; padding: 10px 14px; background: var(--bs-secondary-bg, transparent); color: var(--faint); border-bottom: 1px solid var(--line); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; text-align: left; white-space: nowrap; }
 .dashboard-layout .jobs-table thead th.text-end { text-align: right; }
 .dashboard-layout .jobs-table th:nth-child(1) { width: 40px; }
@@ -92,10 +92,7 @@
 .dashboard-layout .exp:hover::before, .dashboard-layout .exp[aria-expanded="true"]::before { background: var(--inset); }
 .dashboard-layout .exp i { position: relative; font-size: 13px; }
 .dashboard-layout .tico { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; font-size: 15px; }
-.dashboard-layout .tico.previews { background: var(--t-previews-soft); color: var(--t-previews); }
-.dashboard-layout .tico.intro { background: var(--t-intro-soft); color: var(--t-intro); }
-.dashboard-layout .tico.loud { background: var(--t-loud-soft); color: var(--t-loud); }
-.dashboard-layout .tico.voice { background: var(--t-voice-soft); color: var(--t-voice); }
+.dashboard-layout .tico[data-kind] { background: var(--tk-soft); color: var(--tk); }
 .dashboard-layout .tico.bad { background: var(--bad-soft); color: var(--bad); }
 .dashboard-layout .queue-title-line { display: flex; align-items: baseline; gap: .25rem; min-width: 0; }
 .dashboard-layout .queue-job-title { font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--bs-emphasis-color); overflow-wrap: anywhere; }
@@ -161,7 +158,7 @@
 .dashboard-layout .job-expanded-content { max-width: none; padding: 16px 18px 14px 64px; font-size: 13px; }
 .dashboard-layout .queue-detail-grid { display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: flex-start; }
 @media (min-width: 1101px) {
-    .dashboard-layout .queue-detail-summary > .queue-results { flex: 1 1 min(300px, 100%); max-width: 300px; }
+    .dashboard-layout .queue-detail-summary > .queue-results { max-width: 300px; }
 }
 .dashboard-layout .queue-detail-summary { display: contents; }
 .dashboard-layout .queue-detail-summary > .job-detail-error, .dashboard-layout .queue-detail-summary > .job-current-activity { flex: 1 1 100%; }
@@ -171,7 +168,6 @@
 .dashboard-layout .job-current-activity .job-detail-heading { flex: none; }
 .dashboard-layout .queue-results:empty { display: none; }
 .dashboard-layout .job-detail-heading { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
-.dashboard-layout .job-detail-heading .text-body-secondary { letter-spacing: normal; }
 .dashboard-layout .job-detail-heading img { width: 16px; height: 16px; }
 .dashboard-layout .job-detail-error { padding: 10px 12px; border-radius: var(--radius-ctl); background: var(--bad-soft); border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent); }
 .dashboard-layout .job-detail-error .job-detail-heading { color: var(--bad); }
@@ -182,7 +178,7 @@
 .dashboard-layout .job-results { margin: 0; padding: 0; border: 0; }
 .dashboard-layout .job-results > .job-detail-heading + p { margin: 0 0 8px; color: var(--faint); font-size: 12px; }
 .dashboard-layout .job-server-grid { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
-.dashboard-layout .job-server-results .job-detail-heading { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; letter-spacing: normal; text-transform: none; color: var(--bs-body-color); }
+.dashboard-layout .job-server-results .job-detail-heading { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--bs-body-color); }
 .dashboard-layout .job-result-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .dashboard-layout .job-result-item { display: inline-flex; align-items: baseline; gap: 6px; padding: 2px 9px; border-radius: 6px; background: var(--inset); color: var(--muted); font-size: 12px; font-weight: 600; line-height: 1.6; }
 .dashboard-layout .job-result-item strong { font-weight: 600; }

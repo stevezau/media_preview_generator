@@ -296,6 +296,29 @@ def _node_tab(page: Page, tab: str) -> Locator:
     return pane
 
 
+class Held:
+    """Holds the first request matching ``method`` and ``suffix``; the rest go to the canned API."""
+
+    def __init__(self, page: Page, method: str, suffix: str) -> None:
+        self.route: Route | None = None
+
+        def handle(route: Route) -> None:
+            path = route.request.url.split("?")[0]
+            if self.route is None and route.request.method == method and path.endswith(suffix):
+                self.route = route
+            else:
+                route.fallback()
+
+        page.route("**/api/nodes**", handle)
+
+    def wait(self, page: Page) -> Route:
+        for _ in range(100):
+            if self.route:
+                return self.route
+            page.wait_for_timeout(50)
+        raise AssertionError("request never sent")
+
+
 @pytest.mark.e2e
 class TestSettingsSidebar:
     """The Nodes page is listed in Settings, so it keeps Settings' sidebar (and phone picker)."""
@@ -528,6 +551,15 @@ class TestNodeList:
         expect(authed_page.locator("#node-n-old .nd-status .pill:not(.nd-to-fix)")).to_have_text("✓ Ready")
         assert [path for method, path, _ in api.calls if method == "POST"] == ["/nodes/check"]
 
+    def test_check_now_that_fails_says_why(self, authed_page: Page, app_url: str) -> None:
+        _open_nodes(authed_page, app_url, _four_nodes())
+        authed_page.route("**/api/nodes/check", lambda r: _fulfill_json(r, {"error": "Busy"}, 500))
+
+        authed_page.locator("#nodesCheckNow").click()
+
+        expect(authed_page.locator("#toastTitle")).to_have_text("Couldn't check the nodes")
+        expect(authed_page.locator("#toastBody")).to_contain_text("Busy")
+
     def test_check_now_gives_focus_back_to_its_button_when_done(self, authed_page: Page, app_url: str) -> None:
         """Disabled while checking, the button dropped the focus to the page and never took it back."""
         api = _open_nodes(authed_page, app_url, _four_nodes())
@@ -555,6 +587,25 @@ class TestNodeList:
 
         expect(authed_page.locator("#node-n-off .nd-status")).to_contain_text("Check now checks it at once.")
         expect(authed_page.locator("#node-n-ok .nd-status")).not_to_contain_text("Check now")
+
+    def test_a_poll_under_way_does_not_undo_a_save(self, authed_page: Page, app_url: str) -> None:
+        page = authed_page
+        api = _open_nodes(page, app_url, _four_nodes())
+        _open_node(page, "n-tower")
+        held = Held(page, "GET", "/api/nodes")
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        route = held.wait(page)
+        old = {"nodes": [dict(n) for n in api.nodes], "app_version": APP_VERSION, "this_app": api.this_app}
+        _node_tab(page, "settings")
+        page.locator("#nodeSetName").fill("renamed")
+        with page.expect_response(lambda r: r.request.method == "PUT"):
+            page.locator("#nodeSettingsSave").click()
+        expect(page.locator("#node-n-tower .nd-name")).to_have_text("renamed")
+
+        _fulfill_json(route, old)
+
+        page.wait_for_timeout(400)
+        expect(page.locator("#node-n-tower .nd-name")).to_have_text("renamed", timeout=100)
 
     def test_list_is_polled(self, authed_page: Page, app_url: str) -> None:
         authed_page.clock.install()
@@ -872,6 +923,46 @@ class TestAddNode:
         page.locator("#addNodeNext").click()
         expect(page.locator("#addNodeStep2")).to_be_visible()
 
+    @pytest.mark.parametrize("close", ["finish_later", "escape"])
+    def test_finish_later_that_cannot_save_the_folders_says_so(
+        self, authed_page: Page, app_url: str, close: str
+    ) -> None:
+        page = authed_page
+        api = _open_nodes(page, app_url, [])
+        open_add_node(page)
+        self._to_step_2(page)
+        node = api.nodes[-1]
+        node["edit_tag"] = "changed-elsewhere"
+
+        if close == "escape":
+            page.keyboard.press("Escape")
+        else:
+            page.locator("#addNodeCancel").click()
+
+        expect(page.locator("#toastTitle")).to_contain_text(f"Couldn't save the folder mappings for {node['name']}")
+        expect(page.locator("#toastBody")).to_contain_text(
+            f"{CHANGED_ELSEWHERE.rstrip('.')}. The node is saved: add the folders on its Media tab."
+        )
+
+    def test_editing_the_address_drops_the_check_under_way(self, authed_page: Page, app_url: str) -> None:
+        page = authed_page
+        _open_nodes(page, app_url, [])
+        held = Held(page, "POST", "/nodes/probe")
+        open_add_node(page)
+        page.locator("#addNodeUrl").fill("http://nas.lan:9494")
+        page.locator("#addNodeKey").fill("k")
+        page.locator("#addNodeConnect").click()
+        route = held.wait(page)
+
+        page.locator("#addNodeUrl").fill("http://other.lan:9494")
+
+        expect(page.locator("#addNodeConnect")).to_be_enabled()
+        with page.expect_response(lambda r: r.url.endswith("/api/nodes/probe")):
+            _fulfill_json(route, {"ok": True, "info": _probe_info()})
+        page.wait_for_timeout(400)
+        expect(page.locator("#addNodeProbe")).to_be_hidden()
+        expect(page.locator("#addNodeNext")).to_be_hidden()
+
     def test_finish_later_keeps_the_rows_shown_in_step_2(self, authed_page: Page, app_url: str) -> None:
         page = authed_page
         api = _open_nodes(page, app_url, [])
@@ -994,7 +1085,7 @@ class TestAddNode:
         [
             (
                 "auth",
-                "Key refused. Copy the key again from the node's log (Docker) or node.json (Windows and macOS), or use the NODE_KEY (or AGENT_TOKEN) you set.",
+                "Key refused. Copy the key again from the node's log (Docker) or node.json (Windows and macOS, where the installer also prints it), or use the NODE_KEY (or AGENT_TOKEN) you set.",
             ),
             ("unreachable", "Nothing answered at this address. Check the address and port"),
             ("protocol", "not as a node this app can use. Update the node"),
@@ -1142,6 +1233,31 @@ class TestNodeDialog:
         expect(gpus).not_to_contain_text("Working")
         expect(authed_page.locator("#nodeRescanGpus")).to_be_disabled()
 
+    @pytest.mark.parametrize(
+        ("vulkan_ok", "shown"), [(True, True), (False, False)], ids=["vulkan-fine", "vulkan-already-says"]
+    )
+    def test_a_saved_nodes_gpu_says_when_credits_text_runs_on_the_cpu(
+        self, authed_page: Page, app_url: str, vulkan_ok: bool, shown: bool
+    ) -> None:
+        nodes = _four_nodes()
+        nodes[3].update(state="ready", reason="", last_seen=time.time() - 2)
+        nodes[3]["gpus"] = [
+            {
+                **nodes[3]["gpus"][0],
+                "vulkan": {"ok": vulkan_ok, "title": "", "why": "", "fix": ""},
+                "credit_text": {"on_gpu": False, "reason": "Text read on this GPU was not accurate"},
+            }
+        ]
+        _open_nodes(authed_page, app_url, nodes)
+        _open_node(authed_page, "n-old")
+
+        gpus = authed_page.locator("#nodeGpuList")
+        expect(gpus).to_contain_text("GTX 1650")
+        line = gpus.get_by_text("Credits text: CPU")
+        expect(line).to_have_count(1 if shown else 0)
+        if shown:
+            expect(gpus).to_contain_text("Text read on this GPU was not accurate")
+
     def test_rescan_is_ready_again_once_the_node_answers(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
         _open_node(authed_page, "n-old")
@@ -1168,6 +1284,44 @@ class TestNodeDialog:
         expect(link).to_be_focused()
         authed_page.keyboard.press("Escape")
         expect(authed_page.locator("#nodeModal")).to_be_hidden(timeout=5000)
+
+    @pytest.mark.parametrize(
+        ("status", "toast"),
+        [(404, "tower was removed"), (502, "tower didn't answer")],
+        ids=["removed", "unreachable"],
+    )
+    def test_a_late_rescan_answer_stays_out_of_the_next_nodes_dialog(
+        self, authed_page: Page, app_url: str, status: int, toast: str
+    ) -> None:
+        page = authed_page
+        _open_nodes(page, app_url, _four_nodes())
+        held = Held(page, "POST", "/n-tower/rescan-gpus")
+        _open_node(page, "n-tower")
+        page.locator("#nodeRescanGpus").click()
+        route = held.wait(page)
+        page.locator("#nodeModal .btn-close").first.click()
+        expect(page.locator("#nodeModal")).to_be_hidden()
+        _open_node(page, "n-nuc")
+
+        _fulfill_json(route, {"error": "tower didn't answer"}, status)
+
+        expect(page.locator("#toastBody")).to_contain_text(toast)
+        expect(page.locator("#nodeModal")).to_be_visible()
+        expect(page.locator("#nodeRescanResult")).to_have_text("")
+        expect(page.locator("#nodeRescanGpus")).to_be_enabled()
+
+    def test_a_shown_rescan_result_is_gone_on_the_next_node(self, authed_page: Page, app_url: str) -> None:
+        page = authed_page
+        _open_nodes(page, app_url, _four_nodes())
+        _open_node(page, "n-tower")
+        page.locator("#nodeRescanGpus").click()
+        expect(page.locator("#nodeRescanResult")).to_have_text("Found 1 working GPU")
+        page.locator("#nodeModal .btn-close").first.click()
+        expect(page.locator("#nodeModal")).to_be_hidden()
+
+        _open_node(page, "n-nuc")
+
+        expect(page.locator("#nodeRescanResult")).to_have_text("")
 
     def test_rescan_of_a_node_that_does_not_answer_says_so_in_red(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
@@ -1991,6 +2145,31 @@ class TestNodeDialog:
         expect(page.locator("#nodeMediaResult")).to_have_text("Saved")
         assert [body["edit_tag"] for body in api.bodies("PUT", "/nodes/n-tower")] == ["n-tower-1", "n-tower-2"]
 
+    def test_a_slow_save_does_not_touch_the_next_nodes_dialog(self, authed_page: Page, app_url: str) -> None:
+        page = authed_page
+        api = _open_nodes(page, app_url, _four_nodes())
+        held = Held(page, "POST", "/nodes/probe")
+        _open_node(page, "n-tower")
+        _node_tab(page, "settings")
+        page.locator("#nodeSetKey").fill("new-key")
+        page.locator("#nodeSettingsSave").click()
+        route = held.wait(page)
+        page.locator("#nodeModal .btn-close").first.click()
+        page.locator("#nodeDiscardConfirm").click()
+        expect(page.locator("#nodeModal")).to_be_hidden()
+        _open_node(page, "n-nuc")
+        _node_tab(page, "settings")
+        page.locator("#nodeSetKey").fill("typed-for-nuc")
+
+        with page.expect_response(lambda r: r.request.method == "PUT"):
+            _fulfill_json(route, {"ok": True, "info": _probe_info()})
+
+        assert api.bodies("PUT", "/nodes/n-tower")[0]["edit_tag"] == "n-tower-1"
+        page.wait_for_timeout(300)
+        expect(page.locator("#nodeSetKey")).to_have_value("typed-for-nuc")
+        expect(page.locator("#nodeSettingsResult")).to_have_text("")
+        expect(page.locator("#nodeSettingsSave")).to_be_enabled()
+
     def test_a_new_key_the_node_refuses_is_not_saved(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
         api.probe_answer = {"ok": False, "error": {"kind": "auth", "message": "The node refused this key."}}
@@ -2088,6 +2267,15 @@ class TestNodeDialog:
 
 @pytest.mark.e2e
 class TestNodesFailuresAndShortcuts:
+    def test_an_unreachable_app_says_what_to_do(self, authed_page: Page, app_url: str) -> None:
+        authed_page.route("**/api/nodes**", lambda r: r.abort())
+
+        authed_page.goto(f"{app_url}/nodes")
+
+        expect(authed_page.locator("#nodeList .alert-danger")).to_have_text(
+            "The app didn't answer. Check that it's running and that you can reach it."
+        )
+
     def test_a_first_load_that_fails_says_so(self, authed_page: Page, app_url: str) -> None:
         api = NodesApi(authed_page, _four_nodes())
         api.failures["list"] = (500, {})

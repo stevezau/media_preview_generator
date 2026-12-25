@@ -14,9 +14,9 @@
             <p class="page-subtitle mb-0">Live messages from this app. Filter by level, source or text.</p>
         </div>
         <div class="page-actions">
-            <button type="button" class="log-ibtn danger" id="logClearBtn" aria-label="Clear log buffer" title="Clear log buffer"><i class="bi bi-trash"></i></button>
-            <button type="button" class="log-ibtn" id="logCopyBtn" aria-label="Copy visible logs to clipboard" title="Copy visible logs to clipboard"><i class="bi bi-clipboard"></i></button>
-            <button type="button" class="log-ibtn" id="logDownloadBtn" aria-label="Download logs" title="Download logs"><i class="bi bi-download"></i></button>
+            <button type="button" class="ibtn danger" id="logClearBtn" aria-label="Clear log buffer" title="Clear log buffer"><i class="bi bi-trash"></i></button>
+            <button type="button" class="ibtn" id="logCopyBtn" aria-label="Copy visible logs to clipboard" title="Copy visible logs to clipboard"><i class="bi bi-clipboard"></i></button>
+            <button type="button" class="ibtn" id="logDownloadBtn" aria-label="Download logs" title="Download logs"><i class="bi bi-download"></i></button>
         </div>
     </header>
     <section class="log-toolbar card" aria-label="Log filters">
@@ -51,9 +51,9 @@
 
         <!-- Right-side status group: app log level, visible-line count and one live/connection pill. -->
         <div class="log-status">
-            <span id="serverLevelBadge" class="log-pill" title="App log level (change in Settings)">…</span>
+            <span id="serverLevelBadge" class="pill" title="App log level (change in Settings)">…</span>
             <span id="logCount" class="log-count">0 lines</span>
-            <span class="log-pill warn" id="logConnPill">
+            <span class="pill warn" id="logConnPill">
                 <span id="liveIndicator">Connecting</span>
                 <span id="logConnStatus" class="visually-hidden">connecting...</span>
             </span>
@@ -179,7 +179,7 @@
     let newWhileAway = 0;   // live messages that arrived while not following
     let regexMode = false;
     let currentLevel = 'INFO';
-    let serverLevel = 'INFO';
+    let serverLevel = null;   // the app's log level; null while the settings can't be read
     let socket = null;
     let oldestTs = '';
     let hasMore = false;
@@ -191,15 +191,6 @@
     let historyLoad = null;
     let newestTs = '';
     let linkState = 'Connecting';
-
-    const LEVEL_CLASS = {
-        DEBUG: 'log-level-debug',
-        INFO: 'log-level-info',
-        SUCCESS: 'log-level-info',
-        WARNING: 'log-level-warning',
-        ERROR: 'log-level-error',
-        CRITICAL: 'log-level-critical',
-    };
 
     const LEVEL_RANK = { DEBUG: 0, INFO: 1, WARNING: 2, ERROR: 3, CRITICAL: 4 };
 
@@ -227,8 +218,8 @@
                 }
             }
         } catch {}
-        applyServerLevel('INFO');
-        return 'INFO';
+        serverLevelBadge.innerHTML = '<i class="bi bi-sliders"></i>App log level: unknown';
+        return null;
     }
 
     // --- Smart level default ---
@@ -247,15 +238,15 @@
     }
 
     async function resolveDefaultLevel() {
-        const serverLevel = await fetchServerLevel();
+        const level = await fetchServerLevel();
         const stored = storageGet(LS_KEY);
-        const storedFor = storageGet(LS_KEY + '_server');
-        if (stored && storedFor === serverLevel && ['DEBUG','INFO','WARNING','ERROR'].includes(stored)) {
-            return stored;
-        }
+        const usable = ['DEBUG','INFO','WARNING','ERROR'].includes(stored);
+        // Without the app's level there is nothing to compare the choice against, so it is kept as it is.
+        if (!level) return usable ? stored : 'INFO';
+        if (usable && storageGet(LS_KEY + '_server') === level) return stored;
         storageRemove(LS_KEY);
         storageRemove(LS_KEY + '_server');
-        return serverLevel;
+        return level;
     }
 
     function setLevelUI(level) {
@@ -321,7 +312,7 @@
     function buildLogLine(data) {
         const level = data.level || 'INFO';
         const span = document.createElement('span');
-        span.className = 'log-line ' + (LEVEL_CLASS[level] || '');
+        span.className = 'log-line ' + (LOG_LEVEL_CLASS[level] || '');
         span.dataset.source = data.mod || '';
         span.dataset.ts = data.ts || '';
         span.dataset.key = lineKey(data);
@@ -493,8 +484,7 @@
             suppressScroll = Date.now() + 300;
             container.scrollTop += container.scrollHeight - scrollBefore;
         }
-        // An answer without lines has nothing further to give, whatever it says about more.
-        if (!data.error) hasMore = data.lines.length > 0 && data.has_more;
+        if (!data.error) hasMore = data.has_more;
 
         loadOlderBtn.style.display = hasMore ? 'block' : 'none';
         oldestNote.hidden = hasMore || !!data.error;
@@ -514,7 +504,7 @@
 
         socket.on('connect', async () => {
             connBadge.textContent = 'connected';
-            connPill.className = 'log-pill ok';
+            connPill.className = 'pill ok';
             drawLiveState();
             socket.emit('set_level', { level: currentLevel });
             await historyLoad;
@@ -524,14 +514,14 @@
 
         socket.on('disconnect', () => {
             connBadge.textContent = 'disconnected';
-            connPill.className = 'log-pill bad';
+            connPill.className = 'pill bad';
             linkState = 'Reconnecting';
             drawLiveState();
         });
 
         socket.on('connect_error', () => {
             connBadge.textContent = 'error';
-            connPill.className = 'log-pill bad';
+            connPill.className = 'pill bad';
             linkState = 'Waiting for connection';
             drawLiveState();
         });
@@ -615,7 +605,7 @@
             const level = btn.dataset.level;
             setLevelUI(level);
             storageSet(LS_KEY, level);
-            storageSet(LS_KEY + '_server', serverLevel);
+            if (serverLevel) storageSet(LS_KEY + '_server', serverLevel);
             if (socket && socket.connected) {
                 socket.emit('set_level', { level: level });
             }
@@ -669,20 +659,7 @@
         const text = visibleLogText();
 
         const wrapped = '```\n' + text + '\n```';
-        try {
-            await navigator.clipboard.writeText(wrapped);
-            markCopied();
-        } catch {
-            const ta = document.createElement('textarea');
-            ta.value = wrapped;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            ta.remove();
-            markCopied();
-        }
+        if (await copyToClipboard(wrapped, 'Logs copied to clipboard.')) markCopied();
     });
 
     // --- Boot ---

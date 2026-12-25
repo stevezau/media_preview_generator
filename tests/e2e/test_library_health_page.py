@@ -434,3 +434,31 @@ class TestLibraryHealthPage:
 
         expect(authed_page.locator("#toastNotification")).to_contain_text("Job started")
         assert bodies == [{"server_id": "e2e-plex", "library_id": "1"}]
+
+
+@pytest.mark.e2e
+def test_a_running_check_updates_in_place_and_is_announced_once(authed_page: Page, app_url: str) -> None:
+    payload = {
+        "running": {"kind": "check", "server_name": "Home", "done": 1, "total": 10},
+        "servers": [],
+        "servers_configured": 1,
+    }
+    authed_page.route("**/api/library-health", lambda route: route.fulfill(json=payload))
+    authed_page.goto(f"{app_url}/library-health")
+    label = authed_page.locator("#lhProgress .lh-progress-label")
+    status = authed_page.locator("#lhStatus")
+    expect(label).to_have_text("Home: Checking · 1 of 10")
+    expect(status).to_have_text("Checking Home")
+    cancel = authed_page.locator("#lhProgress [data-action='cancel']")
+    cancel.focus()
+
+    payload["running"]["done"] = 2
+
+    expect(label).to_have_text("Home: Checking · 2 of 10")
+    expect(cancel).to_be_focused()
+    expect(status).to_have_text("Checking Home")
+
+    payload["running"] = None
+
+    expect(status).to_have_text("Check finished")
+    expect(authed_page.locator("#lhProgress .lh-progress")).to_have_count(0)

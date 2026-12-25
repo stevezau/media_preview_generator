@@ -197,3 +197,161 @@ class TestConfigHealthBanner:
         authed_page.evaluate("() => checkConfigHealth()")
 
         expect(advisory).to_have_text("An advisory.")
+
+
+_ADD_BUTTON = """([variant, disabled]) => {
+    const button = document.createElement('button');
+    button.id = 'probeButton';
+    button.className = `btn ${variant}`;
+    button.textContent = 'Probe button';
+    button.disabled = disabled;
+    button.style.transition = 'none';
+    document.getElementById('main-content').prepend(button);
+}"""
+
+
+@pytest.mark.e2e
+class TestAmberButtons:
+    """Bootstrap's :disabled and :active rules read --bs-btn-*; anything recoloured another way turns blue there."""
+
+    @pytest.mark.parametrize("variant", ["btn-primary", "btn-outline-primary", "btn-warning"])
+    def test_button_keeps_its_own_colours_when_disabled(self, authed_page: Page, app_url: str, variant: str) -> None:
+        authed_page.goto(f"{app_url}/logs", wait_until="domcontentloaded")
+        probe = authed_page.locator("#probeButton")
+        read = "el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).borderTopColor]"
+        authed_page.evaluate(_ADD_BUTTON, [variant, False])
+        enabled = probe.evaluate(read)
+        probe.evaluate("el => { el.disabled = true; }")
+        assert probe.evaluate(read) == enabled
+
+    @pytest.mark.parametrize("variant", ["btn-primary", "btn-warning"])
+    def test_button_stays_amber_while_it_is_pressed(self, authed_page: Page, app_url: str, variant: str) -> None:
+        authed_page.goto(f"{app_url}/logs", wait_until="domcontentloaded")
+        authed_page.evaluate(_ADD_BUTTON, [variant, False])
+        authed_page.locator("#probeButton").hover()
+        authed_page.mouse.down()
+        red, green, blue = authed_page.locator("#probeButton").evaluate(
+            "el => getComputedStyle(el).backgroundColor.match(/\\d+/g).slice(0, 3).map(Number)"
+        )
+        authed_page.mouse.up()
+        assert red > 150 and blue < 60 and red > green, (red, green, blue)
+
+
+# Puts a button of the page's own kind into the page, so no dialog or wizard step has to be opened to reach one.
+_PROBE_FILL = """([classes, wrapper, theme]) => {
+    document.documentElement.setAttribute('data-bs-theme', theme);
+    const host = document.body.appendChild(document.createElement('div'));
+    host.className = wrapper;
+    const button = host.appendChild(document.createElement('button'));
+    button.type = 'button';
+    button.className = classes;
+    button.style.transition = 'none';
+    const fill = getComputedStyle(button).backgroundColor;
+    button.disabled = true;
+    const disabled = getComputedStyle(button).backgroundColor;
+    host.remove();
+    return [fill, disabled];
+}"""
+
+
+@pytest.mark.e2e
+class TestOnePrimaryFill:
+    @pytest.mark.parametrize("theme", ["dark", "light"])
+    @pytest.mark.parametrize(
+        ("path", "classes", "wrapper"),
+        [("/settings", "btn btn-primary", "settings-page"), ("/inspector", "btn insp-btn-primary", "insp")],
+    )
+    def test_a_page_primary_button_has_the_shared_fill(
+        self, authed_page: Page, app_url: str, theme: str, path: str, classes: str, wrapper: str
+    ) -> None:
+        authed_page.goto(f"{app_url}/servers", wait_until="domcontentloaded")
+        shared, shared_disabled = authed_page.evaluate(_PROBE_FILL, ["btn btn-primary", "", theme])
+        authed_page.goto(f"{app_url}{path}", wait_until="domcontentloaded")
+
+        fill, disabled = authed_page.evaluate(_PROBE_FILL, [classes, wrapper, theme])
+
+        assert fill == shared
+        assert "rgb(13, 110, 253)" not in (disabled, shared_disabled)
+
+    @pytest.mark.parametrize("theme", ["dark", "light"])
+    def test_plex_sign_in_button_has_the_shared_fill(self, wizard_page: Page, app_url_wizard: str, theme: str) -> None:
+        wizard_page.goto(f"{app_url_wizard}/setup", wait_until="domcontentloaded")
+        shared, _ = wizard_page.evaluate(_PROBE_FILL, ["btn btn-primary", "", theme])
+
+        fill, _ = wizard_page.evaluate(_PROBE_FILL, ["btn plex-sign-in-btn", "", theme])
+
+        assert fill == shared
+
+
+@pytest.mark.e2e
+class TestTableFills:
+    def test_scrolled_files_header_hides_the_rows_under_it(self, dashboard: Callable[..., Page]) -> None:
+        page = dashboard(_jobs())
+        header = page.locator("#fileResultsTable thead th").first
+        row = page.evaluate(
+            """() => {
+                const body = document.querySelector('#fileResultsTable tbody');
+                body.innerHTML = '<tr><td>one</td></tr>';
+                return getComputedStyle(body.querySelector('td')).backgroundColor;
+            }"""
+        )
+        assert row == "rgba(0, 0, 0, 0)", "a cell paints the page colour over the dialog"
+        fill = header.evaluate("el => getComputedStyle(el).backgroundColor")
+        assert fill.startswith("rgb("), f"the sticky header is see-through: {fill}"
+
+
+_PANE_CONTRAST = """() => {
+    const pane = document.getElementById('logsContent');
+    pane.innerHTML = 'Traceback line\\n' + ['debug', 'info', 'warning', 'error', 'critical']
+        .map((level) => `<span class="log-line log-level-${level}">${level}</span>`).join('')
+        + '<span class="text-muted">Loading</span><span class="text-danger">Failed</span>';
+    const luminance = (rgb) => rgb.match(/\\d+/g).slice(0, 3).map(Number).map((c) => c / 255)
+        .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+    const fill = luminance(getComputedStyle(pane).backgroundColor);
+    const buttons = [...document.querySelectorAll('#logsModal .log-nav-btn')];
+    return [pane, ...pane.children, ...buttons].map((el) => {
+        const text = luminance(getComputedStyle(el).color);
+        return [el.className, (Math.max(text, fill) + 0.05) / (Math.min(text, fill) + 0.05)];
+    });
+}"""
+
+
+@pytest.mark.e2e
+class TestJobLogPalette:
+    @pytest.mark.parametrize("theme", ["dark", "light"])
+    def test_every_line_in_the_job_log_pane_is_readable(self, dashboard: Callable[..., Page], theme: str) -> None:
+        page = dashboard(_jobs())
+        page.evaluate("theme => document.documentElement.setAttribute('data-bs-theme', theme)", theme)
+        measured = page.evaluate(_PANE_CONTRAST)
+        assert len(measured) == 10
+        assert [(name, round(ratio, 2)) for name, ratio in measured if ratio < 4.5] == []
+
+
+@pytest.mark.e2e
+class TestSharedControlTokens:
+    def test_settings_input_and_toast_use_the_tokens_when_dark(self, authed_page: Page, app_url: str) -> None:
+        authed_page.goto(f"{app_url}/settings", wait_until="load")
+        authed_page.evaluate("document.documentElement.setAttribute('data-bs-theme', 'dark')")
+        measured = authed_page.evaluate(
+            """() => {
+                const token = (name, property) => {
+                    const probe = document.body.appendChild(document.createElement('div'));
+                    probe.style[property] = `var(${name})`;
+                    const value = getComputedStyle(probe)[property];
+                    probe.remove();
+                    return value;
+                };
+                const input = document.querySelector('.settings-page input.form-control');
+                input.style.transition = 'none';
+                const toast = document.body.appendChild(document.createElement('div'));
+                toast.className = 'toast show border border-success';
+                return {
+                    fill: [getComputedStyle(input).backgroundColor, token('--inset', 'color')],
+                    border: [getComputedStyle(input).borderTopColor, token('--line-strong', 'color')],
+                    toast: [getComputedStyle(toast).borderTopColor, token('--bs-success', 'color')],
+                };
+            }"""
+        )
+        for name, (actual, wanted) in measured.items():
+            assert actual == wanted, name

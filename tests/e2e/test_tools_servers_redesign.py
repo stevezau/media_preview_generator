@@ -98,7 +98,7 @@ class TestServersCards:
 
 STATUS_PILLS = {
     "triggered": ("ok", "check-circle-fill"),
-    "queued": ("warn", "hourglass-split"),
+    "queued": ("", "plus-circle"),
     "ignored": ("", "dash-circle"),
     "disabled": ("", "dash-circle"),
     "ignored_no_path": ("bad", "exclamation-triangle-fill"),
@@ -162,14 +162,17 @@ class TestWebhookActivity:
         )
         assert len(xs) == 2
         assert xs[0] == xs[1]
-        expect(authed_page.locator("#historyBody .wh-ibtn")).to_have_count(1)
+        expect(authed_page.locator("#historyBody .ibtn")).to_have_count(1)
 
-    def test_queued_row_is_faded_when_event_is_queued(self, authed_page: Page, app_url: str) -> None:
+    def test_rows_name_what_happened_when_a_webhook_creates_and_starts_a_job(
+        self, authed_page: Page, app_url: str
+    ) -> None:
         _history(authed_page, ["queued", "triggered"])
         authed_page.goto(f"{app_url}/webhook-activity")
 
-        expect(authed_page.locator("#historyBody tr.faded")).to_have_count(1)
-        expect(authed_page.locator("#historyBody tr.faded")).to_contain_text("Pending")
+        expect(authed_page.locator("#historyBody .status-badge.queued")).to_have_text("Job created")
+        expect(authed_page.locator("#historyBody .status-badge.triggered")).to_have_text("Job started")
+        expect(authed_page.locator("#historyBody tr.faded")).to_have_count(0)
 
     def test_file_toggle_expands_when_title_line_clicked(self, authed_page: Page, app_url: str) -> None:
         _history(authed_page, ["triggered"], files=True)

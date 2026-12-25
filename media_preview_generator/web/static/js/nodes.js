@@ -784,7 +784,7 @@
         const kind = (error && error.kind) || '';
         switch (kind) {
             case 'auth':
-                return "Key refused. Copy the key again from the node's log (Docker) or node.json (Windows and macOS), or use the NODE_KEY (or AGENT_TOKEN) you set.";
+                return "Key refused. Copy the key again from the node's log (Docker) or node.json (Windows and macOS, where the installer also prints it), or use the NODE_KEY (or AGENT_TOKEN) you set.";
             case 'unreachable':
                 // What to check, worded by the app by why nothing answered: the node's card says the same.
                 return error.advice || error.message || CONNECT_FAILED;
@@ -1147,6 +1147,15 @@
         return `<div class="markers-kv-label">${esc(label)}</div><div>${valueHtml}</div>`;
     }
 
+    // A node says where credits text detection runs once it has run a credits task. A GPU without Vulkan already has
+    // that line, so this one is for a GPU that has Vulkan and still reads on the CPU.
+    function creditTextOnCpuLine(gpu) {
+        const credit = gpu.credit_text;
+        if (!credit || credit.on_gpu || (gpu.vulkan && !gpu.vulkan.ok)) return '';
+        return '<div class="w-100"><div class="vk-line"><span class="vk-bad" aria-hidden="true">✕</span> Credits text: CPU '
+            + `<span class="vk-detail">${esc(credit.reason || '')}</span></div></div>`;
+    }
+
     function renderOverview(node) {
         const [tone, text] = stateOf(node);
         const cpu = node.cpu || {};
@@ -1199,6 +1208,7 @@
                     + (current ? status : '')
                     + (current && gpu.error ? `<span class="nd-faint">${esc(gpu.error)}</span>` : '')
                     + (current && gpu.vulkan ? `<div class="w-100">${window.MPGShared.vulkanLine(gpu.vulkan)}</div>` : '')
+                    + (current ? creditTextOnCpuLine(gpu) : '')
                     + '</div>';
             }).join('')
             : `<div class="sm-hint">No GPU found.${GIVES_WORKERS.includes(node.state) ? ' CPU work still runs on this node.' : ''}</div>`);

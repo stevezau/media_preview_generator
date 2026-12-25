@@ -17,7 +17,7 @@
             </p>
         </div>
         <div class="page-actions">
-            <button class="wh-ibtn" type="button" id="historyRefresh" onclick="loadHistory()" aria-label="Refresh" title="Refresh"><i class="bi bi-arrow-clockwise"></i></button>
+            <button class="ibtn" type="button" id="historyRefresh" onclick="loadHistory()" aria-label="Refresh" title="Refresh"><i class="bi bi-arrow-clockwise"></i></button>
             <button class="btn btn-sm wh-danger" type="button" onclick="clearHistory()"><i class="bi bi-trash me-1"></i>Clear</button>
         </div>
     </header>
@@ -85,7 +85,7 @@
                     <option value="50">50</option>
                 </select>
                 <span class="wh-info" id="historyPaginationInfo"></span>
-                <nav aria-label="Webhook history pagination" class="ms-auto">
+                <nav aria-label="Webhook activity pagination" class="ms-auto">
                     <ul class="pagination pagination-sm mb-0" id="historyPaginationControls"></ul>
                 </nav>
             </div>
@@ -96,9 +96,8 @@
 
 {% block scripts %}
 <script>
-// Webhook activity history viewer. Relocated verbatim from the Automation
-// page's Triggers tab; relies on the global helpers from app.js (apiGet,
-// apiDelete, escapeHtml, showToast, appConfirm).
+// Webhook activity history viewer; relies on the global helpers from app.js (apiGet, apiDelete, escapeHtml,
+// showToast, appConfirm).
 let allHistoryEvents = [];
 let filteredHistoryEvents = [];
 let historyPage = 1;
@@ -171,9 +170,10 @@ function historyServerChoice(evt) {
     return historyServerName(evt) || 'Not recorded';
 }
 
+// Each row is something that happened, so the words name the event, not a job's present state.
 const HISTORY_STATUS_LABELS = {
-    triggered: 'Triggered',
-    queued: 'Pending',
+    triggered: 'Job started',
+    queued: 'Job created',
     deduped: 'Duplicate',
     ignored: 'Ignored',
     ignored_no_path: 'No file path',
@@ -185,7 +185,7 @@ const HISTORY_STATUS_LABELS = {
 // Tone and icon carry the state; the word stays so the pills are readable without colour.
 const HISTORY_STATUS_PILLS = {
     triggered: ['ok', 'check-circle-fill'],
-    queued: ['warn', 'hourglass-split'],
+    queued: ['', 'plus-circle'],
     deduped: ['', 'copy'],
     ignored: ['', 'dash-circle'],
     disabled: ['', 'dash-circle'],
@@ -302,7 +302,7 @@ function renderHistoryPage() {
         // The expander sits in a fixed-width slot (empty when there is nothing to expand) so every title starts at
         // the same x.
         const expander = hasFiles
-            ? '<button type="button" class="wh-ibtn wh-exp" id="history-files-toggle-' + idx + '" onclick="toggleHistoryFiles(' + idx + '); event.stopPropagation();" aria-expanded="false" aria-controls="history-detail-' + idx + '" aria-label="Show files" title="Show files"><i class="bi bi-chevron-down"></i></button>'
+            ? '<button type="button" class="ibtn wh-exp" id="history-files-toggle-' + idx + '" onclick="toggleHistoryFiles(' + idx + '); event.stopPropagation();" aria-expanded="false" aria-controls="history-detail-' + idx + '" aria-label="Show files" title="Show files"><i class="bi bi-chevron-down"></i></button>'
             : '';
         const titleCell = '<div class="wh-title' + (hasFiles ? ' has-files' : '') + '"' + (hasFiles ? ' onclick="toggleHistoryFiles(' + idx + ')"' : '') + '>' +
             '<span class="wh-exp-slot">' + expander + '</span><span class="wh-name">' + escapeHtml(evt.title || '-') + '</span></div>';
@@ -312,9 +312,7 @@ function renderHistoryPage() {
         const serverCell = serverName && serverName.toLowerCase() !== sourceName.toLowerCase()
             ? '<span class="pill">' + escapeHtml(serverName) + '</span>' : '';
 
-        // A file in a debounce batch logs a queued row and later a triggered one; fading the first stops the pair
-        // reading as a duplicate.
-        tr.className = 'wh-row' + (evt.status === 'queued' ? ' faded' : '');
+        tr.className = 'wh-row';
         tr.innerHTML =
             '<td class="wh-time">' + formatRelativeTime(evt.timestamp) + '</td>' +
             '<td class="wh-src">' + sourceBadge + '</td>' +
@@ -362,38 +360,7 @@ function renderHistoryPagination() {
     const end = Math.min(historyPage * historyPerPage, total);
     info.textContent = 'Showing ' + start + ' to ' + end + ' of ' + total;
 
-    var html = '';
-    html += '<li class="page-item ' + (historyPage <= 1 ? 'disabled' : '') + '">' +
-        '<a class="page-link" href="#" onclick="goToHistoryPage(' + (historyPage - 1) + '); return false;" aria-label="Previous">&lsaquo;</a></li>';
-
-    var maxVisible = 5;
-    var rangeStart = Math.max(1, historyPage - Math.floor(maxVisible / 2));
-    var rangeEnd = Math.min(totalPages, rangeStart + maxVisible - 1);
-    if (rangeEnd - rangeStart + 1 < maxVisible) {
-        rangeStart = Math.max(1, rangeEnd - maxVisible + 1);
-    }
-
-    if (rangeStart > 1) {
-        html += '<li class="page-item"><a class="page-link" href="#" onclick="goToHistoryPage(1); return false;">1</a></li>';
-        if (rangeStart > 2) {
-            html += '<li class="page-item disabled"><span class="page-link">&hellip;</span></li>';
-        }
-    }
-    for (var p = rangeStart; p <= rangeEnd; p++) {
-        html += '<li class="page-item ' + (p === historyPage ? 'active' : '') + '">' +
-            '<a class="page-link" href="#" onclick="goToHistoryPage(' + p + '); return false;">' + p + '</a></li>';
-    }
-    if (rangeEnd < totalPages) {
-        if (rangeEnd < totalPages - 1) {
-            html += '<li class="page-item disabled"><span class="page-link">&hellip;</span></li>';
-        }
-        html += '<li class="page-item"><a class="page-link" href="#" onclick="goToHistoryPage(' + totalPages + '); return false;">' + totalPages + '</a></li>';
-    }
-
-    html += '<li class="page-item ' + (historyPage >= totalPages ? 'disabled' : '') + '">' +
-        '<a class="page-link" href="#" onclick="goToHistoryPage(' + (historyPage + 1) + '); return false;" aria-label="Next">&rsaquo;</a></li>';
-
-    controls.innerHTML = html;
+    renderPager(controls, historyPage, totalPages, goToHistoryPage);
 }
 
 function goToHistoryPage(page) {
@@ -426,7 +393,7 @@ function toggleHistoryFiles(index) {
 }
 
 async function clearHistory() {
-    if (!await window.appConfirm('Clear the entire webhook activity log? This cannot be undone.', { title: 'Clear webhook history', confirmText: 'Clear' })) return;
+    if (!await window.appConfirm('Clear all webhook activity? This cannot be undone.', { title: 'Clear webhook activity', confirmText: 'Clear' })) return;
     try {
         await apiDelete('/api/webhooks/history');
         loadHistory();

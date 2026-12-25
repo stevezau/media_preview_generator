@@ -91,7 +91,7 @@ def test_picker_lists_this_app_first_then_each_node_with_its_state(
     expect(row.locator(".node-chip")).to_have_text("tower")
     expect(row.locator("[data-node-zero]")).to_have_count(0)
     expect(row).to_contain_text("Loudness removed: it runs on CPU only.")
-    page.locator('[data-member="m-cpu"] [data-kind="previews"]').click()
+    page.locator('[data-member="m-cpu"] .jchip[data-kind="previews"]').click()
     page.locator("#workerGroupEditorApply").click()
     expect(page.locator("#workerGroupMessage")).to_contain_text("saved")
     member = group_api["writes"][-1]["body"]["groups"][0]["members"][0]
@@ -437,7 +437,7 @@ def test_a_member_switched_from_a_gpu_back_to_a_cpu_runs_loudness_again(
     page.locator('[data-member="m-cpu"] [data-pick]').select_option("node:tower:cpu")
     row = page.locator('[data-member="m-cpu"]')
     expect(row).to_contain_text("Loudness added, as the group runs it.")
-    expect(row.locator('[data-kind="loudness"]')).to_have_attribute("aria-pressed", "true")
+    expect(row.locator('.jchip[data-kind="loudness"]')).to_have_attribute("aria-pressed", "true")
 
 
 LOCAL_WORKER = {

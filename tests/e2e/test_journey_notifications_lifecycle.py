@@ -43,6 +43,23 @@ def _entry(page: Page, notification_id: str) -> Locator:
 
 
 @pytest.mark.e2e
+def test_an_unchanged_list_is_not_redrawn(authed_page: Page, app_url: str) -> None:
+    # A redraw closes an open "Show details" and drops the keyboard focus, so a poll with nothing new leaves the cards.
+    card = {"id": "x", "title": "Card", "body_html": "<p>more</p>", "dismissable": True}
+    authed_page.route("**/api/system/notifications", lambda route: route.fulfill(json={"notifications": [card]}))
+    authed_page.goto(f"{app_url}/logs")
+    authed_page.locator("#notificationList .notification-entry").wait_for(state="attached")
+    authed_page.evaluate("document.querySelector('.notification-entry').dataset.kept = '1'")
+    kept = "document.querySelector('.notification-entry').dataset.kept || ''"
+
+    authed_page.evaluate("loadNotifications()")
+    assert authed_page.evaluate(kept) == "1"
+
+    authed_page.evaluate("reloadNotifications()")
+    assert authed_page.evaluate(kept) == ""
+
+
+@pytest.mark.e2e
 @pytest.mark.parametrize(
     "shared_backend_app",
     [_SEEDED_OVERRIDES],

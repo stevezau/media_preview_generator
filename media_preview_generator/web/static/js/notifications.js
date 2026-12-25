@@ -25,7 +25,6 @@ function reloadNotifications() {
 
 function loadNotifications() {
     var list = document.getElementById('notificationList');
-    var empty = document.getElementById('notificationEmpty');
     var badge = document.getElementById('notificationBellBadge');
     if (!list || !badge) return;
 
@@ -34,9 +33,6 @@ function loadNotifications() {
             // Signed out (the setup page opened while signed out, or a session that ended while this page polls): nothing to show.
             if (r.status === 401) return null;
             if (!r.ok) throw new Error('This app answered with an error (HTTP ' + r.status + ').');
-            // Before setup is finished the API answers with the setup page (a redirect to HTML): nothing to show.
-            var type = r.headers.get('content-type') || '';
-            if (r.redirected || type.indexOf('application/json') === -1) return null;
             return r.json();
         })
         .then(function (data) {
@@ -89,15 +85,13 @@ function renderNotifications(notifications) {
     if (badge) {
         // The pill is 16px wide: past 9 it reads "9+" and the full count stays in the tooltip.
         badge.textContent = notifications.length > 9 ? '9+' : String(notifications.length);
-        badge.title = notifications.length + ' unread notifications';
+        badge.title = countNoun(notifications.length, 'unread notification');
         badge.classList.remove('d-none');
     }
     // Mobile-collapsed label includes the count so users see "Notifications (3)"
     // at a glance without expanding the dropdown.
     if (mobileLabel) {
-        mobileLabel.textContent = notifications.length === 1
-            ? '1 notification'
-            : notifications.length + ' notifications';
+        mobileLabel.textContent = countNoun(notifications.length, 'notification');
     }
 
     notifications.forEach(function (notif) {

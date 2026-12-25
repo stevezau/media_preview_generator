@@ -37,7 +37,7 @@
             <div class="insp-hint" id="inspHint">Results appear as you type. A path starting with / opens that file directly.</div>
         </div>
 
-        <div id="inspResults" class="insp-results" hidden aria-live="polite"></div>
+        <div id="inspResults" class="insp-results" hidden></div>
 
         <div id="inspEmpty" class="insp-card insp-empty">
             <div class="insp-empty-tile"><i class="bi bi-film" aria-hidden="true"></i></div>
@@ -69,7 +69,8 @@
         </div>
     </nav>
 
-    <section id="inspFile" class="insp-file" hidden aria-live="polite"></section>
+    <section id="inspFile" class="insp-file" hidden></section>
+    <div id="inspStatus" class="visually-hidden" role="status"></div>
 </div>
 {% endblock %}
 

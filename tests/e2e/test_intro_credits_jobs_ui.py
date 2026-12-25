@@ -110,6 +110,26 @@ def test_a_running_first_retry_is_the_second_attempt(dashboard):
     expect(page.locator("#attemptsHint")).to_have_text("Attempt 2/6 running")
 
 
+@pytest.mark.parametrize("kind", ["intro_credits", "loudness", "voice"])
+def test_retry_chip_in_job_details_has_no_preview_help_for_a_kind_with_its_own_runner(dashboard, kind):
+    chain = _job(
+        f"retry-chip-{kind}",
+        kind=kind,
+        status="pending",
+        config={"is_retry_chain": True, "retry_attempt": 1, "retry_max_attempts": 3, "max_retries": 3},
+        progress={"retry_eta": (datetime.now(UTC) + timedelta(seconds=80)).isoformat()},
+    )
+    page = dashboard([chain])
+    expect(page.locator(f"#job-row-{chain['id']}")).to_be_visible()
+
+    page.evaluate("id => _renderChainStateChip(id)", chain["id"])
+
+    chip = page.locator("#attemptsHint")
+    expect(chip).to_contain_text("retry 1 of 3")
+    expect(chip.locator("[data-explain-template]")).to_have_count(0)
+    expect(chip).to_have_attribute("title", re.compile(r"^Checks "))
+
+
 @pytest.mark.e2e
 def test_loudness_waiting_tips_do_not_promise_another_attempt(dashboard):
     # A historical result must not promise a retry after the job has exhausted its attempts.
@@ -180,9 +200,7 @@ class TestStartJobModalIntroCredits:
         expect(page.locator("#jobMarkersForce")).not_to_be_checked()
         expect(page.locator("#jobPriority")).to_have_value("3")
         tip = page.locator("#jobKindMarkersInfo.info-icon")
-        assert _tooltip(tip) == (
-            "Finds Intro & Credits markers for the chosen libraries and sends them to your servers. Click for more."
-        )
+        assert _tooltip(tip) == ("About Intro & Credits jobs. Click for more.")
         detail = page.locator("#infoJobKindMarkersTpl").evaluate("tpl => tpl.content.textContent")
         assert (
             "Runs at Low priority by default (change it under Priority) on worker groups that allow Intro & Credits."

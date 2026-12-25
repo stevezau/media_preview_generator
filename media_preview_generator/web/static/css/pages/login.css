@@ -141,7 +141,7 @@ html[data-bs-theme="light"] body { background: #e4e7eb; }
     margin: 0;
     padding: 0.6rem 0.75rem;
     border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: var(--inset);
     color: var(--bs-body-color);
     font-family: var(--mono);

@@ -112,7 +112,7 @@ body:has(.setup-container) > .navbar { display: none; }
 .progress-step.completed .step-number::before {
     content: "\f633";
     font-family: "bootstrap-icons";
-    font-size: 0.9rem;
+    font-size: 0.875rem;
     line-height: 1;
 }
 
@@ -162,13 +162,6 @@ body:has(.setup-container) > .navbar { display: none; }
 .setup-step[data-step="1"] .setup-card-footer { justify-content: flex-end; }
 
 .setup-card label.form-label { font-size: 0.8125rem; font-weight: 600; }
-/* A disabled Next must look unavailable rather than a dimmer blue. */
-.setup-card .btn-primary:disabled {
-    background: var(--inset);
-    border-color: var(--line);
-    color: var(--faint);
-    opacity: 1;
-}
 
 /* Groups */
 .setup-group {
@@ -193,7 +186,7 @@ body:has(.setup-container) > .navbar { display: none; }
     padding: 0.6rem 0.75rem;
     margin-bottom: 0.75rem;
     border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background: var(--inset);
     color: var(--muted);
     font-size: 0.8125rem;
@@ -211,7 +204,7 @@ body:has(.setup-container) > .navbar { display: none; }
     gap: 10px;
     padding: 1.25rem 0.75rem 1.1rem;
     border: 1px solid var(--line);
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius-card);
     background: var(--inset);
     color: var(--bs-body-color);
     text-align: center;
@@ -234,15 +227,15 @@ body:has(.setup-container) > .navbar { display: none; }
 .vendor-text small { color: var(--muted); font-size: 0.75rem; line-height: 1.35; }
 
 .plex-sign-in-btn {
-    background-color: var(--accent);
-    border-color: var(--accent);
+    background-color: var(--accent-fill);
+    border-color: var(--accent-fill);
     color: var(--accent-ink);
     padding: 0.6rem 1.5rem;
 }
 .plex-sign-in-btn:hover,
 .plex-sign-in-btn:focus-visible {
-    background-color: var(--accent);
-    border-color: var(--accent);
+    background-color: var(--accent-fill);
+    border-color: var(--accent-fill);
     color: var(--accent-ink);
     filter: brightness(1.08);
 }
@@ -250,7 +243,7 @@ body:has(.setup-container) > .navbar { display: none; }
 .auth-status {
     margin-top: 1.5rem;
     padding: 1rem;
-    border-radius: var(--radius);
+    border-radius: var(--radius-ctl);
 }
 .auth-status.authenticated {
     background-color: var(--ok-soft);
@@ -266,7 +259,7 @@ body:has(.setup-container) > .navbar { display: none; }
 .library-card {
     padding: 0.75rem 1rem;
     border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
     background-color: var(--inset);
     cursor: pointer;
     transition: border-color 0.15s ease, background-color 0.15s ease;
@@ -286,7 +279,7 @@ body:has(.setup-container) > .navbar { display: none; }
 /* Advanced disclosure */
 .setup-advanced {
     border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
 }
 .setup-advanced > summary {
     display: flex;
@@ -340,14 +333,15 @@ body:has(.setup-container) > .navbar { display: none; }
         z-index: 5;
         padding: 0.75rem 1rem;
         background: var(--bs-card-bg, var(--bs-body-bg));
-        border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+        border-radius: 0 0 var(--radius-card) var(--radius-card);
     }
     .setup-card-footer > .btn { flex: 1; min-height: 44px; }
     .setup-step[data-step="1"] .setup-card-footer { flex-wrap: wrap; }
     .setup-card-footer > #skipSetupBtn { flex: 1 1 100%; }
     .setup-path-preview .input-group { display: flex; flex-direction: column; gap: 0.5rem; }
     .setup-path-preview .input-group > * { width: 100%; border-radius: var(--bs-border-radius) !important; margin: 0; min-height: 44px; }
-    #setupPathMappingsContainer { overflow-x: auto; }
+    #setupPathMappingsTable, #setupExcludePathsTable { min-width: 480px; }
+    #setupPathMappingsContainer, #setupExcludePathsContainer { overflow-x: auto; }
     #setupPathMappingsContainer table, #setupPathMappingsContainer tbody, #setupPathMappingsContainer tr, #setupPathMappingsContainer td { display: block; width: 100%; }
     #setupPathMappingsContainer thead { display: none; }
     #setupPathMappingsContainer td { border: 0; padding: 0.4rem 0; }

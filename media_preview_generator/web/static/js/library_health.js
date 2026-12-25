@@ -34,6 +34,8 @@
         inFlight: false,
         again: false,
         files: null,
+        // The check last announced: its server's name, or null when none is running.
+        announced: null,
         filesSeq: 0,
         filterTimer: null,
         // The dashboard's "Review & fix" links here with ?fix=<server_id>; open that dialog once the data arrives.
@@ -106,20 +108,43 @@
         setHtml('lhSide', html);
     }
 
+    // The progress block is built once and updated in place, so a focused Cancel button stays focused.
     function renderProgress() {
+        const host = $('lhProgress');
         const running = state.data && state.data.running;
-        if (!running) { setHtml('lhProgress', ''); return; }
+        if (!running) { host.replaceChildren(); return; }
         const reread = running.kind === 'reread';
         const name = running.server_name ? `${running.server_name}: ` : '';
         const step = running.step || (reread ? 'Asking Plex to re-read' : 'Checking');
         const count = running.total ? ` · ${n(running.done)} of ${n(running.total)}` : '';
-        const text = running.cancelled ? 'Cancelling…' : `${name}${step}${count}`;
         const pct = running.total ? Math.min(100, Math.round((running.done / running.total) * 100)) : 0;
-        setHtml('lhProgress', `<div class="lh-progress">
-            <div class="lh-progress-text"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span><span>${escapeHtml(text)}</span>
-                <button type="button" class="btn btn-link btn-sm p-0 ms-auto" data-action="cancel"${running.cancelled ? ' disabled' : ''}>Cancel</button></div>
-            <div class="lh-bar lh-bar-run" role="progressbar" aria-label="Check progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i class="lh-fill" style="width:${pct}%"></i></div>
-        </div>`);
+        if (!host.firstElementChild) {
+            host.innerHTML = `<div class="lh-progress">
+                <div class="lh-progress-text"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span><span class="lh-progress-label"></span>
+                    <button type="button" class="btn btn-link btn-sm p-0 ms-auto" data-action="cancel">Cancel</button></div>
+                <div class="lh-bar lh-bar-run" role="progressbar" aria-label="Check progress" aria-valuemin="0" aria-valuemax="100"><i class="lh-fill"></i></div>
+            </div>`;
+        }
+        host.querySelector('.lh-progress-label').textContent = running.cancelled ? 'Cancelling…' : `${name}${step}${count}`;
+        host.querySelector('[data-action="cancel"]').disabled = !!running.cancelled;
+        const bar = host.querySelector('.lh-bar');
+        bar.setAttribute('aria-valuenow', String(pct));
+        bar.firstElementChild.style.width = `${pct}%`;
+    }
+
+    // The progress and the tables repaint too often to be read out: screen readers hear a check start, move to
+    // another server and finish.
+    function announceCheck() {
+        const running = state.data && state.data.running;
+        const now = running ? running.server_name || '' : null;
+        if (now === state.announced) return;
+        const reread = !!running && running.kind === 'reread';
+        if (running) {
+            $('lhStatus').textContent = reread ? `Asking ${now || 'Plex'} to re-read videos` : `Checking ${now || 'your servers'}`;
+        } else {
+            $('lhStatus').textContent = 'Check finished';
+        }
+        state.announced = now;
     }
 
     function renderError() {
@@ -205,7 +230,7 @@
         const head = cell.todo > 0
             ? `<span class="lh-big">${cellButton(server, lib, feature, `<span class="lh-num">${n(cell.todo)}</span> <small>to do</small>`, false, 'lh-todo')}</span>`
             : `<span class="lh-done"><i class="bi bi-check2" aria-hidden="true"></i> ${DONE_TEXT[feature]}</span>`;
-        const bar = `<div class="lh-bar lh-bar-${feature}" aria-hidden="true"><i class="lh-fill" style="width:${donePct.toFixed(2)}%"></i><i class="lh-hatch" style="width:${nonePct.toFixed(2)}%"></i></div>`;
+        const bar = `<div class="lh-bar" data-kind="${feature}" aria-hidden="true"><i class="lh-fill" style="width:${donePct.toFixed(2)}%"></i><i class="lh-hatch" style="width:${nonePct.toFixed(2)}%"></i></div>`;
         let note = '';
         const cantRead = cell.cant_do ? ` · ${n(cell.cant_do)} can't be read` : '';
         if (feature === 'chapters') {
@@ -266,7 +291,7 @@
             + (server.error ? `<span class="lh-chip lh-chip-bad" role="status"><i class="bi bi-exclamation-circle me-1" aria-hidden="true"></i>${escapeHtml(server.error)}</span>` : '');
         const features = serverFeatures(server);
         const head = features.map(function (f) {
-            return `<th scope="col"><span class="lh-sw lh-sw-${f}"></span>${FEATURE_LABEL[f]}${tip(HEADER_TIP[f], FEATURE_LABEL[f])}</th>`;
+            return `<th scope="col"><span class="lh-sw" data-kind="${f}"></span>${FEATURE_LABEL[f]}${tip(HEADER_TIP[f], FEATURE_LABEL[f])}</th>`;
         }).join('');
         const rows = libs.map(function (lib) {
             const counted = features.some(function (f) { return lib.cells && lib.cells[f] && lib.cells[f].state === 'counted'; });
@@ -310,6 +335,7 @@
     function render() {
         renderSide();
         renderProgress();
+        announceCheck();
         renderError();
         renderAttention();
         renderLegend();

@@ -8,7 +8,6 @@
     // Mirrors markers.settings.is_sports_library so the column shows before the status check returns; the status
     // response's default_selected replaces it when it arrives.
     const SPORTS_NAME_RE = /\bsports?\b/i;
-    const EMBY_MANUAL_GUIDE_URL = 'https://mediapreviewgenerator.dev/guides/#emby-the-media-preview-bridge-for-emby-plugin';
     const RESTARTING = { jellyfin: 'Jellyfin', emby: 'Emby' };
     // Capability states that mean the install hasn't taken effect yet.
     const PLUGIN_PENDING_STATES = ['unreachable', 'unknown', 'needs_plugin', 'plugin_outdated'];

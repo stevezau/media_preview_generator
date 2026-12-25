@@ -479,7 +479,6 @@ class TestEditPayloads:
             "output": {
                 "adapter": "plex_bundle",
                 "plex_config_folder": "/plex-config",
-                "frame_interval": 10,
                 "chapter_thumbnails": True,
             },
             "markers": {
@@ -551,11 +550,44 @@ class TestEditPayloads:
             "path_mappings": server["path_mappings"],
             "exclude_paths": server["exclude_paths"],
             "libraries": _expected_libraries("jellyfin"),
-            "output": {"save_with_media": False, "width": 320, "jellyfin_config_folder": "/jf-config"},
+            "output": {"save_with_media": False, "jellyfin_config_folder": "/jf-config"},
             "markers": {"enabled": False, "library_ids": None},
             "loudness": {},
             "voice": {},
         }
+
+    def test_plex_edit_leaves_the_stored_webhook_url_out_of_the_put_when_the_name_changes(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        # The app merges ``output`` over the stored block, so a key the dialog sends back would undo a webhook
+        # registered (or registered again) while the dialog was open.
+        output = {"adapter": "plex_bundle", "plex_config_folder": "/tmp", "webhook_public_url": "http://old/hook"}
+        server = _server("plex", output=output)
+        _mock_api(authed_page, [server])
+        _open_edit(authed_page, app_url, server["id"])
+
+        authed_page.locator("#editServerDisplayName").fill("Plex Renamed")
+
+        assert _save(authed_page, server["id"])["output"] == {
+            "adapter": "plex_bundle",
+            "plex_config_folder": "/tmp",
+            "chapter_thumbnails": False,
+        }
+
+    def test_the_webhook_status_is_asked_for_the_server_that_is_open(self, authed_page: Page, app_url: str) -> None:
+        servers = [_server("plex", "plex-1"), _server("plex", "plex-2", name="Second Plex")]
+        _mock_api(authed_page, servers)
+        asked: list[str] = []
+        authed_page.on("request", lambda r: asked.append(r.url) if "plex_webhook/status" in r.url else None)
+
+        _open_edit(authed_page, app_url, "plex-1")
+        authed_page.locator("#editServerModal .btn-close").first.click()
+        expect(authed_page.locator("#editServerModal")).to_be_hidden(timeout=5000)
+        with authed_page.expect_request(lambda r: "plex_webhook/status" in r.url):
+            authed_page.locator(".edit-server-btn[data-id='plex-2']").click()
+        expect(authed_page.locator("#plexWebhookStatusBadge")).not_to_have_text("Checking…", timeout=5000)
+
+        assert [url.split("server_id=")[1].split("&")[0] for url in asked] == ["plex-1", "plex-2"]
 
     def test_delete_in_the_edit_modal_removes_the_server_when_confirmed(self, authed_page: Page, app_url: str) -> None:
         server = _server("emby")

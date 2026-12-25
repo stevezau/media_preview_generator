@@ -5,11 +5,10 @@
  *  - Setup uses the device rows (.gpu-*), the hint lines and the worker group editor with its setting rows, day chips and
  *    week graph (.wg-*, .week-*, .wkg-*, .setting-row, .sr-*, .day-*, .ed-*, .apply-*). The editor's box carries
  *    .settings-page there, so the scoped rules for controls reach it as well.
- * Shared tokens (--inset, --line, --muted, --faint, --ok, --bad, --t-*) come from style.css; the three below are the
+ * Shared tokens (--inset, --line, --muted, --faint, --ok, --bad, --t-*) come from style.css; the two below are the
  * only ones this page defines itself. */
 .settings-page {
     --settings-nav-h: 3.5rem;
-    --settings-panel: var(--bs-card-bg, var(--bs-body-bg));
     --settings-header-h: 3.4rem;
 }
 
@@ -28,7 +27,6 @@ html:has(.settings-page) { scroll-padding-top: 7.25rem; }
     background: var(--bs-body-bg);
     border-bottom: 1px solid var(--line);
 }
-html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--plex-gray); }
 .settings-header-row { display: flex; align-items: center; gap: 0.875rem; }
 .settings-header-title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 0.25rem 0.875rem; }
 .settings-page .settings-header .page-title { font-size: 1.25rem; font-weight: 600; }
@@ -111,8 +109,6 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
     padding: 0.875rem 1.125rem;
     font-size: 0.9375rem;
     font-weight: 600;
-    letter-spacing: normal;
-    text-transform: none;
     color: var(--bs-body-color);
     background: transparent;
 }
@@ -121,8 +117,8 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
 .sec-title { min-width: 0; display: grid; gap: 0.125rem; }
 .sec-name { font-size: 0.9375rem; font-weight: 600; color: var(--bs-body-color); }
 .sec-desc { font-size: 0.8125rem; font-weight: 400; color: var(--muted); }
-.settings-page .section-card > .card-header .info-icon .bi, .settings-page .section-card > .card-header .btn-icon .bi { color: inherit; font-size: 0.875rem; }
-.settings-page .section-card > .card-header .btn-icon .bi { font-size: 1rem; }
+.settings-page .section-card > .card-header .info-icon .bi { color: inherit; font-size: 0.875rem; }
+.settings-page .section-card > .card-header .btn-icon .bi { color: inherit; font-size: 1rem; }
 .settings-page .section-card > .card-header .btn-icon { margin-left: auto; flex: none; }
 .settings-page .section-card > .card-body { padding: 0.375rem 1.125rem 0.875rem; }
 .btn-link-chip { display: inline-flex; align-items: center; height: 1.5rem; padding: 0 0.5rem; border: 1px solid var(--line-strong); border-radius: var(--radius-xs); color: var(--bs-body-color); font-size: 0.75rem; vertical-align: middle; text-decoration: none; }
@@ -151,7 +147,6 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
 .settings-page .settings-subheading:first-child { margin-top: 0.625rem; }
 .settings-page .settings-subheading > .bi:first-child { font-size: 0.875rem; }
 .settings-page .section-violet .settings-subheading > .bi:first-child { color: var(--t-intro); }
-.settings-page .settings-subheading .info-icon { text-transform: none; letter-spacing: normal; }
 .settings-subheading-row { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; }
 .settings-page .settings-subheading .btn-icon { margin-left: auto; }
 
@@ -169,7 +164,6 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
 .sr-title { display: inline-flex; align-items: center; gap: 0.375rem; font-size: 0.9375rem; font-weight: 600; color: var(--bs-body-color); margin: 0; }
 .sr-title small { color: var(--faint); }
 .sr-hint { max-width: 80ch; margin-top: 0.125rem; font-size: 0.8125rem; font-weight: 400; color: var(--muted); }
-.faint-note { color: var(--faint); }
 .sr-control { display: flex; align-items: center; justify-content: flex-end; gap: 0.625rem; min-width: 0; }
 .sr-control > .form-select, .sr-control > .form-control { width: 100%; max-width: 320px; }
 .sr-control .input-group { width: auto; max-width: 200px; flex-wrap: nowrap; }
@@ -181,7 +175,7 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
 
 /* Controls */
 .settings-page .form-select,
-.settings-page .form-control { height: 2.25rem; padding-top: 0; padding-bottom: 0; border-radius: var(--radius-ctl); border-color: var(--line-strong); background-color: var(--inset); font-size: 0.9375rem; }
+.settings-page .form-control { height: 2.25rem; padding-top: 0; padding-bottom: 0; border-radius: var(--radius-ctl); background-color: var(--inset); font-size: 0.9375rem; }
 .settings-page textarea.form-control { height: auto; }
 .settings-page .form-select:focus,
 .settings-page .form-control:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
@@ -199,8 +193,6 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
 .settings-page .form-range { accent-color: var(--accent); }
 .settings-page .form-range::-webkit-slider-runnable-track { height: 0.375rem; border-radius: 99px; background: var(--line-strong); }
 .settings-page .form-range::-moz-range-track { height: 0.375rem; border-radius: 99px; background: var(--line-strong); }
-.settings-page .form-range::-webkit-slider-thumb { background-color: var(--accent); }
-.settings-page .form-range::-moz-range-thumb { background-color: var(--accent); }
 .settings-page .form-range:focus::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--accent-soft); }
 .range-ctl { display: flex; align-items: center; gap: 0.75rem; width: 100%; }
 .range-ctl .form-range { flex: 1; min-width: 0; }
@@ -210,14 +202,11 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
 .settings-page .btn-icon-danger:hover { background: var(--bad-soft); color: var(--bad); }
 .settings-page .btn-outline-danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
 .settings-page .btn-outline-danger:hover { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
-/* The colour of a primary button comes from style.css, which does not set its disabled state: without this it is Bootstrap blue. */
-.settings-page .btn-primary { --bs-btn-disabled-bg: var(--accent-fill); --bs-btn-disabled-border-color: var(--accent-fill); --bs-btn-disabled-color: var(--accent-ink); }
 .settings-page .btn:focus-visible, .settings-page a:focus-visible, .settings-page summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .settings-page .info-icon { min-width: 1.25rem; min-height: 1.25rem; justify-content: center; color: var(--faint); }
 .settings-page .info-icon:hover, .settings-page .info-icon:focus-visible { color: var(--bs-body-color); box-shadow: none; }
 .settings-page .info-icon:focus-visible { outline: 2px solid var(--accent); border-radius: 50%; }
 
-.chip-note { display: inline-flex; align-items: center; gap: 0.375rem; padding: 2px 8px; border-radius: 99px; background: var(--warn-soft); color: var(--warn); font-size: 0.75rem; font-weight: 600; line-height: 1.4; letter-spacing: normal; text-transform: none; }
 .hint-line { display: flex; gap: 0.5rem; align-items: flex-start; margin: 0.5rem 0; padding: 0.5rem 0.75rem; border-radius: var(--radius-ctl); background: var(--inset); color: var(--muted); font-size: 0.8125rem; }
 .hint-line > .bi, .hint-line > .spinner-border { margin-top: 0.1875rem; color: var(--faint); flex: none; }
 .hint-line.hint-bad { background: var(--bad-soft); color: var(--bs-body-color); }
@@ -318,7 +307,6 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
 .ed-head h4 { margin: 0; font-size: 0.9375rem; font-weight: 600; }
 .ed-head .bi-pencil { color: var(--faint); }
 .ed-name { color: var(--faint); font-weight: 500; font-size: 0.8125rem; overflow-wrap: anywhere; }
-#workerGroupWindows[hidden] { display: none !important; }
 .week-window { margin: 0.625rem 0 0; padding: 0.75rem; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); min-width: 0; }
 .week-window-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.5rem; }
 .week-window-head strong, .week-window-head legend { float: none; width: auto; margin: 0; font-size: 0.8125rem; font-weight: 600; color: var(--muted); }
@@ -374,7 +362,6 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
 .week-window .qh-window-title::after { content: " " counter(qh-window); }
 #quietHoursWindows { counter-reset: qh-window; }
 #quietHoursWindows .qh-window { counter-increment: qh-window; }
-#quietHoursWindows:empty::before { content: "No pause windows. Add one."; display: block; margin-top: 0.625rem; padding: 1.125rem; border: 1px dashed var(--line-strong); border-radius: var(--radius-card); background: var(--inset); color: var(--faint); text-align: center; }
 .qh-window .day-chips .btn-check { position: absolute; opacity: 0; pointer-events: none; }
 .qh-window .day-chips { position: relative; }
 
@@ -447,7 +434,7 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
 .markers-advanced { margin-top: 0.875rem; border: 1px solid var(--line); border-radius: 10px; background: var(--inset); padding: 0.6875rem 0.875rem; }
 .markers-advanced .fold-head { display: flex; align-items: center; gap: 0.625rem; }
 .markers-advanced .fold-ico { color: var(--warn); }
-.markers-advanced .settings-subheading { margin: 0; font-size: 0.9375rem; letter-spacing: normal; text-transform: none; color: var(--bs-body-color); }
+.markers-advanced .settings-subheading { margin: 0; font-size: 0.9375rem; color: var(--bs-body-color); }
 .markers-advanced .markers-advanced-toggle { font-size: 0.9375rem; }
 .markers-advanced:has(.collapse.show) .chev { transform: rotate(180deg); }
 .markers-advanced > .sr-hint { margin: 0.125rem 0 0 1.625rem; }

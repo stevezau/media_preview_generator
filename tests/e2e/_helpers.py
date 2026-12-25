@@ -497,7 +497,7 @@ def _mock_server_page(page: Page, server: dict, status: dict | None, *, status_c
     mock_server_previews_readiness(page, vendor=server["type"], critical_count=0)
     page.route("**/api/servers", list_handler)
     page.route(f"**/api/servers/{server['id']}", single_handler)
-    page.route(f"**/api/markers/servers/{server['id']}/status", status_handler)
+    page.route(f"**/api/markers/servers/{server['id']}/status*", status_handler)
     page.route(f"**/api/servers/{server['id']}/install-plugin", install_handler)
     captured["state"] = state
     return captured

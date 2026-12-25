@@ -12,16 +12,8 @@
             </div>
             <div class="modal-body">
                 <div class="ov-errbox" id="jobDetailsError" role="alert" hidden></div>
-                <!-- Attempts switcher for retry-chain rows — sits ABOVE
-                     the tab content. It selects Logs from each attempt; Files keeps the chain’s accumulated outcomes.
-                     Hidden by default; ``showLogsModal`` un-hides
-                     only for chain rows (``is_retry_chain``).
-                     Layout: pills on the left, attempt count + chain
-                     state (countdown / outcome) on the right. The
-                     pre-redesign two-line layout (label row, then a
-                     separate pill row, plus a giant alert above)
-                     dominated the modal. This single row keeps the
-                     chain context compact and scannable. -->
+                <!-- Attempts switcher for retry-chain rows: picks which attempt's Logs show, while Files keeps the chain's
+                     combined outcomes. ``showLogsModal`` un-hides it for chain rows. -->
                 <div id="attemptsDropdownWrap" class="d-none mb-3 attempts-bar"
                      role="region" aria-label="Retry attempts">
                     <div class="d-flex align-items-center gap-2 flex-wrap">
@@ -36,13 +28,7 @@
                         <span class="ms-auto"></span>
                         <span id="attemptsHint" class="badge attempts-state-chip d-none"></span>
                     </div>
-                    <!-- Chain-summary subtitle — populated by
-                         _renderRetryReasonSubtitle when there's a consistent
-                         blocker across the chain's retry attempts (e.g.
-                         "Retried 3× because JellyTest was still indexing").
-                         Hidden by default and re-shown only when at least
-                         one retry has fired AND the per-attempt
-                         pending_servers data points to a dominant server. -->
+                    <!-- Filled by _renderRetryReasonSubtitle when one server is what the retries keep waiting for. -->
                     <div id="retryReasonSubtitle"
                          class="d-none small text-muted mt-2"
                          role="status" aria-live="polite"></div>
@@ -106,10 +92,10 @@
                                 </button>
                                 <button class="btn btn-sm btn-outline-secondary ms-1" id="logsLoadAllBtn" onclick="loadAllLogs()">Load all</button>
                             </div>
-                            <div id="logsContent" class="bg-body-tertiary text-body p-3 rounded log-viewer"
+                            <div id="logsContent" class="p-3 rounded log-viewer"
                                  role="log" aria-live="polite" aria-atomic="false"
                                  aria-label="Job log output"
-                                 style="max-height: 500px; overflow-y: auto; font-size: 0.85rem;">This job has not logged anything yet.</div>
+                                 style="max-height: 500px; overflow-y: auto; font-size: 0.8125rem;">This job has not logged anything yet.</div>
                             <div class="position-absolute d-flex flex-column gap-1" style="right: 1.2rem; bottom: 0.7rem; z-index: 2;">
                                 <button class="btn btn-sm btn-outline-secondary opacity-75 log-nav-btn" onclick="scrollLogsTo('top')" title="Scroll to top" aria-label="Scroll logs to top">
                                     <i class="bi bi-chevron-double-up" aria-hidden="true"></i>
@@ -135,8 +121,8 @@
                                 <optgroup label="Previews" data-kind="previews">
                                     <option value="generated" data-kind="previews">Generated</option>
                                     <option value="skipped_bif_exists" data-kind="previews">Already existed</option>
-                                    <option value="skipped_not_indexed" data-kind="previews">Not indexed</option>
-                                    <option value="no_media_parts" data-kind="previews">No server has the file</option>
+                                    <option value="skipped_not_indexed" data-kind="previews">Not scanned yet</option>
+                                    <option value="no_media_parts" data-kind="previews">No server has it</option>
                                 </optgroup>
                                 <optgroup label="Intro &amp; Credits" data-kind="intro_credits">
                                     <option value="markers_published" data-kind="intro_credits">Markers written</option>
@@ -164,7 +150,7 @@
                                 </optgroup>
                                 <optgroup label="Any job">
                                     <option value="failed">Failed</option>
-                                    <option value="skipped_file_not_found">File not found</option>
+                                    <option value="skipped_file_not_found">Not found</option>
                                     <option value="skipped_source_gone">Gone from disk</option>
                                 </optgroup>
                             </select>
@@ -186,13 +172,7 @@
                             <table class="table table-sm table-hover mb-0" id="fileResultsTable">
                                 <thead class="sticky-top">
                                     <tr>
-                                        <!-- Column widths rebalanced for long file basenames
-                                             (Sonarr/Radarr release-group suffixes routinely
-                                             push paths past 80 chars). File grows to 50%;
-                                             Worker shrinks to 6% and renders as a compact
-                                             monospace badge (``G0`` / ``C3``) — still useful
-                                             for diagnosing which GPU/CPU index handled a
-                                             file, but no longer eating prime real-estate. -->
+                                        <!-- File is widest: release names often run past 80 characters. -->
                                         <th style="width: 50%">File</th>
                                         <th style="width: 12%">Outcome</th>
                                         <th style="width: 14%">Servers</th>

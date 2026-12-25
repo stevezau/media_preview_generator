@@ -42,9 +42,6 @@
                     </div>
                     <div class="ov-err ov-span2" data-filter-error="added_to" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span></span></div>
                 </div>
-<template id="{{ filter_prefix }}InfoAddedTpl">
-    <p>Uses the date the server recorded when it added the item, not the release date. Date ranges include both days, in the app timezone.</p>
-</template>
             </div>
             <fieldset class="ov-flt-grp" data-filter-type="tv">
                 <legend><i class="bi bi-tv" aria-hidden="true"></i>TV shows</legend>
@@ -61,9 +58,6 @@
                     </label>
                     <input id="{{ filter_prefix }}LatestSeasons" class="form-control" type="number" min="1" step="1" value="1" data-filter="latest_seasons">
                     <div class="ov-err" data-filter-error="latest_seasons" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span></span></div>
-<template id="{{ filter_prefix }}InfoSeasonsTpl">
-    <p>Includes the highest-numbered seasons of each show, ended shows too. Specials are excluded.</p>
-</template>
                 </div>
             </fieldset>
             <fieldset class="ov-flt-grp" data-filter-type="movie">
@@ -91,8 +85,15 @@
             </fieldset>
         </fieldset>
         <p class="ov-hint mb-0">Media missing a date, season or year that a filter needs is excluded.<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Filters and existing previews" data-explain-title="Filters and existing previews" data-explain-template="{{ filter_prefix }}InfoExcludedTpl" aria-label="Filters and existing previews"><i class="bi bi-info-circle" aria-hidden="true"></i></button></p>
+    </div>
+</details>
+
+<template id="{{ filter_prefix }}InfoAddedTpl">
+    <p>Uses the date the server recorded when it added the item, not the release date. Date ranges include both days, in the app timezone.</p>
+</template>
+<template id="{{ filter_prefix }}InfoSeasonsTpl">
+    <p>Includes the highest-numbered seasons of each show, ended shows too. Specials are excluded.</p>
+</template>
 <template id="{{ filter_prefix }}InfoExcludedTpl">
     <p>The filters pick the media first. Existing previews are checked after that.</p>
 </template>
-    </div>
-</details>

@@ -88,6 +88,26 @@ class TestPlexHappyPath:
 
 
 @pytest.mark.e2e
+class TestProgressBar:
+    def test_the_line_after_a_finished_step_is_the_done_colour(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+
+        drive_wizard_to(wizard_page, app_url_wizard, 2)
+
+        line = wizard_page.locator(".step-connector.completed").first
+        done = wizard_page.evaluate(
+            """() => {
+                const probe = document.body.appendChild(document.createElement('div'));
+                probe.style.backgroundColor = 'var(--ok)';
+                const colour = getComputedStyle(probe).backgroundColor;
+                probe.remove();
+                return colour;
+            }"""
+        )
+        expect(line).to_have_css("background-color", done)
+
+
+@pytest.mark.e2e
 class TestEmbyHappyPath:
     def test_emby_skips_step2_visits_step3(self, wizard_page: Page, app_url_wizard: str) -> None:
         mocks = mock_wizard(wizard_page)

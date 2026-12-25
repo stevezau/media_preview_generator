@@ -4,27 +4,10 @@
 (function () {
     'use strict';
 
-    const NO_ANSWER = "This app didn't answer. Check that it is running, then try again.";
-
-    // Never throws: a request that gets no answer comes back as status 0 with the reason in data.error.
-    // An expired session sends a failed read to Sign in. A failed write stays on the page, so typed changes aren't
-    // lost, and the caller says why.
-    async function requestJson(method, url, body, { headers = {} } = {}) {
-        const opts = { method, headers };
-        if (body !== undefined) {
-            opts.headers = { 'Content-Type': 'application/json', ...headers };
-            opts.body = JSON.stringify(body);
-        }
-        let r;
-        try {
-            r = await fetch(url, opts);
-        } catch (_) {
-            return { ok: false, status: 0, data: { error: NO_ANSWER } };
-        }
-        let data = null;
-        try { data = await r.json(); } catch (_) { /* non-JSON */ }
-        if (r.status === 401 && method === 'GET') window.location.href = '/login';
-        return { ok: r.ok, status: r.status, data };
+    // apiRequest() (app.js) with the rule these pages follow: an expired session sends a failed read to Sign in, and a
+    // failed write stays on the page, so typed changes aren't lost, and the caller says why.
+    function requestJson(method, url, body, options = {}) {
+        return apiRequest(method, url, body, { signInOn401: method === 'GET', ...options });
     }
 
     const SERVER_TYPE_NAMES = { plex: 'Plex', emby: 'Emby', jellyfin: 'Jellyfin' };

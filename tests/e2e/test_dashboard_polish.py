@@ -446,6 +446,52 @@ def test_settings_touch_targets_reach_switches_and_day_chips(browser, app_url: s
 
 
 @pytest.mark.e2e
+def test_settings_stepper_and_icon_buttons_are_finger_sized_on_a_tablet(
+    browser, app_url: str, session_cookie: dict
+) -> None:
+    context = browser.new_context(viewport={"width": 800, "height": 1000}, has_touch=True, is_mobile=True)
+    context.add_cookies([session_cookie])
+    page = context.new_page()
+    page.goto(f"{app_url}/settings")
+    expect(page.locator(".stepper-minus").first).to_be_attached()
+    page.evaluate("document.querySelectorAll('details').forEach(d => { d.open = true; })")
+
+    sizes = page.evaluate(
+        """() => [...document.querySelectorAll('.stepper-minus, .stepper-plus, .btn-icon')]
+            .map(e => e.getBoundingClientRect())
+            .filter(r => r.width > 0)
+            .map(r => [Math.round(r.width), Math.round(r.height)])"""
+    )
+    context.close()
+
+    assert sizes
+    assert all(width >= 44 and height >= 44 for width, height in sizes), sizes
+
+
+@pytest.mark.e2e
+def test_a_plain_summary_keeps_its_triangle_and_a_finger_sized_row_on_touch(
+    browser, app_url: str, session_cookie: dict
+) -> None:
+    context = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    context.add_cookies([session_cookie])
+    page = context.new_page()
+    page.goto(f"{app_url}/settings")
+
+    display, height = page.evaluate(
+        """() => {
+            document.querySelector('main').insertAdjacentHTML(
+                'afterbegin', '<details><summary id="plain">Setup <code>steps</code></summary></details>');
+            const summary = document.getElementById('plain');
+            return [getComputedStyle(summary).display, summary.getBoundingClientRect().height];
+        }"""
+    )
+    context.close()
+
+    assert display == "list-item"
+    assert height >= 44
+
+
+@pytest.mark.e2e
 def test_the_no_workers_warning_shows_above_the_workers_card(authed_page: Page, app_url: str) -> None:
     page = authed_page
     errors: list[str] = []
@@ -482,22 +528,3 @@ def test_toasts_shown_back_to_back_raise_no_error(authed_page: Page, app_url: st
     # Let the fade-ins finish: a late error from the first toast would surface here.
     page.evaluate("() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null)))")
     assert errors == []
-
-
-@pytest.mark.e2e
-def test_the_bell_stays_quiet_when_the_api_answers_with_the_setup_page(authed_page: Page, app_url: str) -> None:
-    page = authed_page
-    errors: list[str] = []
-    page.on("console", lambda message: message.type == "error" and errors.append(message.text))
-    mock_dashboard_defaults(page)
-    mock_worker_groups(page)
-    # Before setup is finished every API call ends on the setup page, which is HTML.
-    page.route(
-        "**/api/system/notifications",
-        lambda route: route.fulfill(status=200, content_type="text/html", body="<!DOCTYPE html><html></html>"),
-    )
-    with page.expect_response("**/api/system/notifications"):
-        page.goto(f"{app_url}/")
-    # The response handler has run once the page has painted twice.
-    page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
-    assert not [e for e in errors if "loadNotifications" in e], errors

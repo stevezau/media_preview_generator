@@ -4,10 +4,10 @@
     // Every job type, in the order the chips show them. `cpuOnly` mirrors job_kinds.CPU_ONLY_KINDS; `noun` is how a
     // message names one of those.
     const JOB_TYPES = [
-        { kind: 'previews', label: JOB_KIND_LABELS.previews, icon: 'film', tone: 'previews' },
-        { kind: 'intro_credits', label: JOB_KIND_LABELS.intro_credits, icon: 'skip-forward', tone: 'intro' },
-        { kind: 'loudness', label: JOB_KIND_LABELS.loudness, icon: 'soundwave', tone: 'loud', cpuOnly: true, noun: 'loudness' },
-        { kind: 'voice', label: JOB_KIND_LABELS.voice, icon: 'chat-quote', tone: 'voice', cpuOnly: true, noun: 'voice activity' },
+        { kind: 'previews', label: JOB_KIND_LABELS.previews, icon: 'film' },
+        { kind: 'intro_credits', label: JOB_KIND_LABELS.intro_credits, icon: 'skip-forward' },
+        { kind: 'loudness', label: JOB_KIND_LABELS.loudness, icon: 'soundwave', cpuOnly: true, noun: 'loudness' },
+        { kind: 'voice', label: JOB_KIND_LABELS.voice, icon: 'chat-quote', cpuOnly: true, noun: 'voice activity' },
     ];
     const JOBS = Object.fromEntries(JOB_TYPES.map(type => [type.kind, type]));
     const ALL_JOBS = JOB_TYPES.map(type => type.kind);
@@ -21,7 +21,6 @@
     let editing = null;
     let saving = false;
     let loading = null;
-    let requestedEditor = new URLSearchParams(window.location.search).get('worker_group');
     const dashboardGroups = new Map();
     // One block per group member; workers, the row cap and idle line live here.
     const dashboardMembers = new Map();
@@ -579,10 +578,10 @@
 
     // One tile per job type: type colour when it may run, dim grey when not.
     function capabilityIcons(jobTypes) {
-        return '<span class="caps">' + JOB_TYPES.map(({ kind, icon, label, tone }) => {
+        return '<span class="caps">' + JOB_TYPES.map(({ kind, icon, label }) => {
             const allowed = jobTypes.includes(kind);
             const text = allowed ? label : `${label} (not allowed)`;
-            return `<span class="cap${allowed ? ' ' + tone : ''}" role="img" aria-label="${escapeHtml(text)}" data-bs-toggle="tooltip" data-bs-title="${escapeHtml(text)}"><i class="bi bi-${icon}" aria-hidden="true"></i></span>`;
+            return `<span class="cap"${allowed ? ` data-kind="${kind}"` : ''} role="img" aria-label="${escapeHtml(text)}" data-bs-toggle="tooltip" data-bs-title="${escapeHtml(text)}"><i class="bi bi-${icon}" aria-hidden="true"></i></span>`;
         }).join('') + '</span>';
     }
 
@@ -955,9 +954,9 @@
     }
 
     function jobChips(member) {
-        return JOB_TYPES.map(({ kind, icon, label, tone }) => {
+        return JOB_TYPES.map(({ kind, icon, label }) => {
             const blocked = CPU_ONLY.includes(kind) && member.resource !== 'cpu';
-            const chip = `<button type="button" class="jchip ${tone}" data-kind="${kind}" aria-pressed="${member.job_types.includes(kind)}" ${blocked ? 'disabled aria-disabled="true"' : ''}><i class="bi bi-${icon}" aria-hidden="true"></i>${escapeHtml(label)}</button>`;
+            const chip = `<button type="button" class="jchip" data-kind="${kind}" aria-pressed="${member.job_types.includes(kind)}" ${blocked ? 'disabled aria-disabled="true"' : ''}><i class="bi bi-${icon}" aria-hidden="true"></i>${escapeHtml(label)}</button>`;
             return blocked ? `<span class="chipwrap">${chip}${infoIcon(`why ${label.toLowerCase()} is unavailable on a GPU`, `${label} runs on CPU workers only`)}</span>` : chip;
         }).join('');
     }
@@ -1149,7 +1148,7 @@
             }
             changed(); refocus(select.id);
         });
-        container.querySelectorAll('[data-member] [data-kind]').forEach(chip => chip.onclick = () => {
+        container.querySelectorAll('[data-member] .jchip[data-kind]').forEach(chip => chip.onclick = () => {
             const member = memberOf(chip);
             const on = !member.job_types.includes(chip.dataset.kind);
             member.job_types = ALL_JOBS.filter(kind => kind === chip.dataset.kind ? on : member.job_types.includes(kind));
@@ -1251,16 +1250,9 @@
                 snapshot = draft && snapshot ? { ...data, groups: snapshot.groups, revision: snapshot.revision } : data;
                 if (loadFailed) message('');
                 renderSettings(); renderDashboard(); refreshEditor();
-                if (requestedEditor && settings()) {
-                    const id = requestedEditor; requestedEditor = null;
-                    if (snapshot.groups.some(group => group.id === id)) {
-                        edit(id);
-                        // Let initial fragment navigation finish before positioning a directly linked editor.
-                        const focusLinked = () => requestAnimationFrame(() => requestAnimationFrame(() => focusEditor(id)));
-                        if (document.readyState === 'complete') focusLinked();
-                        else window.addEventListener('load', focusLinked, { once: true });
-                    } else message('That worker group doesn\'t exist. Choose a group below or add one.', true);
-                }
+                // The pause schedule's hints take the app's time zone from here. renderDashboard sends this itself;
+                // renderSettings can't, because the hints' repaint calls it again.
+                if (!dashboard()) window.dispatchEvent(new CustomEvent('worker-groups-updated', { detail: snapshot }));
             } catch (error) {
                 if (!snapshot) {
                     if (settings()) settings().innerHTML = "<p class=\"text-danger small\">Couldn't load worker groups. Reload the page to try again.</p>";

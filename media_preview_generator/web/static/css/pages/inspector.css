@@ -5,19 +5,19 @@
 
 .insp {
     --insp-panel: #212136;
-    --insp-ground: var(--plex-gray);
+    --insp-ground: var(--bs-body-bg);
     --insp-card: var(--insp-panel);
     --insp-sunk: rgba(255, 255, 255, 0.025);
-    --insp-raised: var(--surface-1);
+    --insp-raised: var(--inset);
     --insp-raised-2: var(--panel-2);
     --insp-hover: var(--surface-2);
-    --insp-row-hover: var(--surface-1);
+    --insp-row-hover: var(--inset);
     --insp-row-current: var(--accent-soft);
     --insp-line: var(--line);
     --insp-line-2: var(--line-strong);
     --insp-control: var(--line-strong);
     --insp-control-hover: var(--faint);
-    --insp-lane: var(--surface-1);
+    --insp-lane: var(--inset);
     --insp-track: var(--line-strong);
     --insp-dashed: var(--faint);
     --insp-scrollbar: var(--line-strong);
@@ -28,7 +28,6 @@
     --insp-muted-2: var(--faint);
     --insp-faint: var(--faint);
     --insp-amber: var(--accent);
-    --insp-amber-hover: #f0b02a;
     --insp-amber-fg: var(--accent);
     --insp-amber-ink: var(--accent-ink);
     --insp-amber-tint: rgba(229, 160, 13, 0.3);
@@ -78,11 +77,10 @@ html[data-bs-theme="light"] .insp {
     --insp-panel: var(--bs-secondary-bg);
     --insp-ground: var(--bs-body-bg);
     --insp-sunk: #f6f8fb;
-    --insp-row-hover: var(--surface-1);
+    --insp-row-hover: var(--inset);
     --insp-text: #1b1d2a;
     --insp-text-2: #2e3144;
     --insp-text-3: #3e4256;
-    --insp-amber-hover: #cf8a00;
     --insp-amber-text: #7a4f00;
     --insp-amber-fg: #8a5a00;
     --insp-amber-line: #e0b35f;
@@ -204,15 +202,15 @@ html[data-bs-theme="light"] .insp {
 
 .insp .btn.insp-btn-primary {
     padding: 0 16px;
-    background: var(--insp-amber);
+    background: var(--accent-fill);
     color: var(--insp-amber-ink);
-    border: 1px solid var(--insp-amber);
+    border: 1px solid var(--accent-fill);
 }
 
 .insp .btn.insp-btn-primary:hover,
 .insp .btn.insp-btn-primary:focus-visible {
-    background: var(--insp-amber-hover);
-    border-color: var(--insp-amber-hover);
+    background: var(--accent-fill-hover);
+    border-color: var(--accent-fill-hover);
     color: var(--insp-amber-ink);
 }
 
@@ -277,7 +275,7 @@ html[data-bs-theme="light"] .insp {
     display: inline-flex;
     gap: 2px;
     padding: 3px;
-    background: var(--surface-1);
+    background: var(--inset);
     border: 1px solid var(--insp-line);
     border-radius: 10px;
 }
@@ -309,7 +307,7 @@ html[data-bs-theme="light"] .insp {
     align-items: center;
     gap: 6px;
     padding: 0 10px;
-    background: var(--surface-1);
+    background: var(--inset);
     border-radius: 999px;
     font-weight: 600;
     color: var(--insp-muted);
@@ -595,7 +593,7 @@ div.insp-row.text-danger {
 button.insp-row:hover,
 button.insp-row:focus-visible,
 .insp-row.is-open {
-    background: var(--surface-1);
+    background: var(--inset);
 }
 
 button.insp-row:focus-visible {
@@ -609,7 +607,7 @@ button.insp-row:focus-visible {
     border-radius: 9px;
     display: grid;
     place-items: center;
-    background: var(--surface-1);
+    background: var(--inset);
     color: var(--insp-muted);
 }
 
@@ -641,7 +639,7 @@ button.insp-row:focus-visible {
     flex-direction: column;
     gap: 10px;
     padding: 12px 16px 16px;
-    background: var(--surface-1);
+    background: var(--inset);
     border-bottom: 1px solid var(--insp-line);
 }
 
@@ -651,7 +649,7 @@ button.insp-row:focus-visible {
     flex-wrap: wrap;
     gap: 2px;
     padding: 3px;
-    background: var(--surface-1);
+    background: var(--inset);
     border: 1px solid var(--insp-line);
     border-radius: 10px;
 }
@@ -770,7 +768,7 @@ button.insp-row:focus-visible {
 
 .insp-suggest:hover,
 .insp-suggest:focus-visible {
-    background: var(--surface-1);
+    background: var(--inset);
     color: var(--insp-text);
 }
 
@@ -801,7 +799,7 @@ button.insp-row:focus-visible {
     padding: 9px 12px;
     border: 1px solid var(--insp-line);
     border-radius: 8px;
-    background: var(--surface-1);
+    background: var(--inset);
     color: var(--insp-text);
     text-align: left;
 }
@@ -857,7 +855,7 @@ button.insp-row:focus-visible {
     max-width: 100%;
     padding: 3px;
     overflow-x: auto;
-    background: var(--surface-1);
+    background: var(--inset);
     border: 1px solid var(--insp-line);
     border-radius: 10px;
 }
@@ -1049,7 +1047,7 @@ button.insp-row:focus-visible {
 
 .insp-versions {
     padding: 10px 14px;
-    background: var(--surface-1);
+    background: var(--inset);
     border: 1px solid var(--insp-line);
     border-radius: 12px;
 }
@@ -2389,7 +2387,7 @@ button.insp-frame:focus-visible {
     display: flex;
     align-items: center;
     justify-content: center;
-    background: var(--surface-1);
+    background: var(--inset);
     border-radius: 7px;
     font-size: 12px;
     color: var(--insp-faint);

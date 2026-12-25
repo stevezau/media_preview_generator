@@ -1,17 +1,15 @@
 /* Webhook activity page. Tokens live in style.css; the pill, segmented tab and icon-button primitives are redefined
  * here because the shared ones are scoped to the dashboard layout. */
-.wh-crumb { margin-bottom: 4px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
 .wh-page .page-header .page-title { font-weight: 600; }
 .wh-page .page-header .page-subtitle { color: var(--muted); font-size: 14px; max-width: 70ch; }
 
 .wh-page .section-card { border-radius: var(--radius-card); overflow: hidden; }
 
-.wh-ibtn { width: 32px; height: 32px; display: inline-grid; place-items: center; flex: none; padding: 0; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--muted); transition: background-color .16s ease-out, color .16s ease-out; }
-.wh-ibtn:hover:not(:disabled) { background: var(--inset); color: var(--bs-body-color); }
-.wh-ibtn:disabled { opacity: .5; }
-.wh-ibtn:focus-visible, .wh-fbtn:focus-visible, .wh-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.wh-ibtn.wh-exp { width: 24px; height: 24px; }
-.wh-ibtn.wh-exp i { font-size: 12px; }
+.wh-fbtn:focus-visible, .wh-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ibtn.wh-exp { width: 24px; height: 24px; }
+/* Smaller than the shared icon button's floor, except where it needs a finger-sized target (style.css). */
+@media (min-width: 576px) and (not (pointer: coarse)) { .ibtn.wh-exp { min-width: 0; min-height: 0; } }
+.ibtn.wh-exp i { font-size: 12px; }
 .wh-danger { height: 32px; border-color: var(--line-strong); color: var(--bs-body-color); font-weight: 600; }
 .wh-danger:hover { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
 .wh-btn { height: 32px; border-color: var(--line-strong); color: var(--bs-body-color); font-weight: 600; }
@@ -41,11 +39,10 @@
 .wh-count { margin-left: auto; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
 
 /* Table */
-.history-table { margin: 0; font-size: 14px; --bs-table-bg: transparent; }
+.history-table { margin: 0; font-size: 14px; }
 .history-table thead th { padding: 10px 14px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; border-bottom: 1px solid var(--line); }
 .history-table td { padding: 10px 14px; vertical-align: middle; border-color: var(--line); }
 .history-table tbody tr.wh-row:hover > td { background: var(--inset); }
-.history-table tr.faded > td:not(.wh-title-cell) { opacity: .7; }
 .wh-time { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .wh-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .wh-title.has-files { cursor: pointer; }
@@ -55,11 +52,6 @@
 .wh-detail { padding: 10px 14px 12px 60px !important; background: var(--inset); }
 .wh-file { color: var(--muted); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
 
-.wh-page .pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--inset); color: var(--muted); white-space: nowrap; }
-.wh-page .pill.ok { background: var(--ok-soft); color: var(--ok); }
-.wh-page .pill.bad { background: var(--bad-soft); color: var(--bad); }
-.wh-page .pill.run { background: var(--run-soft); color: var(--run); }
-.wh-page .pill.warn { background: var(--warn-soft); color: var(--warn); }
 .wh-page .pill i { font-size: 12px; }
 .source-badge { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 7px; font-size: 12px; font-weight: 600; background: var(--inset); color: var(--muted); }
 /* Source chips stay neutral; the icon carries the hue so Status is the only tinted chip in a row. */
@@ -93,7 +85,7 @@
     --bs-pagination-disabled-bg: transparent; --bs-pagination-disabled-border-color: var(--line); --bs-pagination-focus-box-shadow: var(--focus-ring); font-variant-numeric: tabular-nums; }
 
 @media (pointer: coarse) {
-    .wh-ibtn, .wh-fbtn, .wh-btn, .wh-danger, .wh-search input { min-height: 44px; min-width: 44px; }
+    .wh-page .ibtn, .wh-fbtn, .wh-btn, .wh-danger, .wh-search input { min-height: 44px; min-width: 44px; }
     .wh-seg button { height: 40px; }
 }
 @media (max-width: 700px) {

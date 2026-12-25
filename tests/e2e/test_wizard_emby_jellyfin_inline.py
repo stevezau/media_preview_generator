@@ -74,6 +74,53 @@ class TestEmbyInline:
             }
         ]
 
+    def test_saving_the_same_address_again_after_back_updates_the_server(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        capture_settings_save(wizard_page)
+        mock_setup_status(wizard_page, complete=False)
+        mock_settings_get(wizard_page)
+        mock_system_status(wizard_page)
+        mock_setup_token_info(wizard_page, env_controlled=False)
+        mock_emby_password_auth(wizard_page, ok=True)
+        mock_servers_test_connection(wizard_page, ok=True, server_name="Test Emby")
+        created = capture_servers_save(wizard_page, vendor="emby")
+        updated: list[dict] = []
+
+        def list_saved(route) -> None:
+            if route.request.method != "GET":
+                route.fallback()
+                return
+            route.fulfill(json={"servers": [{"id": "srv-test-1", **body} for body in created]})
+
+        def record_put(route) -> None:
+            if route.request.method == "PUT":
+                updated.append(route.request.post_data_json)
+            route.fallback()
+
+        wizard_page.route("**/api/servers", list_saved)
+        wizard_page.route("**/api/servers/srv-test-1", record_put)
+        wizard_page.goto(f"{app_url_wizard}/setup")
+        wizard_page.wait_for_load_state("domcontentloaded")
+
+        def add(url: str, name: str) -> None:
+            wizard_page.locator('.wizard-vendor-btn[data-vendor="emby"]').click()
+            wizard_page.locator("#serverUrl").fill(url)
+            wizard_page.locator("#serverName").fill(name)
+            wizard_page.locator("#authUsername").fill("admin")
+            wizard_page.locator("#authPassword").fill("hunter2")
+            wizard_page.locator("#step-connect-test").click()
+            expect(wizard_page.locator("#connectResult")).to_contain_text("Connected")
+            wizard_page.locator("#step-result-save").click()
+            expect(wizard_page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
+
+        add("http://emby.local:8096", "Test Emby")
+        wizard_page.locator("#step3Back").click()
+        add("http://EMBY.local:8096/", "Renamed Emby")
+
+        assert [body["name"] for body in created] == ["Test Emby"]
+        assert [body["name"] for body in updated] == ["Renamed Emby"]
+
 
 @pytest.mark.e2e
 def test_back_from_step_3_keeps_the_added_server_and_next_returns(wizard_page: Page, app_url_wizard: str) -> None:

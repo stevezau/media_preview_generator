@@ -16,7 +16,6 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 .log-heading { margin-bottom: 0; flex-shrink: 0; }
 .log-heading .page-title { font-weight: 600; }
 .log-heading .page-subtitle { color: var(--muted); font-size: 14px; max-width: 70ch; }
-.log-crumb { margin-bottom: 4px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
 
 /* Toolbar follows the theme; only the log body below is forced dark. */
 .log-toolbar { flex-shrink: 0; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 12px; border-radius: var(--radius-card); }
@@ -39,11 +38,7 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 .log-fbtn { height: 32px; display: inline-flex; align-items: center; gap: 8px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-ctl); background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; }
 .log-fbtn:hover:not(:disabled), .log-fbtn[aria-expanded="true"] { background: var(--inset); color: var(--bs-body-color); }
 .log-caret { font-size: 10px; opacity: .7; }
-.log-ibtn { width: 32px; height: 32px; display: inline-grid; place-items: center; flex: none; padding: 0; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--muted); transition: background-color .16s ease-out, color .16s ease-out; }
-.log-ibtn:hover { background: var(--inset); color: var(--bs-body-color); }
-.log-ibtn.danger:hover { background: var(--bad-soft); color: var(--bad); }
-.log-ibtn i { font-size: 15px; }
-.log-seg button:focus-visible, .log-fbtn:focus-visible, .log-ibtn:focus-visible, .log-nav-btn:focus-visible, .log-follow:focus-visible,
+.log-seg button:focus-visible, .log-fbtn:focus-visible, .log-nav-btn:focus-visible, .log-follow:focus-visible,
 .log-search-inline button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .log-menu { min-width: 240px; padding: 10px; }
@@ -53,10 +48,6 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 
 .log-status { display: flex; align-items: center; gap: 10px; margin-left: auto; }
 .log-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
-.log-pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; background: var(--inset); color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
-.log-pill.ok { background: var(--ok-soft); color: var(--ok); }
-.log-pill.bad { background: var(--bad-soft); color: var(--bad); }
-.log-pill.warn { background: var(--warn-soft); color: var(--warn); }
 #liveIndicator { display: inline-flex; align-items: center; gap: 6px; }
 
 .log-feedback { flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: var(--radius-ctl); background: var(--bad-soft); color: var(--bad); font-size: 14px; font-weight: 600; }
@@ -66,13 +57,6 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 .log-scroll-wrap { flex: 1; position: relative; min-height: 0; min-width: 0; }
 
 #logContainer {
-    --log-text: #d9d9e6;
-    --log-faint: #8686a0;
-    --log-info: #5b9dff;
-    --log-warn: #e5a00d;
-    --log-bad: #f0616d;
-    --log-bg: #0b0b14;
-    --log-muted: #aeaec4;
     height: 100%;
     overflow-y: auto;
     padding: .5rem 0 4rem;
@@ -82,7 +66,7 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
     border-radius: var(--radius-card);
     color: var(--log-text);
     font-family: var(--bs-font-monospace);
-    font-size: 12.5px;
+    font-size: 12px;
     line-height: 1.55;
     font-variant-numeric: tabular-nums;
 }
@@ -138,7 +122,7 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
 }
 
 /* Floating "new logs" pill shown when user scrolls up and live messages arrive. JS sets its display. */
-.log-follow { display: none; align-items: center; gap: 6px; position: absolute; bottom: 1rem; left: 50%; transform: translateX(-50%); z-index: 5; height: 32px; padding: 0 14px; border: 0; border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: 13px; font-weight: 600; box-shadow: 0 6px 18px rgba(0, 0, 0, .4); }
+.log-follow { display: none; align-items: center; gap: 6px; position: absolute; bottom: 1rem; left: 50%; transform: translateX(-50%); z-index: 5; height: 32px; padding: 0 14px; border: 0; border-radius: 99px; background: var(--accent-fill); color: var(--accent-ink); font-size: 13px; font-weight: 600; box-shadow: 0 6px 18px rgba(0, 0, 0, .4); }
 .log-nav-btns { position: absolute; right: 1rem; bottom: 3.5rem; z-index: 5; display: flex; flex-direction: column; gap: 6px; }
 .log-nav-btn { width: 36px; height: 36px; display: grid; place-items: center; border: 1px solid var(--line-strong); border-radius: var(--radius-ctl); background: #1e1e33; color: #9a9ab0; }
 .log-nav-btn:hover { color: #fff; }
@@ -156,13 +140,10 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
     .log-line .log-mod { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
     .log-line .log-msg { grid-column: 1 / -1; }
 }
-/* A near-black slab on the light page is the harshest jump in the app; use a softened slate terminal instead. */
-html[data-bs-theme="light"] #logContainer { --log-bg: #1e293b; --log-text: #cbd5e1; --log-faint: #94a3b8; --log-muted: #cbd5e1; }
 
 @media (pointer: coarse) {
     .log-search input { height: 44px; padding-right: 100px; }
-    .log-ibtn, .log-nav-btn { width: 44px; height: 44px; }
+    .log-page .ibtn, .log-nav-btn { width: 44px; height: 44px; }
     .log-fbtn, .log-seg button { min-height: 44px; }
-    .log-seg button { height: 38px; }
     .log-search-inline button { height: 40px; min-width: 40px; }
 }

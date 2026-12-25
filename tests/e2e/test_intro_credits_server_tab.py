@@ -984,6 +984,32 @@ class TestEmbyTab:
         settle(authed_page)
         assert len(asked) == calls_before + 3
 
+    def test_setup_health_links_the_manual_install_guide_when_the_catalog_has_no_plugin(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        server = _vendor_server("emby", "emby-1")
+        captured = _mock_server_page(
+            authed_page, server, _status(server, "needs_plugin", "Install the plugin", {"catalog_listed": True})
+        )
+        action = {"action": "install_plugin", "args": {}, "confirm": None}
+        check = {"id": "plugin_installed", "label": "Plugin", "ok": False, "severity": "critical",
+                 "current": "not installed", "recommended": "installed", "fix_action": "enable",
+                 "actions": {"enable": action}}  # fmt: skip
+        readiness = {
+            "vendor": "emby",
+            "overall_ok": False,
+            "sections": [{"id": "plugin", "title": "Plugin", "ok": False, "severity": "critical", "checks": [check]}],
+        }
+        authed_page.route("**/api/servers/*/previews-readiness", lambda route: _fulfill_json(route, readiness))
+        captured["install_answer"] = {"ok": False, "manual": True, "error": "Not in the Emby catalog"}
+        _open_tab(authed_page, app_url, server, tab="health")
+
+        authed_page.locator('#editReadinessBody button[data-direction="enable"]').click()
+
+        link = authed_page.locator("#editReadinessBody a.rd-manual-install")
+        expect(link).to_have_text("Install by hand", timeout=5000)
+        expect(link).to_have_attribute("href", re.compile(r"#emby-the-media-preview-bridge-for-emby-plugin$"))
+
     def test_needs_plugin_not_in_the_catalog_links_the_manual_install_guide(
         self, authed_page: Page, app_url: str
     ) -> None:

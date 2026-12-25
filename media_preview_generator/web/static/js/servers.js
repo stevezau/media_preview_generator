@@ -17,6 +17,18 @@
         return (r.data && (r.data.error || r.data.message)) || '';
     }
 
+    // Plex lists a library it has just found switched off, so nothing else says it gets no previews.
+    function announceNewLibrariesOff(answer) {
+        const off = new Set(((answer && answer.new_libraries_off) || []).map(String));
+        if (!off.size) return;
+        const names = (answer.libraries || []).filter((lib) => off.has(String(lib.id))).map((lib) => lib.name || lib.id);
+        showToast(
+            off.size === 1 ? 'A new library is off' : 'New libraries are off',
+            `${names.join(', ')}: turn on Previews in the server's Libraries tab to make previews.`,
+            'warning',
+        );
+    }
+
     // ---------- inline form-validation helpers --------------------------------
     // Centralised so popups never appear for form errors. Marking a field
     // invalid relies on Bootstrap's `.is-invalid` + adjacent
@@ -110,8 +122,10 @@
                 target.disabled = true;
                 target.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
                 const r = await api('POST', `/api/servers/${encodeURIComponent(id)}/refresh-libraries`);
-                if (r.ok) loadServers();
-                else {
+                if (r.ok) {
+                    announceNewLibrariesOff(r.data);
+                    loadServers();
+                } else {
                     showFailure('refresh libraries', reasonOf(r) || `HTTP ${r.status}`);
                     target.disabled = false;
                     target.innerHTML = '<i class="bi bi-arrow-clockwise"></i>';
@@ -399,13 +413,13 @@
     function sendsChipsHtml(server) {
         const vendor = (server.type || '').toLowerCase();
         const enabledLibs = (server.libraries || []).filter((l) => l.enabled).length;
-        const chip = (cls, icon, label, on) => `<span class="srv-fchip ${cls}${on ? '' : ' off'}"><i class="bi ${icon}"></i>${label} <span class="srv-fchip-st">${on ? 'on' : 'off'}</span></span>`;
-        let html = chip('pv', 'bi-images', 'Previews', enabledLibs > 0)
-            + chip('mk', 'bi-skip-forward-fill', 'Intro &amp; Credits', !!(server.markers && server.markers.enabled));
+        const chip = (kind, icon, label, on) => `<span class="srv-fchip${on ? '' : ' off'}"${kind ? ` data-kind="${kind}"` : ''}><i class="bi ${icon}"></i>${label} <span class="srv-fchip-st">${on ? 'on' : 'off'}</span></span>`;
+        let html = chip('previews', 'bi-images', 'Previews', enabledLibs > 0)
+            + chip('intro_credits', 'bi-skip-forward-fill', 'Intro &amp; Credits', !!(server.markers && server.markers.enabled));
         if (vendor === 'plex') {
-            html += chip('ld', 'bi-volume-up', 'Loudness', !!(server.loudness && server.loudness.enabled))
-                + chip('vo', 'bi-chat-quote', 'Voice activity', !!(server.voice && server.voice.enabled))
-                + chip('ch', 'bi-card-image', 'Chapter thumbnails', !!(server.output && server.output.chapter_thumbnails));
+            html += chip('loudness', 'bi-volume-up', 'Loudness', !!(server.loudness && server.loudness.enabled))
+                + chip('voice', 'bi-chat-quote', 'Voice activity', !!(server.voice && server.voice.enabled))
+                + chip(null, 'bi-card-image', 'Chapter thumbnails', !!(server.output && server.output.chapter_thumbnails));
         }
         return `<span class="srv-k">Sends</span>${html}`;
     }
@@ -789,7 +803,7 @@
                 wizard.plexToken = token;
                 // The token entered last wins: this sign-in replaces one pasted earlier.
                 $('#plexToken').value = '';
-                const r = await api('GET', '/api/plex/servers', undefined, { headers: { 'X-Plex-Token': token } });
+                const r = await api('GET', '/api/plex/servers', undefined, { headers: { 'X-Plex-Token': token }, signInOn401: false });
                 const data = r.data;
                 if (!r.ok || !data || !data.servers) {
                     showFormError("Couldn't list your Plex servers. Paste a Plex token below instead.");
@@ -1062,6 +1076,26 @@
         return null;
     }
 
+    // A URL as the request will use it: scheme and host in any case, a default port or a trailing slash or not.
+    function sameAddress(a, b) {
+        const address = (url) => {
+            try { return new URL(url).href.replace(/\/+$/, ''); } catch (_) { return url; }
+        };
+        return address(a) === address(b);
+    }
+
+    // /setup can't edit a server it has added, so saving one of the same type and URL again (after Back or a
+    // reload) updates that entry and doesn't add a second.
+    async function createOrUpdate(payload) {
+        const list = await api('GET', '/api/servers');
+        if (!list.ok) return list;
+        const saved = ((list.data && list.data.servers) || [])
+            .find((s) => s.type === payload.type && sameAddress(s.url, payload.url));
+        return saved
+            ? api('PUT', `/api/servers/${encodeURIComponent(saved.id)}`, payload)
+            : api('POST', '/api/servers', payload);
+    }
+
     async function saveServer() {
         const payload = wizard._lastTestPayload;
         if (!payload) {
@@ -1073,7 +1107,7 @@
         const addModalEl = document.getElementById('addServerModal');
         const opening = modalOpening(addModalEl);
         const saveBtn = $('#step-result-save');
-        const r = await whileBusy(saveBtn, () => api('POST', '/api/servers', payload));
+        const r = await whileBusy(saveBtn, () => (addModalEl ? api('POST', '/api/servers', payload) : createOrUpdate(payload)));
         if (r.ok) {
             // Saved: stays disabled while the dialog fades out, until the next test or reset.
             saveBtn.disabled = true;
@@ -1593,8 +1627,9 @@
         if (!dot) return;
         // The Plex badge only refreshes for Plex servers, so it can still hold an earlier Plex server's status.
         const isPlex = String((_editState && _editState.server && _editState.server.type) || '').toLowerCase() === 'plex';
-        const registered = isPlex && ((document.getElementById('plexWebhookStatusBadge') || {}).textContent || '').trim() === 'Registered';
-        const scanner = /active/i.test(((document.getElementById('recentlyAddedStatusBadge') || {}).textContent || ''));
+        const badgeState = (id) => ((document.getElementById(id) || {}).dataset || {}).state;
+        const registered = isPlex && badgeState('plexWebhookStatusBadge') === 'registered';
+        const scanner = badgeState('recentlyAddedStatusBadge') === 'active';
         const rejected = _vendorWebhookState === 'bad';
         const working = _vendorWebhookState === 'ok';
         dot.className = `sm-nb sm-nb-dot${rejected ? ' bad' : registered || working || scanner ? ' ok' : ''}`;
@@ -1803,20 +1838,8 @@
             }
             if (cfgInput.value) _validateLocalPathInput(cfgInput);
 
-            // Plex-only: load the Plex Direct webhook registration status. An earlier server's URL and status go
-            // first: the panel only fills an empty URL field.
-            const hookUrl = document.getElementById('plexWebhookPublicUrl');
-            if (hookUrl) hookUrl.value = '';
-            const hookBadge = document.getElementById('plexWebhookStatusBadge');
-            if (hookBadge) {
-                hookBadge.className = 'badge badge-status bg-secondary';
-                hookBadge.textContent = 'Checking…';
-            }
-            try {
-                if (typeof loadPlexWebhookStatus === 'function') loadPlexWebhookStatus();
-                const caption = document.getElementById('editPlexWebhookServerCaption');
-                if (caption) caption.innerHTML = `This webhook will be registered with <strong>${escapeHtml(server.name || 'this Plex server')}</strong> using its own Plex token.`;
-            } catch (_e) { }
+            const caption = document.getElementById('editPlexWebhookServerCaption');
+            if (caption) caption.innerHTML = `This webhook will be registered with <strong>${escapeHtml(server.name || 'this Plex server')}</strong> using its own Plex token.`;
         }
 
         // The Recently Added Scanner panel applies to every vendor.
@@ -2108,22 +2131,20 @@
             };
         });
 
-        // Plex config folder lives under output.
+        // Only the output keys this dialog edits: the app merges them over the stored block, so what changed there
+        // while the dialog was open (a webhook URL just registered) is kept.
         if ((server.type || '').toLowerCase() === 'plex') {
             payload.output = {
-                ...(server.output || {}),
                 adapter: 'plex_bundle',
                 plex_config_folder: $('#editPlexConfigFolder').value.trim(),
                 chapter_thumbnails: $('#editPlexChapterThumbnails').checked,
             };
         }
 
-        // Jellyfin off-media trickplay settings live under output too. Spread
-        // the existing output so width / webhook keys survive.
+        // Jellyfin's off-media trickplay settings live under output too.
         if ((server.type || '').toLowerCase() === 'jellyfin') {
             const offMedia = !!($('#editJellyfinSaveOffMedia') || {}).checked;
             payload.output = {
-                ...(server.output || {}),
                 save_with_media: !offMedia,
                 jellyfin_config_folder: ($('#editJellyfinConfigFolder').value || '').trim(),
             };
@@ -2624,6 +2645,18 @@
             btn.disabled = true;
             btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Applying…';
             try {
+                if (action.action === 'install_plugin' || action.action === 'update_plugin') {
+                    const answer = await _installPluginAndRecheck(serverId, serverType, check, action);
+                    if (!answer.ok) {
+                        showFailure('apply the change', answer.error);
+                        btn.disabled = false;
+                        btn.innerHTML = original;
+                        if (answer.manual) _offerManualInstall(btn);
+                        return;
+                    }
+                    showToast('Applied', successText, 'success');
+                    return;
+                }
                 const response = await _dispatchCheckAction(serverId, action);
                 if (!response.ok) {
                     showFailure('apply the change', response.error || `HTTP ${response.status}`);
@@ -2631,33 +2664,12 @@
                     btn.innerHTML = original;
                     return;
                 }
-                // Re-probe — use convergence polling if the action
-                // triggered a Jellyfin restart (install/uninstall).
-                if (action.action === 'install_plugin' || action.action === 'uninstall_plugin') {
-                    const expected = action.action === 'install_plugin';
+                // An uninstall restarts the server, so wait for the plugin to be gone before trusting the check.
+                if (action.action === 'uninstall_plugin') {
                     await reprobeUntilConverged(
                         serverId,
                         serverType,
-                        (d) => _pluginInstalledFromEnvelope(d) === expected,
-                        { deadlineMs: 90_000, intervalMs: 3_000 },
-                    );
-                } else if (action.action === 'update_plugin') {
-                    // An update can't wait on "the plugin appeared" — it was
-                    // already there, so that predicate is true on the first
-                    // poll and we'd report success while the server is still
-                    // restarting.
-                    //
-                    // Both halves are needed. "The row is gone" alone is also
-                    // true mid-restart (the server can't be read, so the row
-                    // can't be built) — and the probe returns a degraded 200,
-                    // not an error, so nothing else would keep us polling.
-                    // Requiring the plugin to read as installed as well means
-                    // we wait for the server to answer again before believing
-                    // the row cleared.
-                    await reprobeUntilConverged(
-                        serverId,
-                        serverType,
-                        (d) => _pluginInstalledFromEnvelope(d) === true && !_hasFailingCheck(d, check.id),
+                        (d) => _pluginInstalledFromEnvelope(d) === false,
                         { deadlineMs: 90_000, intervalMs: 3_000 },
                     );
                 } else {
@@ -2676,6 +2688,34 @@
         } else {
             proceed();
         }
+    }
+
+    // Installs or updates the plugin and waits for the server to restart with it, then redraws the card.
+    async function _installPluginAndRecheck(serverId, serverType, check, action) {
+        // An update's plugin is there before the restart too, so its row has to pass as well. The row is also gone
+        // while the server can't be read, which is why the plugin must read as installed.
+        const done = action.action === 'update_plugin'
+            ? (d) => _pluginInstalledFromEnvelope(d) === true && !_hasFailingCheck(d, check.id)
+            : (d) => _pluginInstalledFromEnvelope(d) === true;
+        const answer = await installPluginAndWait(serverId, {
+            probe: async () => (await loadReadiness(serverId)).data,
+            done,
+            stillWanted: dialogFor(serverId),
+        });
+        if (answer.ok) await runReadinessProbe(serverId, serverType);
+        return answer;
+    }
+
+    // The server's catalog doesn't list the plugin, so the only way in is the guide.
+    function _offerManualInstall(btn) {
+        if (btn.parentElement.querySelector('.rd-manual-install')) return;
+        const link = document.createElement('a');
+        link.className = 'rd-manual-install small';
+        link.href = EMBY_MANUAL_GUIDE_URL;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.textContent = 'Install by hand';
+        btn.insertAdjacentElement('afterend', link);
     }
 
     const listArg = (value) => (Array.isArray(value) ? value : []);
@@ -2776,9 +2816,8 @@
         modal.show();
     }
 
-    // Whether an envelope still carries this check, failing. Used by
-    // reprobeUntilConverged to wait out an action whose effect is "this row
-    // goes away" rather than a state flip (plugin update).
+    // Whether an envelope still carries this check, failing: how a plugin update is waited out, since the plugin
+    // reads as installed before and after.
     function _hasFailingCheck(data, checkId) {
         if (!checkId) return false;
         return ((data && data.sections) || []).some(
@@ -2786,8 +2825,7 @@
         );
     }
 
-    // Read plugin-installed bit from a unified envelope. Used by
-    // reprobeUntilConverged for install/uninstall actions.
+    // The plugin-installed bit of a unified envelope, or null when it can't be read.
     function _pluginInstalledFromEnvelope(data) {
         const sections = (data && data.sections) || [];
         const plugin = sections.find((s) => s.id === 'plugin');
@@ -2796,8 +2834,8 @@
     }
 
     // Poll /previews-readiness until ``predicate(data)`` holds, or we
-    // hit ``deadlineMs``. Used after install/fix actions to reflect the
-    // post-action state without racing Jellyfin's ~15-30s restart.
+    // hit ``deadlineMs``. Used after an uninstall to show the state once Jellyfin
+    // or Emby has restarted.
     async function reprobeUntilConverged(serverId, serverType, predicate, { deadlineMs = 60_000, intervalMs = 3_000 } = {}) {
         const stillShown = dialogFor(serverId);
         const start = Date.now();
@@ -2986,6 +3024,7 @@
                 // saveEditedServer takes each library's other fields from the cached server.
                 _editState.server.libraries = fresh.data.libraries || [];
             }
+            announceNewLibrariesOff(r.data);
             // Also refresh the cards on the page (counts changed).
             loadServers();
         } finally {
@@ -3073,7 +3112,7 @@
             const observer = new MutationObserver(updateAutomationDot);
             ['plexWebhookStatusBadge', 'recentlyAddedStatusBadge'].forEach((id) => {
                 const el = document.getElementById(id);
-                if (el) observer.observe(el, { childList: true, characterData: true, subtree: true });
+                if (el) observer.observe(el, { attributes: true, attributeFilter: ['data-state'] });
             });
         }
     }

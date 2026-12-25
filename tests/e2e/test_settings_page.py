@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 
 import pytest
 from playwright.sync_api import Page, Route, expect
@@ -11,6 +12,7 @@ from ._helpers import DESKTOP, open_settings, wait_until
 from ._mocks import (
     NEW_ACCESS_TOKEN,
     SETTINGS_DEFAULTS,
+    _fulfill_json,
     capture_settings_backups_restore,
     capture_settings_save,
     mock_full_backup_restore,
@@ -75,6 +77,17 @@ class TestSettingsLayout:
 
         expect(settings_page.locator(".toast").filter(has_text="The GPU check failed: boom.")).to_be_visible()
         expect(cards).to_have_count(2)
+
+    def test_a_failed_gpu_check_is_not_reported_as_no_gpu(self, authed_page: Page, app_url: str) -> None:
+        mock_settings_get(authed_page)
+        mock_worker_groups(authed_page)
+        mock_setup_status(authed_page, complete=True, plex_authenticated=True)
+        authed_page.route("**/api/system/status", lambda r: r.fulfill(status=500, json={"error": "driver crashed"}))
+        authed_page.goto(f"{app_url}/settings")
+
+        gpus = authed_page.locator("#gpuConfigList")
+        expect(gpus).to_contain_text("Couldn't detect GPUs: driver crashed")
+        expect(gpus).not_to_contain_text("No GPU detected")
 
     def test_gpu_tuning_does_not_edit_worker_allocation(self, settings_page: Page) -> None:
         expect(settings_page.locator("#gpuDetecting")).to_be_hidden(timeout=3000)
@@ -431,21 +444,16 @@ class TestSettingsPauseScheduleLoad:
 
 @pytest.mark.e2e
 class TestThumbnailQualityDirection:
-    """Issue #286 — the rendered tooltip must not invert the qscale.
+    """Issue #286 — the page must not invert the qscale.
 
     ``thumbnail_quality`` is passed verbatim to FFmpeg's ``-q:v``, so lower
     is better.  The tooltip claimed the opposite and users cranked the
     slider up expecting sharper thumbs.
     """
 
-    def test_tooltip_states_lower_is_better(self, settings_page: Page) -> None:
-        icon = settings_page.locator('label[for="thumbnailQuality"] .info-icon')
-        # Bootstrap's Tooltip constructor moves `title` to
-        # `data-bs-original-title`, so read whichever survived init.
-        title = icon.get_attribute("data-bs-original-title") or icon.get_attribute("title")
-        assert title, "thumbnail quality tooltip has no text"
-        title_lc = title.lower()
-        assert "lower is sharper" in title_lc
+    def test_the_info_dialog_states_lower_is_better(self, settings_page: Page) -> None:
+        text = settings_page.evaluate("document.getElementById('infoThumbnailQualityTpl').content.textContent")
+        assert "2 is sharpest" in text
 
     def test_visible_label_hints_direction_without_hovering(self, settings_page: Page) -> None:
         label = settings_page.locator('label[for="thumbnailQuality"]')
@@ -467,6 +475,53 @@ class TestSettingsPolish:
         enabled = settings_page.locator("#quietHoursEnabled")
         enabled.evaluate("el => { el.checked = true; el.dispatchEvent(new Event('change', { bubbles: true })); }")
         expect(settings_page.locator("#pauseWeekCard")).to_be_visible()
+
+    def test_removing_the_last_pause_window_says_there_are_none(self, authed_page: Page, app_url: str) -> None:
+        saved = {"enabled": True, "windows": [{"start": "23:00", "end": "07:00", "days": ["mon"]}]}
+        authed_page.route("**/api/quiet-hours", lambda route: _fulfill_json(route, saved))
+        page = open_settings(authed_page, app_url)
+        empty = page.locator("#quietHoursEmpty")
+        rows = page.locator("#quietHoursWindows .qh-window")
+        expect(rows).to_have_count(1)
+        expect(empty).to_be_hidden()
+
+        rows.locator(".qh-window-remove").click()
+        expect(empty).to_be_visible()
+
+        page.locator("#quietHoursAddWindowBtn").click()
+        expect(empty).to_be_hidden()
+
+    def test_a_failed_pause_schedule_load_does_not_claim_there_are_no_windows(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        authed_page.route("**/api/quiet-hours", lambda route: _fulfill_json(route, {"error": "boom"}, 500))
+        page = open_settings(authed_page, app_url)
+
+        expect(page.locator("#quietHoursLoadError")).to_be_visible()
+        expect(page.locator("#quietHoursEmpty")).to_be_hidden()
+
+    def test_pause_hint_uses_the_app_time_zone_when_the_worker_groups_answer_comes_late(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        # Monday 00:30 in the browser's zone (UTC) is Monday 11:30 in the app's (Australia/Sydney).
+        authed_page.context.new_cdp_session(authed_page).send("Emulation.setTimezoneOverride", {"timezoneId": "UTC"})
+        authed_page.clock.set_fixed_time(datetime(2026, 1, 5, 0, 30, tzinfo=UTC))
+        saved = {"enabled": True, "windows": [{"start": "11:00", "end": "12:00", "days": ["mon"]}]}
+        authed_page.route("**/api/quiet-hours", lambda route: _fulfill_json(route, saved))
+        mock_settings_get(authed_page)
+        groups = mock_worker_groups(authed_page)["state"]
+        held: list = []
+        authed_page.route("**/api/worker-groups", lambda route: held.append(route))
+        mock_setup_status(authed_page, complete=True, plex_authenticated=True)
+        mock_system_status(authed_page)
+        authed_page.goto(f"{app_url}/settings")
+        hint = authed_page.locator("#quietHoursNextHint")
+        expect(hint).to_contain_text("Next pause")
+        wait_until(authed_page, lambda: held)
+
+        _fulfill_json(held[0], groups)
+
+        expect(hint).to_have_text("Everything is paused, including current files.")
 
     def test_pause_rules_sentence_lives_in_the_info_dialog_when_page_loads(self, settings_page: Page) -> None:
         assert "Missed scheduled jobs are not caught up" in settings_page.evaluate(

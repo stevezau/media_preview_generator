@@ -599,16 +599,17 @@ function getCsrfToken() {
  * @param {string} method - HTTP method.
  * @param {string} url - Path on this app.
  * @param {Object|FormData} [body] - Sent as JSON, or as a form when it is a FormData.
- * @param {{signInOn401?: boolean, text?: boolean}} [options] - ``text``: the answer is plain text, not JSON.
+ * @param {{signInOn401?: boolean, text?: boolean, headers?: Object}} [options] - ``text``: the answer is plain text,
+ *     not JSON.
  * @returns {Promise<{ok: boolean, status: number, data: any}>} ``status`` is 0 when no answer came (``data.error``
  *     says so); ``data`` is the body, or null when it can't be read.
  */
-async function apiRequest(method, url, body, { signInOn401 = true, text = false } = {}) {
-    const options = { method };
+async function apiRequest(method, url, body, { signInOn401 = true, text = false, headers = {} } = {}) {
+    const options = { method, headers };
     if (body instanceof FormData) {
         options.body = body;
     } else if (body !== undefined) {
-        options.headers = { 'Content-Type': 'application/json' };
+        options.headers = { 'Content-Type': 'application/json', ...headers };
         options.body = JSON.stringify(body);
     }
     let response;
@@ -641,6 +642,9 @@ function apiGet(url, options) { return _apiCall('GET', url, undefined, options);
 function apiPost(url, data = {}, options) { return _apiCall('POST', url, data, options); }
 function apiPut(url, data = {}, options) { return _apiCall('PUT', url, data, options); }
 function apiDelete(url, options) { return _apiCall('DELETE', url, undefined, options); }
+
+// Offered wherever Emby's plugin catalog doesn't list the plugin, so it can't be installed from this app.
+const EMBY_MANUAL_GUIDE_URL = 'https://mediapreviewgenerator.dev/guides/#emby-the-media-preview-bridge-for-emby-plugin';
 
 // Jellyfin and Emby restart to load a plugin, usually within 30 s and slower on a busy machine.
 const PLUGIN_RESTART_DEADLINE_MS = 90000;
@@ -1580,26 +1584,30 @@ const JOB_KIND_PREVIEWS = 'previews';
 // `sorted` say which of the dialog's options that type's library job takes.
 const JOB_KINDS = {
     [JOB_KIND_PREVIEWS]: {
-        label: 'Previews', icon: 'bi-film', tone: 'previews', start: 'Start previews job', defaultPriority: '2',
+        label: 'Previews', icon: 'bi-film', start: 'Start previews job', defaultPriority: '2',
         endpoint: '/api/jobs', manualEndpoint: '/api/jobs/manual',
     },
     [JOB_KIND_INTRO_CREDITS]: {
-        label: 'Intro & Credits', icon: 'bi-skip-forward', tone: 'intro', start: 'Start Intro & Credits job',
+        label: 'Intro & Credits', icon: 'bi-skip-forward', start: 'Start Intro & Credits job',
         defaultPriority: '3', endpoint: '/api/markers/jobs', started: 'Started the Intro & Credits job.', force: true,
     },
     [JOB_KIND_LOUDNESS]: {
-        label: 'Plex loudness', icon: 'bi-soundwave', tone: 'loud', start: 'Start loudness job',
+        label: 'Plex loudness', icon: 'bi-soundwave', start: 'Start loudness job',
         defaultPriority: '3', endpoint: '/api/loudness/jobs', started: 'Started the loudness job.', sorted: true,
     },
     [JOB_KIND_VOICE]: {
-        label: 'Plex voice activity', icon: 'bi-chat-quote', tone: 'voice', start: 'Start voice activity job',
+        label: 'Plex voice activity', icon: 'bi-chat-quote', start: 'Start voice activity job',
         defaultPriority: '3', endpoint: '/api/voice/jobs', started: 'Started the voice activity job.', sorted: true,
     },
 };
 const JOB_KIND_LABELS = Object.fromEntries(Object.entries(JOB_KINDS).map(([kind, spec]) => [kind, spec.label]));
 
+function _jobKindKey(kind) {
+    return JOB_KINDS[kind] ? kind : JOB_KIND_PREVIEWS;
+}
+
 function _jobKindSpec(job) {
-    return JOB_KINDS[job && job.kind] || JOB_KINDS[JOB_KIND_PREVIEWS];
+    return JOB_KINDS[_jobKindKey(job && job.kind)];
 }
 
 // The one place every job's kind tag is built: the queue table row and the modal header (job_modal.js) both call it.
@@ -1642,7 +1650,8 @@ function _jobTypeTileHtml(job) {
     const spec = _jobKindSpec(job);
     const icon = failed ? 'bi-exclamation-triangle-fill' : spec.icon;
     const server = job.server_name ? ` · ${job.server_name}` : '';
-    return `<span class="tico ${failed ? 'bad' : spec.tone}" title="${escapeHtml(spec.label + server)}" aria-hidden="true"><i class="bi ${icon}"></i></span>`;
+    const colour = failed ? 'class="tico bad"' : `class="tico" data-kind="${_jobKindKey(job.kind)}"`;
+    return `<span ${colour} title="${escapeHtml(spec.label + server)}" aria-hidden="true"><i class="bi ${icon}"></i></span>`;
 }
 
 // 'own' = paused on its own (it has handed its job slot back), 'all' = held by Pause all (keeps its slot), '' = neither.
@@ -2805,9 +2814,9 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     const kind = col.querySelector('[data-worker-kind]');
     kind.textContent = isProcessing && worker.job_kind ? (JOB_KIND_LABELS[worker.job_kind] || worker.job_kind) : '';
     kind.parentElement.hidden = !kind.textContent;
-    const spec = JOB_KINDS[worker.job_kind] || JOB_KINDS[JOB_KIND_PREVIEWS];
-    col.querySelector('[data-kind-icon]').className = 'bi ' + spec.icon;
-    col.querySelector('[data-kind-chip]').className = 'worker-job-type task ' + spec.tone;
+    const kindKey = _jobKindKey(worker.job_kind);
+    col.querySelector('[data-kind-icon]').className = 'bi ' + JOB_KINDS[kindKey].icon;
+    col.querySelector('[data-kind-chip]').dataset.kind = kindKey;
     col.querySelector('[data-idle-note]').hidden = isProcessing;
     card.classList.toggle('busy', isProcessing);
     card.classList.toggle('idle', !isProcessing);

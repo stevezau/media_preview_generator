@@ -7,6 +7,7 @@ import pytest
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.client import NodeAuthError, NodeProtocolError
+from media_preview_generator.nodes.settings import normalise_key
 from tests.sign_in import sign_in
 
 from .registry_fakes import APP_VERSION, Nodes, gpu, node_info, record
@@ -89,8 +90,16 @@ def test_an_answer_the_check_cant_read_is_offline_for_that_reason():
 def test_the_refused_key_message_says_where_a_macos_nodes_key_is():
     """A macOS node's key is in node.json and never in the node's log."""
     assert Nodes().check(NodeAuthError("401")).reason == (
-        "nuc refused the key. Copy the key from the node's log (Docker) or node.json (Windows and macOS) into this "
-        "node's key field."
+        "nuc refused the key. Copy the key from the node's log (Docker) or node.json (Windows and macOS, where the "
+        "installer also prints it) into this node's key field."
+    )
+
+
+def test_the_missing_key_message_says_where_a_macos_nodes_key_is():
+    assert normalise_key("", stored="") == (
+        None,
+        "Enter the node's key. Find it in the node's log (Docker) or node.json (Windows and macOS, where the "
+        "installer also prints it).",
     )
 
 
