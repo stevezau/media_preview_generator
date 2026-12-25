@@ -22,6 +22,7 @@ from media_preview_generator.markers.decide import FileLimits
 from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import (
+    UNREADABLE_IN_A_ROW,
     Capability,
     DatabaseBusyError,
     ItemNotFoundError,
@@ -29,6 +30,7 @@ from media_preview_generator.markers.publishers.base import (
     PublishError,
     Shown,
     cancellable_waits,
+    stopped_unreadable,
 )
 from media_preview_generator.markers.publishers.plex_db import (
     LocalPlexDb,
@@ -3910,6 +3912,31 @@ class TestReadBackMany:
         monkeypatch.setattr(LocalPlexDb, "_database", busy_after_the_first)
         assert pub.shows_many(self._items(["7", "8", "9"])) == {"7": Shown.OURS, "8": None, "9": None}
         assert len(opened) == 2
+
+    @pytest.mark.parametrize("fails", ["before-the-first-item", "after-the-first-item"])
+    def test_a_database_that_cant_be_read_ends_check_servers_for_the_server(self, tmp_path, monkeypatch, fails):
+        # Every item answered None reads as "each was tried", and Check servers starts the next 500.
+        folder = tmp_path / "Plex Media Server"
+        _make_db(folder)
+        pub = _publisher(tmp_path, folder)
+        _write_one(pub, [INTRO])
+        real_shown_many = LocalPlexDb.shown_many
+
+        def stops_after_the_first(self, items, **kwargs):
+            return real_shown_many(self, items[:1], **kwargs)._replace(unreadable=True)
+
+        if fails == "before-the-first-item":
+            monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
+            plex_db._ready_file_checks.clear()
+        else:
+            monkeypatch.setattr(LocalPlexDb, "shown_many", stops_after_the_first)
+        items = self._items(range(7, 507))
+
+        answers = pub.shows_many(items)
+
+        read = [] if fails == "before-the-first-item" else [Shown.OURS]
+        assert list(answers.values()) == read + [None] * UNREADABLE_IN_A_ROW
+        assert stopped_unreadable(items, answers)
 
     @pytest.mark.parametrize(
         "problem", ["settings-off", "no-lock-holder", "schema"], ids=["off", "plex-stopped", "schema-changed"]

@@ -41,6 +41,7 @@ from ..fs import filesystem_type, is_local_filesystem, is_network_filesystem
 from ..models import Candidate, Marker, MarkerType, Source
 from .base import (
     NEXT_RUN,
+    UNREADABLE_IN_A_ROW,
     Capability,
     CapabilityReport,
     DatabaseBusyError,
@@ -2972,9 +2973,11 @@ class PlexMarkerPublisher(MarkerPublisher):
 
         Returns:
             Per item id read: how its rows compare. None for an id that isn't a Plex rating key and for an item whose
-            read failed (a row this code can't read, SQLite busy); every item left is None once the database can't be
-            shared or read at all (not local, Plex stopped, schema changed, the lock busy past its deadline). An id
-            that isn't a rating key is answered before the read starts, so a cancelled call still reports it.
+            read failed (a row this code can't read, SQLite busy). Once the database can't be shared or read at all
+            (not local, Plex stopped, schema changed, the lock busy past its deadline) the next
+            ``UNREADABLE_IN_A_ROW`` items are None and the rest are left out, so ``stopped_unreadable`` tells the
+            caller. An id that isn't a rating key is answered before the read starts, so a cancelled call still
+            reports it.
         """
         out: dict[str, Shown | None] = {}
         self._live_files = {}
@@ -2984,7 +2987,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         local = self._local_checks(deadline=self._db_deadline(), trust_recent=True)
         if not local.ready:
             logger.debug("Plex {}: couldn't read {} item(s) back: {}", self._config.name, len(items), local.state.value)
-            return {item_id: None for item_id, *_ in items}
+            return {item_id: None for item_id, *_ in items[:UNREADABLE_IN_A_ROW]}
         asked: list[str] = []
         asks: list[ShownAsk] = []
         for item_id, ours, kept_types, item_files in items:
@@ -3003,7 +3006,8 @@ class PlexMarkerPublisher(MarkerPublisher):
                 # keeps what the first one found (``live_files``).
                 self._live_files[item_id] = self._local_files(answer.version_files)
         if batch.unreadable:
-            out.update({item_id: None for item_id in asked[len(batch.answers) :]})
+            unread = asked[len(batch.answers) :]
+            out.update({item_id: None for item_id in unread[:UNREADABLE_IN_A_ROW]})
         siblings = {
             item_id: answer.siblings
             for item_id, answer in zip(asked, batch.answers, strict=False)
