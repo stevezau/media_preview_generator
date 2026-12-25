@@ -5868,7 +5868,7 @@ marked "No token needed".
 | POST | `/api/auth/login` | Sign in with `{"token": "..."}` (cookie session, for browsers; needs the page's CSRF token). Returns `{"success": true}`, or `401` `{"success": false, "error": "Invalid access token"}`. No token needed. |
 | POST | `/api/auth/logout` | End this browser's session. No token needed. |
 | POST | `/logout` | Sign this browser out (the nav's **Sign out**, with the page's CSRF token). `GET /logout` only shows a "Sign out?" page. |
-| POST | `/api/token/regenerate` | Replace the stored access token. Disabled when `WEB_AUTH_TOKEN` is set. |
+| POST | `/api/token/regenerate` | Replace the access token. Returns `{success: true, token: ...}` with the new token, the only time it is shown, and signs every browser out. `409` when `WEB_AUTH_TOKEN` is set. |
 | POST | `/api/token/set` | Set a custom token, at least 8 characters. Returns `{success: false, error: ...}` on a validation failure. |
 
 ### Jobs (beyond [Jobs endpoints](https://mediapreviewgenerator.dev/reference/#jobs-endpoints))

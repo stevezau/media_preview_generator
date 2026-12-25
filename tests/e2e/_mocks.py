@@ -704,13 +704,17 @@ def mock_token_set(page: Page, *, ok: bool = True, error: str | None = None) -> 
     return captured
 
 
+# What the route answers: secrets.token_urlsafe(32), shown in full this one time.
+NEW_ACCESS_TOKEN = "f3Qk9Zr1vTn7YbXcJd2LmPa8SuWe4HgR0iOq5KxVt6M"
+
+
 def mock_token_regenerate(page: Page) -> list[bool]:
     """POST /api/token/regenerate."""
     called: list[bool] = []
 
     def handler(route: Route) -> None:
         called.append(True)
-        _fulfill_json(route, {"success": True, "token": "****wxyz"})
+        _fulfill_json(route, {"success": True, "token": NEW_ACCESS_TOKEN})
 
     page.route("**/api/token/regenerate", handler)
     return called

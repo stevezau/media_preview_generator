@@ -7,6 +7,7 @@ from playwright.sync_api import Page, expect
 
 from ._helpers import DESKTOP
 from ._mocks import (
+    NEW_ACCESS_TOKEN,
     capture_settings_backups_restore,
     capture_settings_save,
     mock_full_backup_restore,
@@ -130,6 +131,7 @@ class TestSettingsAuth:
             accept_app_confirm(settings_page)
 
         assert called == [True]
+        expect(settings_page.locator("#newTokenValue")).to_have_value(NEW_ACCESS_TOKEN)
 
 
 @pytest.mark.e2e
