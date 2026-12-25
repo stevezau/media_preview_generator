@@ -34,28 +34,30 @@ public sealed class RegisterTrickplayTests : IDisposable
     /// </summary>
     /// <param name="sheets">Sheets on disk; all but the last are full.</param>
     /// <param name="brightOnLastSheet">Thumbnails on the last sheet before the black starts.</param>
-    /// <param name="runtimeSeconds">The item's length, or null when Jellyfin doesn't know it.</param>
+    /// <param name="runtimeMs">The item's length in milliseconds, or null when Jellyfin doesn't know it.</param>
     /// <param name="expected">The count to register, at one thumbnail every 10 seconds.</param>
     /// <returns>A task.</returns>
     [Theory]
-    [InlineData(1, 30, 360, 36)] // ends on black
-    [InlineData(1, 30, 351, 36)] // the last thumbnail covers less than a whole interval
-    [InlineData(2, 0, 1050, 105)] // nothing but black on the last sheet
-    [InlineData(1, 36, 360, 36)] // ends on a bright thumbnail
+    [InlineData(1, 30, 360_000, 36)] // ends on black
+    [InlineData(1, 30, 352_000, 36)] // the last thumbnail covers less than a whole interval
+    [InlineData(1, 36, 360_023, 36)] // the sound runs a little past the last picture
+    [InlineData(1, 37, 360_023, 37)] // so does the picture
+    [InlineData(2, 0, 1_050_000, 105)] // nothing but black on the last sheet
+    [InlineData(1, 36, 360_000, 36)] // ends on a bright thumbnail
     [InlineData(1, 30, null, 30)]
     [InlineData(1, 30, 0, 30)]
     [InlineData(2, 0, null, 101)]
-    [InlineData(1, 30, 200, 30)] // more thumbnails than the length asks for
-    [InlineData(2, 0, 500, 101)] // the length ends before the last sheet
-    [InlineData(1, 30, 5000, 100)] // the length ends after the last sheet
-    public async Task CountsThumbnails(int sheets, int brightOnLastSheet, int? runtimeSeconds, int expected)
+    [InlineData(1, 30, 200_000, 30)] // more thumbnails than the length asks for
+    [InlineData(2, 0, 500_000, 101)] // the length ends before the last sheet
+    [InlineData(1, 30, 5_000_000, 100)] // the length ends after the last sheet
+    public async Task CountsThumbnails(int sheets, int brightOnLastSheet, int? runtimeMs, int expected)
     {
         for (var i = 0; i < sheets; i++)
         {
             WriteSheet(i, i == sheets - 1 ? brightOnLastSheet : TilesPerRow * TilesPerRow);
         }
 
-        var item = new Movie { Id = Guid.NewGuid(), RunTimeTicks = runtimeSeconds * TimeSpan.TicksPerSecond };
+        var item = new Movie { Id = Guid.NewGuid(), RunTimeTicks = runtimeMs * TimeSpan.TicksPerMillisecond };
         TrickplayInfo? saved = null;
         var controller = new TrickplayBridgeController(
             Fake<ILibraryManager>.With(new() { ["GetItemById"] = args => item.Id.Equals(args[0]) ? item : null }),
