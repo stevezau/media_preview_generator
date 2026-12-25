@@ -17,58 +17,11 @@ from __future__ import annotations
 
 import threading
 import time
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import pytest
-
-from media_preview_generator.jobs.dispatcher import reset_dispatcher
-from media_preview_generator.jobs.orchestrator import _run_full_scan_multi_server
 from media_preview_generator.processing.multi_server import MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.servers.base import ServerConfig, ServerType
-
-
-@pytest.fixture(autouse=True)
-def _reset_shared_dispatcher():
-    # The scan path now feeds the singleton JobDispatcher; reset it around
-    # each test so trackers/workers from one test can't leak into the next.
-    reset_dispatcher()
-    yield
-    reset_dispatcher()
-
-
-def _config(cpu_threads: int = 1, scan_workers: int = 0):
-    return SimpleNamespace(
-        gpu_threads=0,
-        cpu_threads=cpu_threads,
-        scan_workers=scan_workers,
-        working_tmp_folder="/tmp/work",
-        plex_url="",
-        plex_token="",
-        webhook_paths=None,
-        server_id_filter=None,
-    )
-
-
-def _server_config(server_id, server_type=ServerType.JELLYFIN):
-    return ServerConfig(
-        id=server_id,
-        type=server_type,
-        name=f"Test {server_type.value}",
-        enabled=True,
-        url="http://test",
-        auth={"access_token": "t"},
-    )
-
-
-def _registry_with_items(items):
-    cfg = _server_config("srv-a", ServerType.JELLYFIN)
-    registry_mock = MagicMock()
-    registry_mock.configs.return_value = [cfg]
-    proc = MagicMock()
-    proc.list_canonical_paths.return_value = iter(items)
-    return registry_mock, proc
+from tests.helpers.scan import run_full_scan, scan_config, scan_server
 
 
 def _skip_result(path):
@@ -89,17 +42,8 @@ def _published_result(path):
     )
 
 
-def _run(config, mock_pcp, items, selected_gpus=None):
-    registry_mock, proc = _registry_with_items(items)
-    with (
-        patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm,
-        patch("media_preview_generator.servers.ServerRegistry") as mock_registry,
-        patch("media_preview_generator.processing.get_processor_for", return_value=proc),
-        patch("media_preview_generator.processing.multi_server.process_canonical_path", mock_pcp),
-    ):
-        mock_sm.return_value.get.return_value = [{"id": "srv-a", "type": "jellyfin", "enabled": True}]
-        mock_registry.from_settings.return_value = registry_mock
-        return _run_full_scan_multi_server(config, selected_gpus=selected_gpus or [])
+def _run(config, mock_pcp, items):
+    return run_full_scan([scan_server("srv-a")], {"srv-a": items}, config=config, process=mock_pcp).counts
 
 
 class TestScanPhaseSkip:
@@ -112,7 +56,7 @@ class TestScanPhaseSkip:
             return _skip_result(kwargs["canonical_path"])
 
         mock_pcp = MagicMock(side_effect=pcp)
-        counts = _run(_config(cpu_threads=2), mock_pcp, items)
+        counts = _run(scan_config(cpu_threads=2), mock_pcp, items)
 
         gen_calls = [c for c in mock_pcp.call_args_list if not c.kwargs.get("check_only")]
         assert gen_calls == [], "fresh item must not trigger any generation (no permit/slot)"
@@ -129,7 +73,7 @@ class TestScanPhaseSkip:
             return _published_result(kwargs["canonical_path"])
 
         mock_pcp = MagicMock(side_effect=pcp)
-        counts = _run(_config(cpu_threads=2), mock_pcp, items)
+        counts = _run(scan_config(cpu_threads=2), mock_pcp, items)
 
         gen_calls = [c for c in mock_pcp.call_args_list if not c.kwargs.get("check_only")]
         assert len(gen_calls) == 1
@@ -141,7 +85,7 @@ class TestScanPhaseSkip:
         mock_pcp = MagicMock(side_effect=lambda **kw: _skip_result(kw["canonical_path"]))
 
         with patch("media_preview_generator.processing.generator._notify_file_result") as mock_notify:
-            _run(_config(cpu_threads=2), mock_pcp, items)
+            _run(scan_config(cpu_threads=2), mock_pcp, items)
 
         # worker_label is the 4th positional arg to _notify_file_result.
         assert mock_notify.called
@@ -164,7 +108,7 @@ class TestScanPhaseAccountingParity:
             return _published_result(path)
 
         mock_pcp = MagicMock(side_effect=pcp)
-        counts = _run(_config(cpu_threads=2), mock_pcp, items)
+        counts = _run(scan_config(cpu_threads=2), mock_pcp, items)
 
         # 3 skipped + 2 generated, every item accounted for (per-file counts).
         assert counts.get("skipped_bif_exists", 0) == 3
@@ -203,7 +147,7 @@ class TestGenerationCapHoldsUnderHighScanConcurrency:
 
         mock_pcp = MagicMock(side_effect=pcp)
         # scan_workers high so the sweep itself is wide; generation cap = cpu_threads.
-        counts = _run(_config(cpu_threads=cap, scan_workers=32), mock_pcp, items)
+        counts = _run(scan_config(cpu_threads=cap, scan_workers=32), mock_pcp, items)
 
         assert max_active <= cap, (
             f"generation concurrency exceeded the cap: max_active={max_active} > cap={cap}. "

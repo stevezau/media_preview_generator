@@ -7,13 +7,14 @@ import errno
 import os
 import time
 from pathlib import Path
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 from loguru import logger
 
 from media_preview_generator.output import BifBundle, EmbyBifAdapter
-from media_preview_generator.processing.generator import _bif_temp_path
+from media_preview_generator.processing.generator import _bif_temp_path, generate_bif
 from media_preview_generator.processing.multi_server import cleanup_orphaned_outputs
 from media_preview_generator.servers.base import ServerConfig, ServerType
 
@@ -28,43 +29,6 @@ def _make_bundle(canonical_path: str, frame_dir: Path) -> BifBundle:
         height=180,
         frame_count=0,
     )
-
-
-class TestNeedsServerMetadata:
-    def test_returns_false(self):
-        adapter = EmbyBifAdapter()
-        # Emby sidecar paths are derived purely from the media path; no
-        # API roundtrip needed.
-        assert adapter.needs_server_metadata() is False
-
-
-class TestComputeOutputPaths:
-    def test_default_naming(self, tmp_path):
-        adapter = EmbyBifAdapter()
-        paths = adapter.compute_output_paths(
-            _make_bundle("/m/Foo (2024)/Foo (2024).mkv", tmp_path),
-            MagicMock(),
-            item_id=None,
-        )
-        assert paths == [Path("/m/Foo (2024)/Foo (2024)-320-10.bif")]
-
-    def test_respects_width_and_interval(self, tmp_path):
-        adapter = EmbyBifAdapter(width=480, frame_interval=5)
-        paths = adapter.compute_output_paths(
-            _make_bundle("/m/Foo.mkv", tmp_path),
-            MagicMock(),
-            item_id=None,
-        )
-        assert paths == [Path("/m/Foo-480-5.bif")]
-
-    def test_handles_episode_paths_with_dashes(self, tmp_path):
-        adapter = EmbyBifAdapter()
-        paths = adapter.compute_output_paths(
-            _make_bundle("/m/Show/S01/Show - S01E01 - Pilot.mkv", tmp_path),
-            MagicMock(),
-            item_id=None,
-        )
-        assert paths == [Path("/m/Show/S01/Show - S01E01 - Pilot-320-10.bif")]
 
 
 class TestPublish:
@@ -328,6 +292,24 @@ def _temp_name(sidecar: Path) -> str:
     return os.path.basename(_bif_temp_path(str(sidecar)))
 
 
+def _unique_temp_name(sidecar: Path, scratch: Path) -> str:
+    """The name ``generate_bif`` really stages ``sidecar`` under, taken from its rename into place."""
+    frames = scratch / "temp-name-frames"
+    frames.mkdir(exist_ok=True)
+    (frames / "00001.jpg").write_bytes(b"\xff\xd8\xff")
+    staged: list[str] = []
+
+    def stop_at_the_rename(source, _target):
+        staged.append(source)
+        raise OSError("stopped before the rename")
+
+    config = SimpleNamespace(plex_bif_frame_interval=10, server_display_name=None)
+    with patch.object(os, "replace", side_effect=stop_at_the_rename), pytest.raises(OSError, match="stopped"):
+        # The staged name depends on the sidecar's file name only, so a scratch folder gives the same one.
+        generate_bif(str(frames / sidecar.name), str(frames), config)
+    return os.path.basename(staged[0])
+
+
 def _aged(path: Path, seconds: float) -> Path:
     stamp = time.time() - seconds
     os.utime(path, (stamp, stamp), follow_symlinks=False)
@@ -380,9 +362,8 @@ class TestInterruptedWriteTempsSwept:
     def test_matcher_accepts_the_generators_temp_name(self, tmp_path, sidecar_name, unique):
         from media_preview_generator.output.emby_sidecar import _BIF_TEMP_NAME
 
-        name = _temp_name(tmp_path / sidecar_name)
-        if unique:
-            name = name.removesuffix(".bif-tmp") + "." + "a" * 32 + ".bif-tmp"
+        sidecar = tmp_path / sidecar_name
+        name = _unique_temp_name(sidecar, tmp_path) if unique else _temp_name(sidecar)
         assert _BIF_TEMP_NAME.fullmatch(name)
 
     @pytest.mark.parametrize("unique", [False, True], ids=["legacy", "unique"])
@@ -395,11 +376,11 @@ class TestInterruptedWriteTempsSwept:
         from media_preview_generator.output import emby_sidecar
         from media_preview_generator.processing import multi_server
 
-        live_temp = folder / _temp_name(folder / "Movie-320-10.bif")
-        gone_temp = folder / _temp_name(folder / "Gone-320-10.bif")
-        if unique:
-            live_temp = live_temp.with_name(live_temp.name.removesuffix(".bif-tmp") + "." + "a" * 32 + ".bif-tmp")
-            gone_temp = gone_temp.with_name(gone_temp.name.removesuffix(".bif-tmp") + "." + "b" * 32 + ".bif-tmp")
+        def temp_of(sidecar: Path) -> Path:
+            return folder / (_unique_temp_name(sidecar, folder.parent) if unique else _temp_name(sidecar))
+
+        live_temp = temp_of(folder / "Movie-320-10.bif")
+        gone_temp = temp_of(folder / "Gone-320-10.bif")
         for temp in (live_temp, gone_temp):
             temp.write_bytes(b"partial")
             _aged(temp, self.DAY)
@@ -428,8 +409,6 @@ class TestInterruptedWriteTempsSwept:
     @pytest.mark.parametrize("became", ["directory", "young-file", "symlink"])
     def test_a_temp_that_changed_since_it_was_listed_is_left_alone(self, folder, tmp_path, became):
         # Listed while stale, then replaced before the unlink: the check right before it sees what is there now.
-        from unittest.mock import patch
-
         from media_preview_generator.output import emby_sidecar
 
         temp = folder / _temp_name(folder / "Gone-320-10.bif")
@@ -548,19 +527,19 @@ def test_two_emby_servers_on_one_folder_keep_each_others_sidecars_through_a_real
 
     from media_preview_generator.processing.multi_server import MultiServerStatus, process_canonical_path
     from media_preview_generator.servers import Library, ServerRegistry
-    from tests.test_processing_multi_server import _populate_frames, _seed_canonical_file, _server_config
+    from tests.helpers.multi_server import populate_frames, seed_canonical_file, server_config
 
     mock_config.working_tmp_folder = str(tmp_path / "tmp")
     mock_config.plex_bif_frame_interval = 6
     folder = tmp_path / "data" / "movies" / "Test (2024)"
-    media_file = _seed_canonical_file(folder)
+    media_file = seed_canonical_file(folder)
     stale = folder / "Test (2024)-480-10.bif"
     stale.write_bytes(b"old")
     (folder / "Test (2024)-480-10.bif.meta").write_text("{}")
     libraries = [Library(id="1", name="Movies", remote_paths=(str(tmp_path / "data" / "movies"),), enabled=True)]
     registry = ServerRegistry.from_settings(
         [
-            _server_config(
+            server_config(
                 server_id=sid,
                 server_type=ServerType.EMBY,
                 libraries=libraries,
@@ -571,7 +550,7 @@ def test_two_emby_servers_on_one_folder_keep_each_others_sidecars_through_a_real
     )
 
     def extract(video_file, output_folder, *args, **kwargs):
-        _populate_frames(output_folder, count=3, real_images=False)
+        populate_frames(output_folder, count=3, real_images=False)
         return (True, 3, False, 1.0, "1.0x", None)
 
     with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=extract):

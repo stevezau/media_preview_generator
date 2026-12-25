@@ -1,26 +1,6 @@
-"""Regression: orchestrator full-scan path must honour CPU fallback.
+"""When the GPU can't process a file, a full scan retries it on the CPU (``gpu=None``).
 
-Live failure: four
-episodes hit ``CodecNotSupportedError`` from the GPU mjpeg encoder
-(exit code 218, ``vost#0:0/mjpeg ... Task finished with error code: -22``).
-The user-facing logs reported:
-
-    WARNING - GPU processing failed for ... — automatically handing off to a CPU worker.
-    INFO    - Hardware acceleration could not handle the codec ... — retrying on CPU automatically.
-    WARNING - Multi-server full scan: per-item processing failed (CodecNotSupportedError: ...)
-
-…but no actual CPU retry happened. None of the 4 files have a
-``"completed CPU fallback"`` log line. The orchestrator's per-item
-``except Exception`` arm swallowed
-``CodecNotSupportedError`` and gave up — even though the
-webhook/JobDispatcher path has the
-in-place CPU retry that mirrors what the announcement promised.
-
-This test drives the full-scan dispatcher with a mocked
-``process_canonical_path`` that raises ``CodecNotSupportedError`` on the
-first call (GPU attempt) and returns success on the second (CPU
-fallback). Pre-fix the second call never happened. Post-fix the
-fallback runs with ``gpu=None`` and the result counts as success.
+If that fails too, the file is marked failed and the scan goes on.
 """
 
 from __future__ import annotations
@@ -36,8 +16,6 @@ from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.processing.multi_server import MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerConfig, ServerType
-
-MODULE = "media_preview_generator.jobs.orchestrator"
 
 
 def _config(cpu_threads: int = 1, gpu_threads: int = 1):
@@ -87,19 +65,7 @@ def _success_result():
 
 
 class TestOrchestratorCpuFallback:
-    """Cover the GPU→CPU fallback matrix on the full-scan dispatcher.
-
-    Branching variable: outcome of the first ``process_canonical_path``
-    call. Three live cells:
-
-    1. GPU succeeds → no fallback, no CPU call.
-    2. GPU raises CodecNotSupportedError, CPU succeeds → fallback works.
-    3. GPU raises CodecNotSupportedError, CPU also fails → file is
-       marked failed but other items keep processing.
-
-    Pre-fix only cell 1 worked; cells 2 and 3 collapsed into the bare
-    ``except Exception`` and never tried CPU.
-    """
+    """GPU succeeds (no CPU call), GPU fails and CPU succeeds, and both fail (marked failed, scan goes on)."""
 
     @pytest.fixture(autouse=True)
     def gpu_group(self, monkeypatch):
@@ -130,15 +96,7 @@ class TestOrchestratorCpuFallback:
         return registry_mock, proc
 
     def test_gpu_succeeds_does_not_invoke_cpu_fallback(self):
-        """Sanity: a normal GPU success must not trigger any CPU re-run.
-
-        Without this row, a refactor that always re-runs on CPU would
-        silently double the workload on healthy items.
-
-        Post-#243 the full-scan path runs a ``check_only`` scan pass first;
-        an item that needs work reports NEEDS_GENERATION and then takes
-        exactly one generation call (the GPU attempt). No CPU fallback.
-        """
+        """A normal GPU success is one generation call: the check pass is not work, and nothing reruns on the CPU."""
         registry_mock, proc = self._setup_one_item_dispatch()
 
         def pcp(**kwargs):
@@ -169,19 +127,9 @@ class TestOrchestratorCpuFallback:
         assert gen_calls[0].kwargs["gpu"] == "NVIDIA"
 
     def test_gpu_codec_error_falls_back_to_cpu_with_gpu_none(self):
-        """GPU raises CodecNotSupportedError → second call must run with gpu=None.
-
-        This is the live regression: pre-fix the orchestrator caught
-        the error in its bare ``except Exception`` and gave up, so the
-        announced "retrying on CPU automatically" log line was a lie.
-        """
+        """A GPU codec error reruns the file with ``gpu=None``, keeping the other arguments."""
         registry_mock, proc = self._setup_one_item_dispatch()
 
-        # Scan pass reports NEEDS_GENERATION; then GPU attempt fails and the
-        # CPU fallback succeeds. Asserting the kwargs of BOTH generation
-        # calls ensures the fix forwards the right gpu= value — per
-        # .claude/rules/testing.md the test must lock in the contract the SUT
-        # controls (gpu=None on retry), not just that fallback was attempted.
         def pcp(**kwargs):
             if kwargs.get("check_only"):
                 return MagicMock(status=MultiServerStatus.NEEDS_GENERATION, publishers=[])
@@ -209,8 +157,7 @@ class TestOrchestratorCpuFallback:
         # generation attempt.
         gen_calls = [c for c in mock_pcp.call_args_list if not c.kwargs.get("check_only")]
         assert len(gen_calls) == 2, (
-            f"GPU CodecNotSupportedError must trigger one CPU retry (2 generation calls), "
-            f"got {len(gen_calls)}. Pre-fix this was 1 — the fallback never ran."
+            f"GPU CodecNotSupportedError must trigger one CPU retry (2 generation calls), got {len(gen_calls)}"
         )
 
         # First generation call: GPU attempt — must include the GPU type/device.
@@ -221,8 +168,8 @@ class TestOrchestratorCpuFallback:
         assert first_kwargs["gpu_device_path"] == "/dev/nvidia0"
 
         # Second generation call: CPU fallback — must explicitly pass
-        # gpu=None / gpu_device_path=None. If the fix forwards the original
-        # gpu= here by mistake, FFmpeg would re-attempt on the same GPU.
+        # gpu=None / gpu_device_path=None, or FFmpeg
+        # would run on the same GPU again.
         second_kwargs = gen_calls[1].kwargs
         assert second_kwargs["gpu"] is None, (
             f"CPU fallback call must pass gpu=None to disable hardware acceleration; got {second_kwargs['gpu']!r}"
@@ -237,10 +184,7 @@ class TestOrchestratorCpuFallback:
         assert second_kwargs["server_id_filter"] == first_kwargs["server_id_filter"]
         assert second_kwargs["regenerate"] == first_kwargs["regenerate"]
 
-        # Counts: CPU fallback succeeded → the per-publisher ``published``
-        # status is folded into ``counts`` (orchestrator behaviour locked
-        # in by ``test_aggregates_per_publisher_outcomes_into_processing_result_counts``).
-        # Pre-fix this would have been 0 because no result was returned.
+        # The CPU run succeeded, so the file counts as generated.
         assert counts.get(ProcessingResult.FAILED.value, 0) == 0, (
             f"successful CPU fallback must NOT be counted as failed; counts={counts}"
         )
@@ -249,12 +193,7 @@ class TestOrchestratorCpuFallback:
         )
 
     def test_cpu_fallback_failure_is_marked_failed_and_does_not_propagate(self):
-        """If CPU also fails, the item is marked failed but other items keep going.
-
-        The live regression's bare ``except Exception`` already had this
-        property for the GPU-attempt case; the new fallback arm must
-        preserve it (re-raising would tank the rest of the dispatch).
-        """
+        """A file that fails on the GPU and the CPU is counted failed, and the next file is still processed."""
         registry_mock, proc = self._setup_one_item_dispatch()
         proc.list_canonical_paths.return_value = iter(
             [
@@ -263,14 +202,10 @@ class TestOrchestratorCpuFallback:
             ]
         )
 
-        # First item: GPU fails → CPU fails too. Second item: GPU succeeds.
-        # Per-item CodecNotSupportedError on item 1 must NOT block item 2.
+        # a.mkv fails on the GPU and again on the CPU; b.mkv succeeds on the GPU.
         cpu_failure = RuntimeError("CPU also failed: out of memory")
 
         def pcp_side_effect(**kwargs):
-            # Scan pass: every item needs work. Returning NEEDS_GENERATION
-            # routes it to the generation calls below (where the codec error
-            # / CPU fallback live).
             if kwargs.get("check_only"):
                 return MagicMock(status=MultiServerStatus.NEEDS_GENERATION, publishers=[])
             if kwargs["canonical_path"] == "/data/a.mkv":
@@ -292,9 +227,7 @@ class TestOrchestratorCpuFallback:
             mock_sm.return_value.get.return_value = [{"id": "srv-a", "type": "jellyfin", "enabled": True}]
             mock_registry.from_settings.return_value = registry_mock
 
-            # Must not raise — bare except below the new arm should still
-            # catch the secondary failure and the dispatch should complete.
-            _run_full_scan_multi_server(_config(), selected_gpus=[("NVIDIA", "/dev/nvidia0", {})])
+            counts = _run_full_scan_multi_server(_config(), selected_gpus=[("NVIDIA", "/dev/nvidia0", {})])
 
         # Generation calls only (ignore the check_only scan pass):
         #   a.mkv GPU (raises CodecError) + a.mkv CPU (raises RuntimeError)
@@ -304,6 +237,13 @@ class TestOrchestratorCpuFallback:
             f"expected GPU-attempt + CPU-fallback for a.mkv plus GPU for b.mkv (3 generation calls), "
             f"got {len(gen_calls)}"
         )
+
+        assert counts["failed"] == 1
+        assert counts["generated"] == 1
+
+        a_cpu_call = [c for c in gen_calls if c.kwargs["canonical_path"] == "/data/a.mkv"][1]
+        assert a_cpu_call.kwargs["gpu"] is None
+        assert a_cpu_call.kwargs["gpu_device_path"] is None
 
         # b.mkv must have been processed despite a.mkv failing on both attempts.
         b_gen_calls = [c for c in gen_calls if c.kwargs.get("canonical_path") == "/data/b.mkv"]

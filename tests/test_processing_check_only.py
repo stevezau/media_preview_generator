@@ -2,7 +2,7 @@
 
 ``check_only`` runs every pre-FFmpeg step a normal call would (publisher
 resolution, source-missing probe, the all-fresh short-circuit and its side
-effects, the regenerate meta-clear) and then stops at the FFmpeg boundary,
+effects) and then stops at the FFmpeg boundary,
 returning :attr:`MultiServerStatus.NEEDS_GENERATION` instead of extracting
 frames. Terminal outcomes (SKIPPED, PUBLISHED pending-registration, NO_OWNERS,
 SKIPPED_FILE_NOT_FOUND) return exactly as they do without the flag.
@@ -18,22 +18,17 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.processing.frame_cache import reset_frame_cache
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
     process_canonical_path,
 )
 from media_preview_generator.servers import (
+    Library,
     ServerRegistry,
     ServerType,
 )
-
-
-@pytest.fixture(autouse=True)
-def _reset_frame_cache_singleton():
-    reset_frame_cache()
-    yield
-    reset_frame_cache()
+from tests.helpers.generate_images import generate_images_result
+from tests.helpers.multi_server import emby_registry, populate_frames, seed_canonical_file, server_config
 
 
 @pytest.fixture
@@ -43,47 +38,14 @@ def mock_config_for_processing(mock_config, tmp_path):
     return mock_config
 
 
-def _emby_registry(tmp_path) -> ServerRegistry:
-    """A single Emby server owning ``tmp_path/movies``.
-
-    Emby uses the filename-derived sidecar adapter (no item-id lookup, no
-    network), which keeps these tests deterministic and offline.
-    """
-    return ServerRegistry.from_settings(
-        [
-            {
-                "id": "emby-1",
-                "type": ServerType.EMBY.value,
-                "name": "emby-1",
-                "enabled": True,
-                "url": "http://x",
-                "auth": {"token": "t", "method": "api_key", "api_key": "k"},
-                "libraries": [
-                    {
-                        "id": "1",
-                        "name": "Movies",
-                        "remote_paths": [str(tmp_path / "movies")],
-                        "enabled": True,
-                    }
-                ],
-                "exclude_paths": [],
-                "output": {
-                    "adapter": "emby_sidecar",
-                    "plex_config_folder": "/cfg",
-                    "width": 320,
-                    "frame_interval": 10,
-                },
-            }
-        ]
-    )
+def _seed_media(tmp_path, *, folder: str = "data/movies"):
+    """A video in the folder the shared ``emby_registry`` owns (or in ``folder``)."""
+    return seed_canonical_file(tmp_path / folder, name="Foo (2024).mkv")
 
 
-def _seed_media(tmp_path, name: str = "Foo (2024).mkv"):
-    media_dir = tmp_path / "movies"
-    media_dir.mkdir(parents=True, exist_ok=True)
-    media_file = media_dir / name
-    media_file.write_bytes(b"placeholder")
-    return media_file
+def _fake_generate_images(video_file, output_folder, *args, **kwargs):
+    populate_frames(output_folder, count=1, real_images=False)
+    return generate_images_result(1)
 
 
 class TestCheckOnlyTerminalOutcomes:
@@ -100,8 +62,8 @@ class TestCheckOnlyTerminalOutcomes:
 
     def test_source_missing_returns_file_not_found(self, mock_config_for_processing, tmp_path):
         # Registry owns the folder, but no file exists on disk there.
-        registry = _emby_registry(tmp_path)
-        missing = str(tmp_path / "movies" / "Ghost (2024).mkv")
+        registry = emby_registry(tmp_path)
+        missing = str(tmp_path / "data" / "movies" / "Ghost (2024).mkv")
         result = process_canonical_path(
             canonical_path=missing,
             registry=registry,
@@ -111,7 +73,7 @@ class TestCheckOnlyTerminalOutcomes:
         assert result.status is MultiServerStatus.SKIPPED_FILE_NOT_FOUND
 
     def test_all_fresh_returns_skipped_without_ffmpeg(self, mock_config_for_processing, tmp_path):
-        registry = _emby_registry(tmp_path)
+        registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         with (
             patch(
@@ -130,7 +92,7 @@ class TestCheckOnlyTerminalOutcomes:
         mock_gen.assert_not_called()
 
     def test_pending_registration_returns_published_not_needs_generation(self, mock_config_for_processing, tmp_path):
-        registry = _emby_registry(tmp_path)
+        registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         # Force the "outputs fresh but server still needs item registration"
         # branch: all paths fresh, and the server is classified as needing
@@ -161,7 +123,7 @@ class TestCheckOnlyNeedsGeneration:
     """Items that genuinely need FFmpeg report NEEDS_GENERATION and run none."""
 
     def test_stale_output_returns_needs_generation_without_ffmpeg(self, mock_config_for_processing, tmp_path):
-        registry = _emby_registry(tmp_path)
+        registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         with (
             patch(
@@ -180,7 +142,7 @@ class TestCheckOnlyNeedsGeneration:
         mock_gen.assert_not_called()
 
     def test_regenerate_returns_needs_generation_without_ffmpeg(self, mock_config_for_processing, tmp_path):
-        registry = _emby_registry(tmp_path)
+        registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         with patch("media_preview_generator.processing.multi_server.generate_images") as mock_gen:
             result = process_canonical_path(
@@ -194,6 +156,60 @@ class TestCheckOnlyNeedsGeneration:
         mock_gen.assert_not_called()
 
 
+class TestRegenerateKeepsTheOldNote:
+    """A preview without a note counts as current, so a regenerate that hasn't replaced a preview must leave its note:
+    otherwise a failed or cancelled run passes off the preview of an earlier file as current (F0998)."""
+
+    @staticmethod
+    def _registry(tmp_path, server_type: ServerType) -> ServerRegistry:
+        movies = str(tmp_path / "movies")
+        return ServerRegistry.from_settings(
+            [
+                server_config(
+                    server_id="one",
+                    server_type=server_type,
+                    libraries=[Library(id="1", name="Movies", remote_paths=(movies,), enabled=True)],
+                )
+            ]
+        )
+
+    @staticmethod
+    def _run(media_file, registry, config, *, succeeds: bool = True, **kwargs):
+        def generate(video_file, output_folder, *args, **generate_kwargs):
+            if not succeeds:
+                raise RuntimeError("FFmpeg failed")
+            populate_frames(output_folder, count=3)
+            return generate_images_result(3)
+
+        with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=generate):
+            return process_canonical_path(str(media_file), registry, config, **kwargs)
+
+    @pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
+    @pytest.mark.parametrize("check_only", [True, False])
+    def test_a_regenerate_that_publishes_nothing_keeps_the_note_of_a_replaced_file(
+        self, mock_config_for_processing, tmp_path, server_type, check_only
+    ):
+        registry = self._registry(tmp_path, server_type)
+        media_file = _seed_media(tmp_path, folder="movies")
+        self._run(media_file, registry, mock_config_for_processing)
+        (note,) = media_file.parent.rglob("*.meta")
+        before = note.read_bytes()
+        media_file.write_bytes(b"a different, longer video")
+
+        self._run(
+            media_file,
+            registry,
+            mock_config_for_processing,
+            succeeds=False,
+            regenerate=True,
+            check_only=check_only,
+        )
+
+        assert note.read_bytes() == before
+        next_check = self._run(media_file, registry, mock_config_for_processing, check_only=True)
+        assert next_check.status is MultiServerStatus.NEEDS_GENERATION
+
+
 class TestCheckOnlyDoesNotChangeNormalPath:
     """Sanity: default check_only=False still extracts frames for stale items.
 
@@ -202,15 +218,8 @@ class TestCheckOnlyDoesNotChangeNormalPath:
     """
 
     def test_normal_call_still_generates_when_stale(self, mock_config_for_processing, tmp_path):
-        registry = _emby_registry(tmp_path)
+        registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
-
-        def fake_generate_images(video_file, output_folder, *args, **kwargs):
-            from pathlib import Path as _P
-
-            _P(output_folder).mkdir(parents=True, exist_ok=True)
-            (_P(output_folder) / "00000.jpg").write_bytes(b"\xff\xd8\xff" + b"\x00" * 64)
-            return (True, 1, "h264", 1.0, 30.0, None)
 
         with (
             patch(
@@ -219,7 +228,7 @@ class TestCheckOnlyDoesNotChangeNormalPath:
             ),
             patch(
                 "media_preview_generator.processing.multi_server.generate_images",
-                side_effect=fake_generate_images,
+                side_effect=_fake_generate_images,
             ) as mock_gen,
         ):
             result = process_canonical_path(
@@ -229,7 +238,8 @@ class TestCheckOnlyDoesNotChangeNormalPath:
                 # check_only defaults to False
             )
         mock_gen.assert_called()
-        assert result.status is not MultiServerStatus.NEEDS_GENERATION
+        assert result.status is MultiServerStatus.PUBLISHED
+        assert (media_file.parent / "Foo (2024)-320-10.bif").is_file()
 
 
 class TestPhaseLabelByMode:
@@ -242,7 +252,7 @@ class TestPhaseLabelByMode:
     """
 
     def test_check_only_pass_is_labelled_checking(self, mock_config_for_processing, tmp_path):
-        registry = _emby_registry(tmp_path)
+        registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         phases: list[str] = []
         with patch(
@@ -260,16 +270,9 @@ class TestPhaseLabelByMode:
         assert "Preparing to generate…" not in phases
 
     def test_generation_pass_is_not_labelled_checking(self, mock_config_for_processing, tmp_path):
-        registry = _emby_registry(tmp_path)
+        registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         phases: list[str] = []
-
-        def fake_generate_images(video_file, output_folder, *args, **kwargs):
-            from pathlib import Path as _P
-
-            _P(output_folder).mkdir(parents=True, exist_ok=True)
-            (_P(output_folder) / "00000.jpg").write_bytes(b"\xff\xd8\xff" + b"\x00" * 64)
-            return (True, 1, "h264", 1.0, 30.0, None)
 
         with (
             patch(
@@ -278,7 +281,7 @@ class TestPhaseLabelByMode:
             ),
             patch(
                 "media_preview_generator.processing.multi_server.generate_images",
-                side_effect=fake_generate_images,
+                side_effect=_fake_generate_images,
             ),
         ):
             process_canonical_path(
@@ -304,7 +307,7 @@ class TestCancellationDuringGeneration:
     def test_cancellation_reraises_not_swallowed_as_failed(self, mock_config_for_processing, tmp_path):
         from media_preview_generator.processing.generator import CancellationError
 
-        registry = _emby_registry(tmp_path)
+        registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         with (
             patch(
@@ -330,12 +333,12 @@ class TestAlreadyDoneFilesLogAtDebug:
     file came from here, which dominated the INFO log. The checking stage's breadcrumbs and
     the "already fresh" line are DEBUG; a worker's dispatch (a file being generated) keeps its INFO breadcrumbs."""
 
-    _LINES = ("Dispatching", "Owners resolved:", "All previews for")
+    _LINES = ("Processing previews for", "1 server(s) hold", "All previews for")
 
     def _levels(self, mock_config_for_processing, tmp_path, *, check_only):
         from loguru import logger
 
-        registry = _emby_registry(tmp_path)
+        registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         records: list[tuple[str, str]] = []
         sink = logger.add(lambda m: records.append((m.record["level"].name, m.record["message"])), level="DEBUG")
@@ -363,8 +366,8 @@ class TestAlreadyDoneFilesLogAtDebug:
     def test_worker_dispatch_keeps_its_info_breadcrumbs(self, mock_config_for_processing, tmp_path):
         levels = self._levels(mock_config_for_processing, tmp_path, check_only=False)
         assert levels == {
-            "Dispatching": ["INFO"],
-            "Owners resolved:": ["INFO"],
+            "Processing previews for": ["INFO"],
+            "1 server(s) hold": ["INFO"],
             "All previews for": ["DEBUG"],
         }
 
@@ -393,7 +396,7 @@ class TestServerHashTrustFlag:
         for name, value in config_attrs.items():
             setattr(mock_config_for_processing, name, value)
 
-        registry = _emby_registry(tmp_path)
+        registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)
         seen = []
 

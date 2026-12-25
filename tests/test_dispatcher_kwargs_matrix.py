@@ -5,7 +5,8 @@ Boundary-call assertion blindness: a test that only checks
 ``process_canonical_path`` regression once hid because the test checked
 ``kwargs["canonical_path"]`` and ignored ``kwargs["server_id_filter"]``.
 
-Every test in this file pins the COMPLETE kwarg shape for ONE matrix cell:
+``test_full_pin_matrix`` checks the server pin of both calls (the check and the generation) for every cell, and
+the other arguments of the generation call. The other tests pin how one Config or item field is forwarded.
 
     server_type ∈ {Plex, Emby, Jellyfin}   ×   caller pin ∈ {None, explicit-id}
 
@@ -25,52 +26,19 @@ So the expected ``server_id_filter`` per cell:
     | Emby      | "any-id"      | "any-id"            |
     | Jellyfin  | None          | <jelly cfg id>      |
     | Jellyfin  | "any-id"      | "any-id"            |
-
-Each test asserts the FULL kwarg shape — not just server_id_filter — so a
-regression that drops or mistypes ANY other forwarded kwarg (canonical_path,
-item_id_by_server, registry, config, gpu, gpu_device_path, progress_callback,
-cancel_check, regenerate) is caught loudly.
 """
 
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.jobs.orchestrator import _run_full_scan_multi_server
 from media_preview_generator.processing.multi_server import MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.servers.base import ServerConfig, ServerType
-
-MODULE = "media_preview_generator.jobs.orchestrator"
-
-
-def _config(*, regenerate: bool = False) -> SimpleNamespace:
-    """Minimal Config namespace the orchestrator inspects."""
-    cfg = SimpleNamespace(
-        gpu_threads=0,
-        cpu_threads=1,
-        working_tmp_folder="/tmp/work",
-        plex_url="",
-        plex_token="",
-        webhook_paths=None,
-        server_id_filter=None,
-        regenerate_thumbnails=regenerate,
-    )
-    return cfg
-
-
-def _server_config(server_id: str, server_type: ServerType) -> ServerConfig:
-    return ServerConfig(
-        id=server_id,
-        type=server_type,
-        name=f"Test {server_type.value}",
-        enabled=True,
-        url="http://test",
-        auth={"access_token": "t"},
-    )
+from media_preview_generator.servers.base import ServerType
+from tests.helpers.scan import run_full_scan, scan_config, scan_server
 
 
 def _drive_dispatcher(
@@ -78,221 +46,72 @@ def _drive_dispatcher(
     server_type: ServerType,
     caller_pin: str | None,
     item_kwargs: dict | None = None,
-    cfg_kwargs: dict | None = None,
-):
-    """Drive ``_run_full_scan_multi_server`` and return the captured
-    ``process_canonical_path`` call's kwargs.
+    regenerate: bool = False,
+) -> SimpleNamespace:
+    """Scan one server holding one file that needs generation.
 
-    Returns ``(call_kwargs, server_cfg, expected_registry, expected_config)``
-    so each cell-specific test can assert IDENTITY (not just truthiness)
-    on the registry + config kwargs. A regression that silently swapped
-    in a different registry/config would pass a truthy check but break
-    here.
+    Returns:
+        The ``check`` and ``generate`` calls' kwargs, with the ``registry`` and ``config`` the scan was given.
     """
-    # When the caller pins explicitly, the configured server id MUST match
-    # the pin — otherwise _run_full_scan_multi_server filters it out before
-    # dispatch (it scopes the registry to the pinned server only). When no
-    # pin, use a stable per-vendor id so the parametrized test ids stay
-    # readable.
+    # A pinned scan only lists the pinned server, so the server takes the pin's id.
     server_id = caller_pin if caller_pin else f"{server_type.value}-only"
-    cfg = _server_config(server_id, server_type)
+    item = ProcessableItem(canonical_path="/data/movies/x.mkv", server_id=server_id, **(item_kwargs or {}))
 
-    registry_mock = MagicMock()
-    registry_mock.configs.return_value = [cfg]
-    # resolve_per_item_pin reads the originator's type via
-    # registry.get_config(item.server_id) to decide Plex-fans-out (None) vs
-    # non-Plex-scopes-to-self. Model it so the matrix exercises the real
-    # branch instead of a bare MagicMock (whose .type is never ServerType.PLEX).
-    registry_mock.get_config.return_value = cfg
+    def _pcp(**kwargs):
+        if kwargs.get("check_only"):
+            return MagicMock(status=MultiServerStatus.NEEDS_GENERATION, publishers=[])
+        return MagicMock(publishers=[])
 
-    item = ProcessableItem(
-        canonical_path="/data/movies/x.mkv",
-        server_id=server_id,
-        **(item_kwargs or {}),
+    # run_processing derives the scan's server_id_filter from config.server_id_filter, and the per-item pin reads
+    # the config, so both carry the pin.
+    scan = run_full_scan(
+        [scan_server(server_id, server_type)],
+        {server_id: [item]},
+        config=scan_config(server_id_filter=caller_pin, regenerate_thumbnails=regenerate),
+        process=_pcp,
+        server_id_filter=caller_pin,
     )
 
-    proc = MagicMock()
-    proc.list_canonical_paths.return_value = iter([item])
-
-    settings_entry = {"id": server_id, "type": server_type.value, "enabled": True}
-    expected_config = _config(**(cfg_kwargs or {}))
-    # Production derives the scan's sid_filter FROM config.server_id_filter
-    # (run_processing: ``sid_filter = getattr(config, "server_id_filter")``),
-    # so the caller pin always lives on config — which is exactly what
-    # resolve_per_item_pin reads. Model that here; otherwise the pin reaches
-    # enumeration (the arg) but not the per-item resolver, and a Plex
-    # originator wrongly fans out instead of honouring the pin.
-    expected_config.server_id_filter = caller_pin
-
-    with (
-        patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm,
-        patch("media_preview_generator.servers.ServerRegistry") as mock_registry,
-        patch("media_preview_generator.processing.get_processor_for", return_value=proc),
-        patch("media_preview_generator.processing.multi_server.process_canonical_path") as mock_process,
-    ):
-        mock_sm.return_value.get.return_value = [settings_entry]
-        mock_registry.from_settings.return_value = registry_mock
-
-        # Post-#243 the dispatcher runs a cheap ``check_only`` scan pass on
-        # every item before it spends a generation permit. Return
-        # NEEDS_GENERATION there so the item flows on to a real generation
-        # call — that's the call this matrix pins the full kwarg shape of
-        # (it carries gpu/gpu_device_path/progress_callback). The scan-phase
-        # check_only call deliberately passes gpu=None/progress_callback=None.
-        def _pcp(**kwargs):
-            if kwargs.get("check_only"):
-                return MagicMock(status=MultiServerStatus.NEEDS_GENERATION, publishers=[])
-            return MagicMock(publishers=[])
-
-        mock_process.side_effect = _pcp
-
-        _run_full_scan_multi_server(
-            expected_config,
-            selected_gpus=[],
-            server_id_filter=caller_pin,
-        )
-
-    gen_calls = [c for c in mock_process.call_args_list if not c.kwargs.get("check_only")]
-    assert len(gen_calls) == 1, f"expected exactly one generation call, got {len(gen_calls)}"
-    return gen_calls[0].kwargs, cfg, registry_mock, expected_config
-
-
-# ---------------------------------------------------------------------------
-# Helper: assert all kwargs that should be present on EVERY call
-# ---------------------------------------------------------------------------
-
-
-def _assert_common_kwargs_shape(
-    kwargs: dict,
-    *,
-    expected_path: str = "/data/movies/x.mkv",
-    expected_registry=None,
-    expected_config=None,
-):
-    """Pin the kwargs that should be present + correctly shaped on every
-    dispatcher call regardless of cell. A regression that drops ANY of
-    these fails here, even before the cell-specific assertion.
-
-    When ``expected_registry`` / ``expected_config`` are provided, asserts
-    OBJECT IDENTITY (not just truthiness) — a regression that silently
-    constructed a fresh empty Config / Registry would pass a `is not None`
-    check but break here.
-    """
-    # canonical_path — must equal the item's canonical_path verbatim.
-    assert kwargs.get("canonical_path") == expected_path, (
-        f"canonical_path drift: expected {expected_path!r}, got {kwargs.get('canonical_path')!r}. "
-        f"Pre-fix: a regression that mutated canonical_path mid-dispatch would skip the "
-        f"freshness short-circuit and re-run FFmpeg unnecessarily."
-    )
-    # registry — must be the same object the dispatcher was called with.
-    if expected_registry is not None:
-        assert kwargs.get("registry") is expected_registry, (
-            "registry kwarg identity drift — dispatcher passed a different object than expected. "
-            "A regression that silently constructed a fresh empty registry would publish to "
-            "zero servers (silent NO_OWNERS for every item)."
-        )
-    else:
-        assert kwargs.get("registry") is not None, "registry kwarg missing"
-    # config — must be the same object the dispatcher was called with.
-    if expected_config is not None:
-        assert kwargs.get("config") is expected_config, (
-            "config kwarg identity drift — dispatcher passed a different Config than expected. "
-            "A regression that silently constructed a fresh Config would lose user GPU/worker/path "
-            "settings and FFmpeg would run with defaults."
-        )
-    else:
-        assert kwargs.get("config") is not None, "config kwarg missing"
-    # progress_callback — must be a callable so the worker UI ticks.
-    pc = kwargs.get("progress_callback")
-    assert callable(pc), f"progress_callback must be callable; got {pc!r}"
-
-
-# ---------------------------------------------------------------------------
-# The six (originator type x caller pin) cells are pinned by test_full_pin_matrix below.
-# ---------------------------------------------------------------------------
+    calls = [c.kwargs for c in scan.process.call_args_list]
+    assert [bool(c.get("check_only")) for c in calls] == [True, False], calls
+    return SimpleNamespace(check=calls[0], generate=calls[1], registry=scan.registry, config=scan.config)
 
 
 class TestRegenerateKwarg:
-    def test_regenerate_default_propagates_as_false(self):
-        kwargs, _, registry, config = _drive_dispatcher(server_type=ServerType.PLEX, caller_pin=None)
-        # regenerate kwarg pinned to False (also pinned in test_full_scan_multi_server.py,
-        # but verified here at every cell).
-        assert kwargs.get("regenerate") is False, (
-            f"regenerate must default to False (bool, not None); got {kwargs.get('regenerate')!r}"
-        )
+    @pytest.mark.parametrize("regenerate", [False, True])
+    def test_both_calls_get_the_configs_regenerate(self, regenerate):
+        drive = _drive_dispatcher(server_type=ServerType.PLEX, caller_pin=None, regenerate=regenerate)
 
-    def test_regenerate_true_propagates_when_config_set(self):
-        kwargs, _, registry, config = _drive_dispatcher(
-            server_type=ServerType.PLEX,
-            caller_pin=None,
-            cfg_kwargs={"regenerate": True},
-        )
-        assert kwargs.get("regenerate") is True
-
-
-# ---------------------------------------------------------------------------
-# Item-level kwarg propagation — each ProcessableItem field must reach the call
-# ---------------------------------------------------------------------------
+        assert drive.check["regenerate"] is regenerate
+        assert drive.generate["regenerate"] is regenerate
 
 
 class TestItemFieldsPropagate:
-    """Each field on ProcessableItem must be forwarded to the corresponding
-    process_canonical_path kwarg. Pre-fix the dispatcher silently dropped
-    item_id_by_server hints for vendor-webhook items, forcing a redundant
-    Plex roundtrip."""
+    """The item's ids reach both calls, so a vendor webhook needs no lookup by path."""
 
     def test_item_id_by_server_hint_propagates(self):
-        kwargs, _, registry, config = _drive_dispatcher(
+        drive = _drive_dispatcher(
             server_type=ServerType.PLEX,
             caller_pin=None,
             item_kwargs={"item_id_by_server": {"plex-only": "rk-12345"}},
         )
-        assert kwargs.get("item_id_by_server") == {"plex-only": "rk-12345"}, (
-            f"item_id_by_server hint dropped — would force Plex reverse lookup; got {kwargs.get('item_id_by_server')!r}"
-        )
+
+        assert drive.check["item_id_by_server"] == {"plex-only": "rk-12345"}
+        assert drive.generate["item_id_by_server"] == {"plex-only": "rk-12345"}
 
     def test_item_id_by_server_none_when_unset(self):
-        kwargs, _, registry, config = _drive_dispatcher(server_type=ServerType.PLEX, caller_pin=None)
-        # Empty dict on ProcessableItem → coerced to None at call site
-        # (orchestrator line 716: ``item.item_id_by_server or None``).
-        assert kwargs.get("item_id_by_server") is None, (
-            f"empty item_id_by_server should coerce to None (avoids downstream "
-            f"empty-dict checks); got {kwargs.get('item_id_by_server')!r}"
-        )
+        drive = _drive_dispatcher(server_type=ServerType.PLEX, caller_pin=None)
 
-
-# ---------------------------------------------------------------------------
-# GPU kwargs propagate from selected_gpus through to the call
-# ---------------------------------------------------------------------------
-
-
-class TestGpuKwargsPropagate:
-    """gpu + gpu_device_path are derived from selected_gpus by the slot
-    machinery. Pin so a refactor that decouples them is caught.
-
-    With selected_gpus=[] the slot has gpu_type=None / gpu_device=None →
-    forwarded as gpu=None, gpu_device_path=None.
-    """
-
-    def test_gpu_none_when_no_selected_gpus(self):
-        kwargs, _, registry, config = _drive_dispatcher(server_type=ServerType.PLEX, caller_pin=None)
-        # When no GPUs selected, dispatcher uses CPU fallback (gpu=None, device=None).
-        assert kwargs.get("gpu") is None, f"gpu must be None when no GPUs selected; got {kwargs.get('gpu')!r}"
-        assert kwargs.get("gpu_device_path") is None
-
-
-# ---------------------------------------------------------------------------
-# Parametrized cell sweep — single test pins the FULL matrix in one place
-# ---------------------------------------------------------------------------
+        assert drive.check["item_id_by_server"] is None
+        assert drive.generate["item_id_by_server"] is None
 
 
 @pytest.mark.parametrize(
     "server_type,caller_pin,expected_forward",
     [
-        # (server_type, caller_pin, expected server_id_filter at call site)
         (ServerType.PLEX, None, None),
         (ServerType.PLEX, "explicit", "explicit"),
-        (ServerType.EMBY, None, "emby-only"),  # cfg.id is "emby-only"
+        (ServerType.EMBY, None, "emby-only"),
         (ServerType.EMBY, "explicit", "explicit"),
         (ServerType.JELLYFIN, None, "jellyfin-only"),
         (ServerType.JELLYFIN, "explicit", "explicit"),
@@ -307,13 +126,17 @@ class TestGpuKwargsPropagate:
     ],
 )
 def test_full_pin_matrix(server_type, caller_pin, expected_forward):
-    """Single parametrized sweep over the 6-cell pin matrix. Catches the
-    case where adding a new branch (e.g. a new ServerType) silently
-    breaks one cell while leaving the others passing.
-    """
-    kwargs, cfg, registry, config = _drive_dispatcher(server_type=server_type, caller_pin=caller_pin)
-    _assert_common_kwargs_shape(kwargs, expected_registry=registry, expected_config=config)
-    assert kwargs.get("server_id_filter") == expected_forward, (
-        f"Cell ({server_type.value}, caller_pin={caller_pin!r}): expected "
-        f"server_id_filter={expected_forward!r}, got {kwargs.get('server_id_filter')!r}"
-    )
+    drive = _drive_dispatcher(server_type=server_type, caller_pin=caller_pin)
+
+    assert drive.check["server_id_filter"] == expected_forward
+    kwargs = drive.generate
+    assert kwargs["server_id_filter"] == expected_forward
+    assert kwargs["canonical_path"] == "/data/movies/x.mkv"
+    assert kwargs["registry"] is drive.registry
+    assert kwargs["config"] is drive.config
+    assert kwargs["item_id_by_server"] is None
+    assert kwargs["regenerate"] is False
+    assert kwargs["gpu"] is None
+    assert kwargs["gpu_device_path"] is None
+    assert callable(kwargs["progress_callback"])
+    assert kwargs["cancel_check"]() is False

@@ -11,6 +11,7 @@ from media_preview_generator.processing.multi_server import process_canonical_pa
 from media_preview_generator.results_versions.registry import CHAPTER_THUMBNAILS_VERSION
 from tests.test_processing_chapters import (
     PLEX_THUMB,
+    _prepare_for,
     _registry,
     _with_thumbs,
     config,
@@ -49,8 +50,12 @@ def made(plan, config, extraction):
     return plan
 
 
-def test_plan_profile_carries_the_registry_version(plan):
-    assert chapters.CHAPTER_THUMBNAILS_VERSION == CHAPTER_THUMBNAILS_VERSION
+def test_prepared_plan_carries_the_current_chapter_version(plan, config, monkeypatch):
+    monkeypatch.setattr(chapters, "CHAPTER_THUMBNAILS_VERSION", 7)
+
+    prepared = _prepare_for(plan, config, monkeypatch)
+
+    assert prepared.profile["version"] == 7
 
 
 def test_older_version_manifest_is_fresh_for_a_normal_run(made, monkeypatch):
@@ -134,7 +139,7 @@ def test_redo_regenerates_only_older_plans(made, mock_config, monkeypatch):
     mock_config.redo_older = frozenset({"chapter_thumbnails"})
 
     process_canonical_path(made.canonical_path, registry, mock_config)
-    assert True not in seen  # current images: nothing redone
+    assert seen == [False]  # current images: nothing redone
     seen.clear()
 
     _write_version(made, CHAPTER_THUMBNAILS_VERSION - 1)
@@ -154,9 +159,12 @@ def test_normal_job_leaves_older_chapters_alone(made, mock_config, monkeypatch):
     mock_config.redo_older = frozenset()
     _write_version(made, CHAPTER_THUMBNAILS_VERSION - 1)
 
-    process_canonical_path(made.canonical_path, registry, mock_config)
+    result = process_canonical_path(made.canonical_path, registry, mock_config)
 
-    assert True not in seen
+    assert seen == [False]
+    assert result.status is multi_server.MultiServerStatus.SKIPPED
+    assert result.publishers[0].artifacts["chapters"]["updated"] is False
+    assert _manifest(made)["profile"]["version"] == CHAPTER_THUMBNAILS_VERSION - 1
 
 
 def test_previews_scope_does_not_redo_chapters(made, mock_config, monkeypatch):
@@ -168,6 +176,9 @@ def test_previews_scope_does_not_redo_chapters(made, mock_config, monkeypatch):
     mock_config.redo_previews_since = None
     _write_version(made, CHAPTER_THUMBNAILS_VERSION - 1)
 
-    process_canonical_path(made.canonical_path, registry, mock_config)
+    result = process_canonical_path(made.canonical_path, registry, mock_config)
 
-    assert True not in seen
+    assert seen == [False]
+    assert result.status is multi_server.MultiServerStatus.SKIPPED
+    assert result.publishers[0].artifacts["chapters"]["updated"] is False
+    assert _manifest(made)["profile"]["version"] == CHAPTER_THUMBNAILS_VERSION - 1
