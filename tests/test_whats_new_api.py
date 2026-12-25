@@ -19,36 +19,12 @@ Two guarantees:
 """
 
 import json
-import os
 from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web.app import create_app
-
-
-@pytest.fixture()
-def app_with_config(tmp_path, monkeypatch):
-    config_dir = str(tmp_path / "config")
-    os.makedirs(config_dir, exist_ok=True)
-    with open(os.path.join(config_dir, "auth.json"), "w") as fh:
-        json.dump({"token": "test-token-12345678"}, fh)
-    with open(os.path.join(config_dir, "settings.json"), "w") as fh:
-        json.dump({"setup_complete": True, "last_seen_version": "3.7.5"}, fh)
-
-    monkeypatch.setenv("CONFIG_DIR", config_dir)
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    monkeypatch.setenv("WEB_PORT", "8099")
-    flask_app = create_app(config_dir=config_dir)
-    flask_app.config["TESTING"] = True
-    flask_app.config["WTF_CSRF_ENABLED"] = False
-    yield flask_app, config_dir
-
-
-@pytest.fixture()
-def client(app_with_config):
-    flask_app, _ = app_with_config
-    return flask_app.test_client()
+SHARED_FLASK_APP = "signed_in"
+MODULE_APP_SETTINGS = {"setup_complete": True, "last_seen_version": "3.7.5"}
 
 
 def _settings_manager():
@@ -70,16 +46,18 @@ class TestDismissWhatsNewWriteback:
         {"version": "3.7.0", "name": "Setup Health revamp", "date": "2026-03-10"},
     ]
 
-    def _post(self, client):
-        return client.post(
-            "/api/system/whats-new/dismiss",
-            headers={"Authorization": "Bearer test-token-12345678"},
-        )
+    @pytest.fixture(autouse=True)
+    def _signed_in(self, client, auth_headers):
+        self.client = client
+        self.headers = auth_headers
 
-    def _patch_version(self, current: str, install_type: str = "docker"):
+    def _post(self):
+        return self.client.post("/api/system/whats-new/dismiss", headers=self.headers)
+
+    def _patch_version(self, current: str):
         return patch(
             "media_preview_generator.web.routes.api_system._get_version_info",
-            return_value={"current_version": current, "install_type": install_type},
+            return_value={"current_version": current, "install_type": "docker"},
         )
 
     def _patch_releases(self, releases):
@@ -88,70 +66,47 @@ class TestDismissWhatsNewWriteback:
             return_value=releases,
         )
 
-    def test_semver_release_persists(self, client):
-        """install_type=docker, current_version="4.0.0" → write back directly.
-        Releases endpoint MUST NOT be called on the parseable-semver path
-        (proven by the absence of a releases mock — any call would hit
-        real network / bundled JSON, but we don't care because the
-        parseable branch returns before that call)."""
+    def test_semver_release_persists(self):
+        """A version number is stored as it is, without looking at the release list."""
         with self._patch_version("4.0.0"), self._patch_releases([]) as fetch:
-            resp = self._post(client)
+            resp = self._post()
         assert resp.status_code == 200
         assert _settings_manager().get("last_seen_version") == "4.0.0"
         fetch.assert_not_called()
 
-    def test_dev_docker_persists_max_release_version(self, client):
-        """Issue #237: install_type=dev_docker, current_version="dev@a2d0362"
-        — the dismiss MUST persist the max parseable release version so
-        ``last_seen_version`` stays semver-parseable AND the next
-        Dashboard visit sees ``last_seen >= max(releases)`` and
-        short-circuits. Pre-fix this branch was a silent no-op and the
-        modal re-rendered on every visit."""
-        with self._patch_version("dev@a2d0362", "dev_docker"), self._patch_releases(self._RELEASES):
-            resp = self._post(client)
-        assert resp.status_code == 200
-        # Max parseable release among the 3 in the mock list.
-        assert _settings_manager().get("last_seen_version") == "4.0.0"
-
-    def test_pr_build_persists_max_release_version(self, client):
-        """install_type=pr_build, current_version="PR-42" → same as dev_docker."""
-        with self._patch_version("PR-42", "pr_build"), self._patch_releases(self._RELEASES):
-            resp = self._post(client)
+    @pytest.mark.parametrize("current", ["dev@a2d0362", "PR-42", "local build"])
+    def test_a_build_without_a_version_number_persists_the_newest_release(self, current):
+        """Issue #237: writing nothing here made the popup come back on every Dashboard visit."""
+        with self._patch_version(current), self._patch_releases(self._RELEASES):
+            resp = self._post()
         assert resp.status_code == 200
         assert _settings_manager().get("last_seen_version") == "4.0.0"
 
-    def test_local_build_persists_max_release_version(self, client):
-        """install_type=local_docker, current_version="local build" → same."""
-        with self._patch_version("local build", "local_docker"), self._patch_releases(self._RELEASES):
-            resp = self._post(client)
-        assert resp.status_code == 200
-        assert _settings_manager().get("last_seen_version") == "4.0.0"
-
-    def test_dev_build_no_releases_keeps_prior_baseline(self, client):
+    def test_dev_build_no_releases_keeps_prior_baseline(self):
         """Offline / GitHub-blocked: ``_fetch_github_releases`` returns []
         and no bundled JSON shipped. The endpoint MUST NOT write
         anything — keep the prior baseline rather than writing an
         invalid string. Modal will re-show next visit (acceptable —
         the only alternative is making something up)."""
-        with self._patch_version("dev@a2d0362", "dev_docker"), self._patch_releases([]):
-            resp = self._post(client)
+        with self._patch_version("dev@a2d0362"), self._patch_releases([]):
+            resp = self._post()
         assert resp.status_code == 200
         assert _settings_manager().get("last_seen_version") == "3.7.5"
 
-    def test_dev_build_only_unparseable_releases_keeps_prior_baseline(self, client):
+    def test_dev_build_only_unparseable_releases_keeps_prior_baseline(self):
         """Pathological release feed (every entry non-semver) → no write.
         Same reasoning as the no-releases case — better to no-op than
         write garbage. Bug shape #8: every cell of the dev-build matrix
         is covered, including this degenerate path."""
         with (
-            self._patch_version("dev@a2d0362", "dev_docker"),
+            self._patch_version("dev@a2d0362"),
             self._patch_releases([{"version": "dev@xyz"}, {"version": ""}, {"version": "not-semver"}]),
         ):
-            resp = self._post(client)
+            resp = self._post()
         assert resp.status_code == 200
         assert _settings_manager().get("last_seen_version") == "3.7.5"
 
-    def test_dev_build_mixed_parseable_picks_max(self, client):
+    def test_dev_build_mixed_parseable_picks_max(self):
         """Mix of parseable + unparseable: the unparseable entries must
         be skipped (not crash, not become the chosen value), and the
         max parseable wins. Order-independent.
@@ -163,19 +118,19 @@ class TestDismissWhatsNewWriteback:
             {"version": "4.2.0"},  # max
             {"version": "3.7.0"},
         ]
-        with self._patch_version("dev@a2d0362", "dev_docker"), self._patch_releases(releases):
-            resp = self._post(client)
+        with self._patch_version("dev@a2d0362"), self._patch_releases(releases):
+            resp = self._post()
         assert resp.status_code == 200
         assert _settings_manager().get("last_seen_version") == "4.2.0"
 
-    def test_empty_current_version_is_noop(self, client):
+    def test_empty_current_version_is_noop(self):
         """No version detected → keep prior baseline, don't crash."""
         with self._patch_version(""):
-            resp = self._post(client)
+            resp = self._post()
         assert resp.status_code == 200
         assert _settings_manager().get("last_seen_version") == "3.7.5"
 
-    def test_version_unknown_sentinel_does_not_pollute(self, client):
+    def test_version_unknown_sentinel_does_not_pollute(self):
         """current_version="0.0.0" / "0.0.0.dev0" are version-unknown fallbacks —
         they parse cleanly but writing them would make every real release look
         "newer" forever on the next upgrade. Keep the prior baseline AND
@@ -186,30 +141,27 @@ class TestDismissWhatsNewWriteback:
             # Reset baseline between iterations.
             _settings_manager().update({"last_seen_version": "3.7.5"})
             with self._patch_version(sentinel), self._patch_releases(self._RELEASES):
-                resp = self._post(client)
+                resp = self._post()
             assert resp.status_code == 200
             assert _settings_manager().get("last_seen_version") == "3.7.5", (
                 f"sentinel {sentinel!r} should not be persisted; release-max path also skipped"
             )
 
-    def test_post_release_suffix_persists(self, client):
+    def test_post_release_suffix_persists(self):
         """parse_version accepts e.g. "3.7.5.post14" → write back (real release artifact)."""
-        with self._patch_version("3.7.5.post14", "source"):
-            resp = self._post(client)
+        with self._patch_version("3.7.5.post14"):
+            resp = self._post()
         assert resp.status_code == 200
         assert _settings_manager().get("last_seen_version") == "3.7.5.post14"
 
-    def test_dev_build_dismiss_then_get_returns_has_new_false(self, client):
+    def test_dev_build_dismiss_then_get_returns_has_new_false(self):
         """End-to-end loop verification: after a dev-build dismiss, the
         SAME conditions that previously made the modal re-render must
         now return has_new=False on the next GET. This is the actual
         user-visible behaviour issue #237 reports."""
-        with self._patch_version("dev@a2d0362", "dev_docker"), self._patch_releases(self._RELEASES):
-            self._post(client)
-            resp = client.get(
-                "/api/system/whats-new",
-                headers={"Authorization": "Bearer test-token-12345678"},
-            )
+        with self._patch_version("dev@a2d0362"), self._patch_releases(self._RELEASES):
+            self._post()
+            resp = self.client.get("/api/system/whats-new", headers=self.headers)
         assert resp.status_code == 200
         body = resp.get_json()
         assert body["has_new"] is False, (
@@ -235,7 +187,12 @@ class TestWhatsNewReadPathPoisonedLastSeen:
         {"version": "3.7.5", "name": "Multi-GPU + Webhook Polish", "date": "2026-04-22", "body": "older"},
     ]
 
-    def _get(self, client, current_version: str, last_seen: str):
+    @pytest.fixture(autouse=True)
+    def _signed_in(self, client, auth_headers):
+        self.client = client
+        self.headers = auth_headers
+
+    def _get(self, current_version: str, last_seen: str):
         _settings_manager().update({"last_seen_version": last_seen})
         with (
             patch(
@@ -247,46 +204,27 @@ class TestWhatsNewReadPathPoisonedLastSeen:
                 return_value=self._RELEASES,
             ),
         ):
-            return client.get(
-                "/api/system/whats-new",
-                headers={"Authorization": "Bearer test-token-12345678"},
-            )
+            return self.client.get("/api/system/whats-new", headers=self.headers)
 
-    def test_dev_sha_baseline_shows_releases(self, client):
-        """last_seen="dev@abc1234" should treat as "very old" → all releases unseen."""
-        resp = self._get(client, current_version="4.0.0", last_seen="dev@abc1234")
+    @pytest.mark.parametrize("last_seen", ["dev@abc1234", "PR-42", "local build"])
+    def test_a_stored_value_that_is_no_version_shows_every_release(self, last_seen):
+        resp = self._get(current_version="4.0.0", last_seen=last_seen)
         assert resp.status_code == 200
         body = resp.get_json()
         assert body["has_new"] is True
         assert [e["version"] for e in body["entries"]] == ["4.0.0", "3.7.5"]
 
-    def test_pr_build_baseline_shows_releases(self, client):
-        """last_seen="PR-42" should treat as "very old" → all releases unseen."""
-        resp = self._get(client, current_version="4.0.0", last_seen="PR-42")
-        assert resp.status_code == 200
-        body = resp.get_json()
-        assert body["has_new"] is True
-        assert "4.0.0" in [e["version"] for e in body["entries"]]
-
-    def test_local_build_baseline_shows_releases(self, client):
-        """last_seen="local build" should treat as "very old" → all releases unseen."""
-        resp = self._get(client, current_version="4.0.0", last_seen="local build")
-        assert resp.status_code == 200
-        body = resp.get_json()
-        assert body["has_new"] is True
-        assert "4.0.0" in [e["version"] for e in body["entries"]]
-
-    def test_semver_baseline_still_filters_correctly(self, client):
+    def test_semver_baseline_still_filters_correctly(self):
         """Sanity check: valid semver baseline still filters releases > baseline only."""
-        resp = self._get(client, current_version="4.0.0", last_seen="3.7.5")
+        resp = self._get(current_version="4.0.0", last_seen="3.7.5")
         assert resp.status_code == 200
         body = resp.get_json()
         assert body["has_new"] is True
         assert [e["version"] for e in body["entries"]] == ["4.0.0"]
 
-    def test_baseline_equals_current_returns_empty(self, client):
+    def test_baseline_equals_current_returns_empty(self):
         """Sanity check: nothing new when last_seen == current."""
-        resp = self._get(client, current_version="4.0.0", last_seen="4.0.0")
+        resp = self._get(current_version="4.0.0", last_seen="4.0.0")
         assert resp.status_code == 200
         body = resp.get_json()
         assert body["has_new"] is False
@@ -327,67 +265,6 @@ class TestReleaseNotesBundle:
         out = api_system._fetch_github_releases()
         assert out == bundle
 
-    def test_bundle_missing_falls_back_to_github(self, tmp_path, monkeypatch):
-        from media_preview_generator.web.routes import api_system
-
-        missing = tmp_path / "no-such-file.json"
-        monkeypatch.setattr(api_system, "_RELEASE_NOTES_BUNDLE", missing)
-        monkeypatch.setitem(api_system._RELEASES_CACHE, "result", None)
-        monkeypatch.setitem(api_system._RELEASES_CACHE, "fetched_at", 0.0)
-
-        class FakeResp:
-            def raise_for_status(self):
-                pass
-
-            def json(self):
-                return [
-                    {
-                        "tag_name": "v8.8.8",
-                        "name": "fallback",
-                        "published_at": "2030-01-01T00:00:00Z",
-                        "body": "from gh",
-                        "html_url": "https://example.test/v8.8.8",
-                        "draft": False,
-                    }
-                ]
-
-        called = {"n": 0}
-
-        def fake_get(url, **_kwargs):
-            called["n"] += 1
-            return FakeResp()
-
-        import requests
-
-        monkeypatch.setattr(requests, "get", fake_get)
-
-        out = api_system._fetch_github_releases()
-        assert called["n"] == 1, "GH fallback must run when bundle missing"
-        assert out[0]["version"] == "8.8.8"
-
-    def test_bundle_unparseable_falls_back_to_github(self, tmp_path, monkeypatch):
-        from media_preview_generator.web.routes import api_system
-
-        broken = tmp_path / "release_notes.json"
-        broken.write_text("not json {{{")
-        monkeypatch.setattr(api_system, "_RELEASE_NOTES_BUNDLE", broken)
-        monkeypatch.setitem(api_system._RELEASES_CACHE, "result", None)
-        monkeypatch.setitem(api_system._RELEASES_CACHE, "fetched_at", 0.0)
-
-        class FakeResp:
-            def raise_for_status(self):
-                pass
-
-            def json(self):
-                return []
-
-        import requests
-
-        monkeypatch.setattr(requests, "get", lambda *_a, **_k: FakeResp())
-
-        out = api_system._fetch_github_releases()
-        assert out == []
-
 
 def _releases(*versions: str) -> list[dict]:
     return [{"version": v, "name": v, "date": "", "body": "", "url": ""} for v in versions]
@@ -401,10 +278,10 @@ def _patched(current: str, releases: list[dict]):
     )
 
 
-def _whats_new(client, current: str, releases: list[dict]) -> dict:
+def _whats_new(client, headers: dict, current: str, releases: list[dict]) -> dict:
     version, fetch = _patched(current, releases)
     with version, fetch:
-        return client.get("/api/system/whats-new", headers={"Authorization": "Bearer test-token-12345678"}).get_json()
+        return client.get("/api/system/whats-new", headers=headers).get_json()
 
 
 class TestFirstVisit:
@@ -424,30 +301,30 @@ class TestFirstVisit:
             pytest.param("0.0.0", "", id="unknown-version"),
         ],
     )
-    def test_the_running_build_is_marked_seen(self, client, current, stored):
-        body = _whats_new(client, current, _releases("4.0.0", "3.7.5"))
+    def test_the_running_build_is_marked_seen(self, client, auth_headers, current, stored):
+        body = _whats_new(client, auth_headers, current, _releases("4.0.0", "3.7.5"))
 
         assert body == {"has_new": False, "entries": []}
         assert (_settings_manager().get("last_seen_version") or "") == stored
 
-    def test_a_dev_build_with_no_release_known_stores_nothing(self, client):
-        body = _whats_new(client, "dev@abc1234", [])
+    def test_a_dev_build_with_no_release_known_stores_nothing(self, client, auth_headers):
+        body = _whats_new(client, auth_headers, "dev@abc1234", [])
 
         assert body["has_new"] is False
         assert not _settings_manager().get("last_seen_version")
 
-    def test_the_next_dev_build_shows_no_past_release(self, client):
+    def test_the_next_dev_build_shows_no_past_release(self, client, auth_headers):
         releases = _releases("4.0.0", "3.7.5")
-        _whats_new(client, "dev@aaaaaaa", releases)
+        _whats_new(client, auth_headers, "dev@aaaaaaa", releases)
 
-        assert _whats_new(client, "dev@bbbbbbb", releases) == {"has_new": False, "entries": []}
+        assert _whats_new(client, auth_headers, "dev@bbbbbbb", releases) == {"has_new": False, "entries": []}
 
 
-def test_every_unseen_release_is_shown_however_many_there_are(client):
+def test_every_unseen_release_is_shown_however_many_there_are(client, auth_headers):
     _settings_manager().update({"last_seen_version": "1.0.0"})
     releases = _releases(*[f"2.{minor}.0" for minor in range(14)])
 
-    body = _whats_new(client, "2.13.0", releases)
+    body = _whats_new(client, auth_headers, "2.13.0", releases)
 
     assert [e["version"] for e in body["entries"]] == [e["version"] for e in releases]
 
@@ -480,6 +357,50 @@ class TestLiveReleaseFetch:
             return Resp()
 
         monkeypatch.setattr(requests, "get", get)
+
+    @pytest.mark.parametrize("bundle_text", [None, "not json {{{"], ids=["missing", "unparseable"])
+    def test_without_a_usable_bundle_github_is_asked_once_an_hour(self, tmp_path, monkeypatch, bundle_text):
+        import requests
+
+        from media_preview_generator.web.routes import api_system
+
+        if bundle_text is not None:
+            (tmp_path / "missing.json").write_text(bundle_text)
+        release = {
+            "tag_name": "v8.8.8",
+            "name": "fallback",
+            "published_at": "2030-01-01T00:00:00Z",
+            "body": "from gh",
+            "html_url": "https://example.test/v8.8.8",
+            "draft": False,
+        }
+        calls: list[str] = []
+
+        class Resp:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return [{**release, "tag_name": "v9.0.0", "draft": True}, release]
+
+        def get(url, **kwargs):
+            calls.append(url)
+            return Resp()
+
+        monkeypatch.setattr(requests, "get", get)
+        expected = [
+            {
+                "version": "8.8.8",
+                "name": "fallback",
+                "date": "2030-01-01T00:00:00Z",
+                "body": "from gh",
+                "url": "https://example.test/v8.8.8",
+            }
+        ]
+
+        assert api_system._fetch_github_releases() == expected
+        assert api_system._fetch_github_releases() == expected
+        assert len(calls) == 1
 
     def test_plugin_and_node_releases_do_not_use_up_places(self, monkeypatch):
         from media_preview_generator.web.routes import api_system
