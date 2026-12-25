@@ -638,8 +638,6 @@ def test_resolve_local_path_opens_the_version_asked_for(media_root, stype, asked
         # Never open another version in place of the one clicked; say it's not here.
         (ServerType.PLEX, "42", V1, [V2]),
         (ServerType.PLEX, "42", V2, [V1]),
-        # A Plex row whose file is none of the item's versions any more: the id can't say which one was clicked.
-        (ServerType.PLEX, "42", "S01E01 - 720p.mkv", [V1, V2]),
         (ServerType.JELLYFIN, JF_V2, None, [V1]),
         (ServerType.JELLYFIN, JF_V2, V2, [V1]),
         (ServerType.JELLYFIN, JF_V1, None, [V2]),
@@ -649,7 +647,6 @@ def test_resolve_local_path_opens_the_version_asked_for(media_root, stype, asked
     ids=[
         "plex-v1-not-here",
         "plex-v2-not-here",
-        "plex-stale-file",
         "jellyfin-v2-not-here",
         "jellyfin-v2-not-here-with-file",
         "jellyfin-primary-not-here",
@@ -677,24 +674,29 @@ def test_resolve_local_path_says_an_items_only_version_isnt_here(media_root, sty
         inspect.resolve_local_path(server, cfg, "42")
 
 
+def test_resolve_local_path_none_when_no_version_was_asked_for_and_none_is_here(media_root):
+    cfg, server = _two_version_server(media_root, ServerType.PLEX, on_disk=[])
+
+    assert inspect.resolve_local_path(server, cfg, "42") is None
+
+
 @pytest.mark.parametrize(
-    ("stype", "asked"),
-    [(ServerType.PLEX, "42"), (ServerType.JELLYFIN, "fedcba9876543210fedcba9876543210")],
-    ids=["plex-item", "id-naming-no-version"],
+    ("stype", "asked", "version_file"),
+    [
+        # A Plex row whose file is none of the item's versions any more: the id can't say which one was clicked.
+        (ServerType.PLEX, "42", "S01E01 - 720p.mkv"),
+        (ServerType.JELLYFIN, "fedcba9876543210fedcba9876543210", None),
+        (ServerType.EMBY, "77", None),
+    ],
+    ids=["plex-stale-file", "jellyfin-id-naming-no-version", "emby-id-naming-no-version"],
 )
-def test_resolve_local_path_none_when_no_version_was_asked_for_and_none_is_here(media_root, stype, asked):
-    cfg, server = _two_version_server(media_root, stype, on_disk=[])
+def test_resolve_local_path_says_the_version_isnt_on_the_server_any_more(media_root, stype, asked, version_file):
+    cfg, server = _two_version_server(media_root, stype, on_disk=[V1, V2])
 
-    assert inspect.resolve_local_path(server, cfg, asked) is None
-
-
-def test_resolve_local_path_an_id_naming_no_version_opens_one_that_is_here(media_root):
-    # Not seen from a real server (a merged Jellyfin item's id is its primary version's); kept as the old behaviour.
-    cfg, server = _two_version_server(media_root, ServerType.JELLYFIN, on_disk=[V2])
-
-    assert inspect.resolve_local_path(server, cfg, "fedcba9876543210fedcba9876543210") == str(
-        media_root / "tv" / "Show" / V2
-    )
+    with pytest.raises(inspect.VersionNotHereError, match="This version isn't on the server any more"):
+        inspect.resolve_local_path(
+            server, cfg, asked, version_file=_version_file(media_root, version_file) if version_file else None
+        )
 
 
 @pytest.mark.parametrize(("stage", "detection_asked"), [("inspector", False), ("edit-tab", True)])

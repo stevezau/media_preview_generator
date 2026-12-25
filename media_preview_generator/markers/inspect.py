@@ -398,10 +398,11 @@ def server_status_payload(server: Any, config: ServerConfig) -> dict:
 
 
 VERSION_NOT_HERE = "This version's file isn't on this disk"
+VERSION_GONE = "This version isn't on the server any more"
 
 
 class VersionNotHereError(LookupError):
-    """The server has the version asked for, but its file isn't on this app's disk."""
+    """The version asked for can't be opened: the server no longer has it, or its file isn't on this app's disk."""
 
 
 def _same_item(version_id: str, item_id: str) -> bool:
@@ -418,8 +419,8 @@ def resolve_local_path(server: Any, config: ServerConfig, item_id: str, version_
     The version is the one whose file ``version_file`` names (the Preview Inspector's search row, needed for Plex,
     where every version shares the item's id), else the one whose own id is ``item_id`` (a Jellyfin version, or an Emby
     item, whose media sources list its other versions too), else the item's only version. Another version is never
-    opened in its place. Only a Plex item with several versions asked for without ``version_file`` (or an id naming
-    none of an item's versions) opens the first version that is on this disk.
+    opened in its place. Only a Plex item with several versions asked for without ``version_file`` opens the first
+    version that is on this disk.
 
     Args:
         server: Live client for ``config``.
@@ -434,8 +435,9 @@ def resolve_local_path(server: Any, config: ServerConfig, item_id: str, version_
         the item's files is here.
 
     Raises:
-        VersionNotHereError: The version asked for (or the item's only version) has no file on this disk, or
-            ``version_file`` names none of a Plex item's versions.
+        VersionNotHereError: The version asked for (or the item's only version) has no file on this disk
+            (``VERSION_NOT_HERE``), or neither ``version_file`` nor ``item_id`` names one of an item's several versions
+            (``VERSION_GONE``).
     """
     try:
         versions = [(vid, remote) for vid, remote in server.resolve_item_to_remote_paths(item_id) or [] if remote]
@@ -455,8 +457,8 @@ def resolve_local_path(server: Any, config: ServerConfig, item_id: str, version_
             asked = own
         elif len(versions) == 1:
             asked = versions
-        elif version_file and versions:
-            raise VersionNotHereError(VERSION_NOT_HERE)
+        elif versions and (version_file or not own):
+            raise VersionNotHereError(VERSION_GONE)
     for _version_id, remote in asked or versions:
         for candidate in local_files(remote):
             if os.path.isfile(candidate):

@@ -761,8 +761,9 @@ Each `servers` row has `current` (markers as read live), `published` (markers th
 Errors: `400` when the path isn't a file inside a server library, the query is incomplete, or `item_id` isn't shaped like
 an id of that server's type (a Plex rating key is digits only, for example `42`, not `/library/metadata/42`; a Jellyfin or
 Emby id is up to 36 ASCII hex digits and dashes starting with a hex digit, or ASCII digits). `404` for an unknown server
-or a `server_id` and `item_id` with no file on this app's disk. When the server has the version asked for but its file
-isn't on this disk, `404` carries `{"error": "This version's file isn't on this disk", "reason": "version_not_here"}`.
+or a `server_id` and `item_id` with no file on this app's disk. A version that can't be opened answers `404` with
+`"reason": "version_not_here"`; `error` says either "This version isn't on the server any more" or "This version's file
+isn't on this disk". Another version is never opened in its place.
 `409` when the server is disabled. `500` with a JSON error when the file's data can't be built.
 
 #### POST /api/markers/item/redetect
