@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 from loguru import logger
 
+from media_preview_generator.jobs import dispatcher as dispatcher_module
 from media_preview_generator.jobs import routing
 from media_preview_generator.jobs.dispatcher import (
     EXCLUDED_SCAN_LIMIT,
@@ -23,17 +24,21 @@ from media_preview_generator.jobs.dispatcher import (
     JobTracker,
     _forget_file_limits,
     _nodes_off,
-    reset_dispatcher,
 )
 from media_preview_generator.jobs.routing import NEEDS, PREFERS, Requirement, Rule, file_requirement
 from media_preview_generator.jobs.worker import Worker, WorkerPool
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
-from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.web.settings_manager import reset_settings_manager
+from tests.dispatcher_helpers import (
+    QUADRO,
+    add_node_gpu,
+    dispatch_config,
+    fresh_dispatch_state,
+    job_log,
+    named_pool,
+    queued_items,
+)
 
-QUADRO = "/dev/nvidia0"
-INTEL = "/dev/dri/renderD128"
 MEDIAINFO = "media_preview_generator.processing.generator.MediaInfo"
 PROCESS = "media_preview_generator.processing.multi_server.process_canonical_path"
 
@@ -55,52 +60,19 @@ AV1_RULE = Rule(
 
 @pytest.fixture(autouse=True)
 def _reset(monkeypatch):
-    # A settings manager another test left behind would hand the dispatch loop its saved groups, replacing the pool's.
-    reset_settings_manager()
-    reset_dispatcher()
-    monkeypatch.setattr(routing, "RULES", (AV1_RULE,))
-    yield
-    reset_settings_manager()
-    reset_dispatcher()
+    with fresh_dispatch_state():
+        monkeypatch.setattr(routing, "RULES", (AV1_RULE,))
+        yield
 
 
 def _config(*, rule_on: bool = True):
-    c = MagicMock()
-    c.cpu_threads = 1
-    c.gpu_threads = 0
-    c.scan_workers = 4
-    c.regenerate_thumbnails = False
-    c.server_id_filter = None
-    c.webhook_source = None
-    c.webhook_deleted_paths = None
-    c.routing_rules = {"av1": rule_on}
-    return c
-
-
-def _items(*paths):
-    return [ProcessableItem(canonical_path=p, server_id="s1", title=p.rsplit("/", 1)[-1]) for p in paths]
-
-
-def _pool(*workers: str) -> WorkerPool:
-    """A pool with one worker per entry, in order: "quadro", "intel" (GPU workers) or "cpu"."""
-    pool = WorkerPool(cpu_workers=0, gpu_workers=0, selected_gpus=[])
-    for index, name in enumerate(workers):
-        if name == "quadro":
-            worker = Worker(index, "GPU", "NVIDIA", QUADRO, 0, "Quadro M1200")
-        elif name == "intel":
-            worker = Worker(index, "GPU", "INTEL", INTEL, 1, "Intel UHD 630")
-        else:
-            worker = Worker(index, "CPU")
-        worker.display_name = f"Worker {index + 1}"
-        worker._done_event = pool._worker_done_event
-        pool.workers.append(worker)
-    return pool
+    return dispatch_config(scan_workers=4, routing_rules={"av1": rule_on})
 
 
 def _job(*paths: str, labelled: tuple[str, ...] = ()) -> JobTracker:
     """A previews job with ``paths`` queued for the workers, ``labelled`` among them needing a GPU as the check left them."""
-    tracker = JobTracker("j1", _items(), _config(), MagicMock())
-    tracker.item_queue.extend(_items(*paths))
+    tracker = JobTracker("j1", queued_items(), _config(), MagicMock())
+    tracker.item_queue.extend(queued_items(*paths))
     tracker.requirements.update({path: _needs_gpu("AV1") for path in labelled})
     tracker.needed.update(tracker.requirements)
     return tracker
@@ -122,7 +94,7 @@ class TestClaim:
     """Which free worker takes which queued file (``_claim_worker``)."""
 
     def test_a_labelled_file_takes_the_free_gpu(self):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         tracker = _job("/m/dune.mkv", labelled=("/m/dune.mkv",))
 
         worker, item = JobDispatcher(pool)._claim_worker(tracker, [])
@@ -130,7 +102,7 @@ class TestClaim:
         assert (worker, item.canonical_path) == (pool.workers[0], "/m/dune.mkv")
 
     def test_a_labelled_file_waits_for_the_busy_gpu_while_the_cpu_takes_a_later_unlabelled_file(self):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         pool.workers[0].is_busy = True
         tracker = _job("/m/dune.mkv", "/m/news.mkv", labelled=("/m/dune.mkv",))
 
@@ -140,7 +112,7 @@ class TestClaim:
         assert [i.canonical_path for i in tracker.item_queue] == ["/m/dune.mkv"]
 
     def test_the_cpu_stays_free_while_only_labelled_files_wait_and_the_gpu_takes_one_once_free(self):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         quadro = pool.workers[0]
         quadro.is_busy = True
         tracker = _job("/m/dune.mkv", "/m/arrival.mkv", labelled=("/m/dune.mkv", "/m/arrival.mkv"))
@@ -153,8 +125,8 @@ class TestClaim:
 
         assert (worker, item.canonical_path) == (quadro, "/m/dune.mkv")
 
-    def test_an_sdr_file_takes_the_free_cpu_while_a_labelled_file_waits_for_the_gpu(self):
-        pool = _pool("quadro", "cpu")
+    def test_an_unlabelled_file_takes_the_free_cpu_while_a_labelled_file_waits_for_the_gpu(self):
+        pool = named_pool("quadro", "cpu")
         tracker = _job("/m/news.mkv", "/m/dune.mkv", labelled=("/m/dune.mkv",))
         dispatcher = JobDispatcher(pool)
 
@@ -164,8 +136,8 @@ class TestClaim:
         assert (first[0], first[1].canonical_path) == (pool.workers[1], "/m/news.mkv")
         assert (second[0], second[1].canonical_path) == (pool.workers[0], "/m/dune.mkv")
 
-    def test_an_unmarked_file_goes_to_the_cpu_when_the_gpu_is_busy(self):
-        pool = _pool("quadro", "cpu")
+    def test_an_unlabelled_file_goes_to_the_cpu_when_the_gpu_is_busy(self):
+        pool = named_pool("quadro", "cpu")
         pool.workers[0].is_busy = True
 
         worker, item = JobDispatcher(pool)._claim_worker(_job("/m/dune.mkv"), [])
@@ -173,7 +145,7 @@ class TestClaim:
         assert (worker, item.canonical_path) == (pool.workers[1], "/m/dune.mkv")
 
     def test_with_no_gpu_worker_a_labelled_file_goes_to_the_cpu(self):
-        pool = _pool("cpu")
+        pool = named_pool("cpu")
 
         worker, item = JobDispatcher(pool)._claim_worker(_job("/m/dune.mkv", labelled=("/m/dune.mkv",)), [])
 
@@ -181,7 +153,7 @@ class TestClaim:
 
     @pytest.mark.parametrize("why", ["being-removed", "no-previews", "frozen-job"])
     def test_a_labelled_file_doesnt_wait_for_a_gpu_that_wont_take_previews(self, why):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         quadro = pool.workers[0]
         quadro.is_busy = True
         dispatcher = JobDispatcher(pool)
@@ -199,7 +171,7 @@ class TestClaim:
         assert (worker, item.canonical_path) == (pool.workers[1], "/m/dune.mkv")
 
     def test_a_labelled_file_every_gpu_refused_goes_to_the_cpu(self):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         pool.workers[0].is_busy = True
         tracker = _job("/m/dune.mkv", labelled=("/m/dune.mkv",))
         tracker.gpus_refused["/m/dune.mkv"] = {f"gpu:{QUADRO}": "Quadro M1200"}
@@ -210,7 +182,7 @@ class TestClaim:
         assert (worker, item.canonical_path) == (pool.workers[1], "/m/dune.mkv")
 
     def test_a_labelled_file_one_gpu_refused_waits_for_the_other_gpu(self):
-        pool = _pool("quadro", "intel", "cpu")
+        pool = named_pool("quadro", "intel", "cpu")
         intel = pool.workers[1]
         intel.is_busy = True
         tracker = _job("/m/dune.mkv", "/m/news.mkv", labelled=("/m/dune.mkv",))
@@ -231,7 +203,7 @@ class TestClaim:
         assert (third[0], third[1].canonical_path) == (intel, "/m/dune.mkv")
 
     def test_a_job_with_node_limits_keeps_its_labelled_files_off_the_cpu_too(self):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         pool.workers[0].is_busy = True
         tracker = _job("/m/dune.mkv", "/m/news.mkv", labelled=("/m/dune.mkv",))
         tracker.excluded_nodes["/m/elsewhere.mkv"] = {"n1": "NAS"}  # another file's: the job is checked file by file
@@ -241,8 +213,9 @@ class TestClaim:
         assert (worker, item.canonical_path) == (pool.workers[1], "/m/news.mkv")
         assert [i.canonical_path for i in tracker.item_queue] == ["/m/dune.mkv"]
 
-    def test_a_gpu_freeing_up_is_seen_on_the_next_pass(self):
-        pool = _pool("quadro", "cpu")
+    def test_a_gpu_freeing_up_is_seen_on_the_next_pass(self, monkeypatch):
+        monkeypatch.setattr(dispatcher_module, "GPU_WAIT_RECHECK_S", 3600)
+        pool = named_pool("quadro", "cpu")
         quadro = pool.workers[0]
         quadro.is_busy = True
         tracker = _job("/m/dune.mkv", labelled=("/m/dune.mkv",))
@@ -259,11 +232,11 @@ class TestClaim:
 
     @pytest.mark.parametrize("frozen", [True, False], ids=["frozen", "running"])
     def test_a_dispatch_pass_hands_a_labelled_file_to_the_cpu_only_when_the_busy_gpus_job_is_frozen(self, frozen):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         quadro = pool.workers[0]
         quadro.is_busy, quadro.current_job_id = True, "night"
         dispatcher = JobDispatcher(pool)
-        night = JobTracker("night", _items(), _config(), MagicMock(), callbacks={"freeze_check": lambda: frozen})
+        night = JobTracker("night", queued_items(), _config(), MagicMock(), callbacks={"freeze_check": lambda: frozen})
         dispatcher._trackers.update(night=night, j1=_job("/m/dune.mkv", labelled=("/m/dune.mkv",)))
 
         with patch.object(Worker, "assign_task", autospec=True) as assign:
@@ -279,17 +252,8 @@ class TestClaim:
 class TestNodes:
     """A labelled file waits only for a GPU it can go to: never for one on a node that can't see it."""
 
-    @staticmethod
-    def _pool_with_node_gpu(*local: str) -> WorkerPool:
-        pool = _pool(*local)
-        node_gpu = Worker(len(local), "GPU", "INTEL", INTEL, 1, "Intel UHD 630", node_id="n1", node_name="NAS")
-        node_gpu.display_name = f"Worker {len(local) + 1}"
-        node_gpu._done_event = pool._worker_done_event
-        pool.workers.append(node_gpu)
-        return pool
-
     def test_it_waits_for_the_busy_local_gpu_not_the_free_node_gpu_that_cant_see_it(self):
-        pool = self._pool_with_node_gpu("quadro", "cpu")
+        pool = add_node_gpu(named_pool("quadro", "cpu"))
         quadro = pool.workers[0]
         quadro.is_busy = True
         tracker = _job("/m/dune.mkv", labelled=("/m/dune.mkv",))
@@ -303,7 +267,7 @@ class TestNodes:
         assert (worker, item.canonical_path) == (quadro, "/m/dune.mkv")
 
     def test_it_goes_to_the_cpu_when_the_only_gpu_is_on_a_node_that_cant_see_it(self):
-        pool = self._pool_with_node_gpu("cpu")
+        pool = add_node_gpu(named_pool("cpu"))
         tracker = _job("/m/dune.mkv", labelled=("/m/dune.mkv",))
         tracker.excluded_nodes["/m/dune.mkv"] = {"n1": "NAS"}
 
@@ -312,7 +276,7 @@ class TestNodes:
         assert (worker, item.canonical_path) == (pool.workers[0], "/m/dune.mkv")
 
     def test_it_goes_to_the_cpu_when_the_only_gpu_is_busy_on_a_node_that_cant_see_it(self):
-        pool = self._pool_with_node_gpu("cpu")
+        pool = add_node_gpu(named_pool("cpu"))
         pool.workers[1].is_busy = True  # the NAS's GPU, the only one
         tracker = _job("/m/dune.mkv", labelled=("/m/dune.mkv",))
         tracker.excluded_nodes["/m/dune.mkv"] = {"n1": "NAS"}
@@ -322,7 +286,7 @@ class TestNodes:
         assert (worker, item.canonical_path) == (pool.workers[0], "/m/dune.mkv")
 
     def test_a_free_node_gpu_takes_it(self):
-        pool = self._pool_with_node_gpu("cpu")
+        pool = add_node_gpu(named_pool("cpu"))
 
         worker, item = JobDispatcher(pool)._claim_worker(_job("/m/dune.mkv", labelled=("/m/dune.mkv",)), [])
 
@@ -377,7 +341,7 @@ class TestGroups:
 
 class TestFindWorker:
     def test_requiring_a_gpu_finds_a_free_gpu_worker_and_never_the_cpu(self):
-        pool = _pool("cpu", "quadro", "intel")
+        pool = named_pool("cpu", "quadro", "intel")
         quadro, intel = pool.workers[1], pool.workers[2]
 
         assert pool._find_available_worker(kind="previews", gpu_only=True) is quadro
@@ -392,7 +356,7 @@ class TestCheck:
 
     @staticmethod
     def _check(tracker, item, media_info, *, result_path: str | None = None):
-        dispatcher = JobDispatcher(_pool("quadro", "cpu"))
+        dispatcher = JobDispatcher(named_pool("quadro", "cpu"))
         result = MultiServerResult(
             canonical_path=result_path or item.canonical_path, status=MultiServerStatus.NEEDS_GENERATION
         )
@@ -405,8 +369,8 @@ class TestCheck:
         return mediainfo.parse
 
     def test_the_check_queues_a_labelled_file_with_its_requirement_and_reads_only_its_headers(self):
-        tracker = JobTracker("j1", _items(), _config(), MagicMock())
-        (item,) = _items("/m/Film (2020).mkv")
+        tracker = JobTracker("j1", queued_items(), _config(), MagicMock())
+        (item,) = queued_items("/m/Film (2020).mkv")
 
         parse = self._check(tracker, item, lambda path, **_kw: _media_info("AV1"))
 
@@ -415,8 +379,8 @@ class TestCheck:
         assert parse.call_args_list == [call(item.canonical_path, parse_speed=0)]
 
     def test_the_check_queues_a_file_no_rule_labels_as_it_is(self):
-        tracker = JobTracker("j1", _items(), _config(), MagicMock())
-        (item,) = _items("/m/Film (2020).mkv")
+        tracker = JobTracker("j1", queued_items(), _config(), MagicMock())
+        (item,) = queued_items("/m/Film (2020).mkv")
 
         self._check(tracker, item, lambda path, **_kw: _media_info("HEVC"))
 
@@ -424,8 +388,8 @@ class TestCheck:
         assert tracker.requirements == {}
 
     def test_with_the_setting_off_the_check_reads_nothing_and_marks_nothing(self):
-        tracker = JobTracker("j1", _items(), _config(rule_on=False), MagicMock())
-        (item,) = _items("/m/Film (2020).mkv")
+        tracker = JobTracker("j1", queued_items(), _config(rule_on=False), MagicMock())
+        (item,) = queued_items("/m/Film (2020).mkv")
 
         parse = self._check(tracker, item, lambda path, **_kw: _media_info("AV1"))
 
@@ -436,8 +400,8 @@ class TestCheck:
     def test_a_config_that_doesnt_say_true_leaves_the_setting_off(self):
         config = _config()
         config.routing_rules = {"av1": MagicMock()}  # truthy, but not True: no stray mock switches a rule on
-        tracker = JobTracker("j1", _items(), config, MagicMock())
-        (item,) = _items("/m/dune.mkv")
+        tracker = JobTracker("j1", queued_items(), config, MagicMock())
+        (item,) = queued_items("/m/dune.mkv")
 
         parse = self._check(tracker, item, lambda path, **_kw: _media_info("AV1"))
 
@@ -445,8 +409,8 @@ class TestCheck:
         parse.assert_not_called()
 
     def test_the_check_reads_the_file_where_the_check_found_it(self):
-        tracker = JobTracker("j1", _items(), _config(), MagicMock())
-        (item,) = _items("/disk3/Film (2020).mkv")
+        tracker = JobTracker("j1", queued_items(), _config(), MagicMock())
+        (item,) = queued_items("/disk3/Film (2020).mkv")
 
         parse = self._check(tracker, item, lambda path, **_kw: _media_info("AV1"), result_path="/disk/Film (2020).mkv")
 
@@ -454,9 +418,9 @@ class TestCheck:
         assert set(tracker.requirements) == {"/disk3/Film (2020).mkv"}  # the queued item's path
 
     def test_a_file_whose_check_raised_is_queued_without_reading_it_again(self):
-        tracker = JobTracker("j1", _items(), _config(), MagicMock())
-        (item,) = _items("/m/dune.mkv")
-        dispatcher = JobDispatcher(_pool("quadro", "cpu"))
+        tracker = JobTracker("j1", queued_items(), _config(), MagicMock())
+        (item,) = queued_items("/m/dune.mkv")
+        dispatcher = JobDispatcher(named_pool("quadro", "cpu"))
 
         with (
             patch(
@@ -473,8 +437,8 @@ class TestCheck:
         mediainfo.parse.assert_not_called()
 
     def test_a_job_cancelled_during_the_read_queues_nothing(self):
-        tracker = JobTracker("j1", _items(), _config(), MagicMock())
-        (item,) = _items("/m/dune.mkv")
+        tracker = JobTracker("j1", queued_items(), _config(), MagicMock())
+        (item,) = queued_items("/m/dune.mkv")
 
         def read_then_cancel(path, **_kw):
             tracker.cancel()
@@ -486,8 +450,8 @@ class TestCheck:
         assert tracker.requirements == {}
 
     def test_a_job_cancelled_while_an_unmatched_file_is_queued_keeps_it_out(self):
-        tracker = JobTracker("j1", _items(), _config(), MagicMock())
-        (item,) = _items("/m/news.mkv")
+        tracker = JobTracker("j1", queued_items(), _config(), MagicMock())
+        (item,) = queued_items("/m/news.mkv")
 
         class CancelAfterTheGuard(threading.Event):
             """The guard's last look finds the job running; the cancel lands before the append."""
@@ -501,7 +465,7 @@ class TestCheck:
         tracker.done_event = CancelAfterTheGuard()
         with patch(MEDIAINFO) as mediainfo:
             mediainfo.parse.return_value = _media_info("HEVC")
-            JobDispatcher(_pool("quadro", "cpu"))._queue_for_generation(tracker, item, item.canonical_path)
+            JobDispatcher(named_pool("quadro", "cpu"))._queue_for_generation(tracker, item, item.canonical_path)
 
         assert list(tracker.item_queue) == []
 
@@ -545,7 +509,7 @@ class TestPreviewsJob:
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 mediainfo.parse.side_effect = lambda path, **_kw: _media_info("AV1" if path in labelled else "HEVC")
-                tracker = dispatcher.submit_items("j1", _items(*paths), _config(rule_on=rule_on), MagicMock())
+                tracker = dispatcher.submit_items("j1", queued_items(*paths), _config(rule_on=rule_on), MagicMock())
                 assert tracker.wait(timeout=15)
         finally:
             dispatcher.shutdown()
@@ -577,7 +541,7 @@ class TestPreviewsJob:
                 cpu_ran.set()
 
         tracker, runs = self._run(
-            _pool("quadro", "cpu"),
+            named_pool("quadro", "cpu"),
             ["/m/dune.mkv", "/m/arrival.mkv", "/m/news.mkv"],
             rule_on=rule_on,
             labelled={"/m/dune.mkv", "/m/arrival.mkv"},
@@ -595,12 +559,43 @@ class TestPreviewsJob:
         assert (tracker.successful, tracker.failed) == (3, 0)
         assert tracker.requirements == {}  # forgotten once each file finished
 
-    def test_with_no_gpu_worker_the_cpu_runs_the_labelled_files_and_the_job_finishes(self):
-        paths = ["/m/dune.mkv", "/m/arrival.mkv", "/m/news.mkv"]
+    def test_labelled_files_left_when_the_last_gpu_worker_goes_run_on_the_cpu(self):
+        pool = named_pool("quadro", "cpu")
+        gpu_busy, news_ran = threading.Event(), threading.Event()
+        dispatchers: list[JobDispatcher] = []
+        ran_on_the_cpu: list[str] = []
+        ran_while_the_gpu_stayed: list[str] = []
 
-        tracker, runs = self._run(_pool("cpu"), paths, rule_on=True, labelled={"/m/dune.mkv", "/m/arrival.mkv"})
+        def check(path, dispatcher):
+            dispatchers.append(dispatcher)
+            if path != "/m/dune.mkv":  # dune.mkv is queued alone, so the free Quadro takes it
+                assert gpu_busy.wait(timeout=10)
 
-        assert sorted(runs) == sorted((path, None) for path in paths)
+        def run(path, device):
+            if device is None:
+                ran_on_the_cpu.append(path)
+                news_ran.set()
+                return
+            gpu_busy.set()
+            assert news_ran.wait(timeout=10)
+            deadline = time.monotonic() + 10
+            while "/m/arrival.mkv" not in dispatchers[0]._trackers["j1"].requirements:
+                assert time.monotonic() < deadline, "arrival.mkv was never queued"
+                time.sleep(0.01)
+            ran_while_the_gpu_stayed.extend(ran_on_the_cpu)
+            pool.workers[0]._pending_removal = True  # removed from Settings while arrival.mkv waits for it
+
+        tracker, runs = self._run(
+            pool,
+            ["/m/dune.mkv", "/m/arrival.mkv", "/m/news.mkv"],
+            rule_on=True,
+            labelled={"/m/dune.mkv", "/m/arrival.mkv"},
+            check=check,
+            run=run,
+        )
+
+        assert ran_while_the_gpu_stayed == ["/m/news.mkv"]
+        assert dict(runs) == {"/m/dune.mkv": QUADRO, "/m/arrival.mkv": None, "/m/news.mkv": None}
         assert (tracker.successful, tracker.failed) == (3, 0)
         assert tracker.requirements == {}
 
@@ -610,7 +605,7 @@ class TestPreviewsJob:
                 raise CodecNotSupportedError(f"GPU processing failed for {path} (exit code 1)")
 
         tracker, runs = self._run(
-            _pool("quadro", "cpu"), ["/m/dune.mkv"], rule_on=True, labelled={"/m/dune.mkv"}, run=run
+            named_pool("quadro", "cpu"), ["/m/dune.mkv"], rule_on=True, labelled={"/m/dune.mkv"}, run=run
         )
 
         assert runs == [("/m/dune.mkv", QUADRO), ("/m/dune.mkv", None)]
@@ -620,10 +615,10 @@ class TestPreviewsJob:
 
 class TestClaimCost:
     def test_thousands_of_waiting_labelled_files_cost_one_gpu_check_per_pass(self):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         pool.workers[0].is_busy = True
         dispatcher = JobDispatcher(pool)
-        waiting = [f"/m/dv{n}.mkv" for n in range(2000)]
+        waiting = [f"/m/av1{n}.mkv" for n in range(2000)]
         tracker = _job(*waiting, "/m/news.mkv", labelled=tuple(waiting))
         assert len(waiting) > EXCLUDED_SCAN_LIMIT  # the unlabelled file sits past the usual scan
 
@@ -639,7 +634,7 @@ class TestClaimCost:
         assert len(tracker.item_queue) == 2000
 
     def test_a_job_whose_labelled_files_finished_takes_the_fast_path_again(self):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         dispatcher = JobDispatcher(pool)
         tracker = _job("/m/news.mkv", labelled=("/m/dune.mkv",))
         with dispatcher._trackers_lock:
@@ -674,9 +669,9 @@ class TestRules:
         monkeypatch.setattr(routing, "RULES", (AV1_RULE, self._vc1_rule()))
         config = _config(rule_on=False)
         config.routing_rules = {"vc1": True}
-        tracker = JobTracker("j1", _items(), config, MagicMock())
-        (item,) = _items("/m/Film (2020).mkv")
-        pool = _pool("quadro", "cpu")
+        tracker = JobTracker("j1", queued_items(), config, MagicMock())
+        (item,) = queued_items("/m/Film (2020).mkv")
+        pool = named_pool("quadro", "cpu")
         quadro = pool.workers[0]
         quadro.is_busy = True
         dispatcher = JobDispatcher(pool)
@@ -740,13 +735,13 @@ class TestRules:
         monkeypatch.setattr(routing, "RULES", (self._vc1_rule(broken), AV1_RULE))
         config = _config()
         config.routing_rules = {"av1": True, "vc1": True}
-        tracker = JobTracker("j1", _items(), config, MagicMock())
-        (item,) = _items("/m/Film (2020).mkv")
+        tracker = JobTracker("j1", queued_items(), config, MagicMock())
+        (item,) = queued_items("/m/Film (2020).mkv")
         result = MultiServerResult(canonical_path=item.canonical_path, status=MultiServerStatus.NEEDS_GENERATION)
 
         with patch(PROCESS, return_value=result), patch(MEDIAINFO) as mediainfo:
             mediainfo.parse.return_value = _media_info("AV1")
-            JobDispatcher(_pool("quadro", "cpu"))._run_check(tracker, item)
+            JobDispatcher(named_pool("quadro", "cpu"))._run_check(tracker, item)
 
         assert list(tracker.item_queue) == [item]
         assert tracker.requirements == {item.canonical_path: _needs_gpu("AV1")}  # the rule after it still answered
@@ -756,8 +751,8 @@ class TestQueueing:
     """A checking thread queues a file together with its requirement, under the locks the dispatch loop takes it under."""
 
     def test_a_file_never_reaches_the_queue_without_its_requirement(self):
-        dispatcher = JobDispatcher(_pool("quadro", "cpu"))
-        tracker = JobTracker("j1", _items(), _config(), MagicMock())
+        dispatcher = JobDispatcher(named_pool("quadro", "cpu"))
+        tracker = JobTracker("j1", queued_items(), _config(), MagicMock())
         seen: list[tuple[bool, bool]] = []
 
         class Recording(deque):
@@ -770,21 +765,21 @@ class TestQueueing:
 
         with patch(MEDIAINFO) as mediainfo:
             mediainfo.parse.side_effect = lambda path, **_kw: _media_info(formats[path])
-            for item in _items("/m/dune.mkv", "/m/news.mkv"):
+            for item in queued_items("/m/dune.mkv", "/m/news.mkv"):
                 dispatcher._queue_for_generation(tracker, item, item.canonical_path)
 
         assert seen == [(True, True), (False, False)]  # an unlabelled file is appended without the lock, as before
 
     def test_a_cancel_while_the_file_waits_for_a_dispatch_pass_keeps_it_out(self):
-        dispatcher = JobDispatcher(_pool("quadro", "cpu"))
+        dispatcher = JobDispatcher(named_pool("quadro", "cpu"))
         checked = threading.Event()
 
         def cancel_check() -> bool:
             checked.set()
             return False
 
-        tracker = JobTracker("j1", _items(), _config(), MagicMock(), callbacks={"cancel_check": cancel_check})
-        (item,) = _items("/m/dune.mkv")
+        tracker = JobTracker("j1", queued_items(), _config(), MagicMock(), callbacks={"cancel_check": cancel_check})
+        (item,) = queued_items("/m/dune.mkv")
 
         with patch(MEDIAINFO) as mediainfo:
             mediainfo.parse.return_value = _media_info("AV1")
@@ -805,7 +800,7 @@ class TestQueueing:
 
 class TestSiblingMount:
     def test_a_file_found_on_a_sibling_mount_drops_its_requirement_when_it_finishes(self):
-        dispatcher = JobDispatcher(_pool("quadro", "cpu"))
+        dispatcher = JobDispatcher(named_pool("quadro", "cpu"))
 
         def pcp(**kwargs):
             if kwargs.get("check_only"):
@@ -825,7 +820,7 @@ class TestSiblingMount:
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 mediainfo.parse.return_value = _media_info("AV1")
-                tracker = dispatcher.submit_items("j1", _items("/disk3/Film (2020).mkv"), _config(), MagicMock())
+                tracker = dispatcher.submit_items("j1", queued_items("/disk3/Film (2020).mkv"), _config(), MagicMock())
                 assert tracker.wait(timeout=15)
         finally:
             dispatcher.shutdown()
@@ -837,10 +832,10 @@ class TestSiblingMount:
 class TestNodeLimits:
     """One file's node limits (a node that can't see it, or dropped it) don't hide a job's unlabelled files from a free CPU."""
 
-    def test_a_free_cpu_still_reaches_an_sdr_file_behind_many_files_that_need_a_gpu(self):
-        pool = _pool("quadro", "cpu")
+    def test_a_free_cpu_still_reaches_an_unlabelled_file_behind_many_files_that_need_a_gpu(self):
+        pool = named_pool("quadro", "cpu")
         pool.workers[0].is_busy = True
-        waiting = [f"/m/dv{n}.mkv" for n in range(EXCLUDED_SCAN_LIMIT + 36)]
+        waiting = [f"/m/av1{n}.mkv" for n in range(EXCLUDED_SCAN_LIMIT + 36)]
         tracker = _job(*waiting, "/m/news.mkv", labelled=tuple(waiting))
         tracker.excluded_nodes["/m/elsewhere.mkv"] = {"n1": "NAS"}  # another file's, long finished
 
@@ -849,10 +844,10 @@ class TestNodeLimits:
         assert (worker, item.canonical_path) == (pool.workers[1], "/m/news.mkv")
 
     def test_thousands_of_waiting_files_cost_one_gpu_check_per_pass(self):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         pool.workers[0].is_busy = True
         dispatcher = JobDispatcher(pool)
-        waiting = [f"/m/dv{n}.mkv" for n in range(2000)]
+        waiting = [f"/m/av1{n}.mkv" for n in range(2000)]
         tracker = _job(*waiting, "/m/hidden.mkv", "/m/news.mkv", labelled=tuple(waiting))
         tracker.excluded_nodes["/m/hidden.mkv"] = {"n1": "NAS"}  # queued, and the node can't see it
 
@@ -900,7 +895,7 @@ class TestWhyItWaits:
         return tracker
 
     def test_the_job_card_counts_the_files_waiting_for_a_gpu_and_says_why(self):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         pool.workers[0].is_busy = True
         dispatcher = JobDispatcher(pool)
         tracker = self._started_job(dispatcher)
@@ -910,7 +905,7 @@ class TestWhyItWaits:
         assert tracker.progress_message(3) == "3 files waiting for a GPU (AV1, VC-1) · 3/10 completed"
 
     def test_a_job_whose_first_file_waits_for_a_gpu_says_so_not_checking(self):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         pool.workers[0].is_busy = True
         dispatcher = JobDispatcher(pool)
         tracker = self._started_job(dispatcher)
@@ -922,7 +917,7 @@ class TestWhyItWaits:
         assert tracker.progress_message(0) == "3 files waiting for a GPU (AV1, VC-1) · 0/10 completed"
 
     def test_the_job_card_says_nothing_of_it_once_no_gpu_worker_runs_previews(self):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         pool.workers[0]._pending_removal = True
         dispatcher = JobDispatcher(pool)
         tracker = self._started_job(dispatcher)
@@ -934,8 +929,8 @@ class TestWhyItWaits:
     def test_the_job_log_says_why_a_file_waits_for_a_gpu(self):
         lines: list[str] = []
         sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
-        tracker = JobTracker("j1", _items(), _config(), MagicMock())
-        (item,) = _items("/m/Film (2020).mkv")
+        tracker = JobTracker("j1", queued_items(), _config(), MagicMock())
+        (item,) = queued_items("/m/Film (2020).mkv")
         try:
             TestCheck._check(tracker, item, lambda path, **_kw: _media_info("AV1"))
         finally:
@@ -951,22 +946,17 @@ class TestRoutingLog:
     def _assign(pool: WorkerPool) -> tuple[JobDispatcher, list[tuple[str, str]]]:
         dispatcher = JobDispatcher(pool)
         dispatcher._trackers["j1"] = _job("/m/dune.mkv", labelled=("/m/dune.mkv",))
-        lines: list[tuple[str, str]] = []
-        sink = logger.add(lambda message: lines.append((message.record["level"].name, message.record["message"])))
-        try:
-            with patch.object(Worker, "_process_item"):  # the worker takes the file and does nothing with it
-                dispatcher._assign_tasks()
-        finally:
-            logger.remove(sink)
+        with job_log() as lines, patch.object(Worker, "_process_item"):  # the worker takes the file, does nothing
+            dispatcher._assign_tasks()
         return dispatcher, lines
 
     def test_a_gpu_worker_that_takes_a_labelled_file_is_logged_at_debug(self):
-        _dispatcher, lines = self._assign(_pool("quadro", "cpu"))
+        _dispatcher, lines = self._assign(named_pool("quadro", "cpu"))
 
         assert ("DEBUG", "dune.mkv goes to Worker 1, as its routing rule asks (AV1)") in lines
 
     def test_with_no_gpu_worker_a_needed_file_goes_to_the_cpu_with_a_warning(self):
-        _dispatcher, lines = self._assign(_pool("cpu"))
+        _dispatcher, lines = self._assign(named_pool("cpu"))
 
         assert (
             "WARNING",
@@ -975,19 +965,15 @@ class TestRoutingLog:
         ) in lines
 
     def test_a_preferred_file_a_cpu_takes_is_logged_at_info(self):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         pool.workers[0].is_busy = True
         dispatcher = JobDispatcher(pool)
         tracker = _job("/m/dune.mkv")
         tracker.requirements["/m/dune.mkv"] = _prefers_gpu("HDR")
         dispatcher._trackers["j1"] = tracker
-        lines: list[tuple[str, str]] = []
-        sink = logger.add(lambda message: lines.append((message.record["level"].name, message.record["message"])))
-        try:
-            with patch.object(Worker, "_process_item"):
-                dispatcher._assign_tasks()
-        finally:
-            logger.remove(sink)
+
+        with job_log() as lines, patch.object(Worker, "_process_item"):
+            dispatcher._assign_tasks()
 
         assert ("INFO", "dune.mkv prefers a GPU (HDR), but none was free, so Worker 2 takes it.") in lines
 
@@ -999,22 +985,18 @@ class TestRoutingLog:
         ],
     )
     def test_the_wait_is_logged_once_when_files_start_waiting(self, paths, said):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         pool.workers[0].is_busy = True
         dispatcher = JobDispatcher(pool)
         tracker = _job(*paths, labelled=paths)
         tracker.work_started = tracker.generation_started = True
         dispatcher._trackers["j1"] = tracker
-        lines: list[str] = []
-        sink = logger.add(lambda message: lines.append(message.record["message"]), level="DEBUG")
-        try:
+        with job_log() as lines:
             dispatcher._emit_progress_updates()
             tracker.node_wait_checked_at = 0.0
             dispatcher._emit_progress_updates()  # still waiting: nothing new to say
-        finally:
-            logger.remove(sink)
 
-        assert [line for line in lines if "waiting for a GPU worker" in line] == [said]
+        assert [line for _level, line in lines if "waiting for a GPU worker" in line] == [said]
 
 
 class TestPrefers:
@@ -1022,8 +1004,8 @@ class TestPrefers:
 
     @staticmethod
     def _tracker(job_id: str, *paths: str, prefers=(), needs=(), priority: int = 2) -> JobTracker:
-        tracker = JobTracker(job_id, _items(), _config(), MagicMock(), priority=priority)
-        tracker.item_queue.extend(_items(*paths))
+        tracker = JobTracker(job_id, queued_items(), _config(), MagicMock(), priority=priority)
+        tracker.item_queue.extend(queued_items(*paths))
         tracker.requirements.update({path: _prefers_gpu("HDR") for path in prefers})
         tracker.requirements.update({path: _needs_gpu("AV1") for path in needs})
         tracker.needed.update({path: tracker.requirements[path] for path in needs})
@@ -1041,12 +1023,12 @@ class TestPrefers:
 
     @staticmethod
     def _busy_gpu_pool() -> WorkerPool:
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         pool.workers[0].is_busy = True
         return pool
 
     def test_the_free_gpu_takes_a_preferred_file(self):
-        assigned = self._assign(_pool("quadro", "cpu"), self._tracker("j1", "/m/hdr.mkv", prefers=("/m/hdr.mkv",)))
+        assigned = self._assign(named_pool("quadro", "cpu"), self._tracker("j1", "/m/hdr.mkv", prefers=("/m/hdr.mkv",)))
 
         assert assigned["Worker 1"] == "/m/hdr.mkv"
 
@@ -1058,20 +1040,23 @@ class TestPrefers:
 
     @pytest.mark.parametrize("strength", ["needs", "prefers"])
     def test_a_plain_file_takes_the_free_cpu_leaving_the_free_gpu_to_a_routed_file(self, strength):
-        routed = {strength: ("/m/dv.mkv",)}
-        tracker = self._tracker("j1", "/m/news.mkv", "/m/dv.mkv", **routed)
+        routed = {strength: ("/m/av1.mkv",)}
+        tracker = self._tracker("j1", "/m/news.mkv", "/m/av1.mkv", **routed)
 
-        assert self._assign(_pool("quadro", "cpu"), tracker) == {"Worker 1": "/m/dv.mkv", "Worker 2": "/m/news.mkv"}
+        assert self._assign(named_pool("quadro", "cpu"), tracker) == {
+            "Worker 1": "/m/av1.mkv",
+            "Worker 2": "/m/news.mkv",
+        }
 
     def test_without_routed_files_a_plain_file_takes_the_free_gpu_first(self):
         tracker = self._tracker("j1", "/m/news.mkv")
 
-        assert self._assign(_pool("quadro", "cpu"), tracker) == {"Worker 1": "/m/news.mkv"}
+        assert self._assign(named_pool("quadro", "cpu"), tracker) == {"Worker 1": "/m/news.mkv"}
 
     def test_a_plain_file_takes_the_gpu_when_no_cpu_is_free(self):
-        pool = _pool("quadro", "cpu")
+        pool = named_pool("quadro", "cpu")
         pool.workers[1].is_busy = True
-        tracker = self._tracker("j1", "/m/news.mkv", "/m/dv.mkv", needs=("/m/dv.mkv",))
+        tracker = self._tracker("j1", "/m/news.mkv", "/m/av1.mkv", needs=("/m/av1.mkv",))
 
         assert self._assign(pool, tracker) == {"Worker 1": "/m/news.mkv"}
 
@@ -1097,7 +1082,8 @@ class TestPrefers:
 
         assert self._assign(self._busy_gpu_pool(), tracker) == {}
 
-    def test_the_idle_pass_remembers_that_every_queued_file_still_waits(self):
+    def test_the_idle_pass_remembers_that_every_queued_file_still_waits(self, monkeypatch):
+        monkeypatch.setattr(dispatcher_module, "GPU_WAIT_RECHECK_S", 3600)
         pool = self._busy_gpu_pool()
         tracker = self._tracker(
             "j1", *(f"/m/av1-{n}.mkv" for n in range(50)), needs=tuple(f"/m/av1-{n}.mkv" for n in range(50))
@@ -1113,16 +1099,16 @@ class TestPrefers:
 
     def test_an_idle_cpu_takes_a_preferred_file_some_node_cant_see(self):
         tracker = self._tracker("j1", "/m/hdr.mkv", prefers=("/m/hdr.mkv",))
-        tracker.excluded_nodes["/m/hdr.mkv"] = {"nas": "the NAS can't see it"}
+        tracker.excluded_nodes["/m/hdr.mkv"] = {"nas": "NAS"}
 
         assert self._assign(self._busy_gpu_pool(), tracker) == {"Worker 2": "/m/hdr.mkv"}
 
     def test_a_preferred_file_one_gpu_refused_still_waits_for_the_other_gpu(self):
-        pool = _pool("quadro", "intel", "cpu")
+        pool = named_pool("quadro", "intel", "cpu")
         pool.workers[1].is_busy = True
         tracker = self._tracker("j1", "/m/hdr.mkv", prefers=("/m/hdr.mkv",))
         quadro = f"gpu:{QUADRO}"
-        tracker.gpus_refused["/m/hdr.mkv"] = {quadro: "AV1 isn't supported"}
+        tracker.gpus_refused["/m/hdr.mkv"] = {quadro: "Quadro M1200"}
         tracker.refused_keys["/m/hdr.mkv"] = frozenset({quadro})
         pool.workers[0].is_busy = True  # the Quadro is busy too, but it refused the file anyway
 
@@ -1150,11 +1136,11 @@ class TestOnlyMixedPoolsAreChecked:
         ids=["gpu-and-cpu", "gpus-only", "cpu-only", "gpu-not-for-previews"],
     )
     def test_the_check_reads_the_file_only_when_a_rule_could_change_its_worker(self, workers, previews_on_gpu, checked):
-        pool = _pool(*workers)
+        pool = named_pool(*workers)
         if not previews_on_gpu:
-            pool.workers[0].allowed_job_types = frozenset({"markers"})
-        tracker = JobTracker("j1", _items(), _config(), MagicMock())
-        (item,) = _items("/m/Film (2020).mkv")
+            pool.workers[0].allowed_job_types = frozenset({"intro_credits"})
+        tracker = JobTracker("j1", queued_items(), _config(), MagicMock())
+        (item,) = queued_items("/m/Film (2020).mkv")
         result = MultiServerResult(canonical_path=item.canonical_path, status=MultiServerStatus.NEEDS_GENERATION)
 
         with patch(PROCESS, return_value=result), patch(MEDIAINFO) as mediainfo:

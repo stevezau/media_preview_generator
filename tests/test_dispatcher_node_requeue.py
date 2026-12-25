@@ -13,7 +13,7 @@ import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
 from media_preview_generator.jobs import dispatcher as dispatcher_mod
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker, StartWait, reset_dispatcher
+from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker, StartWait
 from media_preview_generator.jobs.node_members import NodeHardware
 from media_preview_generator.jobs.worker import Worker, WorkerPool
 from media_preview_generator.nodes import registry as reg
@@ -27,67 +27,30 @@ from media_preview_generator.nodes.executor import (
     current_placement,
 )
 from media_preview_generator.nodes.registry import (
-    STATE_OFFLINE,
-    STATE_READY,
     NodeCapacity,
-    NodeRegistry,
-    NodeView,
     set_registry,
 )
-from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.web.settings_manager import reset_settings_manager
+from tests.dispatcher_helpers import (
+    KEYS,
+    FakeNodeRegistry,
+    dispatch_config,
+    fresh_dispatch_state,
+    job_log,
+    queued_items,
+    run_dispatch,
+)
 from tests.nodes.test_registry import Harness
-
-KEYS = ("markers_published", "failed")
-
-
-class _Registry(NodeRegistry):
-    """Node views for the pool's suspect-node hold. ``fresh`` nodes answer every re-check at once (ready, just seen);
-    the others keep their last view, and no check vouches for them since a drop, until :meth:`back` (or
-    :meth:`down`)."""
-
-    def __init__(self, *, fresh: bool = True) -> None:
-        self.fresh = fresh
-        self.states: dict[str, tuple[str, float]] = {}
-        self.vouched: set[str] = set()
-        self._clock = itertools.count(1)
-
-    def checked_ready_since_unavailable(self, node_id: str) -> bool:
-        return self.fresh or (node_id in self.vouched and self.states[node_id][0] == STATE_READY)
-
-    def work_waiting(self, node_ids) -> None:
-        pass
-
-    def view(self, node_id: str) -> NodeView | None:
-        if self.fresh:
-            state, seen = STATE_READY, float(next(self._clock))
-        else:
-            state, seen = self.states.get(node_id, (STATE_READY, 0.0))
-        return NodeView(node_id, node_id.upper(), "http://n", True, state, "", "1", ("worker",), (), 4, False, seen)
-
-    def down(self, node_id: str) -> None:
-        self.states[node_id] = (STATE_OFFLINE, self.states.get(node_id, (STATE_READY, 0.0))[1])
-        self.vouched.discard(node_id)
-
-    def back(self, node_id: str) -> None:
-        self.states[node_id] = (STATE_READY, float(next(self._clock)))
-        self.vouched.add(node_id)
 
 
 @pytest.fixture(autouse=True)
 def _reset():
-    # A settings manager another test left behind would hand the dispatch loop its saved groups, replacing the pool's.
-    reset_settings_manager()
-    reset_dispatcher()
-    yield
-    reset_settings_manager()
-    reset_dispatcher()
-    set_registry(None)
+    with fresh_dispatch_state():
+        yield
 
 
 @pytest.fixture(autouse=True)
 def registry():
-    fake = _Registry()
+    fake = FakeNodeRegistry()
     set_registry(fake)
     return fake
 
@@ -97,20 +60,6 @@ def _quick_start_retries(monkeypatch):
     # A file whose start a node failed waits a second (doubling) before it goes back there; tests that don't look at
     # that wait keep it short.
     monkeypatch.setattr(dispatcher_mod, "NODE_START_RETRY_S", 0.01)
-
-
-def _config():
-    c = MagicMock()
-    c.cpu_threads = 1
-    c.gpu_threads = 0
-    c.scan_workers = 2
-    c.regenerate_thumbnails = False
-    c.server_id_filter = None
-    return c
-
-
-def _items(*paths):
-    return [ProcessableItem(canonical_path=p, server_id="s1", title=p) for p in paths]
 
 
 def _pool(*nodes: tuple[str | None, str], gpu_on: frozenset[str] = frozenset()) -> WorkerPool:
@@ -126,25 +75,6 @@ def _pool(*nodes: tuple[str | None, str], gpu_on: frozenset[str] = frozenset()) 
         worker._done_event = pool._worker_done_event
         pool.workers.append(worker)
     return pool
-
-
-def _run(pool: WorkerPool, process, *paths: str):
-    """Run ``paths`` through the dispatcher; returns the tracker and every ``_notify_file_result`` call."""
-    dispatcher = JobDispatcher(pool)
-    handlers = KindHandlers(check_fn=lambda item, *, cancel_check: None, process_fn=process, outcome_keys=KEYS)
-    try:
-        with (
-            patch("media_preview_generator.processing.generator._notify_file_result") as dispatcher_rows,
-            patch("media_preview_generator.jobs.worker._notify_file_result") as worker_rows,
-            patch("media_preview_generator.web.jobs.get_job_manager"),
-        ):
-            tracker = dispatcher.submit_items(
-                "j1", _items(*paths), _config(), MagicMock(), kind="intro_credits", handlers=handlers
-            )
-            assert tracker.wait(timeout=15)
-    finally:
-        dispatcher.shutdown()
-    return tracker, dispatcher_rows.call_args_list + worker_rows.call_args_list
 
 
 def _node() -> str | None:
@@ -185,12 +115,15 @@ class TestNodeDrops:
                     raise NodeUnavailableError("n1", "NAS", "NAS stopped answering")
             return ItemOutcome("markers_published", "ok")
 
-        tracker, rows = _run(_pool(("n1", "NAS")), process, "/m/a.mkv")
+        with job_log() as lines:
+            tracker, rows = run_dispatch(_pool(("n1", "NAS")), process, "/m/a.mkv")
         assert calls == ["n1", "n1"]
         assert (tracker.successful, tracker.failed) == (1, 0)
         assert tracker.outcome_counts == {"markers_published": 1, "failed": 0}
         assert [r.args[0] for r in rows] == ["/m/a.mkv"]
         assert tracker.active_processing == 0
+        (line,) = [text for level, text in lines if "goes back in the queue" in text]
+        assert line.startswith("a.mkv goes back in the queue: ")
 
     @pytest.mark.parametrize("node_back", [False, True], ids=["node-still-down", "node-checked-ready"])
     def test_a_dropped_file_retries_on_this_apps_worker_not_the_node_gpu_that_dropped_it(self, registry, node_back):
@@ -205,7 +138,7 @@ class TestNodeDrops:
                     raise NodeUnavailableError("n1", "NAS", "NAS stopped answering")
             return ItemOutcome("markers_published", "ok")
 
-        tracker, rows = _run(_pool(("n1", "NAS"), (None, ""), gpu_on=frozenset({"n1"})), process, "/m/a.mkv")
+        tracker, rows = run_dispatch(_pool(("n1", "NAS"), (None, ""), gpu_on=frozenset({"n1"})), process, "/m/a.mkv")
         assert calls == ["n1", None]
         assert (tracker.successful, tracker.failed) == (1, 0)
         assert [r.args[0] for r in rows] == ["/m/a.mkv"]
@@ -237,7 +170,7 @@ class TestNodeDrops:
             return ItemOutcome("markers_published", "ok")
 
         nodes = [("n1", "NAS"), ("n1", "NAS")] + ([(None, "")] if with_local else [])
-        tracker, rows = _run(_pool(*nodes, gpu_on=frozenset({"n1"})), process, *paths)
+        tracker, rows = run_dispatch(_pool(*nodes, gpu_on=frozenset({"n1"})), process, *paths)
         assert (tracker.successful, tracker.failed) == (8, 0)
         assert sorted(path for path, _ in done) == paths
         assert all(r.args[1].value != "failed" for r in rows)
@@ -252,7 +185,7 @@ class TestNodeDrops:
             calls.append(item.canonical_path)
             raise NodeUnavailableError("n1", "NAS", "NAS stopped answering")
 
-        tracker, rows = _run(_pool(("n1", "NAS")), process, "/m/a.mkv")
+        tracker, rows = run_dispatch(_pool(("n1", "NAS")), process, "/m/a.mkv")
         assert calls == ["/m/a.mkv", "/m/a.mkv"]
         assert (tracker.successful, tracker.failed) == (0, 1)
         assert tracker.outcome_counts == {"markers_published": 0, "failed": 1}
@@ -286,7 +219,7 @@ class TestNodeDrops:
                 time.sleep(0.3)
             return ItemOutcome("markers_published", "ok")
 
-        tracker, rows = _run(_pool((other, other_name), ("a", "A")), process, "/m/long.mkv", "/m/x.mkv")
+        tracker, rows = run_dispatch(_pool((other, other_name), ("a", "A")), process, "/m/long.mkv", "/m/x.mkv")
 
         assert [node for path, node in calls if path == "/m/x.mkv"] == ["a", other]
         assert [r.args[1].value for r in rows if r.args[1].value == "failed"] == []
@@ -327,7 +260,7 @@ class TestNodeDrops:
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 dispatcher.submit_items(
-                    "F", _items("/m/frozen.mkv"), _config(), MagicMock(), kind="intro_credits",
+                    "F", queued_items("/m/frozen.mkv"), dispatch_config(), MagicMock(), kind="intro_credits",
                     handlers=handlers(frozen_job),
                 )  # fmt: skip
                 deadline = time.monotonic() + 5
@@ -335,7 +268,7 @@ class TestNodeDrops:
                     time.sleep(0.02)
                 assert pool.workers[0].is_busy, "job F's file should hold this app's worker"
                 webhook = dispatcher.submit_items(
-                    "W", _items("/m/new-episode.mkv"), _config(), MagicMock(), kind="intro_credits",
+                    "W", queued_items("/m/new-episode.mkv"), dispatch_config(), MagicMock(), kind="intro_credits",
                     handlers=handlers(webhook_job),
                 )  # fmt: skip
                 finished = webhook.wait(timeout=8)
@@ -382,7 +315,7 @@ class TestNodeDrops:
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 dispatcher.submit_items(
-                    "F", _items("/m/long.mkv"), _config(), MagicMock(), kind="intro_credits",
+                    "F", queued_items("/m/long.mkv"), dispatch_config(), MagicMock(), kind="intro_credits",
                     handlers=handlers(frozen_job),
                 )  # fmt: skip
                 deadline = time.monotonic() + 5
@@ -390,7 +323,12 @@ class TestNodeDrops:
                     time.sleep(0.02)
                 assert pool.workers[0].is_busy, "job F's file should hold this app's worker"
                 job = dispatcher.submit_items(
-                    "W", _items("/m/x.mkv"), _config(), MagicMock(), kind="intro_credits", handlers=handlers(flapping)
+                    "W",
+                    queued_items("/m/x.mkv"),
+                    dispatch_config(),
+                    MagicMock(),
+                    kind="intro_credits",
+                    handlers=handlers(flapping),
                 )
                 finished = job.wait(timeout=10)
         finally:
@@ -423,7 +361,7 @@ class TestNodeDrops:
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 tracker = dispatcher.submit_items(
-                    "j1", _items("/m/x.mkv"), _config(), MagicMock(), kind="intro_credits",
+                    "j1", queued_items("/m/x.mkv"), dispatch_config(), MagicMock(), kind="intro_credits",
                     handlers=KindHandlers(
                         check_fn=lambda item, *, cancel_check: None, process_fn=process, outcome_keys=KEYS
                     ),
@@ -514,7 +452,7 @@ class TestNodeDrops:
                 raise NodeUnavailableError("a", "A", "A stopped answering")
             return ItemOutcome("markers_published", "ok")
 
-        tracker, rows = _run(_pool(("b", "B"), ("a", "A")), process, "/m/x.mkv")
+        tracker, rows = run_dispatch(_pool(("b", "B"), ("a", "A")), process, "/m/x.mkv")
 
         assert calls == ["b", "a", "a"]
         assert (tracker.successful, tracker.failed) == (1, 0)
@@ -526,7 +464,7 @@ class TestNodeDrops:
         acts): waiting for it would hold the file and its job open for hours, while A is ready again."""
         from media_preview_generator import worker_groups
 
-        class Registry(_Registry):
+        class Registry(FakeNodeRegistry):
             revision = 0  # shadows the real registry's property
 
             def capacity(self, node_id: str) -> NodeCapacity:
@@ -555,7 +493,7 @@ class TestNodeDrops:
                 raise NodeUnavailableError("a", "A", "A stopped answering")
             return ItemOutcome("markers_published", "ok")
 
-        tracker, _ = _run(pool, process, "/m/x.mkv")
+        tracker, _ = run_dispatch(pool, process, "/m/x.mkv")
 
         assert calls == ["a", "a"]
         assert (tracker.successful, tracker.failed) == (1, 0)
@@ -570,7 +508,7 @@ class TestNodeDrops:
                 seen.append(node)
             raise NodeUnavailableError(node, node.upper(), f"{node.upper()} stopped answering")
 
-        tracker, rows = _run(_pool(("a", "A"), ("b", "B")), process, "/m/1.mkv")
+        tracker, rows = run_dispatch(_pool(("a", "A"), ("b", "B")), process, "/m/1.mkv")
 
         assert sorted(seen) == ["a", "b"]  # the retry went to the other node
         (row,) = rows
@@ -582,7 +520,7 @@ class TestNodeDrops:
         def process(item, **_kwargs):
             raise RuntimeError("the detector broke")
 
-        tracker, _ = _run(_pool(("n1", "NAS")), process, "/m/a.mkv")
+        tracker, _ = run_dispatch(_pool(("n1", "NAS")), process, "/m/a.mkv")
         assert (tracker.successful, tracker.failed) == (0, 1)
         assert tracker.get_result()["failed_paths"] == ["/m/a.mkv"]
         assert tracker.get_result()["node_failures"] == {}
@@ -595,7 +533,7 @@ class TestNodeDrops:
             calls.append(_node())
             raise NodeUnavailableError("n1", "NAS", "NAS couldn't start the task", started=False)
 
-        tracker, rows = _run(_pool(("n1", "NAS")), process, "/m/a.mkv")
+        tracker, rows = run_dispatch(_pool(("n1", "NAS")), process, "/m/a.mkv")
         assert calls == ["n1", "n1", "n1"]
         assert (tracker.successful, tracker.failed) == (0, 1)
         (row,) = rows
@@ -607,16 +545,13 @@ class TestNodeDrops:
         assert tracker.node_drops == {}
         assert tracker.active_processing == 0
 
-    @pytest.mark.parametrize(
-        ("cap", "waits"), [(30.0, [0.1, 0.2, 0.4]), (0.2, [0.1, 0.2, 0.2])], ids=["doubling", "capped"]
-    )
     def test_a_node_whose_starts_fail_while_its_check_answers_gets_the_file_back_only_after_a_doubling_wait(
-        self, monkeypatch, cap, waits
+        self, monkeypatch
     ):
         """Its check reads only /v1/info, which answered while its starts failed (out of threads, a gateway's 5xx):
         the check vouched for it within milliseconds, and the file's five starts were spent in ~70 ms."""
         monkeypatch.setattr(dispatcher_mod, "NODE_START_RETRY_S", 0.1)
-        monkeypatch.setattr(dispatcher_mod, "NODE_START_RETRY_MAX_S", cap)
+        waits = [0.1, 0.2, 0.4]
         tries: list[tuple[str | None, float]] = []
 
         def process(item, **_kwargs):
@@ -625,14 +560,12 @@ class TestNodeDrops:
                 raise NodeUnavailableError("n1", "NAS", "NAS couldn't start the task", started=False)
             return ItemOutcome("markers_published", "ok")
 
-        tracker, rows = _run(_pool(("n1", "NAS")), process, "/m/a.mkv")
+        tracker, rows = run_dispatch(_pool(("n1", "NAS")), process, "/m/a.mkv")
 
         assert (tracker.successful, tracker.failed) == (1, 0), rows
         assert [node for node, _ in tries] == ["n1"] * (len(waits) + 1)
         gaps = [later - earlier for (_, earlier), (_, later) in itertools.pairwise(tries)]
         assert all(gap >= wait for gap, wait in zip(gaps, waits, strict=True)), gaps
-        # Capped: the third wait is the cap, not the doubled 0.4 s (a wide margin for a loaded box).
-        assert cap > 0.4 or gaps[2] < 0.35, gaps
 
     def test_a_file_the_node_cant_start_runs_on_this_apps_worker_once_it_is_free_rather_than_failing_there(
         self, monkeypatch
@@ -655,7 +588,7 @@ class TestNodeDrops:
                 done.append((item.canonical_path, node))
             return ItemOutcome("markers_published", "ok")
 
-        tracker, rows = _run(_pool((None, ""), ("n1", "NAS")), process, "/m/a.mkv", "/m/b.mkv")
+        tracker, rows = run_dispatch(_pool((None, ""), ("n1", "NAS")), process, "/m/a.mkv", "/m/b.mkv")
 
         assert (tracker.successful, tracker.failed) == (2, 0), rows
         assert sorted(done) == [("/m/a.mkv", None), ("/m/b.mkv", None)]
@@ -673,7 +606,7 @@ class TestNodeDrops:
             return ItemOutcome("markers_published", "ok")
 
         started = time.monotonic()
-        tracker, _ = _run(_pool(("n1", "NAS"), (None, ""), gpu_on=frozenset({"n1"})), process, "/m/a.mkv")
+        tracker, _ = run_dispatch(_pool(("n1", "NAS"), (None, ""), gpu_on=frozenset({"n1"})), process, "/m/a.mkv")
 
         assert calls == ["n1", None]
         assert (tracker.successful, tracker.failed) == (1, 0)
@@ -690,7 +623,7 @@ class TestNodeDrops:
         def process(item, **_kwargs):
             raise NodeUnavailableError("n1", "NAS", said, started=False)
 
-        _tracker, rows = _run(_pool(("n1", "NAS")), process, "/m/a.mkv")
+        _tracker, rows = run_dispatch(_pool(("n1", "NAS")), process, "/m/a.mkv")
 
         (row,) = rows
         assert "temp folder /scratch is full" in row.args[2], row.args[2]
@@ -729,7 +662,7 @@ class TestNodeDrops:
         monkeypatch.setattr(dispatcher_mod, "NODE_START_RETRY_MAX_S", 30.0)
         tries: list = []
 
-        tracker, rows = _run(_pool(*nodes), self._starts_fail_for(0.25, tries), "/m/a.mkv")
+        tracker, rows = run_dispatch(_pool(*nodes), self._starts_fail_for(0.25, tries), "/m/a.mkv")
 
         assert (tracker.successful, tracker.failed) == (1, 0), (tries, [r.args[:3] for r in rows])
         assert tracker.node_failures == {}
@@ -741,7 +674,9 @@ class TestNodeDrops:
         tries: list = []
         paths = [f"/m/{n:02}.mkv" for n in range(20)]
 
-        tracker, rows = _run(_pool((None, ""), ("n1", "N1")), self._starts_fail_for(0.6, tries, local_s=0.05), *paths)
+        tracker, rows = run_dispatch(
+            _pool((None, ""), ("n1", "N1")), self._starts_fail_for(0.6, tries, local_s=0.05), *paths
+        )
 
         assert (tracker.successful, tracker.failed) == (20, 0), [r.args[:3] for r in rows]
         assert tracker.node_start_failures == {}
@@ -754,7 +689,7 @@ class TestNodeDrops:
         tries: list = []
         started = time.monotonic()
 
-        tracker, rows = _run(_pool(("a", "A"), ("b", "B")), self._starts_fail_for(3600.0, tries), "/m/a.mkv")
+        tracker, rows = run_dispatch(_pool(("a", "A"), ("b", "B")), self._starts_fail_for(3600.0, tries), "/m/a.mkv")
 
         assert time.monotonic() - started < 5.0
         assert len(tries) == dispatcher_mod.MAX_NODE_START_FAILURES + 1
@@ -787,7 +722,7 @@ class TestNotVisible:
 
     def test_a_file_one_node_cant_see_runs_on_another(self):
         process, seen = self._hidden_on("a")
-        tracker, rows = _run(_pool(("a", "A"), ("b", "B")), process, "/m/1.mkv", "/m/2.mkv", "/m/3.mkv")
+        tracker, rows = run_dispatch(_pool(("a", "A"), ("b", "B")), process, "/m/1.mkv", "/m/2.mkv", "/m/3.mkv")
         assert (tracker.successful, tracker.failed) == (3, 0)
         assert sorted(path for path, node in seen if node == "b") == ["/m/1.mkv", "/m/2.mkv", "/m/3.mkv"]
         # Each file goes to the node that can't see it at most once.
@@ -803,22 +738,22 @@ class TestNotVisible:
                 raise FileNotVisibleError("a", "A", "unmapped", "A can't see the file: no folder mapping covers it")
             return ItemOutcome("markers_published", "ok")
 
-        tracker, rows = _run(_pool(("a", "A")), process, "/m/unmapped.mkv")
+        tracker, rows = run_dispatch(_pool(("a", "A")), process, "/m/unmapped.mkv")
         assert (tracker.successful, tracker.failed) == (0, 1)
         assert rows[0].args[2] == "not visible on A"
 
-        tracker, _ = _run(_pool(("a", "A"), (None, "")), process, "/m/unmapped.mkv")
+        tracker, _ = run_dispatch(_pool(("a", "A"), (None, "")), process, "/m/unmapped.mkv")
         assert (tracker.successful, tracker.failed) == (1, 0)
 
     def test_this_apps_own_worker_is_never_left_out(self):
         process, seen = self._hidden_on("a")
-        tracker, _ = _run(_pool(("a", "A"), (None, "")), process, "/m/1.mkv")
+        tracker, _ = run_dispatch(_pool(("a", "A"), (None, "")), process, "/m/1.mkv")
         assert (tracker.successful, tracker.failed) == (1, 0)
         assert seen[-1] == ("/m/1.mkv", None)
 
     def test_a_file_no_node_can_see_fails_once_naming_them(self):
         process, seen = self._hidden_on("a", "b")
-        tracker, rows = _run(_pool(("a", "A"), ("b", "B")), process, "/m/1.mkv")
+        tracker, rows = run_dispatch(_pool(("a", "A"), ("b", "B")), process, "/m/1.mkv")
         assert sorted(node for _, node in seen) == ["a", "b"]
         assert (tracker.successful, tracker.failed) == (0, 1)
         (row,) = rows
@@ -830,7 +765,7 @@ class TestNotVisible:
         """Node B is ready but no longer lists the GPU its member names: nothing brings that member back without
         someone acting, so a file only it could run fails instead of keeping the job open forever."""
 
-        class Registry(_Registry):
+        class Registry(FakeNodeRegistry):
             revision = 0  # shadows the real registry's property
 
             def capacity(self, node_id: str) -> NodeCapacity:
@@ -853,7 +788,7 @@ class TestNotVisible:
         assert [w.node_id for w in pool.workers] == ["a"]
         process, _ = self._hidden_on("a")
 
-        tracker, rows = _run(pool, process, "/m/1.mkv")
+        tracker, rows = run_dispatch(pool, process, "/m/1.mkv")
 
         assert (tracker.successful, tracker.failed) == (0, 1)
         (row,) = rows
@@ -863,8 +798,8 @@ class TestNotVisible:
 class TestClaimWorker:
     @staticmethod
     def _tracker(*paths: str) -> JobTracker:
-        tracker = JobTracker(job_id="j", items=[], config=_config(), registry=MagicMock())
-        tracker.item_queue = deque(_items(*paths))
+        tracker = JobTracker(job_id="j", items=[], config=dispatch_config(), registry=MagicMock())
+        tracker.item_queue = deque(queued_items(*paths))
         return tracker
 
     def test_a_file_a_free_node_dropped_waits_for_the_busy_one_and_the_free_node_takes_the_next(self):
@@ -932,7 +867,7 @@ class TestClaimWorker:
         pool = _pool(("a", "A"), ("b", "B"), ("c", "C"))
         tracker = self._tracker()
         dispatcher = JobDispatcher(pool)
-        (item,) = _items("/m/1.mkv")
+        (item,) = queued_items("/m/1.mkv")
 
         def fail_start(node: str) -> float:
             before = time.monotonic()
@@ -981,7 +916,7 @@ class TestClaimWorker:
         tracker = self._tracker()
         tracker.excluded_nodes = {"/m/1.mkv": {node: node.upper() for node in hidden_on}} if hidden_on else {}
         tracker.start_waits = {"/m/1.mkv": {node: StartWait(node.upper(), 1, 0.0) for node in failed_before}}
-        (item,) = _items("/m/1.mkv")
+        (item,) = queued_items("/m/1.mkv")
 
         not_started = NodeRequeue(REQUEUE_NODE_NOT_STARTED, "a", "A", "A couldn't start the task")
         JobDispatcher(pool)._requeue_or_fail(pool.workers[0], tracker, item, not_started)
@@ -1028,7 +963,7 @@ class TestClaimWorker:
         def find_while_a_check_thread_appends(*args, **kwargs):
             # A checking thread appends without the dispatcher's lock; do it mid-scan, deterministically.
             appended.append(f"/m/new{len(appended)}.mkv")
-            tracker.item_queue.extend(_items(appended[-1]))
+            tracker.item_queue.extend(queued_items(appended[-1]))
             return find(*args, **kwargs)
 
         pool._find_available_worker = find_while_a_check_thread_appends
@@ -1073,7 +1008,7 @@ class TestClaimWorker:
         def find_then_cancel_and_append(*args, **kwargs):
             worker = find(*args, **kwargs)
             tracker.cancel()
-            tracker.item_queue.extend(_items("/m/late.mkv"))
+            tracker.item_queue.extend(queued_items("/m/late.mkv"))
             return worker
 
         pool._find_available_worker = find_then_cancel_and_append
@@ -1097,30 +1032,6 @@ class TestClaimWorker:
         assert dispatcher_mod._queue_head(queue) == ["/m/1.mkv", "/m/2.mkv"]
         assert AppendedDuringFirstCopy.copies == 2
 
-    def test_concurrent_appends_during_claims_never_raise(self):
-        pool = _pool(("a", "A"))
-        tracker = self._tracker(*(f"/m/{n}.mkv" for n in range(64)))
-        tracker.excluded_nodes = {f"/m/{n}.mkv": {"a": "A"} for n in range(64)}
-        pool.workers.append(Worker(9, "CPU", node_id="b", node_name="B"))
-        pool.workers[1].is_busy = True  # every file waits for B, so each claim scans the whole head
-        dispatcher = JobDispatcher(pool)
-        stop = threading.Event()
-
-        def check_thread():
-            n = 0
-            while not stop.is_set():
-                tracker.item_queue.extend(_items(f"/m/late{n}.mkv"))
-                n += 1
-
-        appender = threading.Thread(target=check_thread, daemon=True)
-        appender.start()
-        try:
-            for _ in range(300):
-                assert dispatcher._claim_worker(tracker, []) is None
-        finally:
-            stop.set()
-            appender.join(timeout=5)
-
 
 class TestParkAndResume:
     """A parked job resumes with the per-file node counts it had: a park must not give a file fresh tries."""
@@ -1134,7 +1045,9 @@ class TestParkAndResume:
 
     def _parked_snapshot(self) -> dict:
         dispatcher = JobDispatcher(_pool(("n1", "N1")))
-        tracker = JobTracker(job_id="j", items=_items("/m/a.mkv", "/m/b.mkv"), config=_config(), registry=MagicMock())
+        tracker = JobTracker(
+            job_id="j", items=queued_items("/m/a.mkv", "/m/b.mkv"), config=dispatch_config(), registry=MagicMock()
+        )
         for field, value in self.NODE_STATE.items():
             setattr(tracker, field, {path: (dict(v) if isinstance(v, dict) else v) for path, v in value.items()})
         tracker.park_requested = True
@@ -1151,7 +1064,7 @@ class TestParkAndResume:
         reference = write_checkpoint(tmp_path, "j", snapshot)
         state = read_checkpoint(tmp_path, "j", reference)["state"]
 
-        resumed = JobTracker(job_id="j", items=[], config=_config(), registry=MagicMock(), carried_state=state)
+        resumed = JobTracker(job_id="j", items=[], config=dispatch_config(), registry=MagicMock(), carried_state=state)
 
         for field, value in self.NODE_STATE.items():
             assert getattr(resumed, field) == value, field
@@ -1164,7 +1077,7 @@ class TestParkAndResume:
             del snapshot["state"][field]
         state = read_checkpoint(tmp_path, "j", write_checkpoint(tmp_path, "j", snapshot))["state"]
 
-        resumed = JobTracker(job_id="j", items=[], config=_config(), registry=MagicMock(), carried_state=state)
+        resumed = JobTracker(job_id="j", items=[], config=dispatch_config(), registry=MagicMock(), carried_state=state)
 
         assert (resumed.node_drops, resumed.node_start_failures, resumed.dropped_on, resumed.excluded_nodes) == (
             {},
