@@ -275,15 +275,29 @@ class TestOtherCauses:
         data = _only(vc.check_gpus([INTEL], SOFTWARE)).to_dict()
         assert set(data) == {"ok", "cause", "title", "why", "fix"}
 
-    @pytest.mark.parametrize("uses_cuda", [True, False])
-    def test_the_pages_also_get_which_way_profile_5_is_tone_mapped(self, monkeypatch, uses_cuda):
+    @pytest.mark.parametrize(
+        ("gpu", "has_tonemap_cuda", "needs"),
+        [(NVIDIA, True, False), (NVIDIA, False, True), (INTEL, False, False), (AMD, True, True)],
+        ids=["nvidia-cuda", "nvidia-vulkan", "intel", "amd"],
+    )
+    def test_the_pages_also_get_whether_profile_5_needs_vulkan(self, monkeypatch, gpu, has_tonemap_cuda, needs):
         from media_preview_generator.gpu import ffmpeg_capabilities
 
-        monkeypatch.setattr(ffmpeg_capabilities, "dv5_uses_cuda", lambda gpu_type: uses_cuda)
+        monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_tonemap_cuda)
         check = vc.VulkanCheck(False, "x", "Title", "Why.", "Fix.")
 
-        assert vc.shown_check(NVIDIA, check) == {**check.to_dict(), "dv5_uses_cuda": uses_cuda}
-        assert vc.shown_check(NVIDIA, None) is None
+        assert vc.shown_check(gpu, check) == {**check.to_dict(), "dv5_needs_vulkan": needs}
+        assert vc.shown_check(gpu, None) is None
+
+    def test_the_startup_warning_leaves_profile_5_out_where_it_does_not_need_vulkan(self):
+        check = vc.VulkanCheck(False, "x", "Title", "Why.", "Fix.")
+
+        warning = vc.startup_warning(INTEL, check)
+
+        assert "Dolby Vision" not in warning
+        assert (
+            "Effect: credits text is read on the CPU (just as accurate, slower); previews still use the GPU" in warning
+        )
 
 
 class TestHardwareProbe:

@@ -346,9 +346,7 @@ class TestGpuListApi:
         assert all("vulkan" not in gpu for gpu in _gpu_cache["result"])
 
     @pytest.mark.parametrize("has_filter", [True, False], ids=["tonemap_cuda", "no_tonemap_cuda"])
-    def test_vulkan_says_whether_the_gpu_tone_maps_dolby_vision_with_cuda(
-        self, client, auth_headers, monkeypatch, has_filter
-    ):
+    def test_vulkan_says_whether_dolby_vision_needs_it_on_each_gpu(self, client, auth_headers, monkeypatch, has_filter):
         from media_preview_generator.gpu import ffmpeg_capabilities
         from media_preview_generator.web.routes import api_vulkan
 
@@ -356,8 +354,8 @@ class TestGpuListApi:
         _gpu_cache["result"] = [NVIDIA, INTEL]
         monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus: [NVIDIA_NO_CAPS, OLD_KERNEL])
         gpus = client.get("/api/system/status", headers=auth_headers).get_json()["gpus"]
-        assert gpus[0]["vulkan"]["dv5_uses_cuda"] is has_filter
-        assert gpus[1]["vulkan"]["dv5_uses_cuda"] is False
+        assert gpus[0]["vulkan"]["dv5_needs_vulkan"] is not has_filter
+        assert gpus[1]["vulkan"]["dv5_needs_vulkan"] is False
 
     def test_rescan_clears_the_check_cache_and_includes_vulkan(self, client, auth_headers, monkeypatch):
         from media_preview_generator.web.routes import api_vulkan
@@ -494,22 +492,22 @@ class TestProbeWarnings:
 
 class TestStartupWarningDolbyVisionClause:
     @pytest.mark.parametrize(
-        ("gpu", "check", "has_filter", "tinted"),
+        ("gpu", "check", "has_filter", "effect"),
         [
-            (NVIDIA, NVIDIA_NO_CAPS, True, False),
-            (NVIDIA, NVIDIA_NO_CAPS, False, True),
-            (INTEL, OLD_KERNEL, True, True),
-            (AMD, NO_NODE, True, True),
+            (NVIDIA, NVIDIA_NO_CAPS, True, "cuda"),
+            (NVIDIA, NVIDIA_NO_CAPS, False, "tint"),
+            (INTEL, OLD_KERNEL, True, "none"),
+            (AMD, NO_NODE, True, "tint"),
         ],
         ids=["nvidia_tonemap_cuda", "nvidia_no_tonemap_cuda", "intel", "amd"],
     )
-    def test_names_the_dolby_vision_effect_per_gpu(self, monkeypatch, gpu, check, has_filter, tinted):
+    def test_names_the_dolby_vision_effect_per_gpu(self, monkeypatch, gpu, check, has_filter, effect):
         from media_preview_generator.gpu import ffmpeg_capabilities
 
         monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_filter)
         line = vc.startup_warning(gpu, check)
-        assert ("Dolby Vision Profile 5 thumbnails get a green and purple tint" in line) is tinted
-        assert ("Dolby Vision Profile 5 is tone-mapped with CUDA, without a Vulkan retry" in line) is not tinted
+        assert ("Dolby Vision Profile 5 thumbnails get a green and purple tint" in line) is (effect == "tint")
+        assert ("Dolby Vision Profile 5 is tone-mapped with CUDA, without a Vulkan retry" in line) is (effect == "cuda")
         assert "previews still use the GPU." in line
 
 

@@ -111,10 +111,20 @@ class TestGpuFacts:
         (kept,) = nodes.registry.details("n1").gpus
         return kept
 
-    @pytest.mark.parametrize(("sent", "kept"), [(True, True), (False, False), ("yes", False), (1, False)])
-    def test_whether_dolby_vision_5_uses_cuda_is_kept(self, sent, kept):
-        """Dropped, a node that tone-maps it with CUDA was said to need Vulkan for Dolby Vision 5."""
-        assert self._kept(vulkan={"ok": False, "title": "T", "dv5_uses_cuda": sent})["vulkan"]["dv5_uses_cuda"] is kept
+    @pytest.mark.parametrize(
+        ("facts", "kept"),
+        [
+            ({"dv5_needs_vulkan": False}, False),
+            ({"dv5_needs_vulkan": True}, True),
+            ({"dv5_needs_vulkan": "no"}, True),
+            # A node from before the field was renamed.
+            ({"dv5_uses_cuda": True}, False),
+        ],
+    )
+    def test_whether_dolby_vision_5_needs_vulkan_is_kept(self, facts, kept):
+        """Dropped, a node that tone-maps it without Vulkan was said to need Vulkan for Dolby Vision 5."""
+        vulkan = self._kept(vulkan={"ok": False, "title": "T", **facts})["vulkan"]
+        assert vulkan["dv5_needs_vulkan"] is kept
 
     def test_where_the_credits_text_detection_runs_is_kept_with_a_one_line_reason(self):
         credit = {"on_gpu": False, "reason": "too slow\n" + "x" * reg.VULKAN_TEXT_MAX, "evil": "<script>"}

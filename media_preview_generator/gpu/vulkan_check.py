@@ -543,30 +543,32 @@ def get_vulkan_checks(gpus: list[dict[str, Any]]) -> list[VulkanCheck | None]:
 
 
 def shown_check(gpu: dict[str, Any], check: VulkanCheck | None) -> dict[str, Any] | None:
-    """A GPU's check as the web pages read it, here and from a node: ``to_dict()`` plus ``dv5_uses_cuda``, whether
-    this FFmpeg tone-maps Profile 5 on that GPU without Vulkan. None where there is no check."""
-    from .ffmpeg_capabilities import dv5_uses_cuda
+    """A GPU's check as the web pages read it, here and from a node: ``to_dict()`` plus ``dv5_needs_vulkan``, whether
+    Profile 5 on that GPU is tone-mapped on Vulkan. None where there is no check."""
+    from .vulkan_probe import dv5_needs_vulkan
 
     if not check:
         return None
-    return {**check.to_dict(), "dv5_uses_cuda": dv5_uses_cuda(gpu.get("type"))}
+    return {**check.to_dict(), "dv5_needs_vulkan": dv5_needs_vulkan(gpu)}
 
 
 def startup_warning(gpu: dict[str, Any], check: VulkanCheck) -> str:
     """The one-line startup WARNING for a GPU that can't use Vulkan."""
     from .ffmpeg_capabilities import dv5_uses_cuda
+    from .vulkan_probe import dv5_needs_vulkan
 
-    credits_clause = (
-        "credits text is read on the CPU (just as accurate, slower) and " if gpu.get("type") in WEBGPU_VENDORS else ""
-    )
-    dv5_clause = (
-        "Dolby Vision Profile 5 is tone-mapped with CUDA, without a Vulkan retry if that fails for a file"
-        if dv5_uses_cuda(gpu.get("type"))
-        else "Dolby Vision Profile 5 thumbnails get a green and purple tint"
-    )
+    effects = []
+    if gpu.get("type") in WEBGPU_VENDORS:
+        effects.append("credits text is read on the CPU (just as accurate, slower)")
+    if dv5_uses_cuda(gpu.get("type")):
+        effects.append(
+            "Dolby Vision Profile 5 is tone-mapped with CUDA, without a Vulkan retry if that fails for a file"
+        )
+    elif dv5_needs_vulkan(gpu):
+        effects.append("Dolby Vision Profile 5 thumbnails get a green and purple tint")
     return (
         f"Vulkan: {gpu.get('name')} ({gpu.get('device')}) can't use Vulkan: {check.title}. {check.why} "
-        f"Effect: {credits_clause}{dv5_clause}; previews still use the GPU. {check.fix}"
+        f"Effect: {' and '.join(effects)}; previews still use the GPU. {check.fix}"
     )
 
 
