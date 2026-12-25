@@ -263,11 +263,13 @@ class TestStartFailures:
         assert seen == [True]
         assert os.listdir(tmp_path / "tmp") == []
 
-    def test_a_webhook_job_that_lost_its_file_list_fails(self, app):
-        job, _ = _start(run=lambda *a, **k: {"outcome": {"generated": 0}, "error": "webhook_paths_missing"})
+    def test_a_run_that_could_not_go_ahead_fails_with_the_reason_it_gives(self, app):
+        reason = "Couldn't process this webhook: its file list was lost. Send the webhook again."
+        refused = {"outcome": {"generated": 0}, "error": "webhook_paths_missing", "warning": reason}
 
-        assert job.status == JobStatus.FAILED
-        assert "lost its file list" in job.error
+        job, _ = _start(run=lambda *a, **k: refused)
+
+        assert (job.status, job.error) == (JobStatus.FAILED, reason)
 
     def test_settings_saved_while_the_job_waits_are_the_ones_it_runs_with(self, app):
         def save_during_the_wait(*args, **kwargs):

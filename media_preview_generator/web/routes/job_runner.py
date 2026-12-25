@@ -1668,14 +1668,9 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
 
                     result = result or {}
                     if result.get("error"):
-                        # The orchestrator has logged why it refused the job.
-                        job_manager.complete_job(
-                            job_id,
-                            error=(
-                                "This job came from a webhook but lost its file list, which a restart can cause, "
-                                "so nothing was processed. Send the webhook again."
-                            ),
-                        )
+                        # The run could not go ahead. The orchestrator has logged why, and its warning is the sentence
+                        # for the user.
+                        job_manager.complete_job(job_id, error=result.get("warning") or result["error"])
                         return
                     failures = (continuation or {}).get("bookkeeping", {}).get("failures", []) + get_failures()
 
