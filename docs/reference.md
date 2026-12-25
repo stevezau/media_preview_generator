@@ -1895,7 +1895,7 @@ The initial media server scan request on source-specific import routes is immedi
 #### POST /api/webhooks/incoming
 
 Universal webhook router. It classifies the request body (Plex, Emby, Jellyfin, Sonarr, Radarr or generic `{path: ...}`) and
-dispatches to every server that owns the resolved path.
+dispatches to every server that owns the resolved path. An Emby or Jellyfin event covers only the server that sent it.
 
 Returns `202` with `status: "queued"`, `kind`, `canonical_path` and `job_id` for one resolved version. Several versions
 return a `jobs` array and `version_count`. Jobs wait for the [webhook delay](#webhook-delay-parameter). A duplicate

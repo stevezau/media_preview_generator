@@ -2178,8 +2178,9 @@ processes only the imported files, after a delay that gives your media server ti
 
 - Media Preview Generator running with the web UI accessible.
 - Radarr, Sonarr or another tool that can send a webhook.
-- At least one media server on the **Servers** page (Plex, Emby or Jellyfin, in any combination). Webhook work is published
-  to every server that owns the file.
+- At least one media server on the **Servers** page (Plex, Emby or Jellyfin, in any combination). Work from Sonarr,
+  Radarr or a script is published to every server that owns the file. A media server's own webhook covers only that
+  server ([exception for Plex](https://mediapreviewgenerator.dev/multi-server/#webhook-configuration-per-vendor)).
 
 ### Webhook secret
 
@@ -2348,8 +2349,9 @@ For example, Sonarr imports 10 episodes over 30 seconds with a 60 s delay. The t
 runs 60 seconds after the last episode and processes all 10 files.
 
 In the **Jobs** list, a webhook job shows a label like "Sonarr: 3 files", and **Show files** expands the list.
-**Tools → Webhook activity** lists each delivery and its outcome. When the job runs, the app finds every configured server
-that owns each path, processes the file once, and publishes to each server in its own format. Files that already have a fresh
+**Tools → Webhook activity** lists each delivery and its outcome. When the job runs, the app finds the configured servers
+that own each path (only the sender for a media server's own webhook), processes the file once, and publishes to each
+server in its own format. Files that already have a fresh
 preview are skipped.
 
 A file already replaced by a newer one when its job runs isn't retried. This happens when Sonarr or Radarr imports the same
@@ -2388,7 +2390,7 @@ To set it up:
 4. To confirm, check Plex Web → Settings → Webhooks for your URL. **Remove from Plex** unregisters it.
 
 Plex sends an event whenever a new item is added, and the app creates a job for that Plex server only. For your other
-servers, use their own webhooks or the `/api/webhooks/incoming` URL.
+servers, set up their own webhooks.
 **Register with Plex** adds your webhook secret to the stored URL as `?token=…`, and makes a secret first if you have
 none. The URL never holds your access token. Saving a new webhook secret updates the registered URL by itself, and so does
 the next start for a webhook registered with another token. Click **Re-register with Plex** if the log says that failed.
@@ -3659,6 +3661,10 @@ Plex has no way to send a header, so the `token` query parameter is required the
 | Emby | [Your user's preferences → Notifications](https://mediapreviewgenerator.dev/multi-server/#emby-webhook) (needs Emby Premiere) |
 | Jellyfin | Install the Jellyfin Webhook plugin, then Plugins → Webhook |
 | Sonarr / Radarr | Settings → Connect → +Webhook |
+
+An Emby or Jellyfin event makes previews only for the server that sent it. A Plex event sent to this shared URL makes them
+for every server that has the file. To limit it to that Plex server, use **Register with Plex**
+([Plex webhook](https://mediapreviewgenerator.dev/guides/#plex-webhook)).
 
 A Sonarr or Radarr webhook makes a job only when they import a file.
 
@@ -5634,7 +5640,7 @@ The initial media server scan request on source-specific import routes is immedi
 #### POST /api/webhooks/incoming
 
 Universal webhook router. It classifies the request body (Plex, Emby, Jellyfin, Sonarr, Radarr or generic `{path: ...}`) and
-dispatches to every server that owns the resolved path.
+dispatches to every server that owns the resolved path. An Emby or Jellyfin event covers only the server that sent it.
 
 Returns `202` with `status: "queued"`, `kind`, `canonical_path` and `job_id` for one resolved version. Several versions
 return a `jobs` array and `version_count`. Jobs wait for the [webhook delay](https://mediapreviewgenerator.dev/reference/#webhook-delay-parameter). A duplicate

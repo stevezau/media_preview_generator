@@ -788,8 +788,9 @@ processes only the imported files, after a delay that gives your media server ti
 
 - Media Preview Generator running with the web UI accessible.
 - Radarr, Sonarr or another tool that can send a webhook.
-- At least one media server on the **Servers** page (Plex, Emby or Jellyfin, in any combination). Webhook work is published
-  to every server that owns the file.
+- At least one media server on the **Servers** page (Plex, Emby or Jellyfin, in any combination). Work from Sonarr,
+  Radarr or a script is published to every server that owns the file. A media server's own webhook covers only that
+  server ([exception for Plex](multi-server.md#webhook-configuration-per-vendor)).
 
 ### Webhook secret
 
@@ -958,8 +959,9 @@ For example, Sonarr imports 10 episodes over 30 seconds with a 60 s delay. The t
 runs 60 seconds after the last episode and processes all 10 files.
 
 In the **Jobs** list, a webhook job shows a label like "Sonarr: 3 files", and **Show files** expands the list.
-**Tools → Webhook activity** lists each delivery and its outcome. When the job runs, the app finds every configured server
-that owns each path, processes the file once, and publishes to each server in its own format. Files that already have a fresh
+**Tools → Webhook activity** lists each delivery and its outcome. When the job runs, the app finds the configured servers
+that own each path (only the sender for a media server's own webhook), processes the file once, and publishes to each
+server in its own format. Files that already have a fresh
 preview are skipped.
 
 A file already replaced by a newer one when its job runs isn't retried. This happens when Sonarr or Radarr imports the same
@@ -998,7 +1000,7 @@ To set it up:
 4. To confirm, check Plex Web → Settings → Webhooks for your URL. **Remove from Plex** unregisters it.
 
 Plex sends an event whenever a new item is added, and the app creates a job for that Plex server only. For your other
-servers, use their own webhooks or the `/api/webhooks/incoming` URL.
+servers, set up their own webhooks.
 **Register with Plex** adds your webhook secret to the stored URL as `?token=…`, and makes a secret first if you have
 none. The URL never holds your access token. Saving a new webhook secret updates the registered URL by itself, and so does
 the next start for a webhook registered with another token. Click **Re-register with Plex** if the log says that failed.

@@ -99,8 +99,10 @@ Inside `media_preview_generator/`:
   (`CodecNotSupportedError`), another GPU that runs the same kind of job tries it, and the last GPU to fail it reruns
   it on its CPU. A disk stall or read error goes straight to the CPU rerun.
 - **One entry point per file.** Webhooks, full scans and schedules all reach `process_canonical_path`, so a file is
-  handled the same way whichever way it arrived. A job can pin itself to one server; a webhook from Emby or
-  Jellyfin pins to the sender.
+  handled the same way whichever way it arrived. A job can pin itself to one server. A server's notification pins
+  to the sender: any server's on its own `/api/webhooks/server/<id>` URL, Plex's on `/api/webhooks/plex` (when the
+  payload identifies it), and Emby's or Jellyfin's on `/incoming`. A Plex event on `/incoming` and a path-only body go to
+  every owning server.
 - **Write only preview outputs.** The three preview publishers and the chapter thumbnail writer
   (`processing/chapters.py`) are the only code that writes files under a media or server folder. Markers, loudness and
   voice activity go through a server's API or into Plex's own database. The rules are in

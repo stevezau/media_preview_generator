@@ -100,6 +100,10 @@ Plex has no way to send a header, so the `token` query parameter is required the
 | Jellyfin | Install the Jellyfin Webhook plugin, then Plugins → Webhook |
 | Sonarr / Radarr | Settings → Connect → +Webhook |
 
+An Emby or Jellyfin event makes previews only for the server that sent it. A Plex event sent to this shared URL makes them
+for every server that has the file. To limit it to that Plex server, use **Register with Plex**
+([Plex webhook](guides.md#plex-webhook)).
+
 A Sonarr or Radarr webhook makes a job only when they import a file.
 
 ### Add the webhook in Emby <a id="emby-webhook"></a>
