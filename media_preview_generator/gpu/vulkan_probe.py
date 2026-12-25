@@ -113,6 +113,12 @@ def dv5_uses_cuda_here() -> bool:
     return _nvidia_only_container() and ffmpeg_has_tonemap_cuda_dovi()
 
 
+def dv5_uses_intel_opencl(gpu_type: str | None, device: str | None) -> bool:
+    """Whether Dolby Vision Profile 5 on this GPU is tone-mapped with VAAPI and ``tonemap_opencl``: Intel on a
+    ``/dev/dri`` render node."""
+    return gpu_type == "INTEL" and str(device or "").startswith("/dev/dri/")
+
+
 def dv5_needs_vulkan(gpu: dict) -> bool:
     """Whether this GPU tone-maps Dolby Vision Profile 5 on Vulkan.
 
@@ -122,7 +128,7 @@ def dv5_needs_vulkan(gpu: dict) -> bool:
     Args:
         gpu: A detected GPU, with its ``type`` and ``device``.
     """
-    if gpu.get("type") == "INTEL" and str(gpu.get("device") or "").startswith("/dev/dri/"):
+    if dv5_uses_intel_opencl(gpu.get("type"), gpu.get("device")):
         return False
     return not dv5_uses_cuda(gpu.get("type"))
 
