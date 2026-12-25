@@ -1080,6 +1080,26 @@
         return null;
     }
 
+    // A URL as the request will use it: scheme and host in any case, a default port or a trailing slash or not.
+    function sameAddress(a, b) {
+        const address = (url) => {
+            try { return new URL(url).href.replace(/\/+$/, ''); } catch (_) { return url; }
+        };
+        return address(a) === address(b);
+    }
+
+    // /setup can't edit a server it has added, so saving one of the same type and URL again (after Back or a
+    // reload) updates that entry and doesn't add a second.
+    async function createOrUpdate(payload) {
+        const list = await api('GET', '/api/servers');
+        if (!list.ok) return list;
+        const saved = ((list.data && list.data.servers) || [])
+            .find((s) => s.type === payload.type && sameAddress(s.url, payload.url));
+        return saved
+            ? api('PUT', `/api/servers/${encodeURIComponent(saved.id)}`, payload)
+            : api('POST', '/api/servers', payload);
+    }
+
     async function saveServer() {
         const payload = wizard._lastTestPayload;
         if (!payload) {
@@ -1091,7 +1111,7 @@
         const addModalEl = document.getElementById('addServerModal');
         const opening = modalOpening(addModalEl);
         const saveBtn = $('#step-result-save');
-        const r = await whileBusy(saveBtn, () => api('POST', '/api/servers', payload));
+        const r = await whileBusy(saveBtn, () => (addModalEl ? api('POST', '/api/servers', payload) : createOrUpdate(payload)));
         if (r.ok) {
             // Saved: stays disabled while the dialog fades out, until the next test or reset.
             saveBtn.disabled = true;
@@ -1835,20 +1855,8 @@
             }
             if (cfgInput.value) _validateLocalPathInput(cfgInput);
 
-            // Plex-only: load the Plex Direct webhook registration status. An earlier server's URL and status go
-            // first: the panel only fills an empty URL field.
-            const hookUrl = document.getElementById('plexWebhookPublicUrl');
-            if (hookUrl) hookUrl.value = '';
-            const hookBadge = document.getElementById('plexWebhookStatusBadge');
-            if (hookBadge) {
-                hookBadge.className = 'badge badge-status bg-secondary';
-                hookBadge.textContent = 'Checking…';
-            }
-            try {
-                if (typeof loadPlexWebhookStatus === 'function') loadPlexWebhookStatus();
-                const caption = document.getElementById('editPlexWebhookServerCaption');
-                if (caption) caption.innerHTML = `This webhook will be registered with <strong>${escapeHtml(server.name || 'this Plex server')}</strong> using its own Plex token.`;
-            } catch (_e) { }
+            const caption = document.getElementById('editPlexWebhookServerCaption');
+            if (caption) caption.innerHTML = `This webhook will be registered with <strong>${escapeHtml(server.name || 'this Plex server')}</strong> using its own Plex token.`;
         }
 
         // The Recently Added Scanner panel applies to every vendor.
@@ -2140,22 +2148,20 @@
             };
         });
 
-        // Plex config folder lives under output.
+        // Only the output keys this dialog edits: the app merges them over the stored block, so what changed there
+        // while the dialog was open (a webhook URL just registered) is kept.
         if ((server.type || '').toLowerCase() === 'plex') {
             payload.output = {
-                ...(server.output || {}),
                 adapter: 'plex_bundle',
                 plex_config_folder: $('#editPlexConfigFolder').value.trim(),
                 chapter_thumbnails: $('#editPlexChapterThumbnails').checked,
             };
         }
 
-        // Jellyfin off-media trickplay settings live under output too. Spread
-        // the existing output so width / frame_interval / webhook keys survive.
+        // Jellyfin's off-media trickplay settings live under output too.
         if ((server.type || '').toLowerCase() === 'jellyfin') {
             const offMedia = !!($('#editJellyfinSaveOffMedia') || {}).checked;
             payload.output = {
-                ...(server.output || {}),
                 save_with_media: !offMedia,
                 jellyfin_config_folder: ($('#editJellyfinConfigFolder').value || '').trim(),
             };
