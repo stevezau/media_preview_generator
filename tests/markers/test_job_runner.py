@@ -2633,14 +2633,17 @@ class TestRetryChain:
         # Past the Files panel's per-outcome limit the rows no longer list every file: counting them again would
         # drop a big job's totals to the capped number.
         self._as_retry(env)
+        env.job.progress.outcome = {"markers_published": 900}
+        env.job.progress.marker_sources = {"chapters": 900}
         env.jm.get_file_results.return_value = [
             {"file": "", "outcome": "truncated:markers_up_to_date"},
             {"file": "/m/b.mkv", "outcome": "markers_published"},
         ]
         chain_env.rows.append(("/m/a.mkv", "markers_published", [_row("markers_written", "2 marker(s)")]))
         self._run()
-        assert [c.args[0] for c in env.jm.set_job_outcome.call_args_list] == ["j1"]
-        assert {c.args[0] for c in env.jm.set_marker_sources.call_args_list} == {"j1"}
+        [outcome] = [c.args[1] for c in env.jm.set_job_outcome.call_args_list if c.args[0] == "head-1"]
+        [sources] = [c.args[1] for c in env.jm.set_marker_sources.call_args_list if c.args[0] == "head-1"]
+        assert (outcome, sources) == ({"markers_published": 900}, {"chapters": 900})
 
     def test_a_retry_with_the_file_still_waiting_schedules_the_next_retry_of_the_same_chain(self, env, chain_env):
         self._as_retry(env)
