@@ -7892,6 +7892,18 @@ class TestSettingsValueBounds:
         resp = client.post("/api/settings", headers=_api_headers(), json=payload)
         assert resp.status_code == 400
 
+    @pytest.mark.parametrize("value", ["false", "true", 0, 1, None])
+    def test_a_frame_cache_switch_that_is_not_true_or_false_is_a_400(self, client, value):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        before = get_settings_manager().get("frame_reuse")
+
+        resp = client.post("/api/settings", headers=_api_headers(), json={"frame_reuse": {"enabled": value}})
+
+        assert resp.status_code == 400
+        assert resp.get_json()["error"] == "frame_reuse enabled must be true or false"
+        assert get_settings_manager().get("frame_reuse") == before
+
     def test_non_numeric_frame_reuse_is_a_400(self, client):
         resp = client.post("/api/settings", headers=_api_headers(), json={"frame_reuse": {"ttl_minutes": "soon"}})
         assert resp.status_code == 400
