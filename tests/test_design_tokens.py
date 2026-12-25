@@ -13,10 +13,6 @@ STYLE = (CSS / "style.css").read_text()
 
 Colour = tuple[float, float, float]
 
-# Bootstrap's own dark page fill. The dashboard's worker-group editor rows are drawn with ``--bs-card-bg``, which
-# Bootstrap points at ``--bs-body-bg`` inside a ``.card``, and style.css declares that variable for light only.
-BOOTSTRAP_DARK_BODY_BG = "#212529"
-
 
 def _rules(selector: str) -> list[str]:
     """The bodies of every rule whose selector is exactly ``selector``, in cascade order."""
@@ -67,23 +63,21 @@ def _background(selectors: list[str]) -> tuple[str, list[str]]:
 def _surfaces(theme: str, tokens: dict[str, str]) -> dict[str, str]:
     """The fills text is drawn on, composited from the stylesheet the way the browser paints them."""
     white: Colour = (255, 255, 255)
-    if theme == "dark":
-        page = _paint(_background(['html[data-bs-theme="dark"] body'])[0], white, tokens)
-        body_bg = _paint(BOOTSTRAP_DARK_BODY_BG, white, tokens)
-    else:
-        page = body_bg = _paint(tokens["--bs-body-bg"], white, tokens)
+    page = _paint(tokens["--bs-body-bg"], white, tokens)
     colour, stops = _background([f'html[data-bs-theme="{theme}"] .card'])
     base = _paint(colour, page, tokens) if colour else page
     # A gradient paints over the background colour, so the card runs between its first and last stop.
     card_top = _paint(stops[0], base, tokens) if stops else base
     card_bottom = _paint(stops[-1], base, tokens) if stops else base
+    # The dashboard's worker-group editor rows are drawn with --bs-card-bg.
+    card_fill = _block(f'html[data-bs-theme="{theme}"] .card')["--bs-card-bg"]
     surfaces = {
         "page": page,
         "card-top": card_top,
         "card-bottom": card_bottom,
         "inset": _paint(tokens["--inset"], card_top, tokens),
         "panel": _paint(tokens["--panel-2"], page, tokens),
-        "editor-row": body_bg,
+        "editor-row": _paint(card_fill, page, tokens),
     }
     if theme == "light":
         navbar = _background(['html[data-bs-theme="light"] nav.navbar.sticky-top'])[0]
@@ -140,11 +134,7 @@ BELOW_AA: set[tuple[str, str, str]] = {
     ("dark", "t-previews", "panel"),
     ("dark", "t-previews", "editor-row"),
     ("light", "t-previews", "panel"),
-    ("light", "t-previews", "editor-row"),
     ("light", "t-intro", "panel"),
-    ("light", "t-intro", "editor-row"),
-    ("light", "t-loud", "editor-row"),
-    ("light", "t-voice", "editor-row"),
 }
 
 
@@ -185,6 +175,17 @@ class TestDarkTokens:
     def test_headings_stay_below_pure_white_when_dark(self, dark, dark_surfaces) -> None:
         assert dark["--bs-emphasis-color"].lower() != "#ffffff"
         assert contrast(dark["--bs-emphasis-color"], dark_surfaces["page"]) <= 15
+
+    def test_bootstrap_surfaces_are_the_page_colour_when_dark(self, dark) -> None:
+        # --bs-body-bg is what Bootstrap fills the page, cards' children and unchecked controls with.
+        assert dark["--bs-body-bg"] == "#1a1a2e"
+
+    @pytest.mark.parametrize("theme", ["dark", "light"])
+    @pytest.mark.parametrize("name", ["--bs-body-bg", "--bs-secondary-bg", "--bs-tertiary-bg", "--bs-body-color"])
+    def test_rgb_twin_matches_its_colour_when_a_bootstrap_variable_is_overridden(self, theme: str, name: str) -> None:
+        tokens = _tokens(theme)
+        colour = _paint(tokens[name], (255, 255, 255), tokens)
+        assert [int(part) for part in tokens[f"{name}-rgb"].split(",")] == list(colour)
 
     def test_faint_is_weaker_than_muted_when_dark(self, dark, dark_surfaces) -> None:
         card = dark_surfaces["card-top"]

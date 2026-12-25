@@ -11,7 +11,6 @@
     --plex-orange: #e5a00d;
     --plex-orange-text: #e5a00d;
     --plex-orange-soft: rgba(229, 160, 13, 0.12);
-    --plex-gray: #1a1a2e;
     --plex-dark: #0f0f1a;
 
     /* Surface elevation — used for cards/modals/popovers when we need
@@ -89,8 +88,13 @@ html[data-bs-theme="dark"] {
     --bs-body-color-rgb: 216, 220, 230;
     --bs-emphasis-color: #e8eaf2;
     --bs-emphasis-color-rgb: 232, 234, 242;
+    /* Each surface with its -rgb twin, which Bootstrap's translucent utilities read. */
+    --bs-body-bg: #1a1a2e;
+    --bs-body-bg-rgb: 26, 26, 46;
     --bs-secondary-bg: #2e2e40;
+    --bs-secondary-bg-rgb: 46, 46, 64;
     --bs-tertiary-bg: #242439;
+    --bs-tertiary-bg-rgb: 36, 36, 57;
     --bs-border-color: rgba(255, 255, 255, 0.12);
     --bs-link-color: #e5a00d;
     --bs-link-color-rgb: 229, 160, 13;
@@ -124,12 +128,16 @@ html[data-bs-theme="light"] {
        body and card stays just visible — modern SaaS look (Notion,
        Linear) avoids both pure-white cards and pure-black text. */
     --bs-body-bg: #e4e7eb;          /* slate-200-ish — darker so cards visibly lift */
+    --bs-body-bg-rgb: 228, 231, 235;
     --bs-secondary-bg: #fbfcfd;     /* soft off-white card surface */
+    --bs-secondary-bg-rgb: 251, 252, 253;
     --bs-tertiary-bg: #eceff3;      /* code blocks / raised regions — slightly cooler */
+    --bs-tertiary-bg-rgb: 236, 239, 243;
 
     /* Text scale — never pure black; slate-900 reads more refined and
        pairs with the slate surfaces. Three levels are enough. */
     --bs-body-color: #1e293b;       /* slate-800 — primary text */
+    --bs-body-color-rgb: 30, 41, 59;
     --bs-secondary-color: #526075;  /* 5.2:1 on the page grey, 6.2:1 on a card (slate-500 was 3.8:1) */
     --bs-tertiary-color: #94a3b8;   /* slate-400 — disabled / placeholders */
     --bs-emphasis-color: #1e293b;   /* same as body: #0f172a headings read harder than the text under them */
@@ -485,12 +493,15 @@ html[data-bs-theme="light"] .navbar .nav-link:hover {
  * point of a design system is "change one place, propagate".
  * ────────────────────────────────────────────────────────────────────── */
 html[data-bs-theme="dark"] .card {
+    /* Opaque, for whatever inside the card has to cover what scrolls under it (the Setup wizard's phone footer). */
+    --bs-card-bg: #252538;
     background: linear-gradient(180deg, rgba(255,255,255,0.045) 0%, rgba(255,255,255,0.02) 100%);
     border-radius: var(--radius-lg);
     box-shadow: none;
     transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
 }
 html[data-bs-theme="light"] .card {
+    --bs-card-bg: #fbfcfd;
     /* Soft off-white (not pure #fff) — pure-white cards on a grey body
        read as "OLED at full brightness" rather than "paper". The 2-3%
        desaturation softens that without losing the elevation. */
@@ -1032,10 +1043,6 @@ a:focus-visible > .sponsor-cup {
 /* Dark theme — custom overrides apply only when data-bs-theme=dark. Light
    mode falls back to Bootstrap 5.3's built-in light theme, which handles
    cards/modals/forms/tables natively. */
-html[data-bs-theme="dark"] body {
-    background-color: var(--plex-gray);
-}
-
 html[data-bs-theme="dark"] .card {
     background-color: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(255, 255, 255, 0.1);
