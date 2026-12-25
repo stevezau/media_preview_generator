@@ -338,8 +338,9 @@ class TestSettingsSidebar:
         picker = authed_page.locator("#settingsMobileSection")
         expect(picker).to_have_value("/nodes")
         expect(authed_page.locator("#settings-sidebar")).to_be_hidden()
-        picker.select_option(label="Backups")
-        expect(authed_page).to_have_url(re.compile(r"/settings#section-backups$"))
+        # Waits for the whole Settings page: until its scripts run, the picker shows its first entry.
+        with authed_page.expect_navigation(url=re.compile(r"/settings#section-backups$")):
+            picker.select_option(label="Backups")
         expect(authed_page.locator("#settingsMobileSection")).to_have_value("section-backups")
 
 

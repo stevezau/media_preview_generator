@@ -311,20 +311,17 @@ def media_root() -> Path:
     return media_dir
 
 
-def cleanup_outputs(media_root: Path, plex_config_folder: str | None = None) -> None:
+def cleanup_outputs(media_root: Path) -> None:
     """Remove every preview output the app writes, so one test never sees another's files.
 
     Emby sidecars of any width and interval (``*.bif`` and ``*.bif.meta``; ``media_root`` holds only generated
-    media), Jellyfin ``<name>.trickplay`` folders and, when given, Plex's ``Media/localhost`` bundle tree under the
-    Plex config folder.
+    media) and Jellyfin ``<name>.trickplay`` folders.
     """
     for path in media_root.rglob("*.bif*"):
         path.unlink(missing_ok=True)
     for path in media_root.rglob("*.trickplay"):
         if path.is_dir():
             shutil.rmtree(path, ignore_errors=True)
-    if plex_config_folder:
-        shutil.rmtree(Path(plex_config_folder) / "Media", ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
@@ -408,12 +405,15 @@ def jf_registry(jellyfin_credentials, media_root):
 
 @pytest.fixture
 def plex_legacy_config(live_config, plex_credentials, tmp_path):
-    """``live_config`` with the Plex fields the Plex client reads, and a Plex config folder under ``tmp_path``."""
+    """``live_config`` with the Plex fields the Plex client reads, and a Plex config folder under ``tmp_path``.
+
+    ``Media/localhost`` is there, as in a real one: the app refuses a folder without it.
+    """
     live_config.plex_url = plex_credentials["PLEX_URL"]
     live_config.plex_token = plex_credentials["PLEX_ACCESS_TOKEN"]
     live_config.plex_libraries = ["Movies"]
     live_config.plex_config_folder = str(tmp_path / "plex_config")
-    Path(live_config.plex_config_folder).mkdir(parents=True, exist_ok=True)
+    (Path(live_config.plex_config_folder) / "Media" / "localhost").mkdir(parents=True)
     return live_config
 
 

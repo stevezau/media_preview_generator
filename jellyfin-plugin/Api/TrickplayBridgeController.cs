@@ -386,14 +386,17 @@ public class TrickplayBridgeController : ControllerBase
     /// <summary>
     /// How many thumbnails the sheets hold. The publisher pads the last sheet with black, so its pixels alone can't
     /// tell an empty slot from a black thumbnail (a fade-out, credits over black). One thumbnail starts at every
-    /// interval of the item's length, so the length gives the count when Jellyfin knows it. A file longer than
-    /// Jellyfin thinks can have more, which the pixels show. Either way the last thumbnail is on the last sheet.
+    /// interval of the item's length, so the length gives the count when Jellyfin knows it. That is the length of
+    /// the file, whose sound often runs a little past the last picture, so a last interval of up to a second counts
+    /// only when the pixels show a thumbnail there. They also show more in a file longer than Jellyfin thinks. Either
+    /// way the last thumbnail is on the last sheet.
     /// </summary>
     private static int CountThumbnails(int sheetCount, int tilesPerSheet, int tilesBeforeBlack, long? runTimeTicks, int intervalMs)
     {
         var onEarlierSheets = (sheetCount - 1) * tilesPerSheet;
         var fromPixels = onEarlierSheets + tilesBeforeBlack;
-        var fromLength = Math.Ceiling(TimeSpan.FromTicks(runTimeTicks ?? 0).TotalMilliseconds / intervalMs);
+        var pictureMs = TimeSpan.FromTicks(runTimeTicks ?? 0).TotalMilliseconds - 1000;
+        var fromLength = Math.Ceiling(pictureMs / intervalMs);
         return (int)Math.Clamp(Math.Max(fromPixels, fromLength), onEarlierSheets + 1, onEarlierSheets + tilesPerSheet);
     }
 
