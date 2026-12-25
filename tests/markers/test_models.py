@@ -46,6 +46,16 @@ class TestSpanRules:
             == "a credits section ends before it starts"
         )
 
+    def test_a_span_with_no_length_is_a_problem(self):
+        assert (
+            spans_problem(MarkerType.CREDITS, [_m(MarkerType.CREDITS, 10, 10)])
+            == "a credits section ends before it starts"
+        )
+
+    def test_spans_given_latest_first_are_not_an_overlap(self):
+        spans = [_m(MarkerType.CREDITS, 50, 60), _m(MarkerType.CREDITS, 10, 20)]
+        assert spans_problem(MarkerType.CREDITS, spans) is None
+
     def test_ordered_spans_sorts_by_start(self):
         late, early = _m(MarkerType.CREDITS, 50, 60), _m(MarkerType.CREDITS, 10, 20)
         assert ordered_spans([late, early]) == (early, late)
