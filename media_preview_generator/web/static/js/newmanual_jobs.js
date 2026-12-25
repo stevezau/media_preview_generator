@@ -105,7 +105,7 @@ function _manualSyncStartButton() {
 }
 
 function _manualSyncRegenerateHint() {
-    const regenerate = document.getElementById('manualForceRegenerate').checked;
+    const regenerate = document.getElementById('manualRegenerateAll').checked;
     const hint = document.getElementById('manualProcessingModeHint');
     hint.textContent = regenerate ? 'Rebuilds every preview, including ones that already exist.' : 'Skips files that already have a preview.';
     hint.classList.toggle('ov-warn', regenerate);
@@ -391,7 +391,7 @@ function showManualTriggerModal() {
     document.getElementById('manualSubmissionError').textContent = '';
     document.getElementById('manualSearchServer').value = '';
     document.getElementById('manualFilePaths').value = '';
-    document.getElementById('manualForceRegenerate').checked = false;
+    document.getElementById('manualRegenerateAll').checked = false;
     document.getElementById('manualPriority').value = '2';
     const searchInput = document.getElementById('manualSearchInput');
     if (searchInput) searchInput.value = '';
@@ -430,7 +430,7 @@ async function startManualJob() {
     }
     const payload = { file_paths: paths, priority };
     if (kind === 'previews') {
-        payload.force_regenerate = document.getElementById('manualForceRegenerate').checked;
+        payload.force_regenerate = document.getElementById('manualRegenerateAll').checked;
         const serverId = document.getElementById('manualServerScope').value;
         if (serverId) payload.server_id = serverId;
     } else if (kind === 'intro_credits') {

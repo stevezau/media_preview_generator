@@ -126,12 +126,12 @@ It writes two files inside the Plex config folder you mount: `Plug-in Support/Da
   in that item's `media_parts.extra_data`).
 - Chapter thumbnails: only `taggings.thumb_url` on existing chapter rows, after checking every JPEG in the derived
   media bundle. It never creates chapters or changes marker data.
-- Loudness: `ln:*` fields on audio streams' `media_streams.extra_data`, and an "analyzed" mark in
+- Loudness: `ln:*` fields on audio streams' `media_streams.extra_data`, and an "analysed" mark in
   `metadata_items.extra_data`. It checks inside the write's transaction that the streams are still the ones the app
   measured.
 - Voice activity: it also opens `blobs.db` beside the library database. It writes the speech map of one audio file
   there, sets the done mark in `media_parts.extra_data`, and removes Plex's cached subtitle shifts for that file. It
-  checks inside the write's transaction that the file is still the one the app analyzed.
+  checks inside the write's transaction that the file is still the one the app analysed.
 - Library Health: fixed, read-only counting queries.
 
 It also reads `Preferences.xml` in that folder, for one string: Plex's machine identifier. The app compares it with the

@@ -226,7 +226,7 @@ def test_library_health_voice_column_and_start(
     page.goto(f"{app_url}/library-health")
     expect(page.locator(".lh-server", has_text="Jellyfin").locator("td[data-label='Voice']")).to_have_text("Plex only")
 
-    # The finished column reads "All analyzed".
+    # The finished column reads "All analysed".
     done = _voice_health()
     done.libraries[0].cells[Feature.VOICE] = Cell(CellState.COUNTED, total=10, done=10)
     done.todo = []
@@ -234,7 +234,7 @@ def test_library_health_voice_column_and_start(
     seeded_voice_health.remove_missing_servers({"e2e-plex"})
     page.goto(f"{app_url}/library-health")
     expect(page.locator(".lh-server", has_text="Plex").locator("td[data-label='Voice']")).to_contain_text(
-        "All analyzed"
+        "All analysed"
     )
 
 

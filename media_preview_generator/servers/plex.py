@@ -1218,7 +1218,7 @@ class PlexServer(MediaServer):
             vendor_probe_reason = f"Could not read library extraction state: {redact_secrets(str(exc))}"
 
         vendor_explanation = (
-            "<p>When this is on, Plex makes its own previews while it analyzes a library. This app makes the "
+            "<p>When this is on, Plex makes its own previews while it analyses a library. This app makes the "
             "same previews.</p>"
             "<p>Turn it off. If both write previews, Plex's pass can overwrite this app's with a "
             "lower-quality or differently-spaced version.</p>"

@@ -528,11 +528,6 @@ html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 3.75rem); 
     .settings-page .section-card > .card-header { padding: 0.75rem; }
     html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 6.75rem); }
 }
-@media (prefers-reduced-motion: reduce) {
-    html { scroll-behavior: auto; }
-    .wg-skeleton span, #saveStatusIndicator[data-phase="saving"]::before { animation: none; }
-}
-
 @media (pointer: coarse) {
     label.day-chip { height: 44px; }
     .day-presets button { padding: 12px 6px; margin: -12px 0; }

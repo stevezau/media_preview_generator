@@ -48,7 +48,9 @@ def _click_and_expect_save(page: Page, button: Locator, sent: Callable[[dict], o
 def test_plus_and_minus_change_the_value_by_its_step_and_save_it(
     authed_page: Page, app_url: str, input_id: str, start: int, step: int, sent: Callable[[dict], object]
 ) -> None:
-    page = open_settings(authed_page, app_url, settings={**SETTINGS_DEFAULTS, "scan_workers": 32})
+    page = open_settings(
+        authed_page, app_url, settings={**SETTINGS_DEFAULTS, "scan_workers": 32, "config_backup_keep": 10}
+    )
     field = page.locator(f"#{input_id}")
     if input_id == "configBackupKeep":
         page.locator("summary", has_text="Pruning rules").click()
@@ -61,6 +63,18 @@ def test_plus_and_minus_change_the_value_by_its_step_and_save_it(
     expect(field).to_have_value(str(start + step))
     _click_and_expect_save(page, _button(field, "minus"), sent, saved(start))
     expect(field).to_have_value(str(start))
+
+
+def test_saved_values_above_the_minimum_load_with_both_buttons_on(authed_page: Page, app_url: str) -> None:
+    saved = {**SETTINGS_DEFAULTS, "scan_workers": 32, "config_backup_keep": 10, "config_backup_max_age_days": 30}
+    page = open_settings(authed_page, app_url, settings=saved)
+    page.locator("summary", has_text="Pruning rules").click()
+
+    for input_id, value in (("scanWorkers", "32"), ("configBackupKeep", "10"), ("configBackupMaxAgeDays", "30")):
+        field = page.locator(f"#{input_id}")
+        expect(field).to_have_value(value)
+        expect(_button(field, "minus")).to_be_enabled()
+        expect(_button(field, "plus")).to_be_enabled()
 
 
 @pytest.mark.parametrize(

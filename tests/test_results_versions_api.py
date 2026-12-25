@@ -61,8 +61,8 @@ LINES = {
     "previews": "Previews made before 7 Dec 2026 use an earlier version.",
     "chapter_thumbnails": "Chapter thumbnails made before 7 Dec 2026 use an earlier version.",
     "intro_credits": "4,812 files were read by an earlier version of Intro & Credits.",
-    "loudness": "2,000 audio tracks were analyzed by an earlier version of loudness analysis.",
-    "voice": "1,500 files were analyzed by an earlier version of voice activity.",
+    "loudness": "2,000 audio tracks were analysed by an earlier version of loudness analysis.",
+    "voice": "1,500 files were analysed by an earlier version of voice activity.",
 }
 COUNTS = {"intro_credits": 4812, "loudness": 2000, "voice": 1500}
 
@@ -92,8 +92,8 @@ def _count_older_is(monkeypatch, count):
     ("key", "line"),
     [
         ("intro_credits", "1 file was read by an earlier version of Intro & Credits."),
-        ("loudness", "1 audio track was analyzed by an earlier version of loudness analysis."),
-        ("voice", "1 file was analyzed by an earlier version of voice activity."),
+        ("loudness", "1 audio track was analysed by an earlier version of loudness analysis."),
+        ("voice", "1 file was analysed by an earlier version of voice activity."),
     ],
 )
 def test_report_singular_lines(world, monkeypatch, key, line):

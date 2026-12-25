@@ -102,9 +102,9 @@ class LoudnessStalled(LoudnessTimeout, StalledMountError):
 
 _ANALYSIS = supervise.Analysis(
     label="Loudness analysis",
-    process="ffmpeg analyzing loudness of",
+    process="ffmpeg analysing loudness of",
     plural="ffmpegs",
-    start_failure="Could not start ffmpeg analyzing",
+    start_failure="Could not start ffmpeg analysing",
     reaper=REAPER,
     failed=LoudnessError,
     cancelled=LoudnessCancelled,
@@ -358,7 +358,7 @@ def _run_command(
     text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
     if returncode != 0:
         error = extract_ffmpeg_error_summary(text.splitlines()) or text.strip()[-200:]
-        message = f"ffmpeg exited {returncode} analyzing {name} {description}: {error}"
+        message = f"ffmpeg exited {returncode} analysing {name} {description}: {error}"
         if any(hint in text for hint in NO_DECODER_HINTS):
             raise LoudnessNoDecoder(message)
         if _FORMAT_CHANGED_HINT in text:

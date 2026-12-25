@@ -27,6 +27,9 @@ from ._mocks import (
 )
 from .conftest import accept_app_confirm
 
+# A button's accessible name starts with its icon font's glyph, so "Set" is matched at the end of the name.
+SET_BUTTON = re.compile(r"\bSet$")
+
 
 @pytest.mark.e2e
 class TestSettingsLayout:
@@ -149,7 +152,7 @@ class TestSettingsAuth:
         captured = mock_token_set(settings_page, ok=True)
         settings_page.locator("#customAuthToken").fill("brand-new-tok-1")
         settings_page.locator("#customAuthTokenConfirm").fill("brand-new-tok-1")
-        settings_page.locator("#section-auth").get_by_role("button", name="Set", exact=True).click()
+        settings_page.locator("#section-auth").get_by_role("button", name=SET_BUTTON).click()
 
         with settings_page.expect_response(
             lambda r: r.request.method == "POST" and r.url.endswith("/api/token/set"), timeout=5000
@@ -174,7 +177,7 @@ class TestSettingsAuth:
         settings_page.locator("#customAuthToken").fill(token)
         settings_page.locator("#customAuthTokenConfirm").fill(confirmation)
 
-        settings_page.locator("#section-auth").get_by_role("button", name="Set", exact=True).click()
+        settings_page.locator("#section-auth").get_by_role("button", name=SET_BUTTON).click()
 
         expect(settings_page.locator("#customTokenResult")).to_have_text(message)
         expect(settings_page.locator("#appConfirmModal")).to_be_hidden()
@@ -182,7 +185,7 @@ class TestSettingsAuth:
 
     def test_the_regenerate_button_calls_the_endpoint(self, settings_page: Page) -> None:
         called = mock_token_regenerate(settings_page)
-        settings_page.get_by_role("button", name="Regenerate token", exact=True).click()
+        settings_page.get_by_role("button", name="Regenerate token").click()
 
         with settings_page.expect_response(
             lambda r: r.request.method == "POST" and r.url.endswith("/api/token/regenerate"), timeout=5000
@@ -190,6 +193,22 @@ class TestSettingsAuth:
             accept_app_confirm(settings_page)
 
         assert called == [True]
+        expect(settings_page.locator("#newTokenValue")).to_have_value("****wxyz")
+
+    def test_a_refused_copy_of_the_new_token_does_not_report_success(self, settings_page: Page) -> None:
+        mock_token_regenerate(settings_page)
+        settings_page.get_by_role("button", name="Regenerate token").click()
+        accept_app_confirm(settings_page)
+        expect(settings_page.locator("#newTokenValue")).to_have_value("****wxyz")
+        # Both ways of copying refuse, as a browser may over plain http.
+        settings_page.evaluate(
+            "Object.defineProperty(navigator, 'clipboard', { value: undefined }); document.execCommand = () => false;"
+        )
+
+        settings_page.locator("#newTokenCopyBtn").click()
+
+        expect(settings_page.locator("#toastBody")).to_have_text("Select the token and copy it yourself.")
+
         expect(settings_page.locator("#newTokenValue")).to_have_value(NEW_ACCESS_TOKEN)
 
 
@@ -331,6 +350,22 @@ class TestSettingsBackupsPanel:
         # Newest entry is the timestamped one.
         assert "20260201-100000" in (captured[0].get("backup") or "")
 
+    def test_picking_a_backup_saves_nothing_and_restore_names_it(self, settings_page: Page) -> None:
+        saves = capture_settings_save(settings_page)
+        captured = capture_settings_backups_restore(settings_page)
+        picked = "settings.json.20260101-100000.bak"
+        select = settings_page.locator("#backupSelect-0")
+
+        select.select_option(picked)
+        # Autosave rings a control as soon as it saves for it, and the ring fades: read it once, at once.
+        assert "is-sav" not in select.get_attribute("class")
+        settings_page.locator('[data-restore-file="settings.json"]').click()
+        with settings_page.expect_response("**/api/settings/backups/restore", timeout=5000):
+            accept_app_confirm(settings_page)
+
+        assert captured == [{"file": "settings.json", "backup": picked}]
+        assert saves == []
+
     def test_after_a_restore_the_page_shows_the_restored_values_and_saves_nothing(self, settings_page: Page) -> None:
         capture_settings_backups_restore(settings_page)
         interval = settings_page.locator("#thumbnailInterval")
@@ -470,6 +505,17 @@ class TestSettingsPolish:
         expect(settings_page.locator("#quietHoursNextHint")).to_have_text(
             "Windows are saved but not applied while this is off."
         )
+
+    def test_the_sidebar_dot_follows_the_state_of_the_pause_badge(self, settings_page: Page) -> None:
+        dot = settings_page.locator("#settingsNavPauseDot")
+        badge = settings_page.locator("#quietHoursStateBadge")
+        set_state = "(el, state) => { el.dataset.state = state; el.textContent = 'reworded'; }"
+
+        badge.evaluate(set_state, "scheduled")
+        expect(dot).not_to_have_attribute("hidden", "")
+
+        badge.evaluate(set_state, "off")
+        expect(dot).to_have_attribute("hidden", "")
 
     def test_pause_chart_shows_when_quiet_hours_are_on(self, settings_page: Page) -> None:
         enabled = settings_page.locator("#quietHoursEnabled")

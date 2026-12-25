@@ -123,7 +123,7 @@ def test_a_trailer_or_other_extra_is_skipped_not_a_failed_music_file(ctx, db, me
     with patch.object(job, "write_line") as write_line:
         outcome = job.check_item(_item(str(local)), ctx=ctx)
 
-    assert (outcome.outcome_key, outcome.message) == (job.SKIPPED, "Extras aren't analyzed for loudness")
+    assert (outcome.outcome_key, outcome.message) == (job.SKIPPED, "Extras aren't analysed for loudness")
     assert [(row["server_id"], row["status"]) for row in outcome.publisher_rows] == [("plex1", job.SKIPPED)]
     # The job log names each file as it happens: a skipped extra wrote no line at all.
     write_line.assert_called_once_with(f"{job.display_name(str(local))}: {job.EXTRAS_NOT_ANALYSED}")
@@ -213,7 +213,7 @@ def test_an_extras_refusal_from_a_plex_database_node_keeps_its_type():
     from media_preview_generator.loudness.plex_db import PLEX_TYPE_EXTRA, NotAnalysedError
     from media_preview_generator.markers.publishers import plex_remote
 
-    sent = NotAnalysedError("trailers and other extras aren't analyzed", plex_type=PLEX_TYPE_EXTRA)
+    sent = NotAnalysedError("trailers and other extras aren't analysed", plex_type=PLEX_TYPE_EXTRA)
     error = plex_remote.error_from_json(plex_remote.error_to_json(sent))
     assert type(error) is NotAnalysedError and (error.plex_type, str(error)) == (PLEX_TYPE_EXTRA, str(sent))
 
@@ -899,7 +899,7 @@ def test_a_committed_write_that_cant_be_confirmed_is_still_recorded(ctx, db, med
 
 @pytest.mark.parametrize("stalled_at", ["batch", "single track"])
 def test_a_stalled_mount_leaves_the_file_waiting(ctx, db, media, stalled_at):
-    stalled = job.analyze.LoudnessStalled("Not analyzing it: 2 earlier ffmpegs are still stuck reading their files")
+    stalled = job.analyze.LoudnessStalled("Not analysing it: 2 earlier ffmpegs are still stuck reading their files")
     batch = stalled if stalled_at == "batch" else job.analyze.LoudnessError("batch failed")
     with (
         patch.object(job.analyze, "run_many", side_effect=batch),

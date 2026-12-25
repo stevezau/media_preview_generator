@@ -345,7 +345,7 @@ body:has(.setup-container) > .navbar { display: none; }
     #setupPathMappingsContainer table, #setupPathMappingsContainer tbody, #setupPathMappingsContainer tr, #setupPathMappingsContainer td { display: block; width: 100%; }
     #setupPathMappingsContainer thead { display: none; }
     #setupPathMappingsContainer td { border: 0; padding: 0.4rem 0; }
-    #setupPathMappingsContainer td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 0.3rem; font-size: 0.875rem; color: var(--bs-secondary-color); }
+    #setupPathMappingsContainer td[data-l]::before { content: attr(data-l); display: block; margin-bottom: 0.3rem; font-size: 0.875rem; color: var(--bs-secondary-color); }
     #setupPathMappingsContainer tr { border-bottom: 1px solid var(--bs-border-color); padding-bottom: 0.5rem; }
 }
 

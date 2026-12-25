@@ -96,7 +96,7 @@ def run(
     stop_if_cancelled()
     freeze.hold(cancel_check=cancel_check, name=name)
     stop_if_cancelled()
-    refuse_if_stalled(stuck_processes(analysis.reaper), f"Not analyzing {name}", analysis.plural, analysis.stalled)
+    refuse_if_stalled(stuck_processes(analysis.reaper), f"Not analysing {name}", analysis.plural, analysis.stalled)
     # Its own session, so a pause or a kill reaches the whole group and never the app's. It dies with this process.
     run_args, preexec = dies_with_caller(niced(args, nice_level))
     try:

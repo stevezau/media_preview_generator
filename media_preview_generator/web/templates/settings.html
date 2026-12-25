@@ -32,12 +32,15 @@
                 <i class="bi bi-cpu sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Workers</span><span class="sec-desc">Groups decide which hardware runs which task types, and when.</span></div>
             </div>
-            <div class="card-body"><div id="workerGroupSettings">
+            <div class="card-body"><div id="workerGroupSettings" data-no-autosave>
                 <div class="wg-skeleton" aria-hidden="true"><span></span><span></span></div>
                 <p class="visually-hidden">Loading worker groups…</p>
             </div></div>
         </div>
+        {# The pause schedule saves itself. #}
+        <div data-no-autosave>
         {% include '_worker_quiet_hours.html' %}
+        </div>
 
         <!-- Processing options -->
         <div class="card section-card" id="section-processing" data-settings-form>
@@ -306,7 +309,7 @@
                 <template id="infoSmartCachingTpl">
                     <p>When this app extracts frames from a file, it caches them. If another server sends a webhook for the same file, this app reuses the cached frames instead of running FFmpeg again. This matters when Plex, Jellyfin and Emby all see the same media.</p>
 
-                    <p>The same file is recognised by its file ID (inode) and size, not its path, so bind mounts and hard links match. Network mounts may not match, because file IDs vary by filesystem. Then each server processes the file again.</p>
+                    <p>Frames are reused when the same path comes in again and the file hasn't changed.</p>
 
                     <ul>
                         <li><strong>Cache window</strong>: how long cached frames stay valid. Default 1 hour.</li>
@@ -586,7 +589,7 @@
                         <i class="bi bi-chevron-down chev" aria-hidden="true"></i>
                     </summary>
                     <div class="fold-body">
-                        <p class="sr-hint mb-2">Every file goes through the same four steps, once for intros and once for credits. One type can be sent when the other is not found.</p>
+                        <p class="sr-hint mb-2">Four steps per file, once for intros and once for credits. One type can be sent without the other.</p>
                         <ol class="markers-steps list-unstyled mb-2">
                             <li class="markers-step">
                                 <span class="markers-step-num" aria-hidden="true">1</span><div class="markers-step-title">Ask the sources, in your order</div>
@@ -734,7 +737,7 @@
                     <div class="sr-label">
                         <label for="logRetentionCount" class="sr-title">Retention
                         </label>
-                        <div class="sr-hint">Rotated files to keep. Older ones are deleted. The <a href="/logs">Logs</a> page reads them.</div>
+                        <div class="sr-hint">Rotated files to keep. Older ones are deleted.</div>
                     </div>
                     <div class="sr-control">
                         <div class="input-group">
@@ -762,7 +765,7 @@
         </div>
 
         <!-- Authentication Token -->
-        <div class="card section-card" id="section-auth">
+        <div class="card section-card" id="section-auth" data-no-autosave>
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-key sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Authentication</span><span class="sec-desc">The access token that signs browsers in to this app.</span></div>
@@ -833,7 +836,7 @@
         </div>
 
         <!-- Backups -->
-        <div class="card section-card" id="section-backups">
+        <div class="card section-card" id="section-backups" data-no-autosave>
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-clock-history sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Backups</span><span class="sec-desc">Every save leaves a timestamped copy of your config files.
@@ -934,7 +937,7 @@
     <p>Finds intros for shows no database has. Used on its own unless another source disagrees.</p>
 </template>
 <template id="infoCreditTextTpl">
-    <p>Uses the GPU when that is faster, otherwise the CPU. Slower on 4K without a GPU.</p>
+    <p>A GPU worker uses its GPU when a check shows it reads the same text as the CPU. Otherwise the CPU reads it. Slower on 4K without a GPU.</p>
 </template>
 <template id="infoRequeueMaxAgeTpl">
     <p>Time the app was stopped doesn't count. A job that isn't restarted is marked failed, and you can run it again from the Dashboard.</p>
@@ -954,7 +957,7 @@
         <li><strong>19</strong>: about 1%. It mostly runs on CPU time nothing else wants.</li>
     </ul>
     <p>It only matters when the CPU is fully busy. On an idle CPU, loudness runs at full speed at any level. It doesn't change how many loudness jobs run at once (that's your worker groups) or how fast files are read from disk.</p>
-    <p>Applies to worker nodes too, from the next file analyzed.</p>
+    <p>Applies to worker nodes too, from the next file analysed.</p>
 </template>
 <template id="infoRoutingRulesTpl">
     <p>Routing rules only change anything when you have both GPU and CPU workers making previews. Each rule says what happens to the files it matches.</p>
@@ -962,7 +965,7 @@
 </template>
 <template id="infoRetryPolicyTpl">
     <p>Retry defaults for every job.</p>
-    <p>A file the server can't find (still indexing, or a temporary API error) is retried this many times, with this delay, before the job is marked failed.</p>
+    <p>A file the server can't find (still indexing, or a temporary API error) is retried this many times, with this delay. When the retries run out, the job completes with warnings, or is marked failed if none of its files succeeded.</p>
 </template>
 <template id="infoRetryDelayTpl">
     <p>Every wait is multiplied by this value ÷ 30. Values under 15 s act as 15 s.</p>
@@ -1040,13 +1043,6 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 });
 
-// Controls in .settings-content that saveAllSettings doesn't post: autosave must not save on them.
-const SETTINGS_NOT_AUTOSAVED = [
-    '#workerGroupSettings input', '#workerGroupSettings select', '#section-worker-quiet-hours input',
-    '#customAuthToken', '#customAuthTokenConfirm', '#newTokenValue',
-    '#configBackupKeep', '#configBackupMaxAgeDays', '#backupRestorePanel select',
-];
-
 // What the server holds, as this page would post it. Null until the settings have loaded.
 let _savedSettings = null;
 
@@ -1061,6 +1057,7 @@ async function loadSettingsForm(gpuPromise) {
         document.getElementById('gpuDetecting').classList.add('d-none');
         return;
     }
+    window.MPGShared.attachSteppersTo(document);
     _savedSettings = _collectSettings();
     _rememberNumberFields();
     if (typeof window.bindAutoSave === 'function') {
@@ -1068,7 +1065,6 @@ async function loadSettingsForm(gpuPromise) {
             containerSelector: '.settings-content',
             saveFn: saveAllSettings,
             indicatorId: 'saveStatusIndicator',
-            skipSelectors: SETTINGS_NOT_AUTOSAVED,
         });
     }
     await loadGpuPanel(gpuPromise, window._gpuConfig || [], NO_GPU_TEXT);
@@ -1087,7 +1083,7 @@ function _showSettingsLoadFailure(reason) {
 
 function _settingsNumberFields() {
     return Array.from(document.querySelectorAll('.settings-content input[type="number"]'))
-        .filter((input) => !SETTINGS_NOT_AUTOSAVED.some((selector) => input.matches(selector)));
+        .filter((input) => !input.closest('[data-no-autosave]'));
 }
 
 function _rememberNumberFields() {
@@ -1108,6 +1104,7 @@ function _makeNumberFieldsSavable() {
             if (input.validity.rangeOverflow) input.value = input.max;
         }
     });
+    window.MPGShared.attachSteppersTo(document);
 }
 
 // Issue #238 — show or hide the slow-path notice based on the current value
@@ -1678,7 +1675,6 @@ async function setCustomToken() {
 }
 
 </script>
-<script src="{{ url_for('static', filename='js/week_graph.js') }}"></script>
 <script src="{{ url_for('static', filename='js/settings_ui.js') }}"></script>
 <script src="{{ url_for('static', filename='js/results_versions.js') }}"></script>
 {% endblock %}

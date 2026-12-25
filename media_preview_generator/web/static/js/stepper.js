@@ -6,6 +6,7 @@
 //   window.MPGShared.attachSteppersTo(container)    wraps every .has-stepper inside container
 //
 // A click sets input.value and dispatches `input` and `change`, so autosave and form collectors work unchanged.
+// Setting input.value from code fires no event: call attachSteppersTo again afterwards to update the buttons.
 (function () {
     'use strict';
 
@@ -15,7 +16,11 @@
     }
 
     function attachStepper(input) {
-        if (!input || input.dataset.stepperAttached === '1') return;
+        if (!input) return;
+        if (input.dataset.stepperAttached === '1') {
+            input._refreshStepper();
+            return;
+        }
         input.dataset.stepperAttached = '1';
 
         const min = _intOrDefault(input.getAttribute('min'), -Infinity);
@@ -54,10 +59,10 @@
         wrapper.appendChild(input);
         wrapper.appendChild(plusBtn);
 
-        // Not greyed out at min or max: pages load saved values without firing an event, which would leave a
-        // button stuck disabled. A click past a limit does nothing.
         function _refreshDisabled() {
-            minusBtn.disabled = plusBtn.disabled = input.disabled;
+            const v = _intOrDefault(input.value, min);
+            minusBtn.disabled = input.disabled || v <= min;
+            plusBtn.disabled = input.disabled || v >= max;
         }
 
         function _bump(direction) {
@@ -70,6 +75,8 @@
             input.dispatchEvent(new Event('input', { bubbles: true }));
             input.dispatchEvent(new Event('change', { bubbles: true }));
         }
+
+        input._refreshStepper = _refreshDisabled;
 
         minusBtn.addEventListener('click', () => _bump(-1));
         plusBtn.addEventListener('click', () => _bump(1));

@@ -546,7 +546,7 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
         if answer.get("Stale"):
             self._remove_unconfirmed(item_id)
             raise PublishError(
-                "Emby sees a different file size for this item than the analyzed file; markers not shown"
+                "Emby sees a different file size for this item than the analysed file; markers not shown"
             )
         return answer
 

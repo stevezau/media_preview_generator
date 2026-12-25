@@ -1,0 +1,15 @@
+{# The priority choice of every job and schedule dialog; `prefix` names its ids. `schedule_priority` adds a Default
+   choice and its hint. #}
+<div class="ov-fld">
+    <label for="{{ prefix }}Priority" class="ov-lbl">Priority
+        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Which pending job runs first: High, then Normal, then Low." data-explain-title="Priority" data-explain-template="infoJobPriorityTpl" aria-label="About priority"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+    </label>
+    <select class="form-select ov-seg-select" id="{{ prefix }}Priority">
+        {% if schedule_priority %}<option value="" selected>Default</option>{% endif %}
+        <option value="1">High</option>
+        <option value="2"{% if not schedule_priority %} selected{% endif %}>Normal</option>
+        <option value="3">Low</option>
+    </select>
+    {# schedules.js writes the hint: the schedule list shows the same words on its Default badge. #}
+    {% if schedule_priority %}<div class="ov-hint" id="schedulePriorityDefaultHint"></div>{% endif %}
+</div>

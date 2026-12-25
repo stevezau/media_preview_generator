@@ -80,6 +80,24 @@ class TestLogsPage:
         expect(authed_page.locator("#logSearch")).to_be_visible()
         expect(authed_page.locator("#logClearBtn")).to_be_visible()
 
+    def test_a_refused_copy_does_not_report_success(self, authed_page: Page, app_url: str) -> None:
+        line = {"ts": "2026-09-01 10:00:00.000", "level": "INFO", "msg": "hello", "mod": "app", "func": "f", "line": 1}
+        authed_page.route(
+            "**/api/logs/history**",
+            lambda r: _fulfill_json(r, {"lines": [line], "has_more": False, "oldest_ts": line["ts"]}),
+        )
+        # Both ways of copying refuse, as a browser may over plain http.
+        authed_page.add_init_script(
+            "Object.defineProperty(navigator, 'clipboard', { value: undefined }); document.execCommand = () => false;"
+        )
+        authed_page.goto(f"{app_url}/logs")
+        expect(authed_page.locator(".log-line").first).to_be_visible()
+
+        authed_page.locator("#logCopyBtn").click()
+
+        expect(authed_page.locator("#toastBody")).to_have_text("Use Download logs instead.")
+        expect(authed_page.locator("#logCopyBtn")).to_have_attribute("title", "Copy visible logs to clipboard")
+
     def test_a_choice_of_level_is_kept_when_the_settings_cannot_be_read(self, authed_page: Page, app_url: str) -> None:
         authed_page.add_init_script(
             "localStorage.setItem('logViewerLevel', 'DEBUG'); localStorage.setItem('logViewerLevel_server', 'DEBUG');"
@@ -108,23 +126,6 @@ class TestLogsPage:
 
         expect(authed_page.locator("#loadOlderBtn")).to_be_enabled()
         expect(authed_page.locator("#loadOlderBtn")).to_be_visible()
-
-    def test_copy_does_not_say_copied_when_the_browser_refused(self, authed_page: Page, app_url: str) -> None:
-        authed_page.route(
-            "**/api/logs/history**",
-            lambda r: _fulfill_json(
-                r, {"lines": [{"ts": "2026-10-04 10:00:00.000", "msg": "A line", "level": "INFO"}], "has_more": False}
-            ),
-        )
-        authed_page.goto(f"{app_url}/logs")
-        expect(authed_page.locator(".log-line")).to_have_count(1)
-        authed_page.evaluate(
-            "Object.defineProperty(navigator, 'clipboard', {value: undefined}); document.execCommand = () => false;"
-        )
-        authed_page.locator("#logCopyBtn").click()
-
-        expect(authed_page.locator("#toastBody")).to_contain_text("Select the text and copy it yourself.")
-        expect(authed_page.locator("#logCopyBtn")).to_have_attribute("title", "Copy visible logs to clipboard")
 
 
 @pytest.mark.e2e

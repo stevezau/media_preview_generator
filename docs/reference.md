@@ -233,7 +233,7 @@ is refused. `plex_name` names that server when the same save creates it or chang
 | `gpu_threads` | none | `1` | Total GPU workers. Integer. Same rules as `cpu_threads`. |
 | `ffmpeg_threads` | none | `2` | CPU threads for each GPU worker's FFmpeg. 0-32, `0` = no cap. The Settings page sets this per GPU in `gpu_config`. |
 | `incoming_job_priority` | Processing options → Job execution → Incoming job priority | `high` | Priority of jobs this app creates from webhooks and Recently added scans. `high`, `normal`, `low` (or `1`, `2`, `3`). |
-| `loudness_nice_level` | Processing options → Job execution → Loudness analysis priority | `10` | How far loudness analysis FFmpeg yields the CPU to previews and Intro & Credits detection. 0-19. `0` runs at the same priority. Applies to the next file analyzed, on worker nodes too. |
+| `loudness_nice_level` | Processing options → Job execution → Loudness analysis priority | `10` | How far loudness analysis FFmpeg yields the CPU to previews and Intro & Credits detection. 0-19. `0` runs at the same priority. Applies to the next file analysed, on worker nodes too. |
 | `webhook_retry_count` | Processing options → Retry policy → Retry count | `5` | Attempts for files a server hasn't indexed yet. 0-10. `0` turns retries off. |
 | `webhook_retry_delay` | Processing options → Retry policy → Initial retry delay | `30` | Base delay in seconds. 10-300. At 30, retries wait 1 min, 2 min, 5 min, 15 min, then 1 h. |
 | `auto_requeue_on_restart` | Processing options → Restart recovery → Restart interrupted jobs | `true` | Resume jobs that were running or Pending when the app stopped. When `false` they're marked failed, webhook jobs still in their delay included. Jobs waiting for worker capacity come back either way. |
@@ -776,9 +776,9 @@ the config directory isn't writable.
 **Request:** `{"path", "on"}`, `on` being `true` or `false`.
 
 **Response:** turning it on answers `202` with `{"use_ours": true, "job_id"}`. Turning it off answers `200` with
-`{"use_ours": false}`, and markers already sent stay until the server detects its own again. `400` for a bad body or a path that isn't a file
-inside a server library. `409` when the file was never checked, or a job is working on it while turning it on. `503` when
-the config directory isn't writable.
+`{"use_ours": false}`, and markers this app already wrote stay until the server detects its own again or a job replaces
+them. `400` for a bad body or a path that isn't a file inside a server library. `409` when the file was never checked,
+or a job is working on it while turning it on. `503` when the config directory isn't writable.
 
 #### POST /api/markers/item/forget
 
@@ -866,7 +866,7 @@ the file that hasn't started yet is reused.
 **Errors:** `400` for a body it can't save from (a duplicate type, a marker outside the file or ending before it starts, a
 non-integer time), a path outside every server library, or a type no enabled owner can show. `404` for an unknown server
 or item. `409` when the server is off, no server with Intro & Credits on has the file (`"reason": "no_marker_owner"`), the
-file was never analyzed (`"reason": "not_analysed"`) or changed on disk since it was analyzed (`"reason": "file_changed"`).
+file was never analysed (`"reason": "not_analysed"`) or changed on disk since it was analysed (`"reason": "file_changed"`).
 `503` when the config directory isn't writable.
 
 #### DELETE /api/markers/item/markers
@@ -883,7 +883,7 @@ decides those types again.
 **Response:** `200` with `canonical_path`, `unlocked` (the requested types that were locked), `markers` (the file's
 remaining stored markers) and `decisions` for the requested types that have one, for example
 `{"intro": {"status": "no_evidence", "reason": "unlocked; the next job decides this type again"}}`. `400`, `404` and `503`
-as above. `409` when the server is off or the file was never analyzed.
+as above. `409` when the server is off or the file was never analysed.
 
 #### GET /api/markers/season
 
@@ -975,15 +975,15 @@ File outcomes:
 
 | Outcome | Meaning |
 |---|---|
-| `loudness_written` | At least one audio track was analyzed and stored, or the item was marked analyzed. |
-| `loudness_up_to_date` | Plex already has loudness for every track and the item is marked analyzed, or the file has no audio track. |
+| `loudness_written` | At least one audio track was analysed and stored, or the item was marked analysed. |
+| `loudness_up_to_date` | Plex already has loudness for every track and the item is marked analysed, or the file has no audio track. |
 | `loudness_no_owners` | No Plex server with loudness on has the file in a chosen library. |
 | `loudness_not_in_library` | Plex hasn't added the file yet. A retry job checks it again later, using the global retry count and backoff. The original job row shows the countdown. |
 | `loudness_waiting` | Plex's database couldn't be written just then (Plex restarting or busy). The retry job checks again. |
 | `loudness_skipped` | Plex lists the file as a trailer or other extra. Plex doesn't take loudness for extras. |
 | `skipped_file_not_found` | The file isn't on disk. A webhook's file is checked again by the retry job. |
 | `skipped_source_gone` | The file isn't on disk because a newer file replaced it, or an import webhook said it was deleted. No retry. |
-| `failed` | A track couldn't be analyzed or written (the reason names the track). |
+| `failed` | A track couldn't be analysed or written (the reason names the track). |
 
 ### Plex loudness endpoints
 
@@ -1023,7 +1023,7 @@ File outcomes:
 | `voice_skipped` | Plex lists the file as a trailer or other extra. |
 | `skipped_file_not_found` | The file isn't on disk. A webhook's file is checked again by the retry job. |
 | `skipped_source_gone` | The file isn't on disk because a newer file replaced it, or an import webhook said it was deleted. No retry. |
-| `failed` | The audio couldn't be analyzed or stored (the reason says why). |
+| `failed` | The audio couldn't be analysed or stored (the reason says why). |
 
 ### Plex voice activity endpoints
 
@@ -1818,7 +1818,7 @@ the marker store), `in_library`, `known` (the marker store has it), `title` (fro
 
 Each `previews` row has `server_id`, `server_name`, `server_type`, `kind` (`bif` or `trickplay`), `path` (Plex's bundle BIF,
 Emby's BIF next to the video, Jellyfin's sheet folder), `exists`, `note` (why there is no path, for example "Plex hasn't
-analyzed this file yet"), `error` (for example "Couldn't reach Jellyfin"), `versions` and, when it exists, `frame_count`,
+analysed this file yet"), `error` (for example "Couldn't reach Jellyfin"), `versions` and, when it exists, `frame_count`,
 `interval_ms`, `file_size`, `created_at` (plus `tile_width`, `tile_height`, `sheets_dir` for trickplay). Each server is
 waited for at most 8 seconds.
 

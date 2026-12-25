@@ -5187,7 +5187,7 @@ def _run(
             ctx._answers_before.pop(path, None)  # what the new file had stored is read again
             ctx._replaced_at_start.pop(path, None)
     _forget_run(ctx, path)
-    message = "The file kept changing while it was analyzed; it will be tried again on the next job"
+    message = "The file kept changing while it was analysed; it will be tried again on the next job"
     _log_failure(ctx, path, notes or RunNotes(), message)
     return ItemOutcome(FileOutcome.FAILED.value, message)
 

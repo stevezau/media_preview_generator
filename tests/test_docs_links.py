@@ -232,7 +232,7 @@ def test_the_setup_health_guide_names_every_row_the_app_shows() -> None:
     # A reader looks up the row they see; a renamed row must be renamed in the guide too.
     guide = re.sub(r'\s*<a id="[^"]*"></a>', "", READINESS_GUIDE.read_text(encoding="utf-8")).replace("**", "")
     labels = _readiness_row_labels()
-    assert {"Scan my library automatically", "Trickplay enabled in Jellyfin", "Plex also analyzes loudness"} <= labels
+    assert {"Scan my library automatically", "Trickplay enabled in Jellyfin", "Plex also analyses loudness"} <= labels
     assert sorted(label for label in labels if GUIDE_WORDING.get(label, label) not in guide) == []
     assert sorted(set(GUIDE_WORDING) - labels) == []
 

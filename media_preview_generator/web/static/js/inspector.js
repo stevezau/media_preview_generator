@@ -368,7 +368,7 @@
         const res = await getJson('/api/media/search?' + params.toString());
         if (seq !== state.searchSeq) return;
         if (!res.ok) {
-            const reason = apiReason(res.data) || `Search failed (HTTP ${res.status})`;
+            const reason = `Couldn't search: ${apiReason(res.data) || `HTTP ${res.status}`}`;
             showMessage(reason, 'text-danger');
             announce(reason);
             return;
@@ -1093,7 +1093,7 @@
     function actions() {
         const list = [];
         list.push(actionButton('arrow-clockwise', 'Regenerate preview', 'btn insp-btn', regenerate, TIPS.regenerate, 'inspRegenerate'));
-        const analyzed = !!(state.item && state.item.known && state.item.duration_ms);
+        const analysed = !!(state.item && state.item.known && state.item.duration_ms);
         if (!isChecked()) {
             list.push(actionButton('', 'Check Intro & Credits now', 'btn insp-btn-primary', redetect, TIPS.redetect, 'inspRedetect'));
             if (state.scope !== 'season') pushResetMenu(list);
@@ -1101,16 +1101,16 @@
         }
         list.push(actionButton('search', 'Re-detect Intro & Credits', 'btn insp-btn', redetect, TIPS.redetect, 'inspRedetect'));
         if (state.scope === 'season') return list;
-        if (analyzed && lockedTypes().length) {
+        if (analysed && lockedTypes().length) {
             const b = actionButton('unlock', 'Back to automatic', 'btn insp-btn', askUnlock, TIPS.unlockHeader, 'inspUnlock');
             if (state.adjust || state.locking) b.querySelector('button').disabled = true;
             list.push(b);
-        } else if (analyzed && lockableTypes().length) {
+        } else if (analysed && lockableTypes().length) {
             const b = actionButton('lock', state.locking ? 'Locking…' : 'Lock', 'btn insp-btn', askLock, TIPS.lock, 'inspLock');
             if (state.adjust || state.locking) b.querySelector('button').disabled = true;
             list.push(b);
         }
-        if (analyzed) {
+        if (analysed) {
             const label = state.adjust ? 'Adjusting…' : 'Adjust';
             const b = actionButton('', label, 'btn insp-btn-primary', startAdjust, TIPS.adjust, 'inspAdjust');
             if (state.adjust || state.locking) b.querySelector('button').disabled = true;
@@ -1178,7 +1178,7 @@
     function askUseOurs(on) {
         const text = on
             ? 'Send this app\'s Intro & Credits markers for this file to its servers, replacing the ones they detected themselves? The file is read again as a job. You can switch back from this menu.'
-            : 'Go back to each server\'s setting for this file? Markers already sent stay until the server detects its own again.';
+            : 'Go back to each server\'s setting for this file? Markers this app already wrote stay until the server detects its own again, or a job replaces them.';
         return confirmReset(text, on ? 'Use this app\'s markers' : 'Keep the server\'s markers', function () {
             return runReset('/api/markers/item/use-ours', { path: state.path, on: on }, 'change which markers this file uses', function () {
                 toast('Intro & Credits', on ? 'Pending. This page updates when the job finishes.' : 'Each server\'s own setting applies to this file again.', 'success');
@@ -3156,7 +3156,6 @@
         const b = button(`Add ${TYPE_WORDS[type]}`, 'btn insp-btn', function () {
             const dur = duration();
             // Round starting times, never something a source would answer, so they can't be read as a finding
-            // (tests/markers/test_api_markers_edit.py keeps a copy of them: change both together).
             if (type === 'intro') state.adjust.model.intro = { start: 0, end: ADD_HEAD_MS, toEnd: false, changed: true };
             else state.adjust.model.credits = { sections: [{ start: Math.max(0, dur - ADD_TAIL_MS), end: dur, toEnd: true }], sel: 0, changed: true };
             render();
@@ -3196,7 +3195,7 @@
                 if (end <= span.start) return `The ${TYPE_WORDS[type]} ${plural ? 'have' : 'has'} to end after ${plural ? 'they start' : 'it starts'}.`;
                 if (span.start >= dur) return `The ${TYPE_WORDS[type]} ${plural ? 'have' : 'has'} to start inside the file.`;
             }
-            if (m.sections && overlappingSections(m.sections).size) return "Couldn't save the markers: credits sections overlap";
+            if (m.sections && overlappingSections(m.sections).size) return 'Credits sections overlap. Move one before saving.';
         }
         return '';
     }
@@ -3493,7 +3492,6 @@
 
     function shareText(type, share) {
         const word = TYPE_WORDS[type] || type;
-        const article = word === 'intro' ? 'an' : 'a';
         const detail = share.detail || '';
         switch (share.status) {
             case 'waiting': {
@@ -3513,7 +3511,7 @@
                 return `Sent to TheIntroDB ${when(share.at)}`.trim();
             case 'already_there':
                 if (detail === 'no_segment') return `Not sent: TheIntroDB has this ${fileWord()} marked as having no ${word}.`;
-                return `Not sent: TheIntroDB already has ${article} ${word} for this ${fileWord()}`;
+                return `Not sent: TheIntroDB already has ${TYPE_NOUNS[type] || word} for this ${fileWord()}`;
             case 'from_source':
             case 'copied': return `Not sent: these times came from ${detail || 'another source'}`;
             case 'not_sure': return 'Not sent: no chapter in the file marks it. Set the times yourself to send them.';
@@ -3528,7 +3526,7 @@
                 return `Not sent: TheIntroDB turned it down (${detail || 'no reason given'})`;
             case 'overlaps': return `Not sent: it overlaps the ${TYPE_WORDS[detail] || detail}, and TheIntroDB takes no overlapping sections.`;
             case 'out_of_range':
-                if (detail === 'start') return `Not sent: TheIntroDB reads ${word} that start at 0:00 as none.`;
+                if (detail === 'start') return `Not sent: TheIntroDB reads ${TYPE_PLURALS[type] || word} that start at 0:00 as none.`;
                 return `Not sent: TheIntroDB takes ${TYPE_NOUNS[type] || word} of 5 s to ${state.item.share_max_ms[type] / 60000} min.`;
             case 'several_spans': return 'Not sent: this app sends one section of each type.';
             default: return '';
@@ -3618,7 +3616,7 @@
         keep.forEach(function (s) {
             const vendor = window.MPGShared.serverTypeName(s.server_type) || serverName(s);
             const others = servers().filter(function (o) { return o !== s && o.markers_enabled; }).map(serverName);
-            parts.push(`With “Keep ${vendor}'s markers” on, ${serverName(s)} keeps its own either way${others.length ? `; ${joinWith(others, 'and')} ${others.length === 1 ? 'gets' : 'get'} this app's markers` : ''}.`);
+            parts.push(`With “Keep ${vendor}'s” on, ${serverName(s)} keeps its own either way${others.length ? `; ${joinWith(others, 'and')} ${others.length === 1 ? 'gets' : 'get'} this app's markers` : ''}.`);
         });
         return parts.join(' ');
     }

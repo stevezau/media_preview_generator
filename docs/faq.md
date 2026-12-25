@@ -66,7 +66,7 @@ Yes, in Docker. There is an Unraid Community Applications template. On Windows (
 
 ### Can it make Plex's Auto-Sync Subtitles work on every file?<a id="does-it-find-voice-activity"></a>
 
-Yes, for Plex, if you turn on voice activity. Auto-Sync Subtitles is a Plex Pass feature that needs each video analyzed first, and Plex's own analysis can fail on some files for good. This app analyses those files on its CPU workers and stores the result in Plex. See [Plex voice activity](plex-subtitle-auto-sync.md).
+Yes, for Plex, if you turn on voice activity. Auto-Sync Subtitles is a Plex Pass feature that needs each video analysed first, and Plex's own analysis can fail on some files for good. This app analyses those files on its CPU workers and stores the result in Plex. See [Plex voice activity](plex-subtitle-auto-sync.md).
 
 ### Does it make chapter thumbnails too?<a id="does-this-generate-chapter-thumbnails"></a>
 

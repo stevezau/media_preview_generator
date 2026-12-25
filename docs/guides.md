@@ -206,7 +206,7 @@ The app runs two daily jobs of its own. They have their own card below your sche
 - **Library Health check** counts what every library still needs, by default at 03:00. Afterwards it starts a
   low-priority catch-up job for each Plex library with 500 files or fewer still to do. The 500-file limit is fixed.
   Catch-up jobs show **Library Health** as their source in the jobs list. You can change its time, turn the
-  daily check off, and turn the catch-up jobs off. **Check now** on the Library Health page works even when the daily
+  daily check off, and turn the catch-up jobs off. **Check again** on the Library Health page works even when the daily
   check is off.
 - **Check servers** puts back markers a server lost, by default at 04:30. It sits idle while Intro & Credits is off for
   every server, and waits while processing is paused. **Run now** works even when it is off. See
@@ -480,8 +480,8 @@ server, the loudness measurements Plex reports for its audio tracks, and whether
 
 - **Use this app's markers for this file** sends this app's Intro & Credits markers to every server, replacing the ones a server
   detected itself even when it is set to keep its own. The file is read again as a job. The entry then reads **Keep the
-  server's markers for this file**, which goes back to each server's setting. Markers already sent stay until the server
-  detects its own again.
+  server's markers for this file**, which goes back to each server's setting. Neither switch removes markers this app
+  already wrote: they stay until the server detects its own again, or a job replaces them.
 - **Remove Plex's markers** (one entry per Plex server showing markers it made itself, named after the server)
   deletes those markers from Plex's database and reads the file again. Markers this app sent stay. It needs Plex database writes confirmed on **Servers** and
   a Plex database node on version 1.2.3 or newer when Plex runs on another machine. Plex may detect its own again the next
@@ -517,7 +517,7 @@ thumbnails, loudness, voice activity or Intro & Credits. There is one card per s
   (previews, loudness, voice activity or Intro & Credits) for exactly those files. Past 1,000 files, the job covers the whole library.
   Chapters starts preview jobs for exactly those files, and existing previews are skipped.
 
-Checking only reads. It never changes your servers or files. **Check now** runs it, and it runs every night at 03:00. After
+Checking only reads. It never changes your servers or files. **Check again** runs it, and it runs every night at 03:00. After
 the nightly check, a Plex library with up to 500 files still missing previews or chapter thumbnails gets one low-priority
 job for exactly those files (for example, chapter thumbnails Plex dropped when it re-read an upgraded file). A library with
 more is left to your own scan or schedule.
@@ -1045,7 +1045,7 @@ written for that marker type. [Skip intro and credits](skip-intro-credits.md) ex
 ### Turning it on
 
 Detection settings are shared by every server and live in **Settings → Intro & Credits**. What each server receives is set
-per server, in **Servers → (server) → Edit → Processing → Intro & Credits → Send intro & credits markers to this server**. A
+per server, in **Servers → (server) → Edit → Processing → Intro & Credits → Send Intro & Credits markers to this server**. A
 server is off by default, even after you set up the shared settings.
 
 Once the switch is on, that server's **Libraries** tab gets an **Intro & Credits** column beside **Previews**. Switch on the
@@ -1677,7 +1677,7 @@ The first table covers what that check and Settings can report. The second cover
 | What you see | What it means and what to do |
 |---|---|
 | Green badges and no warning banner | Everything needed to write markers checks out. Turn the server switch on if you haven't. |
-| No status block, only the off switch ("Intro & Credits is off for this server") | Turn on "Send intro & credits markers to this server". |
+| No status block, only the off switch ("Intro & Credits is off for this server") | Turn on "Send Intro & Credits markers to this server". |
 | Plex: "Confirm the Plex database write to turn this on" | Writing needs a one-time confirmation per Plex server. Read the dialog and click "Enable for Plex". |
 | Plex: amber banner "Can't reach Plex to confirm Plex Pass, so markers wait until Plex answers" | Plex is probably restarting or updating. Affected files show **Waiting** and are retried. |
 | Plex: red **Not active** next to **Plex Pass** | Plex hides all markers without Plex Pass, even ones already in its database. Add Plex Pass to this Plex server. |

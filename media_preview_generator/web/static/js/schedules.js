@@ -410,6 +410,11 @@ function _renderScheduleSummary() {
         '<i class="bi bi-play-fill me-1" aria-hidden="true"></i>Run now</button>';
 }
 
+// A schedule row's tag for one job type. Names and icons come from JOB_KINDS (app.js).
+function _kindChipHtml(kind, icon, label) {
+    return '<span class="ov-task schedule-kind-badge" data-kind="' + kind + '"><i class="bi ' + icon + '" aria-hidden="true"></i>' + escapeHtml(label) + '</span>';
+}
+
 // 0.25 -> "last 15 minutes", 1 -> "last 1 hour", 72 -> "last 3 days".
 function _lookbackLabel(hours) {
     const minutes = Math.round(hours * 60);
@@ -472,7 +477,7 @@ function updateScheduleList() {
         const schedPriTitle = priIsDefault ? SCHEDULE_DEFAULT_PRIORITY_HINT : '';
         const kindChips = kinds.map(kind => {
             const spec = JOB_KINDS[kind];
-            return spec ? '<span class="ov-task schedule-kind-badge" data-kind="' + kind + '"><i class="bi ' + spec.icon + '" aria-hidden="true"></i>' + escapeHtml(spec.label) + '</span>' : '';
+            return spec ? _kindChipHtml(kind, spec.icon, spec.label) : '';
         }).join('');
         const filesText = isRecentlyAdded ? 'Recently added, ' + _lookbackLabel(cfg.lookback_hours || 1) : 'Whole library';
         const typeBadge = '<div class="sched-kinds">' + kindChips + '</div>';
@@ -780,8 +785,8 @@ function _builtinJobRow(job) {
         : '<span class="next off">-</span>';
 
     const kindChip = isHealth
-        ? '<span class="ov-task schedule-kind-badge" data-kind="previews"><i class="bi bi-heart-pulse" aria-hidden="true"></i>Library Health</span>'
-        : '<span class="ov-task schedule-kind-badge" data-kind="intro_credits"><i class="bi bi-skip-forward-btn" aria-hidden="true"></i>Intro &amp; Credits</span>';
+        ? _kindChipHtml('previews', 'bi-heart-pulse', 'Library Health')
+        : _kindChipHtml('intro_credits', JOB_KINDS.intro_credits.icon, JOB_KINDS.intro_credits.label);
     const librarySub = isHealth ? 'Counts work left' : 'Restores markers';
     let scheduleSub;
     if (!isHealth) {
@@ -861,7 +866,7 @@ async function toggleBuiltinJob(jobId, enabled) {
 }
 
 const _BUILTIN_OFF_HINTS = {
-    library_health: 'Off: counts stay from the last run until you press Check now.',
+    library_health: 'Off: counts stay from the last run until you press Check again.',
     check_servers: 'Off: markers a server drops stay missing until you run Check servers yourself.',
 };
 
@@ -890,6 +895,7 @@ function showBuiltinJobModal(jobId) {
     document.getElementById('builtinJobCheckServersSection').hidden = isHealth;
     if (isHealth) {
         document.getElementById('builtinJobCatchUp').checked = !!job.catch_up;
+        document.getElementById('builtinJobCatchUpMax').textContent = job.catch_up_max_files;
     }
     document.getElementById('builtinJobEnabled').checked = !!job.enabled;
     _updateBuiltinOffHint();

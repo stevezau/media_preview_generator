@@ -148,7 +148,7 @@ class NodesApi:
         self.suggest_answer: dict = {"path_mappings": [], "media_setup": {"servers": 1, "libraries": 1}}
         # Make "list", "probe" or "health" answer with this status and body instead.
         self.failures: dict[str, tuple[int, dict]] = {}
-        # Check now: how many list reads after it still say the nodes are being checked; the next shows what changed.
+        # Check again: how many list reads after it still say the nodes are being checked; the next shows what changed.
         self.check_reads = 0
         self.after_check: dict[str, dict] = {}
         self._checking = 0
@@ -546,7 +546,7 @@ class TestNodeList:
         expect(button).to_have_text("Checking…")
         expect(button).to_be_disabled()
         expect(authed_page.locator("#node-n-old .nd-status .pill:not(.nd-to-fix)")).not_to_have_text("✓ Ready")
-        expect(button).to_have_text("Check now", timeout=10000)
+        expect(button).to_have_text("Check again", timeout=10000)
         expect(button).to_be_enabled()
         expect(authed_page.locator("#node-n-old .nd-status .pill:not(.nd-to-fix)")).to_have_text("✓ Ready")
         assert [path for method, path, _ in api.calls if method == "POST"] == ["/nodes/check"]
@@ -570,7 +570,7 @@ class TestNodeList:
         authed_page.keyboard.press("Enter")
 
         expect(button).to_have_text("Checking…")
-        expect(button).to_have_text("Check now", timeout=10000)
+        expect(button).to_have_text("Check again", timeout=10000)
         expect(button).to_be_focused()
 
     def test_check_now_says_how_often_nodes_are_checked_without_it(self, authed_page: Page, app_url: str) -> None:
@@ -735,7 +735,7 @@ class TestThisAppRow:
         api = _open_nodes(authed_page, app_url, _four_nodes())
         row = authed_page.locator(".nd-this-app")
         expect(row.locator("button")).to_have_count(0)
-        for name in ("Check now", "Edit", "Remove", "Open", "Fix", "Setup Health"):
+        for name in ("Check again", "Edit", "Remove", "Open", "Fix", "Setup Health"):
             expect(row.get_by_text(name, exact=True)).to_have_count(0)
         assert row.get_attribute("id") is None and row.get_attribute("data-id") is None
         link = row.get_by_role("link", name="Workers settings for this app")

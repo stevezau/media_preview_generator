@@ -29,9 +29,21 @@ def test_padding_words_are_flagged(tmp_path: Path) -> None:
     assert _check(tmp_path, "page.md", "It works out of the box.\n") == ["1: padding word 'out of the box'"]
 
 
-def test_the_british_spelling_of_analyze_is_flagged(tmp_path: Path) -> None:
-    text = "Plex analysed it.\nTwo analyses ran.\nAnalyze it.\n"
-    assert _check(tmp_path, "page.md", text) == ["1: 'analysed' is spelled with a z (analyze)"]
+@pytest.mark.parametrize(
+    ("text", "flagged"),
+    [
+        ("Plex analyzes files. Both analyses ran.", 1),
+        ("Analyzing now, then it is analyzed.", 2),
+        ("The `analyzed` key.", 0),
+        ("The value not_analyzed stays.", 0),
+    ],
+)
+def test_american_spelling_of_analyze_is_flagged(tmp_path: Path, text: str, flagged: int) -> None:
+    assert len(_check(tmp_path, "page.md", text)) == flagged
+
+
+def test_plex_own_analyze_label_is_left_alone(tmp_path: Path) -> None:
+    assert _check(tmp_path, "page.md", "Click Analyze in Plex.\n") == []
 
 
 @pytest.mark.parametrize(

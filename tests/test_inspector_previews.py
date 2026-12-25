@@ -471,7 +471,7 @@ class TestPlex:
 @pytest.mark.real_plex_server
 class TestAStoppedServer:
     """A real client whose requests are refused: the row says the server couldn't be reached, not that the file isn't
-    listed or analyzed."""
+    listed or analysed."""
 
     @staticmethod
     def _stopped(server_type, output):

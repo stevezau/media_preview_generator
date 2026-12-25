@@ -53,7 +53,7 @@
                     <div class="sm-host" id="editServerHostLine"></div>
                 </div>
                 <div class="sm-enabled form-check form-switch mb-0">
-                    <span class="sm-paused" id="editServerPausedNote">Off: no webhooks, scans or jobs</span>
+                    <span id="editServerPausedNote">Off: no webhooks, scans or jobs</span>
                     <label class="form-check-label sm-enabled-label" for="editServerEnabled">Enabled</label>
                     <input type="checkbox" role="switch" id="editServerEnabled" class="form-check-input">
                     <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Turn off to pause this server without deleting it." aria-label="About server enabled"><i class="bi bi-info-circle"></i></button>
@@ -202,7 +202,7 @@
                                     <div class="valid-feedback small">Valid Jellyfin config folder</div>
                                 </div>
                                 <div class="sm-warnline" id="editJellyfinOffMediaWarning">
-                                    <i class="bi bi-exclamation-triangle-fill"></i><span>Previews are written to Jellyfin's config folder. This needs the Media Preview Bridge plugin, and the folder mounted read-write (:rw). In Jellyfin, "Save trickplay with media" must be off. The <strong>Setup Health</strong> tab checks all three.</span>
+                                    <i class="bi bi-exclamation-triangle-fill"></i><span>Previews are written to Jellyfin's config folder. This needs the Media Preview Bridge plugin, and the folder mounted read-write (:rw). In Jellyfin, "Save trickplay images next to media" must be off. The <strong>Setup Health</strong> tab checks all three.</span>
                                 </div>
                             </div>
                         </section>
@@ -482,8 +482,8 @@
                         </p>
                         <table class="table table-sm sm-tbl sm-tbl-stack" id="editExcludePathsTable">
                             <thead><tr>
-                                <th>Value</th>
-                                <th class="sm-col-type">Type
+                                <th>Path or pattern</th>
+                                <th class="sm-col-type">Match type
                                     <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="A path prefix skips everything under a folder. A regex matches the full file path." data-explain-title="Exclude paths" data-explain-template="infoExcludeTypeTpl"><i class="bi bi-info-circle"></i></button>
                                 </th>
                                 <th class="sm-col-x"><span class="visually-hidden">Remove</span></th>
@@ -694,7 +694,7 @@
                                         <input type="radio" class="btn-check" name="markersPlexRedetect" id="markersRedetectRestore" value="restore" autocomplete="off">
                                         <label class="btn" for="markersRedetectRestore">Use this app's markers</label>
                                         <input type="radio" class="btn-check" name="markersPlexRedetect" id="markersRedetectKeep" value="keep_plex" autocomplete="off">
-                                        <label class="btn" for="markersRedetectKeep">Keep Plex's markers</label>
+                                        <label class="btn" for="markersRedetectKeep">Keep Plex's</label>
                                     </div>
                                 </div>
 
@@ -707,7 +707,7 @@
                                         <input type="radio" class="btn-check" name="markersEmbyRedetect" id="markersEmbyRedetectRestore" value="restore" autocomplete="off">
                                         <label class="btn" for="markersEmbyRedetectRestore">Use this app's markers</label>
                                         <input type="radio" class="btn-check" name="markersEmbyRedetect" id="markersEmbyRedetectKeep" value="keep_emby" autocomplete="off">
-                                        <label class="btn" for="markersEmbyRedetectKeep">Keep Emby's markers</label>
+                                        <label class="btn" for="markersEmbyRedetectKeep">Keep Emby's</label>
                                     </div>
                                 </div>
                             </div></div>
@@ -798,7 +798,7 @@
                     <li><span id="markersPlexConfirmSameMachineText">This app must run on the same machine as Plex.</span> <span id="markersPlexConfirmLocal"></span>
                         <div class="text-muted" id="markersPlexConfirmSameMachineHint">Map Plex's config folder into both containers from the identical host path (on unRAID, don't mix /mnt/user and /mnt/cache).</div>
                     </li>
-                    <li>If Plex detects markers on an item itself, it can replace this app's. The next job that checks the file writes them again, unless you choose Keep Plex's markers.</li>
+                    <li>If Plex detects markers on an item itself, it can replace this app's. The next job that checks the file writes them again, unless you choose Keep Plex's.</li>
                     <li>Viewers need Plex Pass (or Plex Home) to see skip buttons.</li>
                 </ul>
             </div>
@@ -873,12 +873,12 @@
 <template id="infoPlexOwnMarkersTpl">
     <p>Plex can have intro and credits markers of its own, from its detection (for example Analyze on an item).</p>
     <p><strong>Use this app's markers</strong> writes this app's markers over Plex's. If Plex's detection replaces them later, the next Intro &amp; Credits job that checks the file writes them again.</p>
-    <p><strong>Keep Plex's markers</strong> leaves Plex's markers alone and writes this app's only for types Plex has none of. Plex's stay until you switch to Use this app's markers or Plex removes them.</p>
+    <p><strong>Keep Plex's</strong> leaves Plex's markers alone and writes this app's only for types Plex has none of. Plex's stay until you switch to Use this app's markers or Plex removes them.</p>
 </template>
 <template id="infoEmbyOwnMarkersTpl">
     <p>Emby can have intro and credits markers of its own, from its intro detection (Emby Premiere) or another plugin.</p>
     <p><strong>Use this app's markers</strong> writes this app's markers over Emby's. If Emby's detection replaces them later, the next Intro &amp; Credits job that checks the file writes them again.</p>
-    <p><strong>Keep Emby's markers</strong> leaves Emby's markers alone and writes this app's only for types Emby has none of. Emby's stay until you switch to Use this app's markers or Emby removes them.</p>
+    <p><strong>Keep Emby's</strong> leaves Emby's markers alone and writes this app's only for types Emby has none of. Emby's stay until you switch to Use this app's markers or Emby removes them.</p>
 </template>
 <template id="infoEditPlexDatabaseTpl">
     <p>Intro &amp; Credits, chapter thumbnails, loudness analysis, voice activity and Library Health read or write Plex's own database. It has to be on a local disk of the machine Plex runs on.</p>
@@ -917,6 +917,7 @@
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/plex-auth.js') }}"></script>
 <script src="{{ url_for('static', filename='js/plex_webhook_panel.js') }}"></script>
+<script src="{{ url_for('static', filename='js/path_rows.js') }}"></script>
 <script src="{{ url_for('static', filename='js/servers.js') }}"></script>
 <script src="{{ url_for('static', filename='js/server_feature_tabs.js') }}"></script>
 <script src="{{ url_for('static', filename='js/markers_server_tab.js') }}"></script>

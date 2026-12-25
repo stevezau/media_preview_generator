@@ -25,8 +25,8 @@ def test_resume_restores_vendor_paths_and_updates_only_that_server(wizard_page, 
     expect(wizard_page.locator("#setupResumeNotice")).to_contain_text("Home " + vendor.title())
     expect(wizard_page.locator("#step3PlexConfigSection")).to_be_hidden()
     expect(wizard_page.locator("#setupProgressCurrent")).to_have_text("Step 2 of 4 · Paths")
-    expect(wizard_page.locator(".path-mapping-local")).to_have_value("/media")
-    expect(wizard_page.locator(".exclude-path-value")).to_have_value("/media/trailers")
+    expect(wizard_page.locator(".pm-local")).to_have_value("/media")
+    expect(wizard_page.locator(".ep-value")).to_have_value("/media/trailers")
     wizard_page.locator("#step3Next").click()
     expect(wizard_page.locator('[data-step="4"].setup-step')).to_be_visible()
     assert updates[0]["path_mappings"][0]["local_prefix"] == "/media"
@@ -36,7 +36,7 @@ def test_resume_restores_vendor_paths_and_updates_only_that_server(wizard_page, 
     wizard_page.reload()
     expect(wizard_page.locator('[data-step="4"].setup-step')).to_be_visible()
     wizard_page.locator("#step4Back").click()
-    expect(wizard_page.locator(".path-mapping-local")).to_have_value("/media")
+    expect(wizard_page.locator(".pm-local")).to_have_value("/media")
 
 
 def test_missing_resume_server_stays_at_safe_vendor_picker(wizard_page, app_url_wizard):
@@ -66,7 +66,7 @@ def test_real_file_preview_uses_draft_mapping_and_reports_error(wizard_page, app
 
     wizard_page.route("**/api/setup/preview-file-path", preview)
     wizard_page.goto(app_url_wizard + "/setup")
-    wizard_page.locator(".path-mapping-local").fill("/draft")
+    wizard_page.locator(".pm-local").fill("/draft")
     wizard_page.locator("#setupSamplePath").fill("/server/Movie.mkv")
     wizard_page.locator("#setupCheckFile").click()
     expect(wizard_page.locator("#setupPathPreviewResult")).to_contain_text("File found and readable")
@@ -244,8 +244,8 @@ def test_failed_emby_paths_do_not_disable_new_plex_paths(wizard_page, app_url_wi
     expect(wizard_page.locator("#step3PlexConfigSection")).to_be_visible()
     expect(wizard_page.locator("#step3Next")).to_be_enabled()
     wizard_page.locator("#setupAdvancedDetails").evaluate("el => el.open = true")
-    wizard_page.locator(".path-mapping-plex").fill("/plex-movies")
-    wizard_page.locator(".path-mapping-local").fill("/only-plex")
+    wizard_page.locator(".pm-remote").fill("/plex-movies")
+    wizard_page.locator(".pm-local").fill("/only-plex")
     wizard_page.locator("#step3Next").click()
     expect(wizard_page.locator('[data-step="4"].setup-step')).to_be_visible()
     assert saved_settings[-1]["path_mappings"][0]["local_prefix"] == "/only-plex"

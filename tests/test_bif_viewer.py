@@ -766,25 +766,25 @@ class TestMultiServerBifSearch:
         assert "Allowed" in titles
 
     def test_plex_search_unanalyzed_item_marks_no_preview(self, client, app, tmp_path):
-        """Without a MediaPart hash there is no preview path, and a note says Plex hasn't analyzed the item."""
+        """Without a MediaPart hash there is no preview path, and a note says Plex hasn't analysed the item."""
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.servers.plex import PlexServer
 
         _configure_plex_server(str(tmp_path / "plex"))
-        item = MediaItem(id="999", library_id="1", title="Unanalyzed", remote_path="/data/x.mkv")
+        item = MediaItem(id="999", library_id="1", title="Unanalysed", remote_path="/data/x.mkv")
 
         with (
             patch.object(PlexServer, "search_items", return_value=[item]),
             patch("requests.get", side_effect=_tree_get()),
         ):
-            resp = client.get("/api/bif/servers/plex-1/search?q=Unanalyzed", headers=_api_headers())
+            resp = client.get("/api/bif/servers/plex-1/search?q=Unanalysed", headers=_api_headers())
 
         assert resp.status_code == 200
         results = resp.get_json()["results"]
         assert len(results) == 1
         assert results[0]["preview_path"] == ""
         assert results[0]["preview_exists"] is False
-        assert "note" in results[0] and "analyzed" in results[0]["note"].lower()
+        assert "note" in results[0] and "analysed" in results[0]["note"].lower()
 
     def test_plex_multi_version_yields_one_row_per_mediapart(self, client, app, tmp_path):
         """Each version of an item is its own row, with its own preview path and media file."""

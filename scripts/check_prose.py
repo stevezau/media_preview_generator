@@ -4,9 +4,9 @@ Usage: python scripts/check_prose.py [paths...]   (no paths: the default set bel
 
 Covers the README and other repo pages, the docs site, the Docker Hub and Unraid text, the app's templates and
 JS, and Python string literals (docstrings and comments excluded). Catches only what a regex can: dashes used as
-punctuation, a short list of padding words, the British spelling of "analyze" (the app and Plex say "Analyze";
-"analyses" is left alone, being also the plural noun) and a word typed twice. The rest of `.claude/rules/writing.md`
-needs a reader.
+punctuation, a short list of padding words, the American spellings "analyzed" and
+"analyzing" (Plex's own "Analyze" labels stay as Plex writes them) and a word typed twice. The rest of
+`.claude/rules/writing.md` needs a reader.
 
 A line containing `prose-ok` is skipped: use it only for strings code must keep matching, such as a reason
 stored by an older version.
@@ -61,7 +61,8 @@ PADDING = re.compile(
     r"|under the hood|out of the box)\b",
     re.IGNORECASE,
 )
-SPELLING = re.compile(r"\b(?:un)?analys(?:e|ed|er|ers|ing)\b", re.IGNORECASE)
+# The app and docs spell it the British way. "Analyze" alone passes: it is what Plex calls its own button and task.
+SPELLING = re.compile(r"\b(?:un)?analyz(?:ed|es|er|ers|ing)\b", re.IGNORECASE)
 # "on on": one literal space, and nothing around the pair that makes it markup or code ("btn btn--primary",
 # blanked Markdown code), which a plain \b(\w+)\s+\1\b reports by the thousand.
 DOUBLED = re.compile(r"(?<![\w\-.$/#])([A-Za-z]{2,}) \1(?![\w\-(=:/])", re.IGNORECASE)
@@ -153,8 +154,10 @@ def check(path: Path) -> list[str]:
             problems.append(f"{number}: dash used as punctuation")
         for match in PADDING.finditer(line):
             problems.append(f"{number}: padding word '{match.group()}'")
-        for match in SPELLING.finditer(line):
-            problems.append(f"{number}: '{match.group()}' is spelled with a z (analyze)")
+        # A Python string that is only the word is a stored key, not a sentence.
+        spelled = re.sub(r"""(['"])analyzed\1""", "", line) if path.suffix == ".py" else line
+        for match in SPELLING.finditer(spelled):
+            problems.append(f"{number}: American spelling '{match.group()}', write 'analys...'")
         for match in DOUBLED.finditer(line):
             problems.append(f"{number}: doubled word '{match.group()}'")
     return problems

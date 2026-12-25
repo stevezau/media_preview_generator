@@ -2672,7 +2672,7 @@ class TestSummariseResults:
 
     def test_skipped_not_indexed_phrasing(self):
         """The message points at the media server's own scan and analysis, not at "indexing": Plex may already know the
-        file and only not have analyzed it."""
+        file and only not have analysed it."""
         from media_preview_generator.processing.multi_server import _summarise_results
 
         results = [self._result(PublisherStatus.SKIPPED_NOT_IN_LIBRARY)]

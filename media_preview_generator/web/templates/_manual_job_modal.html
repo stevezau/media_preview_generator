@@ -92,31 +92,7 @@
                     </section>
                     <section class="ov-sec">
                         <div class="ov-sec-h"><span class="ov-n" aria-hidden="true"></span>Options</div>
-                        <div class="ov-fld" id="manualProcessingModeGroup">
-                            <div class="ov-lbl" id="manualProcessingModeLabel">Processing mode
-                                <button type="button" class="info-icon" data-bs-toggle="tooltip" title="About processing mode" data-explain-title="Processing mode" data-explain-template="infoJobProcessingModeTpl" aria-label="About processing mode"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
-                            </div>
-                            <div class="ov-seg" role="radiogroup" aria-labelledby="manualProcessingModeLabel">
-                                <span class="ov-seg-opt"><input type="radio" name="manualProcessingMode" id="manualMissingOnly" value="missing" checked><label for="manualMissingOnly"><i class="bi bi-funnel" aria-hidden="true"></i>Missing only</label></span>
-                                <span class="ov-seg-opt" data-warn><input type="radio" name="manualProcessingMode" id="manualForceRegenerate" value="regenerate"><label for="manualForceRegenerate"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>Regenerate all</label></span>
-                            </div>
-                            <div class="ov-hint" id="manualProcessingModeHint">Skips files that already have a preview.</div>
-                        </div>
-                        <div class="ov-fld" id="manualMarkersForceGroup" hidden>
-                            <label class="ov-switch" for="manualMarkersForce">
-                                <input type="checkbox" id="manualMarkersForce"><span class="ov-track" aria-hidden="true"></span>Check files again
-                                <button type="button" class="info-icon" data-bs-toggle="tooltip" title="Detects the selected files again, including files already checked." aria-label="About checking files again"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
-                            </label>
-                            <div class="ov-hint">Off skips files already checked.</div>
-                        </div>
-                        <div class="ov-fld">
-                            <label for="manualPriority" class="ov-lbl">Priority <button type="button" class="info-icon" data-bs-toggle="tooltip" title="Which pending job runs first: High, then Normal, then Low." data-explain-title="Priority" data-explain-template="infoJobPriorityTpl" aria-label="About priority"><i class="bi bi-info-circle" aria-hidden="true"></i></button></label>
-                            <select class="form-select ov-seg-select" id="manualPriority">
-                                <option value="1">High</option>
-                                <option value="2" selected>Normal</option>
-                                <option value="3">Low</option>
-                            </select>
-                        </div>
+                        {% with prefix='manual' %}{% include '_job_mode_fields.html' %}{% include '_job_priority.html' %}{% endwith %}
                         <p class="ov-err ov-err-box" id="manualSubmissionError" role="alert"></p>
                     </section>
                 </form>

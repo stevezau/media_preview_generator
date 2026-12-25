@@ -18,7 +18,7 @@ Plex and Emby can have markers of their own. With **Use this app's markers**, th
 
 ## Set up and check the first result
 
-1. [Install Media Preview Generator](getting-started.md) and connect your server. In **Servers**, edit the server, then open **Processing → Intro & Credits** and turn on **Send intro & credits markers to this server**. Complete that server's database-write confirmation or plugin setup before starting work. If Plex runs on another machine, first set up a [Plex database node](remote-nodes.md) there.
+1. [Install Media Preview Generator](getting-started.md) and connect your server. In **Servers**, edit the server, then open **Processing → Intro & Credits** and turn on **Send Intro & Credits markers to this server**. Complete that server's database-write confirmation or plugin setup before starting work. If Plex runs on another machine, first set up a [Plex database node](remote-nodes.md) there.
 2. Choose the libraries in the same server's **Libraries** tab. The **Intro & Credits** and **Previews** selections are independent. Use **Setup Health** to check the server's requirements.
 3. Review detection sources under **Settings → Intro & Credits**, then start an Intro & Credits job for the libraries you chose ([full guide](guides.md#intro--credits)).
 4. Open **Tools → Inspector** and inspect a known episode or movie. Compare the detected positions with the video and each server's published result. Adjust or lock a marker when needed. A file with an uncertain result has no skip button.
@@ -41,7 +41,7 @@ When the sources can't settle an intro or credits, it writes nothing. You can st
   Intro & Credits. They run as workers become free.
 - Start an Intro & Credits job for the libraries you choose, or put one on a schedule.
 - It runs on any [worker group](guides.md#worker-groups-and-availability) that allows Intro & Credits, in the same job queue and with the same priorities as previews.
-- Each server has its own **Send intro & credits markers to this server** switch ([turning it on](guides.md#turning-it-on)), and an **Intro & Credits** column on its Libraries tab.
+- Each server has its own **Send Intro & Credits markers to this server** switch ([turning it on](guides.md#turning-it-on)), and an **Intro & Credits** column on its Libraries tab.
 
 After an upgrade improves detection, older results are kept unless you choose to redo them. See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)
 

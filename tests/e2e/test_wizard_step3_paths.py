@@ -114,15 +114,15 @@ class TestPathMappingRows:
         # empty row. Wait for that to render before counting.
         # Mappings live under the collapsed "Advanced" section when none are saved.
         wizard_page.locator("#setupAdvancedDetails > summary").click()
-        first_row = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row").first
+        first_row = wizard_page.locator("#setupPathMappingsContainer .pm-row").first
         expect(first_row).to_be_visible(timeout=2000)
-        rows_before = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row").count()
+        rows_before = wizard_page.locator("#setupPathMappingsContainer .pm-row").count()
         wizard_page.locator("#setupAddPathMappingBtn").click()
-        rows_after = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row").count()
+        rows_after = wizard_page.locator("#setupPathMappingsContainer .pm-row").count()
         assert rows_after == rows_before + 1
         # Newest row has the browse button + feedback divs.
-        last_row = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row").last
-        expect(last_row.locator(".path-mapping-browse")).to_be_visible()
+        last_row = wizard_page.locator("#setupPathMappingsContainer .pm-row").last
+        expect(last_row.locator(".pm-browse")).to_be_visible()
         expect(last_row.locator(".invalid-feedback")).to_be_attached()
         expect(last_row.locator(".valid-feedback")).to_be_attached()
 
@@ -136,17 +136,46 @@ class TestPathMappingRows:
         )
         saved = capture_settings_save(wizard_page)
         drive_wizard_to(wizard_page, app_url_wizard, 3)
-        rows = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row")
-        expect(rows.locator(".path-mapping-plex")).to_have_value("/a")
+        rows = wizard_page.locator("#setupPathMappingsContainer .pm-row")
+        advanced = wizard_page.locator("#setupAdvancedDetails")
+        if advanced.get_attribute("open") is None:
+            advanced.locator("summary").first.click()
+        expect(rows.first.get_by_label("Path on the server")).to_have_value("/a")
 
-        rows.locator(".path-mapping-remove").click()
+        rows.first.get_by_role("button", name="Remove mapping").click()
 
         expect(rows).to_have_count(1)
-        expect(rows.locator(".path-mapping-plex")).to_have_value("")
+        expect(rows.first.get_by_label("Path on the server")).to_have_value("")
         wizard_page.locator("#wizardPlexConfigFolder").fill("/plex")
         wizard_page.locator("#step3Next").click()
         expect(wizard_page.locator('[data-step="4"].setup-step')).to_be_visible()
         assert saved[-1]["path_mappings"] == []
+
+    def test_half_filled_row_is_marked_and_saved_as_typed(self, wizard_page: Page, app_url_wizard: str) -> None:
+        saves = mock_wizard(wizard_page).settings_saved
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        wizard_page.locator("#setupAdvancedDetails > summary").click()
+        row = wizard_page.locator("#setupPathMappingsContainer .pm-row").first
+        expect(row.locator(".pm-half")).to_be_hidden()
+
+        row.get_by_label("Path on the server").fill("/data")
+
+        expect(row.locator(".pm-half")).to_be_visible()
+        with wizard_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+            wizard_page.locator("#step3Next").click()
+        assert [(m["remote_prefix"], m["local_prefix"]) for m in saves[-1]["path_mappings"]] == [("/data", "")]
+
+    def test_removing_the_only_mapping_row_leaves_a_blank_one(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        wizard_page.locator("#setupAdvancedDetails > summary").click()
+        rows = wizard_page.locator("#setupPathMappingsContainer .pm-row")
+        rows.first.get_by_label("Path on the server").fill("/data")
+
+        rows.first.get_by_role("button", name="Remove mapping").click()
+
+        expect(rows).to_have_count(1)
+        expect(rows.first.get_by_label("Path on the server")).to_have_value("")
 
     def test_local_path_invalid_paints_red(self, wizard_page: Page, app_url_wizard: str) -> None:
         mock_wizard(wizard_page)
@@ -154,9 +183,9 @@ class TestPathMappingRows:
         drive_wizard_to(wizard_page, app_url_wizard, 3)
 
         wizard_page.locator("#setupAdvancedDetails > summary").click()
-        local_input = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row .path-mapping-local").first
+        local_input = wizard_page.locator("#setupPathMappingsContainer .pm-row .pm-local").first
         local_input.fill("/nope/not/here")
-        expect(local_input).to_have_class("form-control form-control-sm path-mapping-local is-invalid")
+        expect(local_input).to_have_class("form-control form-control-sm pm-local is-invalid")
 
 
 @pytest.mark.e2e
@@ -196,7 +225,7 @@ class TestPathMappingPrefixKeys:
         wizard_page.route("**/api/settings", settings_handler)
         drive_wizard_to(wizard_page, app_url_wizard, 3)
 
-        remote_input = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row .path-mapping-plex").first
+        remote_input = wizard_page.locator("#setupPathMappingsContainer .pm-row .pm-remote").first
         expect(remote_input).to_have_value("/media/current", timeout=5000)
 
         remote_input.fill("/media/edited")

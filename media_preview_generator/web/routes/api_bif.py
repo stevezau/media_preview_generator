@@ -770,7 +770,7 @@ def _resolve_previews_for_item(item, server_cfg, server=None) -> list[dict]:
                 preview_kind="bif",
                 preview_path="",
                 preview_exists=False,
-                note="Plex hasn't analyzed this item yet: no bundle hash returned.",
+                note="Plex hasn't analysed this item yet: no bundle hash returned.",
             )
             return [row]
 

@@ -53,6 +53,23 @@ def dashboard_page(authed_page: Page, app_url: str) -> Page:
 
 
 @pytest.mark.e2e
+def test_enter_pressed_twice_on_add_schedule_leaves_no_backdrop(authed_page: Page, app_url: str) -> None:
+    authed_page.goto(f"{app_url}/automation#schedules")
+    authed_page.get_by_role("button", name="Add schedule").focus()
+    authed_page.keyboard.press("Enter")
+    authed_page.keyboard.press("Enter")
+    dialog = authed_page.locator("#newScheduleModal")
+    expect(dialog).to_be_visible()
+    # Fully open before closing: Bootstrap ignores a close while the dialog is still fading in.
+    expect(dialog).to_have_css("opacity", "1")
+
+    dialog.locator(".btn-close").click()
+
+    expect(dialog).to_be_hidden()
+    expect(authed_page.locator(".modal-backdrop")).to_have_count(0)
+
+
+@pytest.mark.e2e
 class TestManualTriggerModal:
     def test_manual_trigger_modal_opens(self, dashboard_page: Page) -> None:
         dashboard_page.get_by_role("button", name="Process a file or folder").click()

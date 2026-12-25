@@ -71,6 +71,7 @@ class TestLibraryPicker:
         expect(wizard_page.locator("#libraryLoading")).to_be_hidden()
         expect(wizard_page.locator("#libraryGrid .alert-danger")).to_have_count(0)
         expect(wizard_page.locator(".library-card")).to_have_count(0)
+        expect(wizard_page.locator("#libraryGrid")).to_contain_text("Plex returned no movie, TV or photo libraries")
         expect(wizard_page.locator("#step2Next")).to_be_disabled()
 
     def test_a_failed_library_list_says_why_and_keeps_next_disabled(

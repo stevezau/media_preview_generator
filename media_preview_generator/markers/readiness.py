@@ -198,7 +198,7 @@ DETECTION_TOOLTIP = (
     "Plex finds markers itself only in libraries where its server setting and the library's own setting are both on."
 )
 DETECTION_EXPLANATION = (
-    "<p>When Plex analyzes a file again, its own detection replaces every marker on it, this app's included. The next "
+    "<p>When Plex analyses a file again, its own detection replaces every marker on it, this app's included. The next "
     "Intro &amp; Credits job puts this app's back, but the file shows Plex's times until then. This check looks at Plex's "
     "server-wide <em>Generate intro video markers</em> and <em>Generate credits video markers</em> settings (Plex "
     "settings → Library). Only TV libraries have intro detection.</p>"

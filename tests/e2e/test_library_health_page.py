@@ -339,7 +339,7 @@ class TestLibraryHealthPage:
         modal.get_by_role("button", name="Start", exact=True).click()
 
         expect(authed_page.locator("#toastNotification")).to_contain_text(
-            "Nothing left to do. Run Check now to refresh."
+            "Nothing left to do. Run Check again to refresh."
         )
         assert posts == []
 

@@ -816,6 +816,15 @@ class TestBuiltinJobsCard:
         authed_page.locator('tr[data-builtin-id="library_health"] button[title="Edit"]').click()
         expect(authed_page.locator("#builtinJobCatchUp")).to_be_visible(timeout=3000)
 
+    def test_the_catch_up_hint_names_the_limit_the_server_sends(self, authed_page: Page, app_url: str) -> None:
+        self._open(authed_page, app_url)
+        # Not the shipped limit, so a number typed into the page would fail here.
+        authed_page.evaluate("() => { _builtinJobs.find(j => j.id === 'library_health').catch_up_max_files = 37; }")
+
+        authed_page.locator('tr[data-builtin-id="library_health"] button[title="Edit"]').click()
+
+        expect(authed_page.locator("#builtinJobCatchUpSection .ov-hint")).to_contain_text("37 files or fewer")
+
     @pytest.mark.parametrize("job_id", ["library_health", "check_servers"])
     def test_the_dialog_enable_switch_saves_and_shows_the_off_hint(
         self, authed_page: Page, app_url: str, job_id: str

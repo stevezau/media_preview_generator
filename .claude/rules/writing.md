@@ -84,6 +84,8 @@ The test for every sentence: does the reader need it to decide or do something? 
 - **frame cache**: reusing extracted frames across servers.
 - **Pending**: a job waiting to start. Not queued, waiting.
 - **Check again**: every re-check button.
+- **Re-detect**: read a file's markers again.
+- **Retry**: run a failed job again.
 - Docs links in the app point to mediapreviewgenerator.dev.
 
 ## Release notes

@@ -907,7 +907,7 @@ def _add_loudness_routes(bp: Blueprint, role: PlexDbRole) -> None:
                     loudness, args["item_id"], deadline=deadline, expected=args["expected"], skipped=args["skipped"]
                 )
                 logger.info(
-                    "loudness: item {}: {}", args["item_id"], "marked analyzed" if result["marked"] else "not marked"
+                    "loudness: item {}: {}", args["item_id"], "marked analysed" if result["marked"] else "not marked"
                 )
         except PublishError as exc:
             return _refused(exc)

@@ -89,9 +89,9 @@ _LOUDNESS = _Kind(
     library_action="set_plex_loudness_library_off",
     label_off="Plex's own loudness analysis is off",
     label_off_in_libraries="Plex's own loudness analysis is off in this app's libraries",
-    label_on="Plex also analyzes loudness",
+    label_on="Plex also analyses loudness",
     reason_in_films_and_tv=(
-        "Plex also analyzes loudness on its own schedule in Films, TV, repeating this app's work on the "
+        "Plex also analyses loudness on its own schedule in Films, TV, repeating this app's work on the "
         "Plex machine's CPU."
     ),
     never_body_terms=("music", "unselected", "Existing measurements"),

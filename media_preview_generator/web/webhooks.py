@@ -2041,7 +2041,7 @@ def _resolve_plex_files_from_rating_key(
     except NotFound as exc:
         logger.warning(
             "Plex webhook lookup: {} doesn't know item ratingKey={} ({}). This webhook is being skipped. The item "
-            "may still be analyzing: another library.new event should fire when Plex finishes. If it doesn't, use "
+            "may still be analysing: another library.new event should fire when Plex finishes. If it doesn't, use "
             "'Refresh Metadata' on the item.",
             server.name,
             rating_key,
@@ -2328,7 +2328,7 @@ def plex_webhook():
         logger.warning(
             "Plex 'library.new' webhook for {!r} (ratingKey={}) had no file paths attached and we "
             "couldn't recover any from a Plex API lookup either. The item won't be processed. "
-            "This usually means Plex hasn't finished analyzing the file yet: it should fire again "
+            "This usually means Plex hasn't finished analysing the file yet: it should fire again "
             "when analysis completes. If it doesn't, trigger a 'Refresh Metadata' on that item in Plex.",
             display_title,
             rating_key,

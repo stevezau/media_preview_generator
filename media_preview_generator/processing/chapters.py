@@ -390,7 +390,7 @@ def prepare_chapters(
             if source_metadata.duration_ms is None or source_metadata.duration_ms <= 0:
                 raise ProbeError("Could not confirm the source chapter metadata")
             if source_metadata.chapters:
-                raise ChapterError("Plex has not analyzed the source chapters yet", code=ChapterCode.PENDING_INDEX)
+                raise ChapterError("Plex has not analysed the source chapters yet", code=ChapterCode.PENDING_INDEX)
             plan.outcome = ChapterOutcome("none", message="No chapters")
         else:
             plan.outcome = ChapterOutcome("queued", total=len(plan.target.chapters))

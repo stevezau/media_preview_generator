@@ -129,7 +129,7 @@ def test_worker_identity_and_open_file_survive_progress_and_status_updates(
             "library_name": "Movies",
             "job_id": "loudness-job",
             "job_kind": "loudness",
-            "current_phase": "Analyzing audio · stream 1/2",
+            "current_phase": "Analysing audio · stream 1/2",
             "ffmpeg_started": False,
         },
     ]

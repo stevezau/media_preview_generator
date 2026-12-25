@@ -465,7 +465,7 @@ def test_a_failure_that_isnt_the_files_records_nothing(env, error):
 
 
 def test_a_stalled_mount_leaves_the_file_waiting(env):
-    env.run_error[2] = analyze.VoiceStalled("Not analyzing it: 2 earlier helpers are still stuck reading their files")
+    env.run_error[2] = analyze.VoiceStalled("Not analysing it: 2 earlier helpers are still stuck reading their files")
     assert env.process().outcome_key == job.WAITING
     assert env.failures == []
 

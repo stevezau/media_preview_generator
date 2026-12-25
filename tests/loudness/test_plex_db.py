@@ -368,9 +368,9 @@ def test_journal_contains_database_and_row_identity(db, tmp_path):
 @pytest.mark.parametrize(
     ("metadata_type", "said"),
     [
-        (10, "music isn't analyzed"),
+        (10, "music isn't analysed"),
         # A trailer used to be refused as music.
-        (12, "trailers and other extras aren't analyzed"),
+        (12, "trailers and other extras aren't analysed"),
         (13, "this item is neither (Plex type 13)"),
     ],
     ids=["music-track", "extra", "photo"],
@@ -491,6 +491,6 @@ def test_a_file_only_in_a_photo_library_is_not_analysed(db):
     with pytest.raises(plex_db.NotAnalysedError) as caught:
         plex_db.read_streams(db, [FILE], deadline=1e12)
     assert str(caught.value) == (
-        "Loudness analysis supports Plex movies and TV episodes; trailers and other extras aren't analyzed"
+        "Loudness analysis supports Plex movies and TV episodes; trailers and other extras aren't analysed"
     )
     assert caught.value.plex_type == plex_db.PLEX_TYPE_EXTRA

@@ -21,7 +21,7 @@
         intro: 'Counts intros from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there is no intro.',
         credits: 'Counts credits from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there are no credits.',
     };
-    const DONE_TEXT = { previews: 'All made', chapters: 'All made', loudness: 'All measured', voice: 'All analyzed', intro: 'All checked', credits: 'All checked' };
+    const DONE_TEXT = { previews: 'All made', chapters: 'All made', loudness: 'All measured', voice: 'All analysed', intro: 'All checked', credits: 'All checked' };
     // [for one file, for any other count]
     const HAVE_TEXT = { intro: ['has an intro', 'have an intro'], credits: ['has credits', 'have credits'] };
     const NONE_TEXT = { intro: 'looked, no intro', credits: 'looked, no credits' };
@@ -86,7 +86,7 @@
         let html = `<button type="button" class="btn btn-primary" data-action="check"${running ? ' disabled' : ''}>`
             + (running
                 ? '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Checking…'
-                : '<i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Check now')
+                : '<i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Check again')
             + '</button>';
         const checked = servers().filter(function (s) { return s.checked_at; });
         if (checked.length) {
@@ -323,7 +323,7 @@
             const running = !!state.data.running;
             setHtml('lhServers', `<div class="lh-empty"><h2>Not checked yet</h2>
                 <p>Run a check to count what's done and what's left in each library.</p>
-                <button type="button" class="btn btn-primary" data-action="check"${running ? ' disabled' : ''}>Check now</button></div>`);
+                <button type="button" class="btn btn-primary" data-action="check"${running ? ' disabled' : ''}>Check again</button></div>`);
         } else {
             setHtml('lhServers', list.map(renderServer).join(''));
         }
@@ -570,7 +570,7 @@
             // An empty file_paths list means "every enabled library" to the job endpoints, so never send one.
             if (!byLibrary && !paths.length) {
                 if (sameOpening(dialog, opening)) resetFilesFooter();
-                showToast('Nothing to start', 'Nothing left to do. Run Check now to refresh.', 'warning');
+                showToast('Nothing to start', 'Nothing left to do. Run Check again to refresh.', 'warning');
                 refresh();
                 return;
             }

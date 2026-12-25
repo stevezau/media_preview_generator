@@ -340,7 +340,7 @@ PLEX_TYPE_EPISODE = 4
 PLEX_TYPE_TRACK = 10
 PLEX_TYPE_EXTRA = 12
 # What Plex calls an item loudness isn't read for, by its metadata_type.
-_NOT_ANALYSED = {PLEX_TYPE_TRACK: "music isn't analyzed", PLEX_TYPE_EXTRA: "trailers and other extras aren't analyzed"}
+_NOT_ANALYSED = {PLEX_TYPE_TRACK: "music isn't analysed", PLEX_TYPE_EXTRA: "trailers and other extras aren't analysed"}
 
 
 # Plex's metadata types that get loudness analysis and voice activity: movies and episodes.

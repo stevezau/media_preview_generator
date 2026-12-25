@@ -16,7 +16,6 @@
  *       containerSelector: '#pageContent',
  *       saveFn: () => saveWebhookSettings(),
  *       indicatorId: 'saveStatusIndicator',
- *       skipSelectors: ['#plexWebhookPublicUrl', '.action-only'],
  *   });
  *
  * The `saveFn` should be an async function that POSTs whatever state
@@ -51,18 +50,6 @@
             _saveState.set(container, state);
         }
         return state;
-    }
-
-    function _elementMatchesAny(el, selectors) {
-        if (!selectors || selectors.length === 0) return false;
-        for (const sel of selectors) {
-            try {
-                if (el.matches(sel)) return true;
-            } catch (_) {
-                // Invalid selector — ignore.
-            }
-        }
-        return false;
     }
 
     function _classifyControl(el) {
@@ -239,7 +226,6 @@
      * @param {string}   opts.containerSelector - CSS selector for the root element.
      * @param {Function} opts.saveFn - Async function called on each save tick.
      * @param {string}   opts.indicatorId - id of the status indicator element.
-     * @param {string[]} [opts.skipSelectors] - CSS selectors for controls to skip.
      */
     window.bindAutoSave = function bindAutoSave(opts) {
         _injectStyles();
@@ -253,11 +239,9 @@
         state.saveFn = opts.saveFn;
         state.indicator = indicator;
 
-        const skip = opts.skipSelectors || [];
-
         function bindOne(el) {
             if (el.dataset.autosaveBound === '1') return;
-            if (el.closest('[data-no-autosave]') || _elementMatchesAny(el, skip)) return;
+            if (el.closest('[data-no-autosave]')) return;
             const kind = _classifyControl(el);
             if (kind === 'ignore') return;
 

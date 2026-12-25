@@ -45,7 +45,7 @@ def test_older_counted_after_bump(world, tmp_path, monkeypatch):
     row = report.build_report("voice")
     assert row.count == 2
     assert row.show is True
-    assert row.line == "2 files were analyzed by an earlier version of voice activity."
+    assert row.line == "2 files were analysed by an earlier version of voice activity."
 
 
 def test_redo_creates_voice_job(world):

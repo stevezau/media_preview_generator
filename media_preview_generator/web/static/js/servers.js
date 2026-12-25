@@ -413,12 +413,13 @@
     function sendsChipsHtml(server) {
         const vendor = (server.type || '').toLowerCase();
         const enabledLibs = (server.libraries || []).filter((l) => l.enabled).length;
+        // The icons are the job types' own (JOB_KINDS in app.js).
         const chip = (kind, icon, label, on) => `<span class="srv-fchip${on ? '' : ' off'}"${kind ? ` data-kind="${kind}"` : ''}><i class="bi ${icon}"></i>${label} <span class="srv-fchip-st">${on ? 'on' : 'off'}</span></span>`;
-        let html = chip('previews', 'bi-images', 'Previews', enabledLibs > 0)
-            + chip('intro_credits', 'bi-skip-forward-fill', 'Intro &amp; Credits', !!(server.markers && server.markers.enabled));
+        let html = chip('previews', JOB_KINDS.previews.icon, 'Previews', enabledLibs > 0)
+            + chip('intro_credits', JOB_KINDS.intro_credits.icon, 'Intro &amp; Credits', !!(server.markers && server.markers.enabled));
         if (vendor === 'plex') {
-            html += chip('loudness', 'bi-volume-up', 'Loudness', !!(server.loudness && server.loudness.enabled))
-                + chip('voice', 'bi-chat-quote', 'Voice activity', !!(server.voice && server.voice.enabled))
+            html += chip('loudness', JOB_KINDS.loudness.icon, 'Loudness', !!(server.loudness && server.loudness.enabled))
+                + chip('voice', JOB_KINDS.voice.icon, 'Voice activity', !!(server.voice && server.voice.enabled))
                 + chip(null, 'bi-card-image', 'Chapter thumbnails', !!(server.output && server.output.chapter_thumbnails));
         }
         return `<span class="srv-k">Sends</span>${html}`;
@@ -1891,54 +1892,13 @@
         updateEditBadges();
     }
 
-    // The stacked (phone) layout hides the table header, so each cell carries its own label with the same ⓘ the
-    // header has. Hidden on desktop, where the header shows.
-    function cellLabel(text, tip, explain) {
-        const more = explain
-            ? ` data-explain-title="${escapeHtml(explain.title)}" data-explain-template="${escapeHtml(explain.template)}" aria-label="Explain ${escapeHtml(explain.title)}"`
-            : '';
-        return `<span class="sm-cell-lab">${escapeHtml(text)}<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${escapeHtml(tip)}"${more}><i class="bi bi-info-circle"></i></button></span>`;
+    // The row editors themselves are in path_rows.js, shared with the setup wizard.
+    function editRowOptions() {
+        return { stackedLabels: true, onRemove: () => { setEditDirty(true); updateEditBadges(); } };
     }
 
     function renderEditPathMappings(mappings) {
-        const tbody = $('#editPathMappingsTable tbody');
-        tbody.innerHTML = '';
-        mappings.forEach((row) => addPathMappingRow(row));
-        if (!mappings.length) addPathMappingRow();
-    }
-
-    function addPathMappingRow(row) {
-        row = row || {};
-        const tbody = $('#editPathMappingsTable tbody');
-        const tr = document.createElement('tr');
-        const remoteVal = row.remote_prefix || row.plex_prefix || '';
-        const localVal = row.local_prefix || '';
-        const webhookAliases = Array.isArray(row.webhook_prefixes)
-            ? row.webhook_prefixes.join('; ')
-            : (row.webhook_prefixes || '');
-        tr.innerHTML = `
-            <td data-l="Path on the server">${cellLabel('Path on the server', 'The path your server shows for the file.')}<input type="text" class="form-control form-control-sm pm-remote" value="${escapeHtml(remoteVal)}" placeholder="/data/movies"></td>
-            <td data-l="Path in this app">
-                ${cellLabel('Path in this app', "The path to the same file inside this app's container (your volume mount).")}
-                <div class="input-group input-group-sm has-validation sm-vf">
-                    <input type="text" class="form-control form-control-sm pm-local" value="${escapeHtml(localVal)}" placeholder="/mnt/plex/movies">
-                    <button type="button" class="btn btn-outline-secondary pm-browse" title="Browse folders" aria-label="Browse folders">
-                        <i class="bi bi-folder2-open"></i>
-                    </button>
-                    <div class="invalid-feedback small"></div>
-                    <div class="valid-feedback small">Path exists</div>
-                </div>
-            </td>
-            <td data-l="Path on Apps (Sonarr, Radarr, Webhooks)">${cellLabel('Path on Apps (Sonarr, Radarr, Webhooks)', 'For Sonarr, Radarr or Tdarr webhooks that send a different path than your server reports.', { title: 'Webhook path mapping', template: 'infoWebhookPathTpl' })}<input type="text" class="form-control form-control-sm pm-webhook" value="${escapeHtml(webhookAliases)}" placeholder="/data" title="Optional. Webhook source prefix that resolves to this disk. Add another row for additional sources."></td>
-            <td class="sm-cell-x"><button type="button" class="btn btn-sm btn-outline-danger pm-remove" aria-label="Remove mapping" title="Remove mapping"><i class="bi bi-x-lg"></i></button></td>
-        `;
-        tr.querySelector('.pm-remove').addEventListener('click', () => { tr.remove(); setEditDirty(true); updateEditBadges(); });
-        const localInput = tr.querySelector('.pm-local');
-        localInput.addEventListener('input', _debouncedValidatePath(localInput));
-        if (localVal) _validateLocalPathInput(localInput);
-        tr.querySelector('.pm-browse').addEventListener('click', () => browseInto(localInput));
-        tbody.appendChild(tr);
-        _initBootstrapTooltips(tr);
+        window.MPGShared.pathRows.renderMappings($('#editPathMappingsTable tbody'), mappings, editRowOptions());
     }
 
     // Debounced inline validation of local-path inputs (path mappings + Plex
@@ -2023,54 +1983,15 @@
     }
 
     function readPathMappingsFromForm() {
-        return $$('#editPathMappingsTable tbody tr').map((tr) => {
-            const remote = tr.querySelector('.pm-remote').value.trim();
-            const local = tr.querySelector('.pm-local').value.trim();
-            const webhookRaw = (tr.querySelector('.pm-webhook')?.value || '').trim();
-            const webhook_prefixes = webhookRaw
-                ? webhookRaw.split(/[;,]/).map((s) => s.trim()).filter(Boolean)
-                : [];
-            if (!remote && !local && !webhook_prefixes.length) return null;
-            // Both keys: this build reads remote_prefix first; older builds' path resolvers read only plex_prefix.
-            return { remote_prefix: remote, plex_prefix: remote, local_prefix: local, webhook_prefixes };
-        }).filter(Boolean);
+        return window.MPGShared.pathRows.readMappings($('#editPathMappingsTable tbody'));
     }
 
     function renderEditExcludePaths(rules) {
-        const tbody = $('#editExcludePathsTable tbody');
-        tbody.innerHTML = '';
-        rules.forEach((row) => addExcludePathRow(row));
-        if (!rules.length) addExcludePathRow();
-    }
-
-    function addExcludePathRow(row) {
-        row = row || {};
-        const tbody = $('#editExcludePathsTable tbody');
-        const tr = document.createElement('tr');
-        const value = row.value || '';
-        const type = row.type || 'path';
-        tr.innerHTML = `
-            <td data-l="Value"><input type="text" class="form-control form-control-sm ep-value" value="${escapeHtml(value)}" placeholder="/data/Trailers/"></td>
-            <td data-l="Type">
-                ${cellLabel('Type', 'A path prefix skips everything under a folder. A regex matches the full file path.', { title: 'Exclude paths', template: 'infoExcludeTypeTpl' })}
-                <select class="form-select form-select-sm ep-type">
-                    <option value="path" ${type === 'path' ? 'selected' : ''}>path (prefix)</option>
-                    <option value="regex" ${type === 'regex' ? 'selected' : ''}>regex</option>
-                </select>
-            </td>
-            <td class="sm-cell-x"><button type="button" class="btn btn-sm btn-outline-danger ep-remove" aria-label="Remove rule" title="Remove rule"><i class="bi bi-x-lg"></i></button></td>
-        `;
-        tr.querySelector('.ep-remove').addEventListener('click', () => { tr.remove(); setEditDirty(true); updateEditBadges(); });
-        tbody.appendChild(tr);
+        window.MPGShared.pathRows.renderExcludes($('#editExcludePathsTable tbody'), rules, editRowOptions());
     }
 
     function readExcludePathsFromForm() {
-        return $$('#editExcludePathsTable tbody tr').map((tr) => {
-            const value = tr.querySelector('.ep-value').value.trim();
-            const type = tr.querySelector('.ep-type').value;
-            if (!value) return null;
-            return { value, type };
-        }).filter(Boolean);
+        return window.MPGShared.pathRows.readExcludes($('#editExcludePathsTable tbody'));
     }
 
     function readEnabledLibraryIds() {
@@ -3111,8 +3032,10 @@
         // including the wizard's vendor-button click bindings.
         const editServerSaveBtn = document.getElementById('editServerSave');
         if (!editServerSaveBtn) return;
-        $('#editAddPathMapping').addEventListener('click', () => addPathMappingRow());
-        $('#editAddExcludePath').addEventListener('click', () => addExcludePathRow());
+        $('#editAddPathMapping').addEventListener('click', () =>
+            window.MPGShared.pathRows.addMapping($('#editPathMappingsTable tbody'), {}, editRowOptions()));
+        $('#editAddExcludePath').addEventListener('click', () =>
+            window.MPGShared.pathRows.addExclude($('#editExcludePathsTable tbody'), {}, editRowOptions()));
         editServerSaveBtn.addEventListener('click', saveEditedServer);
         $('#editApplyPathMappingsAll').addEventListener('click', (ev) =>
             applyListToAllServers('path_mappings', readPathMappingsFromForm, ev.currentTarget)
@@ -3185,9 +3108,7 @@
         wireEditModalChrome();
     });
 
-    // Public surface for /setup wizard (and any other page) that needs the
-    // same path-mapping row + path-validation behaviour without duplicating
-    // the IIFE-private helpers.
+    // Public surface for the setup wizard and path_rows.js, so neither duplicates the IIFE-private helpers.
     window.MPGShared = window.MPGShared || {};
     window.MPGShared.validateLocalPathInput = _validateLocalPathInput;
     window.MPGShared.browseInto = browseInto;

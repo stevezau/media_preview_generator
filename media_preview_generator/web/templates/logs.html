@@ -655,7 +655,7 @@
     }
     copyBtn.addEventListener('click', async () => {
         if (!container.querySelector('.log-line:not(.log-line-hidden)')) return;
-        if (await copyToClipboard('```\n' + visibleLogText() + '\n```', 'Logs copied to clipboard.')) markCopied();
+        if (await copyToClipboard('```\n' + visibleLogText() + '\n```', 'Logs copied to clipboard.', 'Use Download logs instead.')) markCopied();
     });
 
     // --- Boot ---

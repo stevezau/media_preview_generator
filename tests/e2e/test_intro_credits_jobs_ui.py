@@ -1231,7 +1231,7 @@ class TestFilesPanel:
             (
                 "waiting",
                 "Waiting for Plex",
-                "Plex has not analyzed the source chapters yet",
+                "Plex has not analysed the source chapters yet",
                 "published_pending_chapters",
                 True,
             ),
@@ -1297,7 +1297,7 @@ class TestFilesPanel:
         rows = page.locator("#fileResultsBody tr")
         waiting_pill = rows.nth(1).locator("td").nth(2).locator(".badge")
         expect(waiting_pill).to_have_attribute(
-            "title", "Home Plex: Waiting for Plex: Plex has not analyzed the source chapters yet"
+            "title", "Home Plex: Waiting for Plex: Plex has not analysed the source chapters yet"
         )
         expect(page.locator("#fileResultsBody")).not_to_contain_text(
             re.compile(r"pending|queued|scheduled|auto-retrying", re.I)

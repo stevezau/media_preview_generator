@@ -31,7 +31,7 @@ _SHEET_DIR_RE = re.compile(r"^\s*(\d+)\s*-\s*(\d+)x(\d+)\s*$")
 _SHEET_RE = re.compile(r"^(0|[1-9]\d*)\.jpg$")
 
 NOT_LISTED_NOTE = "{name} doesn't list this file yet"
-NOT_ANALYSED_NOTE = "Plex hasn't analyzed this file yet, so there is no place for its preview"
+NOT_ANALYSED_NOTE = "Plex hasn't analysed this file yet, so there is no place for its preview"
 UNREACHABLE_NOTE = "Couldn't reach {name}"
 NO_CONFIG_FOLDER_NOTE = "This server's Plex config folder isn't set"
 NO_JELLYFIN_FOLDER_NOTE = "This server's Jellyfin config folder isn't set"

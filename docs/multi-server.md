@@ -77,7 +77,7 @@ https://mediapreviewgenerator.dev/jellyfin-plugin/manifest.json
 
 The app writes a Plex preview straight from the media file. It does not need Plex to know the file yet. Start it from **Process a file or folder** or from a webhook that carries a file path. The server, its enabled libraries, the path mappings and a writable Plex config folder must already be set up. Title searches, library listings and webhooks that carry only a Plex item ID still need Plex to answer.
 
-Plex may not show a new preview until it has scanned or analyzed the file. The app asks Plex to do that after writing, and a later job asks again if Plex still isn't showing the preview. If Plex is offline, the preview stays written and shows up after Plex's next scan.
+Plex may not show a new preview until it has scanned or analysed the file. The app asks Plex to do that after writing, and a later job asks again if Plex still isn't showing the preview. If Plex is offline, the preview stays written and shows up after Plex's next scan.
 
 > [!WARNING]
 > Plex's **Clean Bundles** task can delete previews for files Plex has not indexed yet. If several Plex servers share one `Media` folder, check each server's libraries before you run it.

@@ -5,7 +5,7 @@
     'use strict';
 
     const POLL_MS = 10000;
-    // Check now: the server checks in the background, so the list is read again every second until no node is
+    // Check again: the server checks in the background, so the list is read again every second until no node is
     // still being checked (a node that doesn't answer takes up to ~40 s), giving up after a minute.
     const CHECK_POLL_MS = 1000;
     const CHECK_WAIT_MS = 60000;
@@ -405,7 +405,7 @@
             rows = (await loadNodes()) || rows;
         }
         page.checking = false;
-        btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Check now';
+        btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Check again';
         if (page.nodes.length) enable(btn);
         else btn.disabled = true;
         await loadNodes();
