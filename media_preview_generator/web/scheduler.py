@@ -978,19 +978,12 @@ def execute_scheduled_job(
             server_id or "(all)",
         )
         try:
-            # Per-vendor processor path (Phase E): works for Plex, Emby,
-            # AND Jellyfin — every vendor's processor implements
-            # scan_recently_added against its native API. No fall-back to
-            # the old Plex-only scanner.
+            # Works for Plex, Emby and Jellyfin: every processor
+            # implements scan_recently_added against its server's API.
             #
-            # Spawn a gated Job rather than running inline on the
-            # APScheduler worker thread. Pre-fix, this code called
-            # _run_recently_added_multi_server directly here — that did
-            # real publish work without acquiring the JobGate, so it
-            # could start up alongside any number of other enumerations,
-            # and it never appeared as a Job in the UI. The new helper
-            # creates a Job row, waits for a start-up slot, then runs the
-            # same scan.
+            # The scan runs as a job on its own thread, not on the
+            # APScheduler worker thread: it shows on the Dashboard and
+            # waits for a start-up slot (JobGate) like any other.
             from .routes.job_runner import _start_recently_added_job_async
 
             display_label = library_name or "all libraries"
@@ -1190,12 +1183,8 @@ class ScheduleManager:
         self.schedules_file = os.path.join(config_dir, "schedules.json")
         self.run_job_callback = run_job_callback
         self._schedules: dict[str, dict] = {}
-        # Surface the most recent schedules.json load result to the API +
-        # UI. Pre-fix the loader's PermissionError was logged but the
-        # Schedules page rendered "no schedules" with no recovery hint
-        # (live regression 2026-05-10: /config/schedules.json shipped as
-        # root:root 0600 in the user's container; gunicorn ran as
-        # abc:abc and silently couldn't load any schedules).
+        # The last load's result, for the Schedules page: a file that couldn't be read must show a recovery hint,
+        # not an empty list.
         self._load_status: dict[str, object] = {"status": "ok"}
         # Single RLock guarding ``_schedules`` mutations + reads. Without
         # this, APScheduler firing _update_last_run on multiple schedules
@@ -1273,15 +1262,7 @@ class ScheduleManager:
                     )
                 if self._normalise_loaded_configs() or migrated or retired:
                     self._save_schedules()
-                # Re-register every enabled schedule with APScheduler
-                # so a fresh / wiped scheduler.db doesn't leave the schedules
-                # dormant. Treat schedules.json as the source of truth and
-                # the SQLAlchemy jobstore as a derived/cache; rebuilding on
-                # every load makes restarts robust to a scheduler.db that
-                # was wiped, corrupted, or never persisted (we saw this on
-                # the canary: 3 schedules in JSON, 0 jobs in apscheduler_jobs,
-                # crons silently never fired). replace_existing=True is the
-                # safe-merge with whatever the jobstore did persist.
+                # Registered again at every load: a wiped or damaged scheduler.db must not leave schedules dormant.
                 self._reregister_loaded_schedules()
             except (OSError, ValueError) as e:
                 self._schedules = {}
