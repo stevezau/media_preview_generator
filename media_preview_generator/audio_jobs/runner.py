@@ -18,7 +18,7 @@ from ..jobs.group_runtime import admission_options, runtime_capacity, wait_for_c
 from ..jobs.orchestrator import _build_multi_server_registry, fold_publisher_rows_into_aggregate
 from ..jobs.parking import JobParked, park_if_unavailable
 from ..jobs.worker import JOB_LOG_SKIP, is_job_thread_for, register_job_thread, unregister_job_thread
-from ..loudness.resume import CompletionLedger, delete_ledger, source_fingerprint
+from ..loudness.resume import CompletionLedger, delete_ledger
 from ..markers.job_log import display_name
 from ..markers.job_runner import (
     FILES_SEALED,
@@ -46,7 +46,7 @@ from ..web.settings_manager import get_settings_manager
 from . import chain
 from .deleted_sources import confirmed_deleted_paths
 from .inputs import load_file_input
-from .kind import FAILED, FILE_NOT_FOUND, AudioJobKind, trusts_server_hash
+from .kind import FAILED, FILE_NOT_FOUND, AudioJobKind, read_source, trusts_server_hash
 
 # Serialises a webhook's files joining a waiting loudness job with its runner sealing the files it runs.
 WEBHOOK_JOIN_LOCK = threading.Lock()
@@ -102,7 +102,7 @@ def audio_handlers(
         if active_files_callback:
             active_files_callback(path, True)
         try:
-            before = source_fingerprint(item) if completion_ledger is not None else None
+            before = read_source(item.canonical_path) if completion_ledger is not None else None
             result = fn(item, ctx=ctx, **kwargs)
             if completion_ledger is not None and result is not None:
                 completion_ledger.record(item, result, before)
@@ -154,7 +154,7 @@ def _head_keeps_counts(jm, head_id: str) -> bool:
     head = jm.get_job(head_id)
     if head is not None and (head.config or {}).get("file_counts_from_retry"):
         return False
-    if head is not None and getattr(head.progress, "total_items", 0):
+    if head is not None and getattr(head.progress, "total_items", None):
         return True
     jm.merge_job_config(head_id, {"file_counts_from_retry": True})
     return False

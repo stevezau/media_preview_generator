@@ -11,13 +11,14 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.audio_jobs.kind import read_source
 from media_preview_generator.job_kinds import ItemOutcome
 from media_preview_generator.jobs.checkpoints import item_descriptor, write_checkpoint
 from media_preview_generator.loudness import job, resume
-from media_preview_generator.loudness.resume import CompletionLedger, source_fingerprint
+from media_preview_generator.loudness.resume import CompletionLedger
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web.jobs import Job, JobStatus
-from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
+from tests.conftest import CTIME_ONLY_CHANGES, RECORDED_SOURCE_CHANGES, change_ctime_only, change_source
 
 from .conftest import Lifecycle
 
@@ -55,7 +56,7 @@ def restore(ledger, selected, check=None):
 @pytest.mark.parametrize("key", ["loudness_written", "loudness_up_to_date"])
 def test_committed_result_survives_reopen_and_keeps_original_provenance(tmp_path, selected, key):
     first = CompletionLedger(tmp_path, "resume", **KEYS)
-    first.record(selected, outcome(key), source_fingerprint(selected))
+    first.record(selected, outcome(key), read_source(selected.canonical_path))
     first.close()
     reopened = CompletionLedger(tmp_path, "resume", **KEYS)
     try:
@@ -72,7 +73,7 @@ def test_committed_result_survives_reopen_and_keeps_original_provenance(tmp_path
 @pytest.mark.parametrize("change", ["replacement", "native_cleared", "server_pin", "item_identity", "during_check"])
 def test_saved_result_requires_current_source_and_native_readiness(tmp_path, selected, change):
     ledger = CompletionLedger(tmp_path, "resume", **KEYS)
-    ledger.record(selected, outcome(), source_fingerprint(selected))
+    ledger.record(selected, outcome(), read_source(selected.canonical_path))
     checked = selected
     check = MagicMock(return_value=outcome("loudness_up_to_date"))
     if change == "replacement":
@@ -103,7 +104,7 @@ def test_saved_result_requires_current_source_and_native_readiness(tmp_path, sel
 def test_saved_result_survives_a_metadata_only_source_change(tmp_path, selected, how, when):
     """A hard link, chmod or *arr re-import moves the change time, not the audio that was analysed."""
     ledger = CompletionLedger(tmp_path, "resume", **KEYS)
-    before = source_fingerprint(selected)
+    before = read_source(selected.canonical_path)
     if when == "during_analysis":
         change_ctime_only(selected.canonical_path, how)
     ledger.record(selected, outcome(), before)
@@ -125,10 +126,22 @@ def test_saved_result_survives_a_metadata_only_source_change(tmp_path, selected,
         ledger.close()
 
 
-@pytest.mark.parametrize("how", SOURCE_CHANGES)
+def test_saved_result_is_reused_after_a_remount_gives_the_file_a_new_inode(tmp_path, selected):
+    ledger = CompletionLedger(tmp_path, "resume", **KEYS)
+    ledger.record(selected, outcome(), read_source(selected.canonical_path))
+    change_source(selected.canonical_path, "inode")
+    try:
+        remaining, state = restore(ledger, selected)
+        assert remaining == []
+        assert state["successful"] == 1
+    finally:
+        ledger.close()
+
+
+@pytest.mark.parametrize("how", RECORDED_SOURCE_CHANGES)
 def test_saved_result_is_not_reused_after_a_real_source_change(tmp_path, selected, how):
     ledger = CompletionLedger(tmp_path, "resume", **KEYS)
-    ledger.record(selected, outcome(), source_fingerprint(selected))
+    ledger.record(selected, outcome(), read_source(selected.canonical_path))
     change_source(selected.canonical_path, how)
     try:
         remaining, state = restore(ledger, selected)
@@ -141,7 +154,7 @@ def test_saved_result_is_not_reused_after_a_real_source_change(tmp_path, selecte
 @pytest.mark.parametrize("damage", ["json", "version", "servers", "status", "server_type", "missing_status"])
 def test_malformed_private_row_fails_closed_without_credit(tmp_path, selected, damage):
     ledger = CompletionLedger(tmp_path, "resume", **KEYS)
-    ledger.record(selected, outcome(), source_fingerprint(selected))
+    ledger.record(selected, outcome(), read_source(selected.canonical_path))
     payload = json.loads(ledger._conn.execute("SELECT payload FROM completions").fetchone()[0])
     if damage == "version":
         payload["version"] = 99
@@ -170,7 +183,7 @@ def test_failed_sqlite_commit_does_not_create_a_resume_success(tmp_path, selecte
         "CREATE TRIGGER fail_write BEFORE INSERT ON completions BEGIN SELECT RAISE(ABORT, 'write failed'); END"
     )
     with pytest.raises(RuntimeError, match="Could not save job progress"):
-        ledger.record(selected, outcome(), source_fingerprint(selected))
+        ledger.record(selected, outcome(), read_source(selected.canonical_path))
     assert ledger.error
     assert ledger._conn.execute("SELECT COUNT(*) FROM completions").fetchone()[0] == 0
     ledger.close()
@@ -309,7 +322,7 @@ def test_retry_restores_committed_result_when_crash_preceded_files_callback(
     # Native data and the private commit survived; Files/UI accounting did not.
     ledger = CompletionLedger(lifecycle.manager.config_dir, child.id, **KEYS)
     ledger.save_selection([item], [], {})
-    ledger.record(item, outcome(), source_fingerprint(item))
+    ledger.record(item, outcome(), read_source(item.canonical_path))
     ledger.close()
 
     lifecycle.retry(child)
@@ -458,7 +471,7 @@ def test_saved_files_are_rechecked_side_by_side_and_judged_in_order(tmp_path):
         source = tmp_path / f"source{n}.mkv"
         source.write_bytes(b"audio %d" % n)
         item = ProcessableItem(str(source), "plex", {"plex": str(n)})
-        ledger.record(item, outcome(), source_fingerprint(item))
+        ledger.record(item, outcome(), read_source(item.canonical_path))
         items.append(item)
     running, peak, lock = 0, 0, threading.Lock()
     release = threading.Event()
@@ -492,7 +505,7 @@ def _many_saved(tmp_path, count=200):
         source = tmp_path / f"source{n}.mkv"
         source.write_bytes(b"audio %d" % n)
         item = ProcessableItem(str(source), "plex", {"plex": str(n)})
-        ledger.record(item, outcome(), source_fingerprint(item))
+        ledger.record(item, outcome(), read_source(item.canonical_path))
         items.append(item)
     return ledger, items
 
