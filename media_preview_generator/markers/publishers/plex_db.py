@@ -1261,7 +1261,7 @@ def _kept_types(
     Never kept: a type whose every row besides ours can't be right for this file (``unusable_server_marker`` against
     ``limits``, e.g. credits that start after the file ends). Plex hasn't really processed this file for it, so ours
     is written. One of Plex's rows that can be right keeps the type, rows and all. Without ``limits`` (an older app
-    talking to this agent) nothing is checked.
+    talking to this node) nothing is checked.
 
     Not kept either: a type ``stale`` names (its rows were made for an earlier file at this path,
     ``_types_not_made_for_file``) when this write has an answer of ours for it. Without one, Plex's rows stay: close
@@ -1396,9 +1396,9 @@ class ItemRead(NamedTuple):
     exists: bool  # the database knows this rating key at all
     parts: list[Part]  # its live files (deleted parts and items in Plex's trash left out)
     # Types whose rows were made for an earlier file at this path (``_types_not_made_for_file``); None when not read
-    # (an agent older than this field).
+    # (a node older than this field).
     stale_types: frozenset[MarkerType] | None = None
-    # The other items holding exactly its files (``LocalPlexDb._sibling_items``); None from an agent older than this.
+    # The other items holding exactly its files (``LocalPlexDb._sibling_items``); None from a node older than this.
     siblings: tuple[int, ...] | None = None
 
 
@@ -1470,8 +1470,8 @@ class WriteResult(NamedTuple):
     ours: list[Marker]
     kept_types: frozenset[MarkerType]
     replaced_own: frozenset[MarkerType]
-    replaced_stale: frozenset[MarkerType] = frozenset()  # an agent older than this field says nothing
-    siblings: tuple[SiblingResult, ...] = ()  # every item sharing its files that was planned; none from an older agent
+    replaced_stale: frozenset[MarkerType] = frozenset()  # a node older than this field says nothing
+    siblings: tuple[SiblingResult, ...] = ()  # every item sharing its files that was planned; none from an older node
 
 
 class ShownAsk(NamedTuple):
@@ -1488,7 +1488,7 @@ class ShownAnswer(NamedTuple):
 
     shown: Shown | None
     version_files: tuple[str, ...]
-    siblings: tuple[int, ...] = ()  # the items holding exactly its files (none from an agent older than this field)
+    siblings: tuple[int, ...] = ()  # the items holding exactly its files (none from a node older than this field)
 
 
 class ShownBatch(NamedTuple):
@@ -1506,7 +1506,7 @@ class PlexDatabase(ABC):
     """Everything one Plex server's library database is asked for, wherever that file actually is.
 
     Two implementations: :class:`LocalPlexDb` opens the file this process can see, and
-    ``plex_remote.RemotePlexDb`` asks the Plex marker agent to run :class:`LocalPlexDb` on Plex's own machine. The
+    ``plex_remote.RemotePlexDb`` asks the Plex database node to run :class:`LocalPlexDb` on Plex's own machine. The
     rules live in this module and run in one place either way — the schema guards, the marker tag row, the
     ``taggings`` + ``media_parts.extra_data`` pair, the ±2 s serving shifts, kept and locked types. A transport moves
     arguments and answers; it never decides anything, and it never takes a database path from its caller.
@@ -1578,7 +1578,7 @@ class PlexDatabase(ABC):
 class LocalPlexDb(PlexDatabase):
     """Plex's database as a file this process can open — the only implementation that touches SQLite.
 
-    The Plex marker agent runs this class on Plex's machine, so a remote write is the same code as a local one.
+    The Plex database node runs this class on Plex's machine, so a remote write is the same code as a local one.
     """
 
     def __init__(
@@ -1846,8 +1846,8 @@ class LocalPlexDb(PlexDatabase):
         unwritable = self._unwritable_paths(db)
         if unwritable:
             owner, writer = _file_owner(db), _this_user()
-            # The facts as well as the sentence: with an agent this ran on Plex's machine, and ``capability()``
-            # rebuilds the sentence around the agent rather than around this app.
+            # The facts as well as the sentence: with a node this ran on Plex's machine, and ``capability()``
+            # rebuilds the sentence around the node rather than around this app.
             details.update({"unwritable": list(unwritable), "writer_uid": writer, "db_owner_uid": owner})
             return CapabilityReport(Capability.MISCONFIGURED, unwritable_message(details), details)
         try:
@@ -2412,7 +2412,7 @@ class PlexMarkerPublisher(MarkerPublisher):
     supported_types = frozenset({MarkerType.INTRO, MarkerType.CREDITS})
     name = "plex_db"
     # One SQLite transaction per write — but __init__ takes this from the database half: a write through the
-    # Plex marker agent can lose its answer after that transaction committed.
+    # Plex database node can lose its answer after that transaction committed.
     atomic_writes = True
 
     def __init__(
@@ -2448,7 +2448,7 @@ class PlexMarkerPublisher(MarkerPublisher):
                 ``BUSY_TIMEOUT_S``. The Inspector's publish-now path shortens it, since a job's wait alone outlasts the
                 deadline a web request may take.
             db: Where the database work runs. The default opens the file this process can see; a server with a Plex
-                marker agent gets ``plex_remote.RemotePlexDb`` instead (``publishers.factory``).
+                Plex database node gets ``plex_remote.RemotePlexDb`` instead (``publishers.factory``).
         """
         self._server = server
         self._config = config
@@ -2460,7 +2460,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         self._ui_details = ui_details
         self._db_timeout_s = db_timeout_s
         self._db = db or LocalPlexDb(self.db_path, label=config.name, mountinfo_path=mountinfo_path)
-        # A write through the Plex marker agent can fail with its answer lost after the transaction committed, so
+        # A write through the Plex database node can fail with its answer lost after the transaction committed, so
         # that publisher is not atomic and its record of what is ours is unknown after a failure.
         self.atomic_writes = self._db.atomic_writes
         self._live_files: dict[str, tuple[str, ...]] = {}
@@ -2489,7 +2489,7 @@ class PlexMarkerPublisher(MarkerPublisher):
     def db_path(self) -> str | None:
         """DB path as this app sees it, or None when the Plex config folder isn't set.
 
-        With a Plex marker agent the file is on Plex's machine and this path is not opened: the agent reports its own
+        With a Plex database node the file is on Plex's machine and this path is not opened: the node reports its own
         (``capability().details["db_path"]``).
         """
         return self.db_path_for(self._config)
@@ -2504,7 +2504,7 @@ class PlexMarkerPublisher(MarkerPublisher):
     def _local_checks(self, *, deadline: float, trust_recent: bool = False) -> CapabilityReport:
         """Settings (read live when a ``settings_provider`` was given), then the database's own file checks.
 
-        The file checks run where the database is: in this process, or on the Plex marker agent (``PlexDatabase``).
+        The file checks run where the database is: in this process, or on the Plex database node (``PlexDatabase``).
         Neither needs a Plex connection.
 
         Args:
@@ -2534,12 +2534,12 @@ class PlexMarkerPublisher(MarkerPublisher):
                         _ready_file_checks[key] = (time.monotonic(), report)
                     else:
                         _ready_file_checks.pop(key, None)
-        return self._another_plexs_agent(report) or report
+        return self._another_plexs_node(report) or report
 
-    def _another_plexs_agent(self, report: CapabilityReport) -> CapabilityReport | None:
-        """Refuse an agent that is next to a different Plex than this server (a mistyped address).
+    def _another_plexs_node(self, report: CapabilityReport) -> CapabilityReport | None:
+        """Refuse a node that is next to a different Plex than this server (a mistyped address).
 
-        Both sides name Plex's own machine identifier — this app from the server it is connected to, the agent from
+        Both sides name Plex's own machine identifier — this app from the server it is connected to, the node from
         the preferences of the Plex whose database it would write (``plex_machine_identifier``: Preferences.xml, the
         registry on Windows, a property list on macOS). Anything else would write one Plex's markers into
         another Plex's database. Silence isn't proof: when either side doesn't say, the write goes ahead.
@@ -2549,7 +2549,7 @@ class PlexMarkerPublisher(MarkerPublisher):
 
         Returns:
             The refusal, with ``details["agent"]["wrong_plex"]`` set, or None when the two identifiers match or one
-            of them is unknown. The flag is what the Setup Health row reads: an agent that answered and was refused
+            of them is unknown. The flag is what the Setup Health row reads: a node that answered and was refused
             anyway is otherwise indistinguishable from one whose answer simply couldn't be decoded, and telling the
             user to check a correct address would send them after the wrong thing.
         """
@@ -2565,14 +2565,14 @@ class PlexMarkerPublisher(MarkerPublisher):
             {**report.details, "agent": {**agent, "wrong_plex": True}},
         )
 
-    def _through_the_agent(self, local: CapabilityReport) -> CapabilityReport | None:
-        """The database half's refusal, said about the agent's container instead of about this app (``node_wording``).
+    def _through_the_node(self, local: CapabilityReport) -> CapabilityReport | None:
+        """The database half's refusal, said about the node's container instead of about this app (``node_wording``).
 
         Args:
             local: What the database half answered.
 
         Returns:
-            The same state and details with the agent's wording, or None when no agent ran the check, or its answer
+            The same state and details with the node's wording, or None when no node ran the check, or its answer
             says nothing about where the app runs. Plex not holding the file open is left to :meth:`capability`,
             which tells "Plex stopped" from "a different file" by asking Plex.
         """
@@ -2584,18 +2584,18 @@ class PlexMarkerPublisher(MarkerPublisher):
     def capability(self) -> CapabilityReport:
         """Check settings, DB location and lock sharing, Plex Pass, schema and the marker tag row."""
         local = self._local_checks(deadline=self._db_deadline())
-        # The agent's own problems (unreachable, wrong key, wrong version, the wrong Plex) are about the agent, not
+        # The node's own problems (unreachable, wrong key, wrong version, the wrong Plex) are about the node, not
         # about where a database file sits, so they are never reworded as the same-host advice below.
         if local.state is Capability.AGENT_UNAVAILABLE:
             return local
-        through_agent = self._through_the_agent(local)
-        if through_agent is not None:
-            return through_agent
+        through_node = self._through_the_node(local)
+        if through_node is not None:
+            return through_node
         if local.details.get("lock_holder") is False:
             status = self._server.get_server_status()
             if status is None:
                 return local
-            # With an agent the path is the one IT sees; this app sees no database at all.
+            # With a node the path is the one IT sees; this app sees no database at all.
             whose = "the Plex database node sees" if local.details.get("agent") else "this app sees"
             return CapabilityReport(
                 Capability.NEEDS_LOCAL_DB,
@@ -2629,7 +2629,7 @@ class PlexMarkerPublisher(MarkerPublisher):
 
     def _local_candidates(self, plex_path: str) -> list[str]:
         # Imported here, not at module level: the server layer pulls in the whole app, and the database half of
-        # this module (``LocalPlexDb``) runs in the Plex marker agent's small image, which has none of it.
+        # this module (``LocalPlexDb``) runs in the Plex database node's small image, which has none of it.
         from ...servers.ownership import apply_path_mappings
 
         return apply_path_mappings(plex_path, list(self._config.path_mappings or [])) or [plex_path]
@@ -2828,7 +2828,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         rating_key = _rating_key(item_id)
         deadline = self._db_deadline()
         report = self._db.file_checks(deadline=deadline)
-        raise_unless_ready(self._another_plexs_agent(report) or report)
+        raise_unless_ready(self._another_plexs_node(report) or report)
         item = self._db.read_item(rating_key, deadline=deadline)
         if not item.exists:
             raise ItemNotFoundError(f"Plex item {rating_key} not found in the database")
@@ -2874,7 +2874,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         See ``_types_not_made_for_file`` for the rule.
 
         Read from Plex's database with the same lock proof and read-only connection as a write, locally or through the
-        Plex marker agent, waiting at most :data:`STALE_READ_WAIT_S` for its locks, or this publisher's
+        Plex database node, waiting at most :data:`STALE_READ_WAIT_S` for its locks, or this publisher's
         ``db_timeout_s`` when that is shorter (the Inspector's), and less once the job is cancelled
         (``base.cancellable_waits``).
 
@@ -2882,7 +2882,7 @@ class PlexMarkerPublisher(MarkerPublisher):
             item_id: Plex rating key.
 
         Returns:
-            Those types; None when the database can't be read here or an agent older than this answer can't tell.
+            Those types; None when the database can't be read here or a node older than this answer can't tell.
         """
         try:
             rating_key = _rating_key(item_id)
@@ -2890,7 +2890,7 @@ class PlexMarkerPublisher(MarkerPublisher):
             if not self._local_checks(deadline=deadline, trust_recent=True).ready:
                 return None
             stale = self._db.read_item(rating_key, deadline=deadline).stale_types
-            # Only an agent older than the answer reads the item without it.
+            # Only a node older than the answer reads the item without it.
             self.stale_types_unanswerable = stale is None
             return stale
         except PublishError as exc:

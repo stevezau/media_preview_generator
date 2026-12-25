@@ -58,9 +58,9 @@ def publisher_for(
         from .plex_db import PlexMarkerPublisher
         from .plex_remote import node_in_use, plex_database
 
-        # Where the database work runs: in this process, or on the Plex marker agent beside a Plex on another
+        # Where the database work runs: in this process, or on the Plex database node beside a Plex on another
         # machine. Read from the settings this publisher is built with, so the Edit tab's "check it as if it were
-        # on" sees the agent too; a job's saved settings then stop it once the server is re-pointed.
+        # on" sees the node too; a job's saved settings then stop it once the server is re-pointed.
         database = plex_database(
             settings,
             path_provider=lambda: PlexMarkerPublisher.db_path_for(config),

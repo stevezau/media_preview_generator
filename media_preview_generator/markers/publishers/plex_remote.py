@@ -1,14 +1,17 @@
-"""The Plex marker agent's wire protocol, and the transport that speaks it.
+"""The Plex database node's wire protocol, and the transport that speaks it.
 
 Plex's database can only be written from the machine Plex runs on (SQLite's WAL locks are not shared over a network
-filesystem), so an app on another machine has no way in. The **Plex marker agent** is a small container the user runs
+filesystem), so an app on another machine has no way in. The **Plex database node** is a small container the user runs
 beside Plex with Plex's config folder mounted: it runs ``plex_db.LocalPlexDb`` there, and this module is how the app
-asks it to. Both sides use the codec below, so a remote write is the same code as a local one — the agent is a
+asks it to. Both sides use the codec below, so a remote write is the same code as a local one — the node is a
 transport for arguments, never a second implementation of the rules.
 
-What the agent will not do: it takes no database path from the app (its own ``PLEX_CONFIG_DIR`` decides), it exposes
+What the node will not do: it takes no database path from the app (its own ``PLEX_CONFIG_DIR`` decides), it exposes
 no SQL, and it refuses everything ``LocalPlexDb`` refuses (a database that isn't on a local disk **on its side**, a
 schema it doesn't know, a missing or duplicated marker tag row).
+
+"Agent" in a setting key, a header, an image tag or an answer's ``agent`` block is the node's Plex database role: the
+wire and stored names, which released nodes send and read.
 """
 
 from __future__ import annotations
@@ -60,7 +63,7 @@ from .plex_db import (
 if TYPE_CHECKING:
     from ..settings import ServerMarkersSettings
 
-# The wire contract. Bumped only when a request or answer changes shape; an agent says which protocols it implements
+# The wire contract. Bumped only when a request or answer changes shape; a node says which protocols it implements
 # and refuses the others, so a skew in either direction is a refusal with both versions named, never a wrong write.
 AGENT_PROTOCOL = 1
 # Protocol 1 plus the node id: each request names the node this app saved at the address (``NODE_UID_HEADER``) and a
@@ -69,11 +72,11 @@ AGENT_PROTOCOL = 1
 # another machine.
 AGENT_PROTOCOL_NODE_UID = 2
 PROTOCOL_HEADER = "X-Marker-Agent-Protocol"
-# The oldest agent build this app works with. The agent's version is its own (its image tag), not the app's.
+# The oldest node build this app works with. The node's version is its own (its image tag), not the app's.
 MIN_AGENT_VERSION = "1.0.0"
 # A version or protocol list a node sends is a few characters; it is cut to this before it is quoted.
 AGENT_FIELD_MAX = 200
-# Seconds allowed for the TCP connect, and for the agent to answer after the deadline it was given has passed.
+# Seconds allowed for the TCP connect, and for the node to answer after the deadline it was given has passed.
 CONNECT_TIMEOUT_S = 4.0
 ANSWER_GRACE_S = 3.0
 # A ping only asks the node who it is.
@@ -84,7 +87,7 @@ PING_TIMEOUT_S = 5.0
 # Measured on 100,000 episodes: a 105 MB answer, read in 4.8 s and sent in 0.4 s here. A machine ten times slower on a
 # 10 Mbit/s link takes ~2 minutes.
 ROWS_ANSWER_S = 600.0
-# One read-back request: at most this many items, and the agent stops reading after this long and answers with what
+# One read-back request: at most this many items, and the node stops reading after this long and answers with what
 # it has (the items left are simply unread, exactly as a cancelled local read-back leaves them).
 READ_BACK_CHUNK = 50
 READ_BACK_BUDGET_S = 60.0
@@ -104,7 +107,7 @@ MAX_ROWS_MEMORY_BYTES = 1024 * 1024 * 1024
 # one item, a check or 50 read-back items (the largest item of that library: 13 KB).
 MAX_SMALL_ANSWER_BYTES = 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
-# Agent states the Edit tab badges (``capability().details["agent"]["state"]``).
+# Node states the Edit tab badges (``capability().details["agent"]["state"]``).
 AGENT_CONNECTED = "connected"
 AGENT_UNREACHABLE = "unreachable"
 AGENT_REJECTED = "rejected"
@@ -125,7 +128,7 @@ LIBRARY_HEALTH_WAITS_FOR_THE_NODE = "Library Health counts these once it answers
 
 
 class AgentError(PublishError):
-    """The agent couldn't be used (unreachable, wrong key, wrong version) — not a failure of the database itself."""
+    """The node couldn't be used (unreachable, wrong key, wrong version) — not a failure of the database itself."""
 
 
 class AgentUnreachableError(AgentError):
@@ -177,16 +180,16 @@ def _version_key(version: str) -> tuple[tuple[int, ...], bool, int] | None:
 
 
 def agent_too_old(version: str) -> bool:
-    """Whether an agent's reported version is older than ``MIN_AGENT_VERSION``.
+    """Whether a node's reported version is older than ``MIN_AGENT_VERSION``.
 
     Args:
-        version: The version the agent reports.
+        version: The version the node reports.
 
     Returns:
-        True only when both versions parse (``_version_key``) and the agent's is lower. A version this app can't read
+        True only when both versions parse (``_version_key``) and the node's is lower. A version this app can't read
         (including the ``""`` of an answer with no ``agent`` block at all) is not "too old": neither this check nor
         the protocol one -- which passes an empty ``protocols`` list (``_read``) -- refuses such an answer on its own.
-        Something that isn't our agent is turned away by the ``result`` it doesn't send, as "answered N instead of a
+        Something that isn't our node is turned away by the ``result`` it doesn't send, as "answered N instead of a
         result".
     """
     return agent_older_than(version, MIN_AGENT_VERSION)
@@ -199,7 +202,7 @@ def agent_older_than(version: str, needed: str) -> bool:
 
 
 # --------------------------------------------------------------------------- codec
-# One place both sides encode and decode, so the app and the agent can never disagree about a field.
+# One place both sides encode and decode, so the app and the node can never disagree about a field.
 
 
 def marker_to_json(marker: Marker) -> dict:
@@ -284,7 +287,7 @@ def part_from_json(raw: Any) -> Part:
             str(raw["file"]),
             _as_opt_str(raw.get("extra_data")),
             _as_opt_int(raw.get("proxy_type")),
-            # Absent from an app or agent older than the staleness check, or not a whole number: unknown, which the
+            # Absent from an app or node older than the staleness check, or not a whole number: unknown, which the
             # check treats as fresh.
             _lenient_int(raw.get("updated_at")),
             _lenient_int(raw.get("duration_ms")),
@@ -313,7 +316,7 @@ def _limits_to_json(limits: FileLimits | None) -> dict | None:
 
 
 def _limits_from_json(raw: Any) -> FileLimits | None:
-    """Read a file's limits; None (an app older than this agent sent none) leaves Plex's markers unchecked."""
+    """Read a file's limits; None (an app older than this node sent none) leaves Plex's markers unchecked."""
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -386,7 +389,7 @@ def write_request_from_json(raw: Any) -> WriteRequest:
             kept_types=_types_from_json(raw.get("kept_types")),
             keep_plex=bool(raw.get("keep_plex")),
             limits=_limits_from_json(raw.get("limits")),
-            # An app older than this field has no records of them: the agent writes them as having none.
+            # An app older than this field has no records of them: the node writes them as having none.
             siblings=_sibling_states_from_json(raw.get("siblings") or []),
         )
     except (KeyError, TypeError, ValueError) as exc:
@@ -457,7 +460,7 @@ def write_result_from_json(raw: Any) -> WriteResult:
             _types_from_json(raw.get("kept_types")),
             _types_from_json(raw.get("replaced_own")),
             _types_from_json(raw.get("replaced_stale")),
-            # An agent older than this field writes no other item: nothing to record for them.
+            # A node older than this field writes no other item: nothing to record for them.
             tuple(
                 SiblingResult(
                     _as_int(s["rating_key"]),
@@ -492,7 +495,7 @@ def item_read_from_json(raw: Any) -> ItemRead:
     """
     if not isinstance(raw, dict) or not isinstance(raw.get("parts"), list):
         raise ValueError("not an item")
-    # An agent older than this field doesn't say: unknown, so the pipeline and "Keep Plex's" behave as before it.
+    # A node older than this field doesn't say: unknown, so the pipeline and "Keep Plex's" behave as before it.
     stale = None if raw.get("stale_types") is None else _types_from_json(raw["stale_types"])
     siblings = None if raw.get("siblings") is None else _keys_from_json(raw["siblings"])
     return ItemRead(bool(raw.get("exists")), [part_from_json(p) for p in raw["parts"]], stale, siblings)
@@ -1033,7 +1036,7 @@ def _parsed(pieces: Iterator[bytes], limit: int, *, rows: bool) -> Any:
 
 
 class AgentClient:
-    """One agent's HTTP endpoint: the key, the protocol check and the error mapping, nothing about markers."""
+    """One node's HTTP endpoint: the key, the protocol check and the error mapping, nothing about markers."""
 
     def __init__(
         self,
@@ -1050,7 +1053,7 @@ class AgentClient:
         """Create the client.
 
         Args:
-            url: The agent's base address, e.g. ``http://plex-host.lan:9494``.
+            url: The node's base address, e.g. ``http://plex-host.lan:9494``.
             token: The key both sides share. Never logged, never in an error message.
             name: The node's name on the Nodes page, which messages call it by ("" names it by its address).
             session: A ``requests.Session`` every thread uses (tests pass their own). None: one per thread.
@@ -1074,7 +1077,7 @@ class AgentClient:
         self.version = ""
         refused = refusal() if refusal is not None else None
         self.state = refused.agent_state if refused is not None else AGENT_UNREACHABLE
-        # Plex's own machine identifier, as the agent reads it beside the database it would write.
+        # Plex's own machine identifier, as the node reads it beside the database it would write.
         self.machine_identifier = ""
         self.capabilities: list[str] = []
 
@@ -1113,7 +1116,7 @@ class AgentClient:
         """Send one request and return its ``result``.
 
         Args:
-            path: The endpoint under the agent's base address, e.g. ``/v1/item/read``.
+            path: The endpoint under the node's base address, e.g. ``/v1/item/read``.
             body: The request body.
             timeout: Seconds allowed for the answer, on top of the connect timeout.
             unreachable: What happens to the feature's work while the node doesn't answer, for that message.
@@ -1126,10 +1129,10 @@ class AgentClient:
             The answer's ``result`` object.
 
         Raises:
-            AgentUnreachableError: The agent didn't answer.
-            AgentError: The agent refused the key, or speaks another protocol.
+            AgentUnreachableError: The node didn't answer.
+            AgentError: The node refused the key, or speaks another protocol.
             NodeFullError: The node stayed full for as long as the body lets it wait (it is asked again until then).
-            PublishError: The agent ran the request and it was refused (the original exception, rebuilt).
+            PublishError: The node ran the request and it was refused (the original exception, rebuilt).
         """
         # A full node gives back the wait it would have spent on one of its threads: this app spends it instead,
         # asking again with what is left, and stops asking once the job is cancelled.
@@ -1275,7 +1278,7 @@ class AgentClient:
     def require(
         self, capability: str, *, feature: str, needs: str, verb: str = "needs", timeout: float = PING_TIMEOUT_S
     ) -> None:
-        """Make sure the helper advertises an optional capability before sending its requests.
+        """Make sure the node advertises an optional capability before sending its requests.
 
         Every answer of the node's refreshes ``capabilities``, so this asks ``/v1/ping`` only when the last one didn't
         list it.
@@ -1283,12 +1286,12 @@ class AgentClient:
         Args:
             capability: The capability name, e.g. ``loudness_v1``.
             feature: What needs it, for the message ("loudness analysis").
-            needs: The helper version that first shipped it, for the message.
+            needs: The node version that first shipped it, for the message.
             verb: "need" for a plural ``feature``.
             timeout: Seconds allowed for the ping.
 
         Raises:
-            AgentError: PLUGIN_OUTDATED when the helper doesn't have it (an older helper: nothing is sent), or the
+            AgentError: PLUGIN_OUTDATED when the node doesn't have it (an older node: nothing is sent), or the
                 ping's own refusal.
         """
         if capability in self.capabilities:
@@ -1390,10 +1393,10 @@ class AgentClient:
             self.state = AGENT_INCOMPATIBLE
             named = version or "unknown"
             spoken = relayed_text(", ".join(str(p) for p in protocols), AGENT_FIELD_MAX) or "another protocol"
-            # Which side has to move. An agent this app knows to be too old is updated, and so is one that speaks
+            # Which side has to move. A node this app knows to be too old is updated, and so is one that speaks
             # only older protocols than the one sent (from before the node id check); anything else that doesn't
             # speak it has moved past us, and telling the user to update it again would send them in a circle --
-            # including an agent that reports no version at all.
+            # including a node that reports no version at all.
             if agent_too_old(version):
                 advice = f"this app needs {MIN_AGENT_VERSION} or newer. Update the node."
             elif protocols and all(type(p) is int and p < sent for p in protocols):
@@ -1436,7 +1439,7 @@ class AgentClient:
         return payload["result"]
 
     def agent_details(self) -> dict:
-        """What the Edit tab shows about the agent: address, version, connection state and which Plex it serves."""
+        """What the Edit tab shows about the node: address, version, connection state and which Plex it serves."""
         return {
             "url": self.url,
             "name": self.name,
@@ -1447,13 +1450,13 @@ class AgentClient:
 
 
 class RemotePlexDb(PlexDatabase):
-    """Plex's database as the Plex marker agent sees it, on Plex's own machine.
+    """Plex's database as the Plex database node sees it, on Plex's own machine.
 
     Every method is the one ``LocalPlexDb`` runs there; this class only carries the arguments and the answer, and
     turns a transport failure into the ``AGENT_UNAVAILABLE`` capability the Edit tab explains.
     """
 
-    # A write can fail with its answer lost after the agent's transaction committed (a blip on the way back), so
+    # A write can fail with its answer lost after the node's transaction committed (a blip on the way back), so
     # what is ours after a failure is unknown — unlike the in-process writer, where one transaction settles it.
     atomic_writes = False
 
@@ -1472,7 +1475,7 @@ class RemotePlexDb(PlexDatabase):
         """Create the transport.
 
         Args:
-            url: The agent's base address.
+            url: The node's base address.
             token: The key both sides share.
             name: The node's name, for messages (``AgentClient``).
             session: A ``requests.Session`` (tests pass their own).
@@ -1518,14 +1521,14 @@ class RemotePlexDb(PlexDatabase):
         return self._with_agent(report)
 
     def file_checks(self, *, deadline: float) -> CapabilityReport:
-        """Ask the agent to check the database file on its own machine.
+        """Ask the node to check the database file on its own machine.
 
         Args:
             deadline: When to stop waiting.
 
         Returns:
-            The agent's own report (its path, its filesystem, its lock proof), with the agent's state in
-            ``details["agent"]``; AGENT_UNAVAILABLE when the agent itself couldn't be used.
+            The node's own report (its path, its filesystem, its lock proof), with the node's state in
+            ``details["agent"]``; AGENT_UNAVAILABLE when the node itself couldn't be used.
         """
         remaining = self._remaining(deadline)
         try:
@@ -1538,13 +1541,13 @@ class RemotePlexDb(PlexDatabase):
             return self._failed_check(self._unreadable(exc))
 
     def db_checks(self, *, deadline: float) -> CapabilityReport:
-        """Ask the agent to check the schema, the marker data and Plex's marker tag row.
+        """Ask the node to check the schema, the marker data and Plex's marker tag row.
 
         Args:
             deadline: When to stop waiting.
 
         Returns:
-            The agent's report, or AGENT_UNAVAILABLE when the agent itself couldn't be used.
+            The node's report, or AGENT_UNAVAILABLE when the node itself couldn't be used.
         """
         remaining = self._remaining(deadline)
         try:
@@ -1556,18 +1559,18 @@ class RemotePlexDb(PlexDatabase):
             return self._failed_check(self._unreadable(exc))
 
     def read_item(self, rating_key: int, *, deadline: float) -> ItemRead:
-        """Read one item's live parts through the agent.
+        """Read one item's live parts through the node.
 
         Args:
             rating_key: Plex's metadata item id.
             deadline: When to stop waiting.
 
         Returns:
-            Whether the database knows the item, its live parts, and ``stale_types`` (None from an agent older than
+            Whether the database knows the item, its live parts, and ``stale_types`` (None from a node older than
             that field).
 
         Raises:
-            PublishError: The agent refused, or couldn't be used.
+            PublishError: The node refused, or couldn't be used.
         """
         remaining = self._remaining(deadline)
         result = self._client.post(
@@ -1579,7 +1582,7 @@ class RemotePlexDb(PlexDatabase):
             raise self._unreadable(exc) from exc
 
     def write_item(self, request: WriteRequest, *, deadline: float) -> WriteResult:
-        """Run one item's write on the agent, in one transaction there.
+        """Run one item's write on the node, in one transaction there.
 
         Args:
             request: The item, the parts its markers were decided for, and those markers.
@@ -1589,7 +1592,7 @@ class RemotePlexDb(PlexDatabase):
             Whether the database changed, and what the item shows as ours.
 
         Raises:
-            PublishError: Nothing was written (the agent's own refusal, or the agent couldn't be used).
+            PublishError: Nothing was written (the node's own refusal, or the node couldn't be used).
         """
         remaining = self._remaining(deadline)
         body = {"deadline_s": remaining, "write": write_request_to_json(request)}
@@ -1600,7 +1603,7 @@ class RemotePlexDb(PlexDatabase):
             raise self._unreadable(exc) from exc
 
     def remove_own_rows(self, request: RemoveOwnRequest, *, deadline: float) -> frozenset[MarkerType]:
-        """Run one item's removal of Plex's own markers on the agent, in one transaction there.
+        """Run one item's removal of Plex's own markers on the node, in one transaction there.
 
         Args:
             request: The item, its parts as read, the types, and what this app left on it.
@@ -1611,7 +1614,7 @@ class RemotePlexDb(PlexDatabase):
 
         Raises:
             AgentError: The node is older than ``REMOVE_OWN_AGENT_VERSION`` (nothing is sent), or couldn't be used.
-            PublishError: Nothing was removed (the agent's own refusal).
+            PublishError: Nothing was removed (the node's own refusal).
         """
         try:
             self._client.require(
@@ -1635,15 +1638,15 @@ class RemotePlexDb(PlexDatabase):
     def shown_many(
         self, items: list[ShownAsk], *, timeout_s: float, cancel_check: Callable[[], bool] | None = None
     ) -> ShownBatch:
-        """Read items back through the agent, in chunks so a cancel is still answered quickly.
+        """Read items back through the node, in chunks so a cancel is still answered quickly.
 
         Args:
             items: What to ask about each item.
-            timeout_s: The longest one item's read waits for the database locks, on the agent.
+            timeout_s: The longest one item's read waits for the database locks, on the node.
             cancel_check: True once the job is cancelled; checked between chunks.
 
         Returns:
-            One answer per item read, and whether the database stopped being readable at all. A chunk the agent
+            One answer per item read, and whether the database stopped being readable at all. A chunk the node
             couldn't be asked for at all ends the call with ``unreadable``.
         """
         answers: list[ShownAnswer] = []
@@ -1663,7 +1666,7 @@ class RemotePlexDb(PlexDatabase):
                 logger.debug("Plex database node {}: read-back stopped: {}", self._client.describe(), exc)
                 return ShownBatch(answers, True)
             answers.extend(batch.answers)
-            # The agent stopped early: either the database went unreadable (its own flag) or its budget ran out,
+            # The node stopped early: either the database went unreadable (its own flag) or its budget ran out,
             # which leaves the items unread exactly as a cancel does.
             if batch.unreadable:
                 return ShownBatch(answers, True)
@@ -1672,7 +1675,7 @@ class RemotePlexDb(PlexDatabase):
         return ShownBatch(answers, False)
 
     def item_exists(self, rating_key: int, *, deadline: float) -> bool:
-        """Whether the agent's database has this rating key.
+        """Whether the node's database has this rating key.
 
         Args:
             rating_key: Plex's metadata item id.
@@ -1682,7 +1685,7 @@ class RemotePlexDb(PlexDatabase):
             True when the item is there.
 
         Raises:
-            PublishError: The agent refused, or couldn't be used.
+            PublishError: The node refused, or couldn't be used.
         """
         remaining = self._remaining(deadline)
         result = self._client.post(
@@ -1703,19 +1706,19 @@ class RemotePlexDb(PlexDatabase):
         return self._client.machine_identifier
 
     def loudness(self, operation: str, body: dict, *, deadline: float, needs: str) -> dict:
-        """Run one fixed loudness operation (``/v1/loudness/{operation}``) on the helper.
+        """Run one fixed loudness operation (``/v1/loudness/{operation}``) on the node.
 
         Args:
             operation: ``file_checks``, ``check``, ``streams``, ``snapshot``, ``write`` or ``mark``.
             body: The operation's fields (``loudness.guard.RemoteLoudnessDb`` builds them).
             deadline: When to stop waiting.
-            needs: The helper version that first ran loudness, for the "update the helper" message.
+            needs: The node version that first ran loudness, for the "update the node" message.
 
         Returns:
             The answer's ``result``.
 
         Raises:
-            PublishError: The helper refused (the original exception, rebuilt), is too old for loudness, or couldn't
+            PublishError: The node refused (the original exception, rebuilt), is too old for loudness, or couldn't
                 be used.
         """
         from ...loudness.plex_db import LOUDNESS_CAPABILITY
@@ -1732,19 +1735,19 @@ class RemotePlexDb(PlexDatabase):
         )
 
     def voice(self, operation: str, body: dict, *, deadline: float, needs: str) -> dict:
-        """Run one fixed voice activity operation (``/v1/voice/{operation}``) on the helper.
+        """Run one fixed voice activity operation (``/v1/voice/{operation}``) on the node.
 
         Args:
             operation: ``file_checks``, ``check``, ``parts``, ``blob_ids`` or ``write``.
             body: The operation's fields (``voice.guard.RemoteVoiceDb`` builds them).
             deadline: When to stop waiting.
-            needs: The helper version that first ran voice activity, for the "update the helper" message.
+            needs: The node version that first ran voice activity, for the "update the node" message.
 
         Returns:
             The answer's ``result``.
 
         Raises:
-            PublishError: The helper refused (the original exception, rebuilt), is too old for voice activity, or
+            PublishError: The node refused (the original exception, rebuilt), is too old for voice activity, or
                 couldn't be used.
         """
         from ...voice.plex_db import VOICE_CAPABILITY
@@ -1772,10 +1775,10 @@ class RemotePlexDb(PlexDatabase):
         deadline: float,
         needs: str,
     ) -> dict:
-        """One operation of a feature the helper checks against Plex's version (``/v1/{route}/{operation}``).
+        """One operation of a feature the node checks against Plex's version (``/v1/{route}/{operation}``).
 
         Raises:
-            PublishError: The helper lacks the capability or is too old for this Plex, refused, or couldn't be used.
+            PublishError: The node lacks the capability or is too old for this Plex, refused, or couldn't be used.
         """
         self._client.require(capability, feature=feature, needs=needs)
         self._client.require_for_plex(body.get("pms_version"), feature=feature)
@@ -1795,7 +1798,7 @@ class RemotePlexDb(PlexDatabase):
         return capability in self._client.capabilities
 
     def require_library_health(self, *, needs: str) -> None:
-        """Raise the "update the helper" refusal unless the helper can run the Library Health queries."""
+        """Raise the "update the node" refusal unless the node can run the Library Health queries."""
         from ...library_health.plex_rows import LIBRARY_HEALTH_CAPABILITY
 
         self._client.require(LIBRARY_HEALTH_CAPABILITY, feature="Library Health's database counts", needs=needs)
@@ -1810,14 +1813,14 @@ class RemotePlexDb(PlexDatabase):
         needs: str,
         machine_identifier: str = "",
     ) -> dict:
-        """The Library Health queries' rows (``library_health.plex_rows.read_rows``), run on the helper.
+        """The Library Health queries' rows (``library_health.plex_rows.read_rows``), run on the node.
 
         Args:
             section_ids: Plex library section ids to count.
             want_markers: Also read the intro/credits marker rows.
             want_chapters: Also read chapters and durations.
             deadline: When to stop waiting.
-            needs: The helper version that first ran these queries, for the "update the helper" message.
+            needs: The node version that first ran these queries, for the "update the node" message.
             machine_identifier: The server's Plex ``machineIdentifier``; the node refuses when it is beside another
                 Plex ("" = unknown, allowed).
 
@@ -1825,7 +1828,7 @@ class RemotePlexDb(PlexDatabase):
             The rows, in ``read_rows``' shape.
 
         Raises:
-            PublishError: The helper refused (the original exception, rebuilt, also for a read that failed partway),
+            PublishError: The node refused (the original exception, rebuilt, also for a read that failed partway),
                 is too old for Library Health counts, or couldn't be used.
         """
         from ...library_health.plex_rows import LIBRARY_HEALTH_CAPABILITY
@@ -1891,14 +1894,14 @@ def plex_database(
     session: Any = None,
     live_node_id: Callable[[], str | None] | None = None,
 ) -> LocalPlexDb | RemotePlexDb:
-    """The database half for one Plex server: the agent when one is set up, the local file otherwise.
+    """The database half for one Plex server: the node when one is set up, the local file otherwise.
 
     Args:
         settings: That server's ``ServerMarkersSettings``.
-        path_provider: Returns the database path this app can see (used only without an agent).
+        path_provider: Returns the database path this app can see (used only without a node).
         label: The server's name, for log lines.
         mountinfo_path: For tests.
-        session: A ``requests.Session`` for the agent (tests pass their own).
+        session: A ``requests.Session`` for the node (tests pass their own).
         live_node_id: A job's: the node the saved server uses now, so a server re-pointed while the job runs sends
             nothing more through the old node (``node_refusal``).
 

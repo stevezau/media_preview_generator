@@ -1481,7 +1481,7 @@ class TestTheAgentMustBeNextToThisPlex:
         assert report.state is Capability.AGENT_UNAVAILABLE
         assert "different Plex server" in report.message
 
-    def test_a_write_to_another_plexs_agent_never_reaches_the_database(self):
+    def test_a_write_to_another_plexs_node_never_reaches_the_database(self):
         publisher, database = self._publisher_seeing(agent_identity="plex-bbb", server_identity="plex-aaa")
         with pytest.raises(PublishError) as ei:
             publisher.write("7", [INTRO], previous=[], duration_ms=1, canonical_path="/data/tv/S01E01.mkv")

@@ -1,6 +1,6 @@
 """Register complete external chapter images using Plex's existing chapter rows.
 
-The local writer and Plex-side agent use the same guarded transaction. No chapters
+The local writer and the Plex database node use the same guarded transaction. No chapters
 are created: chapterless and unindexed items stay distinct. Plex keeps one chapter list
 per title, so with several versions one owner version supplies its thumbnails; a version
 split into several files is unsupported.
@@ -173,7 +173,7 @@ def _target_changes(before: ChapterTarget, after: ChapterTarget) -> tuple[str, .
 
 
 def target_to_json(target: ChapterTarget) -> dict:
-    """Serialize a snapshot for the fixed agent protocol."""
+    """Serialize a snapshot for the fixed node protocol."""
     return asdict(target)
 
 
