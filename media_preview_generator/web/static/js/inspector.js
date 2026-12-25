@@ -474,7 +474,7 @@
         if (status.error) return ['Couldn\'t check', 'insp-state-muted'];
         if (!status.in_library) return ['Not in a library', 'insp-state-muted'];
         const p = status.preview || {};
-        if (p.state === 'ready') return [p.frames ? `Ready · ${Number(p.frames).toLocaleString()} frames` : 'Ready', ''];
+        if (p.state === 'ready') return [p.frames ? `Ready · ${Number(p.frames).toLocaleString()} thumbnails` : 'Ready', ''];
         if (p.state === 'missing') return ['Missing', 'insp-state-muted'];
         return ['Couldn\'t check', 'insp-state-muted'];
     }
@@ -841,7 +841,7 @@
     }
 
     function frameLabel(index) {
-        return lengthUnknown() ? `Frame ${(index + 1).toLocaleString()}` : clock(index * stripStep());
+        return lengthUnknown() ? `Thumbnail ${(index + 1).toLocaleString()}` : clock(index * stripStep());
     }
 
     function frameUrl(index) {
@@ -1607,7 +1607,7 @@
         if (previewPartial()) {
             return stat('preview', label, `Stops at ${clock(covers)}`, `Covers ${clock(covers)} of ${clock(dur)} · Regenerate preview to finish it`, 'warn');
         }
-        const title = `${Number(p.frame_count).toLocaleString()} frames${step ? ` · every ${seconds(step)}` : ''}`;
+        const title = `${Number(p.frame_count).toLocaleString()} thumbnails${step ? ` · every ${seconds(step)}` : ''}`;
         const sub = [p.created_at ? `Made ${day(p.created_at)}` : '', bytes(p.file_size), covers ? `covers ${clock(covers)}` : '']
             .filter(Boolean).join(' · ');
         return stat('preview', label, title, sub);
@@ -1892,7 +1892,7 @@
         // Head: title, range, legend, jump chips.
         const head = el('div', 'insp-tl-head');
         const titleRow = el('div', 'insp-tl-title');
-        const range = numbered ? `${frames.toLocaleString()} frames` : `0:00-${clock(dur)}`;
+        const range = numbered ? `${frames.toLocaleString()} thumbnails` : `0:00-${clock(dur)}`;
         titleRow.append(cardTitle('insp-card-title', 'Timeline', 'bar-chart-steps'), el('div', 'insp-tl-range insp-mono', range), infoIcon(timelineTip(step, numbered), TIMELINE_HOW_TO));
         if (!plain) {
             const legend = el('div', 'insp-legend');
@@ -1930,7 +1930,7 @@
         head.appendChild(jumps);
         node.appendChild(head);
         if (numbered) {
-            const note = el('div', 'insp-tl-note', 'This file\'s length isn\'t known yet, so frames are shown by number.');
+            const note = el('div', 'insp-tl-note', 'This file\'s length isn\'t known yet, so thumbnails are shown by number.');
             note.id = 'inspLengthNote';
             node.appendChild(note);
         }
@@ -2027,12 +2027,12 @@
         const nav = el('div', 'insp-readout-nav');
         const back = button('', 'insp-round-btn', function () { tl.stepBy(-STEP_FRAMES); });
         back.appendChild(icon('chevron-left'));
-        back.setAttribute('aria-label', `Back ${STEP_FRAMES} frames`);
-        back.title = `Back ${STEP_FRAMES} frames`;
+        back.setAttribute('aria-label', `Back ${STEP_FRAMES} thumbnails`);
+        back.title = `Back ${STEP_FRAMES} thumbnails`;
         const fwd = button('', 'insp-round-btn', function () { tl.stepBy(STEP_FRAMES); });
         fwd.appendChild(icon('chevron-right'));
-        fwd.setAttribute('aria-label', `Forward ${STEP_FRAMES} frames`);
-        fwd.title = `Forward ${STEP_FRAMES} frames`;
+        fwd.setAttribute('aria-label', `Forward ${STEP_FRAMES} thumbnails`);
+        fwd.title = `Forward ${STEP_FRAMES} thumbnails`;
         nav.append(el('span', 'insp-readout-hint', frames ? 'Click a thumbnail to enlarge it' : ''), back, fwd);
         readout.append(now, nav);
         readRow.appendChild(readout);
@@ -3688,8 +3688,8 @@
         if (p.error) return `Preview: ${p.error}`;
         if (!p.path) return `No preview yet${p.note ? ' · ' + p.note : ''}`;
         if (!p.exists) return 'No preview yet';
-        if (p.kind === 'trickplay') return `Preview in place · trickplay${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' frames' : ''}`;
-        return `Preview in place${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' frames' : ''}`;
+        if (p.kind === 'trickplay') return `Preview in place · trickplay${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' thumbnails' : ''}`;
+        return `Preview in place${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' thumbnails' : ''}`;
     }
 
     // What a server shows viewers now, one phrase per kind: "This app · intro 2:45-2:59 and credits 24:59 → end".

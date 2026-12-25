@@ -1741,7 +1741,7 @@ A check that fails to run answers `502`.
 ### Inspector endpoints
 
 The Inspector page (`/inspector`, [guide](guides.md#inspector)) searches with `GET /api/media/search`, reads a file's
-Intro & Credits with `GET /api/markers/item`, and draws preview frames with `GET /api/bif/frame` and
+Intro & Credits with `GET /api/markers/item`, and draws preview thumbnails with `GET /api/bif/frame` and
 `GET /api/bif/trickplay/frame`. These routes add what it needs. All take the access token or a signed-in session (`POST`
 routes also the CSRF token from a browser).
 
@@ -1807,7 +1807,7 @@ the marker store), `in_library`, `known` (the marker store has it), `title` (fro
 |---|---|
 | `duration_ms` | The stored duration, else the preview's frames × interval. |
 | `previews` | One row per server holding the file. See below. |
-| `preview` | The row the frames are drawn from (the first BIF that is there, else trickplay). Its `interval_ms` is checked against the file's length: a BIF header that leaves the interval out, or differs from length ÷ frames by more than a quarter, gets length ÷ frames. |
+| `preview` | The row the thumbnails are drawn from (the first BIF that is there, else trickplay). Its `interval_ms` is checked against the file's length: a BIF header that leaves the interval out, or differs from length ÷ frames by more than a quarter, gets length ÷ frames. |
 | `versions` | `[{path, label, current}]` when the server keeps several versions of the item on this disk. |
 | `job` | The pending or running job for this file (`id`, `kind`, `status`, `name`, `percent`), or `null`. |
 | `loudness` | Per-server Plex audio measurements, read without starting analysis or changing metadata. See below. |

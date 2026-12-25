@@ -86,7 +86,7 @@ class TestCheckedFilm:
         )
         expect(_tile(authed_page, "found").locator(".insp-stat-title")).to_have_text("Credits 2:09:25 → end")
         expect(_tile(authed_page, "found").locator(".insp-stat-sub")).to_have_text("From SkipDB")
-        expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("4,089 frames · every 2 s")
+        expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("4,089 thumbnails · every 2 s")
         expect(_tile(authed_page, "preview").locator(".insp-stat-sub")).to_contain_text("16.6 MB · covers 2:16:18")
         expect(_tile(authed_page, "checked").locator(".insp-stat-sub")).to_have_text(
             "Video not read · used Chapters, SkipDB and Server markers"
@@ -173,13 +173,13 @@ class TestCheckedFilm:
             re.compile(r"\bis-active\b")
         )
 
-    def test_step_buttons_move_ten_frames(self, authed_page: Page, app_url: str) -> None:
+    def test_step_buttons_move_ten_thumbnails(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
-        authed_page.get_by_role("button", name="Forward 10 frames").click()
+        authed_page.get_by_role("button", name="Forward 10 thumbnails").click()
         expect(authed_page.locator("#inspNow")).to_have_text("2:09:46")
-        authed_page.get_by_role("button", name="Back 10 frames").click()
-        authed_page.get_by_role("button", name="Back 10 frames").click()
+        authed_page.get_by_role("button", name="Back 10 thumbnails").click()
+        authed_page.get_by_role("button", name="Back 10 thumbnails").click()
         expect(authed_page.locator("#inspNow")).to_have_text("2:09:06")
         expect(authed_page.locator("#inspNowTag")).to_have_text("Story")
 
@@ -348,7 +348,7 @@ class TestCheckedFilm:
         assert box
         authed_page.mouse.click(box["x"] + box["width"] - 1, box["y"] + 10)
         # The bar's last pixel is a few seconds short of the end; the step button goes the rest of the way.
-        authed_page.get_by_role("button", name="Forward 10 frames").click()
+        authed_page.get_by_role("button", name="Forward 10 thumbnails").click()
         expect(authed_page.locator("#inspNow")).to_have_text("2:16:16")
         authed_page.locator("#inspStrip .insp-tl-frame.is-now .insp-tl-img").click()
         expect(authed_page.locator("#inspBigText")).to_have_text("thumbnail 4,089 of 4,089")
@@ -545,7 +545,7 @@ class TestAdjustInline:
         _open(authed_page, app_url, fx.FILM)
         authed_page.locator("#inspAdjust").click()
         expect(authed_page.locator("#inspNow")).to_have_text("2:09:26")
-        authed_page.get_by_role("button", name="Back 10 frames").click()
+        authed_page.get_by_role("button", name="Back 10 thumbnails").click()
         expect(authed_page.locator("#inspNow")).to_have_text("2:09:06")
         # An edit draws the panel again; the strip, its images and its place stay as they were.
         img = authed_page.locator("#inspStrip .insp-tl-frame.is-now img")
@@ -617,19 +617,19 @@ class TestLengthUnknown:
 
         timeline = authed_page.locator("#inspTimeline")
         expect(timeline.locator("#inspLengthNote")).to_have_text(
-            "This file's length isn't known yet, so frames are shown by number."
+            "This file's length isn't known yet, so thumbnails are shown by number."
         )
-        expect(timeline.locator(".insp-tl-range")).to_have_text("818 frames")
+        expect(timeline.locator(".insp-tl-range")).to_have_text("818 thumbnails")
         expect(timeline.locator(".insp-tl-title .info-icon")).to_have_attribute(
             "aria-label", re.compile(r"^Every thumbnail in the preview, in order, by number\.")
         )
-        expect(authed_page.locator("#inspNow")).to_have_text("Frame 1")
-        expect(authed_page.locator("#inspOvNow")).to_have_text("Frame 1")
+        expect(authed_page.locator("#inspNow")).to_have_text("Thumbnail 1")
+        expect(authed_page.locator("#inspOvNow")).to_have_text("Thumbnail 1")
         expect(authed_page.locator("#inspFrameText")).to_have_text("thumbnail 1 of 818")
         expect(authed_page.locator("#inspNowTag")).to_have_text("")
         times = authed_page.locator("#inspStrip .insp-tl-frame .insp-tl-time")
-        expect(times.nth(0)).to_have_text("Frame 1")
-        expect(times.nth(1)).to_have_text("Frame 2")
+        expect(times.nth(0)).to_have_text("Thumbnail 1")
+        expect(times.nth(1)).to_have_text("Thumbnail 2")
         first = authed_page.locator("#inspStrip .insp-tl-frame[data-index='0']")
         expect(first.get_by_role("button", name="Enlarge thumbnail 1")).to_be_visible()
         first_image = {
@@ -649,21 +649,21 @@ class TestLengthUnknown:
         expect(authed_page.locator("#inspJumps button")).to_have_count(0)
         expect(timeline.locator(".insp-ov-axis")).to_have_count(0)
         expect(authed_page.locator("#inspAdjust")).to_have_count(0)
-        expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("818 frames")
+        expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("818 thumbnails")
         expect(authed_page.locator("#inspNotChecked .insp-notchecked-text")).to_have_text(
             "Plex shows 2 credits markers of its own today. Checking the film decides this app's markers. With “Keep Plex's "
             "markers” on, Plex keeps its own either way."
         )
 
-        authed_page.get_by_role("button", name="Forward 10 frames").click()
-        expect(authed_page.locator("#inspNow")).to_have_text("Frame 11")
+        authed_page.get_by_role("button", name="Forward 10 thumbnails").click()
+        expect(authed_page.locator("#inspNow")).to_have_text("Thumbnail 11")
         expect(authed_page.locator("#inspFrameText")).to_have_text("thumbnail 11 of 818")
         fx.screenshot(authed_page, "23-length-unknown")
 
         authed_page.locator("#inspStrip .insp-tl-frame.is-now .insp-tl-img").click()
         dialog = authed_page.locator("#inspFrameDialog")
         expect(dialog).to_be_visible()
-        expect(authed_page.locator("#inspBigTime")).to_have_text("Frame 11")
+        expect(authed_page.locator("#inspBigTime")).to_have_text("Thumbnail 11")
         expect(authed_page.locator("#inspBigText")).to_have_text("thumbnail 11 of 818")
         expect(authed_page.locator("#inspBigTag")).to_have_text("")
         big = authed_page.locator("#inspBigImg")
@@ -671,12 +671,12 @@ class TestLengthUnknown:
         assert _trickplay_query(big) == {**first_image, "index": ["10"]}
         _wait_loaded(big)
         authed_page.keyboard.press("ArrowRight")
-        expect(authed_page.locator("#inspBigTime")).to_have_text("Frame 12")
+        expect(authed_page.locator("#inspBigTime")).to_have_text("Thumbnail 12")
         expect(big).to_have_attribute("src", re.compile(r"&index=11&"))
         dialog.get_by_role("button", name="Previous").click()
-        expect(authed_page.locator("#inspBigTime")).to_have_text("Frame 11")
+        expect(authed_page.locator("#inspBigTime")).to_have_text("Thumbnail 11")
         authed_page.keyboard.press("Escape")
         expect(dialog).not_to_be_visible()
         # The strip followed the big frame.
-        expect(authed_page.locator("#inspNow")).to_have_text("Frame 11")
+        expect(authed_page.locator("#inspNow")).to_have_text("Thumbnail 11")
         assert api.image_sources() == {TRICKPLAY_FOLDER}

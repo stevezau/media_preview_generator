@@ -39,7 +39,7 @@ class TestSearch:
         first = rows.nth(0)
         expect(first.locator(".insp-row-title")).to_have_text("The Matrix (1999)")
         expect(first.locator(".insp-row-meta")).to_have_text("Film · 2160p Dolby Vision · Plex")
-        expect(first.locator(".insp-cell-preview")).to_have_text("Ready · 4,089 frames")
+        expect(first.locator(".insp-cell-preview")).to_have_text("Ready · 4,089 thumbnails")
         expect(first.locator(".insp-cell-markers")).to_have_text("Not checked yet")
         expect(rows.nth(1).locator(".insp-cell-markers")).to_have_text("Credits set")
         expect(rows.nth(2).locator(".insp-cell-preview")).to_have_text("Missing")
@@ -127,7 +127,7 @@ class TestCheckedEpisode:
         expect(tiles.locator("[data-tile='found'] .insp-stat-sub")).to_have_text(
             "From Season audio, Chapters and Credit text"
         )
-        expect(tiles.locator("[data-tile='preview'] .insp-stat-title")).to_have_text("828 frames · every 2 s")
+        expect(tiles.locator("[data-tile='preview'] .insp-stat-title")).to_have_text("828 thumbnails · every 2 s")
         expect(tiles.locator("[data-tile='preview'] .insp-stat-sub")).to_contain_text("16.6 MB · covers 27:36")
         expect(tiles.locator("[data-tile='checked'] .insp-stat-sub")).to_have_text(
             "Video read: Season audio and Credit text"
@@ -166,10 +166,10 @@ class TestCheckedEpisode:
         plex = authed_page.locator("#inspServers .insp-server[data-server-id='plex-1']")
         expect(plex.locator(".insp-server-shows")).to_have_text("This app · intro 2:45-2:59 and credits 24:59 → end")
         expect(plex.locator(".insp-server-plan")).to_have_text("Intro & Credits up to date · sent by this app")
-        expect(plex.locator(".insp-server-preview")).to_have_text("Preview in place · 828 frames")
+        expect(plex.locator(".insp-server-preview")).to_have_text("Preview in place · 828 thumbnails")
         jf = authed_page.locator("#inspServers .insp-server[data-server-id='jf-1']")
         expect(jf.locator(".insp-server-plan")).to_have_text("Intro & Credits: the next job adds them")
-        expect(jf.locator(".insp-server-preview")).to_have_text("Preview in place · trickplay · 166 frames")
+        expect(jf.locator(".insp-server-preview")).to_have_text("Preview in place · trickplay · 166 thumbnails")
         authed_page.locator("#inspServers .insp-locations summary").click()
         expect(authed_page.locator("#inspServers .insp-locations div[data-server-id='plex-1']")).to_have_text(
             f"Plex · Preview: {fx.PLEX_BIF}"

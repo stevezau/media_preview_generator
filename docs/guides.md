@@ -442,22 +442,22 @@ The Plex webhook and the Recently added scan are set up under **Servers → Edit
 
 ### Inspector
 
-**Tools → Inspector** shows one film or episode on one page: its preview frames, where its intro and credits are on each
+**Tools → Inspector** shows one film or episode on one page: its preview thumbnails, where its intro and credits are on each
 server, the loudness measurements Plex reports for its audio tracks, and whether Plex has its voice activity.
 
 - **Search.** Results appear as you type, from every server (or the one picked in the dropdown). A film several servers have
-  is one row. Each row says whether the preview is ready (and how many frames it has) and what Intro & Credits has for it:
+  is one row. Each row says whether the preview is ready (and how many thumbnails it has) and what Intro & Credits has for it:
   **Intro + credits**, **Intro only**, **Credits only**, **Credits set** (films), **Not checked yet** or **Nothing found**.
   A TV show opens in place: pick the season, then the episode, each with its own state. A path starting with `/` opens that
   file directly. Choosing a file folds the results away, and **Results for “…”** brings them back.
 - Links. `/inspector?path=<file>` opens a file and can be bookmarked. The eye button on a job's file rows opens the
   Inspector on that file.
-- The file. Four tiles show what your servers show, what the app found, the preview (how many frames, how far apart,
+- The file. Four tiles show what your servers show, what the app found, the preview (how many thumbnails, how far apart,
   and where it stops if it is shorter than the video), and when Intro & Credits last checked it.
-- **Timeline.** One strip of every preview frame, each labelled with its time. Scroll it, drag it, use **‹ ›** to step ten
-  frames, or click the bar above it to jump. **Jump to** goes straight to the intro, the credits or a server's own markers.
+- **Timeline.** One strip of every preview thumbnail, each labelled with its time. Scroll it, drag it, use **‹ ›** to step ten
+  thumbnails, or click the bar above it to jump. **Jump to** goes straight to the intro, the credits or a server's own markers.
   Under the strip, on the same scale, **Found by this app** shows the app's intro (blue) and credits (orange), then one row per server
-  shows what that server gives viewers: this app's markers tinted, a server's own markers outlined in grey. Click a frame to
+  shows what that server gives viewers: this app's markers tinted, a server's own markers outlined in grey. Click a thumbnail to
   see it large. **←** / **→** step and **Esc** closes. Places the preview doesn't cover say **No preview**.
 - **How it was decided** lists every source, what it found and whether it was used. **On your servers** says, per server,
   what it shows, its Intro & Credits state and its preview. **File locations** opens to each preview's path (Plex's bundle
@@ -491,7 +491,7 @@ server, the loudness measurements Plex reports for its audio tracks, and whether
 - **Delete preview** removes this app's preview from every server that has one. A preview a server made itself stays, and
   nothing is made again until the next job.
 
-Preview frames are 2 to 10 seconds apart, too coarse to place an edge, so **Adjust** reads frames one second apart straight
+Preview thumbnails are 2 to 10 seconds apart, too coarse to place an edge, so **Adjust** reads frames one second apart straight
 from the video. Only a file the app already knows is read. Frames are read on the CPU, and HDR10 and HLG frames are
 tone-mapped like the previews. Dolby Vision Profile 5 frames aren't, so their colours look off. Nothing is written next to
 your media.
