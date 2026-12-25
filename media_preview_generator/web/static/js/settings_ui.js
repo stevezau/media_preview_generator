@@ -84,8 +84,6 @@
         });
     }
 
-    const PRESET_DAYS = { all: [0, 1, 2, 3, 4, 5, 6], weekdays: [0, 1, 2, 3, 4], weekends: [5, 6] };
-
     // The pause windows are edited by schedules.js; this only draws their week and keeps the nav dot in step.
     function setupPauseSchedule() {
         const windows = document.getElementById('quietHoursWindows');
@@ -128,7 +126,7 @@
         windows.addEventListener('click', function (event) {
             const preset = event.target.closest('[data-qh-preset]');
             if (!preset) return;
-            const days = PRESET_DAYS[preset.dataset.qhPreset];
+            const days = window.WeekGraph.DAY_PRESETS[preset.dataset.qhPreset];
             preset.closest('.qh-window').querySelectorAll('.qh-day').forEach(function (box, index) {
                 box.checked = days.includes(index);
             });
