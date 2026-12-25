@@ -19,6 +19,7 @@ from ._helpers import (
     _job,
     _markers_job,
     _preview_job,
+    _tooltip,
     expect_modal_shown,
     watch_modal_shown,
 )
@@ -156,7 +157,7 @@ class TestStartJobModalIntroCredits:
         expect(page.locator("#jobMarkersForce")).not_to_be_checked()
         expect(page.locator("#jobPriority")).to_have_value("3")
         tip = page.locator("#jobKindMarkersInfo.info-icon")
-        assert (tip.get_attribute("data-bs-original-title") or tip.get_attribute("title")) == (
+        assert _tooltip(tip) == (
             "Finds Intro & Credits markers for the chosen libraries and sends them to your servers. Click for more."
         )
         detail = page.locator("#infoJobKindMarkersTpl").evaluate("tpl => tpl.content.textContent")
@@ -337,11 +338,6 @@ def _row_ids(page: Page) -> list[str]:
     return page.locator("#jobQueue tr.job-row").evaluate_all("rows => rows.map(r => r.id.replace('job-row-', ''))")
 
 
-def _tooltip(locator) -> str:
-    # Bootstrap moves ``title`` to ``data-bs-original-title`` once the tooltip is set up.
-    return locator.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
-
-
 @pytest.mark.e2e
 class TestQueueRows:
     def test_follow_up_renders_under_its_preview_job_with_the_markers_breakdown(self, dashboard) -> None:
@@ -406,7 +402,7 @@ class TestQueueRows:
 
         assert row.locator("[onmouseover]").count() == 0
         badge = row.locator("[data-bs-toggle='tooltip']").filter(has_text="Failed").first
-        tooltip = badge.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
+        tooltip = _tooltip(badge)
         assert tooltip == error
 
     def test_a_schedules_previews_job_is_tagged_scheduled_like_its_intro_job(self, dashboard) -> None:
@@ -451,7 +447,7 @@ class TestQueueRows:
         row = page.locator(f"#job-row-{preview['id']}")
         expect(row).to_be_visible(timeout=5000)
         status = row.locator("[data-bs-toggle='tooltip']").filter(has_text="Completed").first
-        status_tip = status.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
+        status_tip = _tooltip(status)
         assert status_tip.split("\n") == ["Generated: 11", "Gone from disk: 2"]
 
         page.locator(f"#job-files-toggle-{preview['id']}").click()
@@ -847,7 +843,7 @@ class TestDecidedByCounts:
         detail = self._open_detail(dashboard([job]), job)
 
         icon = detail.locator(".marker-sources .info-icon")
-        tip = icon.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
+        tip = _tooltip(icon)
         assert tip == "Files each source decided in this job. Click for more."
         icon.hover()
         expect(detail.page.locator(".tooltip")).to_contain_text("Files each source decided", timeout=3000)

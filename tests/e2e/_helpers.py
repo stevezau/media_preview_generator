@@ -5,7 +5,6 @@ Fixtures are in ``conftest.py``; single-endpoint mocks are in ``_mocks.py``.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from threading import Thread
@@ -13,7 +12,7 @@ from urllib.parse import parse_qs, urlparse
 
 from flask import Flask
 from flask.testing import FlaskClient
-from playwright.sync_api import Page, Route, expect
+from playwright.sync_api import Locator, Page, Request, Route, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from werkzeug.serving import make_server
 
@@ -440,10 +439,6 @@ def _plex_ready_details(**overrides) -> dict:
     return details
 
 
-def _fulfill(route: Route, body: object, status: int = 200) -> None:
-    route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
-
-
 def _mock_server_page(page: Page, server: dict, status: dict | None, *, status_code: int = 200) -> dict:
     """Route the Servers page + Edit dialog for one server; returns the captured requests."""
     captured: dict = {"puts": [], "installs": [], "status_calls": 0}
@@ -451,31 +446,31 @@ def _mock_server_page(page: Page, server: dict, status: dict | None, *, status_c
 
     def list_handler(route: Route) -> None:
         if route.request.method == "GET":
-            _fulfill(route, {"servers": [server]})
+            _fulfill_json(route, {"servers": [server]})
         else:
             route.continue_()
 
     def single_handler(route: Route) -> None:
         if route.request.method == "GET":
-            _fulfill(route, server)
+            _fulfill_json(route, server)
         elif route.request.method == "PUT":
             captured["puts"].append(route.request.post_data_json)
-            _fulfill(route, server)
+            _fulfill_json(route, server)
         else:
             route.continue_()
 
     def status_handler(route: Route) -> None:
         captured["status_calls"] += 1
         if state["status_code"] != 200:
-            _fulfill(route, {"error": "Couldn't check this server's Intro & Credits status"}, state["status_code"])
+            _fulfill_json(route, {"error": "Couldn't check this server's Intro & Credits status"}, state["status_code"])
         else:
-            _fulfill(route, state["status"])
+            _fulfill_json(route, state["status"])
 
     captured["install_answer"] = {"ok": True, "steps": []}
 
     def install_handler(route: Route) -> None:
         captured["installs"].append({"method": route.request.method, "url": route.request.url})
-        _fulfill(route, captured["install_answer"])
+        _fulfill_json(route, captured["install_answer"])
 
     mock_server_connection_probe(page, ok=True, server_name=server["name"])
     mock_server_previews_readiness(page, vendor=server["type"], critical_count=0)
@@ -512,14 +507,26 @@ def _switch_tab(page: Page, tab: str) -> None:
 
 
 def _save_and_read_put(page: Page, server_id: str) -> dict:
-    """Click Save and return the body of the PUT the page sent, read off its answered request."""
+    """Click Save and return the body of the one PUT the page sent until the dialog closed."""
+    puts: list[Request] = []
+
+    def record(request: Request) -> None:
+        if request.method == "PUT" and request.url.endswith(f"/api/servers/{server_id}"):
+            puts.append(request)
+
     touch_edit_form(page)
-    with page.expect_response(
-        lambda r: r.url.endswith(f"/api/servers/{server_id}") and r.request.method == "PUT"
-    ) as answered:
+    page.on("request", record)
+    with page.expect_response(lambda r: r.url.endswith(f"/api/servers/{server_id}") and r.request.method == "PUT"):
         page.locator("#editServerSave").click()
     expect(page.locator("#editServerModal")).to_be_hidden(timeout=10000)
-    return answered.value.request.post_data_json
+    page.remove_listener("request", record)
+    assert len(puts) == 1, f"expected exactly one PUT, got {len(puts)}"
+    return puts[0].post_data_json
+
+
+def _tooltip(locator: Locator) -> str | None:
+    """An element's hover text. Bootstrap moves ``title`` to ``data-bs-original-title`` once the tooltip is set up."""
+    return locator.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
 
 
 # Info buttons

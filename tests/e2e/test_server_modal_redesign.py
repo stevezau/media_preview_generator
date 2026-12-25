@@ -9,7 +9,6 @@ just that a request happened. The per-vendor parity check reads ``tests/data/ser
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
@@ -17,6 +16,7 @@ import pytest
 from playwright.sync_api import Page, Route, expect
 
 from ._helpers import expect_modal_shown, touch_edit_form, watch_modal_shown
+from ._mocks import _fulfill_json
 
 pytestmark = pytest.mark.e2e
 
@@ -81,10 +81,6 @@ def _server(vendor: str, server_id: str | None = None, **overrides) -> dict:
         server["loudness"] = {"enabled": False, "library_ids": None}
     server.update(overrides)
     return server
-
-
-def _fulfill(route: Route, body: object, status: int = 200) -> None:
-    route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
 
 
 def _check(cid: str, label: str, severity: str, current: object, recommended: object, reason: str) -> dict:
@@ -205,32 +201,32 @@ def _mock_api(page: Page, servers: list[dict], *, unreachable: tuple[str, ...] =
     def list_handler(route: Route) -> None:
         if route.request.method == "POST":
             captured["posts"].append(route.request.post_data_json)
-            _fulfill(route, {"id": "new-1", **route.request.post_data_json})
+            _fulfill_json(route, {"id": "new-1", **route.request.post_data_json})
         else:
-            _fulfill(route, {"servers": servers})
+            _fulfill_json(route, {"servers": servers})
 
     def single_handler(route: Route) -> None:
         server_id = route.request.url.split("?")[0].rstrip("/").rsplit("/", 1)[-1]
         server = by_id.get(server_id, {})
         if route.request.method == "PUT":
             captured["puts"].append(route.request.post_data_json)
-        _fulfill(route, server)
+        _fulfill_json(route, server)
 
     def probe_handler(route: Route) -> None:
         server_id = route.request.url.split("/servers/")[1].split("/")[0]
         if server_id in unreachable:
-            _fulfill(route, {"ok": False, "message": "Connection refused"})
+            _fulfill_json(route, {"ok": False, "message": "Connection refused"})
         else:
             version = {"plex": "Plex 1.43.4", "emby": "Emby 4.9.1", "jellyfin": "Jellyfin 10.11.1"}
-            _fulfill(route, {"ok": True, "message": "Connected", "version": version[by_id[server_id]["type"]]})
+            _fulfill_json(route, {"ok": True, "message": "Connected", "version": version[by_id[server_id]["type"]]})
 
     def enabled_handler(route: Route) -> None:
         captured["patches"].append(route.request.post_data_json)
-        _fulfill(route, {"enabled": route.request.post_data_json["enabled"]})
+        _fulfill_json(route, {"enabled": route.request.post_data_json["enabled"]})
 
     def probe_new_handler(route: Route) -> None:
         captured["tests"].append(route.request.post_data_json)
-        _fulfill(route, {"ok": True, "server_name": "Home Server", "version": "1.2.3"})
+        _fulfill_json(route, {"ok": True, "server_name": "Home Server", "version": "1.2.3"})
 
     for server_id in by_id:
         page.route(f"**/api/servers/{server_id}", single_handler)
@@ -240,16 +236,20 @@ def _mock_api(page: Page, servers: list[dict], *, unreachable: tuple[str, ...] =
     page.route("**/api/servers/test-connection", probe_new_handler)
     page.route(
         "**/api/servers/*/previews-readiness",
-        lambda route: _fulfill(route, _readiness(by_id[route.request.url.split("/servers/")[1].split("/")[0]]["type"])),
+        lambda route: _fulfill_json(
+            route, _readiness(by_id[route.request.url.split("/servers/")[1].split("/")[0]]["type"])
+        ),
     )
-    page.route("**/api/servers/*/refresh-libraries", lambda route: _fulfill(route, {"ok": True}))
+    page.route("**/api/servers/*/refresh-libraries", lambda route: _fulfill_json(route, {"ok": True}))
     page.route(
         "**/api/markers/servers/*/status*",
-        lambda route: _fulfill(route, _marker_status(by_id[route.request.url.split("/servers/")[1].split("/")[0]])),
+        lambda route: _fulfill_json(
+            route, _marker_status(by_id[route.request.url.split("/servers/")[1].split("/")[0]])
+        ),
     )
     page.route(
         "**/api/settings/plex_webhook/status*",
-        lambda route: _fulfill(
+        lambda route: _fulfill_json(
             route,
             {
                 "registered_in_plex": False,
@@ -260,7 +260,7 @@ def _mock_api(page: Page, servers: list[dict], *, unreachable: tuple[str, ...] =
     )
     page.route(
         "**/api/settings/*_webhook/info*",
-        lambda route: _fulfill(
+        lambda route: _fulfill_json(
             route,
             {
                 "webhook_url_per_server": "http://localhost/api/webhooks/server/x",
@@ -273,8 +273,10 @@ def _mock_api(page: Page, servers: list[dict], *, unreachable: tuple[str, ...] =
             },
         ),
     )
-    page.route("**/api/schedules", lambda route: _fulfill(route, {"schedules": []}))
-    page.route("**/api/settings/validate-*", lambda route: _fulfill(route, {"exists": True, "detail": "valid folder"}))
+    page.route("**/api/schedules", lambda route: _fulfill_json(route, {"schedules": []}))
+    page.route(
+        "**/api/settings/validate-*", lambda route: _fulfill_json(route, {"exists": True, "detail": "valid folder"})
+    )
     return captured
 
 
@@ -487,7 +489,7 @@ class TestEditPayloads:
         _mock_api(authed_page, [server])
         authed_page.route(
             "**/api/servers/auth/jellyfin/password",
-            lambda route: _fulfill(route, {"ok": True, "access_token": "jf-token", "user_id": "jf-user"}),
+            lambda route: _fulfill_json(route, {"ok": True, "access_token": "jf-token", "user_id": "jf-user"}),
         )
         _open_edit(authed_page, app_url, server["id"])
 
@@ -523,7 +525,7 @@ class TestEditPayloads:
         authed_page.route(
             f"**/api/servers/{server['id']}",
             lambda route: (
-                (deleted.append(route.request.url), _fulfill(route, {"ok": True}))
+                (deleted.append(route.request.url), _fulfill_json(route, {"ok": True}))
                 if route.request.method == "DELETE"
                 else route.fallback()
             ),
@@ -564,7 +566,7 @@ class TestEditSignInFollowsVerifySsl:
 
         def sign_in(route: Route) -> None:
             sign_ins.append(route.request.post_data_json)
-            _fulfill(route, {"ok": True, "access_token": "jf-token", "user_id": "jf-user"})
+            _fulfill_json(route, {"ok": True, "access_token": "jf-token", "user_id": "jf-user"})
 
         authed_page.route("**/api/servers/auth/jellyfin/password", sign_in)
         _open_edit(authed_page, app_url, server["id"])
@@ -677,9 +679,9 @@ class TestEditModalBehaviour:
         authed_page.route(
             f"**/api/servers/{server['id']}",
             lambda route: (
-                _fulfill(route, {"error": "URL is not reachable"}, 400)
+                _fulfill_json(route, {"error": "URL is not reachable"}, 400)
                 if route.request.method == "PUT"
-                else _fulfill(route, server)
+                else _fulfill_json(route, server)
             ),
         )
         _open_edit(authed_page, app_url, server["id"])
@@ -810,7 +812,7 @@ class TestAddFlow:
         captured = _mock_api(authed_page, [_server("plex")])
         authed_page.route(
             "**/api/servers/auth/emby/password",
-            lambda route: _fulfill(route, {"ok": True, "access_token": "emby-tok", "user_id": "emby-user"}),
+            lambda route: _fulfill_json(route, {"ok": True, "access_token": "emby-tok", "user_id": "emby-user"}),
         )
         _open_add(authed_page, app_url)
         authed_page.locator('.server-type-btn[data-type="emby"]').click()
@@ -842,16 +844,16 @@ class TestAddFlow:
 
         def poll(route: Route) -> None:
             polls["n"] += 1
-            _fulfill(route, {"ok": True, "authenticated": polls["n"] >= 2, "message": "Pending"})
+            _fulfill_json(route, {"ok": True, "authenticated": polls["n"] >= 2, "message": "Pending"})
 
         authed_page.route(
             "**/api/servers/auth/jellyfin/quick-connect/initiate",
-            lambda route: _fulfill(route, {"ok": True, "code": "482913", "secret": "qc-secret"}),
+            lambda route: _fulfill_json(route, {"ok": True, "code": "482913", "secret": "qc-secret"}),
         )
         authed_page.route("**/api/servers/auth/jellyfin/quick-connect/poll", poll)
         authed_page.route(
             "**/api/servers/auth/jellyfin/quick-connect/exchange",
-            lambda route: _fulfill(
+            lambda route: _fulfill_json(
                 route, {"ok": True, "access_token": "jf-token", "user_id": "jf-user", "server_name": "Jellyfin"}
             ),
         )
@@ -890,7 +892,7 @@ class TestAddFlow:
 
         def sign_in(route: Route) -> None:
             sign_ins.append(route.request.post_data_json)
-            _fulfill(route, {"ok": True, "access_token": "emby-tok", "user_id": "emby-user"})
+            _fulfill_json(route, {"ok": True, "access_token": "emby-tok", "user_id": "emby-user"})
 
         authed_page.route("**/api/servers/auth/emby/password", sign_in)
         _open_add(authed_page, app_url)
@@ -983,12 +985,12 @@ class TestAddFlow:
 
         def initiate(route: Route) -> None:
             initiates["n"] += 1
-            _fulfill(route, {"ok": True, "code": f"CODE{initiates['n']}", "secret": "s"})
+            _fulfill_json(route, {"ok": True, "code": f"CODE{initiates['n']}", "secret": "s"})
 
         authed_page.route("**/api/servers/auth/jellyfin/quick-connect/initiate", initiate)
         authed_page.route(
             "**/api/servers/auth/jellyfin/quick-connect/poll",
-            lambda route: _fulfill(
+            lambda route: _fulfill_json(
                 route,
                 {
                     "ok": True,
@@ -1020,7 +1022,7 @@ class TestAddFlow:
         _mock_api(authed_page, [_server("plex")])
         authed_page.route(
             "**/api/servers/test-connection",
-            lambda route: _fulfill(route, {"ok": False, "message": "Connection refused at the URL"}),
+            lambda route: _fulfill_json(route, {"ok": False, "message": "Connection refused at the URL"}),
         )
         _open_add(authed_page, app_url)
         authed_page.locator('.server-type-btn[data-type="emby"]').click()

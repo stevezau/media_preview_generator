@@ -27,7 +27,7 @@ from ._helpers import (
     expect_modal_shown,
     watch_modal_shown,
 )
-from ._mocks import save_evidence
+from ._mocks import _fulfill_json, save_evidence
 from .conftest import accept_app_confirm
 
 APP_VERSION = "5.2.0"
@@ -62,10 +62,6 @@ def _health(*checks: dict) -> dict:
 def _focus_in_dialog(page: Page, modal_id: str) -> bool:
     """Whether focus is inside the dialog: on the page behind it, Esc no longer closes it."""
     return page.evaluate("(id) => !!(document.activeElement && document.activeElement.closest('#' + id))", modal_id)
-
-
-def _fulfill(route: Route, body: object, status: int = 200) -> None:
-    route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
 
 
 def _node(node_id: str, name: str, state: str = "ready", **overrides) -> dict:
@@ -180,56 +176,56 @@ class NodesApi:
                 if not self._checking:
                     for node in self.nodes:
                         node.update(self.after_check.get(node["id"], {}))
-                return _fulfill(route, self._list(checking=bool(self._checking)))
-            return _fulfill(route, self._list(checking=False))
+                return _fulfill_json(route, self._list(checking=bool(self._checking)))
+            return _fulfill_json(route, self._list(checking=False))
         if parts == ["nodes", "check"]:
             self._checking = self.check_reads + 1
-            return _fulfill(route, self._list(checking=True), 202)
+            return _fulfill_json(route, self._list(checking=True), 202)
         if parts == ["nodes", "probe"]:
-            return _fulfill(route, self.probe_answer)
+            return _fulfill_json(route, self.probe_answer)
         if parts == ["nodes"] and request.method == "POST":
             if self.create_answer:
                 status, answer = self.create_answer
-                return _fulfill(route, answer, status)
+                return _fulfill_json(route, answer, status)
             info = self.probe_answer.get("info") or {}
             row = _node("n-new", body["name"], roles=list((info.get("node") or {}).get("roles") or ["worker"]))
             row["url"] = body["url"]
             row["path_mappings"] = body["path_mappings"]
             self.nodes.append(row)
-            return _fulfill(route, row)
+            return _fulfill_json(route, row)
         node = next((n for n in self.nodes if n["id"] == parts[1]), None)
         if node is None:
-            return _fulfill(route, {"error": NODE_REMOVED}, 404)
+            return _fulfill_json(route, {"error": NODE_REMOVED}, 404)
         if len(parts) == 2 and request.method == "PUT":
             # As the app does: a save from a dialog opened before the node last changed is refused.
             if "edit_tag" in body and body["edit_tag"] != node["edit_tag"]:
-                return _fulfill(route, {"error": CHANGED_ELSEWHERE}, 409)
+                return _fulfill_json(route, {"error": CHANGED_ELSEWHERE}, 409)
             node.update({k: v for k, v in body.items() if k not in ("key", "edit_tag")})
             node["edit_tag"] = _next_tag(node["edit_tag"])
-            return _fulfill(route, node)
+            return _fulfill_json(route, node)
         if len(parts) == 2 and request.method == "DELETE":
             status, answer = self.delete_answer
             if status == 200:
                 self.nodes.remove(node)
-            return _fulfill(route, answer, status)
+            return _fulfill_json(route, answer, status)
         action = parts[2]
         if action == "check":
-            return _fulfill(route, node)
+            return _fulfill_json(route, node)
         if action == "rescan-gpus":
             if self.rescan_answer:
                 status, answer = self.rescan_answer
-                return _fulfill(route, answer, status)
+                return _fulfill_json(route, answer, status)
             node["gpus"] = [{"type": "NVIDIA", "device": "cuda:0", "name": "RTX 4070", "status": "ok"}]
-            return _fulfill(route, node)
+            return _fulfill_json(route, node)
         if action == "test-access":
-            return _fulfill(route, self.test_answers.pop(0) if self.test_answers else {"libraries": []})
+            return _fulfill_json(route, self.test_answers.pop(0) if self.test_answers else {"libraries": []})
         if action == "suggested-mappings":
-            return _fulfill(route, self.suggest_answer)
+            return _fulfill_json(route, self.suggest_answer)
         if action == "health":
-            return _fulfill(route, self.health_answer)
+            return _fulfill_json(route, self.health_answer)
         if action == "log":
-            return _fulfill(route, self.log_answer)
-        return _fulfill(route, {"error": "unexpected"}, 404)
+            return _fulfill_json(route, self.log_answer)
+        return _fulfill_json(route, {"error": "unexpected"}, 404)
 
 
 def _log(time_of_day: str, message: str, level: str = "INFO") -> dict:
@@ -2207,7 +2203,7 @@ class TestPlexDatabaseSelector:
         }
         section = {"id": "chapters", "title": "Chapters", "checks": [check]}
         envelope = {"vendor": "plex", "overall_ok": False, "sections": [section]}
-        authed_page.route("**/api/servers/*/previews-readiness", lambda route: _fulfill(route, envelope))
+        authed_page.route("**/api/servers/*/previews-readiness", lambda route: _fulfill_json(route, envelope))
         _open_tab(authed_page, app_url, server, tab="health")
 
         authed_page.locator(".chapter-helper-link").click()
