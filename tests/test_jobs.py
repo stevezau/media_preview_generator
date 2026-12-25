@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -1844,9 +1845,7 @@ class TestJobLogSink:
         assert not sink._thread.is_alive()
         assert job.id not in _job_log_sinks
 
-    def test_a_direct_line_racing_the_stop_does_not_wait_out_the_timeout(self, config_dir):
-        import time
-
+    def test_waiting_on_a_stopped_sink_returns_at_once(self, config_dir):
         from media_preview_generator.web.jobs import JobLogSink
 
         jm = JobManager(config_dir=config_dir)
@@ -1856,6 +1855,40 @@ class TestJobLogSink:
         started = time.monotonic()
         sink.wait_for_queued()
         assert time.monotonic() - started < 1
+
+    def test_a_direct_line_during_the_stop_lands_after_the_queued_ones(self, config_dir, monkeypatch):
+        from media_preview_generator.web.jobs import JobLogSink
+
+        jm = JobManager(config_dir=config_dir)
+        job = jm.create_job(library_name="Lib")
+        sink = JobLogSink(jm, job.id)
+        real_add_log = jm.add_log
+        sink_is_writing, release = threading.Event(), threading.Event()
+
+        def add_log_held_on_the_sink_thread(job_id, message):
+            if threading.current_thread() is sink._thread:
+                sink_is_writing.set()
+                release.wait(timeout=5)
+            real_add_log(job_id, message)
+
+        monkeypatch.setattr(jm, "add_log", add_log_held_on_the_sink_thread)
+        sink.write(SimpleNamespace(record={"level": SimpleNamespace(name="INFO"), "message": "queued"}))
+        assert sink_is_writing.wait(timeout=5)
+        stopper = threading.Thread(target=sink.stop, daemon=True)
+        stopper.start()
+        deadline = time.monotonic() + 5
+        while not sink._lines.qsize():  # stop()'s end marker
+            assert time.monotonic() < deadline
+            time.sleep(0.005)
+        direct = threading.Thread(target=jm.add_log, args=(job.id, "INFO - direct"), daemon=True)
+        direct.start()
+        direct.join(timeout=0.3)  # time to get in ahead of the held line, if nothing makes it wait
+        release.set()
+        direct.join(timeout=5)
+        stopper.join(timeout=5)
+
+        lines = [line.split("] ", 1)[1] for line in jm.get_logs(job.id)]
+        assert lines == ["INFO - queued", "INFO - direct"]
 
 
 @pytest.fixture

@@ -3441,11 +3441,15 @@ class JobLogSink:
             return
         done = threading.Event()
         with self._stop_lock:
-            # Queued before stop()'s end marker, or not at all (stop() itself waits for every line).
-            if self._stopping or not self._thread.is_alive():
-                return
-            self._lines.put(done)
-        done.wait(timeout=30)
+            # Queued before stop()'s end marker, or not at all.
+            queued = not self._stopping and self._thread.is_alive()
+            if queued:
+                self._lines.put(done)
+        if queued:
+            done.wait(timeout=30)
+        else:
+            # A stopping sink's thread ends once every line ahead of the end marker is in the log.
+            self._thread.join(timeout=30)
 
     def stop(self) -> None:
         """Wait until every queued line is in the job's log, then end the thread (loguru calls it on remove)."""
