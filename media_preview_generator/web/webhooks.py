@@ -21,6 +21,7 @@ from typing import Any, cast
 from flask import Blueprint, g, jsonify, request
 from loguru import logger
 
+from ..config.limits import SETTING_INT_RANGES
 from ..processing.retry_queue import retry_policy
 from ..shutdown import is_shutting_down
 from ..utils import sanitize_path
@@ -31,7 +32,7 @@ from .settings_manager import ServerLabels, get_settings_manager, saved_server_l
 
 webhooks_bp = Blueprint("webhooks_bp", __name__, url_prefix="/api/webhooks")
 
-_MAX_WEBHOOK_DELAY_SECONDS = 3600
+_MIN_WEBHOOK_DELAY_SECONDS, _MAX_WEBHOOK_DELAY_SECONDS = SETTING_INT_RANGES["webhook_delay"]
 
 # Debounce timers and payload batches keyed by source and optional server id.
 _pending_timers: dict[str, threading.Timer] = {}
@@ -1099,14 +1100,17 @@ def _validate_webhook_delay(handler: Callable) -> Callable:
                 if len(values) != 1 or not re.fullmatch(r"[0-9]+", values[0]):
                     raise ValueError
                 delay = int(values[0])
-                if not 1 <= delay <= _MAX_WEBHOOK_DELAY_SECONDS:
+                if not _MIN_WEBHOOK_DELAY_SECONDS <= delay <= _MAX_WEBHOOK_DELAY_SECONDS:
                     raise ValueError
             except ValueError:
                 return (
                     jsonify(
                         {
                             "success": False,
-                            "error": f"delay must be a single integer from 1 to {_MAX_WEBHOOK_DELAY_SECONDS} seconds",
+                            "error": (
+                                f"delay must be a single integer from {_MIN_WEBHOOK_DELAY_SECONDS} "
+                                f"to {_MAX_WEBHOOK_DELAY_SECONDS} seconds"
+                            ),
                         }
                     ),
                     400,
@@ -1132,7 +1136,7 @@ def _effective_webhook_delay(delay: int | None) -> int:
             delay = int(get_settings_manager().get("webhook_delay", 60))
         except (TypeError, ValueError):
             delay = 60
-    return max(1, min(_MAX_WEBHOOK_DELAY_SECONDS, delay))
+    return max(_MIN_WEBHOOK_DELAY_SECONDS, min(_MAX_WEBHOOK_DELAY_SECONDS, delay))
 
 
 def _arm_webhook_timer(key: str, batch: dict, delay: float | None = None) -> None:

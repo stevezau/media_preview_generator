@@ -14,8 +14,8 @@ from urllib.parse import urlparse
 from flask import jsonify, request, send_file
 from loguru import logger
 
-from ...config import MAX_CPU_THREADS, VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
-from ...config.validation import MAX_GPU_THREADS
+from ...config import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
+from ...config.limits import SETTING_INT_RANGES, VALID_LOG_LEVELS
 from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
@@ -260,25 +260,6 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
 
 _FRAME_REUSE_DEFAULTS = {"enabled": True, "ttl_minutes": 60, "max_cache_disk_mb": 2048}
 
-# The limits of every whole-number setting. Saves are refused outside them and GET shows stored values inside them.
-_INT_SETTING_RANGES = {
-    "cpu_threads": (0, MAX_CPU_THREADS),
-    "gpu_threads": (0, MAX_GPU_THREADS),
-    "scan_workers": (0, 256),  # 0 = Auto
-    "ffmpeg_threads": (0, 32),
-    "thumbnail_interval": (1, 60),
-    "thumbnail_quality": (1, 10),
-    "loudness_nice_level": (0, 19),
-    "log_retention_count": (1, 50),
-    "job_history_days": (1, 365),
-    "webhook_delay": (1, 3600),  # as the ?delay= parameter of the webhooks
-    "webhook_retry_count": (0, 10),
-    "webhook_retry_delay": (10, 300),
-    "requeue_max_age_minutes": (5, 1440),
-    "config_backup_keep": (1, 100),
-    "config_backup_max_age_days": (0, 365),
-}
-
 _ROTATION_SIZE_RE = re.compile(r"\s*([0-9]+)\s*MB\s*", re.IGNORECASE)
 _ROTATION_SIZE_MB_RANGE = (1, 100)  # the limits of the Rotation size box
 
@@ -302,7 +283,7 @@ def _shown_int(settings, key: str, default: int) -> int:
     number = _whole_number(settings.get(key, default))
     if number is None:
         return default
-    low, high = _INT_SETTING_RANGES[key]
+    low, high = SETTING_INT_RANGES[key]
     return max(low, min(high, number))
 
 
@@ -445,8 +426,6 @@ _SAVE_SETTINGS_ALLOWED_FIELDS = (
 )
 
 
-_VALID_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
-
 _SAVE_SETTINGS_BOOL_FIELDS = ("plex_verify_ssl", "webhook_enabled", "auto_requeue_on_restart")
 
 
@@ -573,7 +552,7 @@ def _validate_and_coerce_settings_updates(
         updates["markers"] = block
 
     # A string, or a number outside its range, would stop later jobs or the next start (``load_config``).
-    for field, (low, high) in _INT_SETTING_RANGES.items():
+    for field, (low, high) in SETTING_INT_RANGES.items():
         if field not in updates:
             continue
         number = _whole_number(updates[field])
@@ -600,8 +579,8 @@ def _validate_and_coerce_settings_updates(
 
     if "log_level" in updates:
         level = updates["log_level"]
-        if not isinstance(level, str) or level.upper() not in _VALID_LOG_LEVELS:
-            return None, (jsonify({"error": f"log_level must be one of {', '.join(_VALID_LOG_LEVELS)}"}), 400)
+        if not isinstance(level, str) or level.upper() not in VALID_LOG_LEVELS:
+            return None, (jsonify({"error": f"log_level must be one of {', '.join(VALID_LOG_LEVELS)}"}), 400)
         updates["log_level"] = level.upper()
 
     # Issue #285 — priority for webhook / Recently Added jobs. Accepts
@@ -1006,14 +985,14 @@ def update_log_level():
     data = json_object()
     raw_level = data.get("log_level")
     if raw_level is None or raw_level == "":
-        choices = ", ".join(_VALID_LOG_LEVELS)
+        choices = ", ".join(VALID_LOG_LEVELS)
         return jsonify({"error": f"Couldn't change the log level: send log_level, one of {choices}."}), 400
     if not isinstance(raw_level, str):
         return jsonify({"error": "log_level must be a string"}), 400
     level = raw_level.upper()
 
-    if level not in _VALID_LOG_LEVELS:
-        return jsonify({"error": f"Invalid log level. Must be one of {list(_VALID_LOG_LEVELS)}"}), 400
+    if level not in VALID_LOG_LEVELS:
+        return jsonify({"error": f"Invalid log level. Must be one of {list(VALID_LOG_LEVELS)}"}), 400
 
     sm = get_settings_manager()
     sm.set("log_level", level)

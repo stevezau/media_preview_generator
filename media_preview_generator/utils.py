@@ -551,8 +551,8 @@ def atomic_json_save(filepath: str, data: Any, *, permissions: int | None = None
             pass
 
 
-def _backup_limit(key: str, env: str, default: int, low: int, high: int) -> int:
-    """A backup limit: settings.json ``key``, else the ``env`` variable, else ``default``, held to ``low``..``high``.
+def _backup_limit(key: str, env: str, default: int) -> int:
+    """A backup limit: settings.json ``key``, else the ``env`` variable, else ``default``, held to the key's range.
 
     The settings manager is imported lazily to avoid an import cycle (utils → settings_manager → utils via atomic
     save), and read through :func:`peek_settings_manager`, which takes no lock. :func:`get_settings_manager` holds
@@ -560,6 +560,9 @@ def _backup_limit(key: str, env: str, default: int, low: int, high: int) -> int:
     deadlock re-entering it (every 3.7.5 upgrader hit this once, when ``_load`` saved the ``plex_webhook_*`` move).
     When the singleton isn't built yet, this falls through to env / default, as on a brand-new install.
     """
+    from .config.limits import SETTING_INT_RANGES  # here: the config package imports this module
+
+    low, high = SETTING_INT_RANGES[key]
     raw = None
     try:
         from .web.settings_manager import peek_settings_manager
@@ -580,12 +583,12 @@ def _backup_limit(key: str, env: str, default: int, low: int, high: int) -> int:
 
 def _backup_retention() -> int:
     """How many timestamped backups to keep per file."""
-    return _backup_limit("config_backup_keep", "CONFIG_BACKUP_KEEP", 10, 1, 100)
+    return _backup_limit("config_backup_keep", "CONFIG_BACKUP_KEEP", 10)
 
 
 def _backup_max_age_days() -> int:
     """Drop backups older than this many days. 0 disables age-based pruning."""
-    return _backup_limit("config_backup_max_age_days", "CONFIG_BACKUP_MAX_AGE_DAYS", 0, 0, 365)
+    return _backup_limit("config_backup_max_age_days", "CONFIG_BACKUP_MAX_AGE_DAYS", 0)
 
 
 _BACKUP_SUFFIX_RE = re.compile(r"\.[0-9]{8}-[0-9]{6}\.bak")
