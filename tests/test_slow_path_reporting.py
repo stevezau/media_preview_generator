@@ -22,10 +22,10 @@ from media_preview_generator.processing.multi_server import (
 )
 from media_preview_generator.web.jobs import JobManager, JobStorage
 from tests.conftest import _ms, _pi
+from tests.helpers.ffmpeg_runs import _make_integration_config, _wire_integration_mocks
 from tests.helpers.multi_server import emby_registry as _registry
 from tests.helpers.multi_server import populate_frames as _populate_frames
 from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_file
-from tests.test_processing_keyframe_probe import _make_integration_config, _wire_integration_mocks
 
 GENERATOR = "media_preview_generator.processing.generator"
 

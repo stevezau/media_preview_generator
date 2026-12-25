@@ -49,16 +49,11 @@ from media_preview_generator.servers import (
     ServerType,
 )
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
+from tests.helpers.ffmpeg_runs import NO_DECODER_EXIT, NO_DECODER_KEYFRAME_STDERR, NO_DECODER_STDERR
 from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import populate_frames as _populate_frames
 from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_file
 from tests.helpers.multi_server import server_config as _server_config
-
-
-@pytest.fixture
-def mock_config_for_processing(mock_config, tmp_path):
-    mock_config.working_tmp_folder = str(tmp_path / "tmp")
-    return mock_config
 
 
 def _fake_extract(frames: int = 3):
@@ -2353,11 +2348,6 @@ class TestNoFrames:
     ):
         """The real ``generate_images`` over a fake FFmpeg process: what it returns is what ends the file here."""
         from media_preview_generator.processing.generator import failure_scope
-        from tests.test_processing_failure_diagnosis import (
-            NO_DECODER_EXIT,
-            NO_DECODER_KEYFRAME_STDERR,
-            NO_DECODER_STDERR,
-        )
 
         media_dir = tmp_path / "data" / "movies"
         media_file = _seed_canonical_file(media_dir)
