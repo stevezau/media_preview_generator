@@ -2426,7 +2426,7 @@ def budget_exhausted_warnings(ctx: PipelineContext) -> list[str]:
 
     Returns:
         User-facing warnings (empty when every source answered), e.g. "TheIntroDB's daily lookup limit was reached: 39
-        files were checked without it. Run Find markers again manually or with a schedule after it resets at
+        files were checked without it. Run an Intro & Credits job again manually or with a schedule after it resets at
         2026-12-11 14:32 UTC (or add a TheIntroDB API key for a higher limit)." (the key only where none is saved) or
         "TheIntroDB rejected the API key (HTTP 401): 39 files were checked without it. Check the TheIntroDB API key in
         Settings → Intro & Credits."
@@ -2444,7 +2444,7 @@ def budget_exhausted_warnings(ctx: PipelineContext) -> list[str]:
         key_hint = " (or add a TheIntroDB API key for a higher limit)" if can_add_key else ""
         warnings.append(
             f"{label}'s daily lookup limit was reached: {_files_were(exhausted[source])} checked without it. "
-            f"Run Find markers again manually or with a schedule {when}{key_hint}."
+            f"Run an Intro & Credits job again manually or with a schedule {when}{key_hint}."
         )
     for source in sorted(refused, key=lambda s: _ONLINE_LABELS[s]):
         detail, count = refused[source]

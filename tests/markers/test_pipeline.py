@@ -1582,7 +1582,7 @@ class TestBudgetExhaustedJobWarning:
         _run(ctx, media, {"plex-1": ready_publisher()})
         assert pipeline.budget_exhausted_warnings(ctx) == [
             "TheIntroDB's daily lookup limit was reached: 1 file was checked without it. "
-            "Run Find markers again manually or with a schedule after it resets "
+            "Run an Intro & Credits job again manually or with a schedule after it resets "
             "(or add a TheIntroDB API key for a higher limit)."
         ]
 
@@ -1595,7 +1595,7 @@ class TestBudgetExhaustedJobWarning:
             _run(ctx, p, {"plex-1": ready_publisher()})
         assert pipeline.budget_exhausted_warnings(ctx) == [
             "TheIntroDB's daily lookup limit was reached: 3 files were checked without it. "
-            "Run Find markers again manually or with a schedule after it resets "
+            "Run an Intro & Credits job again manually or with a schedule after it resets "
             "(or add a TheIntroDB API key for a higher limit)."
         ]
 
@@ -1657,8 +1657,8 @@ class TestBudgetExhaustedJobWarning:
         assert "API key" not in warnings[0]
         assert warnings[1].startswith("SkipDB's daily lookup limit was reached: 1 file")
         assert "API key" not in warnings[1]
-        assert warnings[0].endswith("Run Find markers again manually or with a schedule after it resets.")
-        assert warnings[1].endswith("Run Find markers again manually or with a schedule after it resets.")
+        assert warnings[0].endswith("Run an Intro & Credits job again manually or with a schedule after it resets.")
+        assert warnings[1].endswith("Run an Intro & Credits job again manually or with a schedule after it resets.")
         assert warnings[2].startswith("TheIntroDB's daily lookup limit was reached: 1 file")
         assert "add a TheIntroDB API key for a higher limit" in warnings[2]
 
