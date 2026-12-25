@@ -3,8 +3,9 @@
 Single inbound URL — ``POST /api/webhooks/incoming`` — handles every
 source. The router classifies the payload by shape and (for vendor
 webhooks) by the server identifier embedded in every vendor's payload,
-then creates a job for the files; the job's run fans out to every owning
-server.
+then creates a job for the files. The job publishes to every owning server,
+except that an Emby or Jellyfin event, and anything sent to a per-server URL,
+covers that server only (``jobs.worker.resolve_per_item_pin``).
 
 Detection cascade:
 
@@ -562,8 +563,8 @@ def webhook_incoming():
     Single URL accepts payloads from Plex, Emby, Jellyfin, Sonarr,
     Radarr, and any custom integration that posts ``{"path": "..."}``.
     The router resolves the payload to local paths and hands them to the job
-    core, which decides whether a job is made. A job fans out to every
-    owning server.
+    core, which decides whether a job is made. An Emby or Jellyfin event's job
+    covers the sender only; any other job fans out to every owning server.
 
     Auth: same shared-secret token semantics as the existing
     Sonarr/Radarr webhooks (token in ``Authorization`` header or

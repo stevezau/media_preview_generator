@@ -2515,23 +2515,3 @@ def find_pending_batch_key_for_job(job_id: str) -> str | None:
             if batch.get("job_id") == job_id:
                 return key
     return None
-
-
-@webhooks_bp.route("/pending/<path:debounce_key>/fire-now", methods=["POST"])
-@api_token_required
-def fire_pending_webhook_now(debounce_key: str):
-    """Skip the debounce delay and dispatch this batch immediately.
-
-    The debounce window exists so an *arr that drops 30 episodes in 5
-    seconds gets one job, not 30. But once the user can SEE the batch
-    and KNOWS what's in it, the wait is just friction. This lets them
-    short-circuit it. Cancels the queued threading.Timer + dispatches
-    the same callback synchronously so the job appears in the queue
-    on the next dashboard tick.
-    """
-    started = fire_pending_batch_now(debounce_key)
-    if started is None:
-        return jsonify({"error": "no pending webhook job with that key"}), 404
-    if not started:
-        return jsonify({"error": "Couldn't start the job. Its log on the Dashboard says why."}), 500
-    return jsonify({"success": True, "fired": debounce_key}), 202

@@ -251,8 +251,7 @@ class MediaItem:
 class MediaSuggestion:
     """A container- or leaf-level search hit for the Manual Generation picker.
 
-    Unlike :class:`MediaItem` — which ``search_items`` returns after expanding
-    every show into its individual episodes — a suggestion keeps shows whole so
+    Unlike :class:`MediaItem`, which is one file, a suggestion keeps shows whole so
     the user can pick "Ben 10 (2005)" once and have the dispatcher expand its
     folder(s) into episodes. Movies and standalone episodes are leaf hits.
 
@@ -398,22 +397,11 @@ class MediaServer(ABC):
         """
 
     @abstractmethod
-    def search_items(self, query: str, limit: int = 50) -> list[MediaItem]:
-        """Return up to ``limit`` files whose title matches ``query``, best match first.
-
-        A show counts as its episodes. Uses the server's own search: walking every library takes seconds on a large
-        server, and a person is waiting for the answer.
-
-        Raises:
-            Exception: The server couldn't be asked. An empty list means nothing matched.
-        """
-
-    @abstractmethod
     def search_suggestions(self, query: str, limit: int = 20) -> list[MediaSuggestion]:
         """Return up to ``limit`` shows, movies and episodes for ``query``, for the Manual Generation picker.
 
-        Unlike :meth:`search_items`, a show stays one row with its folder path, and each row has a ``kind`` the
-        picker groups by.
+        A show is one row with its folder path, and each row has a ``kind`` the picker groups by. Uses the server's
+        own search: walking every library takes seconds on a large server, and a person is waiting for the answer.
 
         Raises:
             Exception: The server couldn't be asked. An empty list means nothing matched.

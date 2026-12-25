@@ -217,19 +217,19 @@ def get_plex_servers():
         return jsonify({"error": "Couldn't load Plex servers", "servers": []}), 500
 
 
-@api.route("/plex/libraries", methods=["GET", "POST"])
+@api.route("/plex/libraries", methods=["POST"])
 @setup_or_auth_required
 def get_plex_libraries():
     """Get libraries from a Plex server.
 
-    Credentials come from the JSON body (POST, keeps the token out of URLs and access logs) or the query string (GET).
+    Credentials come from the JSON body, which keeps the token out of URLs and access logs.
     """
     from ..settings_manager import get_settings_manager
     from .api_libraries import plex_libraries_or_error
 
     settings = get_settings_manager()
 
-    params = read_json_object(may_be_empty=True) if request.method == "POST" else request.args
+    params = read_json_object(may_be_empty=True)
     plex_url, plex_token = resolve_plex_credentials(params.get("url"), params.get("token"), settings)
     verify_ssl = param_to_bool(params.get("verify_ssl"), settings.plex_verify_ssl)
 

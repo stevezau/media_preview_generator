@@ -298,6 +298,8 @@ def test_fire_now_runs_once_and_stale_timer_does_not_dispatch_again(delay_flow) 
     response = flow.client.post(f"/api/jobs/{job.id}/fire-webhook-now", headers=_HEADERS)
     assert response.status_code == 202
     assert flow.run.call_count == 1
+    assert not wh._pending_batches
+    assert not wh._pending_timers
     config = flow.run.call_args.args[0]
     assert config.webhook_paths == ["/data/show/one.mkv"]
     assert config.webhook_source == "sonarr"
@@ -415,19 +417,3 @@ def test_automatic_retry_uses_its_own_backoff_not_global_webhook_delay(
     assert not any(call.args[0] == "webhook_delay" for call in get.call_args_list)
     assert job.config["scheduled_at"] == scheduled_at
     assert job.config["retry_delay"] == 7
-
-
-def test_fire_now_by_batch_key_cancels_the_timer_and_runs_once(delay_flow) -> None:
-    flow = delay_flow
-    _post(flow, "sonarr", "?delay=60")
-    timer = flow.timers[-1]
-    response = flow.client.post("/api/webhooks/pending/sonarr/fire-now", headers=_HEADERS)
-    assert response.status_code == 202
-    assert flow.run.call_count == 1
-    assert flow.run.call_args.args[0].webhook_paths == ["/data/show/one.mkv"]
-    assert timer.cancelled
-    assert not wh._pending_batches
-    assert not wh._pending_timers
-    timer.fire()
-    assert flow.run.call_count == 1
-    assert len(jobs.get_job_manager().get_all_jobs()) == 1

@@ -9,7 +9,7 @@ Pins the contracts that the v3 preview-adoption plan depends on:
   ``ExtractTrickplayImagesDuringLibraryScan``.
 * ``previews_readiness()`` probe aggregates version, plugin, library
   settings, and server-wide ``TrickplayOptions`` into one payload.
-* ``trickplay_fix_all()`` sequences steps correctly.
+* ``apply_recommended_settings()`` asks for the plugin before it writes library settings.
 * ``sync_trickplay_options()`` preserves admin-customised fields.
 
 Every mock of ``find_item_id`` / ``trigger_refresh``
@@ -403,15 +403,15 @@ class TestTrickplayReadiness:
 
 
 # ============================================================
-# Section E — trickplay_fix_all step sequencing
+# Section E — applying the recommended settings and tile geometry
 # ============================================================
 
 
-class TestTrickplayFixAll:
-    """The auto-fix endpoint applies the library settings, then the tile geometry; it never installs the plugin."""
+class TestApplyTrickplaySettings:
+    """What Setup Health's fixes write to Jellyfin; neither installs the plugin."""
 
-    def test_sequences_steps_in_order(self, jellyfin_server_stub):
-        """Plugin absent: the library settings a Jellyfin without it needs, then the tile geometry, and no install."""
+    def test_without_the_plugin_jellyfin_is_told_to_adopt_tiles_during_scans(self, jellyfin_server_stub):
+        """Plugin absent: the library settings a Jellyfin without it needs, and no install."""
         sent: list[tuple[str, str, object]] = []
         library_options = {
             "EnableTrickplayImageExtraction": False,
@@ -419,7 +419,6 @@ class TestTrickplayFixAll:
             "ExtractTrickplayImagesDuringLibraryScan": False,
             "EnableRealtimeMonitor": True,
         }
-        trickplay_options = {"TileWidth": 8, "TileHeight": 8, "WidthResolutions": [320], "Interval": 10000}
 
         def fake_request(method, url, **kwargs):
             sent.append((method, url, kwargs.get("json_body")))
@@ -430,24 +429,16 @@ class TestTrickplayFixAll:
                 resp.json = MagicMock(
                     return_value=[{"Name": "M", "ItemId": "1", "LibraryOptions": dict(library_options)}]
                 )
-            elif url == "/System/Configuration":
-                resp.json = MagicMock(return_value={"TrickplayOptions": dict(trickplay_options)})
             return resp
 
         with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            result = jellyfin_server_stub.trickplay_fix_all()
+            results = jellyfin_server_stub.apply_recommended_settings()
 
-        assert result["ok"] is True, result
-        assert [(step["step"], step["ok"]) for step in result["steps"]] == [
-            ("apply_recommended_settings", True),
-            ("sync_trickplay_options", True),
-        ], result
+        assert results and all(outcome == "ok" for outcome in results.values()), results
         assert [(method, url) for method, url, _body in sent] == [
             ("GET", "/MediaPreviewBridge/Ping"),
             ("GET", "/Library/VirtualFolders"),
             ("POST", "/Library/VirtualFolders/LibraryOptions"),
-            ("GET", "/System/Configuration"),
-            ("POST", "/System/Configuration"),
         ]
         bodies = {url: body for method, url, body in sent if method == "POST"}
         # No plugin yet, so Jellyfin has to adopt the tiles itself during a library scan.
@@ -459,21 +450,9 @@ class TestTrickplayFixAll:
                 "ExtractTrickplayImagesDuringLibraryScan": True,
             },
         }
-        assert bodies["/System/Configuration"] == {
-            "TrickplayOptions": {**trickplay_options, "TileWidth": 10, "TileHeight": 10}
-        }
 
-    def test_fix_all_warms_plugin_cache_before_applying_settings(self, jellyfin_server_stub):
-        """Regression: fix-all was calling apply_recommended_settings with
-        a cold plugin cache, which made _recommended_settings() default to
-        Mode B (scan-extraction True) and flip ExtractTrickplayImagesDuringLibraryScan
-        to True on every library — breaking the user's Mode A setup.
-
-        Live-observed bug: fix-all on a plugin-installed server corrupted all libraries' scan-extraction flag.
-
-        Fix: always probe plugin Ping at the start of fix_all so the
-        cache is warm before apply_recommended_settings reads it.
-        """
+    def test_a_cold_plugin_cache_is_filled_before_settings_are_chosen(self, jellyfin_server_stub):
+        """Choosing with a cold cache would turn scan extraction on for a server that has the plugin."""
         posted_library_options: list[dict] = []
 
         def fake_request(method, url, **kwargs):
@@ -485,7 +464,7 @@ class TestTrickplayFixAll:
                 posted_library_options.append(kwargs.get("json_body") or {})
             elif "/Library/VirtualFolders" in url:
                 # SaveTrickplayWithMedia wrong — must be fixed. Scan-extraction
-                # is correctly OFF (Mode A). Fix-all must NOT flip it ON.
+                # is correctly OFF (Mode A). Applying must NOT turn it on.
                 resp.json = MagicMock(
                     return_value=[
                         {
@@ -500,27 +479,15 @@ class TestTrickplayFixAll:
                         }
                     ]
                 )
-            elif url.rstrip("/").endswith("/System/Configuration"):
-                if method == "GET":
-                    resp.json = MagicMock(
-                        return_value={
-                            "TrickplayOptions": {
-                                "TileWidth": 10,
-                                "TileHeight": 10,
-                                "WidthResolutions": [320],
-                                "Interval": 10000,
-                            }
-                        }
-                    )
             return resp
 
         # Pre-condition: plugin cache cold (fresh JellyfinServer instance).
         jellyfin_server_stub._media_preview_bridge_installed = None
 
         with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            result = jellyfin_server_stub.trickplay_fix_all()
+            results = jellyfin_server_stub.apply_recommended_settings()
 
-        assert result["ok"] is True
+        assert results and all(outcome == "ok" for outcome in results.values()), results
         # Cache MUST be warm now — proves the probe ran.
         assert jellyfin_server_stub._media_preview_bridge_installed is True
 
@@ -531,8 +498,7 @@ class TestTrickplayFixAll:
         sent_opts = posted_library_options[0]["LibraryOptions"]
         assert sent_opts["SaveTrickplayWithMedia"] is True, "SaveTrickplayWithMedia should be fixed"
         assert sent_opts["ExtractTrickplayImagesDuringLibraryScan"] is False, (
-            f"ExtractTrickplayImagesDuringLibraryScan must stay False when plugin is installed "
-            f"(Mode A). Got True — fix-all regressed and corrupted user's Mode A setup. "
+            f"ExtractTrickplayImagesDuringLibraryScan must stay False when plugin is installed (Mode A). "
             f"full options={sent_opts}"
         )
 

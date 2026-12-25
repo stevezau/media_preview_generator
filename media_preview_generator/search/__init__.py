@@ -11,7 +11,7 @@ results ranked client-side:
 * :func:`~media_preview_generator.search.rank.rank_score` ranks
   candidate names against the parsed query so a good Emby match (The
   Boys) beats a coincidental token hit (Wonder Boys).
-* Per-vendor ``search_items()`` overrides build on top: Plex via
+* Per-vendor ``search_suggestions()`` overrides build on top: Plex via
   ``searchHubs()`` (cross-library), Emby/Jellyfin via two-pass
   ``NameStartsWith`` then ``searchTerm``-with-rank fallback.
 """

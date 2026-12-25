@@ -2267,68 +2267,6 @@ class JellyfinServer(EmbyishHealthClient):
                 }
         return sched_check
 
-    def trickplay_fix_all(self) -> dict[str, Any]:
-        """Auto-fix every readiness setting in one call.
-
-        Installing the plugin, which restarts Jellyfin, is :meth:`install_plugin`'s job alone: settings written while
-        the server restarts would be the ones for a Jellyfin without the plugin.
-
-        1. ``apply_recommended_settings()``: plugin-aware flag fixes.
-        2. ``sync_trickplay_options()``: server-wide geometry sync.
-
-        It never installs the plugin: that restarts Jellyfin, and the library settings to write depend on the plugin
-        being live, so ``install_plugin()`` is its own call.
-
-        Mirrors the ``install_plugin`` step-list shape so one progress component can render both.
-        """
-        result: dict[str, Any] = {"steps": [], "ok": True, "error": ""}
-
-        def _record(step: str, ok: bool, detail: str = "") -> None:
-            _record_step(result, step, ok, detail)
-            if not ok:
-                result["ok"] = False
-                if not result["error"]:
-                    result["error"] = detail
-
-        plugin_state = self.check_plugin_installed()
-        if plugin_state.get("unknown"):
-            # The recommended settings depend on the answer.
-            _record("check_plugin", False, f"Jellyfin didn't answer: {plugin_state.get('error')}")
-            return result
-
-        settings_outcome = self.apply_recommended_settings()
-        if "_global" in settings_outcome:
-            _record("apply_recommended_settings", False, settings_outcome["_global"])
-        else:
-            failed = {k: str(v) for k, v in settings_outcome.items() if not str(v).startswith("ok")}
-            if failed:
-                key, outcome = next(iter(failed.items()))
-                flag = key.rsplit(":", 1)[-1]
-                count = "1 change" if len(failed) == 1 else f"{len(failed)} changes"
-                _record(
-                    "apply_recommended_settings",
-                    False,
-                    f"Couldn't make {count} to library settings. {flag}: {outcome.removeprefix('error: ')}",
-                )
-            else:
-                _record(
-                    "apply_recommended_settings",
-                    True,
-                    f"applied {len(settings_outcome)} library change(s)",
-                )
-
-        geometry_outcome = self.sync_trickplay_options()
-        if geometry_outcome["ok"]:
-            _record("sync_trickplay_options", True, "server tile settings match this app")
-        else:
-            _record(
-                "sync_trickplay_options",
-                False,
-                geometry_outcome.get("error") or "TrickplayOptions sync failed",
-            )
-
-        return result
-
     def _vendor_extraction_flags(self) -> tuple[tuple[str, bool], ...]:
         """The flags + recommended values defining the "extraction stopped" state.
 

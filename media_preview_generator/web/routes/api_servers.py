@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import urlparse
 
-from flask import jsonify, request
+from flask import jsonify
 from loguru import logger
 
 from ...config.limits import DEFAULT_SERVER_TIMEOUT
@@ -47,10 +47,7 @@ from ._helpers import (
     save_media_servers,
     update_server_entry,
 )
-from ._paths import clean_absolute_path
 from .api_settings import check_jellyfin_config_folder
-
-_PATH_NOT_ABSOLUTE = "path must be an absolute path"
 
 LOUDNESS_NO_LIBRARIES = "Choose at least one movie or TV library for loudness analysis first."
 LOUDNESS_NO_CPU_GROUP = "Add a CPU worker group for loudness analysis with hours outside the Pause schedule first."
@@ -718,45 +715,6 @@ def get_server(server_id: str):
         return jsonify({"error": str(exc)}), 400
 
 
-@api.route("/servers/owners", methods=["GET"])
-@setup_or_auth_required
-def get_path_owners():
-    """Return which configured servers own a given canonical path.
-
-    A documented diagnostics endpoint ("why isn't Foo.mkv going to Plex?"). Resolves against every configured
-    server (Plex, Emby, Jellyfin).
-
-    Query params:
-        path: Absolute local file path to test ownership for. Required.
-    """
-    raw_path = (request.args.get("path") or "").strip()
-    if not raw_path:
-        return jsonify({"error": "path query parameter required"}), 400
-    path = clean_absolute_path(raw_path)
-    if path is None:
-        return jsonify({"error": _PATH_NOT_ABSOLUTE}), 400
-
-    # Build a registry without instantiating live clients — we only need
-    # the ownership resolver, which works off ServerConfig dataclasses.
-    registry = ServerRegistry.from_settings(get_media_servers())
-    matches = registry.find_owning_servers(path)
-
-    return jsonify(
-        {
-            "path": path,
-            "owners": [
-                {
-                    "server_id": m.server_id,
-                    "library_id": m.library_id,
-                    "library_name": m.library_name,
-                    "local_prefix": m.local_prefix,
-                }
-                for m in matches
-            ],
-        }
-    )
-
-
 @api.route("/servers/<server_id>/refresh-libraries", methods=["POST"])
 @setup_or_auth_required
 def refresh_server_libraries(server_id: str):
@@ -1309,16 +1267,6 @@ def undismiss_previews_readiness_check(server_id: str):
     return jsonify(payload), status
 
 
-@api.route("/servers/<server_id>/trickplay-fix-all", methods=["POST"])
-@setup_or_auth_required
-def jellyfin_trickplay_fix_all(server_id: str):
-    """Apply every recommended Jellyfin trickplay setting in one call. Installing the plugin is ``/install-plugin``.
-
-    Takes no body. Returns the same ``{"steps": [...], "ok": bool, "error": str}`` shape as ``/install-plugin``.
-    """
-    return _jellyfin_action(server_id, "trickplay-fix-all", lambda live: live.trickplay_fix_all())
-
-
 @api.route("/servers/<server_id>/trickplay-options", methods=["POST"])
 @setup_or_auth_required
 def jellyfin_trickplay_options(server_id: str):
@@ -1801,36 +1749,6 @@ def set_scheduled_trickplay(server_id: str):
     return failed or (jsonify({"ok": bool(result.get("ok")), "error": result.get("error") or None}), 200)
 
 
-@api.route("/servers/<server_id>/vendor-extraction/status", methods=["GET"])
-@setup_or_auth_required
-def get_vendor_extraction_status(server_id: str):
-    """Per-library count of vendor-side preview generation state.
-
-    Returns ``{extracting_count, stopped_count, skipped_count, total}``
-    so the Edit Server modal can render a single state-appropriate CTA
-    (Disable when libraries are still generating; Re-enable when all are
-    already stopped) instead of always showing both buttons.
-    """
-    target, cfg, refused = _enabled_target(server_id)
-    if refused is not None:
-        return refused
-
-    live: Any = ServerRegistry.build_server(cfg)
-    status, failed = _server_action(
-        cfg,
-        "Vendor-side preview generation status",
-        lambda: live.get_vendor_extraction_status(),
-        failure_status=502,
-        failure_body=lambda error: {"error": error},
-    )
-    if failed is not None:
-        return failed
-
-    payload = dict(status)
-    payload["vendor"] = cfg.type.value
-    return jsonify(payload)
-
-
 @api.route("/servers/<server_id>/health-check", methods=["GET"])
 @setup_or_auth_required
 def get_server_health_check(server_id: str):
@@ -2002,76 +1920,3 @@ def apply_server_health_fixes(server_id: str):
     if failures:
         answer["error"] = failures[0].removeprefix("error: ")
     return jsonify(answer)
-
-
-@api.route("/servers/<server_id>/output-status", methods=["GET"])
-@setup_or_auth_required
-def get_output_status(server_id: str):
-    """Report whether output files exist for a given canonical path on this server.
-
-    A documented diagnostic endpoint: "did the publisher actually write something for this file?" without
-    shelling into the container.
-
-    Query params:
-        path: Absolute local file path. Required.
-
-    Returns:
-        ``{server_id, server_type, adapter, paths, exists, missing_paths}``.
-        ``paths`` are the files the adapter checks for (for Jellyfin, the
-        first tile sheet); ``exists`` is True when every one is on disk.
-        When no path can be worked out the answer has ``needs_item_id`` and
-        ``message`` too.
-    """
-    from ...output import BifBundle, adapter_for_server
-
-    raw_path = (request.args.get("path") or "").strip()
-    if not raw_path:
-        return jsonify({"error": "path query parameter required"}), 400
-    canonical_path = clean_absolute_path(raw_path)
-    if canonical_path is None:
-        return jsonify({"error": _PATH_NOT_ABSOLUTE}), 400
-
-    _target, cfg, refused = _enabled_target(server_id)
-    if refused is not None:
-        return refused
-
-    adapter = adapter_for_server(cfg)
-    if adapter is None:
-        return jsonify({"error": f"no adapter wired for server type {cfg.type.value}"}), 400
-
-    item_id = request.args.get("item_id") or None
-    # Output paths are local. Off-media Jellyfin alone needs an item id, and its live client, which says where
-    # Jellyfin keeps trickplay.
-    try:
-        server = ServerRegistry.build_server(cfg) if item_id and adapter.needs_server_metadata() else None
-        paths = adapter.compute_output_paths(BifBundle.for_lookup(canonical_path), server=server, item_id=item_id)
-    except ValueError as exc:
-        # The adapter can't work out a path: no item_id where it needs one, a bad one, or no config folder.
-        return jsonify(
-            {
-                "server_id": server_id,
-                "server_type": cfg.type.value,
-                "adapter": adapter.name,
-                "paths": [],
-                "exists": False,
-                "missing_paths": [],
-                "needs_item_id": adapter.needs_server_metadata() and not item_id,
-                "message": str(exc),
-            }
-        )
-    except Exception as exc:
-        return jsonify({"error": f"Couldn't work out where previews are saved: {redact_secrets(str(exc))}"}), 400
-
-    str_paths = [str(p) for p in paths]
-    missing = [str(p) for p in paths if not p.exists()]
-
-    return jsonify(
-        {
-            "server_id": server_id,
-            "server_type": cfg.type.value,
-            "adapter": adapter.name,
-            "paths": str_paths,
-            "exists": len(missing) == 0 and bool(paths),
-            "missing_paths": missing,
-        }
-    )

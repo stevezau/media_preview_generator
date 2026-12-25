@@ -3034,7 +3034,6 @@ class TestSystemAPI:
         # Empty GPU list flows through unchanged; running_job + pending_jobs
         # populated from the (empty) job manager so the dashboard renders 0/none.
         assert data["gpus"] == []
-        assert "gpu_stats" not in data
         assert data["running_job"] is None
         assert data["pending_jobs"] == 0
 
@@ -3230,231 +3229,6 @@ class TestSystemAPI:
         row = resp.get_json()["servers"][0]
         assert row["status"] == status, row
         assert row["error"] == message
-
-
-# ---------------------------------------------------------------------------
-# Path Validation
-# ---------------------------------------------------------------------------
-
-
-class TestPathValidation:
-    """Test /api/setup/validate-paths endpoint."""
-
-    def test_validate_paths_empty(self, client):
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={"plex_config_folder": ""},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        # Pin error reason — bare valid=False would fail for ANY reason
-        # and the test would pass even if the route rejected for the
-        # wrong cause (e.g. a coincidental sandbox failure).
-        assert any("Plex config folder is required" in e for e in data["errors"]), data["errors"]
-
-    def test_validate_paths_requires_auth_after_setup(self, client):
-        """When setup is complete, validate_paths requires authentication."""
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers={"Content-Type": "application/json"},
-            json={"plex_config_folder": "/plex"},
-        )
-        assert resp.status_code == 401
-
-    def test_validate_paths_path_mappings_new_format_local_not_found(self, client, plex_root):
-        """New-format path_mappings: invalid local_prefix returns validation error."""
-        (plex_root / "Media" / "localhost").mkdir(parents=True)
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={
-                "plex_config_folder": str(plex_root),
-                "path_mappings": [
-                    {
-                        "plex_prefix": "/plex",
-                        "local_prefix": "/nonexistent_xyz_path_123",
-                        "webhook_prefixes": [],
-                    }
-                ],
-            },
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        # MEDIA_ROOT defaults to "/", so the path is inside it and the failure is the existence check.
-        joined = " ".join(data["errors"])
-        assert "Row 1" in joined, joined
-        assert "folder not found" in joined, joined
-        # The user-supplied path must be visible in the error so it's
-        # actionable in the UI.
-        assert "/nonexistent_xyz_path_123" in joined, joined
-
-    def test_validate_paths_path_mappings_null_byte_in_local(self, client, plex_root):
-        """path_mappings row with null byte in local_prefix returns invalid path error."""
-        (plex_root / "Media" / "localhost").mkdir(parents=True)
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={
-                "plex_config_folder": str(plex_root),
-                "path_mappings": [
-                    {
-                        "plex_prefix": "/p",
-                        "local_prefix": "/local\x00evil",
-                        "webhook_prefixes": [],
-                    }
-                ],
-            },
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        assert any("invalid path" in e for e in data["errors"])
-
-    def test_validate_paths_legacy_plex_only_returns_error(self, client, plex_root):
-        """Legacy: only plex_videos_path_mapping set returns Local Media Path required."""
-        (plex_root / "Media" / "localhost").mkdir(parents=True)
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={
-                "plex_config_folder": str(plex_root),
-                "plex_videos_path_mapping": "/plex",
-                "plex_local_videos_path_mapping": "",
-            },
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        assert any("Local Media Path is required" in e for e in data["errors"])
-
-    def test_validate_paths_legacy_local_only_returns_error(self, client, plex_root):
-        """Legacy: only plex_local_videos_path_mapping set returns Plex Media Path required."""
-        (plex_root / "Media" / "localhost").mkdir(parents=True)
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={
-                "plex_config_folder": str(plex_root),
-                "plex_videos_path_mapping": "",
-                "plex_local_videos_path_mapping": "/local",
-            },
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        assert any("Plex Media Path is required" in e for e in data["errors"])
-
-    def test_validate_paths_valid_structure(self, client, plex_root):
-        """Valid Plex directory structure succeeds."""
-        media_dir = plex_root / "Media" / "localhost"
-        media_dir.mkdir(parents=True)
-        for h in "0123456789abcdef":
-            (media_dir / h).mkdir()
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={"plex_config_folder": str(plex_root)},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is True
-        assert any("valid structure" in i for i in data["info"])
-        assert any("No path mapping" in i for i in data["info"])
-
-    def test_validate_paths_missing_media_subfolder(self, client, plex_root):
-        """Plex directory missing Media subfolder."""
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={"plex_config_folder": str(plex_root)},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        # The whole message: other errors also mention "Media".
-        assert any("no Media folder inside it" in e for e in data["errors"]), data["errors"]
-
-    def test_validate_paths_missing_localhost(self, client, plex_root):
-        """Plex directory has Media but missing localhost subfolder."""
-        (plex_root / "Media").mkdir()
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={"plex_config_folder": str(plex_root)},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        # Pin the exact production string — same critique as above.
-        assert any("no Media/localhost folder inside it" in e for e in data["errors"]), data["errors"]
-
-    def test_validate_paths_incomplete_structure_warns(self, client, plex_root):
-        """Plex directory with few hash dirs warns."""
-        media_dir = plex_root / "Media" / "localhost"
-        media_dir.mkdir(parents=True)
-        (media_dir / "a").mkdir()
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={"plex_config_folder": str(plex_root)},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert any("incomplete" in w for w in data["warnings"])
-
-    def test_validate_paths_traversal_rejected(self, client, plex_root):
-        """A path that climbs out of the Plex root is refused with the reason, without echoing the traversal back."""
-        (plex_root / "Media" / "localhost").mkdir(parents=True)
-        traversal_input = str(plex_root / ".." / ".." / "etc")
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={"plex_config_folder": traversal_input},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        # The error must explain WHY (path is outside the allowed root) so
-        # users can fix it — and so a regression that flips to a different
-        # validation path (e.g. "Folder not found") is caught.
-        joined_errors = " ".join(data["errors"])
-        assert "must be inside" in joined_errors, joined_errors
-        # Defence-in-depth: the raw "..//..//etc" token from the user
-        # input should NOT round-trip into the response body — that
-        # would let an attacker plant arbitrary text in a UI surface.
-        assert "/../../etc" not in joined_errors, joined_errors
-
-    def test_validate_paths_legacy_null_byte_in_local_media(self, client, plex_root):
-        """Legacy local_media_path with null byte is rejected via the path_mappings branch."""
-        (plex_root / "Media" / "localhost").mkdir(parents=True)
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={
-                "plex_config_folder": str(plex_root),
-                "plex_videos_path_mapping": "/plex",
-                "plex_local_videos_path_mapping": "/local\x00evil",
-            },
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        assert any("invalid path" in e for e in data["errors"])
-
-    def test_validate_paths_plex_data_path_null_byte_rejected(self, client, plex_root):
-        """Null byte in plex_config_folder is rejected."""
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={"plex_config_folder": "/plex\x00evil"},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["valid"] is False
-        assert any("Invalid Plex config folder" in e for e in data["errors"])
 
 
 # ---------------------------------------------------------------------------
@@ -4432,18 +4206,6 @@ class TestLibrariesAPI:
     """Test /api/libraries endpoint."""
 
     @patch("requests.get")
-    def test_typed_url_and_token_are_what_plex_is_asked_with(self, mock_get, client):
-        mock_get.return_value.json.return_value = {
-            "MediaContainer": {"Directory": [{"key": "1", "title": "Movies", "type": "movie"}]}
-        }
-
-        resp = client.get("/api/libraries?url=http://typed:32400&token=typed-token", headers=_api_headers())
-
-        assert [lib["name"] for lib in resp.get_json()["libraries"]] == ["Movies"]
-        assert mock_get.call_args.args[0] == "http://typed:32400/library/sections"
-        assert mock_get.call_args.kwargs["headers"]["X-Plex-Token"] == "typed-token"
-
-    @patch("requests.get")
     def test_the_flat_plex_settings_of_a_removed_server_list_nothing(self, mock_get, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -4757,7 +4519,7 @@ class TestPlexLibrariesAPI:
     """Test /api/plex/libraries endpoint."""
 
     @patch("requests.get")
-    def test_get_plex_libraries(self, mock_get, client):
+    def test_plex_libraries(self, mock_get, client):
         # Mock at the HTTP boundary (requests.get) instead of the in-module
         # _fetch_libraries_via_http helper. Mocking the helper lets a real bug
         # in the helper slip past — the webhook double-prefix regression
@@ -4779,7 +4541,7 @@ class TestPlexLibrariesAPI:
         mock_response.raise_for_status = MagicMock()
         mock_get.return_value = mock_response
 
-        resp = client.get("/api/plex/libraries", headers=_api_headers())
+        resp = client.post("/api/plex/libraries", headers=_api_headers())
         assert resp.status_code == 200
         libs = resp.get_json()["libraries"]
         assert len(libs) == 1
@@ -4790,12 +4552,12 @@ class TestPlexLibrariesAPI:
         assert call.args[0].startswith("http://plex:32400")
         assert call.kwargs["headers"]["X-Plex-Token"] == "test-token"
 
-    def test_get_plex_libraries_no_creds(self, client):
+    def test_plex_libraries_no_creds(self, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
         sm.apply_changes(deletes=["plex_url", "plex_token"])
-        resp = client.get("/api/plex/libraries", headers=_api_headers())
+        resp = client.post("/api/plex/libraries", headers=_api_headers())
         assert resp.status_code == 400
         # Pin reason — bare 400 collides with shape errors / sandbox failures.
         body = resp.get_json()
@@ -4803,7 +4565,7 @@ class TestPlexLibrariesAPI:
         assert body["libraries"] == []
 
     @patch("requests.get")
-    def test_get_plex_libraries_ssl_error_returns_specific_message(self, mock_get, client):
+    def test_plex_libraries_ssl_error_returns_specific_message(self, mock_get, client):
         """``SSLError`` subclasses ``ConnectionError``; it must still name the certificate, as with Plex's
         self-signed one on a direct IP address.
         """
@@ -4817,15 +4579,15 @@ class TestPlexLibrariesAPI:
         # propagates, and the route's SSLError handler converts to 502.
         mock_get.side_effect = tls_error("certificate verify failed", verify_message="self-signed certificate")
 
-        resp = client.get("/api/plex/libraries", headers=_api_headers())
+        resp = client.post("/api/plex/libraries", headers=_api_headers())
         assert resp.status_code == 502
         body = resp.get_json()
         assert "Couldn't verify the SSL certificate: self-signed certificate" in body["error"]
         assert "turn off Verify SSL certificate" in body["error"]
 
     @patch("requests.get")
-    def test_get_plex_libraries_passes_verify_ssl_override(self, mock_get, client):
-        """verify_ssl query param flows through to requests.get."""
+    def test_plex_libraries_passes_verify_ssl_override(self, mock_get, client):
+        """``verify_ssl`` in the body flows through to requests.get."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
@@ -4837,7 +4599,7 @@ class TestPlexLibrariesAPI:
         mock_response.raise_for_status = MagicMock()
         mock_get.return_value = mock_response
 
-        resp = client.get("/api/plex/libraries?verify_ssl=false", headers=_api_headers())
+        resp = client.post("/api/plex/libraries", headers=_api_headers(), json={"verify_ssl": False})
         assert resp.status_code == 200
         assert mock_get.call_args.kwargs["verify"] is False
 
@@ -5361,252 +5123,6 @@ class TestGetPlexServersConnectionList:
         body = resp.get_json()
         assert body["servers"] == []
         assert "token" in body["error"].lower()
-
-
-# ---------------------------------------------------------------------------
-# /api/bif/search — multi-phase assembly
-# ---------------------------------------------------------------------------
-
-
-class TestBifSearchPhases:
-    """Test /api/bif/search phase 1 (show expansion) and phase 2 (direct hits).
-
-    Mocks at the HTTP boundary (``requests.get``) — patching the
-    intra-module helpers ``_item_to_result`` / ``_fetch_show_episodes``
-    would let bugs in those helpers slip past the test.
-    """
-
-    def _configure_plex(self):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex:32400")
-        sm.set("plex_token", "test-plex-token")
-        sm.set("plex_config_folder", "/config/plex")
-
-    @staticmethod
-    def _json_resp(payload):
-        resp = MagicMock()
-        resp.json.return_value = payload
-        resp.raise_for_status = MagicMock()
-        return resp
-
-    @staticmethod
-    def _xml_tree_resp():
-        """Return an empty Plex XML tree response so _resolve_bif_for_item
-        completes without finding a BIF (which is what we want for search
-        result tests — they assert keys, not bif_path content)."""
-        resp = MagicMock()
-        resp.content = b"<MediaContainer></MediaContainer>"
-        resp.raise_for_status = MagicMock()
-        return resp
-
-    def _build_dispatcher(self, hubs, episodes_by_show_key=None):
-        """Return a side_effect that dispatches requests.get by URL.
-
-        - ``/hubs/search`` -> hub list
-        - ``/library/metadata/<id>/allLeaves`` -> episode list (per show)
-        - ``/library/metadata/<id>/tree`` -> empty XML (no BIF)
-        """
-        episodes_by_show_key = episodes_by_show_key or {}
-
-        def _dispatch(url, *args, **kwargs):
-            if "/hubs/search" in url:
-                return self._json_resp({"MediaContainer": {"Hub": hubs}})
-            if url.endswith("/allLeaves"):
-                # url is "<plex_url><show_key>/allLeaves"; strip the suffix.
-                show_key = url[len("http://plex:32400") : -len("/allLeaves")]
-                eps = episodes_by_show_key.get(show_key, [])
-                return self._json_resp({"MediaContainer": {"Metadata": eps}})
-            if url.endswith("/tree"):
-                return self._xml_tree_resp()
-            raise AssertionError(f"unexpected URL: {url}")
-
-        return _dispatch
-
-    @patch("requests.get")
-    def test_season_filter_skips_phase_2_and_passes_filters_to_fetch(self, mock_get, client):
-        """Query with ``S01E02`` expands the show hub but ignores episode/movie hubs.
-
-        Filters are verified by feeding /allLeaves a 3-episode list spanning
-        two seasons and asserting only the matching one is returned in the
-        response — that's a real behaviour assertion, not "the helper got the
-        right kwargs".
-        """
-        self._configure_plex()
-
-        all_eps = [
-            {
-                "key": "/library/metadata/200",
-                "title": "S1E1",
-                "parentIndex": 1,
-                "index": 1,
-                "type": "episode",
-                "grandparentTitle": "Show",
-            },
-            {
-                "key": "/library/metadata/201",
-                "title": "S1E2",
-                "parentIndex": 1,
-                "index": 2,
-                "type": "episode",
-                "grandparentTitle": "Show",
-            },
-            {
-                "key": "/library/metadata/202",
-                "title": "S2E1",
-                "parentIndex": 2,
-                "index": 1,
-                "type": "episode",
-                "grandparentTitle": "Show",
-            },
-        ]
-        mock_get.side_effect = self._build_dispatcher(
-            hubs=[
-                {"type": "show", "Metadata": [{"ratingKey": "100", "title": "Show"}]},
-                # episode hub must be ignored because season_filter is set.
-                {
-                    "type": "episode",
-                    "Metadata": [
-                        {"key": "/library/metadata/999", "title": "Skipped", "type": "episode"},
-                    ],
-                },
-            ],
-            episodes_by_show_key={"/library/metadata/100": all_eps},
-        )
-
-        resp = client.get("/api/bif/search?q=Show S01E02", headers=_api_headers())
-
-        assert resp.status_code == 200
-        # Only the S01E02 episode survives the filter; phase-2 episode hub is skipped.
-        # Result dict has no "key" field, so identify by display title.
-        titles = [r["title"] for r in resp.get_json()["results"]]
-        assert titles == ["Show S01E02 - S1E2"]
-        # Confirm the route did call /allLeaves for the show key (i.e. phase 1 ran).
-        called_urls = [call.args[0] for call in mock_get.call_args_list]
-        assert any(u.endswith("/library/metadata/100/allLeaves") for u in called_urls)
-        # Confirm phase 2 did NOT call /tree for the skipped episode key.
-        assert not any("/library/metadata/999/tree" in u for u in called_urls), (
-            "phase-2 episode hub must be skipped when a season filter is active"
-        )
-
-    @patch("requests.get")
-    def test_plain_query_includes_movie_and_episode_hubs(self, mock_get, client):
-        self._configure_plex()
-        mock_get.side_effect = self._build_dispatcher(
-            hubs=[
-                {
-                    "type": "movie",
-                    "Metadata": [{"key": "/library/metadata/10", "title": "MovieA", "type": "movie"}],
-                },
-                {
-                    "type": "episode",
-                    "Metadata": [
-                        {
-                            "key": "/library/metadata/11",
-                            "title": "EpA",
-                            "type": "episode",
-                            "grandparentTitle": "Show",
-                            "parentIndex": 1,
-                            "index": 3,
-                        }
-                    ],
-                },
-            ]
-        )
-
-        resp = client.get("/api/bif/search?q=Inception", headers=_api_headers())
-
-        results = resp.get_json()["results"]
-        titles = [r["title"] for r in results]
-        # Both phase-2 hubs flow through when there's no season filter.
-        assert "MovieA" in titles
-        assert "Show S01E03 - EpA" in titles
-        # Verify each item triggered a /tree resolution (the BIF lookup path).
-        called_urls = [call.args[0] for call in mock_get.call_args_list]
-        assert any(u.endswith("/library/metadata/10/tree") for u in called_urls)
-        assert any(u.endswith("/library/metadata/11/tree") for u in called_urls)
-
-    @patch("requests.get")
-    def test_duplicate_keys_are_deduped(self, mock_get, client):
-        self._configure_plex()
-        mock_get.side_effect = self._build_dispatcher(
-            hubs=[
-                {
-                    "type": "movie",
-                    "Metadata": [
-                        {"key": "/library/metadata/1", "title": "Alpha", "type": "movie"},
-                        {"key": "/library/metadata/1", "title": "Alpha", "type": "movie"},  # duplicate
-                        {"key": "/library/metadata/2", "title": "Beta", "type": "movie"},
-                    ],
-                }
-            ]
-        )
-
-        resp = client.get("/api/bif/search?q=Movie", headers=_api_headers())
-
-        results = resp.get_json()["results"]
-        # Dedup is keyed off the Plex item key — only two distinct results.
-        assert len(results) == 2
-        assert [r["title"] for r in results] == ["Alpha", "Beta"]
-        # Tree was called once per unique key, not three times.
-        called_urls = [call.args[0] for call in mock_get.call_args_list]
-        tree_calls = [u for u in called_urls if u.endswith("/tree")]
-        assert sum(1 for u in tree_calls if u.endswith("/metadata/1/tree")) == 1
-        assert sum(1 for u in tree_calls if u.endswith("/metadata/2/tree")) == 1
-
-    @patch("requests.get")
-    def test_plex_network_failure_returns_502(self, mock_get, client):
-        import requests as req_mod
-
-        self._configure_plex()
-        mock_get.side_effect = req_mod.exceptions.ConnectionError("refused")
-
-        resp = client.get("/api/bif/search?q=Inception", headers=_api_headers())
-
-        assert resp.status_code == 502
-        # Pin upstream-failure substring AND verify the Plex token from
-        # the seeded settings doesn't get echoed back into the response
-        # body (defence-in-depth: the route formats the exception into
-        # the error message and we want to be sure no auth secret leaks).
-        body = resp.get_json()
-        assert "Couldn't search Plex" in body["error"]
-        assert body["results"] == []
-        raw = resp.data
-        assert b"test-plex-token" not in raw, "Plex token leaked in 502 response body"
-
-    @patch("requests.get")
-    def test_results_are_capped(self, mock_get, client):
-        self._configure_plex()
-        movies = [{"key": f"/library/metadata/{i}", "title": f"Movie {i}", "type": "movie"} for i in range(20)]
-        mock_get.side_effect = self._build_dispatcher(hubs=[{"type": "movie", "Metadata": movies}])
-
-        resp = client.get("/api/bif/search?q=Movie", headers=_api_headers())
-
-        assert len(resp.get_json()["results"]) == 15
-
-    @patch("requests.get")
-    def test_a_show_whose_episodes_cannot_be_read_is_skipped(self, mock_get, client):
-        import requests as req_mod
-
-        self._configure_plex()
-        episode = {"key": "/library/metadata/201", "title": "Pilot", "type": "episode", "parentIndex": 1, "index": 1}
-        serve = self._build_dispatcher(
-            hubs=[{"type": "show", "Metadata": [{"ratingKey": "100"}, {"ratingKey": "200"}]}],
-            episodes_by_show_key={"/library/metadata/200": [{**episode, "grandparentTitle": "Second"}]},
-        )
-
-        def first_show_is_unreachable(url, *args, **kwargs):
-            if url.endswith("/100/allLeaves"):
-                raise req_mod.exceptions.ConnectionError("refused")
-            return serve(url, *args, **kwargs)
-
-        mock_get.side_effect = first_show_is_unreachable
-
-        resp = client.get("/api/bif/search?q=Show", headers=_api_headers())
-
-        assert resp.status_code == 200
-        assert [r["title"] for r in resp.get_json()["results"]] == ["Second S01E01 - Pilot"]
 
 
 # ---------------------------------------------------------------------------
@@ -6254,7 +5770,7 @@ class TestValidatePlexConfigFolder:
         assert body["writable"] is False
         assert "can't write to that folder" in body["error"]
 
-    def test_a_localhost_folder_that_cannot_be_listed_is_unverified_on_both_checks(
+    def test_a_localhost_folder_that_cannot_be_listed_is_accepted_with_no_hash_folders_counted(
         self, client, plex_root, monkeypatch
     ):
         (plex_root / "Media" / "localhost").mkdir(parents=True)
@@ -6263,13 +5779,12 @@ class TestValidatePlexConfigFolder:
             raise PermissionError(13, "Permission denied", path)
 
         monkeypatch.setattr("media_preview_generator.config.validation.os.listdir", refuse)
-        asked = {"headers": _api_headers()}
 
-        inline = client.post("/api/settings/validate-plex-config-folder", json={"path": str(plex_root)}, **asked)
-        bulk = client.post("/api/setup/validate-paths", json={"plex_config_folder": str(plex_root)}, **asked)
+        inline = client.post(
+            "/api/settings/validate-plex-config-folder", json={"path": str(plex_root)}, headers=_api_headers()
+        )
 
         assert (inline.get_json()["valid_plex_structure"], inline.get_json()["shard_count"]) == (True, 0)
-        assert any("couldn't verify the structure" in w for w in bulk.get_json()["warnings"])
 
 
 class TestValidateJellyfinConfigFolder:

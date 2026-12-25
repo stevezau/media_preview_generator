@@ -984,7 +984,7 @@ class EmbyApiClient(MediaServer):
         can't: Jellyfin's ``NameStartsWith`` misses titles starting "The".
 
         The second request is only sent if the caller reads that far. With an ``S##E##`` query, only that episode
-        (and whole shows, for the caller to look into) comes back.
+        (and whole shows, which the caller skips) comes back.
 
         Raises:
             Exception: A request failed and no row was found, so "nothing matched" can't be told. Rows the other
@@ -1042,91 +1042,11 @@ class EmbyApiClient(MediaServer):
         if failures and not seen:
             raise failures[0]
 
-    def _series_episodes(self, series_id: str, sq: SearchQuery) -> list[dict[str, Any]]:
-        """A show's episodes, or the one an ``S##E##`` query asks for.
-
-        Raises:
-            requests.RequestException: The request failed, or the server answered with an error status.
-            ValueError: The answer isn't a JSON object.
-        """
-        params = {
-            "Fields": "Path,IndexNumber,ParentIndexNumber",
-            "Limit": str(self._EPISODE_LIMIT),
-            **self._user_scope(),
-        }
-        if sq.has_episode:
-            params["Season"] = str(sq.season)
-        rows = self._get_json_object(f"/Shows/{series_id}/Episodes", params).get("Items") or []
-        return [
-            row
-            for row in rows
-            if isinstance(row, dict) and (not sq.has_episode or row.get("IndexNumber") == sq.episode)
-        ]
-
-    def search_items(self, query: str, limit: int = 50) -> list[MediaItem]:
-        """Return up to ``limit`` files whose title matches ``query``, best match first; a show counts as its episodes.
-
-        See :meth:`_search_rows` for how the matches are found. An empty query returns an empty list.
-
-        Raises:
-            Exception: A request failed and nothing was found, so an empty list always means nothing matched.
-        """
-        sq = SearchQuery.parse(query)
-        if sq.is_empty:
-            return []
-
-        results: list[MediaItem] = []
-        unread_show: Exception | None = None
-        listed: set[str] = set()
-        matches = self._search_rows(
-            sq, limit, fields="Path,IndexNumber,ParentIndexNumber,SeriesId", series_fields="Path"
-        )
-        for match in matches:
-            if match.get("Type") == "Series":
-                series_id = str(match.get("Id") or "")
-                try:
-                    files = [(row, series_id) for row in self._series_episodes(series_id, sq)] if series_id else []
-                except Exception as exc:
-                    logger.debug("[{}] Episodes of series {} failed: {}", self.name, series_id, exc)
-                    unread_show, files = exc, []
-            else:
-                files = [(match, "")]
-            for row, series_id in files:
-                path = str(row.get("Path") or "")
-                item_id = str(row.get("Id") or "")
-                if not path or item_id in listed:
-                    continue
-                listed.add(item_id)
-                results.append(
-                    MediaItem(
-                        id=item_id,
-                        library_id=str(row.get("ParentId") or series_id),
-                        title=format_emby_title(row),
-                        remote_path=path,
-                    )
-                )
-                if len(results) >= limit:
-                    return results
-
-        if not results:
-            if unread_show is not None:
-                raise unread_show
-            # At INFO so "why doesn't search work" can be answered without debug logging.
-            logger.info(
-                "[{}] Search returned no results for {!r} (parsed title={!r}, S{}E{})",
-                self.name,
-                sq.raw,
-                sq.title,
-                sq.season,
-                sq.episode,
-            )
-        return results
-
     def search_suggestions(self, query: str, limit: int = 20) -> list[MediaSuggestion]:
         """Show, movie and episode matches for the Manual Generation picker.
 
-        Unlike :meth:`search_items`, a show stays one ``show`` suggestion carrying its folder ``Path`` (the
-        dispatcher expands it into episodes). A query naming an episode leaves shows out.
+        A show stays one ``show`` suggestion carrying its folder ``Path`` (the dispatcher expands it into
+        episodes). A query naming an episode leaves shows out.
 
         Raises:
             Exception: A request failed and nothing was found, so an empty list always means nothing matched.

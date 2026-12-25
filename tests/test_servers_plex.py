@@ -2874,7 +2874,6 @@ class TestSearchForUnderscoredTitle:
 
         return MagicMock(search=MagicMock(side_effect=search))
 
-    @pytest.mark.parametrize("method", ["search_items", "search_suggestions"])
     @pytest.mark.parametrize(
         ("typed", "title", "asked"),
         [
@@ -2883,13 +2882,12 @@ class TestSearchForUnderscoredTitle:
             ("Beach Day", "Beach Day", ["beach day"]),
         ],
     )
-    def test_finds_it(self, plex_wrapper, method, typed, title, asked):
+    def test_finds_it(self, plex_wrapper, typed, title, asked):
         fake_plex = self._plex([title])
         with patch.object(PlexServer, "connect", return_value=fake_plex):
-            found = getattr(plex_wrapper, method)(typed, limit=10)
+            found = plex_wrapper.search_suggestions(typed, limit=10)
 
-        assert [hit.title for hit in found] == [title]
-        assert method == "search_items" or found[0].kind == "clip"
+        assert [(hit.title, hit.kind) for hit in found] == [(title, "clip")]
         assert [call.kwargs["query"] for call in fake_plex.search.call_args_list] == asked
 
 
@@ -3193,22 +3191,20 @@ class TestSearchSkipsOnlyTheHitItCantRead:
     )
 
     @pytest.mark.parametrize("field", ["locations", "librarySectionID"])
-    @pytest.mark.parametrize("method", ["search_items", "search_suggestions"])
-    def test_the_other_hit_is_still_returned(self, plex_server_under_test, method, field):
+    def test_the_other_hit_is_still_returned(self, plex_server_under_test, field):
         plex_server_under_test.connect.return_value.search.return_value = [_UnreadableHit(field), self.GOOD]
 
-        results = getattr(plex_server_under_test, method)("heat")
+        results = plex_server_under_test.search_suggestions("heat")
 
         assert len(results) == 1
         assert "/m/Heat 2/Heat.mkv" in str(results[0])
 
-    @pytest.mark.parametrize("method", ["search_items", "search_suggestions"])
-    def test_a_search_plex_refuses_raises(self, plex_server_under_test, method):
-        """Both callers turn it into a message; an empty list would read as 'no such file'."""
+    def test_a_search_plex_refuses_raises(self, plex_server_under_test):
+        """The caller turns it into a message; an empty list would read as 'no such file'."""
         plex_server_under_test.connect.return_value.search.side_effect = RuntimeError("refused")
 
         with pytest.raises(RuntimeError, match="refused"):
-            getattr(plex_server_under_test, method)("heat")
+            plex_server_under_test.search_suggestions("heat")
 
 
 def test_analyze_item_puts_the_items_analyze_once(plex_server_under_test):

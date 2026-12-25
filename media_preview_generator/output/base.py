@@ -131,8 +131,7 @@ class OutputAdapter(ABC):
         Implementations may return more than one path when the format is
         multi-file (Jellyfin's tile sheets; only the first is returned).
 
-        ``server`` is ``None`` when the caller (e.g. the diagnostics
-        ``output-status`` endpoint) only needs path computation and
+        ``server`` is ``None`` when the caller only needs path computation and
         hasn't built a live client. Adapters that don't actually need
         the server (Emby sidecar, Jellyfin trickplay) accept ``None``
         unconditionally. Plex hashes the local file when it has no server (or the

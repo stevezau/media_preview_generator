@@ -83,9 +83,6 @@ class _StubServer(MediaServer):
     def list_items(self, library_id: str) -> Iterator[MediaItem]:
         return iter(())
 
-    def search_items(self, query: str, limit: int = 50) -> list[MediaItem]:
-        return []
-
     def search_suggestions(self, query: str, limit: int = 20) -> list[MediaSuggestion]:
         return []
 

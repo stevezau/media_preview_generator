@@ -123,8 +123,6 @@ def test_jellyfin_without_mappings_shows_trickplay_inside_its_library_only(frame
 
     assert frame(inside) == 200
     assert frame(outside) == 403
-    assert get("/api/bif/trickplay/info", server_id="jellyfin", path=str(inside)).status_code == 200
-    assert get("/api/bif/trickplay/info", server_id="jellyfin", path=str(outside)).status_code == 400
 
 
 def test_a_library_no_mapping_covers_is_shown_beside_one_that_is_mapped(frame, tmp_path):
@@ -221,23 +219,3 @@ def test_a_folder_field_refuses_a_path_without_its_leading_slash(client, auth_he
 
     assert body["exists"] is False
     assert body["error"] == "Invalid path. Enter the full path, starting with /."
-
-
-def test_the_setup_check_refuses_paths_without_their_leading_slash(client, auth_headers, tmp_path, monkeypatch):
-    (tmp_path / "data" / "Media" / "localhost").mkdir(parents=True)
-    monkeypatch.chdir(tmp_path)
-
-    body = client.post(
-        "/api/setup/validate-paths",
-        json={
-            "plex_config_folder": "data",
-            "path_mappings": [{"remote_prefix": "/remote", "local_prefix": "data"}],
-        },
-        headers=auth_headers,
-    ).get_json()
-
-    assert body["valid"] is False
-    assert body["errors"] == [
-        "Invalid Plex config folder. Enter the full path, starting with /.",
-        "Row 1 (/remote → data): invalid path. Enter the full path, starting with /.",
-    ]
