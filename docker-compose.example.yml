@@ -48,11 +48,9 @@ services:
     environment:
       # --- NVIDIA only (uncomment if using NVIDIA) ---
       # - NVIDIA_VISIBLE_DEVICES=all
-      # Use 'all' (or at minimum 'compute,video,utility,graphics') so the
-      # NVIDIA Vulkan driver is injected into the container. The 'graphics'
-      # capability is required for Dolby Vision Profile 5 thumbnails (which
-      # use libplacebo Vulkan tone-mapping) — without it, the NVIDIA Vulkan
-      # ICD is not mounted and tone-mapping falls back to software rendering.
+      # Use 'all' (or at minimum 'compute,video,utility,graphics'): 'graphics' adds
+      # NVIDIA's Vulkan driver, which on-screen credit text can use and Dolby Vision
+      # Profile 5 falls back on. See docs/hdr-dolby-vision-thumbnails.md
       # - NVIDIA_DRIVER_CAPABILITIES=all
 
       # User/group (match your host user; Unraid: 99/100)
@@ -135,10 +133,9 @@ services:
     environment:
       # --- NVIDIA only (uncomment if using NVIDIA, remove devices block) ---
       # - NVIDIA_VISIBLE_DEVICES=all
-      # Use 'all' (or at minimum 'compute,video,utility,graphics') so the
-      # NVIDIA Vulkan driver is injected. The 'graphics' capability is
-      # required for Dolby Vision Profile 5 thumbnails (libplacebo Vulkan
-      # tone-mapping); without it the NVIDIA Vulkan ICD is not mounted.
+      # Use 'all' (or at minimum 'compute,video,utility,graphics'): 'graphics' adds
+      # NVIDIA's Vulkan driver, which on-screen credit text can use and Dolby Vision
+      # Profile 5 falls back on.
       # - NVIDIA_DRIVER_CAPABILITIES=all
 
       # Unraid permissions (nobody:users)

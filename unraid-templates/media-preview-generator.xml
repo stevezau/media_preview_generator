@@ -27,7 +27,7 @@ GPU setup, Intel and AMD: pass /dev/dri through. The "Intel GPU Device" field be
 GPU setup, NVIDIA:
   1. Install the Nvidia-Driver plugin from Community Applications. It bundles the NVIDIA driver and the container toolkit that --runtime=nvidia needs.
   2. Add --runtime=nvidia to "Extra Parameters" on this template. Don't use --gpus all: on Unraid it fails with "AMD CDI spec not found".
-  3. Set the NVIDIA_VISIBLE_DEVICES and NVIDIA_DRIVER_CAPABILITIES variables below. Use "all" for the capabilities: Dolby Vision profile 5 needs the graphics capability. Narrower lists such as 'compute,video,utility' cover only CUDA and NVDEC.
+  3. Set the NVIDIA_VISIBLE_DEVICES and NVIDIA_DRIVER_CAPABILITIES variables below. Use "all" for the capabilities: its graphics capability adds NVIDIA's Vulkan driver, which on-screen credit text can use and Dolby Vision Profile 5 falls back on. Narrower lists such as 'compute,video,utility' cover only CUDA and NVDEC. Details: https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/
   4. If your host has no Intel iGPU and the container fails with a /dev/dri error, remove the Intel GPU Device field.
     </Overview>
     <Category>MediaApp:Video MediaServer:Video</Category>
@@ -80,7 +80,7 @@ GPU setup, NVIDIA:
     <Config Name="Intel GPU Device" Target="/dev/dri" Default="/dev/dri" Mode="" Description="Passes an Intel or AMD GPU through to the container." Type="Device" Display="advanced" Required="false" Mask="false">/dev/dri</Config>
 
     <!-- GPU Support (NVIDIA) -->
-    <Config Name="NVIDIA Driver Capabilities (requires --runtime=nvidia in Extra Parameters)" Target="NVIDIA_DRIVER_CAPABILITIES" Default="all" Mode="" Description="Needs --runtime=nvidia in Extra Parameters. Use 'all': Dolby Vision profile 5 needs the graphics capability." Type="Variable" Display="advanced" Required="false" Mask="false">all</Config>
+    <Config Name="NVIDIA Driver Capabilities (requires --runtime=nvidia in Extra Parameters)" Target="NVIDIA_DRIVER_CAPABILITIES" Default="all" Mode="" Description="Needs --runtime=nvidia in Extra Parameters. Use 'all': it adds NVIDIA's Vulkan driver, which on-screen credit text can use and Dolby Vision Profile 5 falls back on." Type="Variable" Display="advanced" Required="false" Mask="false">all</Config>
     <Config Name="NVIDIA Visible Devices (requires --runtime=nvidia in Extra Parameters)" Target="NVIDIA_VISIBLE_DEVICES" Default="" Mode="" Description="Needs --runtime=nvidia in Extra Parameters. Without it this variable is ignored and the container fails to start or uses the CPU. Which NVIDIA GPUs the container can use: 'all' or a GPU UUID." Type="Variable" Display="advanced" Required="false" Mask="false"/>
 
     <!-- Advanced -->
