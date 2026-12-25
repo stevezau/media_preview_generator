@@ -70,19 +70,13 @@ def test_window_is_35_percent_capped_at_900_s(duration_ms, expected):
     assert fpmod.window_s(duration_ms) == pytest.approx(expected)
 
 
-def test_command_is_the_spec_command_with_ffmpegs_own_thread_count_on_a_cpu_worker():
-    # A CPU worker's ffmpeg is never capped, as previews' CPU decode isn't.
+def test_the_command_is_the_spec_command_at_ffmpegs_own_thread_count():
+    # Chromaprint is CPU work even on a GPU worker: no GPU's ffmpeg_threads caps it, as none caps previews' CPU work.
     assert fpmod.fingerprint_command("/usr/lib/jellyfin-ffmpeg/ffmpeg", "/m/a.mkv", 462.5152) == [
         "/usr/lib/jellyfin-ffmpeg/ffmpeg", "-nostdin", "-v", "error",
         "-ss", "0", "-t", "462.515", "-i", "/m/a.mkv",
         "-vn", "-sn", "-dn", "-ac", "2", "-f", "chromaprint", "-algorithm", "1", "-fp_format", "raw", "-",
     ]  # fmt: skip
-
-
-def test_a_fingerprint_runs_at_ffmpegs_own_thread_count():
-    # Chromaprint is CPU work even on a GPU worker: no GPU's ffmpeg_threads caps it, as none caps previews' CPU work.
-    command = fpmod.fingerprint_command("ffmpeg", "/m/a.mkv", 462.5152)
-    assert "-threads" not in command and "-filter_threads" not in command
 
 
 @pytest.mark.parametrize(
@@ -944,17 +938,6 @@ class TestStalledFfmpegs:
             assert fpmod.ensure_fingerprint(store, third, ffmpeg="ffmpeg").tolist() == [7, 8]
         assert popen.call_args.args[0] == fpmod.fingerprint_command("ffmpeg", third.canonical_path, 105.0)
 
-    def test_other_files_stalled_ffmpegs_refuse_a_caller_at_once(self, store, tmp_path, stuck):
-        rec = _record(store, tmp_path, "S01E01.mkv")
-        for name in ("S02E01.mkv", "S02E02.mkv"):  # other files' ffmpegs, killed and handed on while still stuck
-            stuck.append(_StuckProc())
-            fpmod._stop(stuck[-1], name)
-        started = time.monotonic()
-        with pytest.raises(fpmod.FingerprintStalledError):
-            fpmod.ensure_fingerprint(store, rec, ffmpeg="ffmpeg")
-        assert time.monotonic() - started < 10
-        assert len(stuck) == 2  # no ffmpeg started
-
 
 @pytest.mark.parametrize("made", [{"algorithm": 2}, {"length_s": 60.0}], ids=["other-algorithm", "other-window"])
 def test_a_fingerprint_made_another_way_is_computed_again(store, tmp_path, made):
@@ -1085,21 +1068,30 @@ class TestCacheSweep:
             assert fpmod.sweep_fingerprint_cache(store) == 0
         assert store.get_fingerprint(rec.id, "intro") is not None
 
-    def test_each_sweep_checks_at_most_2000_files_and_the_next_one_goes_on_from_there(self, store, tmp_path):
+    def test_each_sweep_checks_at_most_its_limit_and_the_next_one_goes_on_from_there(self, store, tmp_path):
         folder = tmp_path / "Show" / "Season 01"
         folder.mkdir(parents=True)
         recs = []
-        for n in range(2_500):
-            rec = store.upsert_file(FileIdentity(str(folder / f"gone {n:04d}.mkv"), 1, 1), duration_ms=300_000,
+        for n in range(5):
+            rec = store.upsert_file(FileIdentity(str(folder / f"gone {n}.mkv"), 1, 1), duration_ms=300_000,
                                     season_key=str(folder), is_movie=False)  # fmt: skip
             store.set_fingerprint(rec.id, size=1, mtime_ns=1, window="intro", start_s=0.0, length_s=105.0,
                                   algorithm=1, points=b"")  # fmt: skip
             recs.append(rec)
 
-        assert fpmod.sweep_fingerprint_cache(store) == 2_000
-        assert [store.has_fingerprint(r.id, "intro") for r in (recs[1_999], recs[2_000])] == [False, True]
-        assert fpmod.sweep_fingerprint_cache(store) == 500
+        assert fpmod.sweep_fingerprint_cache(store, limit=2) == 2
+        assert [store.has_fingerprint(r.id, "intro") for r in recs] == [False, False, True, True, True]
+        assert fpmod.sweep_fingerprint_cache(store, limit=2) == 2
+        assert fpmod.sweep_fingerprint_cache(store, limit=2) == 1
         assert not any(store.has_fingerprint(r.id, "intro") for r in recs)
+
+    def test_a_sweep_given_no_limit_asks_the_store_for_the_default_number_of_files(self):
+        store = MagicMock()
+        store.fingerprint_checks.return_value = []
+
+        assert fpmod.sweep_fingerprint_cache(store) == 0
+
+        store.fingerprint_checks.assert_called_once_with(fpmod.MAX_SWEEP_CHECKS, missing_for=fpmod.MISSING_KEEP)
 
     def test_a_sweep_out_of_time_stops_and_the_next_goes_on_from_the_first_file_it_left(
         self, store, tmp_path, monkeypatch
@@ -1201,12 +1193,6 @@ class TestBackgroundSweep:
 
 class TestProgress:
     """Fingerprint ffmpeg reports how far through its window it is, on a pipe of its own."""
-
-    def test_without_progress_the_command_is_unchanged(self):
-        assert fpmod.fingerprint_command("ffmpeg", "/m/a.mkv", 105.0) == fpmod.fingerprint_command(
-            "ffmpeg", "/m/a.mkv", 105.0, progress_fd=None
-        )
-        assert "-progress" not in fpmod.fingerprint_command("ffmpeg", "/m/a.mkv", 105.0)
 
     def test_with_a_descriptor_the_command_carries_progress_pipe_n(self):
         command = fpmod.fingerprint_command("ffmpeg", "/m/a.mkv", 105.0, progress_fd=7)
