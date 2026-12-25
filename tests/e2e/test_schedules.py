@@ -188,7 +188,12 @@ class TestScheduleMultiKind:
         expect(authed_page.locator("#scheduleFilesAll")).to_be_checked()
         expect(authed_page.locator("#scheduleLookbackGroup")).to_be_hidden()
         expect(authed_page.locator("#schedulePriority")).to_have_value("")
-        expect(authed_page.locator("#newScheduleModal .ov-hint", has_text="run Low")).to_be_visible()
+        hint = authed_page.locator("#schedulePriorityDefaultHint")
+        expect(hint).to_be_visible()
+        expect(hint).to_have_text(
+            "Default: in a Recently added schedule previews use Incoming job priority (Settings). "
+            "In a Whole library schedule they run at Normal. Other job types run at Low."
+        )
         expect(authed_page.locator("#scheduleSummary")).to_contain_text("Whole library")
         # Info icons on the new controls use the app's tooltip pattern.
         for selector in ("#scheduleFilesGroup .info-icon", "#scheduleKindMarkersInfo", "#scheduleKindLoudnessInfo"):
