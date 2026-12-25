@@ -496,6 +496,7 @@ def start_files_job(cfg: ServerConfig, files: list[tuple[str, str]], title: str)
     without it the chapter step can't tell which one is meant and skips the file. A job carries one item per
     path, so each further episode of a file goes into the next job; each job holds at most ``FILES_PER_JOB``.
     """
+    from ..web.job_start import failed_unless_started
     from ..web.jobs import PRIORITY_LOW, get_job_manager
     from ..web.routes.job_runner import _start_job_async
 
@@ -521,7 +522,8 @@ def start_files_job(cfg: ServerConfig, files: list[tuple[str, str]], title: str)
             server_name=cfg.name,
             server_type=cfg.type.value,
         )
-        _start_job_async(job.id, {**config, "server_id": cfg.id})
+        with failed_unless_started(job.id):
+            _start_job_async(job.id, {**config, "server_id": cfg.id})
 
 
 def catch_up_in_progress(cfg: ServerConfig, title: str) -> bool:

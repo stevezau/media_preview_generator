@@ -23,6 +23,7 @@ from ..auth import (
     start_signed_in_session,
     validate_token,
 )
+from ..job_start import failed_unless_started
 from ..jobs import (
     PRIORITY_NORMAL,
     RETRY_STATE_CONFIG_KEYS,
@@ -961,7 +962,8 @@ def _create_scan_job(
         server_type=server_type,
     )
 
-    _start_job_async(job.id, config_overrides)
+    with failed_unless_started(job.id):
+        _start_job_async(job.id, config_overrides)
     return job
 
 
@@ -1028,7 +1030,8 @@ def create_manual_job() -> Any:
         server_name=server_name,
         server_type=server_type,
     )
-    _start_job_async(job.id, config_overrides)
+    with failed_unless_started(job.id):
+        _start_job_async(job.id, config_overrides)
 
     return jsonify(job.to_dict()), 201
 
@@ -2178,7 +2181,8 @@ def reprocess_job(job_id):
         kind=job.kind,
     )
     if not get_settings_manager().processing_paused:
-        _start_job_async(new_job.id, new_job.config)
+        with failed_unless_started(new_job.id):
+            _start_job_async(new_job.id, new_job.config)
         return jsonify(new_job.to_dict()), 201
     # Re-run is the user asking for it to run, so it clears Pause all. That starts every waiting job, this one too.
     held = _clear_manual_pause()

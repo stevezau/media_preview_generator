@@ -9,7 +9,7 @@ import pytest
 
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.servers.ownership import server_owns_path
-from media_preview_generator.web.jobs import get_job_manager
+from media_preview_generator.web.jobs import JobStatus, get_job_manager
 from media_preview_generator.web.routes import api_jobs, api_markers
 from media_preview_generator.web.routes._helpers import PATH_OUTSIDE_MEDIA_ROOT, SERVER_NOT_FOUND
 from media_preview_generator.web.settings_manager import get_settings_manager
@@ -52,6 +52,32 @@ def episode(tmp_path, monkeypatch) -> Path:
     monkeypatch.setattr(api_jobs, "MEDIA_ROOT", str(tmp_path))
     monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(tmp_path))
     return library / "Show" / "S01E01.mkv"
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/jobs", {}),
+        ("/api/jobs/manual", {"file_paths": ["/media/TV/ep.mkv"]}),
+        ("/api/jobs/{finished}/reprocess", {}),
+    ],
+    ids=["scan", "files", "re-run"],
+)
+def test_a_new_job_that_cant_be_started_is_failed_with_the_reason(client, path, body):
+    manager = get_job_manager()
+    if "{finished}" in path:
+        finished = manager.create_job(library_name="TV")
+        manager.start_job(finished.id)
+        manager.complete_job(finished.id)
+        path = path.format(finished=finished.id)
+
+    with patch.object(api_jobs, "_start_job_async", side_effect=RuntimeError("can't start new thread")):
+        response = client.post(path, json=body)
+
+    assert response.status_code == 201
+    job = manager.get_job(response.get_json()["id"])
+    assert job.status == JobStatus.FAILED
+    assert job.error == "Couldn't start this job: RuntimeError: can't start new thread. Reprocess the job."
 
 
 class TestTheServerARequestNames:
