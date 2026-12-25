@@ -30,8 +30,9 @@ class TestQueueHoverDefer:
         title = row.locator(".queue-job-title")
         expect(title).to_have_text("Original library")
         page.clock.pause_at(page.evaluate("Date.now()") + 60_000)
-        original = row.element_handle()
         (row if target == "row" else row.get_by_role("button").first).hover()
+        # Taken once the pointer is on the row: until then, the reads the page makes as it loads may redraw it.
+        original = row.element_handle()
 
         dashboard.jobs_ref["jobs"] = [_running("hover-job", "Updated library")]
         page.evaluate("loadJobs()")
