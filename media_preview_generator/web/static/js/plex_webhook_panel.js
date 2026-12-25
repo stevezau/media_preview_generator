@@ -1,11 +1,6 @@
-// Plex-only automation surfaces (Plex Direct webhook + Recently added scan)
-// for the Servers > Edit Plex modal. Functions are id-based and null-safe so
-// the same code can run on both /servers (modal-driven) and /automation (legacy
-// shim during migration). DOM wiring runs once at DOMContentLoaded; loaders are
-// also re-invoked from servers.js when the Edit modal opens for a Plex server.
-//
-// Every call is scoped to the server being edited (`_pwpServerId`), which servers.js sets each time the Edit modal
-// opens; without one the endpoints use the first configured Plex server.
+// Plex webhook and Recently added scan status for a Plex server's Edit dialog on the Servers page. servers.js
+// picks the server with setPlexWebhookPanelServerId() each time the dialog opens; without one the endpoints use
+// the first configured Plex server.
 
 let recentlyAddedScanners = [];
 let _pwpServerId = null;
@@ -57,25 +52,6 @@ function _serverIdBody(extra) {
     const body = Object.assign({}, extra || {});
     if (_pwpServerId) body.server_id = _pwpServerId;
     return body;
-}
-
-function _formatScannerInterval(mins) {
-    if (!mins) return '';
-    mins = parseInt(mins, 10);
-    if (mins < 60) return 'every ' + mins + ' min';
-    if (mins % 60 === 0) {
-        const h = mins / 60;
-        return 'every ' + h + ' hour' + (h === 1 ? '' : 's');
-    }
-    return 'every ' + mins + ' min';
-}
-
-function _formatScannerLookback(hours) {
-    const h = parseFloat(hours);
-    if (isNaN(h) || h <= 0) return '';
-    if (h < 1) return Math.round(h * 60) + ' min lookback';
-    if (h < 24) return h + 'h lookback';
-    return Math.round(h / 24) + 'd lookback';
 }
 
 async function loadPlexWebhookStatus() {
@@ -205,10 +181,7 @@ async function unregisterPlexWebhook() {
 }
 
 async function loadRecentlyAddedScanners() {
-    // The server-edit modal surfaces a summary line + a deep-link
-    // to the Schedules page; the full per-scanner list/edit UI lives
-    // on /automation. We render a one-line summary into
-    // #recentlyAddedScannerSummary and keep the status badge accurate.
+    // Lists this server's Recently added schedules; they are edited on the Automation page.
     const summary = document.getElementById('recentlyAddedScannerSummary');
     const scanBtn = document.getElementById('recentlyAddedScanNowBtn');
     const badge = document.getElementById('recentlyAddedStatusBadge');
@@ -241,15 +214,13 @@ async function loadRecentlyAddedScanners() {
             }
 
             const items = recentlyAddedScanners.map(function(s) {
-                const interval = s.trigger_type === 'interval'
-                    ? _formatScannerInterval(s.trigger_value)
-                    : (s.trigger_value ? 'cron: ' + s.trigger_value : '');
-                const lookback = _formatScannerLookback((s.config || {}).lookback_hours);
+                const hours = (s.config || {}).lookback_hours;
+                const lookback = hours > 0 ? _lookbackLabel(hours) : '';
                 const library = s.library_name || 'All libraries';
                 const tail = (lookback ? ' · ' + lookback : '');
                 return '<li>' + escapeHtml(s.name) +
                     ' <span class="text-muted">' +
-                    escapeHtml(library) + ' · ' + escapeHtml(interval) + escapeHtml(tail) +
+                    escapeHtml(library) + ' · ' + escapeHtml(scheduleInWords(s.trigger_type, s.trigger_value)) + escapeHtml(tail) +
                     '</span></li>';
             }).join('');
             summary.innerHTML = '<ul class="list-unstyled mb-0 small">' + items + '</ul>';
