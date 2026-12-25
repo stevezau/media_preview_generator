@@ -1798,11 +1798,10 @@ def _migrate_to_v16(sm) -> list:
 def _migrate_to_v19(sm) -> list:
     """Remove a zero-workers auto-pause flag the settings no longer match.
 
-    A settings save that leaves no workers pauses processing and flags the pause
-    (``SettingsManager.pause_for_no_workers``); only a flagged pause is undone by the save that adds workers back
-    (``api_settings._auto_resume_if_needed``). The flag means "paused and no workers": one that doesn't match (a
-    ``settings.json.bak`` restored next to a pause of the user's, or to no pause at all) is removed, so a later save
-    can't resume the user's own pause. "No workers" is ``validate_processing_thread_totals``, the check the save uses.
+    Earlier releases paused processing on a settings save that left no workers and flagged the pause
+    (``SettingsManager.pause_for_no_workers``). The flag means "paused and no workers": one that doesn't match (a
+    ``settings.json.bak`` restored next to a pause of the user's, or to no pause at all) is removed, because v21 lifts a
+    flagged pause and must leave the user's own. "No workers" is ``validate_processing_thread_totals``.
 
     A pause with no flag stays as it is: a flag inferred here would make v21 mistake the user's own pause for a proven
     auto-pause.

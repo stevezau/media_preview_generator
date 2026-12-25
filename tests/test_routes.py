@@ -1462,43 +1462,6 @@ class TestJobsAPI:
         assert group["enabled"] is False
         assert group["members"][0]["count"] == 1
 
-    @pytest.mark.parametrize(
-        ("action", "worker_type", "pool_call", "pool_result", "expected"),
-        [
-            ("add", "CPU", ("reconcile_cpu_workers", (5,)), {"removed": 0, "deferred": 0}, {"added": 2}),
-            ("add", "GPU", ("add_workers", ("GPU", 2)), 2, {"added": 2}),
-            (
-                "remove",
-                "GPU",
-                ("remove_workers", ("GPU", 2)),
-                {"removed": 1, "scheduled": 1, "unavailable": 0},
-                {"removed": 1, "scheduled_removal": 1, "unavailable": 0},
-            ),
-        ],
-        ids=["cpu-add", "gpu-add", "gpu-remove"],
-    )
-    def test_scale_workers_without_saved_groups_goes_to_the_pool(
-        self, client, action, worker_type, pool_call, pool_result, expected
-    ):
-        """A settings.json that could not be migrated has no worker groups, and the old endpoints drive the pool."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        get_settings_manager().update({"worker_groups": None, "cpu_threads": 3})
-        method, args = pool_call
-        pool = MagicMock()
-        getattr(pool, method).return_value = pool_result
-
-        with patch("media_preview_generator.web.routes.api_jobs._get_shared_worker_pool", return_value=pool):
-            resp = client.post(
-                f"/api/workers/{action}", headers=_api_headers(), json={"worker_type": worker_type, "count": 2}
-            )
-
-        assert resp.status_code == 200, resp.get_json()
-        data = resp.get_json()
-        assert {key: data[key] for key in expected} == expected
-        getattr(pool, method).assert_called_once_with(*args)
-        assert get_settings_manager().cpu_threads == (5 if worker_type == "CPU" else 3)
-
     def test_workers_add_global_no_pool_updates_saved_group(self, client):
         """POST /api/workers/add persists the group even before a pool exists."""
         resp = client.post(

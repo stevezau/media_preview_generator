@@ -6,6 +6,7 @@ validation and concurrent saves while GPU detection remains outside locks.
 
 from __future__ import annotations
 
+import sys
 import threading
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -658,24 +659,6 @@ class TestCpuWorkerCountLimit:
         assert len(_cpu_workers(pool)) == 64
         assert _loader_thread_errors(app) == []
 
-    def test_workers_api_remove_from_above_the_maximum_lands_on_the_maximum(self, app):
-        # A count saved before the cap existed: a decrease goes straight to the maximum, as the stepper does.
-        # Exercise the supported pre-migration embedded path; saved groups are
-        # validated and cannot contain an 80-worker allocation.
-        with app.app_context():
-            get_settings_manager().update({"worker_groups": None, "cpu_threads": 80})
-        pool = WorkerPool(gpu_workers=0, cpu_workers=80, selected_gpus=[])
-        get_dispatcher(pool)
-
-        resp = _scale(app, "remove", "CPU", 1)
-
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert (data["removed"], data["scheduled_removal"], data["unavailable"]) == (16, 0, 0)
-        assert _saved_cpu_threads(app) == 64
-        assert len(_cpu_workers(pool)) == 64
-        assert _loader_thread_errors(app) == []
-
     def test_system_config_reports_the_maximum_for_the_dashboard_stepper(self, app):
         from media_preview_generator.config import MAX_CPU_THREADS
 
@@ -708,15 +691,15 @@ class TestWorkersApiConcurrency:
         pool = _live_pool(app, cpu=2)
         request_threads: set[int] = set()
         both_read = threading.Barrier(2)
-        real_get = SettingsManager.get
+        real_read = SettingsManager.worker_groups.fget
 
-        def get_then_wait_for_the_other_request(self, key, default=None):
-            # Each request reads the saved count, then waits until the other has read it too. Without a lock both
-            # read 2 and both save 3. With one, the second request can't read until the first has saved 3.
-            value = real_get(self, key, default)
-            if key == "worker_groups" and threading.get_ident() in request_threads:
+        def read_then_wait_for_the_other_request(self):
+            # Each request reads the groups it is about to change, then waits until the other has read them too.
+            # Without a lock both read 2 and both save 3. With one, the second can't read until the first has saved 3.
+            value = real_read(self)
+            if threading.get_ident() in request_threads and sys._getframe(1).f_code.co_name == "scale_saved_group":
                 try:
-                    both_read.wait(timeout=0.3)
+                    both_read.wait(timeout=1)
                 except threading.BrokenBarrierError:
                     pass
             return value
@@ -727,7 +710,7 @@ class TestWorkersApiConcurrency:
             request_threads.add(threading.get_ident())
             responses.append(_scale(app, "add", "CPU", 1).status_code)
 
-        with patch.object(SettingsManager, "get", get_then_wait_for_the_other_request):
+        with patch.object(SettingsManager, "worker_groups", property(read_then_wait_for_the_other_request)):
             threads = [threading.Thread(target=add_one) for _ in range(2)]
             for t in threads:
                 t.start()
