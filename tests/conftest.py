@@ -326,12 +326,13 @@ def _isolate_dotenv_from_tests():
     Yields the values taken out of the environment, by name.
     """
     import media_preview_generator.upgrade as _upgrade_mod
-    from media_preview_generator.upgrade import _DEPRECATED_ENV_VARS, _ENV_MIGRATION_MAP
+    from media_preview_generator.upgrade import _ENV_MIGRATION_MAP, _IGNORED_ENV_VARS, _SEEDED_GPU_ENV_VARS
 
     original_load_dotenv = _upgrade_mod.load_dotenv
     _upgrade_mod.load_dotenv = lambda *a, **kw: None
 
-    keys_to_clean = [env_name for env_name, *_ in _ENV_MIGRATION_MAP] + list(_DEPRECATED_ENV_VARS)
+    keys_to_clean = [env_name for env_name, *_ in _ENV_MIGRATION_MAP]
+    keys_to_clean += [*_SEEDED_GPU_ENV_VARS, "PLEX_LIBRARIES", *_IGNORED_ENV_VARS]
     saved = {k: os.environ.pop(k) for k in keys_to_clean if k in os.environ}
 
     try:

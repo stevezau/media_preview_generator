@@ -397,8 +397,7 @@ def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
     Mirrors the startup WARNING (``app._warn_unhealthy_media_mounts``)
     into the bell dropdown so the operator sees the problem in the UI,
     not just the log. An ``empty`` mount is the stale-bind-mount
-    signature: jobs fail as "missing on disk" for files that exist
-    on the host.
+    signature: jobs don't find files that exist on the host.
     """
     from ..config import media_mount_issues
     from .settings_manager import get_settings_manager
@@ -417,8 +416,7 @@ def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
     rows = "".join(f"<li><code>{escape(i['path'])}</code>: {said[i['issue']]}</li>" for i in issues)
     body = (
         "<p class='mb-1'>One or more configured media paths look unusable inside this container. "
-        'Jobs for files on these disks will fail with "missing on disk" even when the '
-        "files exist on the host:</p>"
+        "Files on these disks will show as Not found even when they exist on the host:</p>"
         f"<ul class='mb-1'>{rows}</ul>"
         "<p class='mb-0 small text-muted'>The volume is usually not mounted (a stale bind mount or an "
         "unmounted network share). Mount the share, then recreate the container, or use slave bind-mount propagation "

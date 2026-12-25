@@ -641,7 +641,6 @@ async function apiRequest(method, url, body, { signInOn401 = true, text = false,
         options.headers = { 'Content-Type': 'application/json', ...headers };
         options.body = JSON.stringify(body);
     }
-    if (headers) options.headers = { ...options.headers, ...headers };
     let response;
     try {
         response = await fetch(url, options);
@@ -1478,7 +1477,7 @@ function _serverBadge(item) {
 }
 
 // The colour and icon of each ``config.source`` (and of the retired ones old history rows still have). Its name is
-// the job's ``source_label`` (web/job_sources.py).
+// the job's ``source_label`` (job_sources.py).
 const TRIGGER_SOURCES = {
     radarr:      { cls: 'bg-warning text-dark', icon: 'film' },
     sonarr:      { cls: 'bg-info text-dark', icon: 'tv' },
@@ -4437,7 +4436,7 @@ async function checkConfigHealth() {
     });
     (data.media_mount_issues || []).forEach((m) => {
         const msg = {
-            empty: `The folder ${m.path} is empty inside the container. The share may not be mounted, or the container started before it was. Mount the share, then restart the container. Previews for files on it will fail as "missing on disk".`,
+            empty: `The folder ${m.path} is empty inside the container. The share may not be mounted, or the container started before it was. Mount the share, then restart the container. Files on it will show as Not found.`,
             missing: `The folder ${m.path} doesn't exist inside the container. Check the volume mount and the path mapping on the Servers page.`,
             not_answering: `The folder ${m.path} isn't answering. The share or disk behind it may be offline or stalled. Check it on the host. Jobs for files on it wait or fail until it answers.`,
         }[m.issue];

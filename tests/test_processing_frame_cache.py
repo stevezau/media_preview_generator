@@ -911,8 +911,9 @@ class TestConfigurableFrameReuse:
             ({"ttl_minutes": -5, "max_cache_disk_mb": -1}, (60, 64)),
             ({"enabled": False, "max_cache_disk_mb": 1}, (600, 64)),
             ({"enabled": False, "max_cache_disk_mb": "lots"}, (600, 2048)),
+            ({"ttl_minutes": True, "max_cache_disk_mb": True}, (3600, 2048)),
         ],
-        ids=["text", "wrong-type", "negative", "off-with-tiny-cap", "off-with-text-cap"],
+        ids=["text", "wrong-type", "negative", "off-with-tiny-cap", "off-with-text-cap", "boolean"],
     )
     def test_settings_a_bad_number_falls_back_and_the_disk_floor_holds(self, block, expected):
         """A hand-edited settings.json never fails a file, and never lifts the disk cap."""

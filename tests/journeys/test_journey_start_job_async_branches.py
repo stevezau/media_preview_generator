@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.jobs.worker import resolve_per_item_regenerate
 from media_preview_generator.web.jobs import JobManager, JobStatus, get_job_manager
 from media_preview_generator.web.routes.job_runner import start_job_async
 
@@ -763,9 +764,11 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
             {"server_id": "emby-1", "library_id": "e1"},
         ]
         run_calls: list[str] = []
+        awaiting: list[frozenset] = []
 
         def fake_run_processing(config, selected_gpus, **kwargs):
             run_calls.append(kwargs.get("job_id"))
+            awaiting.append(config.awaiting_registration)
             jm = get_job_manager()
             target = (jm.get_job(kwargs.get("job_id")).config or {}).get("parent_job_id") or kwargs.get("job_id")
             status = "published_pending_registration" if len(run_calls) == 1 else "published"
@@ -808,6 +811,49 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
         retry_config = retry_children[0].config or {}
         assert retry_config.get("libraries") == pairs
         assert "server_id" not in retry_config
+        # The retry is told which of its files still have a preview to register.
+        assert awaiting == [frozenset(), frozenset({"/data/tv/Show S01E01.mkv"})]
+
+    def test_a_regenerate_retry_leaves_the_form_of_the_file_that_succeeded(self, app, tmp_path):
+        """One sent path, two servers that see it under different folders: only the server that failed is redone."""
+        sent, on_plex, on_emby = "/sent/a.mkv", "/plex/a.mkv", "/emby/a.mkv"
+        regenerate: list[dict[str, object]] = []
+
+        def fake_run_processing(config, selected_gpus, **kwargs):
+            regenerate.append(
+                {
+                    path: resolve_per_item_regenerate(config, SimpleNamespace(canonical_path=path))
+                    for path in (on_plex, on_emby)
+                }
+            )
+            jm = get_job_manager()
+            job_id = kwargs.get("job_id")
+            target = (jm.get_job(job_id).config or {}).get("parent_job_id") or job_id
+            failed = len(regenerate) == 1
+            for path, server, outcome, status in (
+                (on_plex, "plex-1", "generated", "published"),
+                (on_emby, "emby-1", "failed" if failed else "generated", "failed" if failed else "published"),
+            ):
+                row = {"server_id": server, "server_name": server, "server_type": "plex", "status": status}
+                jm.record_file_result(target, path, outcome, "", "[CPU 0]", servers=[{**row, "message": ""}])
+            resolution = _all_resolved(1, {on_plex: sent, on_emby: sent})
+            resolution["failed_paths"] = [sent] if failed else []
+            return {"outcome": {"generated": 1}, "webhook_resolution": resolution}
+
+        with _chain_env(app, fake_run_processing):
+            jm = get_job_manager()
+            job = jm.create_job(library_name="A", config={"source": "manual", "force_generate": True})
+            start_job_async(
+                job.id,
+                config_overrides={
+                    "force_generate": True,
+                    "webhook_paths": [sent],
+                    "webhook_retry_count": 3,
+                    "webhook_retry_delay": 30,
+                },
+            )
+
+        assert regenerate == [{on_plex: True, on_emby: True}, {on_plex: False, on_emby: True}]
 
     def test_only_success_status_does_not_trigger_retry(self, app, tmp_path):
         """Negative case: a row whose publishers all reported

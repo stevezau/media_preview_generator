@@ -575,21 +575,18 @@ def _markers_block(data: dict, base: dict, type_value: str, name: str) -> dict:
 
 def _plex_feature_blocks(data: dict, base: dict, libraries: list) -> dict[str, dict]:
     """A Plex server's ``loudness`` and ``voice`` blocks; a field the client leaves out keeps its stored value."""
-    from ...loudness.settings import default_server_loudness, validate_server_loudness
-    from ...voice.settings import default_server_voice, validate_server_voice
+    from ...loudness.settings import default_block, validate_server_loudness
+    from ...voice.settings import validate_server_voice
 
     library_kinds = {str(lib.get("id")): lib.get("kind") for lib in libraries if isinstance(lib, dict)}
     blocks: dict[str, dict] = {}
-    for key, default, validate in (
-        ("loudness", default_server_loudness, validate_server_loudness),
-        ("voice", default_server_voice, validate_server_voice),
-    ):
+    for key, validate in (("loudness", validate_server_loudness), ("voice", validate_server_voice)):
         stored = base.get(key)
         if key in data:
             posted = data.get(key)
             merged = {**stored, **posted} if isinstance(stored, dict) and isinstance(posted, dict) else posted
         elif not isinstance(stored, dict):
-            blocks[key] = default()
+            blocks[key] = default_block()
             continue
         elif "libraries" not in data:
             blocks[key] = copy.deepcopy(stored)

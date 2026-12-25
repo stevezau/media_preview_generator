@@ -195,9 +195,10 @@ class TestRegistration:
     )
     def test_a_refused_registration_is_a_warning_that_says_why(self, log_lines, status, body, text, said):
         server = _server()
-        refresh = _response(204)
-        with patch.object(JellyfinServer, "_request", side_effect=[_response(status, body, text), refresh]):
-            server._trigger_item_refresh("abc")
+        with patch.object(JellyfinServer, "_request", return_value=_response(status, body, text)):
+            registered = server.register_preview("abc")
+        # A server error means it has to be sent again; a refusal would be refused again.
+        assert registered is (status < 500)
         warnings = [message for level, message in log_lines if level == "WARNING"]
         assert len(warnings) == 1
         assert said in warnings[0]
@@ -206,15 +207,15 @@ class TestRegistration:
 
     def test_a_missing_route_is_not_a_warning(self, log_lines):
         server = _server()
-        with patch.object(JellyfinServer, "_request", side_effect=[_response(404), _response(204)]):
-            server._trigger_item_refresh("abc")
+        with patch.object(JellyfinServer, "_request", return_value=_response(404)):
+            assert server.register_preview("abc") is True
         assert not [message for level, message in log_lines if level == "WARNING"]
 
     def test_registration_uses_the_geometry_the_adapter_writes(self, set_frame_interval):
         set_frame_interval(5)
         server = _server(output={"width": 480, "save_with_media": False})
         with patch.object(JellyfinServer, "_request", return_value=_response(204)) as request:
-            server._trigger_item_refresh("abc")
+            server.register_preview("abc")
         assert request.call_args_list[0].kwargs["params"] == {
             "width": 480,
             "intervalMs": 5000,
@@ -234,14 +235,15 @@ class TestNoAnswer:
     def test_an_unanswered_registration_sends_nothing_more(self, error):
         server = _server()
         with patch.object(JellyfinServer, "_request", side_effect=error) as request:
-            server.trigger_refresh(item_id="abc", remote_path=None)
+            assert server.register_preview("abc") is False
+            server.trigger_refresh(item_id="abc", remote_path="/tv/a.mkv")
         assert _urls(request) == ["/MediaPreviewBridge/Trickplay/abc"]
 
     def test_an_unanswered_item_refresh_does_not_fall_back_to_a_full_refresh(self):
         server = _server()
-        with patch.object(JellyfinServer, "_request", side_effect=[_response(204), requests.Timeout("t")]) as request:
+        with patch.object(JellyfinServer, "_request", side_effect=requests.Timeout("t")) as request:
             server.trigger_refresh(item_id="abc", remote_path=None)
-        assert _urls(request) == ["/MediaPreviewBridge/Trickplay/abc", "/Items/abc/Refresh"]
+        assert _urls(request) == ["/Items/abc/Refresh"]
 
 
 class TestLogLinesNameTheServer:
@@ -249,6 +251,7 @@ class TestLogLinesNameTheServer:
         server = _server()
         answers = [_response(204), _response(500), _response(204)]
         with patch.object(JellyfinServer, "_request", side_effect=answers):
+            server.register_preview("abc")
             server._trigger_item_refresh("abc")
         assert ("INFO", "[Attic Jellyfin] Triggered full library refresh (item refresh failed)") in log_lines
         # DEBUG lines of whatever this worker loads for the first time are not about this server.

@@ -42,6 +42,7 @@ def scan_config(**fields: object) -> SimpleNamespace:
         "regenerate_thumbnails": False,
         "regenerated_paths": None,
         "regenerate_only_on": None,
+        "awaiting_registration": frozenset(),
         "webhook_source": None,
         "webhook_deleted_paths": None,
         "routing_rules": {},

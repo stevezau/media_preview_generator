@@ -59,8 +59,6 @@ if TYPE_CHECKING:
 
     from plexapi.server import PlexServer as PlexApiServer
 
-    from ..search import SearchQuery
-
 # Each library's own "Intro markers" / "Credits markers" setting (Edit library → Advanced). Plex detects in a library
 # only when this is on AND the server-wide ``Generate…MarkerBehavior`` pref isn't ``never``. While it is off, Plex also
 # serves no marker of that type in the library, its own or anyone else's, so no skip button shows there. Only TV

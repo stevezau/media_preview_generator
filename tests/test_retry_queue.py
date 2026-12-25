@@ -64,6 +64,7 @@ class TestRetryPolicy:
             ({"webhook_retry_count": "lots", "webhook_retry_delay": None}, (5, 30)),
             ({"webhook_retry_count": [1], "webhook_retry_delay": "soon"}, (5, 30)),
             ({"webhook_retry_count": 3, "webhook_retry_delay": 30}, (3, 30)),
+            ({"webhook_retry_count": True, "webhook_retry_delay": float("inf")}, (5, 30)),
         ],
         ids=[
             "defaults",
@@ -75,6 +76,7 @@ class TestRetryPolicy:
             "garbage",
             "wrong-types",
             "stored-3-kept",
+            "boolean-and-infinity",
         ],
     )
     def test_count_and_delay_are_clamped_and_bad_values_fall_back_to_defaults(self, values, expected):

@@ -333,12 +333,11 @@ _STREAM_SELECT = (
 )
 
 
-# Plex's metadata_type of a trailer, featurette or other extra.
 # Plex's metadata_type values.
 PLEX_TYPE_MOVIE = 1
 PLEX_TYPE_EPISODE = 4
 PLEX_TYPE_TRACK = 10
-PLEX_TYPE_EXTRA = 12
+PLEX_TYPE_EXTRA = 12  # a trailer, featurette or other extra
 # What Plex calls an item loudness isn't read for, by its metadata_type.
 _NOT_ANALYSED = {PLEX_TYPE_TRACK: "music isn't analysed", PLEX_TYPE_EXTRA: "trailers and other extras aren't analysed"}
 

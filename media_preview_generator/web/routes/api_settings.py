@@ -21,6 +21,7 @@ from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
 from ...servers.base import PLEX_SECTION_KINDS
+from ...setting_values import whole_number_setting
 from ...utils import app_backups, atomic_write_bytes, backup_max_age_days, backup_retention, is_docker_environment
 from ...worker_groups import legacy_group_view
 from .. import auth
@@ -284,19 +285,16 @@ _ROTATION_SIZE_MB_RANGE = (1, 100)  # the limits of the Rotation size box
 _KEPT_WHEN_UNCHANGED = ("job_history_days", "log_rotation_size")
 
 
-def _whole_number(value: Any) -> int | None:
-    """``value`` as a whole number; None for a boolean, a fraction, infinity or anything that isn't a number."""
-    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+def _posted_whole_number(value: Any) -> int | None:
+    """:func:`whole_number_setting` for a number being saved, which is refused when it has a fraction."""
+    if isinstance(value, float) and not value.is_integer():
         return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
+    return whole_number_setting(value)
 
 
 def _shown_int(settings, key: str, default: int) -> int:
     """The stored whole number ``key`` inside its range, or ``default`` when it isn't a number."""
-    number = _whole_number(settings.get(key, default))
+    number = whole_number_setting(settings.get(key, default))
     if number is None:
         return default
     low, high = SETTING_INT_RANGES[key]
@@ -309,7 +307,7 @@ def _shown_history_days(settings) -> int:
     One above the range is shown as stored. Cutting it down would delete history the user asked to keep, as soon as
     the page sends the shown value back.
     """
-    days = _whole_number(settings.get("job_history_days", 30))
+    days = whole_number_setting(settings.get("job_history_days", 30))
     return days if days is not None and days >= 1 else 30
 
 
@@ -507,7 +505,7 @@ def _merge_frame_reuse(stored: object, posted: object) -> tuple[dict | None, str
         return None, "frame_reuse enabled must be true or false"
     block: dict[str, bool | int] = {"enabled": merged["enabled"]}
     for key, least in (("ttl_minutes", 1), ("max_cache_disk_mb", 64)):
-        number = _whole_number(merged[key] or _FRAME_REUSE_DEFAULTS[key])
+        number = _posted_whole_number(merged[key] or _FRAME_REUSE_DEFAULTS[key])
         if number is None:
             return None, "frame_reuse ttl_minutes and max_cache_disk_mb must be integers"
         block[key] = max(least, number)
@@ -572,7 +570,7 @@ def _validate_and_coerce_settings_updates(
     for field, (low, high) in SETTING_INT_RANGES.items():
         if field not in updates:
             continue
-        number = _whole_number(updates[field])
+        number = _posted_whole_number(updates[field])
         if number is None:
             return None, (jsonify({"error": f"{field} must be an integer"}), 400)
         if not low <= number <= high:

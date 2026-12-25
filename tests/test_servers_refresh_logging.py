@@ -48,6 +48,7 @@ class TestJellyfinRefreshLogging:
         plugin_resp = _ok()
         refresh_resp = _ok()
         with patch.object(JellyfinServer, "_request", side_effect=[plugin_resp, refresh_resp]):
+            jelly.register_preview("42")
             jelly._trigger_item_refresh("42")
 
         info_lines = _messages(loguru_caplog)

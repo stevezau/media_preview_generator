@@ -177,15 +177,14 @@ class JellyfinServer(EmbyishHealthClient):
 
     def _silent_lately(self) -> str | None:
         """Why the last request got no answer, while that is recent enough to still hold; else None."""
-        if self._no_answer is not None and _monotonic() - self._no_answer[0] < _UNANSWERED_TTL_S:
-            return self._no_answer[1]
+        # Read once: every worker shares this object, and another one may forget the silence at any moment.
+        last = self._no_answer
+        if last is not None and _monotonic() - last[0] < _UNANSWERED_TTL_S:
+            return last[1]
         return None
 
     def forget_silence(self) -> None:
         self._no_answer = None
-
-    def silent_lately(self) -> bool:
-        return self._silent_lately() is not None
 
     def _request_unless_silent(self, method: str, path: str, **kwargs: Any) -> requests.Response:
         """``_request`` for the calls made once per file, so a silent server isn't waited out for each of them.
@@ -247,26 +246,15 @@ class JellyfinServer(EmbyishHealthClient):
 
         return self._maybe_trigger_full_refresh("path-based nudge failed")
 
-    def _trigger_item_refresh(self, item_id: str) -> None:
-        """Refresh metadata + register published trickplay for one item.
+    def register_preview(self, item_id: str) -> bool:
+        """Register the saved tiles for ``item_id`` through the Media Preview Bridge plugin.
 
-        Two best-effort steps:
+        ``POST /MediaPreviewBridge/Trickplay/{itemId}`` writes the trickplay row with Jellyfin's
+        ``ITrickplayManager.SaveTrickplayInfo``, so the player shows the previews at once. A missing route means the
+        plugin isn't installed; any other refusal is logged as a warning.
 
-        1. ``POST /MediaPreviewBridge/Trickplay/{itemId}`` — the
-           Jellyfin Plugin Bridge installed alongside this tool.
-           Registers the trickplay row directly via Jellyfin's
-           ``ITrickplayManager.SaveTrickplayInfo`` so the player can
-           serve scrubbing previews immediately, no flag flips and no
-           ffmpeg. A missing route means the plugin isn't installed;
-           any other refusal is logged as a warning.
-
-        2. ``POST /Items/{id}/Refresh`` — standard metadata refresh.
-           On failure, falls back to a rate-limited full
-           ``/Library/Refresh``.
-
-        A server that gave no answer isn't sent the next request: that
-        error is raised. The base wrapper logs any exception this method
-        raises.
+        Sent even to a server that was silent a moment ago: the answer to this request is what says whether the
+        preview is registered.
         """
         # The plugin looks for the tiles where these say before it registers them, so they must be what
         # JellyfinTrickplayAdapter wrote with: width, interval and whether they sit beside the media.
@@ -274,7 +262,7 @@ class JellyfinServer(EmbyishHealthClient):
         # Quoted: the id arrives from webhook payloads, and "../" or "?" mustn't reach another route.
         quoted_id = urllib.parse.quote(str(item_id), safe="")
         try:
-            resp = self._request_unless_silent(
+            resp = self._request(
                 "POST",
                 f"/MediaPreviewBridge/Trickplay/{quoted_id}",
                 params={
@@ -303,8 +291,12 @@ class JellyfinServer(EmbyishHealthClient):
                     resp.status_code,
                     _plugin_error(resp) or (resp.text or "")[:200],
                 )
-        except ServerNoAnswerError:
-            raise
+            return resp.status_code < 500
+        except NO_ANSWER_ERRORS as exc:
+            error = redact_secrets(f"{type(exc).__name__}: {exc}")
+            self._remember_no_answer(error[:200])
+            logger.warning("[{}] No answer when registering trickplay for item {}: {}", self.name, item_id, error)
+            return False
         except Exception as exc:
             logger.warning(
                 "[{}] Media Preview Bridge plugin call failed for {}: {}",
@@ -312,8 +304,16 @@ class JellyfinServer(EmbyishHealthClient):
                 item_id,
                 exc,
             )
+            return True
 
-        # 2. Standard metadata refresh (separate concern from trickplay).
+    def _trigger_item_refresh(self, item_id: str) -> None:
+        """Refresh one item's metadata, falling back to a rate-limited full ``/Library/Refresh``.
+
+        Raises:
+            ServerNoAnswerError: Jellyfin gave no HTTP answer, so nothing more is to be sent.
+        """
+        # Quoted: the id arrives from webhook payloads, and "../" or "?" mustn't reach another route.
+        quoted_id = urllib.parse.quote(str(item_id), safe="")
         try:
             response = self._request_unless_silent("POST", f"/Items/{quoted_id}/Refresh")
             response.raise_for_status()
@@ -524,7 +524,7 @@ class JellyfinServer(EmbyishHealthClient):
         ``if_unanswered=False`` a server silent a moment ago counts as not to be asked.
         """
         installed = self.plugin_installed()
-        if not if_unanswered and self.silent_lately():
+        if not if_unanswered and self._silent_lately() is not None:
             return False
         return if_unanswered if installed is None else installed
 

@@ -15,6 +15,7 @@ from typing import Any
 
 from loguru import logger
 
+from ..setting_values import whole_number_setting
 from ..utils import parse_bool
 from .limits import SETTING_INT_RANGES
 
@@ -189,10 +190,8 @@ def get_setting(ui_settings: dict[str, Any], settings_key: str, default: Any, va
     if value_type is bool:
         return parse_bool(val, default)
     if value_type is int:
-        try:
-            return int(val)
-        except (ValueError, TypeError):
-            return default
+        number = whole_number_setting(val)
+        return default if number is None else number
     return str(val) if val else default
 
 

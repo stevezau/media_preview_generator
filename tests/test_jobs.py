@@ -1935,7 +1935,8 @@ class TestHistoryCleanUpSurvivesABadSetting:
         assert restarted.get_job(job.id) is not None
 
     @pytest.mark.parametrize(
-        ("days", "age"), [(0, 29), (-5, 29), ("often", 29), (float("inf"), 29), (999_999, 4000), (10**12, 4000)]
+        ("days", "age"),
+        [(0, 29), (-5, 29), ("often", 29), (True, 29), (float("inf"), 29), (999_999, 4000), (10**12, 4000)],
     )
     def test_an_unusable_stored_value_deletes_no_job_it_should_keep(self, config_dir, days, age):
         """Below 1 or not a number is the default 30 days; a cut-off before year 1 expires nothing."""

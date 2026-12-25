@@ -57,11 +57,6 @@ class ServerNoAnswerError(ItemLookupError):
     """
 
 
-# A request that got no HTTP answer at all (refused, reset, timed out): the next request to that server would most
-# likely wait just as long.
-NO_ANSWER_ERRORS = (requests.ConnectionError, requests.Timeout)
-
-
 def first_item_found(spellings: Iterable[str], look_up: Callable[[str], str | None]) -> str | None:
     """The first item id ``look_up`` gives for one of the ``spellings`` of a path.
 
@@ -538,12 +533,18 @@ class MediaServer(ABC):
         return None
 
     def forget_silence(self) -> None:
-        """Have the next requests sent even though one got no answer a moment ago. For a preview just written."""
+        """Have the next requests sent even though one got no answer a moment ago, for a file that depends on them."""
         return None
 
-    def silent_lately(self) -> bool:
-        """Whether a request got no answer a moment ago, on a server that then skips the once-per-file ones."""
-        return False
+    def register_preview(self, item_id: str) -> bool:
+        """Have the server add the preview saved for ``item_id``, on a server that has to be told.
+
+        Returns:
+            False when the request got no answer or a server error, so it has to be sent again. True otherwise, also
+            where there is nothing to add.
+        """
+        del item_id
+        return True
 
     def trigger_refresh(
         self,

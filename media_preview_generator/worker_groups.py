@@ -18,7 +18,10 @@ from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from loguru import logger
+
 from .job_kinds import CPU_ONLY_KINDS, JOB_KIND_LOUDNESS, JOB_KIND_SENTENCE_NAMES, JOB_KIND_VOICE, JOB_KINDS
+from .setting_values import whole_number_setting
 from .time_of_day import parse_hhmm
 
 MAX_CPU_WORKERS = 64
@@ -532,10 +535,15 @@ def groups_from_legacy(settings: dict, detected: list[dict] | None = None) -> li
         append(group_id, name[:80], "gpu", count, device, enabled)
 
     # As for the GPUs below: a count no group accepts would stop the upgrade, and with it the app.
-    try:
-        cpu = min(int(settings.get("cpu_threads", 1)), MAX_CPU_WORKERS)
-    except (TypeError, ValueError, OverflowError):
+    saved_cpu = settings.get("cpu_threads", 1)
+    cpu = whole_number_setting(saved_cpu)
+    if cpu is None:
+        logger.warning("The saved CPU worker count is {!r}, not a number. Using 1 instead.", saved_cpu)
         cpu = 1
+    if not 0 <= cpu <= MAX_CPU_WORKERS:
+        held = max(0, min(cpu, MAX_CPU_WORKERS))
+        logger.warning("The saved CPU worker count is {}, outside 0-{}. Saved {} instead.", cpu, MAX_CPU_WORKERS, held)
+        cpu = held
     if cpu > 0:
         append("legacy-cpu", "CPU workers", "cpu", cpu, None, True)
     seen: set[str] = set()

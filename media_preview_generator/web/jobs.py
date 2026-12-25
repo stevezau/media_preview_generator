@@ -34,12 +34,13 @@ from ..job_kinds import (
     PRIORITY_NORMAL,
     parse_job_kind,
 )
+from ..job_sources import source_label
 from ..results_versions.registry import REDO_MARKER
+from ..setting_values import whole_number_setting
 from ..shutdown import is_shutting_down
 from ..sqlite_maintenance import add_missing_columns, ensure_incremental_autovacuum, reclaim_space
 from ..utils import get_config_dir, parse_utc, redact_secrets
 from .job_gate import format_wait_message
-from .job_sources import source_label
 
 # This module's clock, so a test can freeze it without freezing every other thread's.
 _monotonic = time.monotonic
@@ -118,6 +119,7 @@ RETRY_STATE_CONFIG_KEYS: tuple[str, ...] = (
     "file_counts_from_retry",
     "regenerated_paths",
     "regenerate_only_on",
+    "awaiting_registration",
     "files_sealed",
     "force_fire_now",
     "slot_wait_since",
@@ -1304,11 +1306,12 @@ class JobManager:
         try:
             from .settings_manager import get_settings_manager
 
-            days = int(get_settings_manager().get("job_history_days", DEFAULT_JOB_HISTORY_DAYS))
+            stored = get_settings_manager().get("job_history_days", DEFAULT_JOB_HISTORY_DAYS)
         except Exception:
             logger.opt(exception=True).debug("Could not read job_history_days from settings")
             return DEFAULT_JOB_HISTORY_DAYS
-        return days if days >= 1 else DEFAULT_JOB_HISTORY_DAYS
+        days = whole_number_setting(stored)
+        return days if days is not None and days >= 1 else DEFAULT_JOB_HISTORY_DAYS
 
     def _enforce_log_retention(self) -> None:
         """Delete terminal jobs and their log files older than job_history_days.

@@ -36,7 +36,7 @@ from ..job_kinds import (
 )
 from ..nodes.protocol import APP_INSTANCE_HEADER
 from ..shutdown import on_shutdown
-from ..utils import get_config_dir
+from ..utils import get_config_dir, parse_bool
 from .auth import log_token_on_startup, validate_proxy_auth_config
 from .jobs import JobStatus, get_job_manager
 from .scheduler import get_schedule_manager
@@ -72,7 +72,7 @@ def run_scheduled_job(
             tick can resume it.
     """
     from .job_scope import set_library_scope
-    from .job_start import start_new_job
+    from .job_start import failed_unless_started
     from .jobs import PRIORITY_NORMAL
     from .settings_manager import saved_server_labels
 
@@ -94,7 +94,10 @@ def run_scheduled_job(
         server_type=labels.get("server_type"),
         parent_schedule_id=parent_schedule_id or "",
     )
-    start_new_job(job.id, job_config)
+    from .routes import start_job_async
+
+    with failed_unless_started(job.id):
+        start_job_async(job.id, job_config)
 
 
 def get_cors_origins() -> tuple[str | list[str], bool]:
@@ -505,10 +508,7 @@ def _requeue_interrupted_on_startup(config_dir: str) -> None:
         from .settings_manager import get_settings_manager
 
         settings = get_settings_manager(config_dir)
-        raw_enabled = settings.get("auto_requeue_on_restart", True)
-        auto_requeue_enabled = (
-            raw_enabled if isinstance(raw_enabled, bool) else str(raw_enabled).strip().lower() in ("true", "1", "yes")
-        )
+        auto_requeue_enabled = parse_bool(settings.get("auto_requeue_on_restart", True), True)
         job_manager = get_job_manager()
         waiting = job_manager.restore_capacity_waits()
         paused = settings.processing_paused

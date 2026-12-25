@@ -396,6 +396,21 @@ class TestRequeueInterruptedOnStartup:
         ]
         mock_start_job.assert_not_called()
 
+    @pytest.mark.parametrize("stored", ["on", "ture", None])
+    @patch("media_preview_generator.web.routes.start_job_async")
+    @patch("media_preview_generator.web.app.get_job_manager")
+    @patch("media_preview_generator.web.settings_manager.get_settings_manager")
+    def test_on_and_a_typo_keep_requeue_on(self, mock_get_settings_manager, mock_get_job_manager, mock_start, stored):
+        """The setting is on by default, so only a clear "off" turns it off."""
+        mock_get_settings_manager.return_value.get.side_effect = lambda key, default=None: {
+            "auto_requeue_on_restart": stored,
+        }.get(key, default)
+        mock_get_settings_manager.return_value.processing_paused = False
+
+        _requeue_interrupted_on_startup("/tmp/config")
+
+        mock_get_job_manager.return_value.requeue_interrupted_jobs.assert_called_once()
+
     @patch("media_preview_generator.web.routes.start_job_async")
     @patch("media_preview_generator.web.app.get_job_manager")
     @patch("media_preview_generator.web.settings_manager.get_settings_manager")

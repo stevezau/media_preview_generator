@@ -2290,7 +2290,7 @@ def generate_images(
             #    install-worker.sh brings has no libplacebo, so an FFmpeg
             #    without the filter fails the file and says how to fix it.
             from ..gpu.ffmpeg_capabilities import dv5_uses_cuda, ffmpeg_has_tonemap_videotoolbox_dovi
-            from ..gpu.vulkan_probe import dv5_no_vulkan_fix, get_vulkan_device_info
+            from ..gpu.vulkan_probe import dv5_no_vulkan_fix, dv5_uses_intel_opencl, get_vulkan_device_info
 
             if gpu is None and utils.is_macos():
                 return _refuse_profile_5_on_a_mac(
@@ -2314,9 +2314,7 @@ def generate_images(
                 vk_device = vulkan_info.device
                 dv5_vulkan_is_hardware = not vulkan_info.is_software and vk_device is not None
             use_cuda_dv5_path = dv5_uses_cuda(gpu)
-            use_intel_opencl_dv5_path = (
-                gpu == "INTEL" and gpu_device_path is not None and gpu_device_path.startswith("/dev/dri/")
-            )
+            use_intel_opencl_dv5_path = dv5_uses_intel_opencl(gpu, gpu_device_path)
             needs_vulkan = not (use_cuda_dv5_path or use_videotoolbox_dv5_path or use_intel_opencl_dv5_path)
             if needs_vulkan and not dv5_vulkan_is_hardware:
                 # A node has no dashboard: the fix is for its own container, so it is said here.

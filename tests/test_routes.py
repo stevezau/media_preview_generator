@@ -8371,3 +8371,14 @@ class TestPlexPinCheck:
         data = resp.get_json()
         assert data["authenticated"] is False
         assert data["auth_token"] is None
+
+
+@pytest.mark.parametrize(("stored", "shown"), [(2.5, 2), (True, 30)])
+def test_the_settings_page_shows_the_hand_edited_number_the_app_runs_with(authed_client, stored, shown):
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().set("job_history_days", stored)
+
+    days = authed_client.get("/api/settings", headers=_api_headers()).get_json()["job_history_days"]
+
+    assert days == shown

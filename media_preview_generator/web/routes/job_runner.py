@@ -32,6 +32,7 @@ from ...scan_filters import FILTER_CONFIG_KEYS
 from ...shutdown import is_shutting_down
 from ...utils import parse_utc
 from ..job_gate import format_wait_message, release_slot
+from ..job_start import failed_unless_started
 from ..jobs import (
     RUNNER_STATE_CONFIG_KEYS,
     TERMINAL_STATUSES,
@@ -251,6 +252,9 @@ def _apply_job_config(config, job, config_overrides: dict | None, settings) -> N
         elif key == "regenerated_paths":
             if isinstance(value, list | tuple):
                 config.regenerated_paths = frozenset(str(path) for path in value if path) or None
+        elif key == "awaiting_registration":
+            if isinstance(value, list | tuple):
+                config.awaiting_registration = frozenset(str(path) for path in value if path)
         elif key == "regenerate_only_on":
             if isinstance(value, dict):
                 config.regenerate_only_on = {
@@ -1687,6 +1691,8 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                     # All three go through one job-level retry, so a dispatch stays one row however many files wait.
                     not_found_on_disk: list[str] = []
                     pending_registration_paths: list[str] = []
+                    # Of those, the files whose preview a server has saved and not registered.
+                    unregistered_paths: list[str] = []
 
                     # Chapters distinguish the attempt's outcome from retry eligibility. Older publisher rows
                     # retain their status-based policy through the same helper used by the attempts API.
@@ -1721,6 +1727,8 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                     chain_partly = 0
                     # Per partly failed file, the servers it failed on.
                     failed_servers: dict[str, list[str]] = {}
+                    # Files that got their output on every server they have.
+                    done_paths: list[str] = []
                     for fr in job_manager.get_file_results(_retry_scan_target, dedup_by_path=True):
                         file_path = fr.get("file")
                         if not file_path:
@@ -1732,6 +1740,8 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                             ]
                         if fr.get("outcome") in SUCCESS_OUTCOME_KEYS:
                             chain_successes += 1
+                            if fr.get("outcome") != "partly_failed":
+                                done_paths.append(file_path)
                         elif fr.get("outcome") == "failed":
                             chain_failed += 1
                         if fr.get("outcome") == "skipped_file_not_found":
@@ -1741,6 +1751,8 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                             pending_servers = [s for s in servers if publisher_needs_retry(s)]
                             if pending_servers:
                                 pending_registration_paths.append(file_path)
+                                if any(s.get("status") == "published_pending_registration" for s in pending_servers):
+                                    unregistered_paths.append(file_path)
                                 for _server in pending_servers:
                                     _name = _server.get("name") or "?"
                                     pending_by_server[_name] = pending_by_server.get(_name, 0) + 1
@@ -1879,9 +1891,14 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
                         for key in ("force_generate", "regenerate_thumbnails", "webhook_deleted_paths", "redo_older"):
                             if job_config.get(key):
                                 retry_async_config[key] = job_config[key]
+                        if unregistered_paths:
+                            retry_async_config["awaiting_registration"] = unregistered_paths
                         if asks_to_regenerate(retry_async_config):
-                            if waiting_only:
-                                retry_async_config["regenerated_paths"] = waiting_only
+                            # A sent path can stand for several files (each server's folder for it): the ones that are
+                            # done are checked, not made again.
+                            done = [path for path in done_paths if input_by_canonical.get(path, path) in paths]
+                            if waiting_only or done:
+                                retry_async_config["regenerated_paths"] = list(dict.fromkeys([*waiting_only, *done]))
                             if regenerate_only_on:
                                 retry_async_config["regenerate_only_on"] = regenerate_only_on
                         # Thread server_id through so the retry's worker
@@ -2423,7 +2440,9 @@ def start_recently_added_job_async(
             parent_schedule_id=schedule_id,
             priority=resolved_priority,
         )
-        start_job_async(job.id, dict(job.config))
+        # Left Pending, a scan that couldn't start would "cover" every later tick.
+        with failed_unless_started(job.id):
+            start_job_async(job.id, dict(job.config))
         return job.id
 
 
