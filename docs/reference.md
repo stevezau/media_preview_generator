@@ -1053,7 +1053,8 @@ Open **Servers**, click **Edit** on the server and add rows on the **Path mappin
 | Path in this app | `local_prefix` | The folder path this app uses for the same files, for example `/mnt/data`. |
 | Path on Apps (Sonarr, Radarr, Webhooks) | `webhook_prefixes` | Only when Sonarr, Radarr or Tdarr use a different path than the media server (for example they use `/data` while Plex uses `/data_disk1`). Leave blank when they match. |
 
-Add one row per root (for example one per disk). **Apply to all servers** copies one server's list to the others.
+Add one row per root (for example one per disk). **Apply to all servers** replaces every other server's list with this one, after asking. An empty list
+clears theirs.
 
 ### A server with several roots (for example mergerfs)
 
