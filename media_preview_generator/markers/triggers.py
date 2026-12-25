@@ -5,13 +5,14 @@ from __future__ import annotations
 import os
 import threading
 from collections.abc import Callable, Iterable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
 from loguru import logger
 
 from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
+from ..join_delay import joined_start_in_s, max_join_wait_s
 from ..processing.types import ProcessableItem
 from ..results_versions.registry import REDO_MARKER
 from ..scan_filters import pick_filter_config
@@ -307,8 +308,30 @@ def _follow_up_priority(preview: Job | None) -> int:
     return max(PRIORITY_NORMAL, preview.priority if preview is not None else incoming_job_priority())
 
 
-def _join(jm, job: Job, paths: list[str], hints: dict[str, dict[str, str]] | None) -> bool:
-    """Add episodes (and their item id hints) to a waiting follow-up's config.
+def _start_after_join(job: Job, cfg: dict[str, Any], delay_s: int) -> dict[str, str]:
+    """The config key to change so a file joining a waiting job gets its delay too (``join_delay``).
+
+    Args:
+        job: The waiting job.
+        cfg: Its config.
+        delay_s: The joining file's delay.
+
+    Returns:
+        ``{"retry_not_before": ...}``, or nothing when the file or the job has no delay, or the job already starts later
+        than the file asks for.
+    """
+    raw = cfg.get("retry_not_before")
+    if not delay_s or not raw:
+        return {}
+    now = _utcnow()
+    waited_s = (now - datetime.fromisoformat(job.created_at)).total_seconds()
+    max_wait_s = max_join_wait_s(delay_s, float(cfg.get("retry_delay") or 0))
+    due = now + timedelta(seconds=joined_start_in_s(delay_s, waited_s=waited_s, max_wait_s=max_wait_s))
+    return {"retry_not_before": due.isoformat()} if due > datetime.fromisoformat(raw) else {}
+
+
+def _join(jm, job: Job, paths: list[str], hints: dict[str, dict[str, str]] | None, delay_s: int) -> bool:
+    """Add episodes (and their item id hints) to a waiting follow-up's config, and push its start back for them.
 
     Returns:
         False when the job is no longer pending (cancelled since it was listed, even between this read and the
@@ -322,6 +345,7 @@ def _join(jm, job: Job, paths: list[str], hints: dict[str, dict[str, str]] | Non
     joined_hints = dict(cfg.get("webhook_item_id_hints") or {})
     joined_hints.update({p: h for p, h in (hints or {}).items() if p in paths})
     cfg["webhook_item_id_hints"] = joined_hints
+    cfg.update(_start_after_join(live, cfg, delay_s))
     if not jm.update_job_config_if_pending(job.id, cfg):
         return False
     jm.update_job_library_name(job.id, _files_name("Intro & Credits", len(cfg["file_paths"])))
@@ -390,7 +414,7 @@ def submit_webhook_follow_up(
             mine = list(rest) if same_batch else [p for p in rest if _season_folders([p], configs) & folders]
             if not mine or len(waiting.config.get("file_paths") or []) + len(mine) > MAX_RETRY_FILES:
                 continue
-            if not _join(jm, waiting, mine, item_id_hints):
+            if not _join(jm, waiting, mine, item_id_hints, delay_s):
                 continue
             logger.info(
                 "Intro & Credits for {}: {} {} job {} {}",
@@ -657,7 +681,7 @@ def _queue_audio_paths(
     from ..audio_jobs.inputs import read_file_paths
 
     if not preview_job_id:
-        joined = _join_waiting_audio_job(jm, configs, paths, source, pin, spec)
+        joined = _join_waiting_audio_job(jm, configs, paths, source, pin, spec, delay_s=delay_s)
         if joined:
             return [joined]
 
@@ -691,6 +715,8 @@ def _join_waiting_audio_job(
     source: str,
     pin: str | None,
     spec: SimpleNamespace,
+    *,
+    delay_s: int = 0,
 ) -> str | None:
     """Add a webhook's files to a waiting job of the kind from the same sender with the same pin.
 
@@ -714,7 +740,8 @@ def _join_waiting_audio_job(
         if len(listed) + len(new) > MAX_RETRY_FILES:
             continue
         if new:
-            if not jm.update_job_config_if_pending(job.id, {**cfg, "file_paths": listed + new}):
+            joined = {**cfg, "file_paths": listed + new, **_start_after_join(job, cfg, delay_s)}
+            if not jm.update_job_config_if_pending(job.id, joined):
                 continue
             jm.update_job_library_name(job.id, _files_name(spec.label, len(listed) + len(new)))
         return job.id

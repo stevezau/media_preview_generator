@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -84,6 +85,23 @@ def test_webhook_joins_pending_voice_job(world):
     assert only.library_name == "Plex voice activity · 2 files"
     other = triggers.submit_webhook_jobs(paths=[A], source="radarr", pin=None)
     assert other != first and len(_voice(world.manager)) == 2
+
+
+@pytest.mark.parametrize(
+    ("joins_at", "due_at"), [(58, 118), (90, 150), (580, 600)], ids=["during-the-countdown", "after-it", "capped"]
+)
+def test_a_file_joining_a_waiting_audio_job_gets_its_delay_too(world, monkeypatch, joins_at, due_at):
+    triggers.submit_webhook_jobs(paths=[A], source="sonarr", pin=None, delay_s=60)
+    (job,) = _voice(world.manager)
+    created = datetime.fromisoformat(job.created_at)
+    job.config["retry_not_before"] = (created + timedelta(seconds=60)).isoformat()
+    monkeypatch.setattr(triggers, "_utcnow", lambda: created + timedelta(seconds=joins_at))
+
+    triggers.submit_webhook_jobs(paths=[B], source="sonarr", pin=None, delay_s=60)
+
+    cfg = _voice(world.manager)[0].config
+    assert cfg["file_paths"] == [A, B]
+    assert datetime.fromisoformat(cfg["retry_not_before"]) == created + timedelta(seconds=due_at)
 
 
 def test_webhook_does_not_join_a_loudness_job(world):

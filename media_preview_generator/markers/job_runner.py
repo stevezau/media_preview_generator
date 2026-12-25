@@ -615,6 +615,38 @@ def _seal_files(jm, job_id: str, job, cfg: dict) -> dict:
         return {**(latest.config or {}), FILES_SEALED: True}
 
 
+def _due_time(cfg: dict) -> datetime | None:
+    """When a job may start (its ``retry_not_before``); None when it has no due time that can be read."""
+    raw = cfg.get("retry_not_before")
+    try:
+        return datetime.fromisoformat(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+
+
+def seal_if_due(jm, job_id: str, lock: threading.Lock) -> bool:
+    """Seal a webhook job's files, so nothing more joins it, unless its start time is still to come.
+
+    A file that joins while the job waits for its turn moves the start (``markers.triggers``), so the start time is
+    read and the files sealed under the lock the joins take.
+
+    Args:
+        jm: The job manager.
+        job_id: The job about to start.
+        lock: The lock joins of this job's kind hold.
+
+    Returns:
+        False when the job has to wait again.
+    """
+    with lock:
+        job = jm.get_job(job_id)
+        due = _due_time((job.config or {}) if job is not None else {})
+        if due is not None and _utcnow() < due:
+            return False
+        jm.merge_job_config(job_id, {FILES_SEALED: True})
+        return True
+
+
 def wait_for_retry_time(
     job_id: str,
     cfg: dict,
@@ -623,6 +655,8 @@ def wait_for_retry_time(
     mirror: Callable[..., None] | None = None,
 ) -> bool:
     """Hold a retry, a verify or a webhook's job until it is due. Runs before the gate, so waiting costs no slot.
+
+    The due time is read from the job on every poll: a file that joins the job moves it (``markers.triggers``).
 
     Args:
         job_id: The job that waits.
@@ -634,38 +668,51 @@ def wait_for_retry_time(
     Returns:
         False if the job was cancelled while waiting.
     """
-    raw = cfg.get("retry_not_before")
-    try:
-        due = datetime.fromisoformat(raw) if raw else None
-    except (TypeError, ValueError):
-        due = None
-    if due is None or _utcnow() >= due:
+    listed, due = cfg.get("retry_not_before"), _due_time(cfg)
+    if due is None:
+        return True
+    jm = get_job_manager()
+
+    def follow_a_move() -> bool:
+        nonlocal listed, due
+        job = jm.get_job(job_id)
+        latest = (job.config or {}) if job is not None else {}
+        moved = _due_time(latest)
+        if moved is None or latest.get("retry_not_before") == listed:
+            return False
+        listed, due = latest.get("retry_not_before"), moved
+        return True
+
+    follow_a_move()
+    if _utcnow() >= due:
         return True
     get_job_gate().defer_preflight(job_id)
-    jm = get_job_manager()
-    remaining = int((due - _utcnow()).total_seconds())
 
     def update_wait(**kwargs) -> None:
         jm.update_progress(job_id, **kwargs)
         if mirror:
             mirror(**kwargs)
 
-    if cfg.get("verify"):
-        waiting_for = (
-            f"Check starting in {remaining}s. Servers often rescan a replaced file after its markers are sent."
+    def show_countdown() -> None:
+        remaining = int((due - _utcnow()).total_seconds())
+        if cfg.get("verify"):
+            waiting_for = (
+                f"Check starting in {remaining}s. Servers often rescan a replaced file after its markers are sent."
+            )
+        elif not cfg.get("retry_attempt"):
+            waiting_for = f"Starting in {remaining}s to give the servers time to add these files"
+        else:
+            waiting_for = f"Retry starting in {remaining}s. Waiting for these files to appear on disk or on a server."
+        update_wait(
+            percent=0,
+            processed_items=0,
+            total_items=0,
+            current_item=waiting_for,
+            retry_eta=listed,
+            retry_wait_total=int(cfg.get("retry_delay") or remaining),
         )
-    elif not cfg.get("retry_attempt"):
-        waiting_for = f"Starting in {remaining}s to give the servers time to add these files"
-    else:
-        waiting_for = f"Retry starting in {remaining}s. Waiting for these files to appear on disk or on a server."
-    update_wait(
-        percent=0,
-        processed_items=0,
-        total_items=0,
-        current_item=waiting_for,
-        retry_eta=raw,
-        retry_wait_total=int(cfg.get("retry_delay") or remaining),
-    )
+
+    show_countdown()
     was_paused = False
     while _utcnow() < due:
         if cancel_check():
@@ -683,6 +730,8 @@ def wait_for_retry_time(
         if paused:
             # The countdown stands still while everything is paused (Pause all, quiet hours), as a preview retry's does.
             due += _utcnow() - slept_from
+        if follow_a_move():
+            show_countdown()
     update_wait(retry_eta=None)
     return True
 
@@ -1490,7 +1539,14 @@ def _wait_for_job_slot(
             and not jm.is_pause_requested(job_id)
             and not get_settings_manager().processing_paused
         ):
-            return True
+            if not cfg.get(WEBHOOK_FILES) or seal_if_due(jm, job_id, FOLLOW_UP_LOCK):
+                return True
+            # A file joined while this job waited for its slot and moved its start: give the slot back and wait.
+            release_slot(state.slot, get_job_gate())
+            if not wait_for_retry_time(job_id, cfg, cancel_check, mirror=mirror_countdown if chain_head else None):
+                jm.cancel_job(job_id)
+                return False
+            continue
         release_slot(state.slot, get_job_gate())
 
 
