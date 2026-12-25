@@ -33,11 +33,9 @@ from loguru import logger
 
 from ..config import resolve_frame_interval
 from ..utils import redact_secrets
-from ._embyish import NO_ANSWER_ERRORS
 from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting, library_options
 from ._readiness import has_no_critical_failure, unread_scheduled_task_section
-from .base import ServerConfig, ServerType, WebhookEvent
-from .ownership import apply_inverse_path_mappings
+from .base import NO_ANSWER_ERRORS, ServerConfig, ServerNoAnswerError, ServerType, WebhookEvent
 
 # Floor on how often a single Jellyfin server may receive a full
 # /Library/Refresh nudge. Without it, a webhook burst (e.g. Sonarr
@@ -188,7 +186,7 @@ class JellyfinServer(EmbyishHealthClient):
         """
         return not bool((self._config.output or {}).get("save_with_media", True))
 
-    def _trigger_path_refresh(self, server_view_path: str) -> None:
+    def _trigger_path_refresh(self, server_view_path: str) -> bool:
         """Nudge Jellyfin to scan a single server-view path.
 
         Calls ``POST /Library/Media/Updated`` (same shape as Emby's,
@@ -220,7 +218,7 @@ class JellyfinServer(EmbyishHealthClient):
                 self.name,
                 server_view_path,
             )
-            return
+            return True
         except NO_ANSWER_ERRORS:
             raise
         except Exception as exc:
@@ -231,7 +229,7 @@ class JellyfinServer(EmbyishHealthClient):
                 exc,
             )
 
-        self._maybe_trigger_full_refresh("path-based nudge failed")
+        return self._maybe_trigger_full_refresh("path-based nudge failed")
 
     def _trigger_item_refresh(self, item_id: str) -> None:
         """Refresh metadata + register published trickplay for one item.
@@ -353,7 +351,7 @@ class JellyfinServer(EmbyishHealthClient):
                 item_id,
             )
 
-    def _maybe_trigger_full_refresh(self, reason: str) -> None:
+    def _maybe_trigger_full_refresh(self, reason: str) -> bool:
         """Last-resort rate-limited full ``/Library/Refresh``.
 
         Without rate-limiting, a webhook burst (Sonarr season-pack
@@ -364,6 +362,9 @@ class JellyfinServer(EmbyishHealthClient):
 
         Args:
             reason: What failed, for the log.
+
+        Returns:
+            True when a full refresh was requested, now or inside the cooldown.
         """
         throttle_key = (self._config.url or "").rstrip("/")
         claimed_at = _claim_full_refresh(throttle_key)
@@ -373,7 +374,7 @@ class JellyfinServer(EmbyishHealthClient):
                 self.name,
                 _JELLYFIN_FULL_REFRESH_COOLDOWN_S,
             )
-            return
+            return True
         try:
             response = self._request("POST", "/Library/Refresh")
             response.raise_for_status()
@@ -381,6 +382,8 @@ class JellyfinServer(EmbyishHealthClient):
         except Exception as exc:
             _release_full_refresh(throttle_key, claimed_at)
             logger.debug("[{}] Jellyfin /Library/Refresh failed: {}", self.name, exc)
+            return False
+        return True
 
     def _uncached_resolve_remote_path_to_item_id(self, remote_path: str) -> str | None:
         """Path → item id with the Media Preview Bridge plugin shortcut.
@@ -399,51 +402,22 @@ class JellyfinServer(EmbyishHealthClient):
         isn't asked again. Caller-side cache wraps both paths so repeat
         queries within the TTL are free.
 
-        The dispatcher passes the LOCAL canonical path; both the plugin's
-        ``FindByPath`` and the base class's library scoping key on the path as
-        *Jellyfin* sees it, so we translate local → server-side via the inverse
-        of ``path_mappings`` first. This is what makes off-media trickplay (which
-        REQUIRES the item id) work on path-mapped setups; it's a no-op when the
-        app and Jellyfin share the same media paths.
+        ``remote_path`` is one server-side candidate: the base class has already applied ``path_mappings``.
+
+        Raises:
+            ServerNoAnswerError: Jellyfin gave no HTTP answer.
         """
         if not remote_path:
             return None
-        # Translate the local canonical path into Jellyfin's path space and try
-        # EVERY candidate the path_mappings produce — overlapping mounts can yield
-        # more than one, and we mustn't silently drop a valid resolution. No-op
-        # (single passthrough candidate) for local==remote setups.
-        for server_path in apply_inverse_path_mappings(remote_path, self._config.path_mappings or []):
-            result = self._resolve_server_path_to_item_id(server_path)
-            if result:
-                return result
-        return None
-
-    def _resolve_server_path_to_item_id(self, remote_path: str) -> str | None:
-        """Resolve ONE server-side path to an item id via the plugin's FindByPath,
-        falling back to the base library-scoped resolver. ``remote_path`` is in
-        Jellyfin's own path space (already translated by the caller)."""
         try:
             response = self._request(
                 "GET",
                 "/MediaPreviewBridge/ResolvePath",
                 params={"path": remote_path},
             )
-        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
-            # Server is unreachable / overloaded. Falling through to the base
-            # resolver would hit the same server with the same symptoms and
-            # waste a second full timeout per file. Return None and let the
-            # slow-backoff retry queue try again later; losing one webhook
-            # fire to an overloaded server is far cheaper.
-            logger.warning(
-                "[{}] Media Preview Bridge ResolvePath unreachable for {!r} ({}: {}): "
-                "skipping base-resolver fallback to avoid a second timeout against the "
-                "same overloaded server. Slow-backoff retry queue will pick this up.",
-                self.name,
-                remote_path,
-                type(exc).__name__,
-                exc,
-            )
-            return None
+        except NO_ANSWER_ERRORS as exc:
+            # The public search would hit the same server and wait out a second timeout.
+            raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
         except Exception as exc:
             # Any other exception (HTTPError, JSON decode errors, etc.)
             # is plugin-specific and the base resolver may still find

@@ -15,9 +15,15 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, TypedDict
 
+import requests
 from loguru import logger
 
 from ..config.paths import expand_path_mapping_candidates
+from ..utils import redact_secrets
+
+# A request that got no HTTP answer at all (refused, reset, timed out): the next request to that server would most
+# likely wait just as long.
+NO_ANSWER_ERRORS = (requests.ConnectionError, requests.Timeout)
 
 
 class FlagTarget(TypedDict, total=False):
@@ -455,7 +461,7 @@ class MediaServer(ABC):
         item_id: str | None,
         remote_path: str | None,
         deleted_paths: list[str] | None = None,
-    ) -> None:
+    ) -> bool:
         """Notify the server about media or sidecar changes.
 
         For path-based scan-nudges, fires :meth:`_trigger_path_refresh`
@@ -469,6 +475,9 @@ class MediaServer(ABC):
         :meth:`_trigger_item_refresh` once. Both hooks are best-effort:
         per-candidate exceptions are swallowed and logged so a single
         transient HTTP failure can't suppress the rest of the fan-out.
+        A request that gets no answer (:data:`NO_ANSWER_ERRORS`) is the
+        exception: nothing more is sent, since each further request
+        would wait out another timeout.
 
         ``deleted_paths`` is the list of source paths that no longer
         exist (typical Radarr/Sonarr upgrade — old release deleted,
@@ -476,87 +485,99 @@ class MediaServer(ABC):
         :meth:`_trigger_path_deleted` so the server drops the stale
         library entry instead of waiting for its own filesystem
         monitor / scheduled scan to notice the deletion.
+
+        Returns:
+            True when the server was asked to scan ``remote_path``. Never raises.
         """
-        if remote_path:
-            for candidate in expand_path_mapping_candidates(remote_path, self.path_mappings):
+        requested = False
+        try:
+            if remote_path:
+                for candidate in expand_path_mapping_candidates(remote_path, self.path_mappings):
+                    try:
+                        requested = self._trigger_path_refresh(candidate) or requested
+                    except NO_ANSWER_ERRORS:
+                        raise
+                    except Exception as exc:
+                        logger.warning("Scan-nudge failed on {} for {}: {}", self.name, candidate, exc)
+            self._announce_deleted_paths(deleted_paths or [])
+            if item_id:
                 try:
-                    self._trigger_path_refresh(candidate)
+                    self._trigger_item_refresh(item_id)
+                except NO_ANSWER_ERRORS:
+                    raise
                 except Exception as exc:
-                    logger.warning(
-                        "Scan-nudge failed on {} for {}: {}",
-                        self.name,
-                        candidate,
-                        exc,
-                    )
-        if deleted_paths:
-            for old in deleted_paths:
-                if not old:
+                    logger.warning("Item refresh failed on {} for item {}: {}", self.name, item_id, exc)
+        except NO_ANSWER_ERRORS as exc:
+            logger.warning(
+                "{} didn't answer, so it was sent nothing more about {}: {}",
+                self.name,
+                remote_path or item_id,
+                redact_secrets(f"{type(exc).__name__}: {exc}"),
+            )
+        return requested
+
+    def _announce_deleted_paths(self, deleted_paths: list[str]) -> None:
+        """Tell the server about each of ``deleted_paths`` that is gone from disk, under every mapped path.
+
+        Raises:
+            requests.RequestException: One of :data:`NO_ANSWER_ERRORS`; nothing more is sent.
+        """
+        for old in deleted_paths:
+            if not old:
+                continue
+            # Skip "deletions" where the file still exists. Radarr's
+            # ``deletedFiles[]`` for an in-place upgrade (same path,
+            # new content) lists the path of the file that was
+            # overwritten — telling the server it's deleted would
+            # drop a library entry that should stay. Same guard the
+            # cleanup function uses.
+            try:
+                if os.path.exists(old):
+                    logger.debug("Deleted-path nudge: skipping {!r}: still exists on disk.", old)
                     continue
-                # Skip "deletions" where the file still exists. Radarr's
-                # ``deletedFiles[]`` for an in-place upgrade (same path,
-                # new content) lists the path of the file that was
-                # overwritten — telling the server it's deleted would
-                # drop a library entry that should stay. Same guard the
-                # cleanup function uses.
+            except OSError:
+                continue
+            for candidate in expand_path_mapping_candidates(old, self.path_mappings):
+                # Per-mount safety check — a path-mapping fan-out
+                # could surface a candidate that maps to a live file
+                # on a different mount. Stat each candidate before
+                # nudging the server.
                 try:
-                    if os.path.exists(old):
+                    if os.path.exists(candidate):
                         logger.debug(
-                            "Deleted-path nudge: skipping {!r}: still exists on disk.",
-                            old,
+                            "Deleted-path nudge on {}: candidate {!r} still exists; skipping.",
+                            self.name,
+                            candidate,
                         )
                         continue
                 except OSError:
                     continue
-                for candidate in expand_path_mapping_candidates(old, self.path_mappings):
-                    # Per-mount safety check — a path-mapping fan-out
-                    # could surface a candidate that maps to a live file
-                    # on a different mount. Stat each candidate before
-                    # nudging the server.
-                    try:
-                        if os.path.exists(candidate):
-                            logger.debug(
-                                "Deleted-path nudge on {}: candidate {!r} still exists; skipping.",
-                                self.name,
-                                candidate,
-                            )
-                            continue
-                    except OSError:
-                        continue
-                    # Skip if this exact path was already announced this job-run
-                    # — the job-wide deletedFiles[] list is forwarded to every
-                    # imported item, so without this each deletion fires once
-                    # per file (the O(files × deletions) notify storm).
-                    if not self._claim_deleted_notification(candidate):
-                        continue
-                    try:
-                        self._trigger_path_deleted(candidate)
-                    except Exception as exc:
-                        logger.warning(
-                            "Deleted-path nudge failed on {} for {}: {}",
-                            self.name,
-                            candidate,
-                            exc,
-                        )
-        if item_id:
-            try:
-                self._trigger_item_refresh(item_id)
-            except Exception as exc:
-                logger.warning(
-                    "Item refresh failed on {} for item {}: {}",
-                    self.name,
-                    item_id,
-                    exc,
-                )
+                # Skip if this exact path was already announced this job-run
+                # — the job-wide deletedFiles[] list is forwarded to every
+                # imported item, so without this each deletion fires once
+                # per file (the O(files × deletions) notify storm).
+                if not self._claim_deleted_notification(candidate):
+                    continue
+                try:
+                    self._trigger_path_deleted(candidate)
+                except NO_ANSWER_ERRORS:
+                    raise
+                except Exception as exc:
+                    logger.warning("Deleted-path nudge failed on {} for {}: {}", self.name, candidate, exc)
 
-    def _trigger_path_refresh(self, server_view_path: str) -> None:
+    def _trigger_path_refresh(self, server_view_path: str) -> bool:
         """Subclass hook: nudge the server to scan a single path.
 
-        Default is a no-op. Subclasses override with their
+        Default asks nothing. Subclasses override with their
         vendor-specific scan-nudge call (Plex
         ``/library/sections/{key}/refresh?path=…``, Emby/Jellyfin
         ``/Library/Media/Updated``).
+
+        Returns:
+            True when the server was asked to scan.
         """
         del server_view_path
+        return False
 
     def _trigger_path_deleted(self, server_view_path: str) -> None:
         """Subclass hook: tell the server an old path is gone.

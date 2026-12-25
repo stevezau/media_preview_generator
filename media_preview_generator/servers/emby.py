@@ -140,7 +140,7 @@ class EmbyServer(EmbyishHealthClient):
             )
         return super()._uncached_resolve_remote_path_to_item_id(remote_path)
 
-    def _trigger_path_refresh(self, server_view_path: str) -> None:
+    def _trigger_path_refresh(self, server_view_path: str) -> bool:
         """Nudge Emby to scan a single server-view path.
 
         Calls ``POST /Library/Media/Updated`` which is Emby's
@@ -163,6 +163,7 @@ class EmbyServer(EmbyishHealthClient):
             self.name,
             server_view_path,
         )
+        return True
 
     def _trigger_item_refresh(self, item_id: str) -> None:
         """Refresh metadata for a single Emby item id."""

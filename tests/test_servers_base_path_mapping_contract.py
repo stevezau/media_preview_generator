@@ -25,6 +25,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+import requests
 
 from media_preview_generator.servers import EmbyServer, JellyfinServer, PlexServer
 from media_preview_generator.servers.base import (
@@ -358,3 +359,31 @@ class TestSubclassesInheritBaseContract:
         monkeypatch.setattr(server_cls, "_trigger_path_refresh", fake_trigger_path_refresh)
         srv.trigger_refresh(item_id=None, remote_path="/data/x.mkv")
         assert sorted(path_calls) == ["/data/x.mkv", "/mnt/x.mkv"]
+
+    def test_nothing_more_is_sent_to_a_server_that_gives_no_answer(self, server_cls, server_type, auth, monkeypatch):
+        """Three mapped spellings, a deleted file and an item refresh: each would wait out its own timeout."""
+        srv = self._make_server(server_cls, server_type, auth)
+        sent: list[str] = []
+
+        def no_answer(self_, *args, **kwargs):
+            sent.append(args[0] if args else "request")
+            raise requests.ConnectTimeout("timed out")
+
+        monkeypatch.setattr(server_cls, "_trigger_path_refresh", no_answer)
+        monkeypatch.setattr(server_cls, "_trigger_path_deleted", no_answer)
+        monkeypatch.setattr(server_cls, "_trigger_item_refresh", no_answer)
+
+        requested = srv.trigger_refresh(item_id="7", remote_path="/data/x.mkv", deleted_paths=["/data/gone.mkv"])
+
+        assert requested is False
+        assert sent == ["/data/x.mkv"]
+
+    def test_trigger_refresh_says_whether_a_scan_was_requested(self, server_cls, server_type, auth, monkeypatch):
+        srv = self._make_server(server_cls, server_type, auth)
+        for answers, requested in (([False, True], True), ([False, False], False)):
+            replies = iter(answers)
+            monkeypatch.setattr(
+                server_cls, "_trigger_path_refresh", lambda _self, _path, replies=replies: next(replies)
+            )
+
+            assert srv.trigger_refresh(item_id=None, remote_path="/data/x.mkv") is requested

@@ -33,6 +33,7 @@ from ..search import SearchQuery
 from ..search.rank import filter_and_rank
 from ._mediabrowser_auth import _AUTH_DEVICE_ID, mediabrowser_authorization_header
 from .base import (
+    NO_ANSWER_ERRORS,
     ConnectionResult,
     Library,
     MediaItem,
@@ -74,11 +75,6 @@ _NO_BOXSET_COLLAPSE = {"CollapseBoxSetItems": "false"}
 _NO_PREVIEW_COLLECTION_TYPES: frozenset[str] = frozenset(
     {"music", "musicvideos", "photos", "books", "audiobooks", "boxsets"}
 )
-
-# A request that got no HTTP answer at all (refused, reset, timed out): the next request to that server would most
-# likely wait just as long.
-NO_ANSWER_ERRORS = (requests.ConnectionError, requests.Timeout)
-
 
 # How often a wait between retries looks for a cancel.
 _CANCEL_SLICE_S = 0.5

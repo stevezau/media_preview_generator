@@ -25,6 +25,7 @@ from media_preview_generator.servers import (
     WebhookEvent,
 )
 from media_preview_generator.servers._embyish_health import LibrarySettingsError
+from media_preview_generator.servers.base import ServerNoAnswerError
 
 _DEFAULT_AUTH = {"method": "quick_connect", "access_token": "tok", "user_id": "u"}
 _SENTINEL = object()
@@ -644,8 +645,8 @@ class TestResolveRemotePathToItemIdViaPlugin:
         slow-backoff retry queue picks the file up later.
         """
         with patch.object(JellyfinServer, "_request", side_effect=[transport_exc]) as req:
-            got = jelly._uncached_resolve_remote_path_to_item_id("/x.mkv")
-            assert got is None
+            with pytest.raises(ServerNoAnswerError):
+                jelly._uncached_resolve_remote_path_to_item_id("/x.mkv")
             # Exactly ONE _request — the plugin probe. Base resolver
             # MUST NOT fire (would be req.call_count >= 3).
             assert req.call_count == 1, (
@@ -2443,75 +2444,51 @@ class TestOffMediaReadiness:
 
 class TestPathMappedItemResolution:
     """Off-media trickplay REQUIRES the item id; on path-mapped Jellyfin the
-    dispatcher passes the LOCAL canonical path, so the resolver must translate
-    it to Jellyfin's own path space before the plugin's FindByPath."""
+    dispatcher passes the LOCAL canonical path, so the lookup must also ask the
+    plugin's FindByPath for the path in Jellyfin's own space."""
 
-    def test_resolver_translates_local_path_to_remote_for_plugin(self):
+    @staticmethod
+    def _lookup(mappings: list[dict], path: str, indexed: str, *, libraries: list[str]) -> tuple[str | None, list]:
+        """Look ``path`` up on a server that holds ``indexed``; returns the id and every path the plugin was asked."""
         cfg = _jelly_config()
-        cfg.path_mappings = [{"remote_prefix": "/jf-media", "local_prefix": "/mnt/media"}]
-        jelly = JellyfinServer(cfg)
+        cfg.path_mappings = mappings
+        cfg.libraries = [Library(id="l", name="Films", remote_paths=tuple(libraries), enabled=True)]
+        queried: list[str] = []
 
-        seen = {}
-
-        def fake_request(method, path, **kwargs):
-            seen["path_param"] = (kwargs.get("params") or {}).get("path")
-            return MagicMock(status_code=200, json=MagicMock(return_value={"itemId": "abc123"}))
-
-        with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            item_id = jelly._uncached_resolve_remote_path_to_item_id("/mnt/media/Movies/Foo/Foo.mkv")
-
-        assert item_id == "abc123"
-        # The plugin must be queried with the path JELLYFIN indexed, not the local mount.
-        assert seen["path_param"] == "/jf-media/Movies/Foo/Foo.mkv"
-
-    def test_resolver_passes_through_when_mappings_present_but_none_match(self):
-        # Mappings configured but the path is under none of them → verbatim.
-        cfg = _jelly_config()
-        cfg.path_mappings = [{"remote_prefix": "/jf-media", "local_prefix": "/mnt/media"}]
-        jelly = JellyfinServer(cfg)
-        seen = {}
-
-        def fake_request(method, path, **kwargs):
-            seen["path_param"] = (kwargs.get("params") or {}).get("path")
-            return MagicMock(status_code=200, json=MagicMock(return_value={"itemId": "q"}))
-
-        with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            jelly._uncached_resolve_remote_path_to_item_id("/other/place/Foo.mkv")
-        assert seen["path_param"] == "/other/place/Foo.mkv"
-
-    def test_resolver_tries_every_candidate_not_just_first(self):
-        """Overlapping mounts yield multiple server-side candidates; the resolver
-        must try each (a regression of taking only [0] would miss the indexed one)."""
-        cfg = _jelly_config()
-        # Both local_prefixes match /mnt/X → two candidates: /jf-a/... then /jf-b/...
-        cfg.path_mappings = [
-            {"remote_prefix": "/jf-a", "local_prefix": "/mnt"},
-            {"remote_prefix": "/jf-b", "local_prefix": "/mnt"},
-        ]
-        jelly = JellyfinServer(cfg)
-        queried = []
-
-        def fake_request(method, path, **kwargs):
-            p = (kwargs.get("params") or {}).get("path")
-            queried.append(p)
-            # First candidate isn't indexed (404); second resolves.
-            if p == "/jf-b/Movies/Foo.mkv":
+        def request(_method: str, url: str, **kwargs: object) -> MagicMock:
+            asked = (kwargs.get("params") or {}).get("path")
+            assert url == "/MediaPreviewBridge/ResolvePath", url
+            queried.append(asked)
+            if asked == indexed:
                 return MagicMock(status_code=200, json=MagicMock(return_value={"itemId": "found"}))
-            return MagicMock(status_code=404, json=MagicMock(return_value={}))
+            return MagicMock(status_code=404, json=MagicMock(return_value={"error": "no item at this path"}))
 
-        # The 404 candidate falls through to the base resolver; stub it to None
-        # so the loop cleanly advances to the next candidate.
-        with (
-            patch.object(JellyfinServer, "_request", side_effect=fake_request),
-            patch(
-                "media_preview_generator.servers._embyish.EmbyApiClient._uncached_resolve_remote_path_to_item_id",
-                return_value=None,
-            ),
-        ):
-            item_id = jelly._uncached_resolve_remote_path_to_item_id("/mnt/Movies/Foo.mkv")
+        jelly = JellyfinServer(cfg)
+        with patch.object(JellyfinServer, "_request", side_effect=request):
+            return jelly.resolve_remote_path_to_item_id(path), queried
+
+    def test_the_path_jellyfin_indexed_is_asked_for_a_local_path(self):
+        mappings = [{"remote_prefix": "/jf-media", "local_prefix": "/mnt/media"}]
+
+        item_id, queried = self._lookup(
+            mappings, "/mnt/media/Movies/Foo.mkv", "/jf-media/Movies/Foo.mkv", libraries=["/jf-media/Movies"]
+        )
 
         assert item_id == "found"
-        assert queried == ["/jf-a/Movies/Foo.mkv", "/jf-b/Movies/Foo.mkv"]
+        assert queried == ["/mnt/media/Movies/Foo.mkv", "/jf-media/Movies/Foo.mkv"]
+
+    def test_chained_mappings_never_reach_another_files_path(self):
+        mappings = [
+            {"remote_prefix": "/media", "local_prefix": "/data"},
+            {"remote_prefix": "/mnt", "local_prefix": "/media"},
+        ]
+
+        item_id, queried = self._lookup(
+            mappings, "/data/movies/x.mkv", "/mnt/movies/x.mkv", libraries=["/media/movies", "/mnt/movies"]
+        )
+
+        assert item_id is None
+        assert "/mnt/movies/x.mkv" not in queried
 
 
 @pytest.mark.parametrize(

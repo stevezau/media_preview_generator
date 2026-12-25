@@ -1514,11 +1514,11 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str, *more
                     if server is None:
                         continue
                     try:
-                        server.trigger_refresh(item_id=None, remote_path=canonical_path)
-                        job_manager.add_log(
-                            job_id,
-                            f"INFO - Early library refresh sent to {server.name} for {canonical_path}",
-                        )
+                        if server.trigger_refresh(item_id=None, remote_path=canonical_path):
+                            line = f"INFO - Early library refresh sent to {server.name} for {canonical_path}"
+                        else:
+                            line = f"INFO - {server.name} couldn't be asked to scan {canonical_path} ahead of the job"
+                        job_manager.add_log(job_id, line)
                     except Exception as exc:
                         job_manager.add_log(
                             job_id,

@@ -1758,7 +1758,7 @@ class PlexServer(MediaServer):
         if not found_exactly and not unread_section and len({path_key(file) for _key, file in same_tail}) == 1:
             yield from dict(same_tail).items()
 
-    def _trigger_path_refresh(self, server_view_path: str) -> None:
+    def _trigger_path_refresh(self, server_view_path: str) -> bool:
         """Trigger a partial Plex library scan for one server-view path.
 
         Plex's targeted-scan endpoint accepts a folder path within a
@@ -1769,7 +1769,7 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import trigger_plex_partial_scan
 
-        trigger_plex_partial_scan(
+        scanned = trigger_plex_partial_scan(
             plex_url=self._config.plex_url,
             plex_token=self._config.plex_token,
             unresolved_paths=[server_view_path],
@@ -1777,6 +1777,7 @@ class PlexServer(MediaServer):
             verify_ssl=bool(getattr(self._config, "plex_verify_ssl", True)),
             server_display_name=getattr(self._config, "server_display_name", None) or self.name,
         )
+        return bool(scanned)
 
     def refresh_preview_metadata(self, canonical_path: str, item_id: str | None = None) -> bool:
         """Ask Plex to advertise a saved BIF, from the background notification queue.
