@@ -96,7 +96,8 @@ test = [
 ]
 dev = [
     "media-preview-generator[test]",
-    "ruff>=0.6.0",
+    # The one ruff pin: CI installs this line, and .pre-commit-config.yaml names the same version.
+    "ruff==0.9.6",
     "mypy==2.4.1",
     "pre-commit>=3.6.0",
 ]
@@ -143,15 +144,12 @@ markers = [
     "real_plex_server: tests that require a live Plex server (opt out of the global Plex mock)",
     "real_gpu_detection: tests that require real GPU detection (opt out of the global GPU mock)",
     "gpu: marks tests that require GPU hardware",
-    "plex: marks tests that require Plex server connection",
     "slow: marks tests as slow running",
-    "ci: marks tests that work in CI environments",
     "e2e: marks tests as end-to-end browser tests",
     "tooling: repo tooling and docs checks (CI workflows, .claude hooks, docs site, dev scripts); not run in the unit shards, run by the CI `typecheck + tooling` job with -m tooling",
     "real_job_async: opt out of the autouse _start_job_async no-op in conftest",
     "journey: cross-module integration journey tests (light unit-of-the-seam style)",
     "vcr: vendor-API contract tests that replay recorded HTTP cassettes (no live server needed)",
-    "vcr_record: tests that re-record cassettes against a live server when run with --record-mode=once (skipped by default in CI)",
 ]
 
 [tool.coverage.run]
@@ -162,7 +160,6 @@ omit = [
     "tests/*",
     "*/__pycache__/*",
     "*/venv/*",
-    "*/test_env/*",
     # Written by setuptools_scm at install time, so CI's coverage-combine job (no install) has no source for it.
     "*/_version.py",
     # Test-only routes, registered only when MPG_TEST_RESET is set (the e2e harness); unit runs never load them.
@@ -199,7 +196,6 @@ extend-exclude = [
     ".venv",
     ".venv-test",
     "htmlcov",
-    "tmp_migration_test",
 ]
 
 [tool.ruff.lint]
@@ -214,7 +210,7 @@ select = [
 ignore = [
     "E501",  # line-too-long handled by formatter
     "B008",  # function calls in argument defaults (Flask/Depends idiom)
-    # UP042 wants the 13 `str, Enum` classes on StrEnum, which changes what str()/f-string give:
+    # UP042 wants the `str, Enum` classes on StrEnum, which changes what str()/f-string give:
     # "ServerType.PLEX" today, "plex" after. Those strings reach logs, settings.json and the API, so the
     # migration is its own change with its own tests, not a side effect of moving the floor to 3.11.
     "UP042",

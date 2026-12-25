@@ -60,11 +60,12 @@ jobs:
           cache: pip
 
       - name: Install ruff
-        # Pin to match .pre-commit-config.yaml's ruff-pre-commit rev so the
-        # commit-time gate and CI agree. Unpinned `pip install ruff` chased
-        # latest and broke when 0.16 began reformatting code inside markdown
-        # fences — a formatting change no committed file had been run through.
-        run: pip install ruff==0.9.6
+        # The version pyproject.toml pins for the dev extras, so CI, a local install and pre-commit agree. An unpinned
+        # install chased latest and broke when 0.16 began reformatting code inside markdown fences.
+        run: |
+          set -euo pipefail
+          pin=$(grep -oP '"\Kruff==[0-9.]+(?=")' pyproject.toml)
+          pip install "$pin"
 
       - name: Ruff check
         run: ruff check .
