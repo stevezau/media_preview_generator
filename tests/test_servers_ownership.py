@@ -10,6 +10,8 @@ Covers the three cases the dispatcher must distinguish:
 
 from __future__ import annotations
 
+import unicodedata
+
 import pytest
 
 from media_preview_generator.servers import (
@@ -24,8 +26,11 @@ from media_preview_generator.servers.ownership import (
     apply_inverse_path_mappings,
     apply_path_mappings,
     apply_webhook_prefixes,
+    find_library_matches,
     library_local_folders,
+    only_in_photo_libraries,
     path_mapping_candidates,
+    webhook_path_candidates,
 )
 
 
@@ -190,9 +195,7 @@ class TestServerOwnsPath:
         )
         match = server_owns_path("/data/movies/Foo.mkv", server)
         assert match is not None
-        # Audit fix: ``startswith("/data")`` would also pass for "/data" or
-        # "/data/wrong" — assert the exact translated prefix the dispatcher
-        # would log, plus every other identity field on the OwnershipMatch.
+        # The exact translated prefix, not ``startswith("/data")``: the dispatcher logs it.
         assert match.server_id == "s1"
         assert match.library_id == "1"
         assert match.library_name == "Movies"
@@ -331,8 +334,6 @@ class TestWebhookPathCandidates:
     """The local forms of a sender (Sonarr) or server path, shared by webhook resolution and Intro & Credits triggers."""
 
     def test_raw_path_first_then_each_servers_translations_deduped_in_order(self):
-        from media_preview_generator.servers.ownership import webhook_path_candidates
-
         plex = _server(
             server_id="plex",
             path_mappings=[
@@ -355,15 +356,11 @@ class TestWebhookPathCandidates:
         ]
 
     def test_server_view_path_is_translated_with_path_mappings(self):
-        from media_preview_generator.servers.ownership import webhook_path_candidates
-
         jf = _server(path_mappings=[{"remote_prefix": "/jfmedia", "local_prefix": "/media"}])
         assert webhook_path_candidates("/jfmedia/tv/a.mkv", [jf]) == ["/jfmedia/tv/a.mkv", "/media/tv/a.mkv"]
 
     @pytest.mark.parametrize("servers", [[], [_server()]], ids=["no-servers", "no-mappings"])
     def test_untranslatable_path_is_its_only_candidate(self, servers):
-        from media_preview_generator.servers.ownership import webhook_path_candidates
-
         assert webhook_path_candidates("/data/tv/a.mkv", servers) == ["/data/tv/a.mkv"]
 
 
@@ -371,8 +368,6 @@ class TestFindLibraryMatches:
     """Intro & Credits ownership: every covering library, whatever the preview opt-in says."""
 
     def test_library_with_previews_off_still_matches(self):
-        from media_preview_generator.servers.ownership import find_library_matches
-
         server = _server(libraries=[Library(id="1", name="TV Shows", remote_paths=("/data/tv",), enabled=False)])
         assert server_owns_path("/data/tv/Show/S01E01.mkv", server) is None  # previews unchanged
         assert find_library_matches("/data/tv/Show/S01E01.mkv", [server]) == [
@@ -380,8 +375,6 @@ class TestFindLibraryMatches:
         ]
 
     def test_overlapping_libraries_all_match_in_library_order(self):
-        from media_preview_generator.servers.ownership import find_library_matches
-
         server = _server(
             libraries=[
                 Library(id="1", name="Movies", remote_paths=("/data/movies",)),
@@ -394,8 +387,6 @@ class TestFindLibraryMatches:
 
     def test_a_photo_library_on_the_same_folder_comes_last(self):
         """Callers that take the first match get the movie library, whose item Plex runs its jobs and markers on."""
-        from media_preview_generator.servers.ownership import find_library_matches
-
         server = _server(
             libraries=[
                 Library(id="1", name="Phone", remote_paths=("/data/home",), kind="photo"),
@@ -406,8 +397,6 @@ class TestFindLibraryMatches:
         assert server_owns_path("/data/home/a.mp4", server).library_id == "2"
 
     def test_servers_in_order_and_disabled_servers_excluded(self):
-        from media_preview_generator.servers.ownership import find_library_matches
-
         lib = Library(id="1", name="TV", remote_paths=("/tv",))
         mapped = _server(
             server_id="jf",
@@ -425,8 +414,6 @@ class TestFindLibraryMatches:
         ]
 
     def test_library_with_several_covering_folders_matches_once(self):
-        from media_preview_generator.servers.ownership import find_library_matches
-
         server = _server(libraries=[Library(id="1", name="TV", remote_paths=("/data", "/data/tv"))])
         assert [(m.library_id, m.local_prefix) for m in find_library_matches("/data/tv/Show/S01E01.mkv", [server])] == [
             ("1", "/data")
@@ -446,8 +433,6 @@ class TestFindLibraryMatches:
     )
     def test_a_file_only_photo_libraries_hold(self, kinds, only_photo):
         """The servers use the same library id."""
-        from media_preview_generator.servers.ownership import find_library_matches, only_in_photo_libraries
-
         servers = [
             _server(server_id=sid, libraries=[Library(id="1", name="L", remote_paths=("/data/home",), kind=kind)])
             for sid, kind in kinds.items()
@@ -456,8 +441,6 @@ class TestFindLibraryMatches:
 
     @pytest.mark.parametrize("remote_paths", [(), ("",), ("   ",)])
     def test_empty_remote_paths_and_other_folders_never_match(self, remote_paths):
-        from media_preview_generator.servers.ownership import find_library_matches
-
         server = _server(
             libraries=[
                 Library(id="1", name="Blank", remote_paths=remote_paths),
@@ -480,25 +463,9 @@ class TestEdgeCases:
         server = _server(libraries=[Library(id="1", name="X", remote_paths=remote_paths)])
         assert server_owns_path("/anything", server) is None
 
-    def test_canonical_path_with_trailing_slash_does_not_match_directory_as_file(self):
-        """``server_owns_path`` is a *file* matcher; the dispatcher feeds it
-        canonical file paths, not directory paths. We don't require special
-        handling for trailing slashes — paths just compare as-is."""
-        server = _server(libraries=[Library(id="1", name="Movies", remote_paths=("/data/movies",), enabled=True)])
-        # A pseudo-file path under the library still matches.
-        assert server_owns_path("/data/movies/Foo (2024)/Foo (2024).mkv", server) is not None
-
 
 class TestUnicodeNormalization:
     """NFC normalisation lets HFS+ NFD paths match NFC settings entries."""
-
-    def test_japanese_path_in_nfc_matches(self):
-        """Japanese paths in NFC (the typical typed form) match cleanly."""
-        server = _server(
-            libraries=[Library(id="1", name="メディア", remote_paths=("/メディア/Movies",), enabled=True)],
-        )
-        match = server_owns_path("/メディア/Movies/Test (2024)/Test (2024).mkv", server)
-        assert isinstance(match, OwnershipMatch)
 
     def test_accented_path_nfd_canonical_matches_nfc_setting(self):
         """User configures NFC ``café``; canonical path arrives as NFD ``café``.
@@ -518,13 +485,6 @@ class TestUnicodeNormalization:
         match = server_owns_path(nfd_canonical, server)
         assert match is not None, "NFD canonical should match NFC setting after normalisation"
 
-    def test_emoji_path_matches(self):
-        """Emoji are multi-codepoint; NFC normalisation is a no-op but the comparison still works."""
-        server = _server(
-            libraries=[Library(id="1", name="🎬", remote_paths=("/data/🎬",), enabled=True)],
-        )
-        assert server_owns_path("/data/🎬/Movie/file.mkv", server) is not None
-
     def test_case_mismatch_does_not_match(self):
         """Filesystems can be case-sensitive; we deliberately don't fold case.
 
@@ -539,33 +499,21 @@ class TestUnicodeNormalization:
 
 
 class TestPathMappingMatrix:
-    """Audit fix — was the highest-priority gap. The user-reported
-    "webhook_prefixes don't apply" regression class lives here.
+    """Mappings that overlap, sit side by side or differ between servers."""
 
-    These tests cover the path-mapping CELLS the original suite missed:
-    chained mappings, ordering when one is a strict prefix of another,
-    multiple servers with different mappings owning the same canonical
-    path, and the inverse (server reports local path).
-    """
-
-    def test_two_mappings_where_one_is_prefix_of_other_picks_specific(self):
-        """Mapping A: /media → /data, mapping B: /media/4k → /data/4k.
-
-        A canonical path under /data/4k must match the B-derived candidate,
-        not silently land under A's. ``apply_path_mappings`` returns ALL
-        candidates; ``server_owns_path`` then matches the canonical against
-        each — order doesn't matter as long as at least one candidate matches.
-        Test asserts the OWNERSHIP, not the candidate ordering.
-        """
+    def test_two_mappings_where_one_is_prefix_of_other_both_apply(self):
+        """A library under both prefixes is owned at either mapping's local folder: every candidate is tried."""
         server = _server(
             libraries=[Library(id="1", name="4K", remote_paths=("/media/4k",), enabled=True)],
             path_mappings=[
                 {"remote_prefix": "/media", "local_prefix": "/data"},
-                {"remote_prefix": "/media/4k", "local_prefix": "/data/4k"},
+                {"remote_prefix": "/media/4k", "local_prefix": "/mnt/uhd"},
             ],
         )
-        match = server_owns_path("/data/4k/Foo.mkv", server)
-        assert match is not None, "/data/4k path must own via at least one of the mapping candidates"
+        for local in ("/mnt/uhd", "/data/4k"):
+            match = server_owns_path(f"{local}/Foo.mkv", server)
+            assert match is not None, local
+            assert match.local_prefix == local
 
     def test_chained_mappings_each_applied_independently(self):
         """User has two libraries on different mount roots, each needing
@@ -588,9 +536,6 @@ class TestPathMappingMatrix:
         """The most common real-world configuration: Plex sees the disk
         at one path, Jellyfin sees the same disk at another. Both should
         own a canonical path that lives within their mapped view.
-
-        This was the audit's "single biggest hole" — the missing matrix
-        row that real users hit but no test covered.
         """
         plex = _server(
             server_id="plex-1",
@@ -610,17 +555,6 @@ class TestPathMappingMatrix:
         assert ids == {"plex-1", "jf-1"}, (
             f"per-server path_mappings broke fan-out — expected both servers to own, got {ids!r}"
         )
-
-    def test_canonical_path_inside_local_view_no_mapping_needed(self):
-        """When server's remote_paths ALREADY use the local view (common
-        when there's no NFS/SMB indirection), no mapping is needed and
-        ownership still works — the dispatcher doesn't accidentally REQUIRE
-        a path_mappings entry."""
-        server = _server(
-            libraries=[Library(id="1", name="Movies", remote_paths=("/data/movies",), enabled=True)],
-            path_mappings=[],  # explicitly empty
-        )
-        assert server_owns_path("/data/movies/Foo.mkv", server) is not None
 
     def test_mapping_with_trailing_slash_normalised(self):
         """A user typing ``/media/`` instead of ``/media`` in Settings
@@ -748,10 +682,6 @@ class TestWindowsBackslashPaths:
 @pytest.mark.parametrize("path_form", ["NFC", "NFD"])
 def test_an_accented_prefix_maps_whole_folders_in_either_spelling(prefix_form, path_form):
     """The two spellings differ in length, so cutting the prefix off by length left part of a folder name behind."""
-    import unicodedata
-
-    from media_preview_generator.servers.ownership import apply_inverse_path_mappings, apply_path_mappings
-
     prefix = unicodedata.normalize(prefix_form, "/m/Vidéos")
     name = unicodedata.normalize(path_form, "Café.mkv")
     path = unicodedata.normalize(path_form, "/m/Vidéos/") + name

@@ -677,8 +677,8 @@ class TestResolveItemToRemotePath:
         ("u-1", "/Users/u-1/Items/1%2F..%2F..%2FSystem", {"Fields": "ProviderIds"}),
     ],
 )
-def test_item_field_lookup_quotes_the_item_id_in_the_url_path(make_server, user_id, expected_path, expected_params):
-    server = make_server(user_id=user_id)
+def test_item_field_lookup_quotes_the_item_id_in_the_url_path(family, user_id, expected_path, expected_params):
+    server = family(user_id=user_id)
     resp = MagicMock(status_code=200)
     resp.json.return_value = {"Items": [{"Id": "1"}]} if user_id is None else {"Id": "1"}
     server._request = MagicMock(return_value=resp)
@@ -1745,13 +1745,13 @@ class TestEmbyApplyRecommended:
     ],
 )
 def test_get_external_ids_episode_fetches_series_provider_ids(
-    make_server, user_id, item_path, item_params, series_path, series_params
+    family, user_id, item_path, item_params, series_path, series_params
 ):
     """Mocks `_request` (not `_fetch_item_fields`) so both the item AND series
 
     HTTP calls — path and params — are asserted for both the API-key
     (no user_id) and user-login (with user_id) auth shapes."""
-    server = make_server(user_id=user_id)
+    server = family(user_id=user_id)
     episode = {
         "Type": "Episode",
         "ParentIndexNumber": 1,
