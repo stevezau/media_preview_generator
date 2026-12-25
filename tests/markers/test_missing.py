@@ -440,6 +440,7 @@ class TestStore:
         again = store.upsert_file(FileIdentity(rec.canonical_path, rec.size, rec.mtime_ns), duration_ms=None,
                                   season_key=rec.season_key, is_movie=False)  # fmt: skip
         assert again.missing_since is None and store.get_decisions(rec.id)
+        assert again == rec
 
     def test_a_new_identity_stored_for_the_path_clears_the_mark(self, store, library):
         path = library.deleted[0]
