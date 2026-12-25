@@ -1,14 +1,14 @@
 ---
 title: HDR and Dolby Vision preview thumbnails for Plex, Jellyfin and Emby
 heading: HDR and Dolby Vision preview thumbnails without washed-out or green frames
-description: Fix washed-out or green HDR previews. This app tone-maps HDR10, HLG and Dolby Vision. Dolby Vision Profile 5 needs an NVIDIA GPU or a Vulkan GPU.
+description: Fix washed-out or green HDR previews. This app tone-maps HDR10, HLG and Dolby Vision. Dolby Vision Profile 5 needs an NVIDIA or Intel GPU, or another GPU with Vulkan.
 ---
 
 Media Preview Generator tone-maps HDR to SDR automatically, so thumbnails come out in normal colour. Nothing needs to be set per library. On NVIDIA, set `NVIDIA_DRIVER_CAPABILITIES=all` ([below](#nvidia-and-dolby-vision-profile-5)) so Dolby Vision Profile 5 has Vulkan to fall back on.
 
 - HDR10, HLG and HDR10+ are tone-mapped to SDR. The algorithm is set in **Settings → Processing options → Thumbnails → HDR tone mapping**. The default is `hable`. The others are `reinhard`, `mobius`, `clip`, `gamma` and `linear`.
 - Dolby Vision Profiles 7 and 8 carry an HDR10 layer, which is tone-mapped the same way.
-- Dolby Vision Profile 5 has no HDR10 layer, so it needs a GPU that reads its Dolby Vision metadata. NVIDIA does it with CUDA when the container's FFmpeg has CUDA tone mapping with Dolby Vision support, as the FFmpeg in this app's image does. Otherwise NVIDIA, Intel and AMD need a hardware Vulkan driver in the container. A macOS worker node uses VideoToolbox tone mapping in the FFmpeg its installer brings. More in [HDR & Dolby Vision](guides.md#hdr--dolby-vision).
+- Dolby Vision Profile 5 has no HDR10 layer, so it needs a GPU that reads its Dolby Vision metadata. NVIDIA does it with CUDA when the container's FFmpeg has CUDA tone mapping with Dolby Vision support, as the FFmpeg in this app's image does. Intel does it with OpenCL through `/dev/dri`. AMD, and NVIDIA without CUDA tone mapping, need a hardware Vulkan driver in the container. A macOS worker node uses VideoToolbox tone mapping in the FFmpeg its installer brings. More in [HDR & Dolby Vision](guides.md#hdr--dolby-vision).
 
 A Dolby Vision file that also carries an HDR10 or HLG layer is tone-mapped through that layer. A Dolby Vision file whose video declares an SDR curve (such as BT.709) and isn't Profile 5 is processed as plain SDR, with no tone mapping. Any other Dolby Vision file is treated as Profile 5.
 
@@ -101,7 +101,7 @@ Mount all of `/usr/lib/wsl`. With only `/usr/lib/wsl/lib`, Dozen fails with `ID3
 
 Intel and AMD need no extra step beyond passing `/dev/dri`, which also brings the Mesa Vulkan driver.
 
-Without CUDA tone mapping or a hardware Vulkan driver, the app can't tone-map Profile 5. It logs a warning and extracts those frames untouched, so their thumbnails come out with a green and purple tint. If only a software Vulkan driver is found (the usual case on NVIDIA without the `graphics` capability), the bell menu also shows a notification. With no Vulkan at all, the log is the only sign. To report a problem, attach the output of `GET /api/system/vulkan/debug`. The Vulkan warning has a **Copy diagnostic bundle** button for it.
+On the CPU, on an AMD GPU or on NVIDIA without CUDA tone mapping, the app can't tone-map Profile 5 without a hardware Vulkan driver. It logs a warning and extracts those frames untouched, so their thumbnails come out with a green and purple tint. If only a software Vulkan driver is found (the usual case on NVIDIA without the `graphics` capability), the bell menu also shows a notification. With no Vulkan at all, the log is the only sign. To report a problem, attach the output of `GET /api/system/vulkan/debug`. The Vulkan warning has a **Copy diagnostic bundle** button for it.
 
 ## Checking the result
 
@@ -114,7 +114,7 @@ HDR files take a few times longer on a CPU worker, which tone-maps them in softw
 ## Limits
 
 - Dolby Vision Profile 5 on NVIDIA falls back to Vulkan only with the `graphics` capability, as above.
-- Without CUDA tone mapping or a GPU that provides hardware Vulkan, Profile 5 thumbnails come out with a green and purple tint. That covers CPU-only hosts, Docker Desktop on macOS, AMD or Intel on Windows, and NVIDIA with an FFmpeg that lacks CUDA tone mapping and has no Vulkan driver.
+- Without CUDA tone mapping, an Intel GPU on `/dev/dri` or a GPU that provides hardware Vulkan, Profile 5 thumbnails come out with a green and purple tint. That covers CPU-only hosts, Docker Desktop on macOS, AMD or Intel on Windows, and NVIDIA with an FFmpeg that lacks CUDA tone mapping and has no Vulkan driver.
 - On a macOS worker node, Profile 5 files need the node's GPU. A CPU worker on that node fails them and says to add the GPU to a worker group in **Settings → Workers**.
 - Thumbnails are SDR JPEGs.
 - Dolby Vision Profile 5 is the slowest format to process ([FAQ](faq.md#why-is-cpu-usage-high-when-i-have-a-gpu-configured)).

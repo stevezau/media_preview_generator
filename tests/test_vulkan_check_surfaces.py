@@ -126,7 +126,8 @@ class TestBellCard:
         body = card["body_html"]
         assert body.index("What this means") < body.index("<strong>Why</strong>") < body.index("What to do")
         assert "Credits text is read on the CPU: just as accurate, slower." in body
-        assert "Dolby Vision Profile 5 previews get a green and purple tint." in body
+        # An Intel GPU tone-maps Profile 5 with OpenCL, so only the CPU's previews are tinted.
+        assert "Dolby Vision Profile 5 previews made on the CPU get a green and purple tint." in body
         assert "Previews and Intro &amp; Credits still use the GPU." in body
         assert "Intel&#39;s Vulkan driver needs softpin (Linux 4.5 or newer)." in body
         assert "Nothing, if the CPU keeps up. A host OS update with a newer kernel fixes it." in body
@@ -195,20 +196,29 @@ class TestBellCard:
         assert card["title"] == "RTX 3060 can't use Vulkan: no NVIDIA Vulkan driver"
         assert "Dolby Vision Profile 5 previews made on the CPU get a green and purple tint." in card["body_html"]
 
-    def test_a_failing_gpu_off_tonemap_cuda_keeps_the_general_tint_bullet(self, monkeypatch, tonemap_cuda):
-        card = _card(monkeypatch, [NVIDIA, INTEL], [NVIDIA_NO_CAPS, OLD_KERNEL])
+    def test_a_failing_gpu_that_needs_vulkan_keeps_the_general_tint_bullet(self, monkeypatch, tonemap_cuda):
+        card = _card(monkeypatch, [NVIDIA, AMD], [NVIDIA_NO_CAPS, NO_NODE])
         assert "Dolby Vision Profile 5 previews get a green and purple tint." in card["body_html"]
         assert "made on the CPU" not in card["body_html"]
+
+    def test_no_card_when_an_intel_gpu_is_the_only_one_without_vulkan(self, monkeypatch, no_cpu_workers):
+        assert _card(monkeypatch, [INTEL], [OLD_KERNEL]) is None
 
     def test_nvidia_without_tonemap_cuda_keeps_the_card(self, monkeypatch):
         card = _card(monkeypatch, [NVIDIA], [NVIDIA_NO_CAPS])
         assert card["title"] == "RTX 3060 can't use Vulkan: no NVIDIA Vulkan driver"
 
-    @pytest.mark.parametrize(("gpu", "check"), [(INTEL, OLD_KERNEL), (AMD, NO_NODE)], ids=["intel", "amd"])
-    def test_intel_and_amd_keep_the_card_with_tonemap_cuda(self, monkeypatch, tonemap_cuda, gpu, check):
+    @pytest.mark.parametrize(
+        ("gpu", "check", "made_on"),
+        [(INTEL, OLD_KERNEL, " made on the CPU"), (AMD, NO_NODE, "")],
+        ids=["intel", "amd"],
+    )
+    def test_a_cpu_worker_keeps_the_card_beside_nvidia_on_tonemap_cuda(
+        self, monkeypatch, tonemap_cuda, gpu, check, made_on
+    ):
         card = _card(monkeypatch, [NVIDIA, gpu], [NVIDIA_NO_CAPS, check])
         assert card["title"] == "Vulkan isn't working on 2 GPUs"
-        assert "Dolby Vision Profile 5 previews get a green and purple tint." in card["body_html"]
+        assert f"Dolby Vision Profile 5 previews{made_on} get a green and purple tint." in card["body_html"]
 
     def test_general_card_stays_for_a_cpu_only_host_with_tonemap_cuda(self, monkeypatch, tonemap_cuda):
         card = _card(monkeypatch, [], [])
@@ -239,7 +249,7 @@ class TestDolbyVisionWarningWithCpuWorkers:
     def test_a_cpu_worker_keeps_the_warning_and_it_names_the_cpu(self, tonemap_cuda):
         warning = self._info([NVIDIA])["warning"]
         assert "Dolby Vision Profile 5 previews made on the CPU come out with a green and purple tint." in warning
-        assert "Your NVIDIA GPU tone maps them with CUDA." in warning
+        assert "Your GPU tone maps them without Vulkan." in warning
         assert "Dolby Vision Profile 5 previews need the GPU to tone map them" not in warning
         # The fix for the missing Vulkan driver is still given.
         assert "NVIDIA_DRIVER_CAPABILITIES=compute,video,utility" in warning
@@ -249,9 +259,15 @@ class TestDolbyVisionWarningWithCpuWorkers:
         assert "Dolby Vision Profile 5 previews need the GPU to tone map them" in warning
         assert "made on the CPU" not in warning
 
-    def test_a_gpu_off_tonemap_cuda_keeps_the_general_warning(self, tonemap_cuda, no_cpu_workers):
-        warning = self._info([NVIDIA, INTEL])["warning"]
+    def test_a_gpu_that_needs_vulkan_keeps_the_general_warning(self, tonemap_cuda, no_cpu_workers):
+        warning = self._info([NVIDIA, AMD])["warning"]
         assert "Dolby Vision Profile 5 previews need the GPU to tone map them" in warning
+
+    def test_no_warning_for_intel_and_nvidia_on_cuda_without_cpu_workers(self, tonemap_cuda, no_cpu_workers):
+        assert "warning" not in self._info([NVIDIA, INTEL])
+
+    def test_an_intel_gpu_without_a_render_node_needs_vulkan(self, no_cpu_workers):
+        assert "warning" in self._info([dict(INTEL, device="qsv")])
 
     @pytest.mark.parametrize(
         ("groups", "expected"),

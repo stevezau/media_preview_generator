@@ -26,6 +26,7 @@ from .enumeration import _NVIDIA_CONTROL_NODE, _is_wsl2
 from .ffmpeg_capabilities import (
     FFmpegNoAnswerError,
     _is_hwaccel_available,
+    dv5_uses_cuda,
     ffmpeg_binary,
     ffmpeg_has_tonemap_cuda_dovi,
     no_answer_wait_s,
@@ -52,8 +53,9 @@ _VULKAN_PROBE_LOCK = threading.Lock()
 # thumbnails keep normal brightness but get a green and purple tint. Shared by
 # every log line below so they can't drift.
 DV5_NO_VULKAN_EFFECT = (
-    "Dolby Vision Profile 5 thumbnails will have the wrong colors, a green and purple tint (no tone mapping); "
-    "everything else (regular previews, HDR10, other Dolby Vision) is unaffected."
+    "Dolby Vision Profile 5 thumbnails that need Vulkan (those made on the CPU and by some GPUs) will have the wrong "
+    "colors, a green and purple tint (no tone mapping). Intel GPUs tone-map them without it, and everything else "
+    "(regular previews, HDR10, other Dolby Vision) is unaffected."
 )
 # The same for a container whose only GPUs are NVIDIA and whose FFmpeg has tonemap_cuda: on the GPU, Profile 5 doesn't
 # need Vulkan, only its retry does. The CPU still does.
@@ -108,6 +110,20 @@ def dv5_uses_cuda_here() -> bool:
     """Whether every GPU in this container gets Dolby Vision Profile 5 from ``tonemap_cuda``, so lacks Vulkan only for
     the retry and credits text."""
     return _nvidia_only_container() and ffmpeg_has_tonemap_cuda_dovi()
+
+
+def dv5_needs_vulkan(gpu: dict) -> bool:
+    """Whether this GPU tone-maps Dolby Vision Profile 5 on Vulkan.
+
+    Intel on a ``/dev/dri`` render node uses VAAPI with ``tonemap_opencl``, and NVIDIA with ``tonemap_cuda`` uses CUDA;
+    neither opens a Vulkan device.
+
+    Args:
+        gpu: A detected GPU, with its ``type`` and ``device``.
+    """
+    if gpu.get("type") == "INTEL" and str(gpu.get("device") or "").startswith("/dev/dri/"):
+        return False
+    return not dv5_uses_cuda(gpu.get("type"))
 
 
 def dv5_no_vulkan_effect() -> str:
