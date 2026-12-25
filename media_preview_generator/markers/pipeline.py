@@ -361,15 +361,15 @@ class LocalDetectorSpec:
         source: The source whose place in the user's order the detector runs at.
         types: Marker types it can decide.
         detect: ``detect(file, *, ctx, gpu, gpu_device_path, phase_callback, cancel_check, pause_check, ffmpeg_threads,
-            fallback_callback, gpu_worker, progress_callback)``: a list of candidates, or a ``DetectorAnswer`` whose signature is stored as
-            the answer's basis (``detector_runs``); raises ``DetectorUnavailableError`` when it can't answer this time.
-            On a worker, ``pause_check`` is ``PipelineContext.freeze_check``, ``ffmpeg_threads`` the GPU worker's own
-            (None on a CPU worker), ``fallback_callback`` shows a CPU fallback inside the detector on the worker's row,
-            and ``gpu_worker`` says whether a GPU worker runs it (its CPU rerun after a failed GPU decode included,
-            where ``gpu`` is None); on the checking thread the first three are None and ``gpu_worker`` False.
-            ``progress_callback`` is the worker's row progress ``(percent, done_s, total_s, speed, remaining_s)``, which
-            each FFmpeg run of the detector reports its own step through (:class:`.progress.StepProgress`); None on the
-            checking thread.
+            fallback_callback, gpu_worker, progress_callback)``: a list of candidates, or a ``DetectorAnswer`` whose
+            signature is stored as the answer's basis (``detector_runs``); raises ``DetectorUnavailableError`` when it
+            can't answer this time. On a worker, ``pause_check`` is ``PipelineContext.freeze_check``, ``ffmpeg_threads``
+            the GPU worker's own (None on a CPU worker), ``fallback_callback`` shows a CPU fallback inside the detector
+            on the worker's row, and ``gpu_worker`` says whether a GPU worker runs it (its CPU rerun after a failed GPU
+            decode included, where ``gpu`` is None); on the checking thread the first three are None and ``gpu_worker``
+            False. ``progress_callback`` is the worker's row progress ``(percent, done_s, total_s, speed,
+            remaining_s)``, which each FFmpeg run of the detector reports its own step through
+            (:class:`.progress.StepProgress`); None on the checking thread.
         stores: Sources its candidates are stored under, each candidate under its own ``source``; empty = ``source``.
         version: Stored with its answer; an answer from another version is asked again, even for decided types.
         version_of: ``version_of(file, ctx)``: the version for this file when it depends on the file or the settings
@@ -467,8 +467,8 @@ class PipelineContext:
         priority: Returns the job's current priority (users can change it while the job runs), passed to the
             online sources' limiters.
         ffprobe: ffprobe binary.
-        redo_older: Read again the answers of the detectors that read the file itself (credit text, season audio) that an
-            earlier version of the code made. A run without it (and without ``force``) keeps them, except when the
+        redo_older: Read again the answers of the detectors that read the file itself (credit text, season audio) that
+            an earlier version of the code made. A run without it (and without ``force``) keeps them, except when the
             user's own setting changed (``_answer_counts_as_current``).
         force: Re-detect: read chapters, every online source and the markers on servers we never published to again,
             and run every local detector, without stopping early. Publishing still skips servers that already show
@@ -951,8 +951,8 @@ class _ItemServers:
         return self._title if self._asked_ids else None
 
     def title_asks(self, owners: Iterable[_Owning]) -> list[Callable[..., object]]:
-        """Per publishing owner whose item id for the file this run already knows (a hint, or looked up for another step), a call for its external ids answer; a server whose
-        id isn't known yet isn't asked for it.
+        """Per publishing owner whose item id for the file this run already knows (a hint, or looked up for another
+        step), a call for its external ids answer; a server whose id isn't known yet isn't asked for it.
 
         The id is never searched for here: ``resolve_remote_path_to_item_id`` writes ``self._item_ids`` with no
         lock, so calling it from the title lookup while the file's own thread might be doing the same for the same
@@ -1389,8 +1389,9 @@ def _readable_end_ms(rec: FileRecord, ctx: PipelineContext) -> int | None:
 
 
 def _log_fitted(rec: FileRecord, fitted: FittedCandidates, end_ms: int, ctx: PipelineContext) -> None:
-    """Say, once a file a job, what a cut-short file's end did to its candidates: a warning for a credits marker skipped and
-    another for one shortened (both when one of each happened), and a debug line, every time, for a preview marker."""
+    """Say, once a file a job, what a cut-short file's end did to its candidates: a warning for a credits marker skipped
+    and another for one shortened (both when one of each happened), and a debug line, every time, for a preview
+    marker."""
     credits_dropped = [c for c in fitted.dropped if c.type is MarkerType.CREDITS]
     credits_trimmed = [c for c in fitted.trimmed if c.type is MarkerType.CREDITS]
     texts = []
@@ -1426,10 +1427,10 @@ def _decide(
 
     An intro after 35% of the file comes last, on two separate proofs (:func:`_with_a_late_intro`).
 
-    Titles that count for the show's name on screen (``Candidate.shows_name``) give an intro where nothing else does: too
-    few of the season's episodes share them for the sound to outweigh what the other answers decide. Where they don't
-    give one either, the show's other episodes can (:func:`_decide_by_other_episodes`). What sources that contradict each
-    other have in common comes after every other step.
+    Titles that count for the show's name on screen (``Candidate.shows_name``) give an intro where nothing else does:
+    too few of the season's episodes share them for the sound to outweigh what the other answers decide. Where they
+    don't give one either, the show's other episodes can (:func:`_decide_by_other_episodes`). What sources that
+    contradict each other have in common comes after every other step.
 
     Args:
         ctx: The job's context.
@@ -1525,8 +1526,8 @@ def _decide_early(
     types: frozenset[MarkerType],
     intro_chapter_limit: int | None,
 ) -> dict[MarkerType, TypeDecision]:
-    """:func:`_decide` by the rules that take an intro only in the first 35% of the file, which a card read after it says
-    nothing about."""
+    """:func:`_decide` by the rules that take an intro only in the first 35% of the file, which a card read after it
+    says nothing about."""
     stored = ctx.store.get_evidence(rec.id)
     late_card = late_titles_named(ctx, rec, stored)
     evidence = [c for c in stored if c is not late_card]
@@ -1594,9 +1595,9 @@ def _decide_over_other_listings(
 ) -> dict[MarkerType, TypeDecision] | None:
     """:func:`_decide` without the intros listed online, where season audio heard the titles elsewhere: people also list
     the recap or a scene, and no two sources agree on one here. The titles show the show's name; or neither they nor
-    what is listed do, or a server has the same titles, and enough other episodes play them after a scene. None for a short opening (a promo names the
-    show too), where an answer that isn't online contradicts them, or with an intro chapter: one that doesn't decide
-    is contradicted by listings that agree."""
+    what is listed do, or a server has the same titles, and enough other episodes play them after a scene. None for a
+    short opening (a promo names the show too), where an answer that isn't online contradicts them, or with an intro
+    chapter: one that doesn't decide is contradicted by listings that agree."""
     order = _decision_order(ctx.settings)
     enabled = [c for c in evidence if c.source.value in order]
     duration_ms = rec.duration_ms or 0
@@ -1704,8 +1705,8 @@ def _decide_by(
     for credit text while ``ctx.credits_text`` is UNKNOWN.
     ``intro_chapter_limit`` is the season's limit on an intro chapter deciding alone (``season_intro_chapter_limit``).
     With ``heard_to_ms``, a listed opening the season's other episodes play (``listed_opening_heard``) only counts when
-    their sound ends at one of these. With ``settle_intro``, an intro that agreeing sources leave contradicted is settled
-    (``decide``), but not by such an opening: it can be the logos before the chapter (Alien: Earth).
+    their sound ends at one of these. With ``settle_intro``, an intro that agreeing sources leave contradicted is
+    settled (``decide``), but not by such an opening: it can be the logos before the chapter (Alien: Earth).
     """
     order = _decision_order(ctx.settings)
     # A lock always wins: the editor only ever writes a lock the user asked for, and dropping it here
@@ -1927,9 +1928,9 @@ def _keep_published_before_rule_change(
     only stored again (a forced run, a parser's new version) is no news. A locked type is always decided (``decide``),
     and a marker carried over from a replaced file rests on no source, so neither is ever kept here. The local detectors
     of the type whose stored answer is today's verdict on the file (``_read_now``: at their version now, with something
-    to compare it with, not due) go with it (``read_by``): a lone online answer isn't kept once one of them read the file without an answer agreeing
-    with it. Season audio with no other episode to match finds nothing whatever the file holds, so it doesn't count.
-    A recap today's intro took the place of isn't kept: it would lie over that intro.
+    to compare it with, not due) go with it (``read_by``): a lone online answer isn't kept once one of them read the
+    file without an answer agreeing with it. Season audio with no other episode to match finds nothing whatever the file
+    holds, so it doesn't count. A recap today's intro took the place of isn't kept: it would lie over that intro.
     """
     undecided = [
         t
@@ -2077,7 +2078,8 @@ def _all_decided(decisions: dict[MarkerType, TypeDecision], types: frozenset[Mar
 def _only_confirming_chapters(decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]) -> bool:
     """Every type is decided and some only by chapters, so the search goes on only to let sources contradict them.
 
-    A type that :func:`_needs_another_source` isn't: TheIntroDB is asked for it on its usual schedule, like every online source.
+    A type that :func:`_needs_another_source` isn't: TheIntroDB is asked for it on its usual schedule, like every online
+    source.
     """
     return (
         all(decisions[t].status is DecisionStatus.DECIDED for t in types)
@@ -2237,7 +2239,8 @@ def _only_checks(
     spec: LocalDetectorSpec, decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]
 ) -> bool:
     """Whether a detector that reads every answer (``reads_every_answer``) reads this file only to check it: each of its
-    types is decided by other sources, not by its own answer, by chapters alone (it moves their start) or by the user."""
+    types is decided by other sources, not by its own answer, by chapters alone (it moves their start) or by the
+    user."""
     wanted = spec.types & types
     return bool(wanted) and all(
         decisions[t].status is DecisionStatus.DECIDED
@@ -3422,7 +3425,8 @@ def _publish_to(
             return _up_to_date(kept)  # a forced run whose write changed nothing
         store.set_publish_basis(rec.id, cfg.id, decided_hash=decided_hash, item_version=version)
         note = with_kept_note(kept_note(kept, wanted, vendor, not_decided=kept_own), _shown_differently(ours))
-        # Ours replaced markers the server keeps: the user's lock, or the server's markers were made for an earlier file.
+        # Ours replaced markers the server keeps: the user's lock, or the server's markers were made for an earlier
+        # file.
         override = with_sentence(
             replaced_own_note(replaced_own, vendor), replaced_stale_note(publisher.last_replaced_stale_types, vendor)
         )
@@ -3667,9 +3671,9 @@ def _flush_held(notes: RunNotes, *, go_live: bool = True) -> None:
 
 
 def _log_live(build: Callable[..., str], level: str = "INFO", *, notes: RunNotes | None = None) -> None:
-    """Log one line as the file's work happens: live, or held until the file reads something (``_emit``). Never raises: a bug building it (an unexpected shape in a
-    step's own data) mustn't fail the file or hold up another owner's write -- the same guard ``_log_file`` gives
-    the file's last lines, for every line logged before them.
+    """Log one line as the file's work happens: live, or held until the file reads something (``_emit``). Never raises:
+    a bug building it (an unexpected shape in a step's own data) mustn't fail the file or hold up another owner's write
+    -- the same guard ``_log_file`` gives the file's last lines, for every line logged before them.
 
     Args:
         build: Builds the line's text; logged only when it doesn't raise.
@@ -3709,7 +3713,8 @@ def _queue_shares(
     servers: _ItemServers,
     title: str,
 ) -> None:
-    """Queue the file's confident markers for TheIntroDB when sharing is on; a failure never changes the file's outcome."""
+    """Queue the file's confident markers for TheIntroDB when sharing is on; a failure never changes the file's
+    outcome."""
     shared = share.sharing_key(ctx.settings)
     if shared is None:
         return
@@ -4193,11 +4198,12 @@ def _attempt(
             cancelled outcome when the job was cancelled before a write.
         """
         decisions = _decide(ctx, rec, types, intro_limit)
-        # A type that ends undecided while every server keeps its own and shows one is nothing for the user to review: the
-        # servers' own markers stay whatever it would decide. That holds whether the file was skipped for it or an answer
-        # stored earlier left it undecided. A decided type stays decided (the publisher's own kept note names it).
-        # Plex's marker made for an earlier file counts as the server's own here, though not before detection: the file was
-        # read for its type, and with nothing of ours decided for it, Plex's marker is still the closest there is.
+        # A type that ends undecided while every server keeps its own and shows one is nothing for the user to review:
+        # the servers' own markers stay whatever it would decide. That holds whether the file was skipped for it or an
+        # answer stored earlier left it undecided. A decided type stays decided (the publisher's own kept note names
+        # it). Plex's marker made for an earlier file counts as the server's own here, though not before detection: the
+        # file was read for its type, and with nothing of ours decided for it, Plex's marker is still the closest there
+        # is.
         undecided = frozenset(t for t in types if decisions[t].status is not DecisionStatus.DECIDED)
         kept_own = (
             undecided & _kept_by_every_destination(ctx, rec, servers, owners, undecided, stale_counts=True)
@@ -4218,7 +4224,8 @@ def _attempt(
         if changed:
             ctx.store.save_decisions(rec.id, decisions, settings_fingerprint=fingerprint)
         if ctx.store.version_rerun(rec.id, DECIDE_RULES) != DECIDE_RULES_VERSION:
-            # Decided under today's rules: only a start after they change lists it to be decided again (``markers.versions``).
+            # Decided under today's rules: only a start after they change lists it to be decided again
+            # (``markers.versions``).
             ctx.store.record_version_reruns([(rec.canonical_path, DECIDE_RULES, DECIDE_RULES_VERSION)])
         if ctx.store.get_intro_chapter_limit(rec.id) != (True, intro_limit):
             ctx.store.set_intro_chapter_limit(rec.id, intro_limit)
@@ -4229,8 +4236,8 @@ def _attempt(
             raise _FileChangedError(path)
         replaced = ctx._replaced_at_start.get(path, existing is not None and not unchanged)
         rows = []
-        # A worker holds a GPU or CPU worker previews need: when this job retries a write Plex's busy database refused, it
-        # waits for that database only briefly (the checking stage, holding no worker, waits as long as a job may).
+        # A worker holds a GPU or CPU worker previews need: when this job retries a write Plex's busy database refused,
+        # it waits for that database only briefly (the checking stage, holding no worker, waits as long as a job may).
         brief_db_wait = local and ctx.may_promise_busy_retry(path)
         for owner in owners:
             # Per-server publish state already tolerates a partial fan-out; a busy Plex DB can hold a write for 120 s
