@@ -46,9 +46,9 @@ from ._helpers import (
     MEDIA_ROOT,
     PATH_OUTSIDE_MEDIA_ROOT,
     SERVER_NOT_FOUND,
-    _ensure_gpu_cache,
     _param_to_bool,
     api_error,
+    ensure_gpu_cache,
     limit_failed_sign_ins,
     limiter,
     note_failed_sign_in,
@@ -1638,7 +1638,7 @@ def _build_idle_workers_from_config():
         logger.opt(exception=True).debug("Could not read worker counts from settings")
         return []
 
-    gpus = {info.get("device"): info for info in _ensure_gpu_cache() if info.get("status") != "failed"}
+    gpus = {info.get("device"): info for info in ensure_gpu_cache() if info.get("status") != "failed"}
 
     # Mirror the dispatcher's _build_worker_statuses() idle-branch contract
     # so the synthesised idle list (used before any pool exists) has the

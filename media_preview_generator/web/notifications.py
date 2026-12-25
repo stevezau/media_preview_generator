@@ -119,10 +119,10 @@ def reset_session() -> None:
 def _vulkan_failures() -> list[tuple[dict[str, Any], Any]]:
     """The detected GPUs that can't use Vulkan, each with its check; empty when none is known to fail."""
     from ..gpu.vulkan_check import get_vulkan_checks
-    from .routes._helpers import _ensure_gpu_cache
+    from .routes._helpers import ensure_gpu_cache
 
     try:
-        gpus = list(_ensure_gpu_cache())
+        gpus = list(ensure_gpu_cache())
         checks = get_vulkan_checks(gpus)
     except Exception as exc:  # the card still shows, with the general text
         logger.debug("Couldn't check why Vulkan is unavailable for the notification: {}", exc)

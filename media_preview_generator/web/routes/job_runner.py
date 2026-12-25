@@ -804,7 +804,7 @@ def _build_selected_gpus(settings, detected: list[dict] | None = None) -> list:
 
     Args:
         settings: SettingsManager instance.
-        detected: GPUs from ``_ensure_gpu_cache()``. Callers holding the settings lock must pass it (taken before
+        detected: GPUs from ``ensure_gpu_cache()``. Callers holding the settings lock must pass it (taken before
             the lock) so detection, which can take seconds, never runs under that lock. When omitted, GPUs are
             detected (or read from the cache) here.
 
@@ -813,9 +813,9 @@ def _build_selected_gpus(settings, detected: list[dict] | None = None) -> list:
 
     """
     if detected is None:
-        from ._helpers import _ensure_gpu_cache
+        from ._helpers import ensure_gpu_cache
 
-        detected = _ensure_gpu_cache()
+        detected = ensure_gpu_cache()
     cached_gpus = detected
 
     gpu_config = settings.gpu_config  # list of per-GPU config dicts
@@ -857,12 +857,12 @@ def fit_pool_to_settings(pool, settings, config=None) -> bool:
         False when the pool couldn't be fitted and keeps the workers it has; the reason is logged as a warning.
     """
     from ...jobs.group_runtime import refresh_worker_groups
-    from ._helpers import _ensure_gpu_cache
+    from ._helpers import ensure_gpu_cache
 
     try:
         detected = None
         # Again when a late GPU check or a rescan ended meanwhile: the older list would undo the workers it added.
-        while detected != (latest := _ensure_gpu_cache()):
+        while detected != (latest := ensure_gpu_cache()):
             detected = latest
             with settings.locked():
                 selected = _build_selected_gpus(settings, detected=detected)

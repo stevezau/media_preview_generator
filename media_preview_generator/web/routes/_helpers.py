@@ -257,7 +257,7 @@ def user_path_within(user_path: str, allowed_root: str) -> str | None:
     return absolute[1:] if absolute.startswith("//") else absolute
 
 
-def _ensure_gpu_cache() -> list[dict]:
+def ensure_gpu_cache() -> list[dict]:
     """Run GPU detection once, cache the result and return it.
 
     Single-flight: while one caller detects, concurrent callers wait for its result instead of running their own.

@@ -211,7 +211,7 @@ def _others_working(rows: list[dict], group_id: str, member_id: str) -> bool:
 
 def worker_group_payload(settings=None) -> dict:
     """Read current policy and activity without exposing private configuration."""
-    from ._helpers import _ensure_gpu_cache
+    from ._helpers import ensure_gpu_cache
     from .api_jobs import _get_shared_worker_pool
 
     settings = settings or get_settings_manager()
@@ -220,7 +220,7 @@ def worker_group_payload(settings=None) -> dict:
         revision = settings.worker_groups_revision
     hardware = [
         {key: entry.get(key) for key in ("device", "name", "type", "status")}
-        for entry in _ensure_gpu_cache()
+        for entry in ensure_gpu_cache()
         if isinstance(entry, dict)
     ]
     devices = {entry["device"] for entry in hardware if entry.get("status") != "failed"}

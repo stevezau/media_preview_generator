@@ -23,7 +23,7 @@ from ..auth import api_token_required, setup_or_auth_required
 from ..jobs import get_job_manager
 from . import api
 from ._helpers import (
-    _ensure_gpu_cache,
+    ensure_gpu_cache,
     gpu_check_error,
     gpu_check_unfinished,
     read_json_object,
@@ -262,7 +262,7 @@ def get_system_status():
     try:
         from .api_vulkan import gpus_with_vulkan
 
-        gpus = gpus_with_vulkan(_ensure_gpu_cache())
+        gpus = gpus_with_vulkan(ensure_gpu_cache())
 
         job_manager = get_job_manager()
         running_job = job_manager.get_running_job()

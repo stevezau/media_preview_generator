@@ -1746,14 +1746,14 @@ def _migrate_to_v19(sm) -> list:
     Returns:
         A note when the flag was removed.
     """
-    from .web.settings_manager import _AUTO_PAUSED_KEY
+    from .web.settings_manager import AUTO_PAUSED_KEY
 
-    if sm.get(_AUTO_PAUSED_KEY) is not True:
+    if sm.get(AUTO_PAUSED_KEY) is not True:
         return []
     has_workers, _warning = validate_processing_thread_totals(sm.get_all())
     if sm.processing_paused and not has_workers:
         return []
-    sm.apply_changes(deletes=[_AUTO_PAUSED_KEY])
+    sm.apply_changes(deletes=[AUTO_PAUSED_KEY])
     return ["v19: removed a no-workers auto-pause flag the settings no longer match"]
 
 
@@ -1781,9 +1781,9 @@ def _migrate_to_v20(sm) -> list:
 def _detect_gpus_for_upgrade(lost: str) -> list[dict] | None:
     """The app's detected GPUs; None, with ``lost`` as a warning, when the check doesn't finish twice."""
     try:
-        from .web.routes._helpers import _ensure_gpu_cache, gpu_check_problem, rescan_gpu_cache
+        from .web.routes._helpers import ensure_gpu_cache, gpu_check_problem, rescan_gpu_cache
 
-        gpus = _ensure_gpu_cache()
+        gpus = ensure_gpu_cache()
         if gpu_check_problem():  # the first try has often read a slow disk by now
             gpus = rescan_gpu_cache()
         problem = gpu_check_problem()

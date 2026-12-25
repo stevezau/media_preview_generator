@@ -3200,19 +3200,19 @@ class TestMigrateToV19:
         # The flag is exactly "paused and no workers": one restored from an older settings.json.bak next to a pause
         # that isn't (or no pause at all) would resume the user's own pause on the next save.
         from media_preview_generator.upgrade import _migrate_to_v19
-        from media_preview_generator.web.settings_manager import _AUTO_PAUSED_KEY
+        from media_preview_generator.web.settings_manager import AUTO_PAUSED_KEY
 
-        settings_manager.apply_changes(updates={**updates, _AUTO_PAUSED_KEY: True})
+        settings_manager.apply_changes(updates={**updates, AUTO_PAUSED_KEY: True})
 
         notes = _migrate_to_v19(settings_manager)
 
-        assert settings_manager.get(_AUTO_PAUSED_KEY) is None, reason
+        assert settings_manager.get(AUTO_PAUSED_KEY) is None, reason
         assert settings_manager.processing_paused is updates["processing_paused"]
         assert notes == ["v19: removed a no-workers auto-pause flag the settings no longer match"]
 
     def test_the_schema_step_runs_once(self, settings_manager):
         from media_preview_generator.upgrade import _migrate_schema
-        from media_preview_generator.web.settings_manager import _AUTO_PAUSED_KEY
+        from media_preview_generator.web.settings_manager import AUTO_PAUSED_KEY
 
         settings_manager.apply_changes(
             updates={
@@ -3230,7 +3230,7 @@ class TestMigrateToV19:
         # An ambiguous pause stays manual through the full upgrade chain.
         settings_manager.processing_paused = True
         _migrate_schema(settings_manager)
-        assert settings_manager.get(_AUTO_PAUSED_KEY) is None
+        assert settings_manager.get(AUTO_PAUSED_KEY) is None
 
 
 class TestMigrateToV23:

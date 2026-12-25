@@ -21,7 +21,7 @@ from ..utils import atomic_write_bytes, get_config_dir
 from .state_files import check_shape, newest_readable_backup, read_state_file
 
 # Present (True) only while processing is paused because a settings save left no workers.
-_AUTO_PAUSED_KEY = "processing_auto_paused"
+AUTO_PAUSED_KEY = "processing_auto_paused"
 
 # Who can pause all processing (``processing_pause_reasons``), by the name the app shows for it.
 _PAUSE_NAMES = {"manual": "Pause all", "quiet_hours": "Pause schedule"}
@@ -727,12 +727,12 @@ class SettingsManager:
             if (
                 self.get("processing_pause_reasons") == new_reasons
                 and self.get("processing_paused") == bool(reasons)
-                and _AUTO_PAUSED_KEY not in self.get_all()
+                and AUTO_PAUSED_KEY not in self.get_all()
             ):
                 return False
             self.apply_changes(
                 updates={"processing_pause_reasons": new_reasons, "processing_paused": bool(reasons)},
-                deletes=[_AUTO_PAUSED_KEY],
+                deletes=[AUTO_PAUSED_KEY],
             )
             changed = previous != bool(reasons)
             if changed or reasons:
@@ -745,7 +745,7 @@ class SettingsManager:
     @property
     def processing_auto_paused(self) -> bool:
         """True while the pause is the one a settings save made because no workers were configured."""
-        return bool(self.get(_AUTO_PAUSED_KEY, False))
+        return bool(self.get(AUTO_PAUSED_KEY, False))
 
     @property
     def dismissed_notifications(self) -> list[str]:

@@ -2150,7 +2150,7 @@ class TestGetVulkanInfoAPI:
         from media_preview_generator.web.routes._helpers import _gpu_cache
 
         # Force-populate the shared GPU cache with an empty list so
-        # _ensure_gpu_cache() inside _get_vulkan_info() skips real
+        # ensure_gpu_cache() inside _get_vulkan_info() skips real
         # hardware detection.  Individual tests override this via
         # _set_gpus() to exercise specific branches.
         _gpu_cache["result"] = []

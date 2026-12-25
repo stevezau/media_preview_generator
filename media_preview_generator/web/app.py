@@ -242,9 +242,9 @@ def _prewarm_caches() -> None:
 
     def _warm_gpu() -> None:
         try:
-            from .routes._helpers import _ensure_gpu_cache
+            from .routes._helpers import ensure_gpu_cache
 
-            gpus = _ensure_gpu_cache()
+            gpus = ensure_gpu_cache()
             logger.debug("GPU cache pre-warmed")
             from ..gpu.vulkan_check import log_vulkan_warnings
 
