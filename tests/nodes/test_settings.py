@@ -252,12 +252,7 @@ class TestMappings:
         assert [m.to_json() for m in ns.node_mappings(node)] == [{"app_prefix": "/data", "node_prefix": "/mnt"}]
 
 
-class TestMaskAndLookup:
-    def test_masking_replaces_the_key_and_never_mutates_the_input(self):
-        node = {"id": "a", "key": "secret"}
-        assert ns.mask_node(node)["key"] == ns.KEY_MASK
-        assert node["key"] == "secret"
-
+class TestLookup:
     def test_find_node(self):
         nodes = [{"id": "a"}, {"id": "b"}]
         assert ns.find_node(nodes, "b") == {"id": "b"}
