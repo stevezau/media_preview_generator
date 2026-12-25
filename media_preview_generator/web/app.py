@@ -295,9 +295,10 @@ def _start_plex_webhook_secret_move() -> None:
         from .settings_manager import get_settings_manager
 
         wait = _PLEX_WEBHOOK_RETRY_S
+        attempted: set[str] = set()
         while True:
             try:
-                if _plex_webhooks_use_the_secret(get_settings_manager()):
+                if _plex_webhooks_use_the_secret(get_settings_manager(), attempted):
                     return
             except Exception:
                 logger.exception("Couldn't check the Plex webhooks registered on plex.tv")
@@ -307,11 +308,13 @@ def _start_plex_webhook_secret_move() -> None:
     threading.Thread(target=_move, name="plex-webhook-secret", daemon=True).start()
 
 
-def _plex_webhooks_use_the_secret(settings: Any) -> bool:
+def _plex_webhooks_use_the_secret(settings: Any, attempted: set[str] | None = None) -> bool:
     """Re-register the Plex webhooks plex.tv lists with a token other than the webhook secret.
 
     Args:
         settings: The settings manager.
+        attempted: The entries this start has already tried to replace; added to here. One that plex.tv still lists next
+            to its replacement is one it wouldn't delete, and is left for the next start.
 
     Returns:
         True when there is nothing left to do. False when plex.tv didn't answer, or a webhook was just re-registered
@@ -327,7 +330,8 @@ def _plex_webhooks_use_the_secret(settings: Any) -> bool:
     from .routes.api_settings import reregister_plex_webhooks_after_secret_rotation
 
     secret = (settings.get("webhook_secret") or "").strip()
-    outdated = False
+    attempted = set() if attempted is None else attempted
+    outdated: set[str] = set()
     for entry in settings.get("media_servers") or []:
         if not isinstance(entry, dict) or (entry.get("type") or "").lower() != "plex":
             continue
@@ -347,11 +351,16 @@ def _plex_webhooks_use_the_secret(settings: Any) -> bool:
         # The stored URL itself (servers upgraded from a shared one store the same) and this server's older entries.
         older = pwh.app_webhooks(listed, [url], keep=other_webhook_urls(entry))
         own = [w for w in listed if pwh.base_url(w) in (target, pwh.base_url(url)) or w in older]
-        moves = [w for w in own if not pwh.is_incoming(w)] + pwh.incoming_entries(listed, [url])
-        outdated = outdated or any(not pwh.has_token(webhook, secret) for webhook in moves)
+        moves = [(w, target) for w in own if not pwh.is_incoming(w)]
+        moves += [(w, pwh.base_url(w)) for w in pwh.incoming_entries(listed, [url])]
+        for webhook, moved_to in moves:
+            replaced = any(pwh.base_url(w) == moved_to and pwh.has_token(w, secret) for w in listed)
+            if not pwh.has_token(webhook, secret) and not (webhook in attempted and replaced):
+                outdated.add(webhook)
     if not outdated:
         return True
     reregister_plex_webhooks_after_secret_rotation(settings)
+    attempted |= outdated
     return False
 
 

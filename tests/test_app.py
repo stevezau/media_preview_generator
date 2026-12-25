@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
+from plexapi.exceptions import BadRequest
 
 from media_preview_generator.web import app as _app_module
 from media_preview_generator.web.app import (
@@ -961,9 +962,10 @@ class TestPlexWebhooksMoveToTheSecret:
     @staticmethod
     def _start(settings, account):
         """Run the rounds of one start against a fake plex.tv account, up to the one that stops."""
+        attempted: set[str] = set()
         with patch("plexapi.myplex.MyPlexAccount", return_value=account):
             for _ in range(5):
-                if _app_module._plex_webhooks_use_the_secret(settings):
+                if _app_module._plex_webhooks_use_the_secret(settings, attempted):
                     return
         pytest.fail(f"still trying after 5 rounds: {account.urls}")
 
@@ -1012,3 +1014,19 @@ class TestPlexWebhooksMoveToTheSecret:
 
         assert account.urls == [f"{self.URL}?token={settings.get('webhook_secret')}"]
         assert settings.get("media_servers")[0]["output"]["webhook_public_url"] == self.URL
+
+    @pytest.mark.parametrize("path", ["server/plex-1", "incoming"])
+    def test_a_delete_plex_tv_keeps_refusing_is_tried_once_a_start(self, settings, path):
+        settings.set("webhook_secret", "the-secret")
+        old = f"{self.HOST}/api/webhooks/{path}?token=access"
+        account = self._account(old)
+        account.errors["delete"] = BadRequest("(503) service_unavailable; u")
+        deletes = []
+        delete = account.deleteWebhook
+        account.deleteWebhook = lambda url: (deletes.append(url), delete(url))
+
+        self._start(settings, account)
+        assert (len(account.added), deletes) == (1, [old])
+
+        self._start(settings, account)
+        assert (len(account.added), deletes) == (1, [old, old])
