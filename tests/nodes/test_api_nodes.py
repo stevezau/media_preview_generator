@@ -83,7 +83,7 @@ class FakeNode:
         return self.info_answer
 
     def rescan_gpus(self):
-        return {"gpus": [GPU]}
+        return {"ok": True, "worker": {"gpus": [GPU], "gpu_error": None}}
 
     def access_check(self, mappings, files):
         self.access_requests.append((mappings, files))
