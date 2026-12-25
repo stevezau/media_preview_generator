@@ -1407,3 +1407,200 @@ def test_a_webhook_path_cannot_climb_out_of_a_library(client, auth_headers, sent
     assert [p for p in stored if p.startswith("/media/movies")] == []
     queued = [p for batch in wh._pending_batches.values() for p in batch.get("file_paths") or []]
     assert set(stored + queued) <= {opened}
+
+
+def _post(client, auth_headers, url, body):
+    return client.post(url, headers={**auth_headers, "Content-Type": "application/json"}, data=json.dumps(body))
+
+
+def _queued_jobs():
+    return [job.config for job in get_job_manager().get_all_jobs() if job.config.get("webhook_paths")]
+
+
+_ARR_URLS = ["/api/webhooks/incoming", "/api/webhooks/server/emby-1"]
+
+
+@pytest.mark.parametrize("url", _ARR_URLS)
+class TestSonarrAndRadarrOnTheRouterUrls:
+    """The universal and per-server URLs read a Sonarr/Radarr payload as /sonarr and /radarr do."""
+
+    @pytest.fixture(autouse=True)
+    def _emby(self, client, webhook_token):
+        _seed_servers([_server("emby-1", "emby", "Emby", "a", "/data")])
+
+    @pytest.mark.parametrize(
+        "event",
+        [
+            {"eventType": "EpisodeFileDelete", "series": {"title": "S"}, "episodeFile": {"path": "/data/tv/a.mkv"}},
+            {"eventType": "MovieFileDelete", "movie": {"title": "M"}, "movieFile": {"path": "/data/m/a.mkv"}},
+            {"eventType": "Grab", "series": {"title": "S"}, "episodes": [{}]},
+        ],
+        ids=["episode-delete", "movie-delete", "grab"],
+    )
+    def test_an_event_that_imports_nothing_queues_nothing(self, client, auth_headers, url, event):
+        response = _post(client, auth_headers, url, event)
+
+        assert response.status_code == 202
+        assert response.get_json()["reason"] == f"Ignored event: {event['eventType']}"
+        assert _queued_jobs() == []
+        assert list(wh._webhook_history)[-1]["status"] == "ignored"
+
+    def test_import_complete_queues_each_file_the_per_file_events_did_not(self, client, auth_headers, url):
+        series = {"title": "Show", "path": "/data/tv/Show"}
+        one = {"eventType": "Download", "series": series, "downloadId": "d1", "episodeFile": {"relativePath": "1.mkv"}}
+        complete = {
+            "eventType": "Download",
+            "series": series,
+            "downloadId": "d1",
+            "episodeFiles": [{"relativePath": "1.mkv"}, {"path": "/data/tv/Show/2.mkv"}],
+        }
+
+        _post(client, auth_headers, url, one)
+        response = _post(client, auth_headers, url, complete)
+
+        assert response.get_json()["status"] == "queued"
+        assert sorted(job["webhook_paths"][0] for job in _queued_jobs()) == [
+            "/data/tv/Show/1.mkv",
+            "/data/tv/Show/2.mkv",
+        ]
+
+    def test_import_complete_alone_answers_for_every_file(self, client, auth_headers, url):
+        body = {
+            "eventType": "Download",
+            "series": {"title": "Show"},
+            "episodeFiles": [{"path": "/data/tv/1.mkv"}, {"path": "/data/tv/2.mkv"}],
+        }
+
+        answer = _post(client, auth_headers, url, body).get_json()
+
+        assert (answer["status"], answer["file_count"]) == ("queued", 2)
+        assert [job["canonical_path"] for job in answer["jobs"]] == ["/data/tv/1.mkv", "/data/tv/2.mkv"]
+
+    def test_an_upgrade_passes_the_replaced_file_on_for_cleanup(self, client, auth_headers, url):
+        body = {
+            "eventType": "Download",
+            "movie": {"title": "Movie (2020)", "folderPath": "/data/m"},
+            "movieFile": {"relativePath": "new.mkv"},
+            "deletedFiles": [{"relativePath": "old.mkv"}],
+        }
+
+        _post(client, auth_headers, url, body)
+
+        [job] = _queued_jobs()
+        assert job["webhook_paths"] == ["/data/m/new.mkv"]
+        assert job["webhook_deleted_paths"] == ["/data/m/old.mkv"]
+        assert get_job_manager().get_all_jobs()[0].library_name == "Movie (2020)"
+
+
+def _plex_new(rating_key, item_type, uuid="mid-a"):
+    metadata = {"ratingKey": rating_key, "type": item_type, "title": "T"}
+    return {"payload": json.dumps({"event": "library.new", "Server": {"uuid": uuid}, "Metadata": metadata})}
+
+
+@pytest.mark.parametrize("url", ["/api/webhooks/incoming", "/api/webhooks/server/plex-1"])
+class TestPlexOnTheRouterUrls:
+    @pytest.fixture(autouse=True)
+    def _plex(self, client, webhook_token):
+        _seed_servers([_server("plex-1", "plex", "Plex", "a", "/data", server_identity="mid-a")])
+
+    @pytest.mark.parametrize("item_type", ["show", "season"])
+    def test_a_whole_show_or_season_is_one_job_of_its_episodes(self, client, auth_headers, url, item_type):
+        episodes = [("101", "/data/tv/1.mkv"), ("102", "/data/tv/2.mkv"), ("102", "/data/tv/2 4k.mkv")]
+
+        with patch(
+            "media_preview_generator.web.webhook_router._resolve_plex_files_from_rating_key",
+            return_value=(episodes, "Show"),
+        ) as resolve:
+            response = client.post(url, headers=auth_headers, data=_plex_new("9", item_type))
+
+        assert response.get_json()["status"] == "queued"
+        resolve.assert_called_once_with("9", server_id="plex-1")
+        [job] = _queued_jobs()
+        assert job["webhook_paths"] == [path for _key, path in episodes]
+        assert job["webhook_item_id_hints"] == {path: {"plex-1": key} for key, path in episodes}
+
+    def test_an_item_from_another_plex_server_is_ignored(self, client, auth_headers, url):
+        with patch("media_preview_generator.servers.plex.PlexServer.resolve_item_to_remote_paths") as resolve:
+            response = client.post(url, headers=auth_headers, data=_plex_new("9", "movie", uuid="mid-friend"))
+
+        assert response.status_code == 202
+        assert response.get_json()["reason"] == "sent by another Plex server"
+        resolve.assert_not_called()
+        assert _queued_jobs() == []
+
+
+class TestDeliveriesThatQueueNothing:
+    """Every ignored delivery is logged and listed in the webhook history, on both URLs."""
+
+    @pytest.fixture(autouse=True)
+    def _emby(self, client, webhook_token):
+        _seed_servers([_server("emby-1", "emby", "Emby", "a", "/data", server_identity="emby-own-id")])
+
+    @pytest.mark.parametrize("url", _ARR_URLS)
+    @pytest.mark.parametrize(
+        ("body", "status_code", "history"),
+        [
+            ({"random": 1}, 400, "ignored"),
+            ({"eventType": "Test"}, 202, "test"),
+            ({"Event": "library.new", "Server": {"Id": "emby-own-id"}, "Item": {}}, 202, "ignored_no_path"),
+        ],
+        ids=["unknown-body", "bare-test", "no-item-id"],
+    )
+    def test_is_answered_and_listed(self, client, auth_headers, url, body, status_code, history):
+        response = _post(client, auth_headers, url, body)
+
+        assert response.status_code == status_code
+        assert list(wh._webhook_history)[-1]["status"] == history
+        if status_code >= 400:
+            assert response.get_json()["error"]
+
+    @pytest.mark.parametrize("url", _ARR_URLS)
+    def test_playback_is_left_out_of_the_history(self, client, auth_headers, url):
+        wh._webhook_history.clear()
+
+        _post(client, auth_headers, url, {"Event": "playback.start", "Server": {"Id": "emby-own-id"}})
+
+        assert list(wh._webhook_history) == []
+
+    def test_embys_test_on_the_universal_url_marks_its_server_as_working(self, client, auth_headers):
+        wh._server_contact.clear()
+
+        _post(
+            client,
+            auth_headers,
+            "/api/webhooks/incoming",
+            {"Event": "system.webhooktest", "Server": {"Id": "emby-own-id"}},
+        )
+
+        assert wh.get_server_contact("emby-1")["accepted"]["detail"] == "test ping"
+
+    def test_a_repeated_delivery_is_listed_as_a_duplicate(self, client, auth_headers):
+        body = {"path": "/data/tv/a.mkv"}
+        _post(client, auth_headers, "/api/webhooks/incoming", body)
+        _post(client, auth_headers, "/api/webhooks/incoming", body)
+
+        assert list(wh._webhook_history)[-1]["status"] == "deduped"
+
+
+@pytest.mark.parametrize(
+    ("results", "status"),
+    [
+        (["", ""], "ignored"),
+        ([None, None], "ignored_duplicate"),
+        (["", None], "ignored"),
+        ([None, "job-12345678"], "queued"),
+    ],
+    ids=["all-off", "all-duplicates", "off-and-duplicate", "one-queued"],
+)
+def test_the_answer_for_several_versions_sums_up_their_results(client, auth_headers, monkeypatch, results, status):
+    _seed_servers([_server("jelly-1", "jellyfin", "Jellyfin", "a", "/data", server_identity="jelly-own-id")])
+    monkeypatch.setattr(
+        "media_preview_generator.servers.jellyfin.JellyfinServer.resolve_item_to_remote_paths",
+        lambda self, item_id: [("v1", "/data/a.mkv"), ("v2", "/data/b.mkv")],
+    )
+    body = {"NotificationType": "ItemAdded", "ItemId": "v1", "ItemType": "Movie", "ServerId": "jelly-own-id"}
+
+    with patch("media_preview_generator.web.webhook_router.create_vendor_webhook_job", side_effect=results):
+        answer = _post(client, auth_headers, "/api/webhooks/incoming", body).get_json()
+
+    assert answer["status"] == status

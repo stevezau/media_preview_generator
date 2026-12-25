@@ -12,6 +12,7 @@ import re
 import threading
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
@@ -428,15 +429,15 @@ def _why_no_job(path: str, pin: str | None) -> str:
 
 def _queue_webhook_jobs(
     source: str,
-    path: str,
+    paths: list[str],
     pin: str | None,
     delay: int,
     item_id_hints: dict[str, dict[str, str]] | None = None,
 ) -> list[str]:
-    """Queue the webhook's Intro & Credits and loudness jobs, each only where that feature is on for the file."""
+    """Queue the webhook's Intro & Credits and loudness jobs, each only where that feature is on for the files."""
     from ..markers.triggers import submit_webhook_jobs
 
-    return submit_webhook_jobs(paths=[path], source=source, pin=pin, item_id_hints=item_id_hints, delay_s=delay)
+    return submit_webhook_jobs(paths=paths, source=source, pin=pin, item_id_hints=item_id_hints, delay_s=delay)
 
 
 def _as_dict(value: object) -> dict:
@@ -522,8 +523,10 @@ def create_vendor_webhook_job(
     regenerate: bool = False,
     title: str | None = None,
     delay: int | None = None,
+    deleted_paths: list[str] | None = None,
+    extra_files: list[tuple[str, dict[str, str]]] | None = None,
 ) -> str | None:
-    """Create a single-file Job for a Plex/Emby/Jellyfin vendor webhook.
+    """Create a Job for a webhook that arrived on the universal or per-server URL.
 
     Replaces the old inline-dispatch path in ``webhook_router``: every
     webhook now lands as a Job in the UI so users can see what fired,
@@ -533,17 +536,17 @@ def create_vendor_webhook_job(
     resolution (the vendor payload already named the item).
 
     De-duplicates against ``_recent_dispatches`` keyed by
-    ``(source, server_id, canonical_path)``. Plex repeats ``library.new``
+    ``(source, server_id, path)``. Plex repeats ``library.new``
     after metadata refreshes — without dedup we'd spawn two-to-four
     identical jobs per imported file. Returns the new job's id, or
-    ``None`` when the dispatch was skipped as a recent duplicate.
+    ``None`` when every file was skipped as a recent duplicate.
 
-    When Previews is off for the file's library, no preview job is made: the
+    When Previews is off for every file's library, no preview job is made: the
     Intro & Credits and loudness jobs are queued on their own, and the first
     of their ids is returned ("" when those are off too).
 
     Args:
-        source: Vendor identifier (``"plex"``, ``"emby"``, ``"jellyfin"``).
+        source: Sender identifier (``"plex"``, ``"emby"``, ``"jellyfin"``, ``"sonarr"``...).
             Surfaces in the Jobs UI as the "source" chip.
         canonical_path: Local-disk path the workers will operate on.
         item_id_by_server: Optional ``{server_id: item_id}`` hint that
@@ -556,54 +559,66 @@ def create_vendor_webhook_job(
         regenerate: Force a fresh extraction even if the .meta journal
             says the source is unchanged.
         title: Optional human-readable title (e.g. show + episode) for
-            the Jobs UI. Falls back to the file basename.
+            the Jobs UI. Falls back to the first file's basename.
         delay: Initial wait in seconds; defaults to the global webhook delay.
+        deleted_paths: Files an upgrade replaced, whose previews the job cleans up.
+        extra_files: Further ``(path, item_id_by_server)`` pairs for the same job, such as the other episodes of a
+            show Plex announced as a whole.
     """
     safe_source = str(source or "vendor").strip().lower() or "vendor"
-    canonical_path = _normalise_path(canonical_path)
-    if not canonical_path:
+    files: dict[str, dict[str, str]] = {}
+    for raw_path, raw_hints in [(canonical_path, item_id_by_server), *(extra_files or [])]:
+        path = _normalise_path(raw_path)
+        if path:
+            files.setdefault(path, {str(sid): str(item) for sid, item in (raw_hints or {}).items() if sid and item})
+    if not files:
         return None
 
+    b_sid, b_sname, b_stype = _resolve_webhook_server_context(server_id)
+    server_labels = {"server_id": b_sid, "server_name": b_sname, "server_type": b_stype}
     with _pending_lock:
-        age_sec = _check_and_record_dedup(safe_source, server_id, canonical_path)
-    if age_sec is not None:
-        logger.info(
-            "Webhook from {}: dropping duplicate dispatch for '{}' (last seen {}s ago: Plex commonly "
-            "repeats library.new after a metadata refresh; the first webhook already created the job).",
-            safe_source,
-            os.path.basename(canonical_path),
-            age_sec,
+        ages = {path: _check_and_record_dedup(safe_source, server_id, path) for path in files}
+    for path, age_sec in ages.items():
+        if age_sec is not None:
+            logger.info(
+                "Webhook from {}: dropping duplicate dispatch for '{}' (last seen {}s ago: Plex commonly "
+                "repeats library.new after a metadata refresh; the first webhook already created the job).",
+                safe_source,
+                os.path.basename(path),
+                age_sec,
+            )
+    fresh = [path for path, age_sec in ages.items() if age_sec is None]
+    if not fresh:
+        _add_history_entry(
+            safe_source, "Webhook", title or os.path.basename(next(iter(files))), "deduped", **server_labels
         )
         return None
 
     try:
-        basename = os.path.basename(canonical_path)
-        # Vendor-webhook callers (Plex/Emby/Jellyfin via /webhook/incoming)
-        # don't pass a payload-derived title, so fall back to a basename-
-        # parsed clean title — keeps the Job-Queue Library column readable
-        # and consistent with Sonarr/Radarr rows that already get
-        # "Show SxxEyy" / "Movie (Year)" from their structured payload.
-        library_display = (title or "").strip() or _clean_title_from_basename(basename)
-
-        b_sid, b_sname, b_stype = _resolve_webhook_server_context(server_id)
+        # Where the previews would publish (``jobs.worker.resolve_per_item_pin``): the URL's pin, else an Emby or
+        # Jellyfin sender alone, else every server.
+        previews_pin = server_id_filter or (b_sid if b_stype not in (None, "plex") else None)
+        wanted = [path for path in fresh if _previews_wanted(path, previews_pin)]
+        first = (wanted or fresh)[0]
+        basenames = [os.path.basename(path) for path in wanted or fresh]
+        # Vendor-webhook callers (Plex/Emby/Jellyfin) don't always pass a payload-derived title, so fall back to a
+        # basename-parsed clean title — keeps the Job-Queue Library column readable and consistent with
+        # Sonarr/Radarr rows that already get "Show SxxEyy" / "Movie (Year)" from their structured payload.
+        library_display = (title or "").strip() or _clean_title_from_basename(os.path.basename(first))
 
         settings = get_settings_manager()
         retry_count, retry_delay = retry_policy(settings)
         delay = _effective_webhook_delay(delay)
-        clean_hints = {str(sid): str(item_id) for sid, item_id in (item_id_by_server or {}).items() if sid and item_id}
-        hints = {canonical_path: clean_hints} if clean_hints else None
+        hints = {path: files[path] for path in fresh if files[path]} or None
 
-        # Where the previews would publish (``jobs.worker.resolve_per_item_pin``): the URL's pin, else an Emby or
-        # Jellyfin sender alone, else every server.
-        previews_pin = server_id_filter or (b_sid if b_stype not in (None, "plex") else None)
-        if not _previews_wanted(canonical_path, previews_pin):
-            queued = _queue_webhook_jobs(safe_source, canonical_path, server_id_filter, delay, hints)
+        if not wanted:
+            queued = _queue_webhook_jobs(safe_source, fresh, server_id_filter, delay, hints)
             if not queued:
                 logger.info(
                     "Webhook from {}: '{}' ignored: {}",
                     safe_source,
                     library_display,
-                    _why_no_job(canonical_path, previews_pin),
+                    _why_no_job(first, previews_pin),
                 )
             _add_history_entry(
                 safe_source,
@@ -611,15 +626,13 @@ def create_vendor_webhook_job(
                 library_display,
                 "queued" if queued else "ignored",
                 job_id=queued[0] if queued else None,
-                server_id=b_sid,
-                server_name=b_sname,
-                server_type=b_stype,
+                **server_labels,
             )
             return queued[0] if queued else ""
 
         overrides: dict[str, object] = {
             "sort_by": "newest",
-            "webhook_paths": [canonical_path],
+            "webhook_paths": wanted,
             "webhook_retry_count": retry_count,
             "webhook_retry_delay": retry_delay,
             # Source pill (sonarr/radarr/sportarr/plex/emby/jellyfin/...)
@@ -633,13 +646,15 @@ def create_vendor_webhook_job(
         if hints:
             # {path: {server_id: item_id}} lets the orchestrator short-circuit Plex resolution and pass hints through.
             overrides["webhook_item_id_hints"] = hints
+        if deleted_paths:
+            overrides["webhook_deleted_paths"] = _dedupe_normalised_paths(deleted_paths)
         if server_id_filter:
             overrides["server_id"] = server_id_filter
         if regenerate:
             overrides["force_generate"] = True
 
         # Save the complete executable config before the job is visible to recovery.
-        # Vendor jobs retain their item hints and one-job-per-version response shape;
+        # These jobs retain their item hints and one-job-per-version response shape;
         # they do not join the path-only source batches used by dedicated routes.
         with _pending_lock:
             fire_at = datetime.now(UTC).timestamp() + delay
@@ -647,41 +662,38 @@ def create_vendor_webhook_job(
                 library_name=library_display,
                 config={
                     **overrides,
-                    "path_count": 1,
-                    "webhook_basenames": [basename],
+                    "path_count": len(wanted),
+                    "webhook_basenames": basenames[:_HISTORY_FILES_PREVIEW_CAP],
                     "webhook_debounce_pending": True,
                     "webhook_delay_mode": "vendor",
                     "webhook_fire_at": datetime.fromtimestamp(fire_at, tz=UTC).isoformat(),
                     "webhook_server_id": server_id,
                 },
-                server_id=b_sid,
-                server_name=b_sname,
-                server_type=b_stype,
                 priority=incoming_job_priority(),
+                **server_labels,
             )
             ensure_pending_webhook(job.id)
     except Exception:
         with _pending_lock:
-            _forget_dispatch(safe_source, server_id, canonical_path)
+            for path in fresh:
+                _forget_dispatch(safe_source, server_id, path)
         raise
-    _queue_webhook_jobs(safe_source, canonical_path, server_id_filter, delay, hints)
+    _queue_webhook_jobs(safe_source, fresh, server_id_filter, delay, hints)
     _add_history_entry(
         safe_source,
         "Webhook",
-        title or basename,
+        title or basenames[0],
         "queued",
         job_id=job.id,
-        path_count=1,
-        files_preview=[basename],
-        server_id=b_sid,
-        server_name=b_sname,
-        server_type=b_stype,
+        path_count=len(wanted),
+        files_preview=basenames,
+        **server_labels,
     )
     logger.info(
         "Webhook from {}: created job {} for '{}'{}: processing in {}s",
         safe_source,
         job.id[:8],
-        basename,
+        basenames[0] if len(wanted) == 1 else f"{len(wanted)} files of {library_display}",
         f" (pinned to {b_sname or server_id_filter})" if server_id_filter else "",
         delay,
     )
@@ -851,6 +863,107 @@ def _extract_sonarr_import_complete_paths(payload: dict) -> list[str]:
         Unique normalised paths; empty when the payload has no usable ``episodeFiles``.
     """
     return _sonarr_file_list_paths(payload, "episodeFiles")
+
+
+@dataclass(frozen=True)
+class ArrEvent:
+    """What a Radarr or Sonarr-compatible webhook says, however its URL goes on to schedule it.
+
+    Attributes:
+        event_type: The payload's ``eventType``.
+        about_new_file: Whether the event announces an imported file; no other event queues anything.
+        title: The movie, or the series plus episode codes ("Unknown" when the payload names neither).
+        titled: Whether ``title`` came from the payload.
+        paths: The imported files, normalised.
+        deleted_paths: The files an upgrade replaced.
+        download_id: Sonarr's ``downloadId``, which ties an Import Complete to its per-file events.
+        import_complete: Whether this is Sonarr's "Import Complete" summary of several files.
+    """
+
+    event_type: str
+    about_new_file: bool
+    title: str = "Unknown"
+    titled: bool = False
+    paths: list[str] = field(default_factory=list)
+    deleted_paths: list[str] = field(default_factory=list)
+    download_id: str = ""
+    import_complete: bool = False
+
+
+def _read_radarr_event(data: dict) -> ArrEvent:
+    """Read a Radarr webhook payload."""
+    event_type = str(data.get("eventType", "")).strip()
+    if event_type != "Download":
+        return ArrEvent(event_type, about_new_file=False)
+    title = str(_as_dict(data.get("movie")).get("title", "")).strip()
+    return ArrEvent(
+        event_type,
+        about_new_file=True,
+        title=title or "Unknown",
+        titled=bool(title),
+        paths=_dedupe_normalised_paths([_extract_radarr_file_path(data)]),
+        deleted_paths=_extract_radarr_deleted_paths(data),
+    )
+
+
+def _read_sonarr_event(data: dict) -> ArrEvent:
+    """Read a Sonarr or Sportarr webhook payload."""
+    event_type = str(data.get("eventType", "")).strip()
+    if event_type not in ("Download", "OnDownload"):
+        return ArrEvent(event_type, about_new_file=False)
+    # Sportarr uses eventTitle / instanceName instead of series.title
+    series_title = next(
+        (
+            text
+            for value in (_as_dict(data.get("series")).get("title"), data.get("eventTitle"), data.get("instanceName"))
+            if (text := str(value or "").strip())
+        ),
+        "",
+    )
+    paths = _dedupe_normalised_paths([_extract_sonarr_file_path(data)])
+    import_complete = False
+    if not paths:
+        paths = _extract_sonarr_import_complete_paths(data)
+        import_complete = bool(paths)
+    return ArrEvent(
+        event_type,
+        about_new_file=True,
+        title=_format_sonarr_episode_title(series_title or "Unknown", data.get("episodes")),
+        titled=bool(series_title),
+        paths=paths,
+        deleted_paths=_extract_sonarr_deleted_paths(data),
+        download_id=str(data.get("downloadId") or "").strip(),
+        import_complete=import_complete,
+    )
+
+
+def _new_import_paths(source: str, server_id: str | None, event: ArrEvent) -> list[str]:
+    """The files of a Sonarr event that still need a job, noting the ones a per-file event reports.
+
+    With "On File Import" on too, Sonarr sends one event per file and then the "Import Complete" summary. A summary's
+    file is already covered when a per-file event of the same download reported it in the last few hours (a slow
+    season pack reports its first files long before the summary), or when it was dispatched within the dedup window.
+
+    Args:
+        source: ``"sonarr"`` or ``"sportarr"``.
+        server_id: The server the webhook URL names, if any.
+        event: The event as read from the payload.
+
+    Returns:
+        The paths to schedule; for a per-file event, all of its paths.
+    """
+    with _pending_lock:
+        if not event.import_complete:
+            if event.download_id:
+                for path in event.paths:
+                    _remember_import_file_event(source, server_id, event.download_id, path)
+            return event.paths
+        return [
+            path
+            for path in event.paths
+            if not _was_recently_dispatched(source, server_id, path)
+            and not (event.download_id and _reported_by_import_file_event(source, server_id, event.download_id, path))
+        ]
 
 
 _EP_CODE_RE = re.compile(r"\b[Ss](\d{1,3})[Ee](\d{1,3})\b")
@@ -1156,7 +1269,7 @@ def _schedule_webhook_job(
             )
             _add_history_entry(safe_source, "Download", safe_title, "deduped")
             return False
-        if _queue_webhook_jobs(safe_source, normalized_path, b_sid, delay):
+        if _queue_webhook_jobs(safe_source, [normalized_path], b_sid, delay):
             return True
         logger.info("Webhook from {}: '{}' ignored: {}", safe_source, safe_title, _why_no_job(normalized_path, b_sid))
         _add_history_entry(safe_source, "Download", safe_title, "ignored")
@@ -1355,7 +1468,7 @@ def _schedule_webhook_job(
     # season-pack get their own head start).
     if early_scan and early_scan_job_id is not None:
         _kick_early_scan(normalized_path, server_id, early_scan_job_id)
-    _queue_webhook_jobs(safe_source, normalized_path, b_sid, round(wait_s))
+    _queue_webhook_jobs(safe_source, [normalized_path], b_sid, round(wait_s))
 
     logger.info(
         "Webhook: {} imported '{}': scheduling job with {} path(s) in {}s",
@@ -1669,29 +1782,27 @@ def radarr_webhook():
         logger.info("Webhook: Radarr event '{}' ignored (webhooks disabled)", event_type)
         return jsonify({"success": True, "message": "Webhooks disabled"})
 
-    if event_type != "Download":
+    event = _read_radarr_event(data)
+    if not event.about_new_file:
         _add_history_entry("radarr", event_type, "", "ignored")
         logger.info("Webhook: Radarr event '{}' ignored", event_type)
         return jsonify({"success": True, "message": f"Ignored event: {event_type}"})
 
-    movie = _as_dict(data.get("movie"))
-    movie_title = str(movie.get("title", "Unknown")).strip() or "Unknown"
-    movie_file_path = _extract_radarr_file_path(data)
-    deleted_paths = _extract_radarr_deleted_paths(data)
+    movie_file_path = next(iter(event.paths), "")
 
     server_id = (request.args.get("server_id") or "").strip() or None
     kwargs = _webhook_job_kwargs(server_id)
-    if deleted_paths:
-        kwargs["deleted_paths"] = deleted_paths
-    if not _schedule_webhook_job("radarr", movie_title, movie_file_path, **kwargs):
-        if not (movie_file_path or "").strip():
-            return _ignore_no_path_response("radarr", "Radarr", movie_title, data)
-        return _not_queued_response(movie_title)
+    if event.deleted_paths:
+        kwargs["deleted_paths"] = event.deleted_paths
+    if not _schedule_webhook_job("radarr", event.title, movie_file_path, **kwargs):
+        if not movie_file_path:
+            return _ignore_no_path_response("radarr", "Radarr", event.title, data)
+        return _not_queued_response(event.title)
 
-    _add_history_entry("radarr", "Download", movie_title, "queued")
+    _add_history_entry("radarr", "Download", event.title, "queued")
 
     return (
-        jsonify({"success": True, "message": f"Job created for '{movie_title}'"}),
+        jsonify({"success": True, "message": f"Job created for '{event.title}'"}),
         202,
     )
 
@@ -1733,93 +1844,65 @@ def _handle_sonarr_compatible_webhook(source: str):
         logger.info("Webhook: {} event '{}' ignored (webhooks disabled)", label, event_type)
         return jsonify({"success": True, "message": "Webhooks disabled"})
 
-    if event_type not in ("Download", "OnDownload"):
+    event = _read_sonarr_event(data)
+    if not event.about_new_file:
         _add_history_entry(source, event_type, "", "ignored")
         logger.info("Webhook: {} event '{}' ignored", label, event_type)
         return jsonify({"success": True, "message": f"Ignored event: {event_type}"})
 
-    series = _as_dict(data.get("series"))
-    series_title = str(series.get("title", "")).strip()
-    # Sportarr uses eventTitle / instanceName instead of series.title
-    if not series_title:
-        series_title = str(data.get("eventTitle", "")).strip() or str(data.get("instanceName", "")).strip() or "Unknown"
-    display_title = _format_sonarr_episode_title(series_title, data.get("episodes"))
-    episode_file_path = _extract_sonarr_file_path(data)
-    deleted_paths = _extract_sonarr_deleted_paths(data)
-
     server_id = (request.args.get("server_id") or "").strip() or None
-    download_id = str(data.get("downloadId") or "").strip()
-    if not episode_file_path:
-        import_complete_paths = _extract_sonarr_import_complete_paths(data)
-        if import_complete_paths:
-            return _handle_sonarr_import_complete(
-                source, display_title, import_complete_paths, server_id, download_id=download_id
-            )
-    elif download_id:
-        with _pending_lock:
-            _remember_import_file_event(
-                source, server_id, download_id, _dedupe_normalised_paths([episode_file_path])[0]
-            )
+    paths = _new_import_paths(source, server_id, event)
+    if event.import_complete:
+        return _handle_sonarr_import_complete(source, event, paths, server_id)
+    episode_file_path = next(iter(paths), "")
     kwargs = _webhook_job_kwargs(server_id)
-    if deleted_paths:
-        kwargs["deleted_paths"] = deleted_paths
-    if not _schedule_webhook_job(source, display_title, episode_file_path, **kwargs):
-        if not (episode_file_path or "").strip():
-            return _ignore_no_path_response(source, label, display_title, data)
-        return _not_queued_response(display_title)
+    if event.deleted_paths:
+        kwargs["deleted_paths"] = event.deleted_paths
+    if not _schedule_webhook_job(source, event.title, episode_file_path, **kwargs):
+        if not episode_file_path:
+            return _ignore_no_path_response(source, label, event.title, data)
+        return _not_queued_response(event.title)
 
-    _add_history_entry(source, "Download", display_title, "queued")
+    _add_history_entry(source, "Download", event.title, "queued")
 
     return (
-        jsonify({"success": True, "message": f"Job created for '{display_title}'"}),
+        jsonify({"success": True, "message": f"Job created for '{event.title}'"}),
         202,
     )
 
 
-def _handle_sonarr_import_complete(
-    source: str, display_title: str, paths: list[str], server_id: str | None, *, download_id: str = ""
-):
+def _handle_sonarr_import_complete(source: str, event: ArrEvent, fresh: list[str], server_id: str | None):
     """Queue the files of a Sonarr "Import Complete" event that no per-file event queued already.
 
-    With "On File Import" on too, Sonarr has sent one event per file and every file is queued, so this summary is
-    dropped quietly: a file counts as queued when a per-file event of the same download reported it in the last few
-    hours (a slow season pack reports its first files long before the summary), or when it was dispatched within
-    the dedup window. With only "On Import Complete" on, its files are queued here, through the same
+    Sonarr's per-file events queue every file when they're on, so the summary is then dropped quietly
+    (:func:`_new_import_paths`). With only "On Import Complete" on, its files are queued here, through the same
     ``_schedule_webhook_job`` normalisation and dedup as a per-file event, with one early scan-nudge per folder.
 
     Args:
         source: ``"sonarr"`` or ``"sportarr"``.
-        display_title: The event's title (series plus every episode code).
-        paths: The event's ``episodeFiles[]`` paths (``_extract_sonarr_import_complete_paths``).
+        event: The event as read from the payload.
+        fresh: The event's paths that no per-file event reported.
         server_id: The ``?server_id=`` the webhook URL carries, if any.
-        download_id: The event's ``downloadId`` ("" when Sonarr sent none, e.g. a manual import).
 
     Returns:
         Flask response tuple.
     """
-    with _pending_lock:
-        fresh = [
-            path
-            for path in paths
-            if not _was_recently_dispatched(source, server_id, path)
-            and not (download_id and _reported_by_import_file_event(source, server_id, download_id, path))
-        ]
     kwargs = _webhook_job_kwargs(server_id)
-    queued = [path for path in fresh if _schedule_webhook_job(source, display_title, path, early_scan=False, **kwargs)]
+    queued = [path for path in fresh if _schedule_webhook_job(source, event.title, path, early_scan=False, **kwargs)]
     if not queued:
         logger.debug(
             "Webhook from {}: import-complete event for {!r} ignored: its {} file(s) were already queued by their "
             "own import events",
             source,
-            display_title,
-            len(paths),
+            event.title,
+            len(event.paths),
         )
-        return jsonify({"success": True, "message": f"'{display_title}': every file already has a job"}), 200
+        return jsonify({"success": True, "message": f"'{event.title}': every file already has a job"}), 200
 
     _nudge_once_per_folder(queued, source, server_id)
-    _add_history_entry(source, "Download", display_title, "queued")
+    _add_history_entry(source, "Download", event.title, "queued")
     return (
-        jsonify({"success": True, "message": f"Job created for '{display_title}' ({len(queued)} file(s))"}),
+        jsonify({"success": True, "message": f"Job created for '{event.title}' ({len(queued)} file(s))"}),
         202,
     )
 
@@ -1887,8 +1970,18 @@ def _resolve_plex_paths_from_rating_key(
     *,
     server_id: str | None = None,
 ) -> tuple[list[str], str | None]:
-    """Look up a Plex item by ratingKey and return its file paths and a
-    formatted display title.
+    """:func:`_resolve_plex_files_from_rating_key` as file paths only."""
+    files, display_title = _resolve_plex_files_from_rating_key(rating_key, server_id=server_id)
+    return [file_path for _rating_key, file_path in files], display_title
+
+
+def _resolve_plex_files_from_rating_key(
+    rating_key: int | str,
+    *,
+    server_id: str | None = None,
+) -> tuple[list[tuple[str, str]], str | None]:
+    """Look up a Plex item by ratingKey and return ``(ratingKey, file)`` for
+    every file under it, and a formatted display title.
 
     Plex's ``library.new`` payload identifies items by ratingKey but
     does not consistently include file paths in the Metadata block.
@@ -1983,17 +2076,16 @@ def _resolve_plex_paths_from_rating_key(
     # — those live on the child Episodes. Walk down to the leaf items
     # so the webhook actually finds files for TV instead of silently
     # logging "had no file paths" and dropping the trigger.
-    leaf_items = _walk_to_leaf_items(item)
-    paths: list[str] = []
-    for leaf in leaf_items:
+    files: list[tuple[str, str]] = []
+    for leaf in _walk_to_leaf_items(item):
         for media in getattr(leaf, "media", None) or []:
             for part in getattr(media, "parts", None) or []:
                 file_path = getattr(part, "file", None)
                 if file_path:
-                    paths.append(str(file_path))
+                    files.append((str(getattr(leaf, "ratingKey", "") or ""), str(file_path)))
 
     display_title = _format_plex_title_from_item(item)
-    return paths, display_title
+    return files, display_title
 
 
 def _walk_to_leaf_items(item) -> list:
@@ -2068,6 +2160,29 @@ def _classify_plex_event(data: dict) -> tuple[str, tuple | None]:
         return event, (jsonify({"success": True, "message": f"Ignored event: {event}"}), 200)
 
     return event, None
+
+
+def _sent_by_another_plex(payload: dict, identity: str | None) -> bool:
+    """Whether a Plex webhook names a different Plex server than the one with ``identity``.
+
+    Plex webhooks belong to the plex.tv account: ``library.new`` is sent for every library the account can use,
+    other people's shared servers included, and a ratingKey means nothing outside its own server. When the payload
+    carries no ``Server.uuid`` or the server has no saved identity (added while it was offline), this is False.
+    """
+    uuid = str(_as_dict(payload.get("Server")).get("uuid") or "").strip()
+    return bool(uuid and identity and uuid != identity)
+
+
+def _plex_lookup_identity(server_id: str | None) -> str | None:
+    """The saved identity of the Plex server a ratingKey would be looked up on."""
+    # As ``derive_legacy_plex_view`` picks it: the named enabled Plex, else the first enabled one.
+    enabled = [
+        e
+        for e in get_settings_manager().get("media_servers") or []
+        if isinstance(e, dict) and str(e.get("type") or "").lower() == "plex" and e.get("enabled", True)
+    ]
+    entry = next((e for e in enabled if e.get("id") == server_id), enabled[0] if enabled else {})
+    return entry.get("server_identity") or None
 
 
 def _resolve_plex_source_server_id(payload: dict) -> str | None:
@@ -2269,6 +2384,14 @@ def plex_webhook():
     # and unknown-identity multi-Plex installs both behave the same as
     # they always did (project from media_servers[0]).
     resolved_server_id = _resolve_plex_source_server_id(data)
+
+    # A ``?server_id=`` pin is the user's own choice of server; without one, don't look another server's item up.
+    pinned = resolved_server_id is not None and resolved_server_id == request.args.get("server_id", "").strip()
+    if not pinned and _sent_by_another_plex(data, _plex_lookup_identity(resolved_server_id)):
+        title = _format_plex_title_from_metadata(metadata) or str(metadata.get("title", "")).strip() or "Plex item"
+        logger.info("Webhook: Plex 'library.new' for {!r} ignored: sent by another Plex server", title)
+        _add_history_entry("plex", "library.new", title, "ignored")
+        return jsonify({"success": True, "message": f"Ignored '{title}': sent by another Plex server"}), 200
 
     if not rating_key:
         raw_title = str(metadata.get("title", "")).strip() or "Plex item"

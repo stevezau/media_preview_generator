@@ -286,12 +286,31 @@ class TestPlexWebhookRoutesToOriginatingServer:
             f"pinned to the originating Plex; got kwargs={sched_kwargs!r}"
         )
 
-    def test_unknown_uuid_falls_back_to_no_pin(self, client, two_plex_servers):
-        """A payload whose ``Server.uuid`` matches no configured Plex
-        must NOT crash and must NOT silently pin to media_servers[0].
-        Falls back to ``server_id=None`` — the resolver then projects
-        from the first enabled Plex (pre-fix behaviour, acceptable
-        because there is no better signal to use)."""
+    def test_an_event_from_another_plex_server_is_ignored(self, client, two_plex_servers):
+        """``library.new`` also arrives for other people's shared servers. Its ratingKey means a different item (or
+        none) on the configured ones, so nothing is looked up or queued."""
+        payload = {
+            "event": "library.new",
+            "Server": {"title": "Plex", "uuid": "mid-ghost"},
+            "Metadata": {"ratingKey": "777", "type": "movie", "title": "Test"},
+        }
+
+        with (
+            patch("media_preview_generator.web.webhooks._resolve_plex_files_from_rating_key") as mock_resolve,
+            patch("media_preview_generator.web.webhooks._schedule_webhook_job") as mock_schedule,
+        ):
+            resp = _multipart_post(client, payload)
+
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+        assert "another Plex server" in resp.get_json()["message"]
+        mock_resolve.assert_not_called()
+        mock_schedule.assert_not_called()
+
+    def test_unknown_uuid_is_kept_when_the_server_has_no_saved_identity(self, client, two_plex_servers):
+        """A server added while it was offline has no identity to compare, so its webhooks still work."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().set("media_servers", [{**entry, "server_identity": None} for entry in two_plex_servers])
         payload = {
             "event": "library.new",
             "Server": {"title": "Plex", "uuid": "mid-ghost"},
