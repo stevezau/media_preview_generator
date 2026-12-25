@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from types import SimpleNamespace
@@ -50,6 +51,23 @@ def _row(status="markers_written"):
         "frame_source": "",
         "output_paths": [],
     }
+
+
+def _run_custom(worker, process_fn=None, *, path="/m/t.mkv", registry=None, job_id="jt", **assign):
+    """Give ``worker`` one item and wait for it; returns the mock that received its Files row.
+
+    Without ``process_fn`` the item runs as a previews item.
+    """
+    done = threading.Event()
+    worker._done_event = done
+    if process_fn is not None:
+        assign.update(process_fn=process_fn, outcome_keys=KEYS)
+    with patch("media_preview_generator.jobs.worker._notify_file_result") as notify:
+        worker.assign_task(_items(path)[0], _config(), registry or MagicMock(), job_id=job_id, **assign)
+        assert done.wait(timeout=10)
+        worker.current_thread.join(timeout=5)
+    worker.check_completion()  # what the dispatcher does before it hands the worker its next item
+    return notify
 
 
 def test_terminal_check_outcome_never_uses_a_worker():
@@ -272,19 +290,7 @@ def test_worker_outcome_with_unknown_key_counts_as_failed():
     from media_preview_generator.jobs.worker import Worker
 
     w = Worker(1, "CPU")
-    done = threading.Event()
-    w._done_event = done
-    with patch("media_preview_generator.jobs.worker._notify_file_result") as notify:
-        w.assign_task(
-            _items("/m/u.mkv")[0],
-            _config(),
-            MagicMock(),
-            job_id="j3d",
-            process_fn=lambda item, **kw: ItemOutcome("mystery"),
-            outcome_keys=KEYS,
-        )
-        assert done.wait(timeout=10)
-        w.current_thread.join(timeout=5)
+    notify = _run_custom(w, lambda item, **kw: ItemOutcome("mystery"), path="/m/u.mkv", job_id="j3d")
     assert w.failed == 1 and w.completed == 0
     delta = w.last_task_outcome_delta()
     assert delta["failed"] == 1 and delta.get("mystery", 0) == 0
@@ -314,16 +320,9 @@ def test_a_finished_item_leaves_no_job_registration_on_its_worker_thread(kind):
     registry = MagicMock()
     registry.get_config.return_value = MagicMock(type=ServerType.PLEX)
     w = Worker(1, "CPU")
-    done = threading.Event()
-    w._done_event = done
-    with (
-        patch("media_preview_generator.jobs.worker._notify_file_result"),
-        patch("media_preview_generator.processing.multi_server.process_canonical_path", process_canonical_path),
-    ):
-        custom = {"process_fn": process, "outcome_keys": KEYS} if kind == "intro_credits" else {}
-        w.assign_task(_items("/m/r.mkv")[0], _config(), registry, job_id="j-reg", **custom)
-        assert done.wait(timeout=10)
-        w.current_thread.join(timeout=5)
+    with patch("media_preview_generator.processing.multi_server.process_canonical_path", process_canonical_path):
+        process_fn = process if kind == "intro_credits" else None
+        _run_custom(w, process_fn, path="/m/r.mkv", registry=registry, job_id="j-reg")
     assert seen["registered"] is True  # its logs reached the job's log while it ran
     assert is_job_thread_for(seen["ident"], "j-reg") is False
 
@@ -408,9 +407,7 @@ def test_while_threads_cannot_start_each_tick_fails_one_item_not_the_whole_queue
 
 
 @pytest.mark.parametrize("stage", ["first-run", "cpu-rerun"])
-def test_a_worker_failure_whose_text_carries_a_token_is_masked_on_the_file_row_and_in_the_log(stage):
-    from loguru import logger
-
+def test_a_worker_failure_whose_text_carries_a_token_is_masked_on_the_file_row_and_in_the_log(stage, loguru_caplog):
     from media_preview_generator.jobs.worker import Worker
 
     leak = ConnectionError("GET http://jf:8096/Items?api_key=s3cr3t&Ids=1 timed out")
@@ -420,22 +417,11 @@ def test_a_worker_failure_whose_text_carries_a_token_is_masked_on_the_file_row_a
         raise effects.pop(0)
 
     w = Worker(1, "GPU", gpu="NVIDIA", gpu_device="cuda:0")
-    done = threading.Event()
-    w._done_event = done
-    lines: list[str] = []
-    handler = logger.add(lambda m: lines.append(m), level="DEBUG", format="{message}\n{exception}")
-    try:
-        with patch("media_preview_generator.jobs.worker._notify_file_result") as notify:
-            w.assign_task(_items("/m/t.mkv")[0], _config(), MagicMock(), job_id="jt", process_fn=process,
-                          outcome_keys=KEYS)  # fmt: skip
-            assert done.wait(timeout=10)
-            w.current_thread.join(timeout=5)
-    finally:
-        logger.remove(handler)
+    notify = _run_custom(w, process)
     prefix = "" if stage == "first-run" else "CPU fallback failed: "
     assert notify.call_args.args[2] == f"{prefix}GET http://jf:8096/Items?api_key=****&Ids=1 timed out"
     assert w.last_ms_message == notify.call_args.args[2]
-    logged = "".join(lines)
+    logged = "\n".join(r.getMessage() for r in loguru_caplog.records)
     assert "s3cr3t" not in logged and "api_key=****" in logged and "Traceback" in logged
 
 
@@ -470,12 +456,7 @@ def test_codec_error_reruns_on_cpu_only_for_gpu_workers(worker_type, expect_cpu_
         gpu="NVIDIA" if worker_type == "GPU" else None,
         gpu_device="cuda:0" if worker_type == "GPU" else None,
     )
-    done = threading.Event()
-    w._done_event = done
-    with patch("media_preview_generator.jobs.worker._notify_file_result"):
-        w.assign_task(_items("/m/d.mkv")[0], _config(), MagicMock(), job_id="j4", process_fn=process, outcome_keys=KEYS)
-        assert done.wait(timeout=10)
-        w.current_thread.join(timeout=5)
+    _run_custom(w, process, path="/m/d.mkv", job_id="j4")
     if expect_cpu_rerun:
         assert calls == [("NVIDIA", "cuda:0"), (None, None)]
         assert w.fallback_active is True and "hevc" in w.fallback_reason
@@ -484,17 +465,6 @@ def test_codec_error_reruns_on_cpu_only_for_gpu_workers(worker_type, expect_cpu_
     else:
         assert calls == [(None, None)]
         assert w.failed == 1 and w.last_task_outcome_delta()["failed"] == 1
-
-
-def _run_custom(worker, process):
-    done = threading.Event()
-    worker._done_event = done
-    with patch("media_preview_generator.jobs.worker._notify_file_result"):
-        worker.assign_task(_items("/m/t.mkv")[0], _config(), MagicMock(), job_id="jt", process_fn=process,
-                           outcome_keys=KEYS)  # fmt: skip
-        assert done.wait(timeout=10)
-        worker.current_thread.join(timeout=5)
-    worker.check_completion()  # what the dispatcher does before it hands the worker its next item
 
 
 @pytest.mark.parametrize(
@@ -530,11 +500,9 @@ def test_a_kinds_process_fn_gets_the_workers_own_ffmpeg_threads_on_its_gpu_only(
 
 
 @pytest.mark.parametrize("pickup", ["own", "none", "raises"])
-def test_a_kinds_own_pickup_line_replaces_the_generic_one(pickup):
+def test_a_kinds_own_pickup_line_replaces_the_generic_one(pickup, loguru_caplog):
     # Intro & Credits logs "GPU Worker 1 (…) picked up <title>" itself; a kind without one, or whose line fails, gets
     # the generic line, and the item runs either way.
-    from loguru import logger
-
     from media_preview_generator.jobs.worker import Worker
 
     picked = []
@@ -546,27 +514,16 @@ def test_a_kinds_own_pickup_line_replaces_the_generic_one(pickup):
 
     w = Worker(1, "GPU", gpu="NVIDIA", gpu_device="cuda:0")
     w.display_name = "GPU Worker 1 (NVIDIA TITAN RTX)"
-    lines: list[str] = []
-    handler = logger.add(lambda m: lines.append(m.record["message"]), level="INFO", format="{message}")
-    done = threading.Event()
-    w._done_event = done
-    try:
-        with patch("media_preview_generator.jobs.worker._notify_file_result"):
-            w.assign_task(_items("/m/t.mkv")[0], _config(), MagicMock(), job_id="jt",
-                          process_fn=lambda item, **kw: ItemOutcome("markers_published"), outcome_keys=KEYS,
-                          pickup_fn=None if pickup == "none" else own)  # fmt: skip
-            assert done.wait(timeout=10)
-            w.current_thread.join(timeout=5)
-    finally:
-        logger.remove(handler)
+    _run_custom(w, lambda item, **kw: ItemOutcome("markers_published"), pickup_fn=None if pickup == "none" else own)
 
-    generic = [line for line in lines if line == "GPU Worker 1 (NVIDIA TITAN RTX) picked up: /m/t.mkv"]
+    wanted = "GPU Worker 1 (NVIDIA TITAN RTX) picked up: /m/t.mkv"
+    generic = [r for r in loguru_caplog.records if r.levelno >= logging.INFO and r.getMessage() == wanted]
     assert picked == ([] if pickup == "none" else [("/m/t.mkv", "GPU Worker 1 (NVIDIA TITAN RTX)")])
     assert len(generic) == (0 if pickup == "own" else 1)
     assert w.completed == 1
 
 
-def test_a_cpu_fallback_inside_a_kinds_step_shows_on_the_worker_row(caplog):
+def test_a_cpu_fallback_inside_a_kinds_step_shows_on_the_worker_row():
     # The end-picture check decodes a few seconds on the CPU without failing the item: the row says so, as it does for
     # a whole-item CPU rerun, and the next item starts clear.
     from media_preview_generator.jobs.worker import Worker
@@ -596,10 +553,8 @@ def test_a_cpu_fallback_inside_a_kinds_step_shows_on_the_worker_row(caplog):
     ],
     ids=["credit-text-on-cpu", "end-picture-decode-on-cpu", "cpu-rerun", "credit-text-during-cpu-rerun"],
 )
-def test_a_kinds_progress_lines_name_the_device_that_decodes_the_file(note, codec_error, tag):
+def test_a_kinds_progress_lines_name_the_device_that_decodes_the_file(note, codec_error, tag, loguru_caplog):
     # Credit text read on the CPU (no hardware Vulkan) while NVDEC decoded the frames logged "[CPU]: ep - 16.9%".
-    from loguru import logger
-
     from media_preview_generator.jobs.worker import Worker
 
     w = Worker(1, "GPU", gpu="NVIDIA", gpu_device="cuda:0", gpu_index=0, ffmpeg_threads=2)
@@ -614,22 +569,16 @@ def test_a_kinds_progress_lines_name_the_device_that_decodes_the_file(note, code
         pool._update_worker_progress(w, 16.9, 10.0, 60.0, speed="1.4x")
         return ItemOutcome("markers_published")
 
-    lines: list[str] = []
-    handler = logger.add(lambda m: lines.append(m.record["message"]), level="INFO", format="{message}")
-    try:
-        _run_custom(w, process)
-    finally:
-        logger.remove(handler)
+    _run_custom(w, process)
 
+    lines = [r.getMessage() for r in loguru_caplog.records if r.levelno >= logging.INFO]
     progress = [line for line in lines if "16.9%" in line]
     assert progress and all(line.startswith(f"{tag} ") for line in progress), lines
     assert w.fallback_active is True  # the row still says the worker used its CPU
 
 
-def test_a_later_gpu_decode_of_the_file_is_not_logged_as_cpu_after_a_step_fell_back():
+def test_a_later_gpu_decode_of_the_file_is_not_logged_as_cpu_after_a_step_fell_back(loguru_caplog):
     # The end-picture decode fell back to the CPU; the next step's GPU decode of the same file logged "[CPU]" too.
-    from loguru import logger
-
     from media_preview_generator.jobs.worker import Worker
 
     w = Worker(1, "GPU", gpu="NVIDIA", gpu_device="cuda:0", gpu_index=0, ffmpeg_threads=2)
@@ -643,13 +592,9 @@ def test_a_later_gpu_decode_of_the_file_is_not_logged_as_cpu_after_a_step_fell_b
         pool._update_worker_progress(w, 16.9, 10.0, 60.0, speed="1.4x")
         return ItemOutcome("markers_published")
 
-    lines: list[str] = []
-    handler = logger.add(lambda m: lines.append(m.record["message"]), level="INFO", format="{message}")
-    try:
-        _run_custom(w, process)
-    finally:
-        logger.remove(handler)
+    _run_custom(w, process)
 
+    lines = [r.getMessage() for r in loguru_caplog.records if r.levelno >= logging.INFO]
     progress = [line for line in lines if "16.9%" in line]
     assert progress and all(line.startswith("[GPU 0]: ") for line in progress), lines
 
@@ -697,20 +642,7 @@ def test_custom_item_cancel_and_fallback_failures_count_once_as_failed(
 
     is_gpu = worker_type == "GPU"
     w = Worker(1, worker_type, gpu="NVIDIA" if is_gpu else None, gpu_device="cuda:0" if is_gpu else None)
-    done = threading.Event()
-    w._done_event = done
-    with patch("media_preview_generator.jobs.worker._notify_file_result") as notify:
-        w.assign_task(
-            _items("/m/f.mkv")[0],
-            _config(),
-            MagicMock(),
-            job_id="j5",
-            cancel_check=lambda: cancel_requested,
-            process_fn=process,
-            outcome_keys=KEYS,
-        )
-        assert done.wait(timeout=10)
-        w.current_thread.join(timeout=5)
+    notify = _run_custom(w, process, path="/m/f.mkv", job_id="j5", cancel_check=lambda: cancel_requested)
     assert calls == expected_calls
     assert w.failed == 1 and w.completed == 0
     assert w.last_task_outcome_delta()["failed"] == 1
@@ -793,16 +725,9 @@ def test_failed_check_thread_start_releases_slots_keeps_the_item_and_backs_off(l
     dispatcher._trackers["jt"] = tracker
     dispatcher._ensure_check_pool_running(_config())
 
-    class _UnstartableThread:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def start(self):
-            raise RuntimeError("can't start new thread")
-
     starts = []
 
-    class _CountedThread(_UnstartableThread):
+    class _CountedThread(_ThreadThatWontStart):
         def start(self):
             starts.append(None)
             super().start()
