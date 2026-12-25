@@ -832,6 +832,14 @@ class TestAggregate:
         assert "comment `@claude review` on the Conversation tab" in comment
         assert "then add `ai-review-override` and merge." in comment
 
+    def test_a_diff_that_is_too_large_fails_and_says_what_to_do(self, tmp_path, capsys):
+        code, _ = self.run(tmp_path, capsys, reviewers=("code-review", "docs-review"), mode="too-large")
+
+        assert code == 1
+        comment = (tmp_path / "comment.md").read_text()
+        assert f"needs 2 review jobs and the check runs at most {ai_review.MAX_REVIEW_JOBS}" in comment
+        assert f"add `{ai_review.OVERRIDE_LABEL}`" in comment
+
     def test_an_override_passes_with_a_notice(self, tmp_path, capsys):
         code, out = self.run(tmp_path, capsys, mode="override", gate=[".claude/settings.json"])
 
@@ -1565,6 +1573,21 @@ class TestSlices:
             assert f"config/{name}.py" in patch and f"config/{other}.py" not in patch
             assert len((out / "files.txt").read_text().split()) == 2
             assert f"slice {number} of 2" in (out / "prompt.txt").read_text()
+
+    @pytest.mark.parametrize(("most", "mode"), [(2, "review"), (1, "too-large")])
+    def test_a_diff_that_needs_too_many_jobs_is_not_reviewed(self, repo, tmp_path, capsys, monkeypatch, most, mode):
+        monkeypatch.setattr(ai_review, "SLICE_BYTES", 200)
+        monkeypatch.setattr(ai_review, "MAX_REVIEW_JOBS", most)
+        base, head = commit_files(repo, **{f"{PKG}__config__{name}.py": "X = 1\n" * 40 for name in ("a", "b")})
+
+        assert select(capsys, base, head, event_file(tmp_path))["mode"] == mode
+
+    def test_the_owner_can_override_a_diff_that_is_too_large(self, repo, tmp_path, capsys, monkeypatch):
+        monkeypatch.setattr(ai_review, "MAX_REVIEW_JOBS", 0)
+        base, head = commit_files(repo, **{f"{PKG}__config__a.py": "X = 1\n"})
+        event = event_file(tmp_path, action="labeled", label=ai_review.OVERRIDE_LABEL)
+
+        assert select(capsys, base, head, event)["mode"] == "override"
 
     @pytest.mark.parametrize("number", [0, 2])
     def test_a_slice_the_diff_does_not_have_is_refused(self, repo, tmp_path, number):

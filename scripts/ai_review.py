@@ -6,7 +6,8 @@ current directory (`pr/`), so the gate's code, agent prompts and path rules neve
 judged. A release (dev into main) runs dev's copy, which passed this gate on its way into dev:
 
 - `select`: which reviewers the pull request needs, and whether this run reviews, is overridden by the owner, or is
-  blocked because a fork can't use the model. The path rules come from .claude/hooks/review_paths.py.
+  blocked: a fork can't use the model, and a diff that needs more than MAX_REVIEW_JOBS is too large to review here.
+  The path rules come from .claude/hooks/review_paths.py.
 - `unlink-symlinks`: deletes every symlink in the checkout and warns about the ones the pull request adds or
   changes.
 - `prompt`: the prompt, the diff, the file list and the answer schema for one reviewer, written into a fresh
@@ -99,6 +100,9 @@ GENERATED_NAMES = {
 # The most diff one review job is given. A reviewer handed megabytes reads a small part and still answers: 5.6.0's
 # 2.4 MB release diff passed on about 136,000 cache-read tokens in 11 turns.
 SLICE_BYTES = 250_000
+# Above this many review jobs no reviewer runs and the check fails: at four at a time 40 take up to two hours, and
+# GitHub starts no matrix of more than 256.
+MAX_REVIEW_JOBS = 40
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 COMMENT_MARKER = "<!-- ai-review -->"
 COMMENT_LIMIT = 60_000
@@ -293,22 +297,24 @@ def select(args: argparse.Namespace) -> int:
         args.base_ref in RELEASE_BASES and head.get("ref") == RELEASE_HEAD and head_repo.get("full_name") == args.repo
     )
     reviewers = ["architecture-review"] if release else review_paths().reviewers_for(changes)
-    label = (event.get("label") or {}).get("name")
-    sender = (event.get("sender") or {}).get("login") or ""
-    if event.get("action") == "labeled" and label == OVERRIDE_LABEL and sender.casefold() == args.owner.casefold():
-        mode = "override"
-    elif head_repo.get("full_name") != args.repo and reviewers:
-        mode = "blocked-fork"
-    else:
-        mode = "review"
-    # A release pull request carries changes that already passed this gate on dev, so it is exempt.
-    gate_files = [] if release else [path for path, _, _ in changes if is_gate_file(path)]
     total = len(review_slices(args.base, args.head)) if reviewers else 0
     jobs = [
         {"reviewer": reviewer, "slice": number, "slices": total}
         for reviewer in reviewers
         for number in range(1, total + 1)
     ]
+    label = (event.get("label") or {}).get("name")
+    sender = (event.get("sender") or {}).get("login") or ""
+    if event.get("action") == "labeled" and label == OVERRIDE_LABEL and sender.casefold() == args.owner.casefold():
+        mode = "override"
+    elif head_repo.get("full_name") != args.repo and reviewers:
+        mode = "blocked-fork"
+    elif len(jobs) > MAX_REVIEW_JOBS:
+        mode = "too-large"
+    else:
+        mode = "review"
+    # A release pull request carries changes that already passed this gate on dev, so it is exempt.
+    gate_files = [] if release else [path for path, _, _ in changes if is_gate_file(path)]
     print(f"reviewers={json.dumps(jobs)}")
     print(f"mode={mode}")
     print(f"gate_files={json.dumps(gate_files)}")
@@ -651,6 +657,11 @@ def aggregate(args: argparse.Namespace) -> int:
             "run here. To review it: comment `@claude review` on the Conversation tab, read Claude's reply, then "
             f"add `{OVERRIDE_LABEL}` and merge. A fork that changes CLAUDE.md or AGENTS.md gets no Claude review: "
             "review it locally, then add the label."
+        )
+    elif args.mode == "too-large":
+        failures.append(
+            f"This pull request needs {len(jobs)} review jobs and the check runs at most {MAX_REVIEW_JOBS}, so no "
+            f"reviewer ran. Split it, or read it yourself and add `{OVERRIDE_LABEL}`."
         )
     elif args.mode == "review":
         results = []
