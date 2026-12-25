@@ -700,23 +700,6 @@ class JobStorage:
                 )
         return jobs
 
-    def original_job_times(self) -> dict[str, str]:
-        """Read each job's creation time without loading its full config.
-
-        ``created_at`` never changes after a job is created. The loudness job
-        (``audio_jobs/deleted_sources.py``) needs only these times to decide which missing
-        sources are confirmed deletions, so reading ``id, created_at`` straight
-        from storage avoids deserialising every job's config. On a read error
-        this returns ``{}`` so missing evidence never becomes a confirmed deletion.
-        """
-        try:
-            with self._lock:
-                rows = self._conn.execute("SELECT id, created_at FROM jobs").fetchall()
-            return {row["id"]: row["created_at"] for row in rows}
-        except sqlite3.Error:
-            logger.warning("Could not read original job times; missing sources will keep retrying")
-            return {}
-
     def row_count(self) -> int:
         with self._lock:
             row = self._conn.execute("SELECT COUNT(*) AS c FROM jobs").fetchone()
