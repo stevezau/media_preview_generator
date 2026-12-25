@@ -2408,7 +2408,8 @@ class TestLockTimeouts:
         assert ei.value.state is Capability.UNREACHABLE
         assert len({deadline for _name, deadline in passed}) == 1, passed
         set_timeouts = [int(sql.rsplit(None, 1)[1]) for sql in sql_log if sql.startswith("PRAGMA busy_timeout")]
-        assert set_timeouts and max(set_timeouts) <= 200  # ms: a fresh deadline for Plex's lock would set 800
+        # ms: about 200 are left (Windows' coarse clock can add a few); a fresh deadline for Plex's lock would set 800.
+        assert set_timeouts and max(set_timeouts) < 400
 
     @staticmethod
     def _four_items(folder):
