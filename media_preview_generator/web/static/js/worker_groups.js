@@ -1,7 +1,18 @@
 /* Worker group settings editor and read-only dashboard activity. Runtime counts come from the server. */
 (function () {
     'use strict';
-    const JOBS = { previews: 'Previews', intro_credits: 'Intro & Credits', loudness: 'Plex loudness', voice: 'Plex voice activity' };
+    // Every job type, in the order the chips show them. `cpuOnly` mirrors job_kinds.CPU_ONLY_KINDS; `noun` is how a
+    // message names one of those.
+    const JOB_TYPES = [
+        { kind: 'previews', label: 'Previews', icon: 'film', tone: 'previews' },
+        { kind: 'intro_credits', label: 'Intro & Credits', icon: 'skip-forward', tone: 'intro' },
+        { kind: 'loudness', label: 'Plex loudness', icon: 'soundwave', tone: 'loud', cpuOnly: true, noun: 'loudness' },
+        { kind: 'voice', label: 'Plex voice activity', icon: 'chat-quote', tone: 'voice', cpuOnly: true, noun: 'voice activity' },
+    ];
+    const JOBS = Object.fromEntries(JOB_TYPES.map(type => [type.kind, type]));
+    const ALL_JOBS = JOB_TYPES.map(type => type.kind);
+    const CPU_ONLY = JOB_TYPES.filter(type => type.cpuOnly).map(type => type.kind);
+    const GPU_JOBS = JOB_TYPES.filter(type => !type.cpuOnly).map(type => type.kind);
     const { DAYS, DAY_PRESETS } = window.WeekGraph;
     const clone = value => JSON.parse(JSON.stringify(value));
     let snapshot = null;
@@ -563,16 +574,9 @@
         });
     }
 
-    const CAPABILITIES = [
-        ['previews', 'film', 'Previews', 'previews'],
-        ['intro_credits', 'skip-forward', 'Intro & Credits', 'intro'],
-        ['loudness', 'soundwave', 'Plex loudness', 'loud'],
-        ['voice', 'chat-quote', 'Plex voice activity', 'voice'],
-    ];
-
     // One tile per job type: type colour when it may run, dim grey when not.
     function capabilityIcons(jobTypes) {
-        return '<span class="caps">' + CAPABILITIES.map(([kind, icon, label, tone]) => {
+        return '<span class="caps">' + JOB_TYPES.map(({ kind, icon, label, tone }) => {
             const allowed = jobTypes.includes(kind);
             const text = allowed ? label : `${label} (not allowed)`;
             return `<span class="cap${allowed ? ' ' + tone : ''}" role="img" aria-label="${escapeHtml(text)}" data-bs-toggle="tooltip" data-bs-title="${escapeHtml(text)}"><i class="bi bi-${icon}" aria-hidden="true"></i></span>`;
@@ -701,7 +705,7 @@
             const counts = activity(state);
             const total = totalWorkers(group);
             entry.occupied = state.busy > 0 || state.finishing > 0;
-            entry.searchText = [group.name, ...group.members.flatMap(member => [member.resource, deviceName(member), nodeName(member)]), ...groupJobTypes(group).map(kind => JOBS[kind] || kind), hours(group)].join(' ');
+            entry.searchText = [group.name, ...group.members.flatMap(member => [member.resource, deviceName(member), nodeName(member)]), ...groupJobTypes(group).map(kind => JOBS[kind]?.label || kind), hours(group)].join(' ');
             const exceptions = [];
             for (const count of counts) {
                 if (!/^\d+ (running|available)$/.test(count)) exceptions.push(`<span>${escapeHtml(count)}</span>`);
@@ -859,7 +863,7 @@
         dirty = true;
         const id = newId('group-');
         draft.push({ id, name: loudness ? 'CPU loudness' : 'New worker group', enabled: true, availability: { mode: 'always', windows: [] },
-            members: [{ id: newId('m'), resource: 'cpu', device: null, count: 1, job_types: loudness ? ['loudness'] : ['previews', 'intro_credits', 'loudness', 'voice'] }] });
+            members: [{ id: newId('m'), resource: 'cpu', device: null, count: 1, job_types: loudness ? ['loudness'] : ALL_JOBS.slice() }] });
         edit(id);
     }
 
@@ -876,23 +880,21 @@
     const deviceKeyOf = member => (member.node ? `node:${member.node}:${member.resource === 'cpu' ? 'cpu' : 'gpu:' + member.device}` : localKeyOf(member));
     const memberLimit = member => snapshot.limits?.[member.resource] || 64;
 
-    const CPU_JOBS = ['previews', 'intro_credits', 'loudness', 'voice'];
-    // Job types that run on CPU workers only (job_kinds.CPU_ONLY_KINDS).
-    const CPU_ONLY = ['loudness', 'voice'];
     // Member id → the CPU-only types a switch to a GPU took away, so a switch back to a CPU restores them.
     const cpuOnlyRemoved = new Map();
-    const GPU_JOBS = ['previews', 'intro_credits'];
+    // "Loudness and voice activity", to start a sentence.
+    const jobNouns = kinds => kinds.map(kind => JOBS[kind].noun).join(' and ').replace(/^./, c => c.toUpperCase());
 
     // The first unused device: this app's GPUs, its CPU, then each ready node's GPUs and CPU; null when all are used.
     function nextDevice(group) {
         const used = new Set(group.members.map(deviceKeyOf));
         const gpu = (snapshot.hardware || []).find(item => item.device && item.status !== 'failed' && !used.has(item.device));
         if (gpu) return { resource: 'gpu', device: gpu.device, job_types: GPU_JOBS.slice() };
-        if (!used.has('cpu')) return { resource: 'cpu', device: null, job_types: CPU_JOBS.slice() };
+        if (!used.has('cpu')) return { resource: 'cpu', device: null, job_types: ALL_JOBS.slice() };
         for (const node of nodesList().filter(item => item.state === 'ready' && runsWorkers(item))) {
             const nodeGpu = (node.devices || []).find(item => item.status !== 'failed' && !used.has(`node:${node.id}:gpu:${item.device}`));
             if (nodeGpu) return { resource: 'gpu', device: nodeGpu.device, node: node.id, job_types: GPU_JOBS.slice() };
-            if (!used.has(`node:${node.id}:cpu`)) return { resource: 'cpu', device: null, node: node.id, job_types: CPU_JOBS.slice() };
+            if (!used.has(`node:${node.id}:cpu`)) return { resource: 'cpu', device: null, node: node.id, job_types: ALL_JOBS.slice() };
         }
         return null;
     }
@@ -945,10 +947,10 @@
     }
 
     function jobChips(member) {
-        return CAPABILITIES.map(([kind, icon, , tone]) => {
+        return JOB_TYPES.map(({ kind, icon, label, tone }) => {
             const blocked = CPU_ONLY.includes(kind) && member.resource !== 'cpu';
-            const chip = `<button type="button" class="jchip ${tone}" data-kind="${kind}" aria-pressed="${member.job_types.includes(kind)}" ${blocked ? 'disabled aria-disabled="true"' : ''}><i class="bi bi-${icon}" aria-hidden="true"></i>${escapeHtml(JOBS[kind])}</button>`;
-            return blocked ? `<span class="chipwrap">${chip}${infoIcon(`why ${JOBS[kind].toLowerCase()} is unavailable on a GPU`, `${JOBS[kind]} runs on CPU workers only`)}</span>` : chip;
+            const chip = `<button type="button" class="jchip ${tone}" data-kind="${kind}" aria-pressed="${member.job_types.includes(kind)}" ${blocked ? 'disabled aria-disabled="true"' : ''}><i class="bi bi-${icon}" aria-hidden="true"></i>${escapeHtml(label)}</button>`;
+            return blocked ? `<span class="chipwrap">${chip}${infoIcon(`why ${label.toLowerCase()} is unavailable on a GPU`, `${label} runs on CPU workers only`)}</span>` : chip;
         }).join('');
     }
 
@@ -959,7 +961,7 @@
         if (!Number.isInteger(member.count) || member.count < 1 || member.count > memberLimit(member)) issues.push(['err', `${name}: enter 1 to ${memberLimit(member)} workers. Remove the device to use zero.`]);
         if (!member.job_types.length) issues.push(['err', `${name}: choose at least one job type.`]);
         if (group.members.findIndex(other => deviceKeyOf(other) === deviceKeyOf(member)) !== group.members.indexOf(member)) issues.push(['err', `${name} is already in this group.`]);
-        if (member.resource === 'gpu') CPU_ONLY.filter(kind => member.job_types.includes(kind)).forEach(kind => issues.push(['err', `${name}: ${JOBS[kind].replace('Plex ', '')} runs on CPU only.`]));
+        if (member.resource === 'gpu') CPU_ONLY.filter(kind => member.job_types.includes(kind)).forEach(kind => issues.push(['err', `${name}: ${JOBS[kind].noun} runs on CPU only.`]));
         if (deviceMissing(member)) issues.push(['warn', `Not detected. Its jobs wait${othersKeepWorking(group, member)}.`]);
         const issue = nodeIssue(member);
         if (issue) issues.push(['warn', `${nodeName(member)}: ${issue} · 0 workers now. Its jobs wait for the node${othersKeepWorking(group, member)}.`]);
@@ -1102,7 +1104,7 @@
                 const taken = CPU_ONLY.filter(kind => member.job_types.includes(kind));
                 if (taken.length) {
                     member.job_types = member.job_types.filter(kind => !CPU_ONLY.includes(kind));
-                    memberNotes.set(member.id, `${taken.map(kind => JOBS[kind].replace('Plex ', '')).join(' and ')} removed: it runs on CPU only.`.replace(/^./, c => c.toUpperCase()));
+                    memberNotes.set(member.id, `${jobNouns(taken)} removed: ${taken.length > 1 ? 'they run' : 'it runs'} on CPU only.`);
                     cpuOnlyRemoved.set(member.id, new Set([...(cpuOnlyRemoved.get(member.id) || []), ...taken]));
                 }
             }
@@ -1115,7 +1117,7 @@
                 if (back.length) {
                     cpuOnlyRemoved.delete(member.id);
                     member.job_types = [...member.job_types, ...back];
-                    memberNotes.set(member.id, `${back.map(kind => JOBS[kind].replace('Plex ', '')).join(' and ')} added, as the group runs it.`.replace(/^./, c => c.toUpperCase()));
+                    memberNotes.set(member.id, `${jobNouns(back)} added, as the group runs ${back.length > 1 ? 'them' : 'it'}.`);
                 }
             }
             changed(); refocus(select.id);
@@ -1123,7 +1125,7 @@
         container.querySelectorAll('[data-member] [data-kind]').forEach(chip => chip.onclick = () => {
             const member = memberOf(chip);
             const on = !member.job_types.includes(chip.dataset.kind);
-            member.job_types = CAPABILITIES.map(item => item[0]).filter(kind => kind === chip.dataset.kind ? on : member.job_types.includes(kind));
+            member.job_types = ALL_JOBS.filter(kind => kind === chip.dataset.kind ? on : member.job_types.includes(kind));
             chip.setAttribute('aria-pressed', String(on));
             memberNotes.delete(member.id);
             changed(); refreshMembers(container, group);
