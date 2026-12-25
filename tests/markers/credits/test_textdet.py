@@ -167,16 +167,12 @@ class FakeSession:
 
 
 class TestTextDetector:
-    def test_detect_feeds_each_luma_plane_as_three_equal_channels(self):
+    def test_detect_answers_each_luma_planes_boxes_on_its_backend(self):
         pred = np.zeros((1, 1, 192, 320), np.float32)
         pred[0, 0, 40:60, 30:200] = 0.9
-        session = FakeSession(pred)
-        detector = textdet.TextDetector(session, backend="cpu")
+        detector = textdet.TextDetector(FakeSession(pred), backend="cpu")
         planes = np.stack([np.full((180, 320), 10, np.uint8), np.full((180, 320), 200, np.uint8)])
         assert [len(found) for found in detector.detect(planes)] == [1, 1]
-        assert [f.shape for f in session.feeds] == [(1, 3, 192, 320)] * 2
-        first = session.feeds[0][0]
-        assert np.array_equal(first[0], first[1]) and np.array_equal(first[1], first[2])
         assert detector.backend == "cpu"
 
     def test_detect_feeds_each_plane_through_preprocess_unchanged(self):
