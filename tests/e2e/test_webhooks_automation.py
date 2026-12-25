@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from .conftest import accept_app_confirm
+
 
 @pytest.mark.e2e
 class TestAutomationCopy:
@@ -55,6 +57,46 @@ class TestWebhookSettingsLoadFailure:
         with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
             switch.click()
         assert posted == [{"webhook_enabled": False}]
+
+
+@pytest.mark.e2e
+class TestWebhookSecretGenerate:
+    @staticmethod
+    def _open(page: Page, app_url: str, stored: str) -> list[dict]:
+        posted: list[dict] = []
+
+        def settings(route: Route) -> None:
+            if route.request.method == "POST":
+                posted.append(route.request.post_data_json)
+                route.fulfill(json={"success": True})
+            else:
+                route.fulfill(json={"webhook_enabled": True, "webhook_delay": 60, "webhook_secret": stored})
+
+        page.route("**/api/settings", settings)
+        page.goto(f"{app_url}/automation")
+        expect(page.locator("#webhookSecretGenerate")).to_be_enabled()
+        return posted
+
+    def test_generate_saves_the_new_secret(self, authed_page: Page, app_url: str) -> None:
+        posted = self._open(authed_page, app_url, stored="")
+
+        with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+            authed_page.locator("#webhookSecretGenerate").click()
+
+        secret = authed_page.locator("#webhookSecret").input_value()
+        assert len(secret) == 32
+        assert posted == [{"webhook_secret": secret}]
+
+    def test_generate_asks_before_replacing_a_stored_secret(self, authed_page: Page, app_url: str) -> None:
+        posted = self._open(authed_page, app_url, stored="****")
+
+        authed_page.locator("#webhookSecretGenerate").click()
+        expect(authed_page.locator("#appConfirmModal")).to_contain_text("Replace the webhook secret")
+        assert posted == []
+        with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+            accept_app_confirm(authed_page)
+
+        assert posted == [{"webhook_secret": authed_page.locator("#webhookSecret").input_value()}]
 
 
 @pytest.mark.e2e
