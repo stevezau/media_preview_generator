@@ -53,6 +53,13 @@ from loguru import logger
 from .. import utils
 from ..config import Config
 from ..display_rotation import display_matrix, rotation_filter
+from ..markers.probe import (
+    FFPROBE_REAPER,
+    ProbeError,
+    ffprobe_path_for,
+    kill_and_collect,
+    last_video_time_s,
+)
 from ..media_length import is_cut_short
 from ..shutdown import is_shutting_down
 from ..utils import (
@@ -1612,13 +1619,67 @@ def _fast_pass_came_up_short(written: int, expected_frames: float | None) -> boo
     return written < expected_frames * PUBLISH_MIN_FRAME_RATIO and expected_frames - written > 2
 
 
+#: The keyframe probe reads the whole file where it can't sample it, so it gets longer than any other. Past this the
+#: storage stalled, and the file is decoded in full.
+KEYFRAME_PROBE_TIMEOUT_S = 120
 #: The end-of-file probe only picks which warning to log, so it gets far less
 #: time than the keyframe probe: a stalled read falls back to the generic
 #: warning instead of holding a worker. Measured cost is 0.3-5 s.
 END_PROBE_TIMEOUT_S = 30
 
 
-def _probe_video_end_seconds(video_file: str, stated_duration_s: float) -> float | None:
+def _ffprobe_output(
+    args: list[str], video_file: str, *, ffmpeg_path: str | None, timeout_s: float, what_for: str
+) -> str | None:
+    """What ffprobe prints about a file, or None when it can't say; never held up much past ``timeout_s``.
+
+    ffprobe stuck in a read on a stalled mount can't be killed until that read returns, and ``subprocess.run`` waits
+    for it without a limit. Such a one is left to a reaper thread, so the worker goes on. Unlike the calls in
+    ``markers.probe`` this starts one however many are stuck: their caller can put a file off, but a preview made
+    without its answer lies on its side or has the wrong colors.
+
+    Args:
+        args: ffprobe's arguments, without ``-v`` and the file.
+        video_file: The file.
+        ffmpeg_path: The FFmpeg that decodes the file; the ffprobe beside it is used (``ffprobe_path_for``).
+        timeout_s: How long ffprobe may take.
+        what_for: What the answer is for, for the Debug log line that says there is none.
+
+    Returns:
+        Its standard output, or None when it is missing, failed or timed out.
+    """
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            [ffprobe_path_for(ffmpeg_path), "-v", "error", *args, video_file],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        stdout, stderr = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        kill_and_collect(proc, what=f"ffprobe reading {os.path.basename(video_file)}", reaper_name=FFPROBE_REAPER)
+        logger.debug("{}: ffprobe timed out after {}s for '{}'", what_for, timeout_s, video_file)
+        return None
+    except Exception as exc:
+        # Every caller has an answer for "ffprobe can't say", so no failure to ask it may fail the file.
+        if proc is not None:
+            proc.kill()
+        logger.debug("{}: ffprobe could not run for '{}': {}: {}", what_for, video_file, type(exc).__name__, exc)
+        return None
+    if proc.returncode != 0:
+        logger.debug(
+            "{}: ffprobe exited {} for '{}': {}", what_for, proc.returncode, video_file, (stderr or "").strip()[:200]
+        )
+        return None
+    return stdout
+
+
+def _probe_video_end_seconds(
+    video_file: str, stated_duration_s: float, *, ffmpeg_path: str | None = None
+) -> float | None:
     """Return where the file's video really ends, in seconds from its start.
 
     Seeks to just before the runtime the file states and reads on to the end
@@ -1631,54 +1692,22 @@ def _probe_video_end_seconds(video_file: str, stated_duration_s: float) -> float
     Args:
         video_file: Path to the media file.
         stated_duration_s: The runtime the file claims, in seconds.
+        ffmpeg_path: The configured FFmpeg, whose ffprobe is used.
 
     Returns:
         Seconds from the start of the file to its last video packet, or
         ``None`` when ffprobe gives no usable answer.
     """
-    cmd = [
-        "ffprobe",
-        "-v",
-        "error",
-        "-select_streams",
-        "v:0",
-        "-read_intervals",
-        f"{max(0.0, stated_duration_s - 10):.0f}%",
-        "-show_entries",
-        "packet=pts_time:format=start_time",
-        "-of",
-        "json",
-        video_file,
-    ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=END_PROBE_TIMEOUT_S, check=False)
-    except subprocess.TimeoutExpired:
-        logger.debug("end-probe: timed out after {}s for '{}'", END_PROBE_TIMEOUT_S, video_file)
+        return last_video_time_s(
+            video_file,
+            ffprobe=ffprobe_path_for(ffmpeg_path),
+            from_s=max(0.0, stated_duration_s - 10),
+            timeout_s=END_PROBE_TIMEOUT_S,
+        )
+    except ProbeError as exc:
+        logger.debug("end-probe: {}", exc)
         return None
-    except (subprocess.SubprocessError, OSError) as exc:
-        logger.debug("end-probe: ffprobe could not run for '{}': {}", video_file, exc)
-        return None
-    if proc.returncode != 0:
-        logger.debug("end-probe: ffprobe exited {} for '{}'", proc.returncode, video_file)
-        return None
-    try:
-        data = json.loads(proc.stdout or "{}")
-    except ValueError:
-        return None
-
-    times: list[float] = []
-    for packet in data.get("packets") or []:
-        try:
-            times.append(float(packet["pts_time"]))
-        except (KeyError, TypeError, ValueError):
-            continue
-    if not times:
-        return None
-    try:
-        start_s = float((data.get("format") or {}).get("start_time") or 0)
-    except (TypeError, ValueError):
-        start_s = 0.0
-    return max(times) - start_s
 
 
 def _warn_if_frame_count_disagrees_with_duration(
@@ -1721,7 +1750,11 @@ def _warn_if_frame_count_disagrees_with_duration(
     if expected > 0 and abs(image_count - expected) > 2:
         span_s = image_count * interval
         slack_s = 2 * interval
-        video_end_s = _probe_video_end_seconds(video_file, duration_s) if image_count < expected else None
+        video_end_s = (
+            _probe_video_end_seconds(video_file, duration_s, ffmpeg_path=config.ffmpeg_path)
+            if image_count < expected
+            else None
+        )
         if video_end_s is not None and is_cut_short(video_end_s, duration_s) and span_s >= video_end_s - slack_s:
             logger.warning(
                 "'{}' looks cut short: it says it runs {:.0f} min, but its video stops at {:.0f} min, so its "
@@ -1905,6 +1938,8 @@ def _probe_max_keyframe_gap(
     gap_limit: float | None = None,
     container: str | None = None,
     dts_keyframes: bool = False,
+    *,
+    ffmpeg_path: str | None = None,
 ) -> float | None:
     """Return the biggest gap, in seconds, between consecutive keyframes
     on the first video stream — without decoding anything.
@@ -1934,6 +1969,7 @@ def _probe_max_keyframe_gap(
             :data:`KEYFRAME_PROBE_ANCHORED_FORMATS` gets the shorter window.
         dts_keyframes: Read a keyframe's DTS when it has no PTS. Only for
             MPEG-4 Part 2 in AVI, whose DTS is its display time.
+        ffmpeg_path: The configured FFmpeg, whose ffprobe is used.
 
     Returns:
         Max keyframe gap in seconds, or ``None`` when the probe could
@@ -1959,38 +1995,21 @@ def _probe_max_keyframe_gap(
             starts = _keyframe_probe_window_starts(duration_s, KEYFRAME_PROBE_WINDOWS)
             read_intervals = ",".join(f"{start:.0f}%+{window_len:.0f}" for start in starts)
 
-    cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
+    args = ["-select_streams", "V:0"]
     if read_intervals:
-        cmd += ["-read_intervals", read_intervals]
-    cmd += ["-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0", video_file]
-
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        # Distinct from the generic failure below: a sampled probe timing out
-        # means the storage stalled, not that the file is odd. Discussion #283
-        # was exactly this, misread as "quirky file" for want of this line.
-        logger.debug("keyframe-probe: timed out after 120s for '{}' (sampled={})", video_file, bool(read_intervals))
-        return None
-    except (subprocess.SubprocessError, OSError) as exc:
-        logger.debug("keyframe-probe: ffprobe could not run for '{}': {}", video_file, exc)
-        return None
-    if proc.returncode != 0:
-        logger.debug(
-            "keyframe-probe: ffprobe exited {} for '{}': {}",
-            proc.returncode,
-            video_file,
-            (proc.stderr or "").strip()[:200],
-        )
+        args += ["-read_intervals", read_intervals]
+    args += ["-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0"]
+    stdout = _ffprobe_output(
+        args,
+        video_file,
+        ffmpeg_path=ffmpeg_path,
+        timeout_s=KEYFRAME_PROBE_TIMEOUT_S,
+        what_for="keyframe-probe (sampled)" if read_intervals else "keyframe-probe (full scan)",
+    )
+    if stdout is None:
         return None
 
-    kf_times = _parse_keyframe_times(proc.stdout, dts_fallback=dts_keyframes)
+    kf_times = _parse_keyframe_times(stdout, dts_fallback=dts_keyframes)
 
     if window_len is not None:
         # A file holding less video than its container declares (truncated
@@ -2116,23 +2135,34 @@ _FFPROBE_TRANSFER_TO_MEDIAINFO = {
 _FFPROBE_FALLBACK_TIMEOUT_S = 30
 
 
-def _video_details_from_ffprobe(video_file: str) -> dict[str, str]:
-    """The HDR details of the first video stream, in MediaInfo's field names; empty if ffprobe can't say.
+def _video_details_from_ffprobe(video_file: str, *, ffmpeg_path: str | None = None) -> dict[str, str]:
+    """The length and HDR details of the first video stream, in MediaInfo's field names; empty if ffprobe can't say.
 
     Args:
         video_file: The file.
+        ffmpeg_path: The configured FFmpeg, whose ffprobe is used.
 
     Returns:
-        ``Transfer_characteristics``, ``HDR_format`` (Dolby Vision) and ``HDR_Format_Profile``, for those the stream
-        declares.
+        ``Duration`` (ms), ``Transfer_characteristics``, ``HDR_format`` (Dolby Vision) and ``HDR_Format_Profile``, for
+        those the file declares.
     """
-    cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams", "-of", "json", video_file]
+    answer = _ffprobe_output(
+        ["-select_streams", "V:0", "-show_streams", "-show_entries", "format=duration", "-of", "json"],
+        video_file,
+        ffmpeg_path=ffmpeg_path,
+        timeout_s=_FFPROBE_FALLBACK_TIMEOUT_S,
+        what_for="video details",
+    )
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_FFPROBE_FALLBACK_TIMEOUT_S, check=False)
-        stream = json.loads(proc.stdout or "{}")["streams"][0]
-    except (subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError, TypeError):
+        data = json.loads(answer or "{}")
+        stream = data["streams"][0]
+        # A Matroska stream states no length of its own; the container's is the file's longest track.
+        length = stream.get("duration") or (data.get("format") or {}).get("duration")
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         return {}
     details: dict[str, str] = {}
+    with contextlib.suppress(TypeError, ValueError):
+        details["Duration"] = str(round(float(length) * 1000))
     # A curve not in the table (unknown, unspecified, bt2020-10, reserved...) counts as undeclared.
     transfer = _FFPROBE_TRANSFER_TO_MEDIAINFO.get(str(stream.get("color_transfer")))
     for side_data in stream.get("side_data_list") or []:
@@ -2152,20 +2182,22 @@ def _video_details_from_ffprobe(video_file: str) -> dict[str, str]:
     return details
 
 
-def read_media_info(video_file: str, **parse_options: Any) -> MediaInfo:
-    """The file's details as MediaInfo reads them; a file it can't read gets its HDR details from ffprobe, and one
-    warning.
+def read_media_info(video_file: str, *, ffmpeg_path: str | None = None, **parse_options: Any) -> MediaInfo:
+    """The file's details as MediaInfo reads them; a file it can't read gets its length and HDR details from ffprobe,
+    and one warning.
 
     MediaInfo copies a tag into its XML as it is, so a title holding U+FFFF makes the XML unreadable and pymediainfo
     raises ``ParseError``. FFmpeg reads the file fine, so it is processed on what ffprobe says about its HDR (an HDR
-    file is still tone mapped) rather than failed over a tag.
+    file is still tone mapped) and its length (its keyframes are sampled, not read from the whole file) rather than
+    failed over a tag.
 
     Args:
         video_file: The file.
+        ffmpeg_path: The configured FFmpeg, whose ffprobe is used; None for the one on PATH.
         **parse_options: Passed on to ``MediaInfo.parse`` (``parse_speed``).
 
     Returns:
-        The file's details, or a video track holding ffprobe's HDR details when MediaInfo's answer can't be read.
+        The file's details, or a video track holding ffprobe's when MediaInfo's answer can't be read.
 
     Raises:
         OSError: The file is missing, or the MediaInfo library can't be loaded.
@@ -2175,15 +2207,16 @@ def read_media_info(video_file: str, **parse_options: Any) -> MediaInfo:
         return MediaInfo.parse(video_file, **parse_options)
     except ET.ParseError as exc:
         logger.warning(
-            "MediaInfo couldn't read the details of {} ({}); using what ffprobe says about its HDR.",
+            "MediaInfo couldn't read the details of {} ({}); using what ffprobe says about its length and HDR.",
             video_file,
             exc,
         )
-        fields = "".join(f"<{name}>{value}</{name}>" for name, value in _video_details_from_ffprobe(video_file).items())
+        details = _video_details_from_ffprobe(video_file, ffmpeg_path=ffmpeg_path)
+        fields = "".join(f"<{name}>{value}</{name}>" for name, value in details.items())
         return MediaInfo(f'<Mediainfo><File><track type="Video">{fields}</track></File></Mediainfo>')
 
 
-def display_turn(video_file: str) -> str | None:
+def display_turn(video_file: str, *, ffmpeg_path: str | None = None) -> str | None:
     """The filters that show the first video stream's frames as FFmpeg shows them on the CPU, from its display matrix
     (a phone's portrait video stored landscape is turned a quarter; a selfie video may be mirrored too).
 
@@ -2192,18 +2225,23 @@ def display_turn(video_file: str) -> str | None:
 
     Args:
         video_file: The file.
+        ffmpeg_path: The configured FFmpeg, whose ffprobe is used.
 
     Returns:
         The filters (:func:`display_rotation.rotation_filter`), or None for a stream shown as stored or one ffprobe can't
         read.
     """
-    cmd = ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries", "stream_side_data=displaymatrix",
-           "-of", "json", video_file]  # fmt: skip
+    answer = _ffprobe_output(
+        ["-select_streams", "V:0", "-show_entries", "stream_side_data=displaymatrix", "-of", "json"],
+        video_file,
+        ffmpeg_path=ffmpeg_path,
+        timeout_s=_FFPROBE_FALLBACK_TIMEOUT_S,
+        what_for="display turn",
+    )
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_FFPROBE_FALLBACK_TIMEOUT_S, check=False)
-        streams = json.loads(proc.stdout or "{}").get("streams") or [{}]
+        streams = json.loads(answer or "{}").get("streams") or [{}]
         return rotation_filter(display_matrix(streams[0]))
-    except (subprocess.SubprocessError, OSError, ValueError, AttributeError, TypeError) as exc:
+    except (ValueError, AttributeError, TypeError) as exc:
         logger.debug("Couldn't read how {} is shown turned, so it is taken as stored: {}", video_file, exc)
         return None
 
@@ -2303,7 +2341,7 @@ def generate_images(
         WorkingFolderError: FFmpeg couldn't write the thumbnails to ``output_folder`` (full, over its quota,
             read-only, or not writable by this user); none of them are kept.
     """
-    media_info = read_media_info(video_file)
+    media_info = read_media_info(video_file, ffmpeg_path=config.ffmpeg_path)
     if gpu == "NVIDIA" and is_greyscale_h264(media_info):
         # NVDEC decodes H.264 greyscale into coloured stripes and FFmpeg reports success (a Quadro P5000 and a TITAN
         # RTX; Intel's VAAPI decodes it right), so it's a codec the GPU lacks, known before any GPU run.
@@ -2319,7 +2357,7 @@ def generate_images(
     # Only frames kept as CUDA or VAAPI surfaces need turning by the app: FFmpeg turns frames in memory itself (the
     # CPU's, VideoToolbox's and D3D11VA's), so no other worker pays for the probe. Apple's Dolby Vision Profile 5 run
     # keeps VideoToolbox frames on the GPU and probes the turn itself, below.
-    shown_turn = display_turn(video_file) if gpu in ("NVIDIA", "INTEL", "AMD") else None
+    shown_turn = display_turn(video_file, ffmpeg_path=config.ffmpeg_path) if gpu in ("NVIDIA", "INTEL", "AMD") else None
     fps_value = round(1 / config.plex_bif_frame_interval, 6)
 
     # Filter primitives.  The final vf chain is assembled inside
@@ -2535,7 +2573,7 @@ def generate_images(
                 # doesn't turn upright; the libplacebo path uploads frames FFmpeg has already turned. Apple's other
                 # paths decode to memory, so only this one probes the turn.
                 if use_videotoolbox_dv5_path:
-                    turn = display_turn(video_file)
+                    turn = display_turn(video_file, ffmpeg_path=config.ffmpeg_path)
                 else:
                     turn = shown_turn if path_kind != DV5_PATH_LIBPLACEBO else None
                 libplacebo_vf = build_dv5_vf(
@@ -2687,6 +2725,7 @@ def generate_images(
             gap_limit=gap_limit,
             container=_container_format(media_info),
             dts_keyframes=keyframes_without_pts,
+            ffmpeg_path=config.ffmpeg_path,
         )
         if max_gap is None:
             logger.info(

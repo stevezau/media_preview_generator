@@ -6,20 +6,20 @@ video ending at 10.5 min). The thumbnails were right; the file was short. Only a
 complete file that still comes up short on thumbnails is worth a report.
 """
 
-import json
 import logging
-import subprocess
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from loguru import logger
 
+from media_preview_generator.markers.probe import ProbeError, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.processing.generator import (
     _probe_video_end_seconds,
     _warn_if_frame_count_disagrees_with_duration,
 )
 
+GENERATOR = "media_preview_generator.processing.generator"
 VIDEO = "/data/TV/Show - S03E16.mkv"
 STATED_S = 2549.056  # 42.5 min in the header
 INTERVAL = 6
@@ -44,15 +44,13 @@ def _media_info(duration_s: float) -> SimpleNamespace:
 
 
 def _warn(image_count: int, video_end_s: float | None, cut_short_callback=None, interval: int = INTERVAL) -> MagicMock:
-    with patch(
-        "media_preview_generator.processing.generator._probe_video_end_seconds", return_value=video_end_s
-    ) as probe:
+    with patch(f"{GENERATOR}._probe_video_end_seconds", return_value=video_end_s) as probe:
         _warn_if_frame_count_disagrees_with_duration(
             VIDEO,
             "/tmp/frames",
             image_count,
             _media_info(STATED_S),
-            SimpleNamespace(plex_bif_frame_interval=interval),
+            SimpleNamespace(plex_bif_frame_interval=interval, ffmpeg_path="/usr/bin/ffmpeg"),
             cut_short_callback=cut_short_callback,
         )
     return probe
@@ -62,7 +60,7 @@ class TestCutShortWarning:
     def test_says_cut_short_and_suggests_redownload_when_video_stops_where_thumbnails_do(self, loguru_caplog):
         probe = _warn(image_count=106, video_end_s=632.1)
 
-        probe.assert_called_once_with(VIDEO, pytest.approx(STATED_S))
+        probe.assert_called_once_with(VIDEO, pytest.approx(STATED_S), ffmpeg_path="/usr/bin/ffmpeg")
         text = loguru_caplog.text
         assert "'Show - S03E16.mkv' looks cut short" in text
         assert "says it runs 42 min, but its video stops at 11 min" in text
@@ -126,14 +124,6 @@ class TestCutShortWarning:
         assert "cut short" not in loguru_caplog.text
 
 
-def _ffprobe_result(packets: list[str], *, start_time: str = "0.000000", returncode: int = 0) -> MagicMock:
-    proc = MagicMock(spec=subprocess.CompletedProcess)
-    proc.returncode = returncode
-    proc.stdout = json.dumps({"packets": [{"pts_time": t} for t in packets], "format": {"start_time": start_time}})
-    proc.stderr = "[matroska,webm @ 0x1] File ended prematurely"
-    return proc
-
-
 class TestCutShortCallback:
     def test_cut_short_reports_end_to_callback(self):
         callback = MagicMock()
@@ -156,55 +146,22 @@ class TestCutShortCallback:
 
 
 class TestProbeVideoEnd:
-    def test_returns_last_packet_time_when_seek_lands_before_the_cut(self):
-        with patch("media_preview_generator.processing.generator.subprocess.run") as run:
-            run.return_value = _ffprobe_result(["631.840000", "632.131000", "632.048000"])
-            assert _probe_video_end_seconds(VIDEO, STATED_S) == pytest.approx(632.131)
+    """The packets are read by ``markers.probe.last_video_time_s`` (tests/markers/test_probe.py)."""
 
-        cmd = run.call_args.args[0]
-        assert cmd[0] == "ffprobe"
-        assert cmd[cmd.index("-select_streams") + 1] == "v:0"
-        assert cmd[cmd.index("-read_intervals") + 1] == "2539%"
-        assert cmd[cmd.index("-show_entries") + 1] == "packet=pts_time:format=start_time"
-        assert cmd[-1] == VIDEO
-        assert run.call_args.kwargs["timeout"] == 30
+    @pytest.mark.parametrize(("stated_s", "from_s"), [(STATED_S, STATED_S - 10), (5.0, 0.0)], ids=["film", "short"])
+    def test_reads_the_last_ten_seconds_of_the_stated_runtime(self, stated_s, from_s):
+        with patch(f"{GENERATOR}.last_video_time_s", return_value=632.131) as last_time:
+            assert _probe_video_end_seconds(VIDEO, stated_s) == 632.131
 
-    def test_subtracts_the_container_start_time(self):
-        """MPEG-TS timestamps rarely start at zero; the runtime is measured from the first one."""
-        with patch("media_preview_generator.processing.generator.subprocess.run") as run:
-            run.return_value = _ffprobe_result(["1401.4", "1402.4"], start_time="1.400000")
-            assert _probe_video_end_seconds(VIDEO, 1405.0) == pytest.approx(1401.0)
+        assert last_time.call_args.args == (VIDEO,)
+        assert last_time.call_args.kwargs["from_s"] == pytest.approx(from_s)
+        assert last_time.call_args.kwargs["timeout_s"] == 30
 
-    def test_seeks_from_the_start_when_the_stated_runtime_is_under_ten_seconds(self):
-        with patch("media_preview_generator.processing.generator.subprocess.run") as run:
-            run.return_value = _ffprobe_result(["4.0"])
-            _probe_video_end_seconds(VIDEO, 5.0)
-
-        cmd = run.call_args.args[0]
-        assert cmd[cmd.index("-read_intervals") + 1] == "0%"
-
-    def test_skips_packets_without_a_timestamp(self):
-        with patch("media_preview_generator.processing.generator.subprocess.run") as run:
-            run.return_value = _ffprobe_result(["N/A", "12.5", "N/A"])
-            assert _probe_video_end_seconds(VIDEO, 20.0) == pytest.approx(12.5)
-
-    @pytest.mark.parametrize(
-        "result",
-        [
-            pytest.param(_ffprobe_result([]), id="no-packets"),
-            pytest.param(_ffprobe_result(["632.1"], returncode=1), id="ffprobe-failed"),
-            pytest.param(MagicMock(spec=subprocess.CompletedProcess, returncode=0, stdout="not json"), id="bad-json"),
-        ],
-    )
-    def test_returns_none_when_ffprobe_has_no_usable_answer(self, result):
-        with patch("media_preview_generator.processing.generator.subprocess.run", return_value=result):
+    def test_no_packets_is_no_answer(self):
+        with patch(f"{GENERATOR}.last_video_time_s", return_value=None):
             assert _probe_video_end_seconds(VIDEO, STATED_S) is None
 
-    @pytest.mark.parametrize(
-        "error",
-        [subprocess.TimeoutExpired(cmd="ffprobe", timeout=30), FileNotFoundError("ffprobe")],
-        ids=["timeout", "ffprobe-missing"],
-    )
-    def test_returns_none_when_ffprobe_does_not_finish(self, error):
-        with patch("media_preview_generator.processing.generator.subprocess.run", side_effect=error):
+    @pytest.mark.parametrize("error", [ProbeError, ProbeTimeoutError, ProbeStalledError])
+    def test_an_ffprobe_that_cant_say_is_no_answer(self, error):
+        with patch(f"{GENERATOR}.last_video_time_s", side_effect=error("ffprobe failed")):
             assert _probe_video_end_seconds(VIDEO, STATED_S) is None

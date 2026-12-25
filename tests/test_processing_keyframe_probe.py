@@ -42,6 +42,7 @@ from media_preview_generator.processing.generator import (
     KEYFRAME_PROBE_WINDOWS,
     _container_format,
     _fast_pass_came_up_short,
+    _ffprobe_output,
     _has_duplicate_thumbnails,
     _is_avi_container,
     _keyframe_probe_min_spacing,
@@ -53,6 +54,9 @@ from media_preview_generator.processing.generator import (
     generate_images,
     is_mpeg4_part2,
 )
+from tests.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
+
+pytestmark = pytest.mark.usefixtures("ffprobe_through_run")
 
 
 @pytest.fixture
@@ -89,19 +93,11 @@ def _ffprobe_stdout(rows: list[tuple[float, str]]) -> str:
     return "\n".join(f"{ts:.6f},{ts:.6f},{flags}" for ts, flags in rows) + "\n"
 
 
-def _mock_ffprobe(returncode: int, stdout: str) -> MagicMock:
-    proc = MagicMock(spec=subprocess.CompletedProcess)
-    proc.returncode = returncode
-    proc.stdout = stdout
-    proc.stderr = ""
-    return proc
-
-
 def test_probe_returns_max_gap_with_dense_keyframes():
     """Keyframes every ~1 s — max gap is small."""
     rows = [(t, "K_") for t in [0.0, 1.0, 2.0, 3.0, 4.0]]
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, _ffprobe_stdout(rows))
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = _ffprobe_stdout(rows)
         gap = _probe_max_keyframe_gap("/fake/video.mkv")
     assert gap == pytest.approx(1.0)
 
@@ -109,8 +105,8 @@ def test_probe_returns_max_gap_with_dense_keyframes():
 def test_probe_returns_max_gap_with_sparse_keyframes():
     """The Dhurandhar pattern: irregular keyframes, max gap = 8.7s."""
     rows = [(t, "K_") for t in [0.0, 0.917, 5.0, 10.0, 18.708]]
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, _ffprobe_stdout(rows))
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = _ffprobe_stdout(rows)
         gap = _probe_max_keyframe_gap("/fake/video.mkv")
     assert gap == pytest.approx(8.708, abs=0.01)
 
@@ -125,55 +121,40 @@ def test_probe_ignores_non_keyframe_packets():
         (1.042, "__"),
         (10.0, "K_"),
     ]
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, _ffprobe_stdout(rows))
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = _ffprobe_stdout(rows)
         gap = _probe_max_keyframe_gap("/fake/video.mkv")
     # max gap is between keyframes at 1.0 and 10.0 = 9.0s
     assert gap == pytest.approx(9.0)
 
 
-def test_probe_returns_none_on_ffprobe_error():
-    """Non-zero return code means we can't trust the output."""
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(1, "")
-        assert _probe_max_keyframe_gap("/fake/video.mkv") is None
-
-
-def test_probe_returns_none_on_timeout():
-    """ffprobe hangs → callers must treat it as unsafe."""
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.side_effect = subprocess.TimeoutExpired(cmd="ffprobe", timeout=120)
-        assert _probe_max_keyframe_gap("/fake/video.mkv") is None
-
-
-def test_probe_returns_none_on_oserror():
-    """ffprobe missing from PATH → still safe (returns None)."""
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.side_effect = FileNotFoundError("ffprobe")
+def test_probe_returns_none_when_ffprobe_cant_say():
+    """ffprobe failed, timed out or is missing (``_ffprobe_output``): callers must treat the file as unsafe."""
+    with patch("media_preview_generator.processing.generator._ffprobe_output", return_value=None):
         assert _probe_max_keyframe_gap("/fake/video.mkv") is None
 
 
 def test_probe_returns_none_when_no_keyframes():
     """Output has packets but none are keyframes — can't compute a gap."""
     rows = [(t, "__") for t in [0.0, 0.042, 0.083, 0.125]]
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, _ffprobe_stdout(rows))
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = _ffprobe_stdout(rows)
         assert _probe_max_keyframe_gap("/fake/video.mkv") is None
 
 
 def test_probe_returns_none_with_single_keyframe():
     """Need at least 2 keyframes to compute a gap."""
     rows = [(0.0, "K_")] + [(t, "__") for t in [0.042, 0.083]]
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, _ffprobe_stdout(rows))
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = _ffprobe_stdout(rows)
         assert _probe_max_keyframe_gap("/fake/video.mkv") is None
 
 
 def test_probe_handles_garbage_lines_gracefully():
     """Malformed lines must be skipped, not crash the parser."""
     stdout = "0.000000,0.000000,K_\nthis is not a row\n,K_\n,,K_\nN/A,N/A,K_\n5.0,5.0,K_\n"
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, stdout)
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = stdout
         gap = _probe_max_keyframe_gap("/fake/video.mkv")
     assert gap == pytest.approx(5.0)
 
@@ -182,8 +163,8 @@ def test_probe_reads_mpegts_rows_with_trailing_comma():
     """MPEG-TS rows end in a trailing comma, so the flags are not the last
     field; they are read by position."""
     stdout = "0.041700,0.000000,K__,\n0.083400,0.041700,___,\n3.041700,3.000000,K__,\n6.041700,6.000000,K__,\n"
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, stdout)
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = stdout
         gap = _probe_max_keyframe_gap("/fake/video.ts")
     assert gap == pytest.approx(3.0)
 
@@ -192,8 +173,8 @@ def test_probe_falls_back_to_dts_when_pts_is_missing():
     """AVI keyframes can carry only DTS (``N/A`` for pts_time); their DTS
     stands in for the missing PTS."""
     stdout = "N/A,0.000000,K_\nN/A,0.041708,__\nN/A,4.004000,K_\nN/A,12.512500,K_\n"
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, stdout)
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = stdout
         gap = _probe_max_keyframe_gap("/fake/video.avi", dts_keyframes=True)
     assert gap == pytest.approx(8.5085)
 
@@ -202,16 +183,16 @@ def test_probe_gives_no_verdict_on_dts_only_rows_for_other_codecs():
     """H.264 in AVI reorders frames, so its DTS runs ahead of the display time: the rows are skipped
     and the file is decoded in full."""
     stdout = "N/A,0.000000,K_\nN/A,4.004000,K_\nN/A,12.512500,K_\n"
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, stdout)
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = stdout
         assert _probe_max_keyframe_gap("/fake/video.avi") is None
 
 
 def test_probe_prefers_pts_over_dts_when_both_are_present():
     """With B-frames DTS runs ahead of PTS; the gap must come from PTS."""
     stdout = "0.083000,0.000000,K_\n5.083000,4.958000,K_\n"
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, stdout)
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = stdout
         gap = _probe_max_keyframe_gap("/fake/video.mkv")
     assert gap == pytest.approx(5.0)
 
@@ -228,8 +209,8 @@ def test_probe_prefers_pts_over_dts_when_both_are_present():
 )
 def test_probe_reads_rows_mixing_pts_and_dts(stdout, expected):
     """Each keyframe uses its own pts when present, else its dts."""
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, stdout)
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = stdout
         gap = _probe_max_keyframe_gap("/fake/video.mkv", dts_keyframes=True)
     assert gap == pytest.approx(expected)
 
@@ -269,8 +250,8 @@ def test_probe_handles_compound_flags():
         (3.0, "K_D"),
         (10.0, "K_"),
     ]
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, _ffprobe_stdout(rows))
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = _ffprobe_stdout(rows)
         gap = _probe_max_keyframe_gap("/fake/video.mkv")
     assert gap == pytest.approx(7.0)
 
@@ -280,26 +261,21 @@ def test_probe_invokes_ffprobe_with_correct_args():
     first video stream, no decode.
 
     Assert paired flags by adjacency so a reorder regression (e.g. moving
-    ``-select_streams`` next to a different value) trips the test.  The
-    timeout / check kwargs are also part of the contract: ffprobe must
-    be bounded and must NOT raise on non-zero rc (the caller treats it
-    as "unsafe" and falls through to the slow path).
+    ``-select_streams`` next to a different value) trips the test.
     """
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, _ffprobe_stdout([(0.0, "K_"), (1.0, "K_")]))
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = _ffprobe_stdout([(0.0, "K_"), (1.0, "K_")])
         _probe_max_keyframe_gap("/some/file.mkv")
     args = mock_run.call_args[0][0]
-    assert args[0] == "ffprobe"
-    assert args[args.index("-select_streams") + 1] == "v:0"
+    # "V" leaves out cover art.
+    assert args[args.index("-select_streams") + 1] == "V:0"
     assert args[args.index("-show_entries") + 1] == "packet=pts_time,dts_time,flags"
     assert args[args.index("-of") + 1] == "csv=p=0"
-    assert "/some/file.mkv" in args
+    assert mock_run.call_args[0][1] == "/some/file.mkv"
     # Without duration + gap_limit there's nothing to size windows from, so
     # this call must fall back to the whole-file scan (discussion #283).
     assert "-read_intervals" not in args
-    # Boundary contract: bounded timeout, never raises on non-zero rc.
-    assert mock_run.call_args.kwargs["timeout"] == 120
-    assert mock_run.call_args.kwargs["check"] is False
+    assert mock_run.call_args.kwargs["timeout_s"] == 120
 
 
 # ---------------------------------------------------------------------------
@@ -332,8 +308,8 @@ def _healthy_rows(duration_s: float = 7200.0) -> str:
 
 def _sampled(stdout: str, *, duration_s: float = 7200.0, gap_limit: float = 2.13, dts_keyframes: bool = False):
     """Run the probe in sampled mode over synthetic ffprobe output."""
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, stdout)
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = stdout
         gap = _probe_max_keyframe_gap(
             "/fake/video.mkv", duration_s=duration_s, gap_limit=gap_limit, dts_keyframes=dts_keyframes
         )
@@ -467,8 +443,8 @@ def test_sampled_probe_window_follows_the_container(container, anchored):
     window; MPEG-TS seeks to a timestamp, and unknown formats keep the
     window that needs no such assumption."""
     gap_limit = 10 / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, _healthy_rows())
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = _healthy_rows()
         _probe_max_keyframe_gap("/fake/video", duration_s=7200.0, gap_limit=gap_limit, container=container)
     args = mock_run.call_args[0][0]
     length = float(args[args.index("-read_intervals") + 1].split(",")[0].split("%+")[1])
@@ -481,8 +457,8 @@ def test_anchored_probe_samples_shorter_files():
     in full; the unanchored window still needs the whole-file scan there."""
     gap_limit = 10 / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
     stdout = _ffprobe_stdout([(t, "K_") for t in range(0, 900, 4)])
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, stdout)
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = stdout
         _probe_max_keyframe_gap("/fake/video.mkv", duration_s=900.0, gap_limit=gap_limit, container="Matroska")
         anchored_args = mock_run.call_args[0][0]
         _probe_max_keyframe_gap("/fake/video.ts", duration_s=900.0, gap_limit=gap_limit, container="MPEG-TS")
@@ -599,8 +575,8 @@ def test_sampled_probe_matches_full_scan_on_evenly_spaced_keyframes():
     """Cross-check the two modes agree on the same synthetic file — the
     property the whole change rests on."""
     rows = [(float(t), "K_") for t in range(0, 7000, 2)]
-    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
-        mock_run.return_value = _mock_ffprobe(0, _ffprobe_stdout(rows))
+    with patch("media_preview_generator.processing.generator._ffprobe_output") as mock_run:
+        mock_run.return_value = _ffprobe_stdout(rows)
         full = _probe_max_keyframe_gap("/fake/video.mkv")
         sampled = _probe_max_keyframe_gap("/fake/video.mkv", duration_s=7000.0, gap_limit=2.13)
     assert sampled == pytest.approx(full)
@@ -610,7 +586,7 @@ def test_sampled_probe_matches_full_scan_on_evenly_spaced_keyframes():
 # Sampled probe against REAL ffprobe
 # ---------------------------------------------------------------------------
 #
-# Everything above mocks subprocess.run, so the rows are perfectly clean and
+# Everything above mocks ffprobe's output, so the rows are perfectly clean and
 # de-duplicated — which is exactly the shape real ffprobe does NOT produce
 # when several sample windows land in one GOP.  The seek-rewind duplicate bug
 # was structurally unrepresentable in the mocked tests and only showed up
@@ -779,7 +755,7 @@ def test_sampled_verdict_matches_full_scan_on_real_files(real_clip, gop_s, expec
     gap_limit = _REAL_PROBE_INTERVAL / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
 
     full = _probe_max_keyframe_gap(video)
-    with patch("media_preview_generator.processing.generator.subprocess.run", wraps=subprocess.run) as spy:
+    with patch("media_preview_generator.processing.generator._ffprobe_output", wraps=_ffprobe_output) as spy:
         sampled = _probe_max_keyframe_gap(
             video, duration_s=float(_REAL_PROBE_DURATION_S), gap_limit=gap_limit, container=container
         )
@@ -948,7 +924,7 @@ def test_sampled_probe_asks_real_ffprobe_for_a_fraction_of_the_runtime(tmp_path)
     video = _make_test_video(tmp_path / "throughput.mp4", _REAL_PROBE_DURATION_S, 1)
     gap_limit = _REAL_PROBE_INTERVAL / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
 
-    with patch("media_preview_generator.processing.generator.subprocess.run", wraps=subprocess.run) as spy:
+    with patch("media_preview_generator.processing.generator._ffprobe_output", wraps=_ffprobe_output) as spy:
         gap = _probe_max_keyframe_gap(video, duration_s=float(_REAL_PROBE_DURATION_S), gap_limit=gap_limit)
     argv = spy.call_args[0][0]
     intervals = argv[argv.index("-read_intervals") + 1].split(",")
@@ -1193,7 +1169,7 @@ def _wire_integration_mocks(
 ):
     """Set up the boundary mocks so generate_images runs end-to-end.
 
-    ``probe_stdout`` is what ffprobe (subprocess.run) returns — the real
+    ``probe_stdout`` is what ffprobe (``subprocess.run``, see ``ffprobe_through_run``) prints — the real
     ``_probe_max_keyframe_gap`` parses it just like in production.
     ``subprocess.Popen`` (FFmpeg) reports a clean rc=0 single-call run.
 

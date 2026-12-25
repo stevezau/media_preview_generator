@@ -36,6 +36,7 @@ from media_preview_generator.processing.generator import (
     _save_ffmpeg_failure_log,
     _verify_tmp_folder_health,
     _video_details_from_ffprobe,
+    _video_duration_seconds,
     clear_failures,
     failure_scope,
     generate_bif,
@@ -54,6 +55,9 @@ from media_preview_generator.processing.hdr_detection import (
 from media_preview_generator.processing.hdr_detection import dynamic_range, is_hdr_transfer
 from media_preview_generator.processing.hdr_detection import is_dolby_vision as _is_dolby_vision
 from media_preview_generator.utils import FFMPEG_LOG_PREFIX
+from tests.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
+
+pytestmark = pytest.mark.usefixtures("ffprobe_through_run")
 
 
 @pytest.fixture(autouse=True)
@@ -1416,8 +1420,7 @@ class TestDetailsMediaInfoCantReadKeepsHdr:
     )
     def test_side_data_is_mapped_to_mediainfo_fields(self, side_data, expected):
         stream = json.dumps({"streams": [{"color_transfer": "unknown", "side_data_list": side_data}]})
-        done = subprocess.CompletedProcess([], 0, stdout=stream)
-        with patch("media_preview_generator.processing.generator.subprocess.run", return_value=done):
+        with patch("media_preview_generator.processing.generator._ffprobe_output", return_value=stream):
             assert _video_details_from_ffprobe("x.mkv") == expected
 
     @pytest.mark.parametrize(
@@ -1460,8 +1463,10 @@ class TestDetailsMediaInfoCantReadKeepsHdr:
         stream = {"side_data_list": [{"dv_profile": 8, "dv_bl_signal_compatibility_id": compat_id}]}
         if color_transfer is not None:
             stream["color_transfer"] = color_transfer
-        done = subprocess.CompletedProcess([], 0, stdout=json.dumps({"streams": [stream]}))
-        with patch("media_preview_generator.processing.generator.subprocess.run", return_value=done):
+        with patch(
+            "media_preview_generator.processing.generator._ffprobe_output",
+            return_value=json.dumps({"streams": [stream]}),
+        ):
             assert _video_details_from_ffprobe("x.mkv") == expected
 
     @pytest.mark.parametrize(
@@ -1476,25 +1481,53 @@ class TestDetailsMediaInfoCantReadKeepsHdr:
     )
     def test_other_sdr_curves_use_mediainfos_names(self, ffprobe_name, mediainfo_name):
         stream = {"color_transfer": ffprobe_name}
-        done = subprocess.CompletedProcess([], 0, stdout=json.dumps({"streams": [stream]}))
-        with patch("media_preview_generator.processing.generator.subprocess.run", return_value=done):
+        with patch(
+            "media_preview_generator.processing.generator._ffprobe_output",
+            return_value=json.dumps({"streams": [stream]}),
+        ):
             assert _video_details_from_ffprobe("x.mkv") == {"Transfer_characteristics": mediainfo_name}
 
     def test_an_av1_stream_gets_an_av1_profile_tag(self):
         stream = {"codec_name": "av1", "side_data_list": [{"dv_profile": 10, "dv_bl_signal_compatibility_id": 0}]}
-        done = subprocess.CompletedProcess([], 0, stdout=json.dumps({"streams": [stream]}))
-        with patch("media_preview_generator.processing.generator.subprocess.run", return_value=done):
+        with patch(
+            "media_preview_generator.processing.generator._ffprobe_output",
+            return_value=json.dumps({"streams": [stream]}),
+        ):
             assert _video_details_from_ffprobe("x.mkv") == {
                 "HDR_format": "Dolby Vision",
                 "HDR_Format_Profile": "dav1.10",
             }
 
+    @pytest.mark.parametrize(
+        ("stream", "container", "expected"),
+        [
+            ({"duration": "1500.040000"}, {"duration": "1560.0"}, "1500040"),
+            # Matroska states a length only for the whole file.
+            ({}, {"duration": "7200.5"}, "7200500"),
+            ({"duration": "N/A"}, {}, None),
+            ({}, {}, None),
+        ],
+        ids=["the-streams-own", "the-containers", "not-a-number", "none"],
+    )
+    def test_the_length_is_kept_in_milliseconds(self, stream, container, expected):
+        answer = json.dumps({"streams": [stream], "format": container})
+        with patch("media_preview_generator.processing.generator._ffprobe_output", return_value=answer):
+            assert _video_details_from_ffprobe("x.mkv").get("Duration") == expected
+
+    def test_a_real_file_keeps_its_length(self, hdr10_video_mediainfo_cant_read):
+        """Without it the keyframe probe reads the whole file and a cut-short file isn't noticed."""
+        length_s = _video_duration_seconds(read_media_info(hdr10_video_mediainfo_cant_read))
+
+        assert length_s == pytest.approx(4.0, abs=0.1)
+
     def test_the_profile_tag_reaches_the_video_track(self):
         stream = {"color_transfer": "bt709", "side_data_list": [{"dv_profile": 8, "dv_bl_signal_compatibility_id": 1}]}
-        done = subprocess.CompletedProcess([], 0, stdout=json.dumps({"streams": [stream]}))
         with (
             patch("media_preview_generator.processing.generator.MediaInfo.parse", side_effect=ET.ParseError),
-            patch("media_preview_generator.processing.generator.subprocess.run", return_value=done),
+            patch(
+                "media_preview_generator.processing.generator._ffprobe_output",
+                return_value=json.dumps({"streams": [stream]}),
+            ),
         ):
             track = read_media_info("x.mkv").video_tracks[0]
         assert (track.hdr_format, track.hdr_format_profile, track.transfer_characteristics) == (
@@ -1504,7 +1537,7 @@ class TestDetailsMediaInfoCantReadKeepsHdr:
         )
 
     def test_a_file_ffprobe_cant_read_is_one_track_with_no_details(self):
-        with patch("media_preview_generator.processing.generator.subprocess.run", side_effect=OSError):
+        with patch("media_preview_generator.processing.generator._ffprobe_output", return_value=None):
             assert _video_details_from_ffprobe("x.mkv") == {}
 
 
@@ -3756,32 +3789,23 @@ class TestDisplayTurn:
     def test_asks_ffprobe_for_the_first_pictures_display_matrix_only(self):
         from media_preview_generator.processing.generator import display_turn
 
-        done = subprocess.CompletedProcess([], 0, stdout=_ffprobe_side_data(_matrix(0, -ONE, -ONE, 0)))
-        with patch("media_preview_generator.processing.generator.subprocess.run", return_value=done) as run:
+        answer = _ffprobe_side_data(_matrix(0, -ONE, -ONE, 0))
+        with patch("media_preview_generator.processing.generator._ffprobe_output", return_value=answer) as ffprobe:
             assert display_turn("/m/v.mkv") == "transpose=clock_flip"
-        assert run.call_args.args[0] == [
-            "ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries", "stream_side_data=displaymatrix",
-            "-of", "json", "/m/v.mkv",
-        ]  # fmt: skip
+        assert ffprobe.call_args.args == (
+            ["-select_streams", "V:0", "-show_entries", "stream_side_data=displaymatrix", "-of", "json"],
+            "/m/v.mkv",
+        )
 
     @pytest.mark.parametrize(
-        "outcome",
-        [
-            OSError("no ffprobe"),
-            subprocess.TimeoutExpired("ffprobe", 30),
-            subprocess.CompletedProcess([], 1, stdout=""),
-            subprocess.CompletedProcess([], 0, stdout="not json"),
-            subprocess.CompletedProcess([], 0, stdout="[]"),
-            subprocess.CompletedProcess([], 0, stdout='{"streams": []}'),
-            subprocess.CompletedProcess([], 0, stdout='{"streams": ["x"]}'),
-        ],
-        ids=["missing", "timeout", "failed", "not-json", "list", "no-video", "not-a-stream"],
+        "answer",
+        [None, "not json", "[]", '{"streams": []}', '{"streams": ["x"]}'],
+        ids=["no-answer", "not-json", "list", "no-video", "not-a-stream"],
     )
-    def test_a_file_ffprobe_cant_read_is_taken_as_stored(self, outcome):
+    def test_a_file_ffprobe_cant_read_is_taken_as_stored(self, answer):
         from media_preview_generator.processing.generator import display_turn
 
-        kwargs = {"side_effect": outcome} if isinstance(outcome, BaseException) else {"return_value": outcome}
-        with patch("media_preview_generator.processing.generator.subprocess.run", **kwargs):
+        with patch("media_preview_generator.processing.generator._ffprobe_output", return_value=answer):
             assert display_turn("/m/v.mkv") is None
 
     @pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="needs ffmpeg")

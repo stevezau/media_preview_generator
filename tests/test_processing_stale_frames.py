@@ -25,6 +25,9 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.processing.generator import generate_images
+from tests.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
+
+pytestmark = pytest.mark.usefixtures("ffprobe_through_run")
 
 
 @pytest.fixture
@@ -183,7 +186,9 @@ def test_generate_images_warns_when_thumbnails_do_not_span_the_movie(
     assert "out of sync" in loguru_caplog.text
     assert "Please report it" in loguru_caplog.text
     assert "115 min" in loguru_caplog.text  # the real runtime is surfaced
-    _mock_end_probe.assert_called_once_with(str(tmp_path / "movie.mkv"), pytest.approx(6900.43))
+    _mock_end_probe.assert_called_once_with(
+        str(tmp_path / "movie.mkv"), pytest.approx(6900.43), ffmpeg_path=sdr_config.ffmpeg_path
+    )
 
 
 @patch("media_preview_generator.processing.generator._probe_max_keyframe_gap", return_value=None)
