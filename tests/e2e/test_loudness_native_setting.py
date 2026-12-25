@@ -16,7 +16,7 @@ from playwright.sync_api import Page, expect
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.loudness.test_guard import guarded  # noqa: F401
-from tests.markers.test_plex_detection_route import _plex
+from tests.markers.fakes import plex_server_entry
 from tests.plex_puts import record_pref_writes
 
 from ._helpers import serve_flask, sign_in
@@ -28,7 +28,7 @@ pytestmark = pytest.mark.e2e
 def native_server(served_app, signed_in_client, guarded, monkeypatch):
     """Real local WAL schema/identity gates and HTTP routes, with remote prefs kept in memory."""
     db, guarded_cfg, remote = guarded
-    state = SimpleNamespace(mode="scheduled", puts=[], prefs={}, cfg=_plex(enabled=False), db=db)
+    state = SimpleNamespace(mode="scheduled", puts=[], prefs={}, cfg=plex_server_entry(enabled=False), db=db)
     state.cfg.update(
         name="Plex loudness lab",
         output=guarded_cfg.output,

@@ -1,6 +1,7 @@
 """Shared fixtures for Intro & Credits tests."""
 
 import os
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -12,6 +13,7 @@ from media_preview_generator.markers.publishers.plex_db import LocalPlexDb
 from media_preview_generator.markers.sources.ratelimit import reset_limiters
 from media_preview_generator.markers.store import MarkerStore, get_marker_store, reset_marker_store
 from tests.markers.fakes import EDITOR_DURATION_MS, editor_server
+from tests.plex_puts import record_pref_writes
 from tests.sign_in import sign_in
 
 
@@ -128,6 +130,30 @@ def sql_log(monkeypatch):
 def plex_holds_the_database(monkeypatch):
     """Stand in for Plex having its DB open, which every write proves before it opens the file. Not autouse."""
     monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
+
+
+@pytest.fixture
+def seed_servers(app):
+    """Save these as the configured media servers."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    def _seed(*servers: dict) -> None:
+        get_settings_manager().set("media_servers", list(servers))
+
+    return _seed
+
+
+@pytest.fixture
+def plex_connection(monkeypatch):
+    """The Plex connection every ``PlexServer`` the route builds gets: a movie library 1 and a TV library 2."""
+    connection = MagicMock()
+    connection.put = record_pref_writes(monkeypatch)
+    connection.library.sections.return_value = [
+        MagicMock(key="1", type="movie", title="Movies"),
+        MagicMock(key="2", type="show", title="TV Shows"),
+    ]
+    with patch("media_preview_generator.servers.plex.PlexServer._connect", return_value=connection):
+        yield connection
 
 
 class _CreatedJob:
