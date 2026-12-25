@@ -411,6 +411,63 @@ class TestTitleText:
         assert raised.value.extra["error_type"] == type(error).__name__
 
 
+@pytest.mark.parametrize(
+    ("op", "params", "module", "function", "error"),
+    [
+        (
+            ops.intro_fingerprint,
+            {"duration_ms": 1000},
+            fingerprint,
+            "compute_fingerprint",
+            fingerprint.FingerprintError("cancelled"),
+        ),
+        (
+            ops.intro_end_picture,
+            TestEndPicture.PARAMS,
+            end_picture,
+            "decode_frames",
+            frames.DecodeCancelledError("cancelled"),
+        ),
+        (
+            ops.intro_title_text,
+            TestTitleText.PARAMS,
+            title_text,
+            "read_opening",
+            textdet_helper.TextDetCancelledError("cancelled"),
+        ),
+        (
+            ops.credits_find,
+            {
+                "duration_ms": 2_400_000,
+                "is_episode": True,
+                "tail_s": None,
+                "earliest_start_s": 2100.0,
+                "ffmpeg_threads": 4,
+                "gpu_worker": True,
+                "read_text": True,
+                "progress": True,
+            },
+            detector,
+            "find_credits",
+            frames.DecodeCancelledError("cancelled"),
+        ),
+    ],
+    ids=["fingerprint", "end-picture", "title-text", "credits"],
+)
+def test_an_op_stopped_by_a_cancel_is_a_cancelled_task(ctx, monkeypatch, op, params, module, function, error):
+    def fake(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(fingerprint, "chromaprint_ffmpeg", lambda configured: "chroma")
+    monkeypatch.setattr(module, function, fake)
+    ctx.cancelled = True
+
+    with pytest.raises(OpError) as raised:
+        op(ctx, NODE_PATH, params)
+
+    assert raised.value.kind == protocol.KIND_CANCELLED
+
+
 class _Pool:
     def __init__(self):
         self.calls = []
