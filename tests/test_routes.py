@@ -139,8 +139,7 @@ class TestPageRoutes:
     def test_login_page_renders(self, client):
         resp = client.get("/login")
         assert resp.status_code == 200
-        # Pin stable form markers — disjunctive substring match on the
-        # word "login"/"token" was so loose any error page passed.
+        # Check the form itself: an error page also says "login" and "token".
         body = resp.data
         assert b'name="token"' in body, "login form must include the token input"
         assert b'type="password"' in body, "token input must be type=password"
@@ -218,8 +217,7 @@ class TestPageRoutes:
         assert b'id="section-webhooks-activity"' in body, "page missing the activity card"
         assert b'id="historyTable"' in body, "page missing the history table the JS renders into"
         assert b'id="historyPaginationControls"' in body, "page missing pagination controls"
-        # The markup is inert without the moved JS — assert the load-bearing
-        # functions shipped too, so a truncated script copy can't pass green.
+        # The markup does nothing without its script, so the script's functions must have shipped too.
         assert b"function loadHistory" in body, "page missing loadHistory() — table would never populate"
         assert b"function clearHistory" in body, "page missing clearHistory() — Clear button would throw"
 
@@ -364,13 +362,7 @@ class TestLoginLogout:
         assert resp.headers["Location"].endswith("/login")
 
     def test_login_rate_limit_exceeded(self, client):
-        """After 5 POSTs to /login, 6th returns 429.
-
-        Assert the matrix: each of the first 5 POSTs returns 200 (legitimate
-        invalid-token render), and only the 6th flips to 429. Without this
-        ordering check a regression that bumped the limit to 50 would still
-        pass the previous test (it only checked that the 6th was 429).
-        """
+        """The first 5 POSTs to /login are answered; the 6th is the first to get 429."""
         for i in range(5):
             r = client.post("/login", data={"token": "wrong"})
             assert r.status_code == 200, f"attempt {i + 1} should still be allowed, got {r.status_code}"
@@ -422,8 +414,7 @@ class TestAuthAPI:
         resp = authed_client.post("/api/auth/logout")
         assert resp.status_code == 200
         assert resp.get_json()["success"] is True
-        # Verify the session was actually cleared — bare success=True
-        # was bug-blind to a no-op endpoint that always returns success.
+        # The session must really be cleared, not just answered with success.
         status = authed_client.get("/api/auth/status")
         assert status.get_json()["authenticated"] is False, (
             "logout must invalidate the session — subsequent /api/auth/status still reports authenticated=True"
@@ -548,8 +539,7 @@ class TestTokenEndpoints:
             json={"token": "short", "confirm_token": "short"},
         )
         assert resp.status_code == 400
-        # Pin the validation reason — bare 400 was bug-blind to the "match"
-        # path firing instead of the "too short" path.
+        # The reason matters: the mismatch check answers 400 too.
         body = resp.get_json()
         assert "8 characters" in body["error"], body
 
@@ -568,17 +558,14 @@ class TestTokenEndpoints:
         assert sm.is_setup_complete() is True
 
     def test_setup_skip_works_when_already_authenticated(self, authed_client):
-        """The check_setup before_request hook used to redirect authed users
-        away from /api/setup/skip → /setup, so the POST never reached the
-        route and setup_complete never flipped. Regression: the skip endpoint
-        is now in the exempt_endpoints list so authed pivots from the
-        wizard's vendor picker (Emby/Jellyfin path) actually fire."""
+        """A signed-in user picking Emby or Jellyfin in the wizard reaches /api/setup/skip instead of being
+        redirected to /setup by check_setup.
+        """
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
         sm.set("setup_complete", False)
-        # Use authed_client so check_setup's "is_authenticated" branch is
-        # taken — the bug only fires for authed users.
+        # check_setup treats signed-in users differently, so sign in.
         resp = authed_client.post("/api/setup/skip")
         # Must be 200 (not 302 redirect to /setup).
         assert resp.status_code == 200, (
@@ -629,9 +616,7 @@ class TestTokenEndpoints:
         sm.set("setup_complete", False)
         kwargs = {"json": payload} if payload is not None else {}
         resp = authed_client.open(path, method=method, **kwargs)
-        # Anything other than a redirect to /setup is fine — the route
-        # may legitimately 4xx for missing fields, or 200 with ok=False
-        # for upstream failures. The bug is *only* the 302 bounce.
+        # A 4xx for missing fields or ok=False for an upstream failure is fine; a 302 to /setup is not.
         assert resp.status_code != 302, (
             f"{method} {path} got 302 to {resp.headers.get('Location')!r} — "
             "endpoint is missing from check_setup's exempt_endpoints list"
@@ -674,8 +659,7 @@ class TestJobsAPI:
         assert resp.status_code == 201
         data = resp.get_json()
         assert data["status"] == "pending"
-        # Pin id is a non-empty string — bare key-presence was bug-blind
-        # to a regression returning id=None or id="".
+        # A non-empty string: None or "" would leave the job unaddressable.
         assert isinstance(data["id"], str) and data["id"], data
         assert data["library_name"] == "Movies"
 
@@ -745,16 +729,9 @@ class TestJobsAPI:
         assert overrides.get("server_id") == "plex-default"
 
     def test_create_job_infers_server_when_all_libraries_from_same_server(self, client):
-        """Multi-library jobs where every library belongs to one server
-        must still get pinned to that server.
+        """Several libraries that all belong to one server pin the job to it.
 
-        User picked three Plex libraries
-        (Movies + Sports + TV Shows, all on the same Plex) expecting
-        "only scan Plex", but because len(library_ids) > 1 the
-        inference was short-circuited, server_id stayed empty, and the
-        multi-server fan-out published BIFs to Emby + Jellyfin too. The
-        pin must fire whenever the library selection resolves to a
-        single server — single-library is just the trivial case.
+        Unpinned, a scan of three Plex libraries would also publish to Emby and Jellyfin.
         """
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -885,13 +862,7 @@ class TestJobsAPI:
         assert resp.status_code == 201
         body = resp.get_json()
         assert body["server_id"] == "plex-B", "Explicit server_id from caller must win over the library inference."
-        # Audit fix — also pin the dispatcher-bound override kwargs.
-        # The stored Job.server_id is one half of the contract; the
-        # OTHER half is the override fed to _start_job_async (which
-        # the dispatcher reads to pin the run to a specific server).
-        # A regression that resolved the Job correctly but leaked
-        # the inferred id into the dispatcher overrides would have
-        # passed the previous server_id-only check.
+        # The stored server_id and the override the dispatcher pins the run with are set separately.
         overrides = mock_start.call_args[0][1]
         assert overrides.get("server_id") == "plex-B", overrides
 
@@ -1113,10 +1084,7 @@ class TestJobsAPI:
         assert [j["id"] for j in resp.get_json()["jobs"]] == [job.id for job in expected]
 
     def test_get_job_stats(self, client, make_job):
-        # Empty seed state — every counter must be 0, not None / missing.
-        # The dashboard renders these directly; a regression where
-        # ``get_stats()`` returned ``{"total": None}`` previously passed
-        # because the test only checked key presence.
+        # The dashboard shows these numbers directly, so each must be 0 rather than None or missing.
         resp = client.get("/api/jobs/stats", headers=_api_headers())
         assert resp.status_code == 200
         data = resp.get_json()
@@ -1381,12 +1349,7 @@ class TestJobsAPI:
         assert jm.is_pause_requested(ic.id) is False
 
     def test_processing_state_get(self, client):
-        """GET /api/processing/state returns global pause state.
-
-        Round-trips both branches — a regression that hard-coded the
-        return value (always True or always False) would have passed
-        the previous "key in body + isinstance bool" assertion.
-        """
+        """GET /api/processing/state reports the global pause, on and off."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
@@ -1625,10 +1588,7 @@ class TestManualTriggerAPI:
         assert "Manual:" in data.get("library_name", "")
         mock_start.assert_called_once()
         config_overrides = mock_start.call_args[0][1]
-        # Audit fix — also assert the override SHAPE the dispatcher
-        # depends on, not just that webhook_paths contains the file.
-        # A regression that flipped force_generate to True silently or
-        # injected unexpected library filters would have passed.
+        # A manual run must not force regeneration or add library filters unless asked.
         assert config_overrides["webhook_paths"] == [str(test_file)]
         # force_generate defaults to False unless caller passes regenerate=True
         assert config_overrides.get("force_generate", False) is False, (
@@ -1636,9 +1596,7 @@ class TestManualTriggerAPI:
         )
 
     def test_manual_trigger_with_force_regenerate_propagates(self, client, tmp_path):
-        """Audit fix — matrix cell missing: manual trigger with
-        force_regenerate=True must surface as force_generate=True
-        in the dispatcher overrides."""
+        """force_regenerate=True reaches the dispatcher as force_generate=True."""
         test_file = tmp_path / "movie.mkv"
         test_file.touch()
 
@@ -1696,13 +1654,7 @@ class TestManualTriggerAPI:
         assert resp.status_code == 401
 
     def test_manual_trigger_multiple_paths(self, client, tmp_path):
-        """Multiple file paths produce a job labeled with file count, AND
-        the dispatcher overrides carry BOTH paths through.
-
-        Audit fix — previously only the label substring was checked, so a
-        regression that dropped the second file (and the dispatcher
-        therefore never processed it) would have passed silently.
-        """
+        """Several files make one job, labelled with their count, that processes all of them."""
         f1 = tmp_path / "a.mkv"
         f2 = tmp_path / "b.mkv"
         f1.touch()
@@ -2015,10 +1967,7 @@ class TestSettingsAPI:
         assert data["plex_verify_ssl"] is False
 
     def test_save_settings_ignores_unknown_fields(self, client):
-        # The route must silently drop unrecognised keys (forward-compat
-        # against future UI fields) — but the previous test only asserted
-        # 200, which is bug-blind to a regression that PERSISTED the
-        # unknown field into settings.json (creating dual-state pollution).
+        # An unknown field is dropped, not saved into settings.json.
         resp = client.post(
             "/api/settings",
             headers=_api_headers(),
@@ -2102,12 +2051,7 @@ class TestSettingsAPI:
         assert saved[0]["device"] == "cuda"
 
     def test_save_log_settings(self, client):
-        """Test that log_level, log_rotation_size, log_retention_count are persisted.
-
-        Save-without-readback is the documented anti-pattern that hid the
-        a dispatcher bug for months — assert the GET round-trip matches
-        the POSTed values, not just that the POST returned ``success=True``.
-        """
+        """log_level, log_rotation_size and log_retention_count are read back as posted."""
         resp = client.post(
             "/api/settings",
             headers=_api_headers(),
@@ -2680,13 +2624,7 @@ class TestSchedulesAPI:
         assert "cron_expression" in body["error"] or "interval_minutes" in body["error"]
 
     def test_update_schedule_invalid_cron_returns_400(self, client):
-        """PUT /api/schedules/<id> with malformed cron must surface 400, not 500.
-
-        Regression: APScheduler's CronTrigger.from_crontab raises ValueError
-        on bad cron syntax, which previously bubbled to the framework's
-        generic 500. Schedule updates must mirror create_schedule's contract
-        so the UI can show an inline error instead of a stack trace.
-        """
+        """A malformed cron in PUT /api/schedules/<id> is a 400, as on create, so the UI can show it inline."""
         # Create a valid schedule first
         create_resp = client.post(
             "/api/schedules",
@@ -2996,11 +2934,7 @@ class TestPathValidation:
         assert resp.status_code == 200
         data = resp.get_json()
         assert data["valid"] is False
-        # MEDIA_ROOT defaults to "/" so the path is "inside" the sandbox;
-        # the surfaced error is the existence check failing. Pin the
-        # exact production string instead of the previous 3-way
-        # disjunctive substring (which was bug-blind to a regression
-        # that 200'd with a meaningless error label).
+        # MEDIA_ROOT defaults to "/", so the path is inside it and the failure is the existence check.
         joined = " ".join(data["errors"])
         assert "Row 1" in joined, joined
         assert "folder not found" in joined, joined
@@ -3091,8 +3025,7 @@ class TestPathValidation:
         assert resp.status_code == 200
         data = resp.get_json()
         assert data["valid"] is False
-        # Pin the exact production string — substring "Media" was so loose
-        # that any unrelated error mentioning "Media" passed.
+        # The whole message: other errors also mention "Media".
         assert any("no Media folder inside it" in e for e in data["errors"]), data["errors"]
 
     def test_validate_paths_missing_localhost(self, client, plex_root):
@@ -3124,13 +3057,7 @@ class TestPathValidation:
         assert any("incomplete" in w for w in data["warnings"])
 
     def test_validate_paths_traversal_rejected(self, client, plex_root):
-        """Path traversal attempt is rejected with a meaningful error.
-
-        Security-relevant — bare ``valid is False`` was bug-blind: would
-        pass even if the route silently echoed the attacker-supplied
-        traversal path back into the response. Pin both the rejection
-        reason AND that the raw traversal token is not echoed verbatim.
-        """
+        """A path that climbs out of the Plex root is refused with the reason, without echoing the traversal back."""
         (plex_root / "Media" / "localhost").mkdir(parents=True)
         traversal_input = str(plex_root / ".." / ".." / "etc")
         resp = client.post(
@@ -3234,8 +3161,7 @@ class TestSchedulesCRUD:
         assert resp.status_code == 201
         data = resp.get_json()
         assert data["name"] == "Nightly"
-        # Pin id is non-empty + the schedule actually appears in the list
-        # — bare key-presence on "id" was bug-blind to id=None or "".
+        # The id must name a schedule that is really in the list.
         assert isinstance(data["id"], str) and data["id"], data
         sched_id = data["id"]
         list_resp = client.get("/api/schedules", headers=_api_headers())
@@ -3250,8 +3176,6 @@ class TestSchedulesCRUD:
             json={"name": "Every 6h", "interval_minutes": 360},
         )
         assert resp.status_code == 201
-        # Pin response body — previously only status was checked, so a
-        # regression returning {} or persisting nothing would have passed.
         body = resp.get_json()
         assert body["name"] == "Every 6h"
         assert body["id"]
@@ -3612,13 +3536,8 @@ class TestReprocessJob:
         mock_drain.assert_called_once_with()
 
     def test_reprocess_of_chain_head_completes_normally(self, client, make_job):
-        """Regression for issue #242: reprocess of a chain head must not hang.
-
-        Reproduces the production symptom exactly: a chain-completed job
-        is re-run, the new dispatch finds all outputs fresh (no retries
-        needed), and ``complete_job`` fires. Pre-fix the inherited
-        ``is_retry_chain=True`` routed this into the chain-active branch
-        and the new job stayed RUNNING forever.
+        """A Re-run of a retry-chain head must be able to complete: with ``is_retry_chain`` copied onto it,
+        ``complete_job`` would leave it running for good (issue #242).
         """
         from media_preview_generator.web.jobs import JobStatus, get_job_manager
 
@@ -3644,9 +3563,7 @@ class TestReprocessJob:
         assert resp.status_code == 201
         new_id = resp.get_json()["id"]
 
-        # Simulate the new dispatch lifecycle: gate → RUNNING → all-fresh
-        # → complete_job(). Pre-fix this last call no-ops and the job
-        # never reaches COMPLETED.
+        # The new run's lifecycle: start, find every output fresh, complete.
         jm.start_job(new_id)
         jm.complete_job(new_id)
 
@@ -3782,12 +3699,7 @@ class TestWorkerScalingValidation:
         assert "count must be greater than 0" in resp.get_json()["error"]
 
     def test_add_workers_non_numeric_count_returns_400(self, client, make_job):
-        """Non-numeric count must be rejected with 400, not crash with 500.
-
-        Previously the route did `int(data.get("count", 1))` which raises
-        ValueError for any non-numeric string and bubbled up as a generic
-        500 — opaque error for a malformed UI POST.
-        """
+        """A count that isn't a number is a 400, not a 500."""
         job_id = make_job(started=True).id
 
         from media_preview_generator.web.jobs import get_job_manager
@@ -3862,8 +3774,7 @@ class TestPageRoutesAdditional:
     def test_logs_page_accessible_when_authenticated(self, authed_client):
         resp = authed_client.get("/logs")
         assert resp.status_code == 200
-        # Pin a stable logs-template marker — bare 200 was bug-blind to a
-        # regression that rendered the wrong template (or an empty stub).
+        # A marker of this template: the wrong one would also answer 200.
         body = resp.data
         assert b'id="logSearch"' in body, "logs page must include the live filter input"
         assert b"log-level-btn" in body, "logs page must include the level toggle row"
@@ -3989,9 +3900,7 @@ class TestLogHistoryAPI:
         assert len(data["lines"]) == 3
         assert data["lines"][0]["msg"] == "first"
         assert data["lines"][2]["msg"] == "third"
-        # Audit fix — the dashboard renders the level/mod/func/line per
-        # entry. msg-only assertions were bug-blind to a regression that
-        # dropped the surrounding fields.
+        # The Logs page shows level, module, function and line for each entry.
         first = data["lines"][0]
         assert first["level"] == "INFO"
         assert first["mod"] == "a"
@@ -4083,10 +3992,7 @@ class TestLogHistoryAPI:
         assert data["lines"][0]["msg"] == "old"
 
     def test_log_history_rejects_malformed_before_cursor(self, app, authed_client, tmp_path):
-        """A bogus `before` param used to silently filter every entry
-        because the lexical ts compare put real timestamps before junk
-        like "abc". Now returns 400 so the typo is visible to the user.
-        """
+        """Timestamps are compared as text, so a bogus ``before`` would silently filter out every entry."""
         fake = str(tmp_path / "logs" / "app.log")
         self._write_log(fake, [{"ts": "2026-03-22 09:10:18.100", "level": "INFO", "msg": "x"}])
         with patch(
@@ -4120,9 +4026,7 @@ class TestLogHistoryAPI:
         data = resp.get_json()
         assert len(data["lines"]) == 5
         assert data["lines"][-1]["msg"] == "line19"
-        # 20 entries on disk + limit=5 → has_more must be True so the UI
-        # offers an "older logs" button. Audit fix — without this assert
-        # a regression that always returned has_more=False would slip past.
+        # 20 entries on disk and limit=5: has_more is what offers the "older logs" button.
         assert data["has_more"] is True, data
 
 
@@ -4136,14 +4040,9 @@ class TestLibrariesAPI:
 
     @patch("requests.get")
     def test_get_libraries_with_settings(self, mock_get, client):
-        """Libraries are fetched via HTTP when plex_url/token are set in settings.
+        """Libraries are fetched with the saved plex_url and plex_token.
 
-        Mock at the HTTP boundary (requests.get), NOT at _fetch_libraries_via_http.
-        Mocking the helper itself was the anti-pattern: it would let URL/header/
-        XML-parsing bugs inside the helper slip through unnoticed (exactly how the
-        a doubled-prefix bug shipped). With the boundary mock, we verify the
-        helper actually calls /library/sections with the correct URL+headers and
-        parses the XML correctly.
+        Mocked at ``requests.get``, so the URL, headers and parsing of ``_fetch_libraries_via_http`` run too.
         """
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -4532,11 +4431,9 @@ class TestPlexLibrariesAPI:
 
     @patch("requests.get")
     def test_get_plex_libraries_ssl_error_returns_specific_message(self, mock_get, client):
-        """SSLError must surface as an SSL-specific message — it's a subclass
-        of ConnectionError, so without an explicit handler it gets reported
-        as a generic 'could not connect' error and the user has no clue
-        the cert is the problem (regression: Plex's self-signed cert on
-        direct-IP HTTPS URLs)."""
+        """``SSLError`` subclasses ``ConnectionError``; it must still name the certificate, as with Plex's
+        self-signed one on a direct IP address.
+        """
 
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -4828,10 +4725,6 @@ class TestGetVersionInfo:
 
         assert result["install_type"] == "docker"
         assert result["update_available"] is False
-        # Audit fix — pin current_version too so the matrix matches the
-        # sibling test_docker_release_with_update_available. A regression
-        # that returned wrong current_version (but happened to also flip
-        # update_available correctly) would have passed.
         assert result["current_version"] == "3.4.1"
 
     def test_dev_docker_when_branch_is_not_a_version(self, monkeypatch):
@@ -4867,7 +4760,6 @@ class TestGetVersionInfo:
 
         assert result["install_type"] == "dev_docker"
         assert result["update_available"] is False
-        # Audit fix — pin current_version (matrix complete with sibling test).
         assert result["current_version"] == "dev@abc1234"
 
     def test_dev_docker_when_branch_is_main(self, monkeypatch):
@@ -5936,15 +5828,12 @@ class TestValidatePlexConfigFolder:
         body = resp.get_json()
         assert body["exists"] is True
         assert body["valid_plex_structure"] is False
-        # Pin the exact production wording — substring "Media" was so
-        # permissive that any error mentioning the word "media" passed.
+        # The whole message: other errors also mention "media".
         assert "No Media folder inside it" in body["error"], body["error"]
         assert "Is this the Plex config folder?" in body["error"], body["error"]
 
     def test_outside_root_existing_folder_suggests_docker_bind(self, client, tmp_path, monkeypatch):
-        """When the typed path is a real folder but outside PLEX_DATA_ROOT,
-        the error should explain the Docker mount instead of the previous
-        confusing 'Path is outside the allowed Plex data root' line."""
+        """A real folder outside PLEX_DATA_ROOT gets the Docker mount to add."""
         # PLEX_DATA_ROOT is somewhere ELSE; the typed path is a real
         # directory but cannot satisfy the root constraint.
         plex_root = tmp_path / "plex"
