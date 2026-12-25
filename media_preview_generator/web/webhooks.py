@@ -420,7 +420,7 @@ def _why_no_job(path: str, pin: str | None) -> str:
 
     servers, candidates = _webhook_servers(path, pin)
     if any(find_library_matches(candidate, servers) for candidate in candidates):
-        return "Previews, Intro & Credits and loudness are all off for its library"
+        return "Previews, Intro & Credits, loudness analysis and voice activity are all off for its library"
     hint = _build_path_mapping_mismatch_hints([path], servers).get(path)
     return f"no library on your servers holds {path}" + (f". {hint}" if hint else "")
 
