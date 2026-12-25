@@ -316,3 +316,74 @@ def test_a_silent_stream_measured_again_is_undone_back_to_before_the_first_write
 
     assert undo(["--db", db._path(), "--log", str(tmp_path / "loudness-writes.jsonl")]) == 0
     assert _extra(db._path(), 11) == BEFORE
+
+
+@pytest.mark.parametrize(
+    "changed_by_plex",
+    [
+        'UPDATE metadata_items SET extra_data = \'{"ln:loudnessAnalysisVersion":"0.03"}\' WHERE id = 1',
+        "UPDATE metadata_items SET extra_data = 'not json' WHERE id = 1",
+        "UPDATE metadata_items SET metadata_type = 10 WHERE id = 1",
+    ],
+    ids=["newer mark", "unreadable mark", "retyped"],
+)
+def test_one_item_plex_changed_leaves_the_rest_of_the_undo_to_run(db, tmp_path, changed_by_plex):  # noqa: F811
+    with sqlite3.connect(db._path()) as conn:
+        conn.execute("INSERT INTO metadata_items (id, metadata_type, title) VALUES (2, 4, 'Other')")
+        conn.execute("INSERT INTO media_items (id, metadata_item_id, duration) VALUES (2, 2, 1000)")
+        conn.execute("INSERT INTO media_parts (id, media_item_id, file) VALUES (2, 2, '/other.mkv')")
+        conn.execute(
+            'INSERT INTO media_streams (id, stream_type_id, "index", codec, media_part_id, media_item_id) '
+            "VALUES (21, 2, 1, 'aac', 2, 2)"
+        )
+    conn.close()
+    for stream_id in (11, 12, 21):
+        plex_db.write_stream(db, stream_id, FIELDS, deadline=1e12)
+    assert plex_db.mark_item(db, 1, deadline=1e12) is True
+    with sqlite3.connect(db._path()) as conn:
+        conn.execute(changed_by_plex)
+        kept = conn.execute("SELECT extra_data FROM metadata_items WHERE id = 1").fetchone()[0]
+    conn.close()
+
+    assert undo(["--db", db._path(), "--log", str(tmp_path / "loudness-writes.jsonl")]) == 0
+
+    assert _extra(db._path(), 21) is None
+    assert _extra(db._path(), 11) == BEFORE
+    with sqlite3.connect(db._path()) as conn:
+        assert conn.execute("SELECT extra_data FROM metadata_items WHERE id = 1").fetchone()[0] == kept
+    conn.close()
+
+
+def test_the_summary_counts_changed_other_database_and_unconfirmed_writes_apart(db, tmp_path, capsys):  # noqa: F811
+    from media_preview_generator.markers.publishers.plex_db import LocalPlexDb
+
+    another = tmp_path / "another-plex.db"
+    shutil.copyfile(db._path(), another)
+    plex_db.write_stream(LocalPlexDb(lambda: str(another)), 11, FIELDS, deadline=1e12)
+    for stream_id in (11, 12):
+        plex_db.write_stream(db, stream_id, FIELDS, deadline=1e12)
+    log = tmp_path / "loudness-writes.jsonl"
+    lines = log.read_text().splitlines()
+    log.write_text("\n".join(lines[:-1]) + "\n")  # stream 12's confirmation is lost
+    with sqlite3.connect(db._path()) as conn:
+        conn.execute("UPDATE media_streams SET extra_data = 'changed by Plex' WHERE id = 11")
+    conn.close()
+
+    assert undo(["--db", db._path(), "--log", str(log)]) == 0
+
+    said = capsys.readouterr()
+    assert said.out.splitlines() == [
+        "Restored 0 track(s) and item mark(s); left 1 that changed since or were already restored.",
+        "Left 1 write(s) to other Plex databases unchanged.",
+    ]
+    assert said.err.strip() == "Left 1 unconfirmed write intent(s) unchanged; preserve the journal for recovery."
+
+
+def test_a_row_written_twice_is_undone_newest_first_and_a_clean_run_reports_only_the_count(db, tmp_path, capsys):  # noqa: F811
+    plex_db.write_stream(db, 11, {**FIELDS, "ln:loudness": "-inf", "ln:gainOffset": "inf"}, deadline=1e12)
+    plex_db.write_stream(db, 11, FIELDS, deadline=1e12, replace_silent=True)
+
+    assert undo(["--db", db._path(), "--log", str(tmp_path / "loudness-writes.jsonl")]) == 0
+
+    assert capsys.readouterr().out.strip() == "Restored 2 track(s) and item mark(s)."
+    assert _extra(db._path(), 11) == BEFORE

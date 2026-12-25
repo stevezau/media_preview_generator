@@ -23,7 +23,14 @@ from typing import Any, NamedTuple
 
 from loguru import logger
 
-from ..loudness.plex_db import AUDIO, UPDATE_OF, SourceChangedError, SourceFingerprint
+from ..loudness.plex_db import (
+    AUDIO,
+    NOT_OPTIMIZED_COPY,
+    UPDATE_OF,
+    SourceChangedError,
+    SourceFingerprint,
+    WrittenUnconfirmed,
+)
 from ..markers.publishers.base import Capability, DatabaseBusyError, PublishError
 from ..markers.publishers.plex_db import (
     NEWER_PLEX_HINT,
@@ -273,11 +280,8 @@ _PART_SELECT = (
     "mp.extra_data FROM media_parts mp JOIN media_items mi ON mi.id = mp.media_item_id "
     "JOIN metadata_items md ON md.id = mi.metadata_item_id "
 )
-# Plex's optimized copies ("Plex Versions") are never analysed, as for loudness.
-_LIVE = (
-    "mp.deleted_at IS NULL AND mi.deleted_at IS NULL "
-    "AND NOT (COALESCE(mi.proxy_type, 0) != 0 AND REPLACE(mp.file, char(92), '/') LIKE '%/Plex Versions/%')"
-)
+# Plex's optimized copies are never analysed, as for loudness.
+_LIVE = "mp.deleted_at IS NULL AND mi.deleted_at IS NULL AND " + NOT_OPTIMIZED_COPY
 
 
 def mark_of(extra_data: str | None) -> str | None:
@@ -563,10 +567,6 @@ def _write_both(
             library.execute("ROLLBACK")
         raise
     return True
-
-
-class WrittenUnconfirmed(PublishError):
-    """The blob and the mark are committed, but reading them back didn't show all of it."""
 
 
 def _read_back(db: LocalVoiceDb, part_id: int, blob: bytes, deadline: float) -> str | None:
