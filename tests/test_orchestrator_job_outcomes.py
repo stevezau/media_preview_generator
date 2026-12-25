@@ -1,0 +1,175 @@
+"""What ``run_processing`` hands back, and hands on, for the job runner to judge a job by.
+
+The job runner reads only ``outcome``, ``webhook_resolution``, ``cancelled`` and ``warning``: a run that could do
+nothing has to say so in ``warning``, or the job ends as a plain success.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from media_preview_generator.jobs import orchestrator
+from media_preview_generator.processing.types import ProcessableItem
+
+MODULE = "media_preview_generator.jobs.orchestrator"
+SETTINGS = "media_preview_generator.web.settings_manager.get_settings_manager"
+
+PLEX = {
+    "id": "plex-1",
+    "type": "plex",
+    "name": "Plex",
+    "enabled": True,
+    "url": "http://plex:32400",
+    "auth": {},
+    "libraries": [{"id": "1", "name": "Movies", "enabled": True, "remote_paths": ["/media/Movies"]}],
+}
+
+
+def _config(**overrides) -> SimpleNamespace:
+    values = {
+        "webhook_paths": None,
+        "webhook_source": None,
+        "webhook_item_id_hints": None,
+        "server_id_filter": None,
+        "plex_url": "http://plex:32400",
+        "plex_token": "tok",
+        "plex_library_ids": None,
+        "sort_by": None,
+        "gpu_threads": 0,
+        "cpu_threads": 1,
+        "working_tmp_folder": "/nonexistent/work",
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def _run(config, saved_servers, **kwargs):
+    with patch(SETTINGS) as settings:
+        settings.return_value.get.return_value = saved_servers
+        return orchestrator.run_processing(config, selected_gpus=[], **kwargs)
+
+
+class TestARunThatCouldDoNothingSaysSo:
+    @pytest.mark.parametrize(
+        "overrides",
+        [{}, {"webhook_paths": ["/media/Movies/a.mkv"]}],
+        ids=["full-scan", "webhook"],
+    )
+    def test_a_deleted_last_server_is_not_rebuilt_from_the_old_plex_settings(self, overrides):
+        with patch("media_preview_generator.servers.registry.ServerRegistry.from_legacy_config") as legacy:
+            result = _run(_config(**overrides), [])
+
+        legacy.assert_not_called()
+        assert "No media servers are set up" in result["warning"]
+        assert sum(result["outcome"].values()) == 0
+
+    def test_a_plex_listing_that_raises_is_a_warning(self):
+        with patch(f"{MODULE}._enumerate_plex_full_scan_items", side_effect=ConnectionError("refused")):
+            result = _run(_config(), [PLEX])
+
+        assert "Couldn't list the Plex libraries" in result["warning"]
+
+    def test_a_webhook_job_without_its_file_list_is_a_warning(self):
+        result = _run(_config(webhook_source="sonarr"), [PLEX])
+
+        assert result["error"] == "webhook_paths_missing"
+        assert "Send the webhook again" in result["warning"]
+
+    @pytest.mark.parametrize("recently_added", [False, True], ids=["full-scan", "recently-added"])
+    def test_a_pin_no_enabled_server_matches_is_a_warning(self, recently_added):
+        warnings: list[str] = []
+        scan = (
+            orchestrator._run_recently_added_multi_server
+            if recently_added
+            else orchestrator._run_full_scan_multi_server
+        )
+        with patch(SETTINGS) as settings:
+            settings.return_value.get.return_value = [PLEX]
+            scan(_config(), selected_gpus=[], server_id_filter="gone", warnings_out=warnings)
+
+        assert warnings == ["No enabled server matches this job's server choice. Nothing was processed."]
+
+    def test_no_picked_server_being_enabled_is_a_warning(self):
+        warnings: list[str] = []
+        with patch(SETTINGS) as settings:
+            settings.return_value.get.return_value = [PLEX]
+            orchestrator._run_full_scan_multi_server(
+                _config(), selected_gpus=[], library_ids_by_server={"gone": ["1"]}, warnings_out=warnings
+            )
+
+        assert warnings[-1] == "None of the servers the scan picked libraries on is enabled. Nothing was processed."
+
+    def test_servers_that_cannot_be_loaded_are_a_warning(self):
+        warnings: list[str] = []
+        with patch(f"{MODULE}._build_multi_server_registry", return_value=None):
+            orchestrator._run_full_scan_multi_server(_config(), selected_gpus=[], warnings_out=warnings)
+
+        assert "Couldn't load the media servers" in warnings[0]
+
+
+def _dispatcher(failed_paths=()):
+    """A shared dispatcher whose jobs finish at once."""
+    dispatcher = MagicMock()
+    tracker = dispatcher.submit_items.return_value
+    tracker.completed = 1
+    tracker.get_result.return_value = {
+        "completed": 1,
+        "failed": len(failed_paths),
+        "failed_paths": list(failed_paths),
+        "cancelled": False,
+        "outcome": {},
+    }
+    return dispatcher
+
+
+class TestEveryDispatchGetsTheJobsCallbacks:
+    @pytest.mark.parametrize(
+        ("overrides", "servers", "items", "library"),
+        [
+            ({}, [PLEX, {**PLEX, "id": "plex-2"}], "scan", "All Libraries"),
+            ({"recently_added_since": orchestrator._utcnow()}, [PLEX], "recent", "Recently added"),
+            ({"webhook_paths": ["/media/Movies/a.mkv"]}, [PLEX], None, "Webhook Targets"),
+        ],
+        ids=["full-scan", "recently-added", "webhook"],
+    )
+    def test_the_per_file_callback_and_library_name_reach_the_dispatcher(self, overrides, servers, items, library):
+        listed = [(None, ProcessableItem("/media/Movies/a.mkv", "plex-1"))]
+        on_item_complete = MagicMock()
+        dispatcher = _dispatcher()
+        with (
+            patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=dispatcher),
+            patch(f"{MODULE}.refresh_worker_groups"),
+            patch(f"{MODULE}._enumerate_items_for_servers", return_value=(listed, [])),
+        ):
+            _run(_config(**overrides), servers, item_complete_callback=on_item_complete)
+
+        submitted = dispatcher.submit_items.call_args.kwargs
+        assert submitted["callbacks"]["on_item_complete"] is on_item_complete
+        assert submitted["library_name"] == library
+
+
+def test_a_parked_webhook_job_resumes_with_its_webhook_resolution():
+    """What the dispatch saves for parking is what the resumed run reads its unresolved and failed paths from."""
+    config = _config(webhook_paths=["/media/Movies/a.mkv", "/elsewhere/b.mkv"])
+    dispatcher = _dispatcher()
+    with (
+        patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=dispatcher),
+        patch(f"{MODULE}.refresh_worker_groups"),
+    ):
+        _run(config, [PLEX])
+    saved_context = dict(dispatcher.submit_items.call_args.kwargs["continuation_context"])
+
+    resumed = _dispatcher(failed_paths=["/media/Movies/a.mkv"])
+    with (
+        patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=resumed),
+        patch(f"{MODULE}.refresh_worker_groups"),
+        patch(f"{MODULE}.checkpoint_items", return_value=[ProcessableItem("/media/Movies/a.mkv", "")]),
+    ):
+        result = _run(config, [PLEX], continuation={"context": saved_context, "state": {}})
+
+    assert result["webhook_resolution"]["unresolved_paths"] == ["/elsewhere/b.mkv"]
+    assert result["webhook_resolution"]["failed_paths"] == ["/media/Movies/a.mkv"]
+    assert resumed.submit_items.call_args.kwargs["library_name"] == "Webhook Targets"

@@ -48,12 +48,11 @@ class TestShouldUseMultiServerFullScan:
     dispatch path handles a full-library scan."""
 
     @pytest.mark.parametrize(
-        ("servers", "pin", "pinned_type", "expected"),
+        ("servers", "pin", "expected"),
         [
             pytest.param(
                 [("plex-a", "plex", True)],
                 None,
-                "",
                 False,
                 id="single-plex-keeps-legacy-path",
             ),
@@ -61,62 +60,56 @@ class TestShouldUseMultiServerFullScan:
             pytest.param(
                 [("plex-a", "plex", True), ("plex-b", "plex", True)],
                 "plex-b",
-                "plex",
                 True,
                 id="two-plex-with-pin",
             ),
             pytest.param(
                 [("plex-a", "plex", True), ("plex-b", "plex", True)],
                 None,
-                "",
                 True,
                 id="two-plex-no-pin",
             ),
             pytest.param(
                 [("plex-a", "plex", True), ("plex-b", "plex", False)],
                 None,
-                "",
                 False,
                 id="disabled-second-plex-keeps-legacy-path",
             ),
             pytest.param(
                 [("plex-a", "plex", True), ("jf-1", "jellyfin", True)],
                 None,
-                "",
                 True,
                 id="plex-plus-jellyfin",
             ),
             pytest.param(
                 [("plex-a", "plex", True), ("plex-b", "plex", True), ("plex-c", "plex", True)],
                 None,
-                "",
                 True,
                 id="three-plex",
             ),
-            # With one enabled Plex the pin to the disabled one is ignored: the enabled Plex is the effective one.
+            # Only the multi-server path applies the pin: the Plex-only one would list the enabled Plex's library and
+            # then publish none of it.
             pytest.param(
                 [("plex-a", "plex", True), ("plex-b", "plex", False)],
                 "plex-b",
-                "plex",
-                False,
+                True,
                 id="pin-to-disabled-plex",
             ),
             # The multi-server path warns on a pin that matches nothing, instead of silently scanning the first Plex.
             pytest.param(
                 [("plex-a", "plex", True), ("plex-b", "plex", True)],
                 "plex-ghost",
-                "",
                 True,
                 id="pin-to-unknown-id",
             ),
         ],
     )
-    def test_gate_matrix(self, servers, pin, pinned_type, expected):
+    def test_gate_matrix(self, servers, pin, expected):
         entries = [{"id": sid, "type": stype, "enabled": enabled} for sid, stype, enabled in servers]
         with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
             mock_sm.return_value.get.return_value = entries
             config = _full_scan_config(server_id_filter=pin)
-            assert _should_use_multi_server_full_scan(config, pinned_type=pinned_type) is expected
+            assert _should_use_multi_server_full_scan(config) is expected
 
     def test_a_multi_server_pick_uses_the_multi_server_path_with_one_server_enabled(self):
         """A server disabled since the job was made must not send it down the Plex-only path (every Plex library)."""
@@ -124,7 +117,7 @@ class TestShouldUseMultiServerFullScan:
             mock_sm.return_value.get.return_value = [{"id": "plex-a", "type": "plex", "enabled": True}]
             config = _full_scan_config()
             config.library_ids_by_server = {"plex-a": ["1"], "jf-1": ["abc"]}
-            assert _should_use_multi_server_full_scan(config, pinned_type="") is True
+            assert _should_use_multi_server_full_scan(config) is True
 
 
 class TestRunProcessingRoutesMultiPlex:

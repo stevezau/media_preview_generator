@@ -30,7 +30,7 @@ import re
 _BRACKETED = re.compile(r"\[([^\]]+)\]")
 
 
-def friendly_device_label(gpu_info, gpu_device: str | None, gpu_type: str | None) -> str:
+def friendly_device_label(gpu_info: object, gpu_device: str | None, gpu_type: str | None) -> str:
     """Compact human-readable name for a GPU device.
 
     Examples::

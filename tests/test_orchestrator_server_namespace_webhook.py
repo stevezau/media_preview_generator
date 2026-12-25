@@ -19,9 +19,12 @@ translated to local before the ownership check.
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
-from media_preview_generator.jobs.orchestrator import _resolve_webhook_path_to_canonical
+import pytest
+
+from media_preview_generator.jobs.orchestrator import _resolve_webhook_path_to_canonical, _run_webhook_paths_phase
 from media_preview_generator.servers.registry import server_config_from_dict
 
 
@@ -103,3 +106,95 @@ class TestServerNamespaceWebhookResolution:
 
         assert canonical == SERVER_NS_PATH, canonical
         assert [m.server_id for m in owners] == ["plex-1"]
+
+
+def _server(server_id: str, server_type: str, mount: str) -> object:
+    return server_config_from_dict(
+        {
+            "id": server_id,
+            "type": server_type,
+            "name": server_id,
+            "enabled": True,
+            "url": "http://server",
+            "auth": {},
+            "libraries": [{"id": "1", "name": "Movies", "enabled": True, "remote_paths": [f"{mount}/Movies"]}],
+            "path_mappings": [{"remote_prefix": mount, "local_prefix": mount, "webhook_prefixes": ["/data"]}],
+        }
+    )
+
+
+class TestOneFileUnderTwoLocalMounts:
+    """Publishing matches a server's own library folders, so each owner needs the file under its own mount."""
+
+    def _dispatch(self, configs, on_disk, *, pin=None, hints=None):
+        registry = MagicMock()
+        registry.configs.return_value = configs
+        registry.get_config.side_effect = lambda sid: next((c for c in configs if c.id == sid), None)
+        config = SimpleNamespace(
+            webhook_paths=["/data/Movies/X.mkv"], webhook_item_id_hints=hints, server_id_filter=pin
+        )
+        dispatched: list = []
+        with (
+            patch(
+                "media_preview_generator.plex_client._expand_directory_to_media_files",
+                side_effect=lambda paths, mappings, cancel_check=None: paths,
+            ),
+            patch("media_preview_generator.jobs.orchestrator.os.path.exists", side_effect=lambda p: p in on_disk),
+        ):
+            result = _run_webhook_paths_phase(
+                config,
+                registry,
+                dispatch_items=lambda items, label: (
+                    dispatched.extend(items)
+                    or {"completed": len(items), "failed": 0, "cancelled": False, "outcome": {}}
+                ),
+                progress_callback=None,
+                cancel_check=None,
+                job_id=None,
+                totals={"processed": 0, "successful": 0, "failed": 0, "cancelled": False},
+                aggregate_outcome={},
+            )
+        return dispatched, result
+
+    PLEX_PATH = "/plex-mount/Movies/X.mkv"
+    EMBY_PATH = "/emby-mount/Movies/X.mkv"
+
+    def _configs(self):
+        return [_server("plex-1", "plex", "/plex-mount"), _server("emby-1", "emby", "/emby-mount")]
+
+    def test_each_owner_gets_the_file_under_its_own_mount(self):
+        dispatched, result = self._dispatch(self._configs(), {self.PLEX_PATH, self.EMBY_PATH})
+
+        assert [item.canonical_path for item in dispatched] == [self.PLEX_PATH, self.EMBY_PATH]
+        assert result["total_paths"] == result["resolved_count"] == 1
+        assert set(result["input_by_canonical"]) == {self.PLEX_PATH, self.EMBY_PATH}
+        assert set(result["input_by_canonical"].values()) == {"/data/Movies/X.mkv"}
+
+    def test_a_form_that_is_not_on_disk_adds_no_item(self):
+        dispatched, _ = self._dispatch(self._configs(), {self.PLEX_PATH})
+
+        assert [item.canonical_path for item in dispatched] == [self.PLEX_PATH]
+
+    @pytest.mark.parametrize(
+        ("pin", "hints", "path"),
+        [
+            ("emby-1", None, EMBY_PATH),
+            ("plex-1", None, PLEX_PATH),
+            (None, {"/data/Movies/X.mkv": {"emby-1": "9"}}, EMBY_PATH),
+        ],
+        ids=["pinned-to-emby", "pinned-to-plex", "emby-webhook"],
+    )
+    def test_a_pinned_file_is_dispatched_only_as_its_server_sees_it(self, pin, hints, path):
+        dispatched, _ = self._dispatch(self._configs(), {self.PLEX_PATH, self.EMBY_PATH}, pin=pin, hints=hints)
+
+        assert [item.canonical_path for item in dispatched] == [path]
+
+    def test_a_plex_hint_stays_on_the_form_plex_holds(self):
+        dispatched, _ = self._dispatch(
+            self._configs(), {self.PLEX_PATH, self.EMBY_PATH}, hints={"/data/Movies/X.mkv": {"plex-1": "5"}}
+        )
+
+        assert [(item.server_id, item.item_id_by_server) for item in dispatched] == [
+            ("plex-1", {"plex-1": "5"}),
+            ("", {}),
+        ]

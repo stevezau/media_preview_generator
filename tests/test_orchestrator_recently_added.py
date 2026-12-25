@@ -107,6 +107,39 @@ def test_only_the_requested_follow_up_kinds_are_queued(scan, kinds, intro_queued
     assert scan.dispatch.call_args.kwargs["job_id"] == "ra-1"
 
 
+@pytest.mark.parametrize(
+    ("ticked", "queued"),
+    [(None, {"loudness", "voice"}), (["loudness"], {"loudness"}), (["voice"], {"voice"}), ([], set())],
+    ids=["no-ticks-saved", "loudness-only", "voice-only", "nothing-ticked"],
+)
+def test_the_dispatch_queues_only_the_follow_up_kinds_the_schedule_ticked(ticked, queued):
+    """The dispatch queues audio follow-ups too: it must honour the ticks the scan saved on its job."""
+    config = {"source": "scheduled_recently_added"}
+    if ticked is not None:
+        config["follow_up_kinds"] = ticked
+    preview = SimpleNamespace(kind="previews", config=config)
+    dispatcher = MagicMock()
+    dispatcher.submit_items.return_value.completed = 1
+    with (
+        patch("media_preview_generator.web.jobs.get_job_manager") as manager,
+        patch("media_preview_generator.jobs.dispatcher.get_dispatcher", return_value=dispatcher),
+        patch.object(orchestrator, "refresh_worker_groups"),
+        patch("media_preview_generator.markers.triggers._submit_loudness_follow_up", return_value=["l"]) as loudness,
+        patch("media_preview_generator.markers.triggers._submit_voice_follow_up", return_value=["v"]) as voice,
+    ):
+        manager.return_value.get_job.return_value = preview
+        orchestrator._dispatch_processable_items(
+            [(None, ProcessableItem("/media/a.mkv", "plex-1"))],
+            config=SimpleNamespace(),
+            registry=MagicMock(),
+            selected_gpus=[],
+            job_id="ra-1",
+        )
+
+    called = {name for name, submit in (("loudness", loudness), ("voice", voice)) if submit.called}
+    assert called == queued
+
+
 def test_without_previews_the_scan_only_lists_and_queues_its_follow_ups(scan):
     messages: list[str] = []
     sink = orchestrator.logger.add(messages.append, format="{message}", level="INFO")

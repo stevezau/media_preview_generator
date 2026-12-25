@@ -10,7 +10,8 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
-from typing import Any, Optional, cast
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 from loguru import logger
 
@@ -46,6 +47,12 @@ from .node_members import (
     checked_ready_since_drop,
 )
 from .worker_naming import friendly_device_label
+
+if TYPE_CHECKING:
+    from loguru import Logger
+
+    from ..processing.multi_server import MultiServerResult
+    from ..servers import ServerRegistry
 
 # Map thread_id -> job_id. Each job's log handler filters on its own id, so concurrent jobs
 # don't pick up each other's worker logs.
@@ -130,7 +137,7 @@ def is_job_thread_for(thread_id: int, job_id: str) -> bool:
         return _job_thread_to_job_id.get(thread_id) == job_id
 
 
-def resolve_per_item_pin(config, item, registry) -> str | frozenset[str] | None:
+def resolve_per_item_pin(config: Any, item: ProcessableItem, registry: Any) -> str | frozenset[str] | None:
     """Decide which server (or set of servers) a dispatch should publish to.
 
     Shared by the processing path (:meth:`Worker._process_item`) and the
@@ -184,7 +191,7 @@ def resolve_per_item_regenerate(config: Config, item: ProcessableItem) -> bool:
     return item.canonical_path not in (getattr(config, "regenerated_paths", None) or ())
 
 
-def _extracted_frames(ms_result) -> bool:
+def _extracted_frames(ms_result: "MultiServerResult") -> bool:
     """Whether FFmpeg decoded this file for this run: a publisher row that took frames (``frame_source`` "extracted"
     on a status that describes a frame outcome), as opposed to frames from the cache or an output already there.
 
@@ -258,9 +265,9 @@ class Worker:
         # Task state
         self.is_busy = False
         self.current_thread: threading.Thread | None = None
-        self.current_task = None
+        self.current_task: str | None = None
         # The item last assigned, kept after the task ends so the dispatcher can queue it again.
-        self.current_item = None
+        self.current_item: ProcessableItem | None = None
         # Set when the last task gave its file back without an outcome (its node dropped, or can't see the file);
         # the dispatcher queues it again or fails it, and the worker's counters say nothing about it.
         self.last_task_requeue: NodeRequeue | None = None
@@ -277,7 +284,7 @@ class Worker:
         self.task_ended_at = 0.0
 
         # Progress tracking
-        self.progress_percent = 0
+        self.progress_percent: float = 0
         self.speed = "0.0x"
         self.current_duration = 0.0
         self.total_duration = 0.0
@@ -304,14 +311,14 @@ class Worker:
 
         # FFmpeg data fields for display
         self.frame = 0
-        self.fps = 0
-        self.q = 0
+        self.fps: float = 0
+        self.q: float = 0
         self.size = 0
         self.time_str = "00:00:00.00"
-        self.bitrate = 0
+        self.bitrate: float = 0
 
         # Track verbose logging
-        self.last_verbose_log_time = 0
+        self.last_verbose_log_time: float = 0
 
         # Job tracking for multi-job dispatch
         self.current_job_id: str | None = None
@@ -450,15 +457,15 @@ class Worker:
 
     def assign_task(
         self,
-        item,
+        item: ProcessableItem,
         config: Config,
-        registry,
-        progress_callback=None,
+        registry: "ServerRegistry",
+        progress_callback: Callable[..., None] | None = None,
         title_max_width: int = 20,
         job_id: str | None = None,
         library_name: str = "",
-        cancel_check=None,
-        pause_check=None,
+        cancel_check: Callable[[], bool] | None = None,
+        pause_check: Callable[[], bool] | None = None,
         process_fn: Callable[..., ItemOutcome] | None = None,
         outcome_keys: tuple[str, ...] | None = None,
         pickup_fn: Callable[[Any, str], None] | None = None,
@@ -581,10 +588,10 @@ class Worker:
 
     def _process_item(
         self,
-        item,
+        item: ProcessableItem,
         config: Config,
-        registry,
-        progress_callback=None,
+        registry: "ServerRegistry",
+        progress_callback: Callable[..., None] | None = None,
     ) -> None:
         """Background-thread target for :meth:`assign_task`.
 
@@ -609,7 +616,7 @@ class Worker:
         from ..processing.multi_server import process_canonical_path
 
         # Lazy: the orchestrator imports this module at load time.
-        from .orchestrator import _outcome_for_multi_server_status
+        from .orchestrator import _outcome_for_multi_server_status, _publisher_rows_from_result
 
         # Register THIS worker thread under THIS job's id so the per-job
         # log handler captures only its own messages — not a sibling job
@@ -656,7 +663,7 @@ class Worker:
             # Set on Config when this dispatch came from a webhook (Sonarr/Radarr/Plex/…).
             _webhook_source = getattr(config, "webhook_source", None) or None
 
-            def _run_once(gpu, gpu_device):
+            def _run_once(gpu: str | None, gpu_device: str | None) -> "MultiServerResult":
                 return process_canonical_path(
                     canonical_path=item.canonical_path,
                     registry=registry,
@@ -736,46 +743,12 @@ class Worker:
             # is looked up from the registry by id so the Files-panel
             # pills get the right colour palette (PublisherResult itself
             # doesn't carry the vendor type).
-            def _capture_publishers(ms_result_obj) -> None:
+            def _capture_publishers(ms_result_obj: "MultiServerResult") -> None:
                 # Aggregate-level message (set by process_canonical_path on
                 # FAILED / NO_FRAMES when no publisher even ran). Surfaced
                 # via _persist when no caller-supplied reason exists.
                 self.last_ms_message = (ms_result_obj.message or "").strip()
-                rows = []
-                for p in ms_result_obj.publishers or []:
-                    server_type = ""
-                    try:
-                        cfg = registry.get_config(p.server_id)
-                        if cfg is not None:
-                            server_type = (
-                                cfg.type.value if hasattr(cfg.type, "value") else str(cfg.type or "")
-                            ).lower()
-                    except Exception:
-                        pass
-                    rows.append(
-                        {
-                            "server_id": p.server_id,
-                            "server_name": p.server_name,
-                            "server_type": server_type,
-                            "adapter_name": p.adapter_name,
-                            "status": getattr(p.status, "value", str(p.status)),
-                            "message": p.message or "",
-                            "frame_source": p.frame_source or "extracted",
-                            # canonical_path lets the Job-Details Publishers
-                            # block group rows by file (each file gets its
-                            # own section). Without it the modal renders
-                            # every server entry under "(unknown path)".
-                            "canonical_path": item.canonical_path,
-                            # output_paths feeds the BIF-viewer deep-link
-                            # in the Files panel — when present, the
-                            # inspector links straight to the BIF file
-                            # rather than running a Plex title search
-                            # that can mis-resolve episodes (e.g. "S04E17"
-                            # mishandled by the title-stripping regex).
-                            "output_paths": [str(op) for op in (p.output_paths or [])],
-                            "artifacts": getattr(p, "artifacts", {}),
-                        }
-                    )
+                rows = _publisher_rows_from_result(ms_result_obj, item.canonical_path, registry)
                 self.last_publishers = rows
                 # Frames from the cache or an output already on disk never count, whatever an earlier run did.
                 self.last_task_slow_path_interval = (
@@ -936,7 +909,7 @@ class Worker:
         label = friendly_device_label({"name": self.gpu_name or ""}, self.gpu_device, self.gpu)
         return f"{self.node_name} {label}" if self.node_id is not None else label
 
-    def _note_stopped(self, log, display_name: str) -> str:
+    def _note_stopped(self, log: "Logger", display_name: str) -> str:
         """Log that a stop cut this file short and return the reason to record for it.
 
         The stop killed FFmpeg, so the GPU didn't fail: nothing is blamed or handed on, and the file is redone when
@@ -1042,7 +1015,7 @@ class Worker:
         except Exception as exc:
             logger.debug("{}: the GPU fallback tracker failed: {}: {}", self.display_name, type(exc).__name__, exc)
 
-    def _log_pickup(self, item, display_name: str) -> None:
+    def _log_pickup(self, item: ProcessableItem, display_name: str) -> None:
         """Log that this worker started a non-preview item: the kind's own line, or the generic one.
 
         Args:
@@ -1057,13 +1030,15 @@ class Worker:
                 logger.debug("{}: the kind's pickup line failed: {}", self.display_name, type(exc).__name__)
         logger.info("{} picked up: {}", self.display_name, display_name)
 
-    def _process_custom_item(self, item, progress_callback) -> None:
+    def _process_custom_item(self, item: ProcessableItem, progress_callback: Callable[..., None] | None) -> None:
         """Run a non-preview kind's ``process_fn`` with the same GPU→CPU fallback previews use.
 
         Args:
             item: The :class:`ProcessableItem` to process.
             progress_callback: Worker progress callback forwarded to ``process_fn``.
         """
+        # Set by ``assign_task`` for every kind that reaches this method.
+        process_fn = cast(Callable[..., ItemOutcome], self.process_fn)
         register_job_thread(self.current_job_id or "")
         display_name = self.media_file or self.media_title or item.canonical_path
         with failure_scope(self.current_job_id), placed_on(self.placement):
@@ -1095,8 +1070,8 @@ class Worker:
                 self.fallback_reason = redact_secrets(reason) or "GPU processing failed"
                 self._blame_gpu_for(self.fallback_reason)
 
-            def _run(gpu, gpu_device):
-                return self.process_fn(
+            def _run(gpu: str | None, gpu_device: str | None) -> ItemOutcome:
+                return process_fn(
                     item,
                     gpu=gpu,
                     gpu_device_path=gpu_device,
@@ -1396,7 +1371,12 @@ class WorkerPool:
         )
 
     def reconcile_groups(
-        self, groups: list[dict], selected_gpus: list | None, *, now=None, revision: int | None = None
+        self,
+        groups: list[dict],
+        selected_gpus: list | None,
+        *,
+        now: datetime | None = None,
+        revision: int | None = None,
     ) -> dict:
         """Apply saved member targets, retaining exact busy slots until they finish.
 
@@ -2238,20 +2218,20 @@ class WorkerPool:
 
     def _update_worker_progress(
         self,
-        worker,
-        progress_percent,
-        current_duration,
-        total_duration,
-        speed=None,
-        remaining_time=None,
-        frame=0,
-        fps=0,
-        q=0,
-        size=0,
-        time_str="00:00:00.00",
-        bitrate=0,
-        media_file=None,
-    ):
+        worker: Worker,
+        progress_percent: float,
+        current_duration: float,
+        total_duration: float,
+        speed: str | None = None,
+        remaining_time: float | None = None,
+        frame: int = 0,
+        fps: float = 0,
+        q: float = 0,
+        size: int = 0,
+        time_str: str = "00:00:00.00",
+        bitrate: float = 0,
+        media_file: str | None = None,
+    ) -> None:
         """Update worker progress data from callback."""
         # Use thread-safe updates to prevent race conditions
         with self._progress_lock:

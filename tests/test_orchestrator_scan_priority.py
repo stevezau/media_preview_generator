@@ -75,7 +75,6 @@ class TestScanDispatchPriority:
 
     def test_run_processing_forwards_job_priority_to_full_scan(self):
         with (
-            patch(f"{MODULE}._resolve_pinned_server", return_value=(None, None)),
             patch(f"{MODULE}._classify_processing_mode", return_value="full_scan"),
             patch(f"{MODULE}._should_use_multi_server_full_scan", return_value=True),
             patch(f"{MODULE}._run_full_scan_multi_server", return_value={}) as mock_scan,
@@ -89,7 +88,6 @@ class TestScanDispatchPriority:
         config = _config()
         config.library_ids_by_server = {"plex-1": ["1"], "jf-1": ["abc"]}
         with (
-            patch(f"{MODULE}._resolve_pinned_server", return_value=(None, None)),
             patch(f"{MODULE}._classify_processing_mode", return_value="full_scan"),
             patch(f"{MODULE}._should_use_multi_server_full_scan", return_value=True),
             patch(f"{MODULE}._run_full_scan_multi_server", return_value={}) as mock_scan,
@@ -104,7 +102,6 @@ class TestScanDispatchPriority:
         config.recently_added_since = orchestrator._utcnow()
         config.recently_added_library_ids = ["7"]
         with (
-            patch(f"{MODULE}._resolve_pinned_server", return_value=(None, None)),
             patch(f"{MODULE}._run_recently_added_multi_server", return_value={}) as mock_scan,
         ):
             orchestrator.run_processing(config, selected_gpus=[], job_id="job-1", priority=PRIORITY_HIGH)
@@ -129,26 +126,3 @@ class TestScanDispatchPriority:
             )
 
         assert mock_dispatch.call_args.kwargs["priority"] == PRIORITY_LOW
-
-
-class TestModesTheEarlyReturnsTake:
-    @pytest.mark.parametrize("mode", ["recently_added", "refuse_malformed_webhook"])
-    def test_a_mode_an_early_return_should_have_taken_fails_loudly_naming_both(self, mode):
-        # run_processing returns early for a Recently Added scan and for a malformed webhook job; the later dispatch
-        # only knows webhook paths and full scans. If an edit ever lifts either early return, the job must fail
-        # loudly there instead of degrading into a full scan, and the message must say which returns to look at.
-        modes = iter(["full_scan", "full_scan", mode])
-        with (
-            patch(f"{MODULE}._resolve_pinned_server", return_value=(None, None)),
-            patch(f"{MODULE}._classify_processing_mode", side_effect=lambda config: next(modes)),
-            patch(f"{MODULE}._should_use_multi_server_full_scan", return_value=False),
-            patch("media_preview_generator.web.settings_manager.get_settings_manager") as sm,
-            patch(f"{MODULE}._run_plex_full_scan_phase") as full_scan,
-            pytest.raises(AssertionError) as raised,
-        ):
-            sm.return_value.get.return_value = []
-            orchestrator.run_processing(_config(), selected_gpus=[], job_id="job-1")
-        full_scan.assert_not_called()
-        message = str(raised.value)
-        assert repr(mode) in message
-        assert "Recently Added" in message and "malformed webhook" in message

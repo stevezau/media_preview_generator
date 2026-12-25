@@ -8,22 +8,29 @@ by the web layer (job_runner.py).
 import os
 import random
 import shutil
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from datetime import datetime
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
 from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
 from ..markers.models import utcnow as _utcnow
 from ..processing.generator import ProcessingResult, clear_failures, log_failure_summary
-from ..processing.retry_queue import CHAPTER_PUBLISHER_STATUSES, publisher_needs_retry
+from ..processing.retry_queue import CHAPTER_PUBLISHER_STATUSES, PENDING_PUBLISHER_STATUSES, publisher_needs_retry
 from ..scan_filters import ScanFilters
 from ..servers.ownership import find_owning_servers, webhook_path_candidates
 from .checkpoints import checkpoint_items
 from .group_runtime import refresh_worker_groups
 from .parking import JobParked
 from .worker import JOB_LOG_SKIP, WorkerPool
+
+if TYPE_CHECKING:
+    from ..config import Config
+    from ..processing.multi_server import MultiServerResult, MultiServerStatus
+    from ..processing.types import ProcessableItem
+    from ..servers import ServerConfig, ServerRegistry
+    from ..servers.ownership import OwnershipMatch
 
 
 def _exists(path: str) -> bool:
@@ -69,9 +76,8 @@ def _resolve_webhook_path_to_canonical(
 
     ``log_resolution`` controls whether the per-path mapping breadcrumb
     (the INFO "webhook X → resolved Y" line and the fallback WARNING) is
-    emitted. Count-only callers (the owning-servers summary breadcrumb)
-    pass ``False`` so the detail isn't logged twice per path per job —
-    the real dispatch pass logs it. When run on a job thread these lines
+    emitted. A caller that only looks ahead at a path passes ``False`` so the
+    detail isn't logged twice. When run on a job thread these lines
     are captured into the per-job log, surfacing path mappings in the UI.
     """
     if not path or not server_configs:
@@ -168,7 +174,7 @@ def _owner_label(matches: list, server_configs: list) -> str:
     return ", ".join(names) if names else "no server"
 
 
-def _outcome_for_multi_server_status(status) -> ProcessingResult:
+def _outcome_for_multi_server_status(status: "MultiServerStatus") -> ProcessingResult:
     """Map a :class:`MultiServerStatus` to the ProcessingResult a file's row and counters use.
 
     The one mapping for both stages: the dispatcher's checking stage (which calls ``process_canonical_path`` without a
@@ -193,41 +199,42 @@ def _outcome_for_multi_server_status(status) -> ProcessingResult:
     return ProcessingResult.FAILED
 
 
-def _publisher_rows_from_result(result, canonical_path: str) -> list[dict]:
+def _publisher_rows_from_result(
+    result: "MultiServerResult | None", canonical_path: str, registry: "ServerRegistry | None" = None
+) -> list[dict]:
     """Flatten a MultiServerResult into wire-friendly publisher rows for Job UI.
 
     Persisted on Job.publishers so the dashboard can render
-    "this file: Plex ✓, Emby ✗" without re-grepping the log stream.
-    Also looks up the server type from media_servers so the badge
-    palette matches.
+    "this file: Plex ✓, Emby ✗" without re-grepping the log stream. The one row builder for both stages: the
+    checking stage and :meth:`Worker._process_item`.
+
+    Args:
+        result: The file's dispatch result; None yields no rows.
+        canonical_path: The file the rows are about. The Job modal groups rows by it.
+        registry: Where each server's type (the badge palette) is looked up; None leaves it empty.
+
+    Returns:
+        One row per publisher.
     """
     rows = []
-    type_by_id: dict[str, str] = {}
-    try:
-        from ..web.settings_manager import get_settings_manager
-
-        for entry in get_settings_manager().get("media_servers") or []:
-            if isinstance(entry, dict) and entry.get("id"):
-                type_by_id[str(entry["id"])] = (entry.get("type") or "").lower()
-    except Exception:
-        pass
     for pub in (result.publishers or []) if result is not None else []:
-        status = pub.status.value if hasattr(pub.status, "value") else str(pub.status)
+        server_cfg = registry.get_config(pub.server_id) if registry is not None else None
+        server_type = getattr(server_cfg.type, "value", server_cfg.type) if server_cfg is not None else ""
         rows.append(
             {
                 "server_id": pub.server_id,
                 "server_name": pub.server_name,
-                "server_type": type_by_id.get(str(pub.server_id), ""),
+                "server_type": str(server_type or "").lower(),
                 "adapter_name": pub.adapter_name,
-                "status": status,
+                "status": getattr(pub.status, "value", str(pub.status)),
                 "message": pub.message or "",
                 "canonical_path": canonical_path,
                 # Frame provenance ("extracted" | "cache_hit" | "output_existed")
                 # so the Job UI can render a distinct badge when frames were
                 # reused across a sibling-server webhook.
-                "frame_source": getattr(pub, "frame_source", "extracted"),
+                "frame_source": getattr(pub, "frame_source", None) or "extracted",
                 # output_paths feeds the BIF-viewer deep-link in the Files
-                # panel — see record_file_result + job_modal.js.
+                # panel (record_file_result + job_modal.js): a title search can pick the wrong episode.
                 "output_paths": [str(op) for op in (getattr(pub, "output_paths", None) or [])],
                 "artifacts": getattr(pub, "artifacts", {}),
             }
@@ -238,41 +245,18 @@ def _publisher_rows_from_result(result, canonical_path: str) -> list[dict]:
 # Per-(server, path) precedence for picking the "most informative"
 # publisher status across all attempts in a retry chain. Lower rank wins.
 #
-# Background — the chain head's publishers_json was originally written
-# using the LATEST status per path on the assumption that a retry's
-# outcome always supersedes the head's. That assumption is correct for
-# Jellyfin's ``pending_registration → skipped_output_exists`` upgrade
-# (bridge plugin registered the row — the file is now fully indexed,
-# the ``needs_registration`` check in
-# ``multi_server._process_canonical_path_previews`` tells
-# still-unregistered from done), but it
-# silently overwrote Plex/Emby's ``published`` with the retry's no-op
-# ``skipped_output_exists`` for every chain that hit a retry. The
-# user-visible bug: jobs that freshly generated previews showed
-# "already existed" everywhere in the modal's Servers strip.
+# The best status wins, not the latest: a retry re-checks servers that already
+# published and reports ``skipped_output_exists``, which would otherwise turn
+# every freshly generated preview into "already existed" on the job.
 #
-# Cases preserved by the table:
-#   * Plex/Emby ``published → skipped_output_exists`` keeps
-#     ``published``. The retry's "BIF exists" observation is a no-op.
-#   * Jellyfin ``published_pending_registration → skipped_output_exists``
-#     keeps ``skipped_output_exists``. The adapter only emits
-#     SKIPPED_OUTPUT_EXISTS for a JF retry once ``item_id`` resolves
-#     (i.e., the row IS registered) — so the upgrade is structurally
-#     guarded at the source, not just at the merge.
-#   * ``failed → published`` (retry recovered) keeps ``published``.
+# A pending status is dropped first when a later attempt of that server and path
+# ended with a final one (see :func:`_best_publisher_status`), so a retry that
+# failed shows as failed rather than as still waiting.
 #
-# One case the table intentionally hides (with rationale):
-#   * ``published → failed`` would keep ``published``, hiding a late
-#     failure. This is structurally impossible in the current retry
-#     pipeline: retries fire ONLY when at least one publisher returned
-#     a PENDING status (see ``retry_queue.PENDING_PUBLISHER_STATUSES``).
-#     A ``published`` server's row is never re-evaluated by the retry
-#     in a way that could downgrade it to FAILED — at worst the retry
-#     re-publishes (status=published again) or sees the BIF on disk
-#     (status=skipped_output_exists). If a future refactor lets a retry
-#     re-emit FAILED for an already-published server, demote ``published``
-#     below ``failed`` in this table. The matching regression test is
-#     ``test_published_then_failed_keeps_published_documents_assumption``.
+# ``published → failed`` keeps ``published``. Retries fire only for pending
+# publishers, so a published one is never re-evaluated into a failure. If that
+# changes, rank ``published`` below ``failed``
+# (``test_published_then_failed_keeps_published_documents_assumption``).
 _PUBLISHER_STATUS_PRECEDENCE: dict[str, int] = {
     "published": 0,
     "skipped_output_exists": 1,
@@ -309,9 +293,9 @@ _AGGREGATE_MESSAGE_STATUSES: frozenset[str] = frozenset({"markers_skipped"})
 
 
 def _best_publisher_status(statuses: list[str]) -> str:
-    """Return the most informative status from a list of attempts.
+    """Return the most informative status from a list of attempts, oldest first.
 
-    Unknown statuses sort to the end (rank 99) so they only win if no
+    A pending status followed by a final one is superseded by it. Unknown statuses sort to the end (rank 99) so they only win if no
     known status was observed. The list is expected to be non-empty;
     callers should skip empty lists before calling.
     """
@@ -319,7 +303,9 @@ def _best_publisher_status(statuses: list[str]) -> str:
     # BIF. Chapter-aware rows describe the complete enabled output set.
     if any(s in {"published_pending_chapters", "published_chapters_failed"} for s in statuses):
         return statuses[-1]
-    return min(statuses, key=lambda s: _PUBLISHER_STATUS_PRECEDENCE.get(s, 99))
+    last_final = max((i for i, s in enumerate(statuses) if s not in PENDING_PUBLISHER_STATUSES), default=0)
+    current = [s for i, s in enumerate(statuses) if i >= last_final or s not in PENDING_PUBLISHER_STATUSES]
+    return min(current, key=lambda s: _PUBLISHER_STATUS_PRECEDENCE.get(s, 99))
 
 
 def _chapter_result_bucket(row: dict) -> str | None:
@@ -511,79 +497,52 @@ def fold_publisher_rows_into_aggregate(aggregate: dict[str, dict], rows: list[di
             frame_sources[fs] = frame_sources.get(fs, 0) + 1
 
 
-def _log_webhook_owning_servers(config, paths: list[str]) -> None:
+def _log_webhook_owning_servers(
+    config: "Config", server_configs: list["ServerConfig"], owners_per_path: list[list["OwnershipMatch"]]
+) -> None:
     """Log a one-line summary of which configured servers own the webhook paths.
 
-    Best-effort: any failure resolving ownership is swallowed so a logging
-    bug never blocks the actual dispatch. Used purely as a breadcrumb so
-    the operator can read the log top-down and see, before any per-server
-    work runs, *which* servers will be touched and how many paths each
-    owns.
+    Read top-down, the job log says which servers will be touched and how many paths each owns.
+
+    Args:
+        config: The job's Config, for its server pin.
+        server_configs: The configured servers.
+        owners_per_path: For each webhook path, the servers that own it.
     """
-    try:
-        from ..servers.registry import server_config_from_dict
-        from ..web.settings_manager import get_settings_manager
+    total = len(owners_per_path)
+    if not any(cfg.enabled for cfg in server_configs):
+        logger.info("Resolving {} webhook path(s). No servers are set up yet, so ownership isn't checked.", total)
+        return
 
-        raw = get_settings_manager().get("media_servers") or []
-        configs = []
-        for entry in raw:
-            if not isinstance(entry, dict):
-                continue
-            if entry.get("enabled") is False:
-                continue
-            try:
-                configs.append(server_config_from_dict(entry))
-            except Exception:
-                continue
+    name_by_id = {cfg.id: (cfg.name or cfg.id) for cfg in server_configs}
+    owners_by_server: dict[str, int] = {}
+    for owners in owners_per_path:
+        for match in owners:
+            key = name_by_id.get(match.server_id, match.server_id)
+            owners_by_server[key] = owners_by_server.get(key, 0) + 1
 
-        if not configs:
-            logger.info(
-                "Resolving {} webhook path(s). No servers are set up yet, so ownership isn't checked.",
-                len(paths),
-            )
-            return
-
-        name_by_id = {cfg.id: (cfg.name or cfg.id) for cfg in configs}
-        owners_by_server: dict[str, int] = {}
-        unowned = 0
-        for path in paths:
-            _canonical, uniq_matches = _resolve_webhook_path_to_canonical(path, configs, log_resolution=False)
-            if not uniq_matches:
-                unowned += 1
-                continue
-            for match in uniq_matches:
-                key = name_by_id.get(match.server_id, match.server_id)
-                owners_by_server[key] = owners_by_server.get(key, 0) + 1
-
-        if not owners_by_server:
-            logger.info(
-                "Resolving {} webhook path(s). None are in an enabled library yet. They are retried in the background.",
-                len(paths),
-            )
-            return
-
-        ordered = ", ".join(f"{name} ({count} path(s))" for name, count in owners_by_server.items())
-        pinned = getattr(config, "server_id_filter", None)
-        scope_note = f" (pinned to server_id={pinned!r})" if pinned else ""
-        suffix = f"; {unowned} path(s) unowned" if unowned else ""
+    if not owners_by_server:
         logger.info(
-            "Resolving {} webhook path(s) across owning server(s): {}{}{}",
-            len(paths),
-            ordered,
-            scope_note,
-            suffix,
+            "Resolving {} webhook path(s). None are in an enabled library yet. They are retried in the background.",
+            total,
         )
-    except Exception as exc:  # never block dispatch on a logging failure
-        logger.debug("owning-servers breadcrumb skipped: {}", exc)
+        return
+
+    ordered = ", ".join(f"{name} ({count} path(s))" for name, count in owners_by_server.items())
+    pinned = getattr(config, "server_id_filter", None)
+    scope_note = f" (pinned to server_id={pinned!r})" if pinned else ""
+    unowned = sum(1 for owners in owners_per_path if not owners)
+    suffix = f"; {unowned} path(s) unowned" if unowned else ""
+    logger.info("Resolving {} webhook path(s) across owning server(s): {}{}{}", total, ordered, scope_note, suffix)
 
 
 def _enumerate_plex_full_scan_items(
-    config,
-    registry,
+    config: "Config",
+    registry: "ServerRegistry",
     *,
-    cancel_check=None,
-    progress_callback=None,
-):
+    cancel_check: Callable[[], bool] | None = None,
+    progress_callback: Callable[..., None] | None = None,
+) -> Iterator["ProcessableItem"]:
     """Yield :class:`ProcessableItem` for the Plex full-library scan flow.
 
     Pulled out as a module-level function so tests can patch this single
@@ -594,7 +553,7 @@ def _enumerate_plex_full_scan_items(
     from ..processing import get_processor_for
     from ..servers.base import ServerType
 
-    # Defence in depth for issue #244: the gate at
+    # Defence in depth: the gate at
     # :func:`_should_use_multi_server_full_scan` routes 2+ enabled Plex
     # installs to the multi-server path, so reaching this site with more
     # than one enabled Plex would itself be the bug. Filter on ``enabled``
@@ -632,27 +591,27 @@ def _enumerate_plex_full_scan_items(
 
 
 def _dispatch_processable_items(
-    items,
+    items: list,
     *,
-    config,
-    registry,
-    selected_gpus,
-    progress_callback=None,
-    cancel_check=None,
-    pause_check=None,
-    freeze_check=None,
+    config: "Config",
+    registry: "ServerRegistry",
+    selected_gpus: list,
+    progress_callback: Callable[..., None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    pause_check: Callable[[], bool] | None = None,
+    freeze_check: Callable[[], bool] | None = None,
     job_id: str | None = None,
     label: str = "scan",
     server_id_filter: str | None = None,
-    worker_callback=None,
-    on_dispatch_start=None,
-    worker_pool_callback=None,
+    worker_callback: Callable[..., None] | None = None,
+    on_dispatch_start: Callable[[], None] | None = None,
+    worker_pool_callback: Callable[[WorkerPool], None] | None = None,
     priority: int | None = None,
-    tracker_wait=None,
-    carried_state=None,
-    continuation_context=None,
-    return_result=False,
-    on_item_complete=None,
+    tracker_wait: Callable[..., None] | None = None,
+    carried_state: dict | None = None,
+    continuation_context: dict | None = None,
+    return_result: bool = False,
+    on_item_complete: Callable[[str, str, bool], None] | None = None,
     library_name: str = "",
 ) -> dict:
     """Submit ``(server_config, ProcessableItem)`` pairs to the shared dispatcher.
@@ -764,7 +723,8 @@ def _dispatch_processable_items(
         },
         priority=priority if priority is not None else PRIORITY_NORMAL,
         carried_state=carried_state,
-        continuation_context=continuation_context,
+        # A parked job resumes with the same log prefix.
+        continuation_context={**(continuation_context or {}), "library_name": library_name},
     )
     if tracker_wait:
         while not tracker.wait(timeout=0.5):
@@ -821,13 +781,13 @@ def _one_entry_per_file(listed: list) -> list:
 
 
 def _enumerate_items_for_servers(
-    candidates,
+    candidates: list["ServerConfig"],
     *,
-    enumerate_one,
-    cancel_check=None,
+    enumerate_one: Callable[..., Iterator["ProcessableItem"]],
+    cancel_check: Callable[[], bool] | None = None,
     label: str,
-    progress_callback=None,
-):
+    progress_callback: Callable[..., None] | None = None,
+) -> tuple[list, list[tuple[str, str]]]:
     """Walk every server in ``candidates`` and collect the items each yields.
 
     Shared by :func:`_run_full_scan_multi_server` and
@@ -912,7 +872,7 @@ def _enumerate_items_for_servers(
     return _one_entry_per_file(all_items), enumeration_errors
 
 
-def _build_multi_server_registry():
+def _build_multi_server_registry() -> "ServerRegistry | None":
     """Load the live :class:`ServerRegistry` for a multi-server scan/dispatch.
 
     Wraps the pair of ``settings_manager.get + ServerRegistry.from_settings``
@@ -944,24 +904,73 @@ def _build_multi_server_registry():
         return None
 
 
+def _servers_in_scope(
+    server_id_filter: str | None, warnings_out: list[str] | None
+) -> tuple["ServerRegistry", list["ServerConfig"]] | None:
+    """The live registry and the enabled servers a scan covers (just the pinned one when the job has a pin).
+
+    Args:
+        server_id_filter: The job's server pin, or None.
+        warnings_out: Gets the reason when nothing can be scanned, so the job doesn't end as a plain success.
+
+    Returns:
+        ``(registry, servers)``, or None when there is nothing to scan.
+    """
+    registry = _build_multi_server_registry()
+    if registry is None:
+        if warnings_out is not None:
+            warnings_out.append("Couldn't load the media servers, so nothing was processed. Check the Servers page.")
+        return None
+    candidates = [
+        cfg for cfg in registry.configs() if cfg.enabled and (not server_id_filter or cfg.id == server_id_filter)
+    ]
+    if not candidates:
+        message = "No enabled server matches this job's server choice. Nothing was processed."
+        logger.warning(message)
+        if warnings_out is not None:
+            warnings_out.append(message)
+        return None
+    return registry, candidates
+
+
+def _listing_warning(errors: list[tuple[str, str]], *, any_items: bool) -> str:
+    """The job warning for servers that couldn't be listed.
+
+    Args:
+        errors: ``(server name, error)`` per server that failed.
+        any_items: Whether other servers still listed files.
+
+    Returns:
+        The warning text.
+    """
+    names = ", ".join(name for name, _err in errors)
+    detail = "; ".join(f"{name}: {msg}" for name, msg in errors)
+    consequence = "Their libraries were skipped; other servers added items" if any_items else "No items were processed"
+    return (
+        f"Couldn't list items on {len(errors)} server(s) ({names}). {consequence}. {detail}. "
+        "Run the job again once the server is healthy."
+    )
+
+
 def _run_full_scan_multi_server(
-    config,
+    config: "Config",
     *,
-    selected_gpus,
+    selected_gpus: list,
     server_id_filter: str | None = None,
     library_ids: list[str] | None = None,
     library_ids_by_server: dict[str, list[str]] | None = None,
-    progress_callback=None,
-    cancel_check=None,
-    pause_check=None,
-    freeze_check=None,
+    progress_callback: Callable[..., None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    pause_check: Callable[[], bool] | None = None,
+    freeze_check: Callable[[], bool] | None = None,
     job_id: str | None = None,
-    worker_callback=None,
-    on_dispatch_start=None,
-    worker_pool_callback=None,
+    worker_callback: Callable[..., None] | None = None,
+    on_dispatch_start: Callable[[], None] | None = None,
+    worker_pool_callback: Callable[[WorkerPool], None] | None = None,
     warnings_out: list[str] | None = None,
     priority: int | None = None,
-    tracker_wait=None,
+    tracker_wait: Callable[..., None] | None = None,
+    on_item_complete: Callable[[str, str, bool], None] | None = None,
 ) -> dict:
     """Multi-server full-library scan via the per-vendor :class:`VendorProcessor`.
 
@@ -974,7 +983,7 @@ def _run_full_scan_multi_server(
     bundles from a single FFmpeg pass.
 
     Returns the aggregated ProcessingResult counts keyed by enum value
-    (same shape as :func:`_dispatch_webhook_paths_multi_server`).
+    (same shape as :func:`_dispatch_processable_items`).
 
     ``library_ids_by_server`` (server id -> library ids) scopes each server to its own libraries, like the Intro &
     Credits runner; only the servers it names are walked, and a file two of them list is one item published to both.
@@ -991,18 +1000,10 @@ def _run_full_scan_multi_server(
     """
     counts = {r.value: 0 for r in ProcessingResult}
 
-    registry = _build_multi_server_registry()
-    if registry is None:
+    scope = _servers_in_scope(server_id_filter, warnings_out)
+    if scope is None:
         return counts
-
-    candidates = [
-        cfg for cfg in registry.configs() if cfg.enabled and (not server_id_filter or cfg.id == server_id_filter)
-    ]
-    if not candidates:
-        logger.warning(
-            "No enabled server matches this job's server choice. Nothing to process.",
-        )
-        return counts
+    registry, candidates = scope
 
     if library_ids_by_server:
         if warnings_out is not None:
@@ -1014,7 +1015,10 @@ def _run_full_scan_multi_server(
             )
         candidates = [cfg for cfg in candidates if cfg.id in library_ids_by_server]
         if not candidates:
-            logger.warning("None of the servers the scan picked libraries on is enabled. Nothing to process.")
+            message = "None of the servers the scan picked libraries on is enabled. Nothing was processed."
+            logger.warning(message)
+            if warnings_out is not None:
+                warnings_out.append(message)
             return counts
 
     filters = ScanFilters.from_config(config)
@@ -1033,40 +1037,16 @@ def _run_full_scan_multi_server(
         progress_callback=progress_callback,
     )
 
-    # Surface enumeration failures regardless of whether any items
-    # came through from OTHER servers. The 2×2 matrix is
-    # ``{items=0, items>0} × {errors=0, errors>0}``. The cell
-    # ``items>0 AND errors>0`` (e.g. Plex enumerated fine, Jellyfin
-    # timed out) processes some files but silently drops every Jellyfin
-    # path. Without this hoist the badge stays green and the user
-    # has no signal that Jellyfin's catalogue was missed. The
-    # legitimate-empty-library case (no enumeration_errors at all)
-    # still falls through to plain green.
+    # Warn even when other servers added items: otherwise the failed server's files are missed with a green badge.
     if warnings_out is not None and enumeration_errors:
-        servers_with_errors = ", ".join(name for name, _err in enumeration_errors)
-        error_detail = "; ".join(f"{name}: {msg}" for name, msg in enumeration_errors)
-        if all_items:
-            warnings_out.append(
-                f"Couldn't list items on {len(enumeration_errors)} server(s) "
-                f"({servers_with_errors}). Their libraries were skipped; other "
-                f"servers added items. {error_detail}. Run the job again once "
-                f"the server is healthy to pick up the missed items."
-            )
-        else:
-            warnings_out.append(
-                f"Couldn't list items on {len(enumeration_errors)} server(s) "
-                f"({servers_with_errors}). No items were processed. {error_detail}. "
-                f"Run the job again once the server is healthy."
-            )
+        warnings_out.append(_listing_warning(enumeration_errors, any_items=bool(all_items)))
 
     if not all_items and filters.active and not enumeration_errors:
         logger.info("No items matched the selected full-scan filters across {} server(s)", len(candidates))
         return counts
 
     if not all_items:
-        # Was INFO. WARN it: a "successful" scan that processed nothing is
-        # the worst-of-both — the job UI shows green, but the user wonders why
-        # no previews appeared. Common real causes: a stale library_id (vendor
+        # A WARNING: the job ends green, and the user would wonder why no previews appeared. Common real causes: a stale library_id (vendor
         # renamed/recreated the library), an auth token scoped away from the
         # library, vendor's background indexer still catching up, or a
         # library type that filters to no Movies/Episodes. Surface it loudly.
@@ -1100,28 +1080,31 @@ def _run_full_scan_multi_server(
         worker_pool_callback=worker_pool_callback,
         continuation_context={"warning": " | ".join(warnings_out or [])},
         priority=priority,
-        **({"tracker_wait": tracker_wait} if tracker_wait else {}),
+        tracker_wait=tracker_wait,
+        on_item_complete=on_item_complete,
+        library_name="All Libraries",
     )
 
 
 def _run_recently_added_multi_server(
-    config,
+    config: "Config",
     *,
-    selected_gpus,
+    selected_gpus: list,
     server_id_filter: str | None = None,
     library_ids: list[str] | None = None,
     lookback_hours: float = 1.0,
-    progress_callback=None,
-    cancel_check=None,
-    pause_check=None,
-    freeze_check=None,
+    progress_callback: Callable[..., None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    pause_check: Callable[[], bool] | None = None,
+    freeze_check: Callable[[], bool] | None = None,
     job_id: str | None = None,
-    worker_callback=None,
-    on_dispatch_start=None,
-    worker_pool_callback=None,
+    worker_callback: Callable[..., None] | None = None,
+    on_dispatch_start: Callable[[], None] | None = None,
+    worker_pool_callback: Callable[[WorkerPool], None] | None = None,
     warnings_out: list[str] | None = None,
     priority: int | None = None,
-    tracker_wait=None,
+    tracker_wait: Callable[..., None] | None = None,
+    on_item_complete: Callable[[str, str, bool], None] | None = None,
     follow_up_kinds: Collection[str] | None = None,
     make_previews: bool = True,
 ) -> dict:
@@ -1143,18 +1126,10 @@ def _run_recently_added_multi_server(
     """
     counts = {r.value: 0 for r in ProcessingResult}
 
-    registry = _build_multi_server_registry()
-    if registry is None:
+    scope = _servers_in_scope(server_id_filter, warnings_out)
+    if scope is None:
         return counts
-
-    candidates = [
-        cfg for cfg in registry.configs() if cfg.enabled and (not server_id_filter or cfg.id == server_id_filter)
-    ]
-    if not candidates:
-        logger.warning(
-            "No enabled server matches this job's server choice. Nothing to process.",
-        )
-        return counts
+    registry, candidates = scope
 
     # At least an hour, as ever; not rounded, so a 1.5 h window (or one widened by a wait) keeps its last half hour.
     lookback = max(1.0, float(lookback_hours))
@@ -1170,23 +1145,9 @@ def _run_recently_added_multi_server(
         progress_callback=progress_callback,
     )
 
-    # Same warning-on-enumeration-failure contract as the full-scan
-    # path — partial-success and zero-success cells both surface a
-    # warning when any server's enumeration raised.
     if warnings_out is not None and enumeration_errors:
-        servers_with_errors = ", ".join(name for name, _err in enumeration_errors)
-        error_detail = "; ".join(f"{name}: {msg}" for name, msg in enumeration_errors)
-        if all_items:
-            warnings_out.append(
-                f"Recently added scan couldn't list items on {len(enumeration_errors)} server(s) "
-                f"({servers_with_errors}). Their libraries were skipped; other servers "
-                f"added items. {error_detail}."
-            )
-        else:
-            warnings_out.append(
-                f"Recently added scan couldn't list items on {len(enumeration_errors)} server(s) "
-                f"({servers_with_errors}). No items were processed. {error_detail}."
-            )
+        warning = _listing_warning(enumeration_errors, any_items=bool(all_items))
+        warnings_out.append(f"Recently added scan: {warning}")
 
     if not all_items:
         logger.info(
@@ -1231,11 +1192,13 @@ def _run_recently_added_multi_server(
         worker_pool_callback=worker_pool_callback,
         continuation_context={"warning": " | ".join(warnings_out or [])},
         priority=priority,
-        **({"tracker_wait": tracker_wait} if tracker_wait else {}),
+        tracker_wait=tracker_wait,
+        on_item_complete=on_item_complete,
+        library_name="Recently added",
     )
 
 
-def _remember_item_origins(job_id: str, items: list, config, registry) -> None:
+def _remember_item_origins(job_id: str, items: list, config: "Config", registry: "ServerRegistry") -> None:
     """Keep the item ids of the files an unpinned Recently Added scan publishes to their own server only, in its job.
 
     ``resolve_per_item_pin`` sends a file listed from Emby or Jellyfin to that server alone. A retry runs its files as
@@ -1339,7 +1302,7 @@ def _queue_loudness_follow_up(
     """
     from ..markers.triggers import _submit_loudness_follow_up
 
-    return _queue_audio_follow_up(_submit_loudness_follow_up, "loudness", job_id, items, pin, source)
+    return _queue_audio_follow_up(_submit_loudness_follow_up, JOB_KIND_LOUDNESS, job_id, items, pin, source)
 
 
 def _queue_voice_follow_up(
@@ -1355,12 +1318,12 @@ def _queue_voice_follow_up(
     """
     from ..markers.triggers import _submit_voice_follow_up
 
-    return _queue_audio_follow_up(_submit_voice_follow_up, "voice activity", job_id, items, pin, source)
+    return _queue_audio_follow_up(_submit_voice_follow_up, JOB_KIND_VOICE, job_id, items, pin, source)
 
 
 def _queue_audio_follow_up(
     submit: Callable[..., list[str]],
-    noun: str,
+    kind: str,
     job_id: str,
     items: list,
     pin: str | None,
@@ -1370,7 +1333,8 @@ def _queue_audio_follow_up(
 
     Manual and retry runs never spawn new feature jobs, and a webhook's preview job doesn't either: the webhook queued
     its job when it arrived. ``follows_job_id`` identifies this preview's own follow-ups across restart,
-    deduplicating its upfront Recently Added follow-up at dispatch time.
+    deduplicating its upfront Recently Added follow-up at dispatch time. A preview job saved with
+    ``follow_up_kinds`` (a schedule's ticked job types) queues only those; without the key, every kind.
 
     Returns:
         The id of the job queued, as a list; empty when none was.
@@ -1385,6 +1349,9 @@ def _queue_audio_follow_up(
         cfg = preview.config or {}
         if cfg.get("is_retry") or cfg.get("is_retry_attempt") or cfg.get("retry_attempt"):
             return []
+        ticked = cfg.get("follow_up_kinds")
+        if ticked is not None and kind not in ticked:
+            return []
         if cfg.get("webhook_paths"):
             # The webhook queued its own job when it arrived (``markers.triggers.submit_webhook_jobs``).
             return []
@@ -1394,39 +1361,19 @@ def _queue_audio_follow_up(
             return []
         return submit(job_id, [item.canonical_path for item in items], origin, pin)
     except Exception:
-        logger.exception("Could not queue {} for the files preview job {} listed", noun, job_id)
+        name = dict(_FOLLOW_UP_NAMES)[kind]
+        logger.exception("Could not queue the {} job for the files preview job {} listed", name, job_id)
         return []
 
 
-def _resolve_pinned_server(sid_filter: str | None) -> tuple[dict | None, str]:
-    """Look up the media_servers entry for ``sid_filter`` and return ``(entry, type)``.
-
-    Returns ``(None, "")`` when ``sid_filter`` is unset, when settings can't
-    be loaded, or when no entry matches. ``type`` is the lowercased server
-    type string ("plex" / "emby" / "jellyfin" / ""). Used by the dispatch-
-    mode selector to detect non-Plex pins.
-    """
-    if not (isinstance(sid_filter, str) and sid_filter):
-        return None, ""
-    try:
-        from ..web.settings_manager import get_settings_manager
-
-        raw = get_settings_manager().get("media_servers") or []
-    except Exception:
-        return None, ""
-    pinned_entry = next((e for e in raw if isinstance(e, dict) and e.get("id") == sid_filter), None)
-    pinned_type = ((pinned_entry or {}).get("type") or "").lower()
-    return pinned_entry, pinned_type
-
-
-def _should_use_multi_server_full_scan(config, pinned_type: str) -> bool:
+def _should_use_multi_server_full_scan(config: "Config") -> bool:
     """Decide whether the full-library scan should go through the multi-server path.
 
     Use the multi-server scan when ANY of the following holds (and there are
     no webhook paths — the webhook flow has its own selector):
 
     * The job picked libraries on several servers (``library_ids_by_server``).
-    * Pinned to a non-Plex server.
+    * The job is pinned to anything but an enabled Plex server.
     * No Plex configured at all.
     * At least one non-Plex server (Emby / Jellyfin) is enabled.
     * Two or more enabled Plex servers are configured.
@@ -1435,35 +1382,23 @@ def _should_use_multi_server_full_scan(config, pinned_type: str) -> bool:
     It enumerates exactly one Plex config (the first enabled match from
     ``registry.configs()``) and has no notion of ``server_id_filter`` —
     so on a 2-Plex install pinning to the second Plex would still scan
-    the first, silently (issue #244).
+    the first, silently.
     """
-    no_webhook_paths = not getattr(config, "webhook_paths", None)
-    if not no_webhook_paths:
+    if getattr(config, "webhook_paths", None):
         return False
     if getattr(config, "library_ids_by_server", None):
         # Only this path scopes each server to its own libraries; the Plex-only path would scan every Plex library.
         return True
-    non_plex_pin = bool(pinned_type) and pinned_type != "plex"
-    no_plex_at_all = not (config.plex_url and config.plex_token)
-    has_non_plex_server = False
-    enabled_plex_count = 0
-    try:
-        from ..web.settings_manager import get_settings_manager
+    from ..web.settings_manager import get_settings_manager
 
-        raw = get_settings_manager().get("media_servers") or []
-        for entry in raw:
-            if not isinstance(entry, dict) or not entry.get("enabled", True):
-                continue
-            entry_type = (entry.get("type") or "").lower()
-            if entry_type in ("emby", "jellyfin"):
-                has_non_plex_server = True
-            elif entry_type == "plex":
-                enabled_plex_count += 1
-    except Exception:
-        has_non_plex_server = False
-        enabled_plex_count = 0
-    multi_plex = enabled_plex_count >= 2
-    return non_plex_pin or no_plex_at_all or has_non_plex_server or multi_plex
+    servers = [e for e in get_settings_manager().get("media_servers") or [] if isinstance(e, dict)]
+    enabled = [(e.get("id"), (e.get("type") or "").lower()) for e in servers if e.get("enabled", True)]
+    enabled_plex_ids = [server_id for server_id, server_type in enabled if server_type == "plex"]
+    pin = getattr(config, "server_id_filter", None)
+    pinned_elsewhere = bool(servers) and isinstance(pin, str) and bool(pin) and pin not in enabled_plex_ids
+    has_non_plex_server = any(server_type in ("emby", "jellyfin") for _id, server_type in enabled)
+    no_plex_at_all = not (config.plex_url and config.plex_token)
+    return pinned_elsewhere or no_plex_at_all or has_non_plex_server or len(enabled_plex_ids) >= 2
 
 
 # The outcome counters that mean a file's preview is in place (made now, or already there). ``published`` and
@@ -1483,9 +1418,7 @@ def _maybe_log_path_mapping_misconfig(aggregate_outcome: dict, processed: int, m
     the exact predicate (files finished as ``skipped_file_not_found`` and no
     file ended with its preview in place, see :func:`count_successes`). Splitting this
     out lets the rule be unit-tested without exercising the entire
-    ``run_processing`` pipeline; before the extraction the only test coverage
-    re-implemented dictionary arithmetic in the test file and never ran the
-    real predicate.
+    ``run_processing`` pipeline.
 
     A webhook run names its files, and a file deleted since is as likely as a wrong mapping, so it gets no mapping
     advice (``mode == "webhook_paths"``).
@@ -1548,7 +1481,7 @@ def _build_path_mapping_mismatch_hints(unresolved_paths: list[str], server_confi
     another." When found, the dict entry contains a hint string the
     file_result row can show in place of the generic "Not found"
     message. When no library location is a substring of the path at all
-    (the sender's mount root differs entirely — issue #254), the path
+    (the sender's mount root differs entirely), the path
     still gets a generic fallback hint naming the received root and the
     "Path on Apps (Sonarr, Radarr, Webhooks)" field, so every unresolved path is keyed in
     the returned dict (none are left for the caller to handle generically).
@@ -1645,7 +1578,7 @@ def _build_path_mapping_mismatch_hints(unresolved_paths: list[str], server_confi
             # No configured library location appears anywhere in this webhook
             # path, so the substring-pivot above found nothing — the sender's
             # mount root differs entirely from every server's view (the classic
-            # Sonarr/Radarr-on-a-different-mount case, issue #254, where neither
+            # Sonarr/Radarr-on-a-different-mount case, where neither
             # the media-server's remote prefix nor this app's local prefix is a
             # prefix of the incoming path). We can't derive the exact split, but
             # we CAN name the root the webhook arrived with and point the
@@ -1688,7 +1621,7 @@ def split_node_failures(
     return others, node_failed
 
 
-def _classify_processing_mode(config) -> str:
+def _classify_processing_mode(config: "Config") -> str:
     """Decide which processing phase ``run_processing`` should execute.
 
     Returns one of:
@@ -1724,19 +1657,44 @@ def _classify_processing_mode(config) -> str:
     return "full_scan"
 
 
+def _other_local_forms(path: str, canonical_path: str, server_configs: list["ServerConfig"]) -> list[str]:
+    """The other on-disk forms of a webhook path, for owners whose libraries don't cover ``canonical_path``.
+
+    Publishing matches a server's own library folders only, so two servers that see one file under different local
+    mounts each need their own form of it.
+
+    Args:
+        path: The path as the webhook sent it.
+        canonical_path: The form already being dispatched.
+        server_configs: The configured servers.
+
+    Returns:
+        One existing file per group of servers not yet covered; empty when one form reaches every owner. A form that
+        isn't on disk is left out, so a server's second disk mapping never adds a file.
+    """
+    if len(server_configs) < 2:
+        return []
+    covered = {match.server_id for match in find_owning_servers(canonical_path, server_configs)}
+    forms: list[str] = []
+    for candidate in webhook_path_candidates(path, server_configs):
+        owners = {match.server_id for match in find_owning_servers(candidate, server_configs)}
+        if owners - covered and _exists(candidate):
+            forms.append(candidate)
+            covered |= owners
+    return forms
+
+
 def _run_webhook_paths_phase(
-    config,
-    registry,
+    config: "Config",
+    registry: "ServerRegistry",
     *,
-    dispatch_items,
-    progress_callback,
-    cancel_check,
-    pause_check=None,
-    freeze_check=None,
+    dispatch_items: Callable[[list, str], dict],
+    progress_callback: Callable[..., None] | None,
+    cancel_check: Callable[[], bool] | None,
     job_id: str | None,
     totals: dict,
     aggregate_outcome: dict,
-    continuation_context=None,
+    continuation_context: dict | None = None,
 ) -> dict:
     """Dispatch every webhook path through the unified peer-equal fan-out.
 
@@ -1758,9 +1716,13 @@ def _run_webhook_paths_phase(
     ``ProcessableItem.item_id_by_server`` so the relevant adapter
     skips a slow reverse-lookup. The dispatcher's lazy
     ``_make_item_id_resolver`` handles the no-hint case per-server.
+
+    A file that owning servers see under different local paths is dispatched once per path
+    (:func:`_other_local_forms`); a pinned one only as the pinned server sees it.
     """
     from ..plex_client import _expand_directory_to_media_files
     from ..processing.types import ProcessableItem as _PI
+    from .worker import resolve_per_item_pin
 
     raw_paths = list(config.webhook_paths or [])
     if not raw_paths:
@@ -1774,7 +1736,7 @@ def _run_webhook_paths_phase(
 
     server_configs = list(registry.configs())
 
-    # Issue #266 — a manual trigger or webhook can hand us a *folder*
+    # A manual trigger or webhook can hand us a *folder*
     # (a TV series root, a season directory) instead of a single file.
     # The unified dispatcher works one video file at a time, so expand
     # any directory into the video files it contains before resolving
@@ -1808,7 +1770,7 @@ def _run_webhook_paths_phase(
 
     if progress_callback:
         progress_callback(0, total_paths, f"Resolving {total_paths} webhook path(s) across configured servers…")
-    _log_webhook_owning_servers(config, paths)
+    owners_per_path: list[list] = []
 
     hints = getattr(config, "webhook_item_id_hints", None) or {}
 
@@ -1839,6 +1801,7 @@ def _run_webhook_paths_phase(
         # and the job lands NO_OWNERS milliseconds later despite
         # multiple servers actually owning the file.
         canonical_path, owners = _resolve_webhook_path_to_canonical(path, server_configs)
+        owners_per_path.append(owners)
         per_path = hints.get(path) or {}
         if not owners:
             # When no library covers the path BUT the
@@ -1878,18 +1841,41 @@ def _run_webhook_paths_phase(
                 next(iter(per_path)),
             )
         server_id = next(iter(per_path), "")
-        webhook_items.append(
-            _PI(
-                canonical_path=canonical_path,
-                server_id=server_id,
-                item_id_by_server=dict(per_path),
-                title=os.path.basename(canonical_path.rstrip("/")) or canonical_path,
+
+        def _item(form: str, origin: str, ids: dict) -> _PI:
+            return _PI(
+                canonical_path=form,
+                server_id=origin,
+                item_id_by_server=ids,
+                title=os.path.basename(form.rstrip("/")) or form,
                 library_id=None,
             )
-        )
-        # Track canonical → raw input so a FAILED outcome can be
-        # surfaced under the original webhook path.
-        canonical_to_input[canonical_path] = path
+
+        item = _item(canonical_path, server_id, dict(per_path))
+        pin = resolve_per_item_pin(config, item, registry)
+        extra_items: list[_PI] = []
+        if isinstance(pin, str):
+            # Only the pinned server publishes, so dispatch the form its own libraries hold.
+            pinned = [cfg for cfg in server_configs if cfg.id == pin]
+            pinned_path, pinned_owners = _resolve_webhook_path_to_canonical(path, pinned, log_resolution=False)
+            if pinned_owners and pin not in {m.server_id for m in find_owning_servers(canonical_path, server_configs)}:
+                item = _item(pinned_path, server_id, dict(per_path))
+        elif owners:
+            for form in _other_local_forms(path, canonical_path, server_configs):
+                # A hint naming a server that doesn't hold this form would publish it there a second time.
+                holders = {m.server_id for m in find_owning_servers(form, server_configs)}
+                ids = {sid: item_id for sid, item_id in per_path.items() if sid in holders}
+                logger.info(
+                    "Webhook path {!r} is also at {!r} for another server, so it is processed there too.", path, form
+                )
+                extra_items.append(_item(form, server_id if server_id in ids else "", ids))
+        for dispatched in (item, *extra_items):
+            webhook_items.append(dispatched)
+            # Track canonical → raw input so a FAILED outcome can be
+            # surfaced under the original webhook path.
+            canonical_to_input[dispatched.canonical_path] = path
+
+    _log_webhook_owning_servers(config, server_configs, owners_per_path)
 
     unresolved: list[str] = list(no_owners)
     failed_inputs: list[str] = []
@@ -1938,6 +1924,8 @@ def _run_webhook_paths_phase(
         failed_inputs, node_failed = split_node_failures(
             result.get("failed_paths") or [], result.get("node_failures") or {}, canonical_to_input
         )
+        # A file dispatched under two local paths is still one webhook path.
+        failed_inputs = list(dict.fromkeys(failed_inputs))
 
     return {
         "unresolved_paths": unresolved,
@@ -1957,12 +1945,12 @@ def _run_webhook_paths_phase(
 
 
 def _run_plex_full_scan_phase(
-    config,
-    registry,
+    config: "Config",
+    registry: "ServerRegistry",
     *,
-    dispatch_items,
-    progress_callback,
-    cancel_check,
+    dispatch_items: Callable[[list, str], dict],
+    progress_callback: Callable[..., None] | None,
+    cancel_check: Callable[[], bool] | None,
     totals: dict,
     aggregate_outcome: dict,
 ) -> bool:
@@ -2029,21 +2017,21 @@ def _run_plex_full_scan_phase(
 
 
 def run_processing(
-    config,
-    selected_gpus,
-    progress_callback=None,
-    worker_callback=None,
-    item_complete_callback=None,
-    cancel_check=None,
-    pause_check=None,
-    freeze_check=None,
-    worker_pool_callback=None,
-    job_id=None,
-    on_dispatch_start=None,
-    priority=None,
-    tracker_wait=None,
-    continuation=None,
-):
+    config: "Config",
+    selected_gpus: list,
+    progress_callback: Callable[..., None] | None = None,
+    worker_callback: Callable[..., None] | None = None,
+    item_complete_callback: Callable[[str, str, bool], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    pause_check: Callable[[], bool] | None = None,
+    freeze_check: Callable[[], bool] | None = None,
+    worker_pool_callback: Callable[[WorkerPool], None] | None = None,
+    job_id: str | None = None,
+    on_dispatch_start: Callable[[], None] | None = None,
+    priority: int | None = None,
+    tracker_wait: Callable[..., None] | None = None,
+    continuation: dict | None = None,
+) -> dict | None:
     """Run the main processing workflow.
 
     Args:
@@ -2074,8 +2062,22 @@ def run_processing(
         or None on fatal error.
 
     """
-    return_data = None
-    work_context = {}
+    return_data: dict = {}
+    work_context: dict = {}
+    # What every dispatch of this job gets, so no path can leave one out.
+    hooks: dict[str, Any] = {
+        "progress_callback": progress_callback,
+        "worker_callback": worker_callback,
+        "on_item_complete": item_complete_callback,
+        "cancel_check": cancel_check,
+        "pause_check": pause_check,
+        "freeze_check": freeze_check,
+        "job_id": job_id,
+        "on_dispatch_start": on_dispatch_start,
+        "worker_pool_callback": worker_pool_callback,
+        "priority": priority,
+        "tracker_wait": tracker_wait,
+    }
     try:
         if continuation is not None:
             registry = _build_multi_server_registry()
@@ -2088,19 +2090,11 @@ def run_processing(
                 registry=registry,
                 selected_gpus=selected_gpus,
                 server_id_filter=getattr(config, "server_id_filter", None),
-                progress_callback=progress_callback,
-                worker_callback=worker_callback,
-                cancel_check=cancel_check,
-                pause_check=pause_check,
-                freeze_check=freeze_check,
-                job_id=job_id,
-                on_dispatch_start=on_dispatch_start,
-                worker_pool_callback=worker_pool_callback,
-                priority=priority,
-                tracker_wait=tracker_wait,
                 carried_state=continuation["state"],
                 continuation_context=context,
                 return_result=True,
+                library_name=context.get("library_name", ""),
+                **hooks,
             )
             result = {"outcome": resumed["outcome"]}
             if context.get("warning"):
@@ -2117,37 +2111,25 @@ def run_processing(
                 resolution["resolved_count"] = max(0, resolution["total_paths"] - len(resolution["unresolved_paths"]))
                 result["webhook_resolution"] = resolution
             return result
-        # Multi-server guard: when this job is pinned to a non-Plex server, or
-        # when no Plex is configured at all, the Plex-only path can't
-        # do anything useful — full-library enumeration uses the Plex API.
-        # Honest no-op: log clearly and return so the job ends cleanly instead
-        # of crashing with a Plex connection error.
         sid_filter = getattr(config, "server_id_filter", None)
         sid_filter = sid_filter if isinstance(sid_filter, str) and sid_filter else None
-        _pinned_entry, pinned_type = _resolve_pinned_server(sid_filter)
+        mode = _classify_processing_mode(config)
 
-        if _classify_processing_mode(config) == "recently_added":
-            scan_warnings = []
+        if mode == "recently_added":
+            scan_warnings: list[str] = []
             outcome_counts = _run_recently_added_multi_server(
                 config,
                 selected_gpus=selected_gpus,
                 server_id_filter=sid_filter,
                 library_ids=getattr(config, "recently_added_library_ids", None) or None,
                 # Measured now, after the job gate: a run that waited for a slot still lists from its window's start.
-                lookback_hours=max(0.0, (_utcnow() - config.recently_added_since).total_seconds() / 3600),
-                progress_callback=progress_callback,
-                cancel_check=cancel_check,
-                pause_check=pause_check,
-                freeze_check=freeze_check,
-                job_id=job_id,
-                worker_callback=worker_callback,
-                on_dispatch_start=on_dispatch_start,
-                worker_pool_callback=worker_pool_callback,
+                lookback_hours=max(
+                    0.0, (_utcnow() - cast(datetime, config.recently_added_since)).total_seconds() / 3600
+                ),
                 warnings_out=scan_warnings,
-                priority=priority,
                 follow_up_kinds=getattr(config, "recently_added_follow_up_kinds", None),
                 make_previews=getattr(config, "recently_added_make_previews", True),
-                **({"tracker_wait": tracker_wait} if tracker_wait else {}),
+                **hooks,
             )
             result = {"outcome": outcome_counts}
             if scan_warnings:
@@ -2160,7 +2142,7 @@ def run_processing(
         # lost. Refuse outright; never let a webhook job degrade into a
         # full-library scan. Tested in
         # tests/test_orchestrator_webhook_fallthrough.py.
-        if _classify_processing_mode(config) == "refuse_malformed_webhook":
+        if mode == "refuse_malformed_webhook":
             logger.error(
                 "Refusing to run job as full library scan: it came from a webhook "
                 "({!r}) but lost its file list, which a restart can cause. "
@@ -2168,13 +2150,14 @@ def run_processing(
                 getattr(config, "webhook_source", None),
             )
             empty_outcome = {r.value: 0 for r in ProcessingResult}
-            return {"outcome": empty_outcome, "error": "webhook_paths_missing"}
+            return {
+                "outcome": empty_outcome,
+                "error": "webhook_paths_missing",
+                "warning": "Couldn't process this webhook: its file list was lost. Send the webhook again.",
+            }
 
-        if _should_use_multi_server_full_scan(config, pinned_type):
+        if _should_use_multi_server_full_scan(config):
             library_ids = list(getattr(config, "plex_library_ids", None) or [])
-            # Operator breadcrumb so a multi-Plex install that just got
-            # routed through the fan-out path (issue #244 fix) can be
-            # spotted in logs without grepping the gate function.
             logger.info(
                 "Scanning every enabled server that matches this job's server choice ({!r}).",
                 sid_filter,
@@ -2186,17 +2169,8 @@ def run_processing(
                 server_id_filter=sid_filter,
                 library_ids=library_ids or None,
                 library_ids_by_server=getattr(config, "library_ids_by_server", None),
-                progress_callback=progress_callback,
-                cancel_check=cancel_check,
-                pause_check=pause_check,
-                freeze_check=freeze_check,
-                job_id=job_id,
-                worker_callback=worker_callback,
-                on_dispatch_start=on_dispatch_start,
-                worker_pool_callback=worker_pool_callback,
                 warnings_out=scan_warnings,
-                priority=priority,
-                **({"tracker_wait": tracker_wait} if tracker_wait else {}),
+                **hooks,
             )
             result = {"outcome": outcome_counts}
             if scan_warnings:
@@ -2208,34 +2182,30 @@ def run_processing(
                 result["warning"] = " | ".join(scan_warnings)
             return result
 
-        # Per-server PlexServer instances are established lazily by
-        # the dispatch path (`process_canonical_path` → adapter →
-        # `_resolve_one_path`) when a path actually needs Plex
-        # resolution. The orchestrator doesn't pre-connect:
-        # * Eagerly opening a Plex session blocked job start by ~300ms
-        #   even on jobs whose paths only Emby/Jellyfin own — and
-        #   would abort the entire job (ConnectionError) on a Plex
-        #   outage that shouldn't have touched non-Plex paths at all.
-        # * The "[Plex] Connecting to Plex" log line landing before
-        #   the unified-dispatch "Resolving N webhook path(s)…" read
-        #   like Plex-first dispatch in the timeline.
+        from ..web.settings_manager import get_settings_manager
+
+        saved_servers = get_settings_manager().get("media_servers")
+        if saved_servers is not None and not saved_servers:
+            # The server list exists and is empty: the last server was deleted. The old flat Plex settings and
+            # PLEX_* variables may still name it, so don't rebuild it from them.
+            message = "No media servers are set up. Add one on the Servers page, then run the job again."
+            logger.error(message)
+            return {"outcome": {r.value: 0 for r in ProcessingResult}, "warning": message}
+
+        # No Plex connection is opened here: the dispatch connects per path, so a Plex outage can't stop files only
+        # Emby or Jellyfin own.
         clear_failures()
 
-        # Build a registry covering EVERY configured media server so the
-        # dispatch path can fan out to all owning publishers (Plex + Emby +
-        # Jellyfin). Falls back to the single-Plex shim only when the persisted
-        # media_servers list is empty (fresh install / pre-migration).
-        from ..servers.registry import ServerRegistry as _ServerRegistry
-        from ..web.settings_manager import get_settings_manager as _get_sm
+        # Every configured server, so the dispatch can fan out to all owning publishers. The single-Plex shim is only
+        # for settings that never had a server list.
+        if saved_servers is None:
+            from ..servers.registry import ServerRegistry
 
-        try:
-            _media_servers_raw = _get_sm().get("media_servers") or []
-        except Exception:
-            _media_servers_raw = []
-        if _media_servers_raw:
-            registry = _ServerRegistry.from_settings(_media_servers_raw)
+            registry = ServerRegistry.from_legacy_config(config)
         else:
-            registry = _ServerRegistry.from_legacy_config(config)
+            registry = _build_multi_server_registry()
+            if registry is None:
+                raise RuntimeError("Could not load the media server configuration")
 
         # Mutable accumulators threaded through the phase helpers. A dict
         # rather than several `nonlocal` ints because the phase helpers
@@ -2245,7 +2215,7 @@ def run_processing(
 
         dispatch_started = False
 
-        def _dispatch_items(items, library_name):
+        def _dispatch_items(items: list, library_name: str) -> dict:
             """Submit ``items`` to the shared dispatcher and wait for them."""
             nonlocal dispatch_started
             start_hook = None if dispatch_started else on_dispatch_start
@@ -2256,32 +2226,13 @@ def run_processing(
                 registry=registry,
                 selected_gpus=selected_gpus,
                 server_id_filter=getattr(config, "server_id_filter", None),
-                progress_callback=progress_callback,
-                cancel_check=cancel_check,
-                pause_check=pause_check,
-                freeze_check=freeze_check,
-                job_id=job_id,
                 label=library_name,
-                worker_callback=worker_callback,
-                on_dispatch_start=start_hook,
-                worker_pool_callback=worker_pool_callback,
-                priority=priority,
-                tracker_wait=tracker_wait,
                 return_result=True,
-                on_item_complete=item_complete_callback,
                 library_name=library_name,
+                continuation_context=work_context,
+                **{**hooks, "on_dispatch_start": start_hook},
             )
 
-        # ``_classify_processing_mode`` here picks between
-        # "webhook_paths" and "full_scan": the "recently_added" and
-        # "refuse_malformed_webhook" modes both returned early at the top of
-        # run_processing (before the multi-server fast path), so the third
-        # branch below is intentionally unreachable today. Keeping it as an
-        # explicit AssertionError instead of an open ``else`` makes the
-        # invariant load-bearing: if some future edit lifts either early
-        # return, this site fails loudly instead of silently degrading a
-        # Recently Added scan or a malformed webhook job into a full scan.
-        mode = _classify_processing_mode(config)
         if mode == "webhook_paths":
             webhook_resolution_payload = _run_webhook_paths_phase(
                 config,
@@ -2289,15 +2240,13 @@ def run_processing(
                 dispatch_items=_dispatch_items,
                 progress_callback=progress_callback,
                 cancel_check=cancel_check,
-                pause_check=pause_check,
-                freeze_check=freeze_check,
                 job_id=job_id,
                 totals=totals,
                 aggregate_outcome=aggregate_outcome,
                 continuation_context=work_context,
             )
             return_data = {"webhook_resolution": webhook_resolution_payload}
-        elif mode == "full_scan":
+        else:
             ok = _run_plex_full_scan_phase(
                 config,
                 registry,
@@ -2308,12 +2257,13 @@ def run_processing(
                 aggregate_outcome=aggregate_outcome,
             )
             if not ok:
-                return {"outcome": aggregate_outcome}
-        else:
-            raise AssertionError(
-                f"Unreachable: got mode={mode!r}; the Recently Added scan and the malformed webhook refusal both "
-                "return early at the top of run_processing"
-            )
+                return {
+                    "outcome": aggregate_outcome,
+                    "warning": (
+                        "Couldn't list the Plex libraries, so nothing was processed. Check that Plex is reachable and "
+                        "that the token on the server's Connection tab is valid."
+                    ),
+                }
 
         summary = _format_outcome_summary(aggregate_outcome)
         if totals["cancelled"]:
@@ -2327,7 +2277,6 @@ def run_processing(
         with logger.contextualize(**{JOB_LOG_SKIP: True}):
             log_failure_summary()
 
-        return_data = return_data or {}
         return_data["outcome"] = aggregate_outcome
 
         return return_data
@@ -2336,6 +2285,7 @@ def run_processing(
         raise
     except KeyboardInterrupt:
         logger.info("Received an interrupt signal. Shutting down.")
+        return None
     except ConnectionError as e:
         logger.error(
             "Couldn't reach Plex while running this job ({}). The job stopped. Check that Plex is running and "
