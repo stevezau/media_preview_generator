@@ -444,7 +444,6 @@ class JobProgress:
     processed_items: int = 0
     speed: str = "0.0x"
     current_file: str = ""
-    workers: list[WorkerStatus] = field(default_factory=list)
     # Canonical paths currently in a checking or processing slot, never the whole library.
     current_files: list[str] = field(default_factory=list)
     outcome: dict[str, int] | None = None
@@ -465,9 +464,7 @@ class JobProgress:
 
     def to_dict(self) -> dict:
         """Serialize to dictionary."""
-        result = asdict(self)
-        result["workers"] = [w.to_dict() if isinstance(w, WorkerStatus) else w for w in self.workers]
-        return result
+        return asdict(self)
 
 
 @dataclass
@@ -1746,7 +1743,6 @@ class JobManager:
                 # saved files against current source bytes and native Plex data.
                 job.progress.current_files = []
                 job.progress.current_file = ""
-                job.progress.workers = []
                 job.progress.speed = "0.0x"
                 if job.progress.processed_items:
                     name = "voice activity" if job.kind == JOB_KIND_VOICE else job.kind

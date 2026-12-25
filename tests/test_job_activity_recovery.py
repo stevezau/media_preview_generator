@@ -142,7 +142,6 @@ def test_revival_keeps_saved_counts_and_deadline_until_validation(manager, kind,
         current_files=["/media/working.mkv"],
         current_file="/media/working.mkv",
         speed="2.0x",
-        workers=[{}],
         retry_eta=due,
         retry_wait_total=3600,
     )
@@ -154,7 +153,7 @@ def test_revival_keeps_saved_counts_and_deadline_until_validation(manager, kind,
     assert job.progress.outcome == {"loudness_written": 1}
     assert job.progress.current_item == f"Saved {name} progress; native validation pending"
     assert job.progress.current_files == [] and job.progress.current_file == ""
-    assert job.progress.workers == [] and job.progress.speed == "0.0x"
+    assert job.progress.speed == "0.0x"
     assert job.progress.retry_eta == due and job.progress.retry_wait_total == 3600
     assert job.paused and job.config["pause_reasons"] == ["manual"]
 

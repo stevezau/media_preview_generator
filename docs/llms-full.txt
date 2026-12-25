@@ -5214,7 +5214,6 @@ Every job object has these fields:
     "processed_items": 45,
     "current_file": "/media/movies/Movie Title.mkv",
     "current_files": ["/media/movies/Movie Title.mkv"],
-    "workers": [],
     "outcome": {"generated": 40, "skipped_bif_exists": 5},
     "retry_eta": null,
     "retry_wait_total": null,
@@ -5228,7 +5227,7 @@ Every job object has these fields:
 
 `status` is `pending`, `running`, `completed`, `failed` or `cancelled`. `publishers` has one row per server the job
 published to (`server_id`, `server_name`, `server_type`, `adapter_name`, `status`, `message`, `canonical_path`).
-`progress.workers` holds the per-worker status rows while the job runs.
+`GET /api/jobs/workers` lists what each worker is on.
 
 #### POST /api/jobs
 

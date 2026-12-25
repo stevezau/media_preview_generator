@@ -119,6 +119,19 @@ class TestFrameCacheBasics:
 
         assert not slot.exists()
 
+    @pytest.mark.parametrize("busy", [True, False], ids=["a-job-is-on-it", "idle"])
+    def test_invalidate_if_idle_leaves_the_slot_a_dispatcher_is_writing(self, tmp_path, busy):
+        cache = FrameCache(tmp_path / "cache")
+        media = str(tmp_path / "m.mkv")
+        slot = cache.frame_dir_for(media)
+        _populate_real_jpgs(slot, count=2)
+        lock = cache.generation_lock(media)
+        if busy:
+            lock.acquire()
+
+        assert cache.invalidate_if_idle(media) is not busy
+        assert slot.exists() is busy
+
     def test_clear_drops_everything(self, tmp_path):
         cache = FrameCache(tmp_path / "cache")
         for i in range(3):
