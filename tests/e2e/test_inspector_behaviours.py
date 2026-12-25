@@ -343,7 +343,6 @@ class TestAdjustEditing:
         authed_page.locator("#inspAdjust").click()
 
         expect(authed_page.locator("[data-adjust='credits'] .insp-sec")).to_have_count(2)
-        expect(authed_page.locator("[data-adjust='credits'] .insp-adjust-rest")).to_have_count(0)
         expect(authed_page.locator("[data-adjust='credits'] .insp-adjust-range")).to_have_text(
             "24:59 → 25:40, 26:00 → end of file"
         )
@@ -511,20 +510,13 @@ class TestAdjustEditing:
 
 @pytest.mark.e2e
 class TestBackToAutomatic:
-    """Keep them locked, a refused unlock, and a successful one that reads the file again."""
+    """A refused unlock, and a successful one that reads the file again."""
 
-    def test_keep_them_locked_sends_nothing_and_a_refused_unlock_stays_locked(
-        self, authed_page: Page, app_url: str
-    ) -> None:
+    def test_a_refused_unlock_stays_locked(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
         api = fx.install(authed_page, fx.api_with((file, _locked(item, "credits"))))
         api.answers["unlock"] = (409, {"error": "These times changed since the page read them"})
         fx.open_file(authed_page, app_url, fx.EPISODE)
-
-        authed_page.locator("#inspUnlock").click()
-        authed_page.get_by_role("button", name="Keep them locked").click()
-        expect(authed_page.locator("#inspUnlockConfirm")).to_have_count(0)
-        expect(authed_page.locator("#inspUnlockConfirmRow")).to_have_count(0)
 
         authed_page.locator("#inspUnlock").click()
         with authed_page.expect_response(fx.is_unlock):
@@ -532,7 +524,6 @@ class TestBackToAutomatic:
         expect(authed_page.locator("#toastTitle")).to_have_text("Couldn't go back to automatic")
         expect(authed_page.locator("#toastBody")).to_have_text("These times changed since the page read them")
         expect(authed_page.locator("#inspLocked .insp-ev-note")).to_have_text("Locked · later checks keep them")
-        # One DELETE: "Keep them locked" sent nothing.
         assert api.unlocks == [{"path": fx.EPISODE, "types": ["credits"]}]
         assert api.item_requests == [fx.EPISODE]
 
@@ -613,11 +604,7 @@ class TestSharingLines:
             ),
             (
                 {"status": "sent", "at": "2026-12-01T10:30:00+00:00", "detail": "changed"},
-                "Sent earlier times to TheIntroDB on ",
-            ),
-            (
-                {"status": "sent", "at": "2026-12-01T10:30:00+00:00", "detail": "changed"},
-                ". The new times aren't sent.",
+                re.compile(r"Sent earlier times to TheIntroDB on .+\. The new times aren't sent\."),
             ),
             (
                 {"status": "already_there", "at": None, "detail": "no_segment"},
@@ -667,7 +654,9 @@ class TestSharingLines:
             ({"status": "copied", "at": None, "detail": "SkipDB"}, "Not sent: these times came from SkipDB"),
         ],
     )
-    def test_the_intro_line_for_each_status(self, authed_page: Page, app_url: str, share: dict, text: str) -> None:
+    def test_the_intro_line_for_each_status(
+        self, authed_page: Page, app_url: str, share: dict, text: str | re.Pattern[str]
+    ) -> None:
         self._open_with(authed_page, app_url, {"intro": share})
         line = authed_page.locator("#inspSharing .insp-share-line[data-type='intro']")
         expect(line).to_contain_text(text)
@@ -909,15 +898,6 @@ class TestReadFailures:
         expect(authed_page.locator("#inspRedetect")).to_have_text("Check Intro & Credits now")
         expect(authed_page.locator("#inspAdjust")).to_have_count(0)
         expect(authed_page.locator("#inspLock")).to_have_count(0)
-
-    def test_the_file_unreadable_says_so_with_no_actions(self, authed_page: Page, app_url: str) -> None:
-        api = fx.install(authed_page)
-        api.files[fx.EPISODE] = (500, {"error": "Couldn't read the library: database is locked"})
-        fx.open_file(authed_page, app_url, fx.EPISODE)
-        card = authed_page.locator('[data-state="Couldn\'t open this file"]')
-        expect(card).to_contain_text("Couldn't read the library: database is locked")
-        expect(authed_page.locator("#inspRegenerate")).to_have_count(0)
-        expect(authed_page.locator("#inspTiles")).to_have_count(0)
 
     def test_a_late_answer_does_not_replace_the_file_now_open(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)

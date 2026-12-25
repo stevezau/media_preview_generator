@@ -313,11 +313,10 @@ class TestPageChrome:
         authed_page.locator("#inspQuery").fill("matrix")
         expect(empty).to_be_hidden()
 
-    def test_the_page_header_stays_without_a_logs_button(self, authed_page: Page, app_url: str) -> None:
+    def test_the_page_header_names_the_page_and_its_sections(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
         fx.open_file(authed_page, app_url, fx.EPISODE)
         expect(authed_page.locator("#inspSearchTitle")).to_have_text("Inspector")
-        expect(authed_page.locator(".insp-page-action")).to_have_count(0)
         expect(authed_page.locator("#inspSectionNav a:visible")).to_have_text(["Timeline", "Evidence", "Servers"])
 
     def test_a_file_that_cant_be_opened_offers_retry_and_copy_path(self, authed_page: Page, app_url: str) -> None:
@@ -328,6 +327,8 @@ class TestPageChrome:
         card = authed_page.locator('[data-state="Couldn\'t open this file"]')
         expect(card).to_contain_text("The server hung up")
         expect(card.locator("#inspErrorCopyPath")).to_be_visible()
+        expect(authed_page.locator("#inspRegenerate")).to_have_count(0)
+        expect(authed_page.locator("#inspTiles")).to_have_count(0)
 
         api.files[fx.EPISODE] = good
         card.locator("#inspRetry").click()

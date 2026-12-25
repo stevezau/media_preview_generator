@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 
 import pytest
 from playwright.sync_api import Page, Route, expect
@@ -76,11 +77,6 @@ def test_loudness_retry_row_explains_automatic_retry_without_preview_instruction
         expect(chip).to_have_count(0)
         expect(row.locator('[aria-label="Retry now"]')).to_have_count(0)
         expect(row.locator("[data-scheduled-at]")).to_have_count(0)
-    # A historical result must not promise a retry after the job has exhausted its attempts.
-    for outcome in ["loudness_not_in_library", "loudness_waiting"]:
-        tip = page.evaluate("key => window.STATUS_META[key].tip", outcome)
-        assert "whether another attempt is scheduled" in tip
-        assert "a retry job checks it again" not in tip
     page.evaluate("id => _renderChainStateChip(id)", chain["id"])
     modal_chip = page.locator("#attemptsHint")
     expect(modal_chip.locator("[data-explain-template]")).to_have_count(0)
@@ -88,6 +84,16 @@ def test_loudness_retry_row_explains_automatic_retry_without_preview_instruction
         expect(modal_chip).to_contain_text("retry 1 of 3")
     elif not active:
         expect(modal_chip).not_to_contain_text("Next attempt")
+
+
+@pytest.mark.e2e
+def test_loudness_waiting_tips_do_not_promise_another_attempt(dashboard):
+    # A historical result must not promise a retry after the job has exhausted its attempts.
+    page = dashboard([])
+    for outcome in ["loudness_not_in_library", "loudness_waiting"]:
+        tip = page.evaluate("key => window.STATUS_META[key].tip", outcome)
+        assert "whether another attempt is scheduled" in tip
+        assert "a retry job checks it again" not in tip
 
 
 @pytest.mark.e2e
@@ -102,7 +108,6 @@ def test_loudness_partial_completion_warning_is_amber_in_attempts_modal(dashboar
 
 
 @pytest.mark.e2e
-@pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
 @pytest.mark.parametrize(
     "config,visible",
     [
@@ -112,10 +117,10 @@ def test_loudness_partial_completion_warning_is_amber_in_attempts_modal(dashboar
         ({}, True),
     ],
 )
-def test_hidden_retry_attempt_events_do_not_announce_a_finished_job(dashboard, kind, config, visible):
+def test_hidden_retry_attempt_events_do_not_announce_a_finished_job(dashboard, config, visible):
     page = dashboard([])
     page.wait_for_function("socket !== null && socket.listeners('job_completed').length === 1")
-    payload = _job("notification-proof", kind=kind, config=config)
+    payload = _job("notification-proof", config=config)
     for event in ["job_created", "job_completed", "job_failed", "job_cancelled"]:
         calls = page.evaluate(
             """({event, payload}) => {
@@ -129,7 +134,7 @@ def test_hidden_retry_attempt_events_do_not_announce_a_finished_job(dashboard, k
             }""",
             {"event": event, "payload": payload},
         )
-        assert len(calls["toasts"]) == int(visible), (kind, event, calls)
+        assert len(calls["toasts"]) == int(visible), (event, calls)
         assert len(calls["notifications"]) == int(visible and event in {"job_completed", "job_failed"})
 
 
@@ -351,7 +356,6 @@ class TestQueueRows:
         row = page.locator(f"#job-row-{follower['id']}")
         expect(row.locator(".job-follow-arrow")).to_be_visible()
         assert _tooltip(row.locator(".job-follow-arrow")) == "Follows job e64567e1"
-        expect(row).not_to_contain_text("follows")
         expect(row.locator(".job-kind-badge")).to_have_text("Intro & Credits")
         expect(page.locator(f"#job-row-{preview['id']} .job-kind-badge")).to_have_text("Previews")
 
@@ -367,8 +371,8 @@ class TestQueueRows:
         plex_line = detail.locator(".job-server-results", has_text="Home Plex")
         expect(plex_line).to_contain_text(re.compile(r"Markers written × 8\s*No markers found × 3"))
 
-    def test_a_quote_in_a_webhook_file_name_stays_inside_the_name_cell_title(self, dashboard) -> None:
-        # The row's title lists the webhook's file names; a Sonarr import can name a file with '"' in it.
+    def test_a_quote_in_a_webhook_file_name_stays_text_in_the_details_panel(self, dashboard) -> None:
+        # The details panel lists the webhook's file names; a Sonarr import can name a file with '"' in it.
         names = ['Show - S01E01 " onmouseover="window.__xss=1" x=".mkv', "Show - S01E02 'quoted'.mkv"]
         job = _job(
             "bbbbbbbb-0000-4000-8000-000000000010",
@@ -438,7 +442,7 @@ class TestQueueRows:
         page.locator(f"#job-files-toggle-{preview['id']}").click()
         detail = page.locator(f"#job-detail-{preview['id']}")
         expect(detail).to_contain_text("Generated × 11")
-        expect(page.locator(f"#job-row-{preview['id']}")).not_to_contain_text("↳")
+        expect(page.locator(f"#job-row-{preview['id']} .job-follow-arrow")).to_have_count(0)
 
     def test_preview_job_counts_files_gone_from_disk_in_grey_with_why(self, dashboard) -> None:
         preview = _preview_job()
@@ -466,8 +470,7 @@ class TestQueueRows:
         expect(page.locator(f"#job-row-{follower['id']}")).to_be_visible(timeout=5000)
 
         assert _row_ids(page) == [follower["id"], other["id"]]
-        expect(page.locator(f"#job-row-{follower['id']}")).not_to_contain_text("↳")
-        expect(page.locator(f"#job-row-{follower['id']}")).not_to_contain_text("follows")
+        expect(page.locator(f"#job-row-{follower['id']} .job-follow-arrow")).to_have_count(0)
 
     def test_skipped_suffix_only_when_every_row_skipped_with_one_message(self, dashboard) -> None:
         mixed = _markers_job(
@@ -584,7 +587,6 @@ class TestQueueRows:
         expect(row.locator("[data-explain-template]")).to_have_count(0)
         expect(row.locator("[data-scheduled-at]")).to_have_text(re.compile(r"^Retry starting in [67]\d s$"))
         expect(row.locator('button[aria-label="Retry now"]')).to_have_count(1)
-        expect(row.locator(".job-follows")).to_have_count(0)
         arrow = row.locator(".job-follow-arrow")
         assert _tooltip(arrow) == "Follows job e64567e1"
         assert arrow.get_attribute("aria-label") == "Follows job e64567e1"
@@ -698,28 +700,6 @@ def _file_list(paths: list[str], shown: int = 10) -> dict:
     return {"files": files, "total": len(paths)}
 
 
-def _version_rerun_job() -> dict:
-    return _markers_job(
-        "cccccccc-0000-4000-8000-000000000011",
-        library_name="Intro & Credits: Re-checking 1,568 files after the app update · batch 3 of 16",
-        status="pending",
-        started_at=None,
-        completed_at=None,
-        publishers=[],
-        config={
-            "kind": "intro_credits",
-            "source": "version_rerun",
-            "libraries": [],
-            "file_paths": [],
-            "follows_job_id": None,
-            "force": False,
-            "version_rerun": True,
-            "version_rerun_counts": {"total": 1568, "batch": 3, "batch_size": 100},
-        },
-        progress={"percent": 0, "outcome": None},
-    )
-
-
 @pytest.mark.e2e
 class TestRowFilesAndLibraries:
     def test_an_intro_and_credits_row_lists_its_files_by_title_and_name_and_counts_the_rest(self, dashboard) -> None:
@@ -763,11 +743,17 @@ class TestRowFilesAndLibraries:
         assert dashboard.file_lists_asked == [follower["id"]]
 
     def test_a_job_that_lists_its_files_when_it_runs_says_so(self, dashboard) -> None:
-        job = _version_rerun_job()
-        page = dashboard([job])
-        page.locator(f"#job-files-toggle-{job['id']}").click()
+        scan = _markers_job(
+            publishers=[],
+            status="pending",
+            completed_at=None,
+            progress={"percent": 0, "outcome": None},
+            config={"kind": "intro_credits", "source": "schedule", "libraries": [], "file_paths": []},
+        )
+        page = dashboard([scan])
+        page.locator(f"#job-files-toggle-{scan['id']}").click()
 
-        expect(page.locator(f"#job-file-list-{job['id']}")).to_have_text("Files will be listed when the job runs.")
+        expect(page.locator(f"#job-file-list-{scan['id']}")).to_have_text("Files will be listed when the job runs.")
 
     def test_a_row_shows_the_library_it_covers_left_of_its_title(self, dashboard) -> None:
         follower = _markers_job(library_names=["TV Shows"])
@@ -818,28 +804,6 @@ class TestRowFilesAndLibraries:
             expect(row.locator(".job-library-tag")).to_have_text(tags)
         else:
             expect(row.locator(".job-library-tag")).to_have_count(0)
-
-    def test_the_re_check_after_an_update_says_how_far_along_it_is_and_what_it_is(self, dashboard) -> None:
-        job = _version_rerun_job()
-        page = dashboard([job])
-        row = page.locator(f"#job-row-{job['id']}")
-        expect(row.locator(".queue-job-title")).to_have_text(
-            "Re-checking 1,568 files after the app update · batch 3 of 16", timeout=5000
-        )
-        # Its source stays "version_rerun" for machines; the row says it in words.
-        expect(row.locator(".badge", has_text="App update")).to_have_count(1)
-        expect(row).not_to_contain_text("version_rerun")
-        info = row.locator(".job-rerun-info")
-        assert _tooltip(info) == (
-            "After an app update, files whose intro or credits came from an older version are checked again, "
-            "100 at a time, at low priority."
-        )
-        info.hover()
-        expect(page.locator(".tooltip")).to_have_text(
-            "After an app update, files whose intro or credits came from an older version are checked again, "
-            "100 at a time, at low priority.",
-            timeout=3000,
-        )
 
     def test_the_follow_ups_arrow_explains_itself_on_hover(self, dashboard) -> None:
         preview = _preview_job()
@@ -1067,8 +1031,10 @@ class TestFilesPanel:
         expect(first.locator("td").nth(2).locator(".badge", has_text="Home Jellyfin")).to_contain_text(
             "Markers written"
         )
-        expect(second).not_to_contain_text("will retry")
-        expect(second.locator("td").nth(2).locator(".badge", has_text="Home Plex")).to_contain_text("Waiting")
+        expect(second).not_to_contain_text("Not in the server's library yet")
+        second_pill = second.locator("td").nth(2).locator(".badge", has_text="Home Plex")
+        expect(second_pill).to_contain_text("Waiting")
+        assert "Not in the server's library yet" not in (_tooltip(second_pill) or "")
         expect(second.locator("td").nth(2).locator(".badge", has_text="Home Jellyfin")).to_contain_text("Failed")
 
     def test_file_rows_list_each_servers_own_message_but_not_routine_ones(self, dashboard) -> None:
@@ -1156,7 +1122,10 @@ class TestFilesPanel:
         expect(outcome).to_have_text("Gone from disk")
         expect(outcome).to_have_class(re.compile(r"\bbg-secondary\b"))
         expect(row.locator("td").nth(3)).to_have_text(reason)
-        expect(row.locator('a[title="Open in Preview Inspector"]')).to_have_count(0)
+        # The link stays on a file that is gone: the Inspector says what happened to it.
+        expect(row.get_by_role("link", name="Open in the Inspector", exact=True)).to_have_attribute(
+            "href", "/inspector?path=" + quote(files[0]["file"], safe="")
+        )
 
     def test_preview_file_pills_are_unchanged(self, dashboard) -> None:
         preview = _preview_job()

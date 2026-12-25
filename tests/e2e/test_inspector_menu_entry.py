@@ -22,8 +22,7 @@ class TestToolsMenuEntry:
         labels = [t.strip() for t in items.all_inner_texts()]
         assert "Inspector" in labels
         # The two old entries are one page now.
-        assert "Preview Inspector" not in labels
-        assert "Intro & Credits" not in labels
+        expect(authed_page.locator("#navToolsDropdown + .dropdown-menu a[href*='inspector']")).to_have_count(1)
         authed_page.locator("#navToolsDropdown + .dropdown-menu a[href='/inspector']").click()
 
         expect(authed_page).to_have_url(f"{app_url}/inspector")
