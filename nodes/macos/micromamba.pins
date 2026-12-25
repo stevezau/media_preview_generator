@@ -2,4 +2,4 @@
 # Plain name=value lines: both scripts source this file.
 micromamba_version=2.10.0-0
 micromamba_url=https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-osx-arm64
-micromamba_sha256=c547639f5caf742236641c362746abb4a3505774753ecd08fe341643670c4c01
+micromamba_sha256=ac64879196cd2dac613001da3ca6692d50a2ae1610abea22de054de24dae6476
