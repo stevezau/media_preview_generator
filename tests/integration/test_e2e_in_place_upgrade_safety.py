@@ -106,7 +106,6 @@ class TestInPlaceUpgradeDoesNotDeleteLivePreviews:
             deleted_paths=[canonical],
             # Don't schedule retries — we're testing the cleanup
             # pass, not the retry chain.
-            schedule_retry_on_not_indexed=False,
         )
         assert upgrade.status is not MultiServerStatus.FAILED, upgrade.message
 

@@ -530,7 +530,6 @@ class TestCleanupOnAllFreshFastPath:
                 registry=registry,
                 config=mock_config,
                 deleted_paths=[str(media_dir / "Movie (2024) -OLD.mkv")],
-                schedule_retry_on_not_indexed=False,
             )
 
         # Orphan removed.

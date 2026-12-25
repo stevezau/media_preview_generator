@@ -285,7 +285,6 @@ class TestSiblingMountProbe:
                 canonical_path=stale_path,
                 registry=registry,
                 config=mock_config_for_processing,
-                schedule_retry_on_not_indexed=False,
             )
 
         # The rebound canonical_path is the live one.
@@ -1871,7 +1870,6 @@ class TestJellyfinWithoutItemLookup:
                 canonical_path=str(media_file),
                 registry=registry,
                 config=mock_config_for_processing,
-                schedule_retry_on_not_indexed=False,
             )
 
         # Jellyfin published without needing an item_id lookup.
@@ -1918,7 +1916,6 @@ class TestJellyfinWithoutItemLookup:
                 canonical_path=str(media_file),
                 registry=registry,
                 config=mock_config_for_processing,
-                schedule_retry_on_not_indexed=False,
             )
 
         assert result.status is MultiServerStatus.PUBLISHED
@@ -2123,7 +2120,7 @@ class TestPartialSuccessRetryIdempotency:
             sidecar = media_dir / "Test (2024)-320-10.bif"
             emby_bytes = sidecar.read_bytes()
             second = process_canonical_path(
-                canonical_path=str(media_file), registry=registry, config=mock_config_for_processing, retry_attempt=1
+                canonical_path=str(media_file), registry=registry, config=mock_config_for_processing
             )
 
         assert {p.server_id: p.status for p in first.publishers} == {
