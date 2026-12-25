@@ -15,6 +15,7 @@ from media_preview_generator.markers.decide import (
 )
 from media_preview_generator.markers.job_log import type_phrase
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
+from tests.markers.decision_helpers import spans
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 
 T = MarkerType
@@ -40,10 +41,6 @@ def text(start_s: float, end_s: float | None, words: str = "Directed by", *, rol
 
 
 WINTER_SOLDIER_SECTIONS = [(7584.7, 7694.7), (7790.7, 8098.7), (8142.7, None)]
-
-
-def spans(decision) -> list[tuple[int, int | None]]:
-    return [(m.start_ms, m.end_ms) for m in decision.markers]
 
 
 class TestWinterSoldier:

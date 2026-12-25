@@ -20,6 +20,7 @@ from media_preview_generator.markers.decide import (
     keep_published,
 )
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
+from tests.markers.decision_helpers import the_marker
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 
 T = MarkerType
@@ -69,7 +70,7 @@ class TestChapterOverStory:
         return credits(candidates, level="medium", duration=EPISODE_MS, is_movie=False)[T.CREDITS]
 
     def test_the_chapter_gives_no_credits(self):
-        assert self._decide(chapter(1_280_000)).markers[0].start_ms == 1_280_000
+        assert the_marker(self._decide(chapter(1_280_000))).start_ms == 1_280_000
         d = self._decide(chapter(1_280_000), chapter_over_story(1_280_000, EPISODE_MS))
         assert (d.status, d.markers, d.reason) == (DecisionStatus.NO_EVIDENCE, (), CHAPTER_OVER_STORY_REASON)
 
@@ -80,7 +81,7 @@ class TestChapterOverStory:
 
     def test_only_the_chapter_it_was_read_for_goes(self):
         story = chapter_over_story(1_280_000, EPISODE_MS)
-        assert self._decide(chapter(1_300_000), story).markers[0].start_ms == 1_300_000
+        assert the_marker(self._decide(chapter(1_300_000), story)).start_ms == 1_300_000
 
     def test_the_answer_itself_is_never_credits(self):
         d = self._decide(chapter_over_story(1_280_000, EPISODE_MS))
@@ -100,7 +101,7 @@ class TestAlone:
         # "high" is never set by the app, which decides at "medium".
         d = credits([text(5_700_000)], level="high")[T.CREDITS]
         why = 'only credit text found the credits; at "high" a second source must agree'
-        assert (d.status, d.reason, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, why, None)
+        assert (d.status, d.reason, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, why, None)
         assert (d.proposed.start_ms, d.proposed.end_ms, d.proposed.decided_by) == (
             5_700_000,
             MOVIE_MS,
@@ -110,7 +111,7 @@ class TestAlone:
     def test_medium_publishes_it_alone(self):
         d = credits([text(5_700_000)], level="medium")[T.CREDITS]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "single source (credits_text)")
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_700_000,
             MOVIE_MS,
             ("credits_text",),
@@ -121,9 +122,9 @@ class TestAlone:
         d = credits([text(1_250_000)], level=level, duration=EPISODE_MS, is_movie=False)[T.CREDITS]
         if level == "medium":
             assert (d.status, d.proposed) == (DecisionStatus.DECIDED, None)
-            shown = next(iter(d.markers), None)
+            shown = the_marker(d)
         else:
-            assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
+            assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
             shown = d.proposed
         assert (shown.start_ms, shown.end_ms, shown.decided_by) == (1_250_000, EPISODE_MS, ("credits_text",))
 
@@ -144,14 +145,14 @@ class TestSanity:
             DecisionStatus.NO_EVIDENCE,
             "1 answer failed the sanity checks: its times can't be right for this file",
         )
-        assert (next(iter(d.markers), None), d.proposed) == (None, None)
+        assert (the_marker(d), d.proposed) == (None, None)
 
 
 class TestWithSkipDb:
     def test_agreeing_within_10_s_decides_with_the_first_source_in_order(self):
         d = credits([text(5_700_000), skipdb(5_695_000, 5_990_000)])[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_695_000,
             5_990_000,
             ("skipdb", "credits_text"),
@@ -159,7 +160,7 @@ class TestWithSkipDb:
 
     def test_the_users_order_picks_whose_start_is_published(self):
         d = credits([text(5_700_000), skipdb(5_695_000, 5_990_000)], order=TEXT_FIRST)[T.CREDITS]
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_700_000,
             5_990_000,
             ("credits_text", "skipdb"),
@@ -173,7 +174,7 @@ class TestWithSkipDb:
         if abs(offset_ms) <= 10_000:
             note = "; start from credit text" if abs(offset_ms) > 5_000 else ""
             assert (d.status, d.reason) == (DecisionStatus.DECIDED, f"sources agree: skipdb, credits_text{note}")
-            assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+            assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
                 5_700_000,
                 5_990_000,
                 ("skipdb", "credits_text"),
@@ -189,7 +190,7 @@ class TestWithSkipDb:
     )
     def test_disagreeing_decides_nothing_at_high(self, order, proposed):
         d = credits([text(5_700_000), skipdb(5_730_000)], level="high", order=order)[T.CREDITS]
-        assert (d.status, d.reason, next(iter(d.markers), None)) == (
+        assert (d.status, d.reason, the_marker(d)) == (
             DecisionStatus.NO_EVIDENCE,
             "sources disagree: credits_text, skipdb",
             None,
@@ -206,7 +207,7 @@ class TestWithSkipDb:
             "single source (credits_text); sources disagree: credits_text, skipdb",
             None,
         )
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_700_000,
             MOVIE_MS,
             ("credits_text",),
@@ -226,7 +227,7 @@ class TestWithIntroDb:
         # reason says (the job log's "start from credit text").
         d = credits([introdb(introdb_ms), text(5_700_000, 5_900_000)], level=level)[T.CREDITS]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, f"sources agree: introdb, credits_text{note}")
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             start_ms,
             5_900_000,
             ("introdb", "credits_text"),
@@ -251,8 +252,8 @@ class TestWithIntroDb:
             [Candidate(T.CREDITS, online_ms, None, online), text(1_250_000)], duration=EPISODE_MS, is_movie=is_movie
         )[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].start_ms == (1_250_000 if takes_the_text else online_ms)
-        assert d.markers[0].decided_by == (online.value, "credits_text")
+        assert the_marker(d).start_ms == (1_250_000 if takes_the_text else online_ms)
+        assert the_marker(d).decided_by == (online.value, "credits_text")
         assert d.reason.endswith("; start from credit text") is takes_the_text
 
     def test_a_servers_far_later_start_still_wins_over_the_texts(self):
@@ -260,7 +261,7 @@ class TestWithIntroDb:
         first_card = Candidate(T.CREDITS, 1_250_000, None, Source.CREDITS_TEXT, 1.0, "directed by")
         plex = Candidate(T.CREDITS, 1_265_000, None, Source.SERVER_MARKERS, 1.0, "plex-1")
         d = credits([introdb(1_247_000), first_card, plex], level="medium", duration=EPISODE_MS, is_movie=False)
-        assert d[T.CREDITS].markers[0].start_ms == 1_265_000
+        assert the_marker(d[T.CREDITS]).start_ms == 1_265_000
 
     @pytest.mark.parametrize("online", [Source.INTRODB, Source.THEINTRODB])
     def test_a_disagreeing_online_answer_loses_to_the_text_at_medium(self, online):
@@ -271,7 +272,7 @@ class TestWithIntroDb:
             "single source (credits_text); sources disagree: credits_text, introdb/theintrodb",
             None,
         )
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_700_000,
             MOVIE_MS,
             ("credits_text",),
@@ -281,7 +282,7 @@ class TestWithIntroDb:
     def test_a_disagreeing_online_answer_decides_nothing_at_high(self, online):
         answer = Candidate(T.CREDITS, 5_730_000, None, online)
         d = credits([text(5_700_000), answer], level="high")[T.CREDITS]
-        assert (d.status, d.reason, next(iter(d.markers), None)) == (
+        assert (d.status, d.reason, the_marker(d)) == (
             DecisionStatus.NO_EVIDENCE,
             "sources disagree: credits_text, introdb/theintrodb",
             None,
@@ -294,7 +295,7 @@ class TestWithServerMarkers:
     def test_a_servers_own_marker_agreeing_decides_but_never_supplies_the_start(self, level):
         d = credits([text(5_700_000), plex(5_705_000)], level=level)[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_700_000,
             MOVIE_MS,
             ("credits_text", "server_markers"),
@@ -306,7 +307,7 @@ class TestWithServerMarkers:
         server = Candidate(T.CREDITS, 5_705_000, None, server_source, 1.0, "server-1")
         d = credits([text(5_700_000), server], order=SERVER_FIRST)[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_700_000,
             MOVIE_MS,
             (server_source.value, "credits_text"),
@@ -315,7 +316,7 @@ class TestWithServerMarkers:
     def test_a_servers_earlier_credits_end_shortens_the_skip(self):
         d = credits([text(5_700_000), plex(5_705_000, 5_950_000)])[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_700_000,
             5_950_000,
             ("credits_text", "server_markers"),
@@ -324,7 +325,7 @@ class TestWithServerMarkers:
     def test_a_server_marker_25_s_later_contradicts_it_at_high(self):
         d = credits([text(5_700_000), plex(5_725_000)], level="high")[T.CREDITS]
         assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "sources disagree: credits_text, server_markers")
-        assert next(iter(d.markers), None) is None
+        assert the_marker(d) is None
         assert (d.proposed.start_ms, d.proposed.end_ms, d.proposed.decided_by) == (
             5_700_000,
             MOVIE_MS,
@@ -339,7 +340,7 @@ class TestWithServerMarkers:
             "single source (credits_text); sources disagree: credits_text, server_markers" + SHORTENED,
             None,
         )
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_725_000,
             MOVIE_MS,
             ("credits_text", "server_markers"),
@@ -349,7 +350,7 @@ class TestWithServerMarkers:
         # Text + SkipDB decide at 5 700 s; the server's own credits start 40 s later: its start wins (a shorter skip).
         d = credits([text(5_700_000), skipdb(5_702_000), plex(5_740_000)], order=TEXT_FIRST)[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_740_000,
             MOVIE_MS,
             ("credits_text", "skipdb", "server_markers"),
@@ -363,7 +364,7 @@ class TestWithServerMarkers:
     def test_an_importer_plugins_markers_agree_like_any_independent_source(self, copied_from):
         d = credits([text(5_700_000), imported(5_702_000, copied_from)])[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_700_000,
             MOVIE_MS,
             ("credits_text", "server_markers_imported"),
@@ -372,7 +373,7 @@ class TestWithServerMarkers:
     def test_skipdb_and_a_skipdb_importers_copy_are_one_source_against_it_at_high(self):
         # Rule 8: the copy agreeing with SkipDB 1 s apart is SkipDB again, not a second opinion.
         d = credits([text(5_700_000), skipdb(5_730_000), imported(5_731_000, "skipdb")], level="high")[T.CREDITS]
-        assert (d.status, d.reason, next(iter(d.markers), None)) == (
+        assert (d.status, d.reason, the_marker(d)) == (
             DecisionStatus.NO_EVIDENCE,
             "sources disagree: credits_text, skipdb",
             None,
@@ -386,7 +387,7 @@ class TestWithServerMarkers:
             "single source (credits_text); sources disagree: credits_text, skipdb",
             None,
         )
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_700_000,
             MOVIE_MS,
             ("credits_text",),
@@ -400,7 +401,7 @@ class TestWithServerMarkers:
     def test_a_server_marker_failing_sanity_leaves_text_alone_at_medium(self, server):
         d = credits([text(5_700_000), server], level="medium")[T.CREDITS]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "single source (credits_text)")
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_700_000,
             MOVIE_MS,
             ("credits_text",),
@@ -410,7 +411,7 @@ class TestWithServerMarkers:
 class TestWithChapters:
     def test_an_agreeing_chapter_decides(self):
         d = credits([chapter(5_698_000), text(5_700_000)])[T.CREDITS]
-        assert (d.status, d.reason, d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (d.status, d.reason, the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             DecisionStatus.DECIDED,
             "chapters",
             5_698_000,
@@ -421,7 +422,7 @@ class TestWithChapters:
     def test_credits_text_alone_never_overrides_a_chapter(self):
         d = credits([chapter(5_640_000), text(5_700_000)], level="medium")[T.CREDITS]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "chapters")
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_640_000,
             MOVIE_MS,
             ("chapters",),
@@ -440,7 +441,7 @@ class TestWithChapters:
         # Rule 3: with two independent sources agreeing on the chapter's start, the end takes their safer value.
         d = credits([chapter(5_698_000), text(5_700_000, 5_900_000), second], level=level)[T.CREDITS]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "chapters")
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_698_000,
             5_900_000,
             decided_by,
@@ -454,8 +455,8 @@ class TestWithChapters:
             DecisionStatus.DECIDED,
             "credit text and agreeing sources contradict the chapters: credits_text, server_markers",
         )
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (5_700_000, MOVIE_MS)
-        assert set(d.markers[0].decided_by) == {"credits_text", "server_markers"}
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == (5_700_000, MOVIE_MS)
+        assert set(the_marker(d).decided_by) == {"credits_text", "server_markers"}
 
     def test_text_and_skipdb_agreeing_against_the_chapter_outvote_it_at_the_text_start(self):
         # Rule 3 (Somebody Somewhere S03: HMAX chapters 40-70 s late): the file's own frames and an
@@ -465,7 +466,7 @@ class TestWithChapters:
             DecisionStatus.DECIDED,
             "credit text and agreeing sources contradict the chapters: skipdb, credits_text",
         )
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_700_000,
             MOVIE_MS,
             ("skipdb", "credits_text"),
@@ -485,13 +486,13 @@ class TestTextOverAnOnlineStart:
         d = credits([text(5_700_000), online(5_700_000 + offset_ms, 5_990_000)])[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
         expected = 5_700_000 if start_from == "text" else 5_700_000 + offset_ms
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (expected, 5_990_000)
-        assert d.markers[0].decided_by == (online(0).source.value, "credits_text")
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == (expected, 5_990_000)
+        assert the_marker(d).decided_by == (online(0).source.value, "credits_text")
 
     def test_the_text_start_is_the_one_confirming_answer_it_supplies(self):
         # With a third source agreeing with the online answer, the start is still the file's own frames'.
         d = credits([text(5_700_000), introdb(5_707_000), skipdb(5_708_000)])[T.CREDITS]
-        assert (d.status, d.markers[0].start_ms) == (DecisionStatus.DECIDED, 5_700_000)
+        assert (d.status, the_marker(d).start_ms) == (DecisionStatus.DECIDED, 5_700_000)
 
 
 def hinted(
@@ -512,7 +513,7 @@ class TestTextMovesAChaptersStart:
     def test_a_hinted_answer_over_10_s_off_the_chapter_moves_its_start(self, start_ms, level):
         d = credits([chapter(5_650_000), hinted(start_ms, 5_650_000)], level=level)[T.CREDITS]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, TEXT_MOVES_CHAPTER_REASON)
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             start_ms,
             MOVIE_MS,
             ("chapters", "credits_text"),
@@ -521,7 +522,7 @@ class TestTextMovesAChaptersStart:
     @pytest.mark.parametrize("start_ms", [5_640_000, 5_660_000])
     def test_a_hinted_answer_within_10_s_keeps_the_chapter(self, start_ms):
         d = credits([chapter(5_650_000), hinted(start_ms, 5_650_000)])[T.CREDITS]
-        assert (d.status, d.reason, d.markers[0].start_ms, d.markers[0].decided_by) == (
+        assert (d.status, d.reason, the_marker(d).start_ms, the_marker(d).decided_by) == (
             DecisionStatus.DECIDED,
             "chapters",
             5_650_000,
@@ -534,11 +535,11 @@ class TestTextMovesAChaptersStart:
         # after those). The answer itself keeps rule J's start; only the chapter moves to the hint's.
         d = credits([chapter(5_529_000), hinted(5_738_000, 5_529_000, to_ms=5_573_000)])[T.CREDITS]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, TEXT_MOVES_CHAPTER_REASON)
-        assert (d.markers[0].start_ms, d.markers[0].decided_by) == (5_573_000, ("chapters", "credits_text"))
+        assert (the_marker(d).start_ms, the_marker(d).decided_by) == (5_573_000, ("chapters", "credits_text"))
 
     def test_a_hinted_start_within_10_s_of_the_chapter_keeps_it(self):
         d = credits([chapter(5_529_000), hinted(5_738_000, 5_529_000, to_ms=5_539_000)])[T.CREDITS]
-        assert (d.reason, d.markers[0].start_ms) == ("chapters", 5_529_000)
+        assert (d.reason, the_marker(d).start_ms) == ("chapters", 5_529_000)
 
     def test_an_answer_another_source_confirms_decides_before_the_hints_start(self):
         # SkipDB agreeing with credit text's own start: the two outvote the chapter from that start (rule 3's credit
@@ -546,7 +547,7 @@ class TestTextMovesAChaptersStart:
         d = credits(
             [chapter(5_529_000), hinted(5_738_000, 5_529_000, to_ms=5_573_000), skipdb(5_740_000)], level="medium"
         )[T.CREDITS]
-        assert (d.status, d.markers[0].start_ms) == (DecisionStatus.DECIDED, 5_738_000)
+        assert (d.status, the_marker(d).start_ms) == (DecisionStatus.DECIDED, 5_738_000)
 
     @pytest.mark.parametrize(
         "answer",
@@ -557,7 +558,7 @@ class TestTextMovesAChaptersStart:
         # An answer from before version 6, read against a chapter the rules no longer choose, or whose frames don't show
         # the chapter off the roll.
         d = credits([chapter(5_650_000), answer])[T.CREDITS]
-        assert (d.status, d.reason, d.markers[0].start_ms) == (DecisionStatus.DECIDED, "chapters", 5_650_000)
+        assert (d.status, d.reason, the_marker(d).start_ms) == (DecisionStatus.DECIDED, "chapters", 5_650_000)
 
     @pytest.mark.parametrize(
         "second", [skipdb(5_655_000), plex(5_655_000), introdb(5_645_000)], ids=["skipdb", "plex", "introdb"]
@@ -565,17 +566,17 @@ class TestTextMovesAChaptersStart:
     def test_another_source_agreeing_with_the_chapter_keeps_it(self, second):
         d = credits([chapter(5_650_000), hinted(5_580_000, 5_650_000), second], level="medium")[T.CREDITS]
         assert (d.status, d.reason, d.proposed) == (DecisionStatus.DECIDED, "chapters", None)
-        assert (d.markers[0].start_ms, d.markers[0].decided_by) == (5_650_000, ("chapters",))
+        assert (the_marker(d).start_ms, the_marker(d).decided_by) == (5_650_000, ("chapters",))
 
     def test_the_skip_ends_at_the_earlier_of_the_chapters_and_the_rolls_end(self):
         d = credits([Candidate(T.CREDITS, 5_650_000, 5_950_000, Source.CHAPTERS, 1.0, "Credits"),
                      hinted(5_580_000, 5_650_000, 5_900_000)])[T.CREDITS]  # fmt: skip
-        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (5_580_000, 5_900_000)
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == (5_580_000, 5_900_000)
 
     def test_a_moved_start_that_fails_sanity_keeps_the_chapter(self):
         # A movie's credits may start at most 900 s before its end.
         d = credits([chapter(5_150_000), hinted(5_090_000, 5_150_000)])[T.CREDITS]
-        assert (d.status, d.reason, d.markers[0].start_ms) == (DecisionStatus.DECIDED, "chapters", 5_150_000)
+        assert (d.status, d.reason, the_marker(d).start_ms) == (DecisionStatus.DECIDED, "chapters", 5_150_000)
 
     def test_the_chapter_hint_names_the_chapter_start_the_rules_choose(self):
         # The last sane credits chapter (rule 3): the hint the detector reads the frames against.
@@ -589,7 +590,7 @@ class TestEndWhenASceneFollows:
 
     def test_alone_at_medium_the_skip_stops_before_the_scene(self):
         d = credits([text(5_700_000, 5_900_000)], level="medium")[T.CREDITS]
-        assert (d.status, d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (d.status, the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             DecisionStatus.DECIDED,
             5_700_000,
             5_900_000,
@@ -600,7 +601,7 @@ class TestEndWhenASceneFollows:
     def test_its_earlier_end_shortens_an_agreeing_skipdb_answer(self, skipdb_end):
         d = credits([text(5_700_000, 5_900_000), skipdb(5_695_000, skipdb_end)])[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_695_000,
             5_900_000,
             ("skipdb", "credits_text"),
@@ -609,7 +610,7 @@ class TestEndWhenASceneFollows:
     def test_its_end_wins_over_a_servers_final_credits(self):
         d = credits([text(5_700_000, 5_900_000), plex(5_705_000)])[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_700_000,
             5_900_000,
             ("credits_text", "server_markers"),
@@ -618,7 +619,7 @@ class TestEndWhenASceneFollows:
     def test_a_servers_earlier_end_still_shortens_it(self):
         d = credits([text(5_700_000, 5_950_000), plex(5_705_000, 5_900_000)])[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_700_000,
             5_900_000,
             ("credits_text", "server_markers"),
@@ -629,7 +630,7 @@ class TestEndWhenASceneFollows:
         # leaves it (TestWithChapters has the two-source cells).
         d = credits([chapter(5_698_000), text(5_700_000, 5_900_000)], level="medium")[T.CREDITS]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "chapters")
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == (
             5_698_000,
             MOVIE_MS,
             ("chapters",),
@@ -652,7 +653,7 @@ class TestEndWhenASceneFollows:
     ):
         d = credits([text(5_700_000, text_end), skipdb(5_702_000), plex(server_start)])[T.CREDITS]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "sources agree: skipdb, credits_text" + reason)
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == marker
+        assert (the_marker(d).start_ms, the_marker(d).end_ms, the_marker(d).decided_by) == marker
 
 
 # Cells that collapse into others:
