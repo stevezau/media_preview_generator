@@ -153,12 +153,12 @@ def self_test() -> int:
         if image.format != "JPEG":
             raise SystemExit(f"read back as {image.format}")
     if IS_MACOS:
-        from media_preview_generator.markers import fs
+        from media_preview_generator import filesystem
 
         # statfs inside the build: the node's own folder sits on the Mac's disk, so it must read as one.
         home = os.path.expanduser("~")
-        if not fs.is_local_filesystem(fs.filesystem_type(home)):
-            raise SystemExit(f"{home} reads as {fs.filesystem_type(home)!r}, not a local disk")
+        if not filesystem.is_local_filesystem(filesystem.filesystem_type(home)):
+            raise SystemExit(f"{home} reads as {filesystem.filesystem_type(home)!r}, not a local disk")
         _platform().default_plex_config_dir()
     else:
         _platform().is_local_drive(os.path.abspath(os.sep))

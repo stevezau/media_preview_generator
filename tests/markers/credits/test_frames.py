@@ -23,6 +23,14 @@ import pytest
 from pymediainfo import MediaInfo
 
 from media_preview_generator import utils
+from media_preview_generator.ffprobe import (
+    MediaProbe,
+    ProbeError,
+    ProbeStalledError,
+    ProbeTimeoutError,
+    VideoPacket,
+    VideoPackets,
+)
 from media_preview_generator.freeze import Freeze
 from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.credits.frames import (
@@ -32,14 +40,6 @@ from media_preview_generator.markers.credits.frames import (
     GpuDecodeError,
     GpuReadNothingError,
     KeyframeThinning,
-)
-from media_preview_generator.markers.probe import (
-    MediaProbe,
-    ProbeError,
-    ProbeStalledError,
-    ProbeTimeoutError,
-    VideoPacket,
-    VideoPackets,
 )
 from tests.helpers.waiting import wait_for
 from tests.markers.credits.helpers import RENDER, VERDICT, cant_decode_lines, fake_ffmpeg

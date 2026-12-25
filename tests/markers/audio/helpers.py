@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from media_preview_generator.ffprobe import MediaProbe
 from media_preview_generator.markers.audio import POINT_S, fingerprint, season
 from media_preview_generator.markers.audio.matcher import (
     Hit,
@@ -24,7 +25,6 @@ from media_preview_generator.markers.audio.matcher import (
     pair_runs,
 )
 from media_preview_generator.markers.models import FileIdentity
-from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.markers.store import FileRecord, MarkerStore
 
 DUR = 1_321_472

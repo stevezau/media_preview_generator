@@ -20,13 +20,13 @@ import numpy as np
 import pytest
 
 from media_preview_generator import shutdown
+from media_preview_generator.ffprobe import Chapter, MediaProbe, ProbeError, ProbeStalledError, StreamStarts
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import POINT_S, end_picture, fingerprint, matcher, season
 from media_preview_generator.markers.decide import AUDIO_OVER_CHAPTER_REASON, LONG_INTRO_CHAPTER_REASON, DecisionStatus
 from media_preview_generator.markers.external_ids import ids_from_path
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
-from media_preview_generator.markers.probe import Chapter, MediaProbe, ProbeError, ProbeStalledError, StreamStarts
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from media_preview_generator.markers.sources.online import LookupResult

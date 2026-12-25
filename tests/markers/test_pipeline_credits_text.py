@@ -9,13 +9,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator import shutdown
+from media_preview_generator.ffprobe import Chapter
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.credits import detector, frames
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
 from media_preview_generator.markers.decide import TEXT_CHECKS_CHAPTER_REASON, DecisionStatus, chapter_hint
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
-from media_preview_generator.markers.probe import Chapter
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.processing.generator import CodecNotSupportedError

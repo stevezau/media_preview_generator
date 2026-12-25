@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.markers.probe import ProbeError, ProbeStalledError, ProbeTimeoutError
+from media_preview_generator.ffprobe import ProbeError, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.processing.generator import (
     _probe_video_end_seconds,
     _warn_if_frame_count_disagrees_with_duration,
@@ -117,7 +117,7 @@ class TestCutShortCallback:
 
 
 class TestProbeVideoEnd:
-    """The packets are read by ``markers.probe.last_video_time_s`` (tests/markers/test_probe.py)."""
+    """The packets are read by ``ffprobe.last_video_time_s`` (tests/test_ffprobe.py)."""
 
     @pytest.mark.parametrize(("stated_s", "from_s"), [(STATED_S, STATED_S - 10), (5.0, 0.0)], ids=["film", "short"])
     def test_reads_the_last_ten_seconds_of_the_stated_runtime(self, stated_s, from_s):

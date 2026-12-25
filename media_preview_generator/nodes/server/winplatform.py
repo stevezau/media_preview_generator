@@ -1,11 +1,11 @@
 """Windows answers to the Linux-only questions the Plex database role asks before it opens Plex's database.
 
 On Linux, ``markers/publishers/plex_db.py`` proves Plex has its database open with a POSIX lock query (``fcntl``), tells
-a local disk from a network share with ``/proc/self/mountinfo`` (``markers/fs.py``) and names users by uid. None of
+a local disk from a network share with ``/proc/self/mountinfo`` (``filesystem.py``) and names users by uid. None of
 those exist on Windows. Here the same answers come from Restart Manager and ``LockFileEx`` (who has the database
 open), ``GetDriveTypeW`` (where it sits) and the file's own access check and owner (who may write it).
 
-Only ctypes and the standard library (``markers.fs`` too), so the Windows build needs nothing more and the module
+Only ctypes and the standard library (``filesystem`` too), so the Windows build needs nothing more and the module
 imports anywhere: each function that needs Windows raises :class:`WindowsOnlyError` elsewhere. Facts measured on a
 Windows runner: a live WAL connection holds a shared lock on exactly byte 128 of ``<db>-shm``; an exclusive
 ``LockFileEx`` probe on it fails with error 33 while one is open; ``GetDriveTypeW`` answers 3
@@ -21,13 +21,13 @@ import sys
 from ctypes import wintypes
 from types import SimpleNamespace
 
-from ...markers.fs import SHM_DMS_BYTE
+from ...filesystem import SHM_DMS_BYTE
 
 IS_WINDOWS = sys.platform == "win32"
 
 DRIVE_UNKNOWN, DRIVE_NO_ROOT_DIR, DRIVE_REMOVABLE, DRIVE_FIXED, DRIVE_REMOTE, DRIVE_CDROM, DRIVE_RAMDISK = range(7)
 # What ``file_checks`` reports as the database's filesystem for a drive that isn't a fixed disk. "network drive" is in
-# ``markers.fs.NETWORK_FS_TYPES``, so the app words a refusal from a Windows node as a network share.
+# ``filesystem.NETWORK_FS_TYPES``, so the app words a refusal from a Windows node as a network share.
 DRIVE_LABELS = {
     DRIVE_UNKNOWN: "unknown drive",
     DRIVE_NO_ROOT_DIR: "missing drive",

@@ -15,13 +15,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from media_preview_generator.ffprobe import MediaProbe
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import season, title_text
 from media_preview_generator.markers.audio.matcher import IntroSegment
 from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.decide import UNCONFIRMED_OPENING_REASON
 from media_preview_generator.markers.models import Source
-from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.markers.season_cache import SeasonCache
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
 from media_preview_generator.servers.base import Library, ServerType

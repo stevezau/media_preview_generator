@@ -13,11 +13,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.ffprobe import AudioStream, ProbeError
 from media_preview_generator.freeze import Freeze
 from media_preview_generator.markers.credits import credit_words, detector, rule_j
 from media_preview_generator.markers.credits.detector import CreditsTextResult, Section
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
-from media_preview_generator.markers.probe import AudioStream, ProbeError
 from tests.markers.credits import helpers
 from tests.markers.credits.helpers import cards
 

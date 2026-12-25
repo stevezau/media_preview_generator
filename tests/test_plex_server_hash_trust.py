@@ -130,7 +130,7 @@ def _plex_with_database(
     import sqlite3
     from xml.etree import ElementTree as ET
 
-    from media_preview_generator.markers import fs as fs_mod
+    from media_preview_generator import filesystem as fs_mod
     from media_preview_generator.markers.publishers import plex_db
     from media_preview_generator.markers.publishers.plex_db import plex_db_path
     from media_preview_generator.servers.base import ServerConfig, ServerType

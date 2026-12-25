@@ -19,10 +19,10 @@ from typing import Any, cast
 from loguru import logger
 
 from ..config.paths import path_to_canonical_local
+from ..filesystem import filesystem_type, is_network_filesystem
 from ..loudness import analyze
 from ..loudness.plex_db import has_analysis
 from ..loudness.undecodable import ffmpeg_identity, skipped_count_by_part_hash
-from ..markers.fs import filesystem_type, is_network_filesystem
 from ..markers.publishers.base import PublishError
 from ..markers.publishers.plex_chapters import (
     other_version_refusal,

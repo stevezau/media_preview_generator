@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 import numpy as np
 from loguru import logger
 
+from ...ffprobe import AudioStream, ProbeError, ProbeStalledError, audio_streams, ffprobe_path_for
 from ...freeze import Freeze
 from ...media_length import is_cut_short
 from ...shutdown import is_shutting_down
@@ -41,7 +42,6 @@ from ..decide import (
 )
 from ..job_log import clock
 from ..models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, FileIdentity, MarkerType, Source
-from ..probe import AudioStream, ProbeError, ProbeStalledError, audio_streams, ffprobe_path_for
 from ..progress import WorkerProgress
 from ..speed import online_time_scale
 from . import cards, credit_words, final_scene, frames, rule_j

@@ -51,14 +51,8 @@ from .. import bounded_process, utils
 from ..config import Config
 from ..display_rotation import display_matrix, rotation_filter
 from ..ffmpeg_text import extract_ffmpeg_error_summary
+from ..ffprobe import FFPROBE_REAPER, NO_DECODER_HINTS, ProbeError, ffprobe_path_for, last_video_time_s
 from ..job_kinds import PARTLY_FAILED
-from ..markers.probe import (
-    FFPROBE_REAPER,
-    NO_DECODER_HINTS,
-    ProbeError,
-    ffprobe_path_for,
-    last_video_time_s,
-)
 from ..media_length import is_cut_short
 from ..output.temp_files import STALE_WRITE_TEMP_SECONDS, bif_temp_path
 from ..shutdown import is_shutting_down
@@ -1466,7 +1460,7 @@ def _ffprobe_output(
     """What ffprobe prints about a file, or None when it can't say; never held up much past ``timeout_s``.
 
     One stuck in a read on a stalled mount is left to a reaper thread
-    (:func:`~media_preview_generator.bounded_process.run_bounded`). Unlike the calls in ``markers.probe`` this starts
+    (:func:`~media_preview_generator.bounded_process.run_bounded`). Unlike the calls in ``ffprobe`` this starts
     one however many are stuck: their caller can put a file off, but a preview made without its answer lies on its side
     or has the wrong colors.
 

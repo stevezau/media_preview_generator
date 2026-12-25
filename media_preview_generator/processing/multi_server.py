@@ -44,11 +44,11 @@ from loguru import logger
 
 from ..bif_reader import read_bif_metadata, unpack_bif_to_jpegs
 from ..config.paths import expand_path_mapping_candidates
+from ..filesystem import gone_from_disk
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..logging_config import per_file_logger
 from ..markers.external_ids import AIR_DATE_RE, EPISODE_CODE_RE, ids_from_path, is_extra, is_season_folder
-from ..markers.fs import gone_from_disk
 from ..markers.job_log import clock
 from ..markers.missing import disk_roots, library_folders
 from ..nodes import executor, remote_ops

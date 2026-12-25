@@ -36,9 +36,9 @@ on:
       - "media_preview_generator/library_health/plex_rows.py"
       - "media_preview_generator/markers/__init__.py"
       - "media_preview_generator/markers/decide.py"
-      - "media_preview_generator/markers/fs.py"
+      - "media_preview_generator/filesystem.py"
       - "media_preview_generator/markers/models.py"
-      - "media_preview_generator/markers/probe.py"
+      - "media_preview_generator/ffprobe.py"
       - "media_preview_generator/markers/progress.py"
       - "media_preview_generator/markers/settings.py"
       - "media_preview_generator/markers/speed.py"
@@ -74,7 +74,7 @@ on:
       - "tests/markers/store_seeds.py"
       - "tests/markers/fakes.py"
       - "tests/markers/plex_db_fixture.py"
-      - "tests/markers/test_fs.py"
+      - "tests/test_filesystem.py"
       - ".github/workflows/macos-node.yml"
   workflow_dispatch:
 
@@ -119,7 +119,7 @@ jobs:
             tests/nodes/test_macos_common.py \
             tests/markers/test_plex_db_publisher.py \
             tests/markers/test_plex_db_lock.py \
-            tests/markers/test_fs.py \
+            tests/test_filesystem.py \
             tests/nodes/test_plex_db_role.py \
             tests/test_plex_chapters.py \
             tests/nodes/test_plex_db_loudness.py \

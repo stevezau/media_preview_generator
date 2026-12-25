@@ -10,10 +10,10 @@ import zlib
 import numpy as np
 import pytest
 
+from media_preview_generator.ffprobe import MediaProbe
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
-from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
 from tests.markers.audio.helpers import DUR, N_POINTS, Audio, Plant, noise

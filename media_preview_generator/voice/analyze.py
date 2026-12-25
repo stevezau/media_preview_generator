@@ -17,8 +17,8 @@ from ..audio_jobs.supervise import MAX_TIMEOUT_S as MAX_TIMEOUT_S
 from ..audio_jobs.supervise import MIN_TIMEOUT_S as MIN_TIMEOUT_S
 from ..audio_jobs.supervise import POLL_S as _POLL_S
 from ..audio_jobs.supervise import timeout_for as timeout_for
+from ..ffprobe import NO_DECODER_HINTS, StalledMountError
 from ..freeze import Freeze
-from ..markers.probe import NO_DECODER_HINTS, StalledMountError
 
 REAPER = "voice-reaper"
 _ERROR_TAIL = 300

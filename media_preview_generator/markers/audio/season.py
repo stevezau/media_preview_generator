@@ -34,6 +34,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 import numpy as np
 from loguru import logger
 
+from ...ffprobe import ProbeError, ProbeStalledError, probe_media
+from ...filesystem import disk_identity
 from ...freeze import Freeze
 from ...plex_client import VIDEO_EXTENSIONS
 from ...shutdown import is_shutting_down
@@ -75,7 +77,6 @@ from ..decide import (
     vouched_opening_ends_ms,
 )
 from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names, season_folder_number
-from ..fs import disk_identity
 from ..missing import adopt_moved, library_folders
 from ..models import (
     ONLINE_SOURCES,
@@ -86,7 +87,6 @@ from ..models import (
     MarkerType,
     Source,
 )
-from ..probe import ProbeError, ProbeStalledError, probe_media
 from ..progress import StepProgress, WorkerProgress
 from ..season_cache import SeasonCache, SeasonResults
 from ..sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates

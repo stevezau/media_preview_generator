@@ -29,6 +29,16 @@ import numpy as np
 from loguru import logger
 
 from ...ffmpeg_text import SAYS_NOTHING_RE, extract_ffmpeg_error_summary
+from ...ffprobe import (
+    ProbeError,
+    ProbeStalledError,
+    ProbeTimeoutError,
+    VideoPacket,
+    ffprobe_path_for,
+    last_video_time_s,
+    probe_media,
+    video_packets,
+)
 from ...freeze import Freeze
 from ...processing.ffmpeg_runner import GPU_CANT_DECODE_VERDICT
 from ...processing.generator import (
@@ -52,16 +62,6 @@ from ...processing.generator import (
 )
 from ...processing.hwaccel import hwaccel_decode_args
 from ...utils import cause_chain, dies_with_caller, scratch_dir, setpriv_could_not_start
-from ..probe import (
-    ProbeError,
-    ProbeStalledError,
-    ProbeTimeoutError,
-    VideoPacket,
-    ffprobe_path_for,
-    last_video_time_s,
-    probe_media,
-    video_packets,
-)
 from ..progress import StepProgress, WorkerProgress
 from .rule_j import FRAME_H, FRAME_W, Box, Row
 

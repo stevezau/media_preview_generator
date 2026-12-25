@@ -17,6 +17,7 @@ from typing import Any, TypedDict
 from loguru import logger
 
 from ..config import load_config
+from ..filesystem import disk_identity
 from ..job_kinds import JOB_KIND_INTRO_CREDITS
 from ..job_sources import RECENTLY_ADDED_SOURCE as RECENTLY_ADDED_SOURCE  # ``jobs.orchestrator`` reads it from here
 from ..job_sources import sent_by_a_sender, source_words
@@ -60,7 +61,6 @@ from . import share
 from .audio.fingerprint import start_fingerprint_sweep
 from .audio.season import SeasonReadAhead
 from .credits import decode_check
-from .fs import disk_identity
 from .job_log import start_line
 from .job_results import CHAIN_BASELINE, NOT_DECIDED_OUTCOMES, ChainResults, CountedFile, job_verdict
 from .missing import MISSING_LINE

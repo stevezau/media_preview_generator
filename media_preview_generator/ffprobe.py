@@ -18,8 +18,8 @@ from typing import Any
 
 from loguru import logger
 
-from ..bounded_process import kill_and_collect, stuck_processes
-from ..display_rotation import display_matrix, rotation_filter
+from .bounded_process import kill_and_collect, stuck_processes
+from .display_rotation import display_matrix, rotation_filter
 
 FFPROBE_REAPER = "ffprobe-reaper"
 # ffmpeg's wording when it has no decoder for the audio stream it read (ffmpeg 7+, then older builds).

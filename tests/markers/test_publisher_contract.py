@@ -18,11 +18,11 @@ from unittest.mock import ANY, MagicMock, create_autospec, patch
 
 import pytest
 
+from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.markers import job_runner, pipeline, reconcile
 from media_preview_generator.markers.decide import NO_EVIDENCE_REASON, DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import PLEX_DB_BUSY, FileOutcome, kept_own_reason
-from media_preview_generator.markers.probe import Chapter, MediaProbe
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, PublishError, Shown
 from media_preview_generator.markers.publishers.factory import publisher_for

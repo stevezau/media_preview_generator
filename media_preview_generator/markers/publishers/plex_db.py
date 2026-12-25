@@ -34,19 +34,13 @@ from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
 from loguru import logger
 
+from ...filesystem import PROC_MOUNTINFO, SHM_DMS_BYTE, filesystem_type, is_local_filesystem, is_network_filesystem
 from ...media_length import is_cut_short
 from ...nodes.protocol import relayed_text
 from ...plex_versions import is_optimized_copy
 from ...rating_key import bare_rating_key
 from ...utils import log_swallowed
 from ..decide import FileLimits, fit_markers_to_end, unusable_server_marker
-from ..fs import (
-    PROC_MOUNTINFO,
-    SHM_DMS_BYTE,
-    filesystem_type,
-    is_local_filesystem,
-    is_network_filesystem,
-)
 from ..models import Candidate, Marker, MarkerType, Source
 from .base import (
     NEXT_RUN,

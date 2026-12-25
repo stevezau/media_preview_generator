@@ -28,9 +28,9 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from ..filesystem import gone_from_disk
 from ..servers.ownership import library_local_folders, path_mapping_candidates
 from ..utils import log_swallowed
-from .fs import gone_from_disk
 from .locks import FILE_RUN_LOCKS
 
 if TYPE_CHECKING:

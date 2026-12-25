@@ -28,8 +28,8 @@ from typing import Any
 from loguru import logger
 from PIL import Image
 
+from ...filesystem import PROC_MOUNTINFO
 from ...plex_versions import not_optimized_copy_sql
-from ..fs import PROC_MOUNTINFO
 from ..settings import load_server
 from .base import Capability, CapabilityReport, DatabaseBusyError, PublishError
 from .plex_db import (

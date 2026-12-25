@@ -8,8 +8,8 @@ import sqlite3
 import threading
 from unittest.mock import create_autospec
 
+from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.probe import Chapter, MediaProbe
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem

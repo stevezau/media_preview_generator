@@ -25,12 +25,12 @@ from typing import Any, NamedTuple
 
 from loguru import logger
 
+from ..filesystem import disk_identity
 from ..job_kinds import JOB_KIND_INTRO_CREDITS
 from ..processing.types import ProcessableItem
 from ..servers.base import ServerConfig
 from ..utils import log_swallowed
 from ..web.jobs import PRIORITY_LOW, Job, get_job_manager, is_live_retry_chain
-from .fs import disk_identity
 from .models import MarkerType
 from .models import utcnow as _utcnow
 from .outcomes import NOT_IN_LIBRARY, ServerStatus

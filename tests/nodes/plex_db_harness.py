@@ -15,8 +15,8 @@ import pytest
 import requests
 from flask import Flask, jsonify
 
+from media_preview_generator.filesystem import PROC_MOUNTINFO
 from media_preview_generator.loudness.guard import RemoteLoudnessDb
-from media_preview_generator.markers.fs import PROC_MOUNTINFO
 from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.publishers import plex_db, plex_remote
 from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher

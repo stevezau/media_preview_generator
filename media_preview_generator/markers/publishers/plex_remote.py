@@ -29,10 +29,10 @@ from typing import TYPE_CHECKING, Any
 import requests
 from loguru import logger
 
+from ...filesystem import PROC_MOUNTINFO
 from ...nodes.client import answer_pieces, new_session
 from ...nodes.protocol import KIND_PROTOCOL, KIND_WRONG_NODE, NODE_UID_HEADER, only_older, relayed_text
 from ..decide import FileLimits
-from ..fs import PROC_MOUNTINFO
 from ..models import Marker, MarkerType
 from .base import (
     Capability,

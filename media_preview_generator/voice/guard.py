@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+from ..filesystem import PROC_MOUNTINFO
 from ..loudness.guard import (
     LoudnessPlexDb,
     RemoteNodeDb,
@@ -24,7 +25,6 @@ from ..loudness.guard import (
     plex_identity,
     unconfirmed,
 )
-from ..markers.fs import PROC_MOUNTINFO
 from ..markers.publishers.base import Capability, CapabilityReport, PublishError
 from ..markers.publishers.plex_db import (
     LocalPlexDb,

@@ -2096,7 +2096,7 @@ class PlexServer(MediaServer):
         folder = str((self._server_config.output or {}).get("plex_config_folder") or "")
         if not folder:
             return None
-        from ..markers.fs import filesystem_type, is_local_filesystem
+        from ..filesystem import filesystem_type, is_local_filesystem
         from ..markers.publishers.plex_db import LocalPlexDb, PublishError, plex_db_path, shm_lock_held_elsewhere
 
         path = plex_db_path(folder)

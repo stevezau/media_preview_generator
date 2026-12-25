@@ -15,6 +15,7 @@ from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
 
+from media_preview_generator.ffprobe import IMPLAUSIBLE_LENGTH_MS, Chapter, MediaProbe, ProbeError
 from media_preview_generator.markers import decide, pipeline
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.audio.fingerprint import ChromaprintState
@@ -40,7 +41,6 @@ from media_preview_generator.markers.outcomes import (
     file_outcome,
 )
 from media_preview_generator.markers.pipeline import LocalDetectorSpec, PipelineContext, check_item, process_item
-from media_preview_generator.markers.probe import IMPLAUSIBLE_LENGTH_MS, Chapter, MediaProbe, ProbeError
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import (
     Capability,

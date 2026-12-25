@@ -103,7 +103,7 @@ def _expected_audio_s(args: argparse.Namespace) -> float:
         What the probed length leaves after ``--start`` when that is below ``--seconds``; otherwise ``--seconds`` (also
         when ffprobe fails or finds no length).
     """
-    from ..markers.probe import ProbeError, ffprobe_path_for, probe_media
+    from ..ffprobe import ProbeError, ffprobe_path_for, probe_media
 
     try:
         found = probe_media(args.path, ffprobe=ffprobe_path_for(args.ffmpeg), timeout_s=PROBE_TIMEOUT_S)

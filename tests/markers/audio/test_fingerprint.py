@@ -19,11 +19,11 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-from media_preview_generator.markers import probe
+from media_preview_generator import ffprobe
+from media_preview_generator.ffprobe import AudioStream, ProbeError, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.markers.audio import POINT_S
 from media_preview_generator.markers.audio import fingerprint as fpmod
 from media_preview_generator.markers.models import FileIdentity
-from media_preview_generator.markers.probe import AudioStream, ProbeError, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.markers.store import MarkerStore
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import SettableClock
@@ -281,7 +281,9 @@ def test_a_mount_that_stalled_during_a_pause_before_the_start_starts_no_ffmpeg(m
         return paused[0]
 
     def sleep(_seconds):
-        stalled[0] = probe.MAX_STUCK_PROCESSES  # other files' reads got stuck on the mount while everything was paused
+        stalled[0] = (
+            ffprobe.MAX_STUCK_PROCESSES
+        )  # other files' reads got stuck on the mount while everything was paused
         paused[0] = False
 
     from media_preview_generator import freeze
@@ -421,7 +423,7 @@ def test_a_stalled_mount_between_runs_starts_no_retry():
     stalled = [0]
 
     def first_run(*_args, **_kwargs):
-        stalled[0] = probe.MAX_STUCK_PROCESSES  # other files' reads got stuck while the first run failed
+        stalled[0] = ffprobe.MAX_STUCK_PROCESSES  # other files' reads got stuck while the first run failed
         return _proc(stderr=_NO_DECODER, returncode=234)
 
     with (

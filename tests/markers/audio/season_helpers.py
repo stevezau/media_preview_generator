@@ -12,11 +12,11 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
+from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
-from media_preview_generator.markers.probe import Chapter, MediaProbe
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, Audio, Plant, noise, season_spec
 from tests.markers.fakes import ready_publisher

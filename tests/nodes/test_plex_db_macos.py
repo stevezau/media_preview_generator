@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.markers import fs
+from media_preview_generator import filesystem
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability
 from media_preview_generator.nodes import protocol
@@ -52,8 +52,8 @@ def _write_prefs(home: Path, prefs: dict, *, fmt: plistlib.PlistFormat = plistli
         plistlib.dump(prefs, fh, fmt=fmt)
 
 
-def _statfs_answer(fs_type: bytes, mount_point: bytes) -> fs._StatFs:
-    answer = fs._StatFs()
+def _statfs_answer(fs_type: bytes, mount_point: bytes) -> filesystem._StatFs:
+    answer = filesystem._StatFs()
     answer.f_fstypename = fs_type
     answer.f_mntonname = mount_point
     return answer
@@ -62,7 +62,7 @@ def _statfs_answer(fs_type: bytes, mount_point: bytes) -> fs._StatFs:
 class TestMacFilesystems:
     def test_the_struct_is_the_size_of_macos_statfs(self):
         # <sys/mount.h>, 64-bit inode layout: a wrong field size would read every name from the wrong offset.
-        assert ctypes.sizeof(fs._StatFs) == 2168
+        assert ctypes.sizeof(filesystem._StatFs) == 2168
 
     @pytest.mark.parametrize(
         ("fs_type", "local", "network"),
@@ -77,45 +77,45 @@ class TestMacFilesystems:
         ],
     )
     def test_statfs_names_decide_local_and_network(self, monkeypatch, fs_type, local, network):
-        monkeypatch.setattr(fs, "_DARWIN", True)
-        monkeypatch.setattr(fs, "_statfs", lambda _path: _statfs_answer(fs_type, b"/Volumes/Plex"))
-        found = fs.filesystem_type("/Volumes/Plex/Library/db")
+        monkeypatch.setattr(filesystem, "_DARWIN", True)
+        monkeypatch.setattr(filesystem, "_statfs", lambda _path: _statfs_answer(fs_type, b"/Volumes/Plex"))
+        found = filesystem.filesystem_type("/Volumes/Plex/Library/db")
         assert found == fs_type.decode()
-        assert fs.is_local_filesystem(found) is local
-        assert fs.is_network_filesystem(found) is network
+        assert filesystem.is_local_filesystem(found) is local
+        assert filesystem.is_network_filesystem(found) is network
 
     def test_mount_of_is_statfs_mount_point_and_mount_root_is_unknown(self, monkeypatch):
-        monkeypatch.setattr(fs, "_DARWIN", True)
-        monkeypatch.setattr(fs, "_statfs", lambda _path: _statfs_answer(b"apfs", b"/System/Volumes/Data"))
-        assert fs.mount_of("/Users/me/x") == ("/System/Volumes/Data", "apfs")
-        assert fs.mount_root("/Users/me/x") is None
+        monkeypatch.setattr(filesystem, "_DARWIN", True)
+        monkeypatch.setattr(filesystem, "_statfs", lambda _path: _statfs_answer(b"apfs", b"/System/Volumes/Data"))
+        assert filesystem.mount_of("/Users/me/x") == ("/System/Volumes/Data", "apfs")
+        assert filesystem.mount_root("/Users/me/x") is None
 
     def test_a_tests_own_mount_table_still_wins_on_macos(self, monkeypatch, tmp_path):
         # The publisher and role tests simulate network shares with a mount table; they run on a Mac too.
-        monkeypatch.setattr(fs, "_DARWIN", True)
-        monkeypatch.setattr(fs, "_statfs", lambda _path: _statfs_answer(b"apfs", b"/"))
+        monkeypatch.setattr(filesystem, "_DARWIN", True)
+        monkeypatch.setattr(filesystem, "_statfs", lambda _path: _statfs_answer(b"apfs", b"/"))
         table = tmp_path / "mountinfo"
         table.write_text("22 1 259:2 / / rw - ext4 /dev/sda rw\n101 22 0:51 / /config rw - nfs4 nas:/c rw\n")
-        assert fs.filesystem_type("/config/db", mountinfo_path=str(table)) == "nfs4"
+        assert filesystem.filesystem_type("/config/db", mountinfo_path=str(table)) == "nfs4"
 
     def test_a_failed_statfs_is_unknown_and_never_local(self, monkeypatch):
-        monkeypatch.setattr(fs, "_DARWIN", True)
-        monkeypatch.setattr(fs, "_statfs", lambda _path: None)
-        assert fs.filesystem_type("/gone") is None
-        assert fs.is_local_filesystem(fs.filesystem_type("/gone")) is False
+        monkeypatch.setattr(filesystem, "_DARWIN", True)
+        monkeypatch.setattr(filesystem, "_statfs", lambda _path: None)
+        assert filesystem.filesystem_type("/gone") is None
+        assert filesystem.is_local_filesystem(filesystem.filesystem_type("/gone")) is False
 
     def test_the_undo_record_in_the_nodes_own_folder_on_a_mac_disk_is_kept(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(fs, "_DARWIN", True)
-        monkeypatch.setattr(fs, "_statfs", lambda _path: _statfs_answer(b"apfs", b"/System/Volumes/Data"))
+        monkeypatch.setattr(filesystem, "_DARWIN", True)
+        monkeypatch.setattr(filesystem, "_statfs", lambda _path: _statfs_answer(b"apfs", b"/System/Volumes/Data"))
         monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "node"))
         (tmp_path / "node").mkdir()
         assert plex_db_role.undo_record_problem() == ""
 
     @darwin_only
     def test_real_statfs_reads_a_macs_own_disk(self, tmp_path):
-        assert fs.filesystem_type(str(tmp_path)) == "apfs"
-        assert fs.is_local_filesystem(fs.filesystem_type(os.path.expanduser("~")))
-        assert fs.mount_of("/") == ("/", "apfs")
+        assert filesystem.filesystem_type(str(tmp_path)) == "apfs"
+        assert filesystem.is_local_filesystem(filesystem.filesystem_type(os.path.expanduser("~")))
+        assert filesystem.mount_of("/") == ("/", "apfs")
 
 
 class TestTheLockProbeLayout:

@@ -1,4 +1,4 @@
-"""Tests for media_preview_generator.markers.probe."""
+"""Tests for media_preview_generator.ffprobe."""
 
 import json
 import os
@@ -11,8 +11,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator import bounded_process
-from media_preview_generator.markers import probe
-from media_preview_generator.markers.probe import (
+from media_preview_generator import ffprobe as ffprobe_mod
+from media_preview_generator.ffprobe import (
     IMPLAUSIBLE_LENGTH_MS,
     Chapter,
     ProbeError,
@@ -28,7 +28,7 @@ from media_preview_generator.markers.probe import (
 )
 from tests.helpers.waiting import wait_for
 
-RUN = "media_preview_generator.markers.probe.subprocess.Popen"
+RUN = "media_preview_generator.ffprobe.subprocess.Popen"
 # Display matrices as ffprobe prints them (``-show_entries stream_side_data=displaymatrix``) for ``-display_rotation
 # 90``, for ``-display_hflip``, and for a stream shown as stored.
 TURNED_90 = "\n00000000:           0      -65536           0\n00000001:       65536           0           0\n00000002:           0           0  1073741824\n"
@@ -39,9 +39,9 @@ AS_STORED = "\n00000000:       65536           0           0\n00000001:         
 @pytest.fixture(autouse=True)
 def _no_stuck_ffprobes():
     # The count is process-wide: one leaked from a test would stop the next test's ffprobe starting.
-    assert probe.stuck_processes(probe.FFPROBE_REAPER) == 0
+    assert ffprobe_mod.stuck_processes(ffprobe_mod.FFPROBE_REAPER) == 0
     yield
-    assert probe.stuck_processes(probe.FFPROBE_REAPER) == 0
+    assert ffprobe_mod.stuck_processes(ffprobe_mod.FFPROBE_REAPER) == 0
 
 
 def _proc(returncode=0, stdout="", stderr=""):
@@ -275,7 +275,7 @@ def test_untagged_picture_with_another_tracks_length_uses_video_end(streams, rea
     payload = {"format": {"duration": str(POLLUTED_CONTAINER_S)}, "chapters": [], "streams": streams}
     with (
         patch(RUN, return_value=_ok(payload)),
-        patch.object(probe, "last_video_time_s", return_value=2820.5) as end_read,
+        patch.object(ffprobe_mod, "last_video_time_s", return_value=2820.5) as end_read,
     ):
         found = probe_media("/m/a.mkv", ffprobe="/usr/bin/ffprobe", timeout_s=30.0)
 
@@ -299,7 +299,7 @@ def _probe_with(container_s, streams, video_end_s):
     payload = {"format": {"duration": str(container_s)}, "chapters": [], "streams": streams}
     with (
         patch(RUN, return_value=_ok(payload)),
-        patch.object(probe, "last_video_time_s", return_value=video_end_s) as end_read,
+        patch.object(ffprobe_mod, "last_video_time_s", return_value=video_end_s) as end_read,
     ):
         return probe_media("/m/a.mkv", ffprobe="ffprobe"), end_read
 
@@ -341,7 +341,7 @@ def test_probe_error_keeps_container_length(failure):
     streams = _polluted_streams({"codec_type": "video"}, {"codec_type": "audio"})
     payload = {"format": {"duration": "4297767.936"}, "chapters": [], "streams": streams}
     read = {"side_effect": failure} if failure else {"return_value": None}
-    with patch(RUN, return_value=_ok(payload)), patch.object(probe, "last_video_time_s", **read):
+    with patch(RUN, return_value=_ok(payload)), patch.object(ffprobe_mod, "last_video_time_s", **read):
         found = probe_media("/m/a.mkv", ffprobe="ffprobe")
     assert found.duration_ms == 4_297_767_936
     # Only a disk that never answered leaves the length unchecked, for the pipeline to ask again.
@@ -352,7 +352,10 @@ def test_the_end_read_starts_after_the_containers_start_time():
     streams = _polluted_streams({"codec_type": "video"}, {"codec_type": "audio"})
     payload = {"format": {"duration": "50000", "start_time": "30000"}, "chapters": [], "streams": streams}
     streams[2]["tags"]["DURATION"] = "13:53:20.000000000"
-    with patch(RUN, return_value=_ok(payload)), patch.object(probe, "last_video_time_s", return_value=1000.0) as read:
+    with (
+        patch(RUN, return_value=_ok(payload)),
+        patch.object(ffprobe_mod, "last_video_time_s", return_value=1000.0) as read,
+    ):
         assert probe_media("/m/a.ts", ffprobe="ffprobe").duration_ms == 1_000_000
     assert read.call_args.kwargs["from_s"] == pytest.approx(79_990.0)
 
@@ -424,7 +427,7 @@ def test_a_stalled_ffprobe_never_holds_its_caller(tmp_path, monkeypatch, holds_o
             )
         return started[-1]
 
-    monkeypatch.setattr("media_preview_generator.markers.probe.subprocess.Popen", popen)
+    monkeypatch.setattr("media_preview_generator.ffprobe.subprocess.Popen", popen)
     began = time.monotonic()
     try:
         with pytest.raises(ProbeTimeoutError):
@@ -457,7 +460,7 @@ def test_ffprobe_path_prefers_sibling_of_ffmpeg(tmp_path):
 
 
 def test_ffprobe_path_falls_back_to_path_lookup(tmp_path):
-    with patch("media_preview_generator.markers.probe.shutil.which", return_value="/usr/bin/ffprobe"):
+    with patch("media_preview_generator.ffprobe.shutil.which", return_value="/usr/bin/ffprobe"):
         assert ffprobe_path_for(str(tmp_path / "ffmpeg")) == "/usr/bin/ffprobe"
         assert ffprobe_path_for(None) == "/usr/bin/ffprobe"
 
@@ -468,7 +471,7 @@ def test_ffprobe_path_skips_non_executable_sibling(tmp_path):
     ffmpeg.write_text("")
     ffprobe.write_text("")
     ffprobe.chmod(0o644)  # a sibling file that exists but isn't runnable must not be trusted
-    with patch("media_preview_generator.markers.probe.shutil.which", return_value="/usr/bin/ffprobe"):
+    with patch("media_preview_generator.ffprobe.shutil.which", return_value="/usr/bin/ffprobe"):
         assert ffprobe_path_for(str(ffmpeg)) == "/usr/bin/ffprobe"
 
 
@@ -538,7 +541,7 @@ def test_chapter_with_missing_start_time_is_skipped():
 
 
 def test_ffprobe_path_returns_literal_when_which_finds_nothing():
-    with patch("media_preview_generator.markers.probe.shutil.which", return_value=None):
+    with patch("media_preview_generator.ffprobe.shutil.which", return_value=None):
         assert ffprobe_path_for(None) == "ffprobe"
 
 
@@ -546,7 +549,7 @@ def test_ffprobe_path_skips_directory_named_ffprobe(tmp_path):
     ffmpeg = tmp_path / "ffmpeg"
     ffmpeg.write_text("")
     (tmp_path / "ffprobe").mkdir()  # a directory, not a binary -- os.access(X_OK) alone would pass this
-    with patch("media_preview_generator.markers.probe.shutil.which", return_value="/usr/bin/ffprobe"):
+    with patch("media_preview_generator.ffprobe.shutil.which", return_value="/usr/bin/ffprobe"):
         assert ffprobe_path_for(str(ffmpeg)) == "/usr/bin/ffprobe"
 
 
@@ -574,7 +577,7 @@ def test_a_process_that_exits_when_killed_is_collected_here(loguru_caplog):
     proc = _Proc(released=True)
     assert kill_and_collect(proc, what="ffprobe reading a.mkv", reaper_name="test-reaper") is True
     assert proc.killed and proc.waits == [bounded_process.KILL_WAIT_S]
-    assert probe.stuck_processes("test-reaper") == 0  # never counted: nothing was handed on
+    assert ffprobe_mod.stuck_processes("test-reaper") == 0  # never counted: nothing was handed on
     assert "still holds its output" not in loguru_caplog.text
 
 
@@ -589,11 +592,11 @@ def test_a_process_that_holds_its_output_is_counted_until_a_reaper_collects_it(l
     assert proc.killed and proc.waits[0] == 0.05
     assert "ffprobe reading a.mkv still holds its output after being stopped" in loguru_caplog.text
     time.sleep(0.05)
-    assert probe.stuck_processes("test-reaper") == 1  # still stuck: not collected yet
-    assert probe.stuck_processes("other-reaper") == 0  # counted per reaper
+    assert ffprobe_mod.stuck_processes("test-reaper") == 1  # still stuck: not collected yet
+    assert ffprobe_mod.stuck_processes("other-reaper") == 0  # counted per reaper
     proc.released.set()  # the stalled read returns
     _join_reapers("test-reaper")
-    assert probe.stuck_processes("test-reaper") == 0
+    assert ffprobe_mod.stuck_processes("test-reaper") == 0
     assert proc.waits[-1] is None  # the reaper, and only the reaper, waits without a limit
 
 
@@ -606,7 +609,7 @@ def test_a_reaper_that_cant_start_leaves_nothing_counted(loguru_caplog, monkeypa
     monkeypatch.setattr(bounded_process.threading.Thread, "start", no_thread)
     proc = _Proc(released=False)
     assert kill_and_collect(proc, what="ffprobe reading a.mkv", reaper_name="test-reaper", wait_s=0.05) is False
-    assert probe.stuck_processes("test-reaper") == 0
+    assert ffprobe_mod.stuck_processes("test-reaper") == 0
     assert "Couldn't start a thread to collect ffprobe reading a.mkv: can't start new thread" in loguru_caplog.text
 
 
@@ -620,24 +623,24 @@ def test_two_stuck_ffprobes_keep_a_third_from_starting(monkeypatch):
         started.append(_Proc(released=False))
         return started[-1]
 
-    monkeypatch.setattr("media_preview_generator.markers.probe.subprocess.Popen", popen)
+    monkeypatch.setattr("media_preview_generator.ffprobe.subprocess.Popen", popen)
     try:
         for name in ("a.mkv", "b.mkv"):
             with pytest.raises(ProbeTimeoutError):
                 probe_media(f"/m/{name}", ffprobe="ffprobe", timeout_s=0.05)
-        assert probe.stuck_processes(probe.FFPROBE_REAPER) == 2
+        assert ffprobe_mod.stuck_processes(ffprobe_mod.FFPROBE_REAPER) == 2
         with pytest.raises(ProbeStalledError, match="2 earlier ffprobes are still stuck") as caught:
             probe_media("/m/c.mkv", ffprobe="ffprobe", timeout_s=0.05)
         assert isinstance(caught.value, ProbeError) and not isinstance(caught.value, ProbeTimeoutError)
         assert len(started) == 2  # no ffprobe started for the third file
         started[0].released.set()  # one stall ends
-        wait_for(lambda: probe.stuck_processes(probe.FFPROBE_REAPER) == 1, what="one stuck ffprobe")
-        monkeypatch.setattr("media_preview_generator.markers.probe.subprocess.Popen", lambda *a, **k: _ok({}))
+        wait_for(lambda: ffprobe_mod.stuck_processes(ffprobe_mod.FFPROBE_REAPER) == 1, what="one stuck ffprobe")
+        monkeypatch.setattr("media_preview_generator.ffprobe.subprocess.Popen", lambda *a, **k: _ok({}))
         assert probe_media("/m/c.mkv", ffprobe="ffprobe").duration_ms is None  # room again: it runs
     finally:
         for proc in started:
             proc.released.set()
-        _join_reapers(probe.FFPROBE_REAPER)
+        _join_reapers(ffprobe_mod.FFPROBE_REAPER)
 
 
 class TestVideoPackets:
@@ -744,11 +747,11 @@ class TestVideoPackets:
 
     def test_none_is_started_while_earlier_ffprobes_are_stuck(self, monkeypatch):
         # The same cap as the duration probe's: they share the count of ffprobes left stuck on a stalled mount.
-        monkeypatch.setitem(bounded_process._stuck, probe.FFPROBE_REAPER, probe.MAX_STUCK_PROCESSES)
+        monkeypatch.setitem(bounded_process._stuck, ffprobe_mod.FFPROBE_REAPER, ffprobe_mod.MAX_STUCK_PROCESSES)
         with patch(RUN) as run:
             with pytest.raises(ProbeStalledError, match="Not reading /m/a.mkv: 2 earlier ffprobes are still stuck"):
                 video_packets("/m/a.mkv", ffprobe="ffprobe", packets=24)
-            monkeypatch.setitem(bounded_process._stuck, probe.FFPROBE_REAPER, 0)
+            monkeypatch.setitem(bounded_process._stuck, ffprobe_mod.FFPROBE_REAPER, 0)
         run.assert_not_called()
 
 
@@ -819,14 +822,14 @@ class TestStreamStarts:
         video = ("video", "0.000000", False, {"pix_fmt": "yuv420p"})
         proc = _ok(self._payload("0.000000", video, ("audio", "0.976000", False)))
         with patch(RUN, return_value=proc) as run:
-            starts = probe.stream_starts("/m/a.mkv", ffprobe="ffprobe", timeout_s=30.0)
+            starts = ffprobe_mod.stream_starts("/m/a.mkv", ffprobe="ffprobe", timeout_s=30.0)
         assert run.call_args.args[0] == [
             "ffprobe", "-v", "error", "-show_entries",
             "format=start_time:stream=codec_type,start_time,pix_fmt:stream_disposition=attached_pic"
             ":stream_side_data=displaymatrix", "-of", "json", "/m/a.mkv",
         ]  # fmt: skip
         assert proc.communicate.call_args.kwargs == {"timeout": 30.0}
-        assert starts == probe.StreamStarts(0.0, 0.976, True, "yuv420p")
+        assert starts == ffprobe_mod.StreamStarts(0.0, 0.976, True, "yuv420p")
 
     @pytest.mark.parametrize(
         ("streams", "pix_fmt"),
@@ -847,7 +850,7 @@ class TestStreamStarts:
     )  # fmt: skip
     def test_the_pixel_format_is_the_first_pictures(self, streams, pix_fmt):
         with patch(RUN, return_value=_ok(self._payload("0.0", *streams))):
-            assert probe.stream_starts("/m/a.mkv", ffprobe="ffprobe").pix_fmt == pix_fmt
+            assert ffprobe_mod.stream_starts("/m/a.mkv", ffprobe="ffprobe").pix_fmt == pix_fmt
 
     @pytest.mark.parametrize(
         ("streams", "turned"),
@@ -861,7 +864,7 @@ class TestStreamStarts:
     )  # fmt: skip
     def test_the_picture_says_whether_ffmpeg_shows_it_turned(self, streams, turned):
         with patch(RUN, return_value=_ok(self._payload("0.0", *streams))):
-            assert probe.stream_starts("/m/a.mkv", ffprobe="ffprobe").turned is turned
+            assert ffprobe_mod.stream_starts("/m/a.mkv", ffprobe="ffprobe").turned is turned
 
     @pytest.mark.parametrize(
         ("container", "audio", "offset"),
@@ -881,14 +884,14 @@ class TestStreamStarts:
     def test_the_audio_offset_is_where_the_first_audio_sample_plays(self, container, audio, offset):
         streams = [("video", "0.000000", False)] + ([("audio", audio, False)] if audio else [])
         with patch(RUN, return_value=_ok(self._payload(container, *streams))):
-            assert probe.stream_starts("/m/a.mkv", ffprobe="ffprobe").audio_offset_s == pytest.approx(offset)
+            assert ffprobe_mod.stream_starts("/m/a.mkv", ffprobe="ffprobe").audio_offset_s == pytest.approx(offset)
 
     def test_the_first_audio_stream_counts_whatever_comes_before_it(self):
         payload = self._payload(
             "0.0", ("video", "0.0", False), ("subtitle", "0.0", False), ("audio", "1.5", False), ("audio", "3.0", False)
         )
         with patch(RUN, return_value=_ok(payload)):
-            assert probe.stream_starts("/m/a.mkv", ffprobe="ffprobe").audio_s == 1.5
+            assert ffprobe_mod.stream_starts("/m/a.mkv", ffprobe="ffprobe").audio_s == 1.5
 
     @pytest.mark.parametrize(
         ("streams", "has_video"),
@@ -902,18 +905,18 @@ class TestStreamStarts:
     )
     def test_whether_there_is_a_picture_to_decode(self, streams, has_video):
         with patch(RUN, return_value=_ok(self._payload("0.0", *streams))):
-            assert probe.stream_starts("/m/a.mkv", ffprobe="ffprobe").has_video is has_video
+            assert ffprobe_mod.stream_starts("/m/a.mkv", ffprobe="ffprobe").has_video is has_video
 
     @pytest.mark.parametrize("stdout", ["not json", "[]", '{"streams": "x"}'])
     def test_unreadable_output_is_a_probe_error(self, stdout):
         with patch(RUN, return_value=_proc(stdout=stdout)), pytest.raises(ProbeError):
-            probe.stream_starts("/m/a.mkv", ffprobe="ffprobe")
+            ffprobe_mod.stream_starts("/m/a.mkv", ffprobe="ffprobe")
 
     def test_a_timeout_is_a_probe_timeout(self):
         proc = _proc()
         proc.communicate.side_effect = [subprocess.TimeoutExpired("ffprobe", 30), ("", "")]
         with patch(RUN, return_value=proc), pytest.raises(ProbeTimeoutError):
-            probe.stream_starts("/m/a.mkv", ffprobe="ffprobe", timeout_s=30.0)
+            ffprobe_mod.stream_starts("/m/a.mkv", ffprobe="ffprobe", timeout_s=30.0)
 
 
 def test_audio_streams_come_in_ffmpegs_order_of_preference():
@@ -935,7 +938,7 @@ def test_audio_streams_come_in_ffmpegs_order_of_preference():
     }
     proc = _ok(payload)
     with patch(RUN, return_value=proc) as run:
-        streams = probe.audio_streams("/m/a.mp4", ffprobe="ffprobe", timeout_s=30.0)
+        streams = ffprobe_mod.audio_streams("/m/a.mp4", ffprobe="ffprobe", timeout_s=30.0)
     assert [(s.index, s.codec, s.channels, s.language) for s in streams] == [
         (2, None, 6, None),
         (3, "eac3", 6, "eng"),
@@ -959,10 +962,10 @@ def test_audio_streams_come_in_ffmpegs_order_of_preference():
 
 def test_audio_streams_of_a_file_without_audio_is_empty():
     with patch(RUN, return_value=_ok({"streams": []})):
-        assert probe.audio_streams("/m/a.mkv", ffprobe="ffprobe") == []
+        assert ffprobe_mod.audio_streams("/m/a.mkv", ffprobe="ffprobe") == []
 
 
 @pytest.mark.parametrize("stdout", ["not json", json.dumps([1]), json.dumps({"streams": {"index": 1}})])
 def test_audio_streams_rejects_output_that_isnt_ffprobes(stdout):
     with patch(RUN, return_value=_proc(stdout=stdout)), pytest.raises(ProbeError):
-        probe.audio_streams("/m/a.mkv", ffprobe="ffprobe")
+        ffprobe_mod.audio_streams("/m/a.mkv", ffprobe="ffprobe")

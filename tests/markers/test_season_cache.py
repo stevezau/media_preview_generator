@@ -12,11 +12,11 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.ffprobe import Chapter, MediaProbe, ProbeStalledError
 from media_preview_generator.jobs.worker import is_job_thread_for, job_thread
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.models import FileIdentity, Source
 from media_preview_generator.markers.pipeline import SEASON_CACHE_TTL_S
-from media_preview_generator.markers.probe import Chapter, MediaProbe, ProbeStalledError
 from media_preview_generator.markers.season_cache import SeasonCache
 from media_preview_generator.markers.store import MarkerStore
 from tests.markers.audio.helpers import Audio

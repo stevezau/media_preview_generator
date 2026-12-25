@@ -12,13 +12,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator import shutdown
+from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, ItemOutcome, KindHandlers
 from media_preview_generator.jobs import admission
 from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.markers import job_runner, pipeline, triggers
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
 from media_preview_generator.markers.pipeline import PipelineContext, default_local_detectors
-from media_preview_generator.markers.probe import Chapter, MediaProbe
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import (
     ItemNotFoundError,
@@ -1237,9 +1237,9 @@ class TestACancelStopsTheFileWheneverItLands:
 
     @pytest.fixture
     def lab(self, engine, tmp_path, monkeypatch):
+        from media_preview_generator.ffprobe import StreamStarts
         from media_preview_generator.markers.audio import end_picture, season
         from media_preview_generator.markers.credits import detector, frames
-        from media_preview_generator.markers.probe import StreamStarts
 
         folder = tmp_path / "tv" / "Rick and Morty (2013) {tvdb-275274}" / "Season 01"
         folder.mkdir(parents=True)

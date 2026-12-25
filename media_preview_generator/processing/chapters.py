@@ -20,7 +20,7 @@ from PIL import Image
 from requests import RequestException
 
 from ..config.paths import expand_path_mapping_candidates
-from ..markers.probe import ProbeError, ProbeStalledError, ProbeTimeoutError, ffprobe_path_for, probe_media
+from ..ffprobe import ProbeError, ProbeStalledError, ProbeTimeoutError, ffprobe_path_for, probe_media
 from ..markers.publishers.base import Capability, PublishError
 from ..output.plex_hash import (
     SourceFileChangedError,

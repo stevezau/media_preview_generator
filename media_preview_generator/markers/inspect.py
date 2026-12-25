@@ -17,6 +17,7 @@ from typing import Any, cast
 
 from loguru import logger
 
+from ..filesystem import is_network_filesystem
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
 from ..utils import log_swallowed
@@ -32,7 +33,6 @@ from .decide import (
     shortened_by,
 )
 from .external_ids import ids_from_path, season_label
-from .fs import is_network_filesystem
 from .job_log import show_name
 from .models import (
     MAX_CREDITS_SPANS,

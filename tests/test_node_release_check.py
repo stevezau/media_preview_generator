@@ -18,7 +18,7 @@ class TestTheNodesFootprint:
         files = check.node_module_files()
         assert "media_preview_generator/nodes/server/wsgi.py" in files
         assert "media_preview_generator/markers/publishers/plex_db.py" in files
-        assert "media_preview_generator/markers/fs.py" in files
+        assert "media_preview_generator/filesystem.py" in files
         assert not [f for f in files if f.startswith(("media_preview_generator/web/", "media_preview_generator/jobs/"))]
 
 
@@ -44,7 +44,7 @@ class TestBump:
 
 class TestTheDecision:
     TAG = "marker-agent-v1.2.3"
-    CHANGED = "media_preview_generator/markers/fs.py"
+    CHANGED = "media_preview_generator/filesystem.py"
 
     @pytest.fixture
     def release(self, monkeypatch):

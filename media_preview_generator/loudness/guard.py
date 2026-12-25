@@ -17,7 +17,7 @@ from xml.etree import ElementTree
 
 from loguru import logger
 
-from ..markers.fs import PROC_MOUNTINFO
+from ..filesystem import PROC_MOUNTINFO
 from ..markers.publishers.base import Capability, CapabilityReport, DatabaseBusyError, PublishError
 from ..markers.publishers.plex_db import (
     BUSY_TIMEOUT_S,

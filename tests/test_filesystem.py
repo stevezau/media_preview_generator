@@ -6,7 +6,7 @@ import shutil
 
 import pytest
 
-from media_preview_generator.markers.fs import (
+from media_preview_generator.filesystem import (
     LOCAL_FS_TYPES,
     NETWORK_FS_TYPES,
     disk_identity,

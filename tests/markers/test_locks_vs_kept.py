@@ -15,12 +15,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
+from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.markers import inspect, pipeline
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import REPLACED_OWN, ServerStatus
 from media_preview_generator.markers.pipeline import check_item
-from media_preview_generator.markers.probe import Chapter, MediaProbe
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import PublishError, Shown
 from media_preview_generator.markers.publishers.plex_db import encode_extra_data

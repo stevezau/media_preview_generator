@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from loguru import logger
 
+from media_preview_generator.ffprobe import Chapter, ProbeError
 from media_preview_generator.markers import job_runner, pipeline, titles
 from media_preview_generator.markers.decide import (
     AUDIO_OVER_CHAPTER_REASON,
@@ -67,7 +68,6 @@ from media_preview_generator.markers.models import (
 )
 from media_preview_generator.markers.outcomes import NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FileOutcome, ServerStatus
 from media_preview_generator.markers.pipeline import DetectorUnavailableError, LocalDetectorSpec
-from media_preview_generator.markers.probe import Chapter, ProbeError
 from media_preview_generator.markers.publishers.base import PublishError
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.markers.store import EvidenceRow

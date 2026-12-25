@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.ffprobe import Chapter
 from media_preview_generator.markers import decide, pipeline
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import (
@@ -22,7 +23,6 @@ from media_preview_generator.markers.decide import (
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FILE_BUSY, FileOutcome, ServerStatus
 from media_preview_generator.markers.pipeline import DetectorUnavailableError, LocalDetectorSpec
-from media_preview_generator.markers.probe import Chapter
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.servers.base import ServerType
 from tests.helpers.waiting import wait_for

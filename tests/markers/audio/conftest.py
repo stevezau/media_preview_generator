@@ -5,16 +5,16 @@ import functools
 
 import pytest
 
-from media_preview_generator.markers import probe
+from media_preview_generator import ffprobe
 from media_preview_generator.markers.audio import fingerprint
 from tests.markers.audio.season_helpers import episode_files
 
 
 @pytest.fixture(autouse=True)
 def _no_stuck_processes():
-    assert fingerprint.stalled_ffmpegs() == 0 and probe.stuck_processes(probe.FFPROBE_REAPER) == 0
+    assert fingerprint.stalled_ffmpegs() == 0 and ffprobe.stuck_processes(ffprobe.FFPROBE_REAPER) == 0
     yield
-    assert fingerprint.stalled_ffmpegs() == 0 and probe.stuck_processes(probe.FFPROBE_REAPER) == 0
+    assert fingerprint.stalled_ffmpegs() == 0 and ffprobe.stuck_processes(ffprobe.FFPROBE_REAPER) == 0
 
 
 @pytest.fixture

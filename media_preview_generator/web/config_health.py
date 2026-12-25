@@ -20,7 +20,7 @@ import uuid
 
 from loguru import logger
 
-from ..markers.fs import is_network_filesystem, mount_type_and_read_only
+from ..filesystem import is_network_filesystem, mount_type_and_read_only
 
 # Warn when free space on the config filesystem drops below this. SQLite
 # needs headroom for the WAL + rollback journal; under a few MB, writes
