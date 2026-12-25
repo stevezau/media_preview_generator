@@ -51,7 +51,6 @@ from ._helpers import (
     api_error,
     limit_failed_sign_ins,
     limiter,
-    log_failure,
     note_failed_sign_in,
     read_json_object,
     read_priority,
@@ -276,11 +275,7 @@ def _filter_jobs_by_query(
     from ..settings_manager import get_settings_manager
 
     if configs is None:
-        try:
-            configs = saved_server_configs(get_settings_manager().get("media_servers"))
-        except Exception as exc:
-            log_failure("DEBUG", "Couldn't load server labels for job search", exc)
-            configs = []
+        configs = saved_server_configs(get_settings_manager().get("media_servers"))
     server_names = {cfg.id: cfg.name for cfg in configs}
     if scopes is None:
         scopes = {}
@@ -344,11 +339,7 @@ def get_jobs() -> Any:
         from ..job_details import job_has_chapter_warning, job_library_scope
         from ..settings_manager import get_settings_manager
 
-        try:
-            configs = saved_server_configs(get_settings_manager().get("media_servers"))
-        except Exception as exc:
-            log_failure("DEBUG", "Couldn't load saved job filter labels", exc)
-            configs = []
+        configs = saved_server_configs(get_settings_manager().get("media_servers"))
         scopes: dict[str, list[dict]] = {}
         path_cache: dict = {}
         index = library_index(configs)

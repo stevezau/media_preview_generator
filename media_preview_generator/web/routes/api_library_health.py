@@ -12,7 +12,7 @@ from ..auth import api_token_required
 from ..builtin_jobs import LIBRARY_HEALTH_ID, load_builtin_jobs
 from ..scheduler import _LIBRARY_HEALTH_NIGHTLY, job_next_run
 from . import api
-from ._helpers import SERVER_NOT_FOUND, log_failure, require_writable_config
+from ._helpers import SERVER_NOT_FOUND, require_writable_config
 from ._request import int_arg, json_object
 
 _TYPE_ORDER = {"plex": 0, "emby": 1, "jellyfin": 2}
@@ -29,16 +29,12 @@ def _next_nightly_iso() -> str | None:
     return next_run.isoformat() if next_run else None
 
 
-def _configured_server_count() -> int | None:
-    """How many enabled media servers are saved; None when the setting can't be read."""
+def _configured_server_count() -> int:
+    """How many enabled media servers are saved."""
+    from ...servers.registry import saved_server_configs
     from ..settings_manager import get_settings_manager
 
-    try:
-        raw_servers = get_settings_manager().get("media_servers") or []
-        return sum(1 for server in raw_servers if server.get("enabled", True))
-    except Exception as exc:
-        log_failure("WARNING", "Couldn't count the saved media servers", exc)
-        return None
+    return sum(server.enabled for server in saved_server_configs(get_settings_manager().get("media_servers")))
 
 
 @api.route("/library-health", methods=["GET"])
