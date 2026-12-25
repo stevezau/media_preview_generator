@@ -1,8 +1,6 @@
 /* Library Health: what's done and what's left in each library, per server.
  * Draws GET /api/library-health, polls it (2 s while a check runs, 60 s otherwise, paused while the tab is hidden)
- * and starts the existing job endpoints from the to-do file list. Depends on app.js: apiGet, apiPost, escapeHtml,
- * countNoun, showToast, showFailure, modalOpening, hideModalSafely, _initBootstrapTooltips,
- * _disposeBootstrapTooltips. */
+ * and starts the existing job endpoints from the to-do file list. */
 (function () {
     'use strict';
 

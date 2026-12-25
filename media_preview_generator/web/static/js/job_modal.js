@@ -1,8 +1,5 @@
 // =========================================================================
 // Job Details dialog: the Logs and Files tabs of one job.
-//
-// Loaded after app.js (base.html), whose globals it uses: jobs, the JOB_KIND_* and server maps, escapeHtml,
-// apiGet, the toasts and the badge renderers.
 // =========================================================================
 
 let logsRefreshInterval = null;
