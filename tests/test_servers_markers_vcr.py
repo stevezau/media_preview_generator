@@ -110,4 +110,4 @@ class TestJellyfinBridgeMarkersContract:
 
     def test_unknown_item_is_unknown_not_empty(self, jellyfin_lab):
         assert jellyfin_lab.get_bridge_marker_state("ffffffffffffffffffffffffffffffff") is None
-        assert jellyfin_lab.get_media_segments("ffffffffffffffffffffffffffffffff") in (None, [])
+        assert jellyfin_lab.get_media_segments("ffffffffffffffffffffffffffffffff") is None

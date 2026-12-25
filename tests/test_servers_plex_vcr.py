@@ -7,21 +7,11 @@ class of bug that the mock-based unit tests miss: vendor API contract
 drift that's invisible when the mock returns canned data regardless of
 what the SUT sent.
 
-Specifically pins the production bug that shipped to live: every Plex
-publish was SKIPPED_NOT_IN_LIBRARY because ``_resolve_one_path``
-constructed the URL without the required ``type=<media_type_id>``
-parameter, and Plex returned HTTP 500. The mock unit test asserted
-``"file=Foo.mkv" in ekey`` and missed it. With a cassette, the recorded
-request shape (correct ``?type=4&file=...``) is the single source of
-truth for what Plex requires.
+The lookups send ``type=<media type id>`` with ``file=<name>``: without ``type=`` Plex answers HTTP 500 and every
+file reads as not in the library, which a mocked test that only looks for ``file=`` cannot see.
 
-These initial cassettes are MISS-only — they query for a basename that
-doesn't exist in any library. Captures the URL contract (``type=``,
-``file=``) and the empty-result response shape without leaking any of
-the user's library data into the committed cassette.
-
-A future PR with a dedicated test library can add HIT cassettes
-(querying for known-indexed test items) once the library is set up.
+Recorded against the test stack: a lookup for a name no library holds, and a lookup, the bundle hash, the
+connection test and the library list for the stack's synthetic movie.
 
 Recording workflow — see ``tests/cassettes/README.md``. Default
 mode is replay-only; cassettes are committed to the repo and run
@@ -31,6 +21,7 @@ without a live Plex.
 from __future__ import annotations
 
 import os
+import re
 
 import pytest
 
@@ -45,10 +36,7 @@ pytestmark = [
     pytest.mark.real_plex_server,
 ]
 
-# A basename that's deliberately synthetic and identifying as a sentinel
-# so a future maintainer knows the cassette is intentionally a MISS.
-# Plex's ``file=`` filter does substring-on-Path matching; this name
-# can't collide with any real media file.
+# The lookup is by file name, and this name belongs to no real file.
 _MISS_BASENAME = "MPG_Cassette_Sentinel_DoesNotExist_99999.mkv"
 
 
@@ -85,21 +73,7 @@ _HIT_PATH = f"{_HIT_LIBRARY_REMOTE_PATH}/Test Movie H264 (2024)/{_HIT_BASENAME}"
 
 
 class TestResolveOnePathContract:
-    """Contract pins for ``PlexServer._resolve_one_path``.
-
-    The production bug this infrastructure is designed to catch:
-    ``_resolve_one_path`` sent ``?file=<basename>`` without
-    ``type=<media_type_id>``. Plex returned HTTP 500. Every Plex
-    publish via this resolver was SKIPPED_NOT_IN_LIBRARY for hours
-    of live traffic before detection. The mock-based unit test
-    asserted ``"file=Foo.mkv" in ekey`` — passed because the mock
-    returned items regardless of URL shape.
-
-    Cassettes pin the EXACT URL Plex accepts: a regression that
-    drops ``type=`` either gets a cassette miss in replay (URL
-    doesn't match recorded shape) or, if re-recorded, would record
-    a 500 instead of a 200 OK and the test assertion changes.
-    """
+    """Contract pins for ``PlexServer._resolve_one_path``: the exact URL Plex accepts, ``type=`` included."""
 
     def test_unknown_path_returns_none_via_file_filter(self, plex_server_under_test):
         """A basename that doesn't exist in any library returns
@@ -107,8 +81,8 @@ class TestResolveOnePathContract:
         ``type=<id>&file=<encoded basename>``.
 
         Cassette pins:
-        - ``GET /library/sections/{key}/all?type=<id>&file=...`` for
-          every video section (movie type=1, episode type=4).
+        - ``GET /library/sections/{key}/all?type=1&file=...`` for the
+          stack's one video section (Movies).
         - ``X-Plex-Token`` header (scrubbed in the cassette).
         - 200 OK with empty MediaContainer.
 
@@ -131,20 +105,12 @@ class TestResolveOnePathContract:
         assert plex_server_under_test._resolve_one_path(None) is None  # type: ignore[arg-type]
 
     def test_known_path_resolves_to_rating_key(self, plex_server_under_test):
-        """HIT cassette: a synthetic test movie indexed in the test stack
-        resolves to a non-empty ratingKey via ``?type=&file=``.
+        """The test stack's synthetic movie resolves to its ratingKey with ``?type=&file=``.
 
-        Pre-fix, the resolver dropped ``type=`` from the URL and Plex
-        500'd silently → every Plex publish became
-        SKIPPED_NOT_IN_LIBRARY. The mock unit test passed anyway
-        because the mock returned items regardless of URL.
-
-        Cassette pins the EXACT URL Plex accepts AND the response
-        shape (MediaContainer with a Video child carrying ratingKey).
-        Any drift on either side fails this test.
+        The cassette pins the URL Plex accepts and the reply's shape.
         """
         rating_key = plex_server_under_test._resolve_one_path(_HIT_PATH)
-        assert rating_key, (
+        assert rating_key and rating_key.isdigit(), (
             f"HIT cassette must yield a ratingKey for {_HIT_PATH!r} — got {rating_key!r}. "
             "If this fails on a fresh recording, the test stack's Movies library is "
             "empty — re-run ./tests/integration/up.sh"
@@ -154,21 +120,9 @@ class TestResolveOnePathContract:
 class TestGetBundleMetadataContract:
     """Contract pin for ``PlexServer.get_bundle_metadata``.
 
-    Production bug history: ``get_bundle_metadata`` was called
-    with the full ``/library/metadata/<id>`` path instead of the bare
-    ratingKey, building ``/library/metadata//library/metadata/<id>/tree``
-    which 404'd. Plex's response was misinterpreted as "not indexed".
-    Every Plex publish from the canonical-path flow returned
-    SKIPPED_NOT_INDEXED for hours of live traffic.
-
-    This cassette pins:
-    - The exact URL we send: ``/library/metadata/<bare>/tree``.
-    - The XML response shape: ``<MediaContainer>`` with ``<Video>``
-      → ``<Media>`` → ``<Part>`` carrying ``hash`` + ``file`` attrs.
-
-    A regression that double-prefixes the URL gets a cassette miss on
-    replay; a regression that drops the hash extraction fails the
-    list-of-tuples assertion.
+    It takes the bare ratingKey and requests ``/library/metadata/<key>/tree``; a full ``/library/metadata/<key>``
+    path here would 404 and read as "not indexed". The reply carries ``<MetadataItem>`` → ``<MediaItem>`` →
+    ``<MediaPart>`` with ``hash`` and ``file``.
     """
 
     def test_bundle_metadata_returns_hash_and_path_for_known_item(self, plex_server_under_test):
@@ -184,10 +138,9 @@ class TestGetBundleMetadataContract:
             f"got {parts!r}. Plex's /tree endpoint must return MediaPart attrs."
         )
         bundle_hash, remote_path = parts[0]
-        assert bundle_hash and len(bundle_hash) >= 8, f"bundle hash looks malformed: {bundle_hash!r}"
-        assert remote_path.endswith(_HIT_BASENAME), (
-            f"Expected MediaPart path to end with {_HIT_BASENAME!r}; got {remote_path!r}"
-        )
+        # The reply also has a 16-digit openSubtitleHash.
+        assert re.fullmatch(r"[0-9a-f]{40}", bundle_hash), f"bundle hash looks malformed: {bundle_hash!r}"
+        assert remote_path == _HIT_PATH
 
 
 class TestConnectionContract:
@@ -207,6 +160,8 @@ class TestConnectionContract:
         # ``server_id`` (machineIdentifier) is scrubbed to FAKE_PLEX_MID
         # in committed cassettes; assertion is on PRESENCE not value.
         assert result.server_id, "test_connection must surface server_id from MediaContainer"
+        assert result.server_name, "test_connection must surface friendlyName"
+        assert re.match(r"\d+\.", result.version or ""), f"no version: {result.version!r}"
 
 
 class TestListLibrariesContract:
@@ -231,6 +186,7 @@ class TestListLibrariesContract:
         assert movies, f"expected a Movies library; got {[(lib.id, lib.name, lib.remote_paths) for lib in libs]!r}"
         assert movies[0].id, "library.id must be populated from Directory.key"
         assert movies[0].remote_paths, "library.remote_paths must be populated from Location entries"
+        assert movies[0].kind == "movie"
 
 
 # The ``/library/sections/{id}/refresh?path=`` request is pinned without a cassette in

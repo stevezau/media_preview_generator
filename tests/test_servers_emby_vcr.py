@@ -8,6 +8,7 @@ recorded one that isn't sent, fails the test.
 from __future__ import annotations
 
 import os
+import re
 
 import pytest
 
@@ -78,6 +79,8 @@ class TestEmbyConnectionContract:
         result = emby_under_test.test_connection()
         assert result.ok, f"connect failed: {result.message!r}"
         assert result.server_id, "test_connection must surface server_id from /System/Info"
+        assert result.server_name, "test_connection must surface the server's name"
+        assert re.match(r"\d+\.", result.version or ""), f"no version: {result.version!r}"
 
 
 class TestEmbyListLibrariesContract:
@@ -97,6 +100,7 @@ class TestEmbyListLibrariesContract:
             f"expected a Movies library at /em-media/Movies; got {[(lib.id, lib.name, lib.remote_paths) for lib in libs]!r}"
         )
         assert movies[0].id, "library.id must be populated from VirtualFolder ItemId"
+        assert movies[0].kind == "movies"
 
 
 class TestEmbyTriggerPathRefreshContract:
