@@ -398,16 +398,16 @@ def test_write_empty_without_previous_does_nothing():
     [
         pytest.param(_resp(404, {"error": "item not found"}), ItemNotFoundError, None, "abc", id="404-item"),
         pytest.param(
-            _resp(404, None, json_error=True), PublishError, Capability.NEEDS_PLUGIN, "update", id="404-route"
+            _resp(404, None, json_error=True), PublishError, Capability.PLUGIN_OUTDATED, "update", id="404-route"
         ),
         pytest.param(
-            _resp(404, {"title": "Not Found"}), PublishError, Capability.NEEDS_PLUGIN, "update", id="404-other"
+            _resp(404, {"title": "Not Found"}), PublishError, Capability.PLUGIN_OUTDATED, "update", id="404-other"
         ),
         # Only the plugin's exact "item not found" means "retry once Jellyfin knows the item".
         pytest.param(
             _resp(404, {"error": "no such thing"}),
             PublishError,
-            Capability.NEEDS_PLUGIN,
+            Capability.PLUGIN_OUTDATED,
             "update",
             id="404-other-error",
         ),
@@ -419,9 +419,19 @@ def test_write_empty_without_previous_does_nothing():
         pytest.param(_resp(502, None, json_error=True), PublishError, Capability.UNREACHABLE, "unavailable", id="502"),
         pytest.param(_resp(503, None, json_error=True), PublishError, Capability.UNREACHABLE, "unavailable", id="503"),
         pytest.param(_resp(504, None, json_error=True), PublishError, Capability.UNREACHABLE, "unavailable", id="504"),
-        pytest.param(_resp(403, None, json_error=True), PublishError, None, "administrator rights", id="403"),
         pytest.param(
-            _resp(401, None, json_error=True), PublishError, None, "rejected this server's credentials", id="401"
+            _resp(403, None, json_error=True),
+            PublishError,
+            Capability.MISCONFIGURED,
+            "administrator rights",
+            id="403",
+        ),
+        pytest.param(
+            _resp(401, None, json_error=True),
+            PublishError,
+            Capability.MISCONFIGURED,
+            "rejected this server's credentials",
+            id="401",
         ),
     ],
 )

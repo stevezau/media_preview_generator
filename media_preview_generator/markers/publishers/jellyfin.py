@@ -247,6 +247,6 @@ class JellyfinMarkerPublisher(BridgeMarkerPublisher):
             if error == "item not found":
                 raise ItemNotFoundError(f"Jellyfin doesn't know item {item_id} (yet)")
             raise PublishError(
-                "Media Preview Bridge has no markers endpoint; update the plugin", state=Capability.NEEDS_PLUGIN
+                "Media Preview Bridge has no markers endpoint; update the plugin", state=Capability.PLUGIN_OUTDATED
             )
         raise cls._status_error(resp.status_code, error)
