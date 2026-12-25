@@ -5533,6 +5533,39 @@ class TestBifSearchPhases:
         raw = resp.data
         assert b"test-plex-token" not in raw, "Plex token leaked in 502 response body"
 
+    @patch("requests.get")
+    def test_results_are_capped(self, mock_get, client):
+        self._configure_plex()
+        movies = [{"key": f"/library/metadata/{i}", "title": f"Movie {i}", "type": "movie"} for i in range(20)]
+        mock_get.side_effect = self._build_dispatcher(hubs=[{"type": "movie", "Metadata": movies}])
+
+        resp = client.get("/api/bif/search?q=Movie", headers=_api_headers())
+
+        assert len(resp.get_json()["results"]) == 15
+
+    @patch("requests.get")
+    def test_a_show_whose_episodes_cannot_be_read_is_skipped(self, mock_get, client):
+        import requests as req_mod
+
+        self._configure_plex()
+        episode = {"key": "/library/metadata/201", "title": "Pilot", "type": "episode", "parentIndex": 1, "index": 1}
+        serve = self._build_dispatcher(
+            hubs=[{"type": "show", "Metadata": [{"ratingKey": "100"}, {"ratingKey": "200"}]}],
+            episodes_by_show_key={"/library/metadata/200": [{**episode, "grandparentTitle": "Second"}]},
+        )
+
+        def first_show_is_unreachable(url, *args, **kwargs):
+            if url.endswith("/100/allLeaves"):
+                raise req_mod.exceptions.ConnectionError("refused")
+            return serve(url, *args, **kwargs)
+
+        mock_get.side_effect = first_show_is_unreachable
+
+        resp = client.get("/api/bif/search?q=Show", headers=_api_headers())
+
+        assert resp.status_code == 200
+        assert [r["title"] for r in resp.get_json()["results"]] == ["Second S01E01 - Pilot"]
+
 
 # ---------------------------------------------------------------------------
 # Folder browser endpoint
@@ -5615,16 +5648,21 @@ class TestFolderBrowse:
         assert "absolute" in resp.get_json()["error"].lower()
 
     def test_browse_rejects_denylisted_paths(self, client):
-        # /etc and /root added defence-in-depth — even with a valid
-        # auth token, the folder picker shouldn't surface credential or
-        # host-config dirs. /home is intentionally allowed (legitimate
-        # mount target on many setups).
-        for path in ("/proc", "/sys", "/dev", "/etc", "/root"):
-            resp = client.get(
-                f"/api/system/browse?path={path}",
-                headers=_api_headers(),
-            )
+        """System and credential folders are refused even with a valid token. /home stays open: libraries live there.
+
+        Written out rather than read from the route's list, so that a removed entry fails here.
+        """
+        for path in ("/proc", "/sys", "/dev", "/run", "/var/run", "/var/log", "/boot", "/etc", "/root"):
+            resp = client.get(f"/api/system/browse?path={path}", headers=_api_headers())
             assert resp.status_code == 403, f"{path} returned {resp.status_code}"
+
+    def test_browse_listing_leaves_denied_folders_out(self, client):
+        resp = client.get("/api/system/browse?path=/", headers=_api_headers())
+
+        assert resp.status_code == 200
+        names = {e["name"] for e in resp.get_json()["entries"]}
+        assert "usr" in names
+        assert not names & {"proc", "sys", "dev", "run", "boot", "etc", "root"}, names
 
     def test_browse_404_on_missing_path(self, client):
         resp = client.get(
@@ -5972,6 +6010,37 @@ class TestMediaSearch:
         kinds = [r["kind"] for r in resp.get_json()["results"]]
         assert kinds == ["show", "movie", "episode"]
 
+    def test_one_failing_server_does_not_hide_the_others(self, client):
+        from media_preview_generator.servers.base import MediaSuggestion
+
+        sugg = [MediaSuggestion(kind="movie", title="Inception", year=2010, remote_paths=("/data/Inception.mkv",))]
+        registry = self._registry([(self._cfg("plex-1", "Down"), []), (self._cfg("plex-2", "Up"), sugg)], [])
+        registry.get("plex-1").search_suggestions = MagicMock(side_effect=ConnectionError("refused"))
+
+        with self._patch_registry(registry):
+            resp = client.get("/api/media/search?q=inception", headers=_api_headers())
+
+        assert resp.status_code == 200
+        assert [r["title"] for r in resp.get_json()["results"]] == ["Inception"]
+
+    def test_the_merged_results_are_capped(self, client):
+        """Each server is asked for at most 25, so only several servers together can go over."""
+        from media_preview_generator.servers.base import MediaSuggestion
+
+        def movies(prefix):
+            return [
+                MediaSuggestion(
+                    kind="movie", title=f"{prefix} {i}", year=2000, remote_paths=(f"/data/{prefix}{i}.mkv",)
+                )
+                for i in range(20)
+            ]
+
+        entries = [(self._cfg("plex-1", "A"), movies("Alpha")), (self._cfg("plex-2", "B"), movies("Beta"))]
+        with self._patch_registry(self._registry(entries, [])):
+            resp = client.get("/api/media/search?q=alpha", headers=_api_headers())
+
+        assert len(resp.get_json()["results"]) == 25
+
 
 # ---------------------------------------------------------------------------
 # validate-plex-config-folder endpoint
@@ -6077,6 +6146,65 @@ class TestValidatePlexConfigFolder:
         assert body["valid_plex_structure"] is False
         assert str(plex_root) in body["error"]
         assert "-v" in body["error"]
+
+    @pytest.mark.parametrize(
+        ("folders", "path", "expected"),
+        [
+            ([], "plex\x00evil", {"exists": False, "valid_plex_structure": False, "error": "Invalid path"}),
+            ([], "plex/absent", {"exists": False, "valid_plex_structure": False, "error": "Folder not found"}),
+            (
+                ["plex/Media"],
+                "plex",
+                {
+                    "exists": True,
+                    "valid_plex_structure": False,
+                    "error": "No Media/localhost folder inside it. Is this the Plex config folder?",
+                },
+            ),
+            (
+                ["plex/Media/localhost"],
+                "plex",
+                {"valid_plex_structure": True, "shard_count": 0, "writable": True, "error": None},
+            ),
+            (
+                ["plex/Media/localhost/a", "plex/Media/localhost/b"],
+                "plex",
+                {"valid_plex_structure": True, "shard_count": 2, "writable": True, "error": None},
+            ),
+        ],
+        ids=["null-byte", "not-found", "no-localhost", "no-hash-folders", "new-structure"],
+    )
+    def test_validation_outcomes(self, client, tmp_path, monkeypatch, folders, path, expected):
+        from media_preview_generator.web.routes import api_settings
+
+        monkeypatch.setattr(api_settings, "PLEX_DATA_ROOT", str(tmp_path))
+        for folder in folders:
+            (tmp_path / folder).mkdir(parents=True)
+
+        body = client.post(
+            "/api/settings/validate-plex-config-folder",
+            headers=_api_headers(),
+            json={"path": f"{tmp_path}/{path}"},
+        ).get_json()
+
+        assert {key: body[key] for key in expected} == expected
+
+    def test_a_folder_the_app_cannot_write_to_is_flagged(self, client, tmp_path, monkeypatch):
+        from media_preview_generator.web.routes import api_settings
+
+        monkeypatch.setattr(api_settings, "PLEX_DATA_ROOT", str(tmp_path))
+        (tmp_path / "plex" / "Media" / "localhost").mkdir(parents=True)
+        monkeypatch.setattr(api_settings.os, "access", lambda path, mode: False)
+
+        body = client.post(
+            "/api/settings/validate-plex-config-folder",
+            headers=_api_headers(),
+            json={"path": str(tmp_path / "plex")},
+        ).get_json()
+
+        assert body["valid_plex_structure"] is True
+        assert body["writable"] is False
+        assert "can't write to that folder" in body["error"]
 
 
 class TestValidateJellyfinConfigFolder:
@@ -6393,6 +6521,122 @@ class TestPerServerPlexWebhook:
         )
         assert resp.status_code == 400
         assert "Plex-only" in resp.get_json()["error"]
+
+    @staticmethod
+    def _plex_tv(registered=()):
+        """A stand-in for plexapi's ``MyPlexAccount`` with ``registered`` webhooks on it."""
+        account = MagicMock()
+        urls = list(registered)
+        account.webhooks.side_effect = lambda: list(urls)
+        account.deleteWebhook.side_effect = urls.remove
+        account.urls = urls
+        return account
+
+    _A_URL = "https://a.example/api/webhooks/plex"
+    _B_URL = "http://localhost/api/webhooks/server/plex-b"
+
+    @pytest.mark.parametrize(
+        ("server_id", "token", "removed", "kept"),
+        [("plex-b", "TOKEN-B", _B_URL, _A_URL), (None, "TOKEN-A", _A_URL, _B_URL)],
+        ids=["named-server", "default-server"],
+    )
+    def test_unregister_removes_only_that_servers_entry(self, client, server_id, token, removed, kept):
+        self._seed_two_plex_servers()
+        account = self._plex_tv([self._A_URL + "?token=s", self._B_URL + "?token=s"])
+
+        with patch("plexapi.myplex.MyPlexAccount", return_value=account) as sign_in:
+            resp = client.post(
+                "/api/settings/plex_webhook/unregister",
+                headers=_api_headers(),
+                json={"server_id": server_id} if server_id else {},
+            )
+
+        assert resp.status_code == 200, resp.get_json()
+        assert resp.get_json()["registered_in_plex"] is False
+        sign_in.assert_called_once_with(token=token)
+        account.deleteWebhook.assert_called_once_with(removed + "?token=s")
+        assert account.urls == [kept + "?token=s"]
+
+    def test_unregister_an_unknown_server_is_a_404(self, client):
+        self._seed_two_plex_servers()
+
+        resp = client.post(
+            "/api/settings/plex_webhook/unregister", headers=_api_headers(), json={"server_id": "does-not-exist"}
+        )
+
+        assert resp.status_code == 404
+        assert resp.get_json()["reason"] == "server_not_found"
+
+    def test_unregister_reports_a_plex_tv_failure(self, client):
+        self._seed_two_plex_servers()
+
+        with patch("plexapi.myplex.MyPlexAccount", side_effect=OSError("unreachable")):
+            resp = client.post(
+                "/api/settings/plex_webhook/unregister", headers=_api_headers(), json={"server_id": "plex-a"}
+            )
+
+        assert resp.status_code == 502
+        assert resp.get_json()["success"] is False
+        assert resp.get_json()["reason"] == "network_error"
+
+    @pytest.mark.parametrize(
+        ("failing", "error", "reason", "status"),
+        [
+            ("sign_in", "Unauthorized", "unauthorized", 502),
+            ("sign_in", "OSError", "network_error", 502),
+            ("webhooks", "Unauthorized", "plex_pass_required", 403),
+            ("addWebhook", "OSError", "unknown", 502),
+        ],
+    )
+    def test_register_answers_a_plex_tv_failure(self, client, failing, error, reason, status):
+        from plexapi.exceptions import Unauthorized
+
+        self._seed_two_plex_servers()
+        exc = {"Unauthorized": Unauthorized("(401) no"), "OSError": OSError("unreachable")}[error]
+        account = self._plex_tv()
+        if failing != "sign_in":
+            getattr(account, failing).side_effect = exc
+
+        with patch(
+            "plexapi.myplex.MyPlexAccount", return_value=account, side_effect=exc if failing == "sign_in" else None
+        ):
+            resp = client.post(
+                "/api/settings/plex_webhook/register", headers=_api_headers(), json={"server_id": "plex-b"}
+            )
+
+        assert resp.status_code == status, resp.get_json()
+        assert resp.get_json()["success"] is False
+        assert resp.get_json()["reason"] == reason
+
+    def test_status_warns_about_a_loopback_url_in_docker(self, client):
+        self._seed_two_plex_servers()
+
+        with (
+            patch("plexapi.myplex.MyPlexAccount", return_value=self._plex_tv()),
+            patch("media_preview_generator.web.routes.api_settings.is_docker_environment", return_value=True),
+        ):
+            resp = client.get("/api/settings/plex_webhook/status?server_id=plex-b", headers=_api_headers())
+
+        assert self._B_URL in resp.get_json()["warning"]
+
+    @pytest.mark.parametrize("plex_tv_down", [False, True], ids=["plex-tv-up", "plex-tv-down"])
+    def test_deleting_a_server_unregisters_its_webhook(self, client, plex_tv_down):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        self._seed_two_plex_servers()
+        account = self._plex_tv([self._A_URL + "?token=s"])
+
+        with patch(
+            "plexapi.myplex.MyPlexAccount",
+            return_value=account,
+            side_effect=OSError("unreachable") if plex_tv_down else None,
+        ) as sign_in:
+            resp = client.delete("/api/servers/plex-a", headers=_api_headers())
+
+        assert resp.status_code == 200
+        assert [s["id"] for s in get_settings_manager().get("media_servers")] == ["plex-b"]
+        sign_in.assert_called_once_with(token="TOKEN-A")
+        assert account.urls == ([self._A_URL + "?token=s"] if plex_tv_down else [])
 
 
 class TestBackupRestore:
@@ -8006,7 +8250,40 @@ class TestCreateJobLibraryPairs:
 
 
 class TestPlexPinCheck:
-    """``/api/plex/auth/pin/<id>`` hands the plex.tv auth token to the client."""
+    """The plex.tv sign-in routes: creating a PIN, and handing the auth token to the client once it is approved."""
+
+    def test_creating_a_pin_returns_the_sign_in_link(self, client):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        response = MagicMock()
+        response.json.return_value = {"id": 12345, "code": "ABCD"}
+        client_id = get_settings_manager().get_client_identifier()
+
+        with patch("requests.post", return_value=response) as post:
+            resp = client.post("/api/plex/auth/pin", headers=_api_headers())
+
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert (data["id"], data["code"]) == (12345, "ABCD")
+        assert data["auth_url"].startswith(f"https://app.plex.tv/auth#?clientID={client_id}&code=ABCD&")
+        assert post.call_args.args[0] == "https://plex.tv/api/v2/pins"
+        assert post.call_args.kwargs["headers"]["X-Plex-Client-Identifier"] == client_id
+
+    @pytest.mark.parametrize(
+        ("method", "path", "plextv_call", "error"),
+        [
+            ("POST", "/api/plex/auth/pin", "requests.post", "Couldn't start Plex sign-in"),
+            ("GET", "/api/plex/auth/pin/12345", "requests.get", "Couldn't check Plex sign-in"),
+        ],
+    )
+    def test_plex_tv_being_unreachable_is_reported(self, client, method, path, plextv_call, error):
+        import requests
+
+        with patch(plextv_call, side_effect=requests.ConnectionError("refused")):
+            resp = client.open(path, method=method, headers=_api_headers())
+
+        assert resp.status_code == 500
+        assert resp.get_json() == {"error": error}
 
     @staticmethod
     def _stub_plextv(monkeypatch, auth_token):
@@ -8027,6 +8304,9 @@ class TestPlexPinCheck:
         data = resp.get_json()
         assert data["authenticated"] is True
         assert data["auth_token"] == "secret-plex-token-from-plextv"
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        assert get_settings_manager().plex_token == "secret-plex-token-from-plextv"
 
     def test_a_pin_plex_tv_has_not_authenticated_yet_returns_a_null_token(self, client, monkeypatch):
         self._stub_plextv(monkeypatch, None)
