@@ -1,10 +1,4 @@
-/* Media Preview Generator — design tokens + custom styles
- *
- * Design tokens are deliberately lightweight: brand colour + a small
- * scale of surface elevations / radii / shadows / focus styles. The
- * rest of the visual language defers to Bootstrap 5.3 so we don't end
- * up maintaining a parallel design system.
- */
+/* Design tokens and the rules every page shares. Everything else is Bootstrap 5.3 as it comes. */
 
 :root {
     /* The navbar's near-black, in both themes' pinned bar and the login page. */
@@ -14,17 +8,14 @@
        surface tints: a sunken area and its hairline. */
     --surface-2: rgba(255, 255, 255, 0.06);
 
-    /* Shadows — only used for modals + dropdowns; we deliberately avoid
-       elevating cards (would feel cluttered on the dense dashboard). */
+    /* Shadows are for modals, menus and toasts. Cards stay flat: the dashboard is dense. */
     --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.18), 0 1px 1px rgba(0, 0, 0, 0.12);
     --shadow-2: 0 6px 16px rgba(0, 0, 0, 0.22), 0 2px 6px rgba(0, 0, 0, 0.15);
 
-    /* Focus ring — branded orange so it stands out on both dark and
-       light themes (Bootstrap's default primary blue washes out on the
-       dark Plex background and is invisible against dark form fields). */
+    /* Amber focus ring: Bootstrap's blue is invisible against the dark fields. */
     --focus-ring: 0 0 0 0.2rem rgba(229, 160, 13, 0.45);
 
-    /* Dashboard redesign tokens. One hue per task type, reused for worker capability icons, job chips and queue
+    /* Task and state tokens. One hue per task type, reused for worker capability icons, job chips and queue
        rows; state colours come in a solid and a tinted "-soft" pair. Amber is reserved for primary action, next
        schedule and job-ID links: --accent for lines and icons, --accent-text for words, --accent-fill for fills. */
     --inset: rgba(255, 255, 255, 0.04);
@@ -104,39 +95,18 @@ html[data-bs-theme="dark"] {
 }
 
 html[data-bs-theme="light"] {
-    /* ──────────────────────────────────────────────────────────────────
-     * Modern-clean light theme — Linear / Stripe / Vercel family.
-     *
-     * Design principles:
-     *   1. Cool slate surfaces, never warm. Warm beiges read "consumer
-     *      web 2010"; cool greys read "professional SaaS 2026".
-     *   2. Status badges use TINTED bg + DARK text (Bootstrap 5.3's
-     *      *-subtle pattern) instead of solid saturated bg + white text.
-     *      Solid white-on-saturated reads as a warning at every size;
-     *      tinted-on-tinted reads as data.
-     *   3. Brand orange is a SCALPEL — primary CTA + active nav only.
-     *      Never on cards, borders, or data accents.
-     *   4. Cards lift via 1px slate border + bg contrast, not shadow.
-     *      Shadows are reserved for genuine elevation (modals, popovers).
-     *   5. Tonal scale (slate-50 → 900) for every neutral.
-     * ────────────────────────────────────────────────────────────────── */
+    /* Cool slate surfaces. Status badges are a tinted fill with dark text (the .bg-* rules further down). Cards stand
+     * off the page by their edge and fill, without a shadow. */
 
-    /* Surfaces — every level uses cool slate so the eye reads them as
-       one family. Body is darker than cards, but cards themselves are
-       a soft off-white (NOT pure #fff) so they read as "paper" rather
-       than "OLED display at full brightness". The contrast between
-       body and card stays just visible — modern SaaS look (Notion,
-       Linear) avoids both pure-white cards and pure-black text. */
-    --bs-body-bg: #e4e7eb;          /* slate-200-ish — darker so cards visibly lift */
+    /* Neither pure white nor pure black: the page is darker than the cards so they lift. */
+    --bs-body-bg: #e4e7eb;
     --bs-body-bg-rgb: 228, 231, 235;
-    --bs-secondary-bg: #fbfcfd;     /* soft off-white card surface */
+    --bs-secondary-bg: #fbfcfd;
     --bs-secondary-bg-rgb: 251, 252, 253;
-    --bs-tertiary-bg: #eceff3;      /* code blocks / raised regions — slightly cooler */
+    --bs-tertiary-bg: #eceff3;
     --bs-tertiary-bg-rgb: 236, 239, 243;
 
-    /* Text scale — never pure black; slate-900 reads more refined and
-       pairs with the slate surfaces. Three levels are enough. */
-    --bs-body-color: #1e293b;       /* slate-800 — primary text */
+    --bs-body-color: #1e293b;
     --bs-body-color-rgb: 30, 41, 59;
     --bs-secondary-color: #526075;  /* 5.2:1 on the page grey, 6.2:1 on a card (slate-500 was 3.8:1) */
     --bs-tertiary-color: var(--faint);
@@ -146,65 +116,50 @@ html[data-bs-theme="light"] {
     --bs-link-hover-color: #5c3b00;
     --bs-link-hover-color-rgb: 92, 59, 0;
 
-    /* Borders — visible enough to define card edges, quiet enough to
-       not compete with content. Two weights. */
     --bs-border-color: #cbd5e1;             /* slate-300: a card edge is 1.45:1 on the card, slate-200 was 1.2:1 */
     --bs-border-color-translucent: rgba(15, 23, 42, 0.08);
 
-    /* Status palette — solid colours kept for the rare callsite that
-       wants a vivid accent (the GPU stepper's "+" button), but every
-       BADGE switches to subtle tinted bg + dark text via the .bg-*
-       overrides further down. The subtle pattern is the actual
-       sophistication move; this layer just keeps Bootstrap happy.
-
-       We use Tailwind 600-weights for the solid colours (not 500) so
-       on the rare solid usage they don't shout. */
-    --bs-primary: #475569;           /* slate-600 — neutral data accent */
+    /* Bootstrap's solid status colours. Badges and alerts use the subtle pairs below instead. */
+    --bs-primary: #475569;
     --bs-primary-rgb: 71, 85, 105;
-    --bs-info: #0e7490;              /* cyan-700 */
+    --bs-info: #0e7490;
     --bs-info-rgb: 14, 116, 144;
-    --bs-success: #047857;           /* emerald-700 — slightly deeper */
+    --bs-success: #047857;
     --bs-success-rgb: 4, 120, 87;
-    --bs-warning: #b45309;           /* amber-700 */
+    --bs-warning: #b45309;
     --bs-warning-rgb: 180, 83, 9;
-    --bs-danger: #b91c1c;            /* red-700 */
+    --bs-danger: #b91c1c;
     --bs-danger-rgb: 185, 28, 28;
 
-    /* Subtle bg + emphasis text pairs — these are what badges + tinted
-       alerts use. Tailwind 100/800 pairings hit WCAG-AA at 12px+. */
-    --bs-primary-bg-subtle: #e2e8f0;     /* slate-200 */
-    --bs-primary-text-emphasis: #334155;  /* slate-700 */
-    --bs-secondary-bg-subtle: #f1f5f9;    /* slate-100 */
-    --bs-secondary-text-emphasis: #475569; /* slate-600 */
-    --bs-success-bg-subtle: #d1fae5;     /* emerald-100 */
-    --bs-success-text-emphasis: #065f46;  /* emerald-800 */
-    --bs-info-bg-subtle: #cffafe;        /* cyan-100 */
-    --bs-info-text-emphasis: #155e75;     /* cyan-800 */
-    --bs-warning-bg-subtle: #fef3c7;     /* amber-100 */
-    --bs-warning-text-emphasis: #92400e;  /* amber-800 */
-    --bs-danger-bg-subtle: #fee2e2;      /* red-100 */
-    --bs-danger-text-emphasis: #991b1b;   /* red-800 */
+    /* Fill and text pairs for badges and tinted alerts. */
+    --bs-primary-bg-subtle: #e2e8f0;
+    --bs-primary-text-emphasis: #334155;
+    --bs-secondary-bg-subtle: #f1f5f9;
+    --bs-secondary-text-emphasis: #475569;
+    --bs-success-bg-subtle: #d1fae5;
+    --bs-success-text-emphasis: #065f46;
+    --bs-info-bg-subtle: #cffafe;
+    --bs-info-text-emphasis: #155e75;
+    --bs-warning-bg-subtle: #fef3c7;
+    --bs-warning-text-emphasis: #92400e;
+    --bs-danger-bg-subtle: #fee2e2;
+    --bs-danger-text-emphasis: #991b1b;
 
     /* Shared controls. Code is a cool slate chip here: orange on near-white reads as a warning. */
     --field-bg: var(--bs-body-bg);
-    --code-bg: #e2e8f0;             /* slate-200 */
-    --code-ink: #334155;            /* slate-700 */
+    --code-bg: #e2e8f0;
+    --code-ink: #334155;
     --modal-bg: var(--bs-secondary-bg);
 
-    /* Surface tokens. */
     --surface-2: rgba(15, 23, 42, 0.05);
     --inset: rgba(15, 23, 42, 0.03);
     --line: #cbd5e1;
 
-    /* Light-mode shadow tokens. Dark mode declares --shadow-1/-2 on :root
-       with rgba(0,0,0,0.22) — appropriate for a near-black canvas but too
-       heavy on a slate-200 page bg. Re-tune for the lighter canvas so
-       modals/toasts/cards lift cleanly without the "drop-shadow on white
-       paper" look. */
+    /* Softer than the dark theme shadows, which are too heavy on a light page. */
     --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 1px rgba(15, 23, 42, 0.04);
     --shadow-2: 0 8px 24px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.05);
 
-    /* Dashboard redesign tokens, light values. Measured against the #e4e7eb page background, not just white cards:
+    /* Task and state tokens, light values. Measured against the #e4e7eb page background, not just white cards:
        faint/ok/warn/accent-text >= 4.5:1 there, dark --accent-ink on the amber fill >= 4.5:1. Do not go lighter. */
     --focus-ring: 0 0 0 0.2rem rgba(122, 79, 0, 0.55);
     --line-strong: #cfd4e0;
@@ -278,17 +233,7 @@ html[data-bs-theme="light"] .card-header > .bi {
     .server-edit-mobile-nav .form-label { margin-bottom: 0.25rem; font-weight: 600; }
     #editServerModal .nav-tabs { display: none; }
 }
-/* ──────────────────────────────────────────────────────────────────────
- * Light mode badge overhaul — Bootstrap's `.bg-success` etc default
- * to solid saturated bg with white text. That reads "alert! warning!"
- * at every size. Modern dashboards (Linear, Stripe, Vercel) use
- * tinted-bg + dark-text pills which read as DATA, not state alarms.
- *
- * We override .bg-* badges and alerts in light mode only — dark mode
- * keeps the solid pills because they pop against the navy background.
- * Alerts get the same treatment so info / success banners feel
- * informative rather than urgent.
- * ────────────────────────────────────────────────────────────────────── */
+/* Light theme badges and alerts are tinted pills: solid fills with white text read as alarms. */
 html[data-bs-theme="light"] .badge.bg-primary {
     background-color: var(--bs-primary-bg-subtle) !important;
     color: var(--bs-primary-text-emphasis) !important;
@@ -324,25 +269,13 @@ html[data-bs-theme="light"] .alert-danger {
     border-color: transparent;
 }
 
-/* Progress bar fills — the table's "Workers" column shows a 100% bar
- * coloured by status (.bg-success / .bg-warning). Inside .progress-bar
- * we want the SOLID colour (Bootstrap blue → tinted is too washed for
- * a fill), but the TEXT inside needs to stay dark for legibility on
- * the lighter solid. Hand-tuned so the fill is visibly green/amber/red
- * but the percentage label remains readable. */
+/* Solid fills so the bar stands out, with dark text so the percentage on it stays readable. */
 html[data-bs-theme="light"] .progress-bar.bg-success { background-color: #10b981 !important; color: #064e3b; }
 html[data-bs-theme="light"] .progress-bar.bg-warning { background-color: #f59e0b !important; color: #78350f; }
 html[data-bs-theme="light"] .progress-bar.bg-danger  { background-color: #ef4444 !important; color: #7f1d1d; }
 html[data-bs-theme="light"] .progress-bar.bg-secondary { background-color: #94a3b8 !important; color: #1e293b; }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Focus rings — applied to every interactive element. Bootstrap's
- * default focus indicator is so subtle on this dark theme that
- * keyboard users can't tell where they are; this lifts it to a
- * visible orange ring that matches the brand. Mouse clicks still get
- * the browser's :focus-visible suppression so the ring only appears
- * for keyboard navigation.
- * ────────────────────────────────────────────────────────────────────── */
+/* Keyboard focus ring on every control. */
 .btn:focus-visible,
 .form-control:focus-visible,
 .form-select:focus-visible,
@@ -354,10 +287,7 @@ a:focus-visible {
     outline: none;
 }
 
-/* Page-level title block — used by every top-level page so the H1
- * + supporting subtitle has uniform spacing. The original templates
- * each rolled their own h1/h2 with different margins; this normalises
- * to the same leading + trailing space. */
+/* The title block at the top of every page. */
 .page-header {
     margin-bottom: 1.75rem;
     display: flex;
@@ -387,16 +317,8 @@ a:focus-visible {
     align-items: center;
 }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Layout — centre the main column at a comfortable reading width on
- * very wide displays (1920+). Bootstrap container-fluid is full-bleed
- * which makes the dashboard feel like a generic admin tool; capping
- * the content rail at ~1500px gives the app a designed feel without
- * shrinking on common laptop widths.
- * ────────────────────────────────────────────────────────────────────── */
-/* .page-shell is the one horizontal frame: main, the navbar row and the config banner share the same gutter and
- * max width, so every page's first content edge lines up (it was 12/20/72/118px per page). Pages add no inset of
- * their own; a full-bleed page (logs) opts out explicitly. */
+/* .page-shell is the one horizontal frame: main, the navbar row and the config banner share its gutter and max width,
+ * so every page's content edge lines up. Pages add no inset of their own; a full-bleed page (logs) opts out. */
 .page-shell {
     width: 100%;
     max-width: var(--page-max);
@@ -407,11 +329,7 @@ a:focus-visible {
     :root { --page-gutter: 16px; }
 }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Brand accent strip — single 2px line under the nav using the brand
- * gradient. Anchors the top of the page and gives every screen an
- * unmistakable Plex-orange edge that the eye picks up immediately.
- * ────────────────────────────────────────────────────────────────────── */
+/* A hairline under the navbar: an amber gradient in the dark theme, slate in the light one. */
 /* No `position` here: Bootstrap's .sticky-top already makes the nav positioned (sticky), which anchors the
  * ::after strip. Setting `relative` outranks .sticky-top and the navbar scrolls away with the page. */
 nav.navbar.sticky-top {
@@ -442,15 +360,11 @@ html[data-bs-theme="dark"] nav.navbar.sticky-top::after {
         rgba(229, 160, 13, 0) 100%
     );
 }
-/* Light mode: drop the strip to a single 1px slate divider — the
- * orange gradient on white was too candy-bright. Cleaner separation
- * via a flat hairline reads as proper "header / body" hierarchy. */
 html[data-bs-theme="light"] nav.navbar.sticky-top::after {
     height: 1px;
     background: #cbd5e1;
 }
 
-/* Nav link hover: subtle highlight band, no jarring fill change. */
 .navbar .nav-link {
     border-radius: var(--radius-xs);
     padding-left: 0.7rem !important;
@@ -486,18 +400,6 @@ html[data-bs-theme="light"] .navbar .nav-link:hover {
     }
 }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Panel — modern replacement for Bootstrap's flat .card. Larger
- * radius, soft surface gradient, low-contrast border. Header has a
- * subtle top padding bump and the card-title gets uppercase tracking
- * so the visual hierarchy reads as "section / content" without
- * needing dividing rules everywhere.
- *
- * NB: the existing markup uses `.card`, so we redefine `.card` rather
- * than introducing a new class — the visual upgrade is uniform across
- * every page without hunting down individual templates. The whole
- * point of a design system is "change one place, propagate".
- * ────────────────────────────────────────────────────────────────────── */
 html[data-bs-theme="dark"] .card {
     /* One opaque fill: what scrolls under the Setup wizard's phone footer must not show through, and the contrast
        of the text and pill colours is measured on it. */
@@ -537,19 +439,12 @@ html[data-bs-theme="dark"] .card-header {
 }
 
 .card-body { padding: 1.1rem; }
-.card-body.p-0 { padding: 0; } /* keep for tables */
+.card-body.p-0 { padding: 0; }
 
-/* Smooth out the default Bootstrap btn transition feel — primary
- * actions are the same, but icon-only secondary buttons get a more
- * tactile feel.
- */
 .btn { transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease; }
 
-/* Primary button uses the brand orange in BOTH themes so the CTA
- * matches the orange logo + active nav tab. Without this, light mode
- * shows Bootstrap's stock blue which clashes with the orange brand.
- * Buttons are recoloured through Bootstrap's own variables: its :active and
- * :disabled rules read them, and a plain property would leave those blue. */
+/* Amber in both themes. Buttons are recoloured through Bootstrap's own variables: its :active and :disabled rules
+ * read them, and a plain property would leave those blue. */
 .btn-primary {
     --bs-btn-color: var(--accent-ink);
     --bs-btn-bg: var(--accent-fill);
@@ -567,10 +462,6 @@ html[data-bs-theme="dark"] .card-header {
     font-weight: 600;
 }
 
-/* Outline-primary mirrors btn-primary — brand orange in both themes.
- * Without this it stays Bootstrap blue, which clashes with the orange
- * primary actions everywhere else (e.g., Manual Trigger button on
- * the dashboard, Edit on server cards, Refresh libraries, etc). */
 .btn-outline-primary {
     --bs-btn-color: var(--accent-text);
     --bs-btn-border-color: var(--accent);
@@ -586,29 +477,17 @@ html[data-bs-theme="dark"] .card-header {
     --bs-btn-focus-shadow-rgb: 229, 160, 13;
 }
 
-/* `bg-primary` badges (worker count "2", "NVIDIA"/"INTEL" GPU type pill,
- * dashboard "Processing" status pill) — on dark theme, paint with brand
- * orange so they pop against navy. On light theme they inherit the
- * muted slate (--bs-primary override) so the data badges stay calm
- * instead of shouting alongside the orange CTAs. */
+/* bg-primary badges are amber in the dark theme; the light theme keeps the muted slate set above. */
 html[data-bs-theme="dark"] .bg-primary {
     background-color: var(--accent-fill) !important;
     color: var(--accent-ink) !important;
 }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Tables — borderless rows with subtle hover. The default Bootstrap
- * table-bordered look adds visual noise to the dense Job Queue.
- * ────────────────────────────────────────────────────────────────────── *//* Bootstrap paints every cell with the page colour, a grey band on any card or dialog. */
+/* Bootstrap paints every cell with the page colour, a grey band on any card or dialog. */
 .table { --bs-table-border-color: var(--line); --bs-table-bg: transparent; }
 .table > :not(caption) > * > * { border-bottom-width: 1px; }
 html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-color: transparent; }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Form controls — slightly taller default with cleaner placeholder
- * contrast. The original dark-theme form-control inherits Bootstrap's
- * tight 0.375rem padding which feels cramped in a long form.
- * ────────────────────────────────────────────────────────────────────── */
 .form-control,
 .form-select {
     border-radius: var(--radius-xs);
@@ -642,12 +521,7 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
     background-color: var(--accent-fill-hover);
 }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Tabs (nav-pills + nav-tabs) — branded active state. Bootstrap's
- * default uses primary blue which clashes with the new orange brand
- * primary on dark theme. Fill becomes the brand orange soft tint and
- * the active label picks up the brand colour.
- * ────────────────────────────────────────────────────────────────────── */
+/* Active tabs are amber: Bootstrap's blue is not part of this palette. */
 .nav-pills .nav-link {
     color: var(--bs-body-color);
     background-color: transparent;
@@ -664,7 +538,6 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
     font-weight: 600;
 }
 
-/* Bootstrap's standard nav-tabs (used in modals) — matched look. */
 .nav-tabs .nav-link.active {
     color: var(--accent-text);
     border-bottom-color: var(--accent);
@@ -678,9 +551,7 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
     transition: color 0.15s ease, border-color 0.15s ease;
 }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Modals — modern with larger radius + softer backdrop.
- * ────────────────────────────────────────────────────────────────────── */
+/* Modals */
 .modal-content {
     background-color: var(--modal-bg);
     border: 1px solid var(--line-strong);
@@ -691,8 +562,6 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
 .modal-header {
     padding: 1rem 1.5rem;
     border-bottom: 1px solid var(--line);
-    /* Slightly heavier title weight + tighter line-height so the modal
-       reads as "this is a focused task" rather than "another card". */
 }
 .modal-header .modal-title {
     font-weight: 600;
@@ -706,8 +575,6 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
     background: var(--inset);
 }
 
-/* Form-label inside modals: tracked uppercase makes long forms scan
- * faster (each section header reads as a label, not body copy). */
 .modal-body .form-label {
     font-weight: 500;
     font-size: 0.85rem;
@@ -720,17 +587,12 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
     line-height: 1.35;
 }
 
-/* Tighter `.mb-3` spacing inside modals — Bootstrap's 1rem default is
- * generous and makes 4-5 fields feel scrolling-required. 0.85rem still
- * separates fields cleanly without the airy gap. */
+/* Less space between fields, so a dialog needs less scrolling. */
 .modal-body .mb-3 {
     margin-bottom: 0.85rem !important;
 }
 
-/* Demote the Cancel/dismiss button to a ghost so the primary action
- * (Start Job, Save, etc.) gets the visual weight it deserves. Templates
- * already use `btn-secondary` for dismiss; this CSS override avoids
- * having to re-class every modal footer in every template. */
+/* The dismiss button is a ghost, so the dialog's primary action stands out. */
 .modal-footer .btn-secondary[data-bs-dismiss="modal"] {
     background-color: transparent;
     border-color: transparent;
@@ -744,10 +606,6 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
     color: var(--bs-body-color);
 }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Toasts — bottom-right floating; tone down the loud border colour
- * the default uses. Add the elevation shadow so they read as floating.
- * ────────────────────────────────────────────────────────────────────── */
 .toast {
     background-color: var(--panel-2);
     border: 1px solid var(--line-strong);
@@ -780,15 +638,7 @@ html[data-bs-theme="light"] .navbar-brand {
     vertical-align: -4px;
 }
 
-/* Top-right utility icons (notification bell, sponsor heart + theme toggle) — give them a
- * unified circular hover affordance so they read as first-class controls
- * instead of bare text links.
- *
- * Desktop-only — below 1200px the same buttons collapse INTO
- * the hamburger menu and take full-row treatment with text labels (see
- * the ``.navbar-nav-utility`` block in the mobile media query below). The
- * 38×38 circle is the wrong shape for an accordion row.
- */
+/* The utility icons at the right of the navbar. Below 1200px they are labelled rows in the phone menu. */
 @media (min-width: 1200px) {
     /* One shared 34px icon button (bell, help, coffee, theme). Hover is a neutral tint: amber is reserved for the
      * primary action, the next schedule and job-ID links. */
@@ -822,13 +672,8 @@ html[data-bs-theme="light"] .navbar-brand {
         align-items: center;
     }
 
-    /* Without a floor the Help menu's longest label sets the menu width and ends up only ~8px from the trailing
-     * external-link glyph while every other row gets 20-49px. Pin a min-width so
-     * the whole menu breathes instead of hugging its longest item.
-     *
-     * Desktop-only: below 1200px this same <ul> renders as a full-width accordion
-     * row inside the offcanvas drawer (min(82vw, 360px)), where a forced 15rem
-     * would overflow horizontally on a ~320px viewport. */
+    /* Without a floor, the longest label sets the menu width and runs up to its external-link glyph. Desktop only: in
+     * the phone drawer a fixed width would overflow a narrow screen. */
     .dropdown-menu[aria-labelledby="helpMenuBtn"] {
         min-width: 15rem;
     }
@@ -847,7 +692,6 @@ a:focus-visible > .sponsor-cup {
     color: #bf3989;
 }
 
-/* Star — gold, as on the docs site. */
 .navbar-star {
     color: var(--accent);
 }
@@ -1089,29 +933,10 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
     background: rgba(0, 0, 0, 0.3);
 }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Mobile navbar polish — when the hamburger collapses the navbar into a
- * vertical stack, the right-side utility cluster (Notifications / Help /
- * Theme / Logout) used to render as bare icons with no labels. Pre-fix
- * the user opened the menu and saw 3 mystery glyphs in a row before
- * Logout. The template now ships a ``d-xl-none`` text label inside each
- * utility button; this CSS makes those rows align with the primary nav
- * (Dashboard / Servers / …) so everything reads as one consistent menu.
- *
- * The Bootstrap dropdown menus inside the collapsed navbar (Automation,
- * Tools, Help, Notifications) render flush to the left so they look
- * like an inline accordion instead of a popover detached from the row.
- * ────────────────────────────────────────────────────────────────────── */
+/* The phone menu (below 1200px): every entry is a labelled row in an offcanvas drawer, and the Bootstrap dropdowns
+ * inside it open in place. */
 @media (max-width: 1199.98px) {
-    /* Hamburger toggle — opens the offcanvas drawer. Single ≡ glyph;
-     * the ✕ close button lives inside the drawer header (where it has
-     * room and reads as a proper dismiss). Tint the toggler in the
-     * brand colour as a subtle press-state cue.
-     *
-     * Padding sized so the rendered button is ≥44px tall (Apple HIG
-     * minimum touch target). Smaller and thumb taps land on the wrong
-     * area on a moving phone.
-     */
+    /* The menu button, at least 44px for a finger. */
     .navbar-toggler {
         transition: background-color 0.15s ease, color 0.15s ease;
         line-height: 1;
@@ -1130,12 +955,7 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
         color: var(--accent);
     }
 
-    /* Bigger touch targets (~44px tall) — Apple HIG minimum. The
-     * default Bootstrap nav-link padding rendered ~36px which is
-     * tappable but cramped, especially with multi-row clusters. The
-     * mobile menu lives inside an offcanvas drawer (#navbarNav with
-     * .offcanvas class below lg), so all selectors target the
-     * offcanvas surface. */
+    /* 44px rows in the drawer. */
     #navbarNav.offcanvas .navbar-nav .nav-link {
         padding-top: 0.7rem;
         padding-bottom: 0.7rem;
@@ -1145,11 +965,7 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
         text-align: center;
         flex-shrink: 0;
     }
-    /* Stretch every utility button to fill the menu row so the inline
-     * label can lay out alongside the icon without wrapping. Without
-     * ``width: 100%`` Bootstrap's ``btn`` styling keeps the button at
-     * ``inline-block`` width — about 38px (just the icon) — and the
-     * label gets squeezed to one character per line. */
+    /* A utility button fills its row, or its label wraps to one character a line beside the icon. */
     .navbar-nav-utility .nav-link {
         display: flex !important;
         align-items: center;
@@ -1162,9 +978,7 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
         text-align: center;
         flex-shrink: 0;
     }
-    /* Logout: visually demote so it doesn't compete with primary nav.
-     * Smaller font, lighter weight, muted by default — still highly
-     * tappable but reads as a footer / account-level action. */
+    /* Logout is quieter than the navigation above it. */
     .navbar-nav-utility .nav-item:last-child .nav-link {
         font-size: 0.875rem;
         opacity: 1;
@@ -1175,17 +989,12 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
         opacity: 1;
         color: var(--bs-danger);
     }
-    /* Notification badge sits AFTER the icon+label row on desktop (top-right
-     * of the bell). On mobile we move it inline with the label instead of
-     * floating absolutely so it sits next to "Notifications" cleanly. */
+    /* On a phone the badge sits in the row after the word, not over the bell. */
     .navbar-nav-utility .notification-bell-wrapper #notificationBellBadge {
         position: static !important;
         transform: none !important;
         margin-left: auto;
     }
-    /* Dropdown menus inside the offcanvas drawer render full-width and
-     * borderless so they read as nested rows of the accordion, not as a
-     * floating popover. */
     #navbarNav.offcanvas .dropdown-menu {
         position: static;
         float: none;
@@ -1199,26 +1008,16 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
         padding-top: 0.55rem;
         padding-bottom: 0.55rem;
     }
-    /* Hide the inline ``<hr class="dropdown-divider">`` separators in
-     * accordion-mode dropdowns — desktop uses them to chunk visually-
-     * distinct groups (Schedules vs Webhooks vs catch-all) inside a
-     * floating popover, but on mobile they make a single accordion
-     * group look like three disjoint sections. The label text alone
-     * carries the grouping; the dividers add only visual noise. */
+    /* In the drawer, dividers split one group into what looks like three. */
     #navbarNav.offcanvas .dropdown-menu .dropdown-divider {
         display: none;
     }
 
-    /* Offcanvas drawer surface — slide in from the right with a comfy
-     * width that matches typical iOS app drawers (75-85% of viewport).
-     * Pre-fix the default Bootstrap offcanvas was ~400px which on a
-     * 390px iPhone equalled the entire screen. */
+    /* Narrower than the screen, so the page stays visible beside it. */
     #navbarNav.offcanvas-end {
         width: min(82vw, 360px);
         background-color: var(--bs-body-bg);
     }
-    /* Drawer header — title + close button. Already styled by Bootstrap;
-     * just make sure the close button is large enough to tap reliably. */
     #navbarNav .offcanvas-header .btn-close {
         padding: 0.85rem;
     }
@@ -1227,16 +1026,12 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
     }
 }
 
-/* Responsive adjustments */
 @media (max-width: 768px) {
     .table-responsive { font-size: 0.875rem; }
 
-    /* Tighter card padding on phones so the cards don't waste a third
-       of the visible area on chrome. */
+    /* Tighter card padding on phones. */
     .card-body { padding: 0.85rem; }
 
-    /* Page header collapses to a single column when the action group
-       wraps below the title. */
     .page-header { gap: 0.75rem; }
     .page-header h1, .page-header .page-title { font-size: 1.4rem; }
     .page-header .page-subtitle { font-size: 0.875rem; }
@@ -1250,16 +1045,10 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
     white-space: pre-wrap;
     scroll-behavior: smooth;
     word-break: break-all;
-    /* Tighter line-height so consecutive ``[time] INFO -`` lines pack
-       more densely — pre-fix the 1.5 default left a visible blank gap
-       between every line that read as "log entries are far apart"
-       rather than "scannable stream". */
+    /* Dense lines, so the log reads as one stream. */
     line-height: 1.35;
 }
 
-/* ``padding: 0`` on log-line so the new line-height controls density.
-   The 1 px y-padding previously here partially defeated the line-height
-   tightening above. */
 .log-line { display: block; padding: 0; }
 .log-line:hover { background-color: rgba(255, 255, 255, 0.05); }
 .log-level-debug { color: var(--log-faint); }
@@ -1275,17 +1064,7 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
 .log-nav-btn { padding: 0.15rem 0.35rem; line-height: 1; font-size: 0.8rem; }
 .log-nav-btn:hover { opacity: 1 !important; }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Jobs table — compact row layout with breathing space at the
- * uppercase column headers + a subtle hover. Header gets the same
- * tracking treatment used on the Schedules teaser badge so the page
- * has one consistent micro-typography rhythm.
- * ────────────────────────────────────────────────────────────────────── */
-/* Brief highlight flash applied when the pending-webhooks chip
- * scrolls the user to the relevant row. Class is added in JS
- * (loadPendingWebhooks click handler) and removed after 1.5s so the
- * row settles back to normal — long enough to land the eye, short
- * enough to not pulse permanently. */
+/* The flash on a queue row the pending-webhooks chip scrolled to. */
 .queue-row-flash {
     animation: queueRowFlash 1.4s ease-out;
 }
@@ -1294,24 +1073,13 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
     100% { background-color: transparent; }
 }
 
-/* Numeric inputs that pair a stepper-wrapped input with a unit addon
- * (e.g. Settings → Logging → "Rotation Size [10] MB") wrap onto two
- * lines on mobile because the inner stepper-input-group claims the
- * full row, pushing the "MB" / "files" addon below. Keep the outer
- * input-group on one row so the unit addon stays inline. */
+/* Keeps a unit ("MB") beside its stepper on a phone, where the inner group would take the whole row. */
 .input-group:has(> .input-group),
 .input-group:has(> .has-stepper) {
     flex-wrap: nowrap;
 }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Workers panel — idle slot rows. The processing layout (title,
- * progress bar, footer numbers) drops into a quieter palette so an
- * 8-worker deployment doesn't look like a wall of fake metrics on a
- * mostly-idle queue. Card height stays constant either way (the
- * structure is identical — only colours change), which is the
- * anti-flash contract.
- * ────────────────────────────────────────────────────────────────────── */
+/* Idle worker cards are quieter than busy ones at the same height, so the panel does not jump. */
 .workers-panel-card { transition: border-color 0.15s ease; }
 
 html[data-bs-theme="dark"] .workers-panel-card[data-status="idle"] {
@@ -1323,28 +1091,15 @@ html[data-bs-theme="dark"] .workers-panel-card[data-status="processing"] {
     border-color: rgba(13,110,253,0.35);
 }
 
-/* ──────────────────────────────────────────────────────────────────────
- * System & Workers card sections — replaces the old <hr>-separated
- * blob with named sub-sections (Media Servers / Worker Pool / Version).
- * Each .system-section gets a small uppercase title + comfortable
- * vertical rhythm. The whole card reads as an outline rather than a
- * scroll of disconnected widgets.
- * ────────────────────────────────────────────────────────────────────── */
 .system-card-body { padding-bottom: 0.85rem; }
 .system-card-body .system-section { margin-bottom: 1.1rem; }
 .system-card-body .system-section:last-of-type { margin-bottom: 0.4rem; }
-
 
 html[data-bs-theme="dark"] .system-version-row { border-color: rgba(255, 255, 255, 0.08); }
 html[data-bs-theme="light"] .system-version-row { border-color: rgba(0, 0, 0, 0.08); }
 .system-version-row { padding-top: 0.7rem !important; margin-top: 0.4rem; }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Day-of-week picker (Quiet Hours) — checked days get the brand
- * orange so the user sees at a glance which days the window applies
- * to. Bootstrap's default btn-check + outline-secondary leaves
- * checked days in the same washed-out grey as unchecked.
- * ────────────────────────────────────────────────────────────────────── */
+/* Quiet hours: a checked day is amber, which Bootstrap's outline button does not show. */
 .qh-window-days .btn-check:checked + .btn,
 .qh-window-days .btn-check:checked + .btn:focus {
     background-color: var(--accent-fill) !important;
@@ -1394,12 +1149,10 @@ html[data-bs-theme="light"] .system-version-row { border-color: rgba(0, 0, 0, 0.
     box-shadow: var(--focus-ring);
     border-radius: 2px;
 }
-/* Affordance: ⓘ icons that open a modal get a pointer and a chevron to
- * signal "there's more" vs. bare ⓘs that only have a hover tooltip. */
+/* An ⓘ that opens a dialog gets a pointer; one with only a tooltip does not. */
 .info-icon-more:not(:disabled) {
     cursor: pointer;
 }
-/* The ⓘ alone is the affordance; a trailing chevron made it two controls for one action. */
 
 .scan-filters > summary {
     list-style: none;
@@ -1427,38 +1180,22 @@ html[data-bs-theme="light"] .modal-footer .btn-secondary[data-bs-dismiss="modal"
     border-radius: 6px;
 }
 
-/* Priority dots — drop saturation so they read as labels, not alarms. */
-
-/* Log search-result highlight. The 30%-opacity orange reads as candy
- * over near-white logs; amber-100 matches the rest of the
- * warning-subtle pattern. */
 html[data-bs-theme="light"] .log-highlight {
     background: #fef3c7;
     color: #92400e;
 }
 
-/* Info-icon focus ring must use the brand orange like every other
- * focusable in the app, not Bootstrap-blue. */
 html[data-bs-theme="light"] .info-icon:focus-visible {
     box-shadow: var(--focus-ring);
 }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Senior-design polish pass — round 3 long-tail.
- * Final cleanup after the 28-screenshot audit. Each rule below was
- * either confirmed real via Playwright measurement or visible in the
- * captured screenshots. All scoped to avoid dark/light regressions.
- * ────────────────────────────────────────────────────────────────────── */
-
-/* Pagination disabled state. Default Bootstrap disabled pagination
- * shows the chevrons at near-full opacity in light mode — looks
- * like enabled-but-unhovered. Bump to 0.4 so they read as disabled. */
+/* Bootstrap's disabled arrows look enabled in the light theme. */
 .page-item.disabled .page-link {
     opacity: 0.4;
 }
 
-/* Servers → Edit → Intro & Credits tab (markers_server_tab.js). Label left, control right, as in the
- * approved design; the status block is a two-column label/value grid. */
+/* Servers → Edit → Intro & Credits tab (markers_server_tab.js). Label left, control right; the status block is a
+ * two-column label and value grid. */
 .markers-opt {
     display: flex;
     justify-content: space-between;
@@ -1584,11 +1321,9 @@ main {
     .form-range { height: 44px; }
 }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Polish layer: tokens and Bootstrap overrides that make the app one calm family. Kept last so it wins over the legacy rules above at equal specificity.
- * ────────────────────────────────────────────────────────────────────── */
+/* Overrides of Bootstrap and of the rules above, last so they win at equal specificity. */
 
-/* The navbar row lost Bootstrap's .container-fluid flex rules when it took .page-shell. */
+/* The navbar row has .page-shell instead of .container-fluid, so it needs that class's flex rules. */
 nav.navbar > .page-shell {
     display: flex;
     flex-wrap: nowrap;
@@ -1684,8 +1419,8 @@ html[data-bs-theme="light"] .table { --bs-table-border-color: var(--line); }
 .stat, .queue-progress, .queue-created, .wh-time, .occ-chip, input[type="number"] { font-variant-numeric: tabular-nums; }
 nav.navbar { min-height: var(--navbar-h); }
 
-/* Status pill shared by the dashboard and the Automation page (other pages restate their own variant). */
-/* The status pill and the 32px icon button. Page sheets keep only what differs. .ov-pill is the dialogs' name for the pill. */
+/* The status pill and the 32px icon button. Page sheets keep only what differs. .ov-pill is the dialogs' name for
+ * the pill. */
 .pill, .ov-pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--inset); color: var(--muted); white-space: nowrap; letter-spacing: normal; text-transform: none; }
 .pill.ok, .ov-pill.ok { background: var(--ok-soft); color: var(--ok); }
 .pill.bad, .ov-pill.bad { background: var(--bad-soft); color: var(--bad); }
