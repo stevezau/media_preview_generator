@@ -63,6 +63,21 @@ def test_markers_queue_retry_twice_makes_one_retry_job(manager, settings, monkey
     start.assert_called_once_with(retry.id)
 
 
+def test_audio_retry_that_cant_be_started_is_failed_and_reported(manager, settings, monkeypatch):
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(audio_runner, "get_settings_manager", lambda: settings)
+    monkeypatch.setattr(loudness_job, "start_loudness_job_async", MagicMock(side_effect=RuntimeError("no threads")))
+    head = manager.create_job(library_name="Loudness", config={"source": "sonarr", "file_paths": ["/m/a.mkv"]})
+
+    with pytest.raises(audio_runner._RetryNotQueuedError, match="its job couldn't be started"):
+        audio_runner._queue_retry(head, dict(head.config), ["/m/a.mkv"], {}, spec=loudness_job.LOUDNESS_KIND)
+
+    (retry,) = _retries(manager, head.id)
+    assert retry.status is jobs.JobStatus.FAILED
+    assert "no threads" in retry.error
+    assert not manager.get_job(head.id).config.get("is_retry_chain"), "the head was told a retry is coming"
+
+
 def test_audio_queue_retry_twice_makes_one_retry_job(manager, settings, monkeypatch):
     start = _start_that_checks_the_manager_lock(manager)
     monkeypatch.setattr(audio_runner, "get_job_manager", lambda: manager)
