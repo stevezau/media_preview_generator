@@ -155,8 +155,33 @@ class TestGetOrCreateFlaskSecret:
         assert mode == 0o600
 
 
+@pytest.fixture()
+def shared_job_manager_dir(tmp_path, monkeypatch):
+    """A job manager of the test's own, in a tmp config dir."""
+    import media_preview_generator.web.jobs as jobs_mod
+
+    config_dir = str(tmp_path / "jobs")
+    os.makedirs(config_dir, exist_ok=True)
+    monkeypatch.setenv("CONFIG_DIR", config_dir)
+    monkeypatch.setattr(jobs_mod, "_job_manager", None)
+    jobs_mod.get_job_manager(config_dir=config_dir)
+    return config_dir
+
+
 class TestRunScheduledJob:
     """Test module-level scheduled job callback."""
+
+    def test_a_scheduled_job_that_cannot_start_is_failed(self, shared_job_manager_dir):
+        from media_preview_generator.web.jobs import JobStatus, get_job_manager
+
+        with patch(
+            "media_preview_generator.web.routes._start_job_async", side_effect=RuntimeError("can't start new thread")
+        ):
+            run_scheduled_job(library_name="Movies")
+
+        (job,) = get_job_manager(config_dir=shared_job_manager_dir).get_all_jobs()
+        assert job.status == JobStatus.FAILED
+        assert "can't start new thread" in job.error
 
     @patch("media_preview_generator.web.routes._start_job_async")
     def test_creates_and_starts_job(self, mock_start, tmp_path):

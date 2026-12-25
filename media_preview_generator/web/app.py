@@ -65,8 +65,8 @@ def run_scheduled_job(
         parent_schedule_id: The schedule that spawned this job, so its stop time can pause the job and its next start
             tick can resume it.
     """
+    from .job_start import start_new_job
     from .jobs import PRIORITY_NORMAL
-    from .routes import _start_job_async
     from .routes.api_jobs import _infer_server_from_library_ids, _resolve_server_context
 
     job_config = dict(config or {})
@@ -101,7 +101,7 @@ def run_scheduled_job(
         server_type=server_type,
         parent_schedule_id=parent_schedule_id or "",
     )
-    _start_job_async(job.id, job_config)
+    start_new_job(job.id, job_config)
 
 
 def get_cors_origins() -> tuple[str | list[str], bool]:

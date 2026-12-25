@@ -304,7 +304,7 @@ def test_custom_webhook_single_file_path(mock_schedule, client):
     assert data["success"] is True
     assert "1 file" in data["message"]
     mock_schedule.assert_called_once_with(
-        "custom", "Movie.mkv", os.path.normpath("/media/movies/Movie (2024)/Movie.mkv")
+        "custom", "Movie.mkv", os.path.normpath("/media/movies/Movie (2024)/Movie.mkv"), early_scan=False
     )
 
 
@@ -348,7 +348,9 @@ def test_custom_webhook_with_title(mock_schedule, client):
     }
     resp = client.post("/api/webhooks/custom", json=payload, headers=_auth_headers())
     assert resp.status_code == 202
-    mock_schedule.assert_called_once_with("custom", "My Show S01E01", os.path.normpath("/tv/Show/S01E01.mkv"))
+    mock_schedule.assert_called_once_with(
+        "custom", "My Show S01E01", os.path.normpath("/tv/Show/S01E01.mkv"), early_scan=False
+    )
 
 
 @patch("media_preview_generator.web.webhooks._schedule_webhook_job")
@@ -796,38 +798,6 @@ def test_execute_webhook_job_single_file_uses_title_for_library_display(
 @patch("media_preview_generator.web.webhooks.get_job_manager")
 @patch("media_preview_generator.web.webhooks.threading.Timer")
 @patch("media_preview_generator.web.routes._start_job_async")
-def test_execute_webhook_job_uses_selected_libraries(
-    mock_start_job,
-    mock_timer_cls,
-    mock_job_mgr,
-    mock_settings_mgr,
-):
-    """Webhook jobs should pass selected library IDs from settings."""
-    from media_preview_generator.web import webhooks as wh
-
-    mock_timer = MagicMock()
-    mock_timer.daemon = True
-    mock_timer_cls.return_value = mock_timer
-
-    mock_job = MagicMock()
-    mock_job.id = "test-job-id"
-    mock_job_mgr.return_value.create_job.return_value = mock_job
-
-    mock_settings = MagicMock(processing_paused=False)
-    mock_settings.get.side_effect = lambda key, default=None: ["1", "2"] if key == "selected_libraries" else default
-    mock_settings_mgr.return_value = mock_settings
-
-    wh._schedule_webhook_job("radarr", "Movie A", "/movies/A.mkv")
-    wh._execute_webhook_job(wh._debounce_key("radarr"))
-
-    config_overrides = mock_start_job.call_args[0][1]
-    assert config_overrides["selected_libraries"] == ["1", "2"]
-
-
-@patch("media_preview_generator.web.webhooks.get_settings_manager")
-@patch("media_preview_generator.web.webhooks.get_job_manager")
-@patch("media_preview_generator.web.webhooks.threading.Timer")
-@patch("media_preview_generator.web.routes._start_job_async")
 def test_execute_webhook_job_includes_retry_settings(mock_start_job, mock_timer_cls, mock_job_mgr, mock_settings_mgr):
     """Webhook job config_overrides include webhook_retry_count and webhook_retry_delay from settings."""
     from media_preview_generator.web import webhooks as wh
@@ -961,7 +931,7 @@ def test_schedule_webhook_job_dedupes_within_ttl(mock_timer_cls, mock_settings_m
     normalized_path = os.path.normpath("/tv/Show/S01E01.mkv").replace("\\", "/")
     now_ts = datetime.now(UTC).timestamp()
     with wh._pending_lock:
-        wh._recent_dispatches[("sonarr", "", normalized_path)] = now_ts
+        wh._recent_dispatches[("sonarr", "", normalized_path, "")] = now_ts
 
     result = wh._schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv")
 
@@ -989,7 +959,7 @@ def test_schedule_webhook_job_allows_dispatch_after_ttl(mock_timer_cls, mock_set
     normalized_path = os.path.normpath("/tv/Show/S01E01.mkv").replace("\\", "/")
     stale_ts = datetime.now(UTC).timestamp() - wh._RECENT_DISPATCH_TTL_SECONDS - 5
     with wh._pending_lock:
-        wh._recent_dispatches[("sonarr", "", normalized_path)] = stale_ts
+        wh._recent_dispatches[("sonarr", "", normalized_path, "")] = stale_ts
 
     result = wh._schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv")
 
@@ -1001,7 +971,7 @@ def test_schedule_webhook_job_allows_dispatch_after_ttl(mock_timer_cls, mock_set
     # before, the entry was only written by _execute_webhook_job after
     # the debounce expired. The key now stays present, but with a
     # fresh timestamp instead of the seeded stale one.
-    fresh_ts = wh._recent_dispatches.get(("sonarr", "", normalized_path))
+    fresh_ts = wh._recent_dispatches.get(("sonarr", "", normalized_path, ""))
     assert fresh_ts is not None
     assert fresh_ts > stale_ts
 
@@ -1020,7 +990,7 @@ def test_schedule_webhook_job_dedup_is_per_source(mock_timer_cls, mock_settings_
     normalized_path = os.path.normpath("/tv/Show/S01E01.mkv").replace("\\", "/")
     now_ts = datetime.now(UTC).timestamp()
     with wh._pending_lock:
-        wh._recent_dispatches[("plex", "", normalized_path)] = now_ts
+        wh._recent_dispatches[("plex", "", normalized_path, "")] = now_ts
 
     result = wh._schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv")
 
@@ -1054,8 +1024,8 @@ def test_execute_webhook_job_records_dispatch_before_start(
 
     normalized_e1 = os.path.normpath("/tv/Show/S01E01.mkv").replace("\\", "/")
     normalized_e2 = os.path.normpath("/tv/Show/S01E02.mkv").replace("\\", "/")
-    assert ("sonarr", "", normalized_e1) in wh._recent_dispatches
-    assert ("sonarr", "", normalized_e2) in wh._recent_dispatches
+    assert ("sonarr", "", normalized_e1, "") in wh._recent_dispatches
+    assert ("sonarr", "", normalized_e2, "") in wh._recent_dispatches
     mock_start_job.assert_called_once()
 
 
@@ -1074,7 +1044,7 @@ def test_schedule_webhook_job_per_server_dedup_is_independent(mock_timer_cls, mo
     now_ts = datetime.now(UTC).timestamp()
     with wh._pending_lock:
         # Plex server "p1" already dispatched this path recently...
-        wh._recent_dispatches[("sonarr", "p1", normalized_path)] = now_ts
+        wh._recent_dispatches[("sonarr", "p1", normalized_path, "")] = now_ts
 
     # ...the same path coming in for Emby server "e1" should NOT be deduped.
     result = wh._schedule_webhook_job("sonarr", "Show", "/tv/Show/S01E01.mkv", server_id="e1")
@@ -2084,7 +2054,11 @@ class TestSonarrImportComplete:
 
         assert resp.status_code == 202
         mock_schedule.assert_called_once_with(
-            "sonarr", "Accused: Guilty or Innocent? S04E01, S04E02", _sonarr_episode_file(2)["path"], early_scan=False
+            "sonarr",
+            "Accused: Guilty or Innocent? S04E01, S04E02",
+            _sonarr_episode_file(2)["path"],
+            early_scan=False,
+            file_id=str(_sonarr_episode_file(2)["id"]),
         )
 
     def test_import_complete_forwards_the_server_pin(self, client):
@@ -2095,7 +2069,11 @@ class TestSonarrImportComplete:
                 headers=_auth_headers(),
             )
 
-        assert mock_schedule.call_args.kwargs == {"server_id": "plex-b", "early_scan": False}
+        assert mock_schedule.call_args.kwargs == {
+            "server_id": "plex-b",
+            "early_scan": False,
+            "file_id": str(_sonarr_episode_file(2)["id"]),
+        }
 
     @staticmethod
     def _age_webhook_memory(seconds: float) -> None:
@@ -2155,9 +2133,9 @@ class TestSonarrImportComplete:
 
         assert resp.status_code == 202
         job_id = wh._pending_batches[wh._debounce_key("sonarr", "plex-a")]["job_id"]
+        # One call, so one thread, with a path per folder. "plex-a" isn't configured: refresh whoever owns them.
         assert [c.args for c in kick.call_args_list] == [
-            (_sonarr_episode_file(1)["path"], "plex-a", job_id),
-            (season5["path"], "plex-a", job_id),
+            (_sonarr_episode_file(1)["path"], None, job_id, season5["path"])
         ]
 
     def test_already_queued_check_is_per_server(self, client):

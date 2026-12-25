@@ -233,6 +233,33 @@ class TestResolverAcceptsServerIdArg:
         assert mock_derive.call_args.kwargs.get("server_id") is None
 
 
+class TestLookupConnectsAsTheSendingServer:
+    """The ratingKey lookup uses every connection setting of the server it asks, not only its URL and token."""
+
+    def test_verify_ssl_and_timeout_are_the_sending_servers(self, app, two_plex_servers):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+        from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
+
+        two_plex_servers[0].update(verify_ssl=True, timeout=60)
+        two_plex_servers[1].update(verify_ssl=False, timeout=7)
+        get_settings_manager().set("media_servers", two_plex_servers)
+        config = MagicMock(plex_verify_ssl=True, plex_timeout=60)
+
+        with (
+            patch("media_preview_generator.config.load_config", return_value=config),
+            patch("media_preview_generator.plex_client.plex_server") as connect,
+        ):
+            _resolve_plex_paths_from_rating_key("777", server_id="plex-b")
+
+        used = connect.call_args.args[0]
+        assert (used.plex_url, used.plex_token, used.plex_verify_ssl, used.plex_timeout) == (
+            "http://plex-b:32400",
+            "tok-b",
+            False,
+            7,
+        )
+
+
 class TestPlexWebhookRoutesToOriginatingServer:
     """Integration: a ``library.new`` POST carrying ``Server.uuid=mid-b``
     must trigger a ratingKey lookup against Plex-B, not Plex-A."""

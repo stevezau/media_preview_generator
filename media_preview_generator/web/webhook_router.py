@@ -3,7 +3,8 @@
 Single inbound URL — ``POST /api/webhooks/incoming`` — handles every
 source. The router classifies the payload by shape and (for vendor
 webhooks) by the server identifier embedded in every vendor's payload,
-then dispatches to :func:`process_canonical_path` for fan-out.
+then creates a job for the files; the job's run fans out to every owning
+server.
 
 Detection cascade:
 
@@ -50,13 +51,16 @@ from ..servers.ownership import apply_path_mappings
 from .routes._helpers import _param_to_bool
 from .settings_manager import get_settings_manager
 from .webhooks import (
+    ArrEvent,
     ServerLabels,
     _add_history_entry,
     _authenticate_webhook,
     _new_import_paths,
     _normalise_path,
+    _plex_payload_field,
     _read_radarr_event,
     _read_sonarr_event,
+    _remember_queued_import_files,
     _resolve_plex_files_from_rating_key,
     _sent_by_another_plex,
     _validate_webhook_delay,
@@ -94,8 +98,11 @@ def _classify_payload(req) -> tuple[str, dict[str, Any] | None, str]:
     the router walks; ``error_message`` is non-empty only when parsing
     failed.
     """
-    # Plex sends multipart form data with a JSON ``payload`` field.
-    plex_payload = req.form.get("payload") if req.form else None
+    # Plex sends multipart form data with a JSON ``payload`` part.
+    try:
+        plex_payload = _plex_payload_field(req)
+    except OSError as exc:
+        return "plex", None, f"could not read the Plex payload part: {exc}"
     if plex_payload:
         try:
             data = json.loads(plex_payload)
@@ -281,6 +288,8 @@ class _Resolution:
             history and the log: every Play in Plex would fill them.
         title: The title the payload names, for the job.
         deleted_paths: Files an upgrade replaced.
+        file_ids: The *arr's file id of each file that has one.
+        arr_event: The Sonarr or Radarr event the files came from.
         one_job: Whether all files go into one job (a whole show or season) rather than one each.
         noun: What the files are to each other, for the answer to several jobs.
     """
@@ -291,6 +300,8 @@ class _Resolution:
     relevant: bool = True
     title: str | None = None
     deleted_paths: list[str] = field(default_factory=list)
+    file_ids: dict[str, str] = field(default_factory=dict)
+    arr_event: ArrEvent | None = None
     one_job: bool = False
     noun: str = "version"
 
@@ -312,6 +323,8 @@ def _resolve_arr_payload(kind: str, payload: dict[str, Any], pin: str | None) ->
         files=[(path, {}) for path in paths],
         title=event.title if event.titled else None,
         deleted_paths=[] if event.import_complete else event.deleted_paths,
+        file_ids=event.file_ids,
+        arr_event=event,
         noun="file",
     )
 
@@ -329,7 +342,7 @@ def _resolve_to_canonical_paths(
     Usually one file. A native Plex/Jellyfin webhook that carries only an
     item id for a **multi-version** item gives one entry per version
     (each with that version's path + per-version item id) so every version
-    gets a preview — the webhook analog of the #268 scan fix. A Plex show or
+    gets a preview — as a library scan does. A Plex show or
     season gives one entry per episode file, for a single job.
 
     The item ids are forwarded to :func:`process_canonical_path` so
@@ -542,13 +555,16 @@ def _handle_delivery(
         len(resolution.files),
         [path for path, _ in resolution.files],
     )
-    return _dispatch_resolved(
+    response = _dispatch_resolved(
         resolution,
         kind=kind,
         server_id_filter=pin,
         regenerate=_extract_regenerate_flag(payload),
         delay=g.webhook_delay,
     )
+    if resolution.arr_event is not None:
+        _remember_queued_import_files(kind, pin, resolution.arr_event)
+    return response
 
 
 @webhooks_bp.route("/incoming", methods=["POST"])
@@ -559,8 +575,8 @@ def webhook_incoming():
 
     Single URL accepts payloads from Plex, Emby, Jellyfin, Sonarr,
     Radarr, and any custom integration that posts ``{"path": "..."}``.
-    The router resolves the payload to a canonical local path and calls
-    :func:`process_canonical_path` to fan out to every owning server.
+    The router resolves the payload to local paths and creates a job, which
+    fans out to every owning server.
 
     Auth: same shared-secret token semantics as the existing
     Sonarr/Radarr webhooks (token in ``Authorization`` header or
@@ -615,7 +631,7 @@ def webhook_per_server(server_id: str):
        hint in the payload during resolution.
     2. **Dispatch pinning:** when the user explicitly POSTs to this URL
        they're saying "this webhook is for *this* server". We forward
-       ``server_id`` as a ``server_id_filter`` to ``process_canonical_path``
+       ``server_id`` as the job's ``server_id_filter``
        so previews are generated only for that server, even if a sibling
        server in the registry also owns the canonical path. Without
        this, the same Plex webhook on a Plex+Jellyfin install would
@@ -700,6 +716,7 @@ def _dispatch_resolved(
         "delay": delay,
         "title": resolution.title,
         "deleted_paths": resolution.deleted_paths,
+        "file_ids": resolution.file_ids,
     }
     if resolution.one_job or len(resolution.files) == 1:
         (canonical, hints), *others = resolution.files
@@ -736,6 +753,7 @@ def _create_webhook_job(
     title: str | None = None,
     deleted_paths: list[str] | None = None,
     extra_files: list[tuple[str, dict[str, str]]] | None = None,
+    file_ids: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Create one webhook Job and return a result dict (no Flask response).
 
@@ -756,6 +774,7 @@ def _create_webhook_job(
         title=title,
         deleted_paths=deleted_paths,
         extra_files=extra_files,
+        file_ids=file_ids,
     )
     if job_id is None:
         return {
