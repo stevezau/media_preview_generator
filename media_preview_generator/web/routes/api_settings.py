@@ -15,7 +15,7 @@ from flask import jsonify, request, send_file
 from loguru import logger
 
 from ...config import MAX_CPU_THREADS, VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
-from ...config.validation import MAX_GPU_THREADS
+from ...config.validation import MAX_GPU_THREADS, plex_folder_layout
 from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
@@ -1156,22 +1156,21 @@ class _PlexFolder:
 
 
 def _inspect_plex_folder(folder: str) -> _PlexFolder:
-    """Look for Media, Media/localhost and its hash folders, for both Plex config folder checks."""
-    localhost = os.path.join(folder, "Media", "localhost")
-    if not os.path.exists(os.path.join(folder, "Media")):
-        return _PlexFolder(missing="Media")
-    if not os.path.exists(localhost):
-        return _PlexFolder(missing="Media/localhost")
+    """What both Plex config folder checks on the settings pages report, from the job-start check's look-up."""
     try:
-        names = os.listdir(localhost)
+        layout = plex_folder_layout(folder)
     except OSError:
         logger.warning(
             "Could not list {}, so the Plex config folder's structure is unverified. Check PUID and PGID.",
-            localhost,
+            os.path.join(folder, "Media", "localhost"),
             exc_info=True,
         )
         return _PlexFolder()
-    return _PlexFolder(shard_count=sum(1 for name in names if len(name) == 1 and name in "0123456789abcdef"))
+    if not layout.media:
+        return _PlexFolder(missing="Media")
+    if not layout.localhost:
+        return _PlexFolder(missing="Media/localhost")
+    return _PlexFolder(shard_count=layout.hash_folders)
 
 
 @api.route("/settings/validate-plex-config-folder", methods=["POST"])

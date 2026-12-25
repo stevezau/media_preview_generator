@@ -2222,7 +2222,7 @@ What an upgrade can redo ([After an upgrade, will files be redone?](faq.md#after
 |---|---|---|
 | PUT | `/api/settings/log-level` | Change the log level while running: `{"log_level": "DEBUG"\|"INFO"\|...}`. |
 | POST | `/api/settings/validate-local-path` | Check a mount or volume path before saving (exists and readable). |
-| POST | `/api/settings/validate-plex-config-folder` | Check a Plex config folder (looks for `Media/localhost`). Body `{"path": "..."}`. |
+| POST | `/api/settings/validate-plex-config-folder` | Check a Plex config folder (looks for `Media` and `Media/localhost`). Body `{"path": "..."}`. |
 | POST | `/api/settings/validate-jellyfin-config-folder` | Check a Jellyfin config folder. Body `{"path": "..."}`. |
 | GET | `/api/settings/backups` | List the backups of each config file (`settings.json`, `schedules.json`, `webhook_history.json`, `setup_state.json`), and whether a restored Intro & Credits database waits for a restart (`markers_restore_pending`). |
 | POST | `/api/settings/backups/restore` | Restore a backup of one config file. Body `{"file": "settings.json", "backup": "<filename from the list>"}`. Without `backup` the newest is restored. The current file is backed up first. A backup that can't be read, or one a newer version saved, is refused with `409` and nothing changes. |
