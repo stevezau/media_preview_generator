@@ -214,6 +214,37 @@ class TestRunning:
         )
         assert api.resets == [(DELETE, {"path": fx.EPISODE})]
 
+    @pytest.mark.parametrize(
+        ("entry", "key", "answer", "level"),
+        [
+            (
+                "#inspResetRemove-plex-1",
+                "remove_markers",
+                (202, {"results": [{"server_name": "Plex", "removed": [], "message": "Nothing to remove."}]}),
+                "warning",
+            ),
+            (
+                "#inspResetDelete",
+                "delete_preview",
+                (200, {"results": [{"server_name": "Plex", "status": "failed", "message": "Couldn't delete it."}]}),
+                "danger",
+            ),
+        ],
+        ids=["nothing-removed", "delete-failed"],
+    )
+    def test_a_reset_that_did_nothing_is_not_reported_as_success(
+        self, authed_page: Page, app_url: str, entry: str, key: str, answer: tuple[int, dict], level: str
+    ) -> None:
+        api = fx.install(authed_page, _plex_own_episode())
+        api.answers[key] = answer
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+        _open_menu(authed_page)
+        authed_page.locator(entry).click()
+        accept_app_confirm(authed_page)
+
+        expect(authed_page.locator("#toastBody")).to_have_text(answer[1]["results"][0]["message"])
+        expect(authed_page.locator("#toastNotification")).to_have_attribute("data-type", level)
+
     def test_a_refusal_is_a_failure_toast_and_the_menu_works_again(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page, _plex_own_episode())
         api.answers["forget"] = (409, {"error": "A job is working on this file. Try again when it finishes."})

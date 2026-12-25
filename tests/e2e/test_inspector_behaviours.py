@@ -19,7 +19,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from . import _inspector_fixtures as fx
-from ._helpers import _SOCKET_STUB, _emit, wait_until
+from ._helpers import _SOCKET_STUB, _emit, settle, wait_until
 
 
 def _no_preview(file: dict) -> dict:
@@ -738,7 +738,7 @@ class TestHeaderActions:
         url = "/api/jobs/manual" if key == "manual" else "/api/markers/item/redetect"
         with authed_page.expect_response(lambda r: r.url.endswith(url)):
             api.release_writes()
-        authed_page.wait_for_timeout(300)
+        settle(authed_page)
         expect(authed_page.locator("#inspJobBanner")).to_be_hidden(timeout=1000)
 
 
@@ -811,6 +811,19 @@ class TestJobsSocket:
             expect(authed_page.locator("#inspJobBanner")).to_be_hidden()
         assert api.item_requests == [fx.EPISODE, fx.EPISODE]
         expect(authed_page.locator("#inspJobBanner")).to_be_hidden()
+
+    def test_a_job_ending_in_the_season_view_reads_the_season_again(self, authed_page: Page, app_url: str) -> None:
+        api = self._running_job_api()
+        authed_page.add_init_script(_SOCKET_STUB)
+        fx.install(authed_page, api)
+        fx.open_file(authed_page, app_url, fx.EPISODE, view="season")
+        expect(authed_page.locator("#inspSeason .insp-season-title")).to_be_visible()
+        assert len(api.season_requests) == 1
+        api.files[fx.EPISODE]["job"] = None
+
+        _emit(authed_page, "job_completed", {"id": "job-9", "kind": "intro_credits", "status": "completed"})
+
+        wait_until(authed_page, lambda: len(api.season_requests) == 2)
 
     def test_a_job_ending_while_adjusting_does_not_read_the_file_again(self, authed_page: Page, app_url: str) -> None:
         api = self._running_job_api()
@@ -924,7 +937,7 @@ class TestReadFailures:
             lambda r: "/api/inspector/file?" in r.url and parse_qs(urlparse(r.url).query).get("path") == [fx.FILM]
         ):
             api.release_path(fx.FILM)
-        authed_page.wait_for_timeout(300)
+        settle(authed_page)
         expect(authed_page.locator("#inspTitle")).to_have_text("Blood Legacy")
         expect(authed_page.locator("#inspPath")).to_have_text(fx.EPISODE)
         expect(found).to_have_text("Intro 2:45-2:59")
@@ -1564,18 +1577,28 @@ class TestSeasonExtras:
         assert api.season_publishes == [{"path": fx.EPISODE}]
 
 
+_LARGE_JOB = {
+    "id": "large-audio",
+    "kind": "loudness",
+    "status": "pending",
+    "library_name": "Whole library",
+    "config": {"file_paths": [], "file_paths_ref": "input.json", "file_paths_count": 1001},
+}
+
+
+def _emit_large_job_start_and_updates(page: Page) -> None:
+    for _ in range(10):
+        _emit(page, "job_updated", _LARGE_JOB)
+    _emit(page, "job_started", _LARGE_JOB)
+    fx.let_debounce_pass(page)
+
+
 @pytest.mark.e2e
-def test_compact_job_creation_refreshes_membership_once_without_per_file_reads(authed_page, app_url):
+def test_a_large_job_holding_this_file_shows_the_banner_until_it_ends(authed_page, app_url):
     file, item = fx.checked_episode()
     api = fx.api_with((file, item))
     TestJobsSocket._open_with_socket(authed_page, app_url, api)
-    payload = {
-        "id": "large-audio",
-        "kind": "loudness",
-        "status": "pending",
-        "library_name": "Whole library",
-        "config": {"file_paths": [], "file_paths_ref": "input.json", "file_paths_count": 1001},
-    }
+    authed_page.clock.install()
     api.files[fx.EPISODE]["job"] = {
         "id": "large-audio",
         "kind": "loudness",
@@ -1583,15 +1606,32 @@ def test_compact_job_creation_refreshes_membership_once_without_per_file_reads(a
         "name": "Whole library",
         "percent": 0,
     }
-    with authed_page.expect_response(lambda response: "/api/inspector/file?" in response.url):
-        _emit(authed_page, "job_created", payload)
+    _emit(authed_page, "job_created", _LARGE_JOB)
+    fx.let_debounce_pass(authed_page)
     expect(authed_page.locator("#inspJobBanner")).to_contain_text("Whole library")
-    for _ in range(10):
-        _emit(authed_page, "job_updated", payload)
-    _emit(authed_page, "job_started", payload)
-    authed_page.wait_for_timeout(300)
+    _emit_large_job_start_and_updates(authed_page)
     assert api.item_requests == [fx.EPISODE, fx.EPISODE]
+
     api.files[fx.EPISODE]["job"] = None
-    with authed_page.expect_response(lambda response: "/api/inspector/file?" in response.url):
-        _emit(authed_page, "job_completed", {**payload, "status": "completed"})
+    _emit(authed_page, "job_completed", {**_LARGE_JOB, "status": "completed"})
+    fx.let_debounce_pass(authed_page)
+    expect(authed_page.locator("#inspJobBanner")).to_be_hidden()
+    assert api.item_requests == [fx.EPISODE] * 3
+
+
+@pytest.mark.e2e
+def test_a_large_job_without_this_file_reads_it_once_when_it_starts_and_once_when_it_ends(authed_page, app_url):
+    file, item = fx.checked_episode()
+    api = fx.api_with((file, item))
+    TestJobsSocket._open_with_socket(authed_page, app_url, api)
+    authed_page.clock.install()
+    _emit(authed_page, "job_created", _LARGE_JOB)
+    fx.let_debounce_pass(authed_page)
+    assert api.item_requests == [fx.EPISODE] * 2
+    _emit_large_job_start_and_updates(authed_page)
+    assert api.item_requests == [fx.EPISODE] * 2
+
+    _emit(authed_page, "job_completed", {**_LARGE_JOB, "status": "completed"})
+    fx.let_debounce_pass(authed_page)
+    assert api.item_requests == [fx.EPISODE] * 3
     expect(authed_page.locator("#inspJobBanner")).to_be_hidden()

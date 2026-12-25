@@ -169,6 +169,41 @@ class TestLock:
         ]
         expect(authed_page.locator("#toastBody")).to_contain_text("has them now.")
 
+    def test_a_refused_lock_says_why_and_can_be_tried_again(self, authed_page: Page, app_url: str) -> None:
+        api = fx.install(authed_page)
+        api.answers["save"] = (409, {"error": "The file changed on disk since this page read it"})
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspLock").click()
+        authed_page.locator("#inspLockConfirm").click()
+
+        expect(authed_page.locator("#toastTitle")).to_have_text("Couldn't lock these times")
+        expect(authed_page.locator("#toastBody")).to_have_text("The file changed on disk since this page read it")
+        expect(authed_page.locator("#inspLock")).to_have_text("Lock")
+        expect(authed_page.locator("#inspLock")).to_be_enabled()
+
+    def test_lock_sends_every_credits_section(self, authed_page: Page, app_url: str) -> None:
+        file, item = fx.checked_episode()
+        item["decisions"]["credits"]["markers"] = [
+            fx.marker("credits", 1_499_000, 1_540_000, ["chapters"]),
+            fx.marker("credits", 1_560_000, fx.EPISODE_MS, ["credits_text"]),
+        ]
+        api = fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspLock").click()
+        with authed_page.expect_response(fx.is_save):
+            authed_page.locator("#inspLockConfirm").click()
+
+        assert api.saves == [
+            {
+                "path": fx.EPISODE,
+                "markers": [
+                    {"type": "intro", "start_ms": 165_000, "end_ms": 179_000},
+                    {"type": "credits", "start_ms": 1_499_000, "end_ms": 1_540_000},
+                    {"type": "credits", "start_ms": 1_560_000, "end_ms": None},
+                ],
+            }
+        ]
+
     def test_leave_them_sends_nothing(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
         fx.open_file(authed_page, app_url, fx.EPISODE)
@@ -230,11 +265,14 @@ class TestLock:
         assert api.unlocks == [{"path": fx.EPISODE, "types": ["credits"]}]
         assert api.saves == []
 
-    def test_lock_and_adjust_wait_while_adjusting(self, authed_page: Page, app_url: str) -> None:
+    def test_lock_adjust_and_reset_wait_while_adjusting(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
         fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.get_by_role("button", name="Adjust", exact=True).click()
         expect(authed_page.locator("#inspLock")).to_be_disabled()
+        expect(authed_page.locator("#inspAdjust")).to_have_text("Adjusting…")
+        expect(authed_page.locator("#inspAdjust")).to_be_disabled()
+        expect(authed_page.locator("#inspReset")).to_be_disabled()
 
     def test_a_file_with_nothing_decided_has_no_lock(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)

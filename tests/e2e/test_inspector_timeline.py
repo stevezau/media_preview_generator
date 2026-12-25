@@ -59,6 +59,18 @@ def _lane(page: Page, key: str):
 
 @pytest.mark.e2e
 class TestCheckedFilm:
+    def test_arrow_keys_on_the_strip_move_one_frame(self, authed_page: Page, app_url: str) -> None:
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
+        _open(authed_page, app_url, fx.FILM)
+        # The Plex preview has a frame every 2 s.
+        start = _seconds(authed_page.locator("#inspNow").inner_text())
+        authed_page.locator("#inspStrip").focus()
+
+        authed_page.keyboard.press("ArrowRight")
+        _wait_now_near(authed_page, start + 2, tolerance=0)
+        authed_page.keyboard.press("ArrowLeft")
+        _wait_now_near(authed_page, start, tolerance=0)
+
     def test_tiles_strip_rows_and_readout(self, authed_page: Page, app_url: str) -> None:
         errors: list[str] = []
         authed_page.on("pageerror", lambda e: errors.append(str(e)))
