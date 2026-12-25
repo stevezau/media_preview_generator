@@ -22,6 +22,7 @@ from typing import Any
 
 from loguru import logger
 
+from ..config.limits import DEFAULT_SERVER_TIMEOUT
 from ..utils import parse_bool
 from .base import Library, MediaServer, ServerConfig, ServerType
 from .ownership import OwnershipMatch, find_owning_servers
@@ -90,15 +91,18 @@ def server_config_from_dict(data: dict[str, Any]) -> ServerConfig:
     identity_raw = data.get("server_identity")
     server_identity = str(identity_raw) if identity_raw else None
     try:
-        timeout = int(data.get("timeout") or 30)
+        timeout = int(data.get("timeout") or DEFAULT_SERVER_TIMEOUT)
         if timeout < 1:
             # requests refuses a timeout of zero or less, so every request to the server would fail.
             raise ValueError(timeout)
     except (TypeError, ValueError):
         logger.warning(
-            "Media server {!r} has an invalid timeout {!r}; using 30s.", data.get("name"), data.get("timeout")
+            "Media server {!r} has an invalid timeout {!r}; using {}s.",
+            data.get("name"),
+            data.get("timeout"),
+            DEFAULT_SERVER_TIMEOUT,
         )
-        timeout = 30
+        timeout = DEFAULT_SERVER_TIMEOUT
 
     return ServerConfig(
         id=str(data.get("id") or ""),

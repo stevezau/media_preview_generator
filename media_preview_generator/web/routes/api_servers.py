@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from flask import jsonify, request
 from loguru import logger
 
+from ...config.limits import DEFAULT_SERVER_TIMEOUT
 from ...markers.settings import chosen_node_error, mask_server
 from ...servers import (
     ServerConfig,
@@ -540,7 +541,7 @@ def _connection_flags(data: dict, base: dict) -> tuple[bool, bool, int]:
     if posted == "":
         posted = None
     try:
-        timeout = int(posted if posted is not None else base.get("timeout") or 30)
+        timeout = int(posted if posted is not None else base.get("timeout") or DEFAULT_SERVER_TIMEOUT)
     except (TypeError, ValueError, OverflowError):
         raise InvalidPayload("timeout must be a whole number of seconds") from None
     if posted is not None and (isinstance(posted, bool) or timeout < 1):

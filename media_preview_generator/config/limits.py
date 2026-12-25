@@ -7,6 +7,9 @@ from ..worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
 MAX_CPU_THREADS = MAX_CPU_WORKERS
 MAX_GPU_THREADS = MAX_GPU_WORKERS
 
+# Seconds a media server's requests wait when its entry holds no timeout of its own: every new server starts with it.
+DEFAULT_SERVER_TIMEOUT = 30
+
 # The limits of every whole-number setting. A save is refused outside them, seeding clamps into them, and a stored
 # value outside them is shown and read inside them (or, for those ``load_config`` checks, stops jobs from starting).
 SETTING_INT_RANGES: dict[str, tuple[int, int]] = {

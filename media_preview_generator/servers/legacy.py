@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from ..config.limits import DEFAULT_SERVER_TIMEOUT
 from ..setting_values import int_setting, list_setting, text_setting
 
 
@@ -58,7 +59,7 @@ def legacy_plex_to_media_server(sm: Any, *, id_override: str | None = None) -> d
         "url": plex_url,
         "auth": auth,
         "verify_ssl": bool(sm.get("plex_verify_ssl", True)),
-        "timeout": int_setting(sm.get("plex_timeout") or 60, 60),
+        "timeout": int_setting(sm.get("plex_timeout") or DEFAULT_SERVER_TIMEOUT, DEFAULT_SERVER_TIMEOUT),
         "libraries": libraries,
         "path_mappings": list_setting(sm.get("path_mappings")),
         "output": {

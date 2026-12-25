@@ -27,6 +27,7 @@ import requests
 import urllib3
 from loguru import logger
 
+from ..config.limits import DEFAULT_SERVER_TIMEOUT
 from ..markers.external_ids import ORDER_UNKNOWN, is_season_folder
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..search import SearchQuery
@@ -252,7 +253,7 @@ class EmbyApiClient(MediaServer):
         verify = bool(self._config.verify_ssl)
         if not verify:
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        effective_timeout = int(timeout) if timeout is not None else int(self._config.timeout or 30)
+        effective_timeout = int(timeout) if timeout is not None else int(self._config.timeout or DEFAULT_SERVER_TIMEOUT)
         return self._get_session().request(
             method,
             url,
@@ -285,7 +286,9 @@ class EmbyApiClient(MediaServer):
         Raises:
             requests.RequestException: The request failed.
         """
-        return self._request("GET", path, timeout=min(_PROBE_TIMEOUT_S, int(self._config.timeout or 30)))
+        return self._request(
+            "GET", path, timeout=min(_PROBE_TIMEOUT_S, int(self._config.timeout or DEFAULT_SERVER_TIMEOUT))
+        )
 
     # ------------------------------------------------ Public query helpers
     def query_items(self, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -322,7 +325,9 @@ class EmbyApiClient(MediaServer):
         except requests.exceptions.Timeout:
             return ConnectionResult(
                 ok=False,
-                message=timed_out_message(self.vendor_name, self._config.url, int(self._config.timeout or 30)),
+                message=timed_out_message(
+                    self.vendor_name, self._config.url, int(self._config.timeout or DEFAULT_SERVER_TIMEOUT)
+                ),
             )
         except requests.exceptions.ConnectionError as exc:
             return ConnectionResult(

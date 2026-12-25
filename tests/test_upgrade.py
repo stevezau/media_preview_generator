@@ -1198,6 +1198,18 @@ class TestMigrateToV7:
         assert plex["output"]["webhook_public_url"] == "https://previews.example.com"
         assert sm.get("plex_webhook_enabled") is None and sm.get("plex_webhook_public_url") is None
 
+    @pytest.mark.parametrize(("saved", "timeout"), [({}, 30), ({"plex_timeout": 90}, 90)], ids=["none", "saved"])
+    def test_the_plex_server_keeps_a_saved_timeout_and_otherwise_gets_the_default(
+        self, settings_manager, saved, timeout
+    ):
+        from media_preview_generator.upgrade import _migrate_to_v7
+
+        settings_manager.apply_changes(updates={"plex_url": "http://p:32400", "plex_token": "t", **saved})
+
+        _migrate_to_v7(settings_manager)
+
+        assert [s["timeout"] for s in settings_manager.get("media_servers")] == [timeout]
+
     def test_a_plex_server_id_given_to_the_migrations_is_the_one_v7_gives_the_plex_server(self, tmp_path):
         """A restore passes the live Plex server's id, so a restored 3.x file's server keeps the id it has."""
         from media_preview_generator.upgrade import run_migrations

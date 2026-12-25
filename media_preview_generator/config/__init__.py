@@ -13,8 +13,8 @@ from typing import Any
 from loguru import logger
 
 from ..utils import get_config_dir, is_docker_environment, parse_bool
+from .limits import DEFAULT_SERVER_TIMEOUT, VALID_LOG_LEVELS
 from .limits import MAX_CPU_THREADS as MAX_CPU_THREADS
-from .limits import VALID_LOG_LEVELS
 from .paths import (  # noqa: F401
     detect_unhealthy_media_mounts,
     expand_path_mapping_candidates,
@@ -285,7 +285,7 @@ def show_docker_help():
     logger.info("  PLEX_URL                    Plex server URL (e.g., http://localhost:32400)")
     logger.info("  PLEX_TOKEN                  Plex authentication token")
     logger.info("  PLEX_CONFIG_FOLDER          Path to Plex config folder")
-    logger.info("  PLEX_TIMEOUT                Plex API timeout in seconds (default: 60)")
+    logger.info("  PLEX_TIMEOUT                Plex API timeout in seconds (default: {})", DEFAULT_SERVER_TIMEOUT)
     logger.info("  PLEX_LIBRARIES              Comma-separated library names")
     logger.info("  LOG_LEVEL                   Logging level: DEBUG, INFO, WARNING, ERROR")
     logger.info("")
@@ -505,7 +505,7 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
 
     plex_url = get_value("plex_url", "")
     plex_token = get_value("plex_token", "")
-    plex_timeout = get_value("plex_timeout", 60, int)
+    plex_timeout = get_value("plex_timeout", DEFAULT_SERVER_TIMEOUT, int)
     plex_verify_ssl = get_value("plex_verify_ssl", True, bool)
 
     # Handle plex_libraries (comma-separated string OR list from settings.json)
