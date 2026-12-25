@@ -6,6 +6,8 @@ server does with it.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from playwright.sync_api import Page, Route, expect
 
@@ -15,6 +17,8 @@ from ._helpers import (
     _save_schedule,
     _seed_servers_for_schedule_modal,
     expect_modal_shown,
+    settle,
+    wait_until,
     watch_modal_shown,
 )
 from ._mocks import _fulfill_json, mock_servers_list
@@ -471,6 +475,45 @@ class TestScheduleListAndEditRoundTrip:
         body = captured[0][1]
         assert (body["server_id"], body["config"]["libraries"]) == ("", pairs)
 
+    def test_a_slow_library_list_from_an_earlier_opening_leaves_the_edit_alone(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _seed_servers_for_schedule_modal(authed_page)
+        schedule = {**_INTRO_SCHEDULE, "library_id": "lib-2", "library_ids": ["lib-2"], "server_id": "emby-1"}
+        _capture_schedule_writes(authed_page, [schedule])
+        held: list[Route] = []
+        answer = {
+            "libraries": [
+                {"id": "lib-2", "name": "Films", "type": "movie", "server_id": "emby-1", "server_name": "Home Emby"}
+            ]
+        }
+        authed_page.goto(f"{app_url}/automation#schedules")
+        expect(authed_page.locator("#scheduleList tr", has_text="Weekly Intro & Credits")).to_be_visible()
+        # Held only from here: the page's own loads are done, so each request below is one opening of the dialog.
+        authed_page.wait_for_load_state("networkidle")
+        authed_page.route("**/api/libraries**", lambda r: held.append(r))
+        watch_modal_shown(authed_page, "newScheduleModal")
+        authed_page.locator('button:has-text("Add schedule")').first.click()
+        expect_modal_shown(authed_page, "newScheduleModal")
+        wait_until(authed_page, lambda: len(held) == 1)
+        authed_page.locator("#newScheduleModal .btn-close").click()
+        expect(authed_page.locator("#newScheduleModal")).to_be_hidden()
+        authed_page.locator("#scheduleList tr", has_text="Weekly Intro & Credits").locator(
+            'button[aria-label="Edit schedule"]'
+        ).click()
+        wait_until(authed_page, lambda: len(held) == 2)
+
+        _fulfill_json(held[1], answer)
+        ticked = authed_page.locator('.schedule-library-checkbox[data-server-id="emby-1"]')
+        expect(ticked).to_be_checked()
+        with authed_page.expect_response("**/api/libraries**"):
+            _fulfill_json(held[0], answer)
+        settle(authed_page)
+
+        expect(ticked).to_be_checked()
+        expect(ticked).to_be_enabled()
+        expect(authed_page.locator("#scheduleLibraryAll")).not_to_be_checked()
+
     def test_a_new_schedule_after_editing_starts_from_the_defaults(self, authed_page: Page, app_url: str) -> None:
         _seed_servers_for_schedule_modal(authed_page)
         schedule = {**_INTRO_SCHEDULE, "config": {"job_kinds": _ALL_KINDS, "job_type": "recently_added"}}
@@ -616,6 +659,20 @@ class TestScheduleSavesOnce:
 
         expect(authed_page.locator("#newScheduleModal")).to_be_hidden()
         assert captured == []
+
+
+@pytest.mark.e2e
+def test_a_start_time_inside_a_pause_window_is_warned_of_on_a_focusable_button(authed_page: Page, app_url: str) -> None:
+    _seed_servers_for_schedule_modal(authed_page)
+    _capture_schedule_writes(authed_page, [_INTRO_SCHEDULE])
+    quiet = {"enabled": True, "windows": [{"start": "02:00", "end": "05:00", "days": []}]}
+    authed_page.route("**/api/quiet-hours", lambda r: _fulfill_json(r, quiet))
+    authed_page.goto(f"{app_url}/automation#schedules")
+
+    warning = authed_page.locator("#scheduleList tr", has_text="Weekly Intro & Credits").locator("button.info-icon")
+    expect(warning).to_have_attribute("aria-label", re.compile("inside a pause schedule window"))
+    warning.focus()
+    expect(warning).to_be_focused()
 
 
 @pytest.mark.e2e

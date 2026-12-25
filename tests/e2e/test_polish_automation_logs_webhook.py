@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._helpers import _logs
+from ._helpers import _logs, wait_until
 from ._mocks import _fulfill_json
 
 
@@ -65,7 +67,29 @@ class TestWebhookActivityPolish:
 
 @pytest.mark.e2e
 class TestAutomationPolish:
-    def test_state_pill_is_hidden_when_switch_shows_state(self, authed_page: Page, app_url: str) -> None:
+    def test_the_header_pill_follows_the_webhook_switch(self, authed_page: Page, app_url: str) -> None:
+        saved: list[dict] = []
+
+        def settings(route) -> None:
+            if route.request.method == "POST":
+                saved.append(route.request.post_data_json)
+                _fulfill_json(route, {"success": True})
+            else:
+                _fulfill_json(route, {"webhook_enabled": True})
+
+        # Mocked both ways: the switch autosaves, and the app is shared by the whole session.
+        authed_page.route("**/api/settings", settings)
         authed_page.goto(f"{app_url}/automation")
-        authed_page.wait_for_selector("#webhookEnabled", state="attached")
-        assert not authed_page.locator("#webhookStatePill").is_visible()
+        pill = authed_page.locator("#automationWebhookPill")
+        switch = authed_page.locator("#webhookEnabled")
+        expect(switch).to_be_enabled()
+        expect(pill).to_have_text("Webhooks on")
+
+        switch.uncheck()
+        expect(pill).to_have_text("Webhooks off")
+        expect(pill).to_have_class(re.compile(r"\bwarn\b"))
+
+        switch.check()
+        expect(pill).to_have_text("Webhooks on")
+        expect(pill).to_have_class(re.compile(r"\bok\b"))
+        wait_until(authed_page, lambda: saved and saved[-1].get("webhook_enabled") is True)
