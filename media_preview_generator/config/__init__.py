@@ -44,21 +44,21 @@ from .validation import (  # noqa: F401
 )
 
 # When both are installed we always prefer the Jellyfin build.
-_JELLYFIN_FFMPEG_PATH = "/usr/lib/jellyfin-ffmpeg/ffmpeg"
+JELLYFIN_FFMPEG_PATH = "/usr/lib/jellyfin-ffmpeg/ffmpeg"
 
 # Seconds between frames when none is saved: the interval most BIF files use (Emby's ``<name>-320-10.bif``).
 DEFAULT_FRAME_INTERVAL = 10
 
 
-def _resolve_ffmpeg_path() -> str | None:
+def resolve_ffmpeg_path() -> str | None:
     """Pick the FFmpeg binary to use.
 
     Returns the path to jellyfin-ffmpeg when installed and executable,
     otherwise whatever ``ffmpeg`` resolves to via ``PATH``.  ``None``
     means no working FFmpeg was found.
     """
-    if os.path.isfile(_JELLYFIN_FFMPEG_PATH) and os.access(_JELLYFIN_FFMPEG_PATH, os.X_OK):
-        return _JELLYFIN_FFMPEG_PATH
+    if os.path.isfile(JELLYFIN_FFMPEG_PATH) and os.access(JELLYFIN_FFMPEG_PATH, os.X_OK):
+        return JELLYFIN_FFMPEG_PATH
     return shutil.which("ffmpeg")
 
 
@@ -561,7 +561,7 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
     if sort_by not in valid_sort_by:
         validation_errors.append(f"The processing order must be one of {', '.join(valid_sort_by)} (it is {sort_by}).")
 
-    ffmpeg_path = _resolve_ffmpeg_path()
+    ffmpeg_path = resolve_ffmpeg_path()
     if not ffmpeg_path:
         message = (
             "FFmpeg is not installed (or not on the system PATH). This app cannot generate any previews without it. "

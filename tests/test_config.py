@@ -912,7 +912,7 @@ def plex_install(tmp_path, monkeypatch):
     """A Plex-only install that loads: a real Plex folder, a faked FFmpeg and free space, saved settings."""
     from media_preview_generator.web.settings_manager import get_settings_manager
 
-    monkeypatch.setattr("media_preview_generator.config._resolve_ffmpeg_path", lambda: "/usr/bin/ffmpeg")
+    monkeypatch.setattr("media_preview_generator.config.resolve_ffmpeg_path", lambda: "/usr/bin/ffmpeg")
     version = MagicMock(return_value=MagicMock(returncode=0, stdout="ffmpeg version 7.0.0"))
     monkeypatch.setattr("media_preview_generator.config.subprocess.run", version)
     # 1 GB free, so the working folder's space check doesn't depend on the machine.
@@ -1101,7 +1101,7 @@ class TestLoadConfig:
         assert config.tmp_folder_created_by_us is True
 
     def test_load_config_ffmpeg_not_found(self, plex_install, monkeypatch):
-        monkeypatch.setattr("media_preview_generator.config._resolve_ffmpeg_path", lambda: None)
+        monkeypatch.setattr("media_preview_generator.config.resolve_ffmpeg_path", lambda: None)
 
         errors = _load_errors(plex_install)
 
@@ -1210,7 +1210,7 @@ class TestValidateProcessingThreadTotals:
 
 
 class TestResolveFfmpegPath:
-    """Tests for _resolve_ffmpeg_path() binary-selection precedence."""
+    """Tests for resolve_ffmpeg_path() binary-selection precedence."""
 
     @pytest.mark.parametrize(
         "jellyfin_exists, jellyfin_executable, which_returns, expected",
@@ -1234,21 +1234,21 @@ class TestResolveFfmpegPath:
         expected,
     ):
         from media_preview_generator.config import (
-            _JELLYFIN_FFMPEG_PATH,
-            _resolve_ffmpeg_path,
+            JELLYFIN_FFMPEG_PATH,
+            resolve_ffmpeg_path,
         )
 
         def fake_isfile(p):
-            return p == _JELLYFIN_FFMPEG_PATH and jellyfin_exists
+            return p == JELLYFIN_FFMPEG_PATH and jellyfin_exists
 
         def fake_access(p, mode):
-            return p == _JELLYFIN_FFMPEG_PATH and jellyfin_executable
+            return p == JELLYFIN_FFMPEG_PATH and jellyfin_executable
 
         monkeypatch.setattr("media_preview_generator.config.os.path.isfile", fake_isfile)
         monkeypatch.setattr("media_preview_generator.config.os.access", fake_access)
         monkeypatch.setattr("media_preview_generator.config.shutil.which", lambda name: which_returns)
 
-        assert _resolve_ffmpeg_path() == expected
+        assert resolve_ffmpeg_path() == expected
 
 
 class TestThumbnailIntervalAlias:

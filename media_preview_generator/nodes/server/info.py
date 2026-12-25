@@ -213,9 +213,9 @@ def _load1() -> float | None:
 
 
 def _ffmpeg() -> dict[str, Any]:
-    from ...config import _resolve_ffmpeg_path
+    from ...config import resolve_ffmpeg_path
 
-    path = _resolve_ffmpeg_path()
+    path = resolve_ffmpeg_path()
     if not path:
         return {"path": None, "version": None}
     try:

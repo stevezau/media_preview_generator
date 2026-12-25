@@ -35,7 +35,7 @@ FFMPEG = "/usr/bin/ffmpeg"
 @pytest.fixture
 def node(tmp_path, monkeypatch, clean_node_env):
     stub_node_host(monkeypatch, tmp_path)
-    monkeypatch.setattr(ops, "_node_ffmpeg", lambda: FFMPEG)
+    monkeypatch.setattr(ops, "ffmpeg_binary", lambda: FFMPEG)
     monkeypatch.setattr(executor, "POLL_INTERVAL_S", 0.02)
     app = node_app.create_node_app(config_dir=str(tmp_path / "config"), roles=["worker"], key=KEY)
     with serve_app(app) as url:

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 from loguru import logger
 
+from ...config import JELLYFIN_FFMPEG_PATH
 from ...utils import dies_with_caller
 from ..freeze import Freeze
 from ..fs import gone_from_disk
@@ -73,7 +74,6 @@ MISSING_KEEP = timedelta(days=30)
 # How long an ffmpeg that didn't list its muxers (timed out, couldn't start, exited with an error) stays unknown before
 # it is asked again.
 CHROMAPRINT_RETRY_S = 600.0
-JELLYFIN_FFMPEG = "/usr/lib/jellyfin-ffmpeg/ffmpeg"
 # How long a killed ffmpeg may take to let go of its output before it is left to a reaper thread.
 KILL_WAIT_S = 5.0
 # The time limit of one fingerprint (a hung network mount must not hold a worker), shared by its ffmpeg runs when the
@@ -194,7 +194,7 @@ def forget_chromaprint_answers() -> None:
 def _ffmpeg_candidates(configured: str | None) -> list[str]:
     return [
         candidate
-        for candidate in dict.fromkeys(c for c in (configured, JELLYFIN_FFMPEG, shutil.which("ffmpeg")) if c)
+        for candidate in dict.fromkeys(c for c in (configured, JELLYFIN_FFMPEG_PATH, shutil.which("ffmpeg")) if c)
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK)
     ]
 

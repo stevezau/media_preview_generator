@@ -203,7 +203,7 @@ def test_the_chromaprint_state_is_available_then_unknown_then_absent(tmp_path, s
         binaries[str(binary)] = fpmod.ChromaprintState(states[name])
     missing = str(tmp_path / "missing")
     with (
-        patch.object(fpmod, "JELLYFIN_FFMPEG", str(tmp_path / "jf") if "jf" in states else missing),
+        patch.object(fpmod, "JELLYFIN_FFMPEG_PATH", str(tmp_path / "jf") if "jf" in states else missing),
         patch.object(fpmod.shutil, "which", return_value=None),
         patch.object(fpmod, "muxer_state", side_effect=lambda ffmpeg: binaries[ffmpeg]),
     ):
@@ -220,13 +220,13 @@ def test_chromaprint_ffmpeg_prefers_configured_then_jellyfin_then_path(tmp_path)
         p.write_text("")
         p.chmod(0o755)
     with (
-        patch.object(fpmod, "JELLYFIN_FFMPEG", str(jellyfin)),
+        patch.object(fpmod, "JELLYFIN_FFMPEG_PATH", str(jellyfin)),
         patch.object(fpmod.shutil, "which", return_value=str(on_path)),
         patch.object(fpmod, "has_chromaprint", side_effect=lambda f: f != str(configured)),
     ):
         assert fpmod.chromaprint_ffmpeg(str(configured)) == str(jellyfin)
     with (
-        patch.object(fpmod, "JELLYFIN_FFMPEG", str(tmp_path / "missing")),
+        patch.object(fpmod, "JELLYFIN_FFMPEG_PATH", str(tmp_path / "missing")),
         patch.object(fpmod.shutil, "which", return_value=str(on_path)),
         patch.object(fpmod, "has_chromaprint", return_value=False),
     ):

@@ -611,7 +611,7 @@ def exact(monkeypatch):
         return result[0]
 
     monkeypatch.setattr(frames_mod, "exact_frames", fake)
-    monkeypatch.setattr("media_preview_generator.config._resolve_ffmpeg_path", lambda: FFMPEG)
+    monkeypatch.setattr("media_preview_generator.config.resolve_ffmpeg_path", lambda: FFMPEG)
     return calls, result
 
 

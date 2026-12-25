@@ -359,7 +359,7 @@ class TestHost:
     def test_ffmpeg_uses_the_apps_resolution(self, monkeypatch):
         import media_preview_generator.config as config
 
-        monkeypatch.setattr(config, "_resolve_ffmpeg_path", lambda: "/opt/ff/ffmpeg")
+        monkeypatch.setattr(config, "resolve_ffmpeg_path", lambda: "/opt/ff/ffmpeg")
         monkeypatch.setattr(
             info.subprocess,
             "run",
@@ -371,7 +371,7 @@ class TestHost:
     def test_no_ffmpeg(self, monkeypatch):
         import media_preview_generator.config as config
 
-        monkeypatch.setattr(config, "_resolve_ffmpeg_path", lambda: None)
+        monkeypatch.setattr(config, "resolve_ffmpeg_path", lambda: None)
 
         assert _REAL_FFMPEG() == {"path": None, "version": None}
 
