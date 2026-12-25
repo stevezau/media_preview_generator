@@ -98,6 +98,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from ..config import Config
+    from ..servers.jellyfin import JellyfinServer
     from ..servers.plex import PlexServer
     from ..servers.registry import ServerRegistry
 
@@ -687,48 +688,15 @@ def _resolve_item_id_for(server: MediaServer, canonical_path: str, hint: str | N
     return result
 
 
-def _jellyfin_plugin_cached_installed(server: MediaServer) -> bool:
-    """Return True when the Media Preview Bridge plugin is installed on ``server``.
-
-    Cached on the :class:`JellyfinServer` instance under
-    ``_media_preview_bridge_installed``. If the cache is cold (``None``),
-    probe once with the plugin's Ping endpoint — that's a ~200 ms HTTP
-    round-trip, orders of magnitude cheaper than the 30 s Pass-2
-    lookup we're deciding whether to skip. A job builds its own clients,
-    so its first file finds the cache cold; without this probe that file
-    would skip the lookup even when the plugin IS installed.
-
-    Probe failures (server unreachable, plugin not installed) populate
-    the cache with ``False`` so subsequent dispatches for the same
-    server instance short-circuit immediately.
-    """
-    cached = getattr(server, "_media_preview_bridge_installed", None)
-    if cached is not None:
-        return bool(cached)
-    # Cold cache — probe now. ``check_plugin_installed`` writes the
-    # result to the cache field as a side effect.
-    if hasattr(server, "check_plugin_installed"):
-        try:
-            probe = server.check_plugin_installed()
-            return bool(probe.get("installed"))
-        except Exception as exc:
-            logger.debug(
-                "Plugin probe failed for {!r} during dispatch: {}. Assuming no plugin for this dispatch.",
-                getattr(server, "name", "?"),
-                exc,
-            )
-    return False
-
-
 def _looks_up_item_id(server: MediaServer) -> bool:
     """Whether ``server`` is asked for an item id by path.
 
-    Plex and Emby publish without one. Jellyfin is asked only with the Media Preview Bridge plugin installed: without
-    it the lookup is slow and registers nothing.
+    Plex and Emby publish without one. Jellyfin is asked only when it says the Media Preview Bridge plugin is
+    installed: without it the lookup is slow (about 30 s) and registers nothing.
     """
     if server.type in (ServerType.PLEX, ServerType.EMBY):
         return False
-    return server.type is not ServerType.JELLYFIN or _jellyfin_plugin_cached_installed(server)
+    return server.type is not ServerType.JELLYFIN or cast("JellyfinServer", server).plugin_installed() is True
 
 
 def _make_item_id_resolver(canonical_path: str, phase_callback=None):
@@ -1361,10 +1329,13 @@ def _server_needs_item_registration(server: MediaServer) -> bool:
 
     The server needs a per-item refresh endpoint, and the resolver has to look an id up for it
     (:func:`_looks_up_item_id`). Where the resolver always answers None, ``PUBLISHED_PENDING_REGISTRATION`` would be a
-    retry that can never be satisfied.
+    retry that can never be satisfied. A Jellyfin that didn't say whether it has the plugin counts as needing it: the
+    retry asks again, and a definite "not installed" ends the chain.
     """
     if type(server)._trigger_item_refresh is MediaServer._trigger_item_refresh:
         return False
+    if server.type is ServerType.JELLYFIN:
+        return cast("JellyfinServer", server).plugin_installed() is not False
     return _looks_up_item_id(server)
 
 

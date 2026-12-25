@@ -27,7 +27,11 @@ import pytest
 from PIL import Image
 
 from media_preview_generator.output import BifBundle, JellyfinTrickplayAdapter
-from media_preview_generator.processing.multi_server import _jellyfin_plugin_cached_installed, process_canonical_path
+from media_preview_generator.processing.multi_server import (
+    _looks_up_item_id,
+    _server_needs_item_registration,
+    process_canonical_path,
+)
 from media_preview_generator.servers import ServerType
 from media_preview_generator.servers._embyish import EmbyApiClient
 from media_preview_generator.servers.base import Library
@@ -670,11 +674,11 @@ class TestTrickplayFixAll:
 
 
 class TestColdPluginCacheProbe:
-    """_jellyfin_plugin_cached_installed probes the plugin on cache miss.
+    """The dispatcher asks about the plugin when nothing is cached yet.
 
-    Without this, every first dispatch after container restart would
-    miss Mode A even when the plugin IS installed, because the registry
-    builds a fresh JellyfinServer per dispatch and the cache is cold.
+    Without this, a job's first file would miss Mode A even when the
+    plugin IS installed, because each job builds its own JellyfinServer
+    and the cache is cold.
     """
 
     def test_cold_cache_probes_and_caches_installed(self, jellyfin_server_stub):
@@ -683,19 +687,22 @@ class TestColdPluginCacheProbe:
         ping_resp = MagicMock(status_code=200, json=MagicMock(return_value={"ok": True, "version": "1.0.2"}))
 
         with patch.object(JellyfinServer, "_request", return_value=ping_resp):
-            assert _jellyfin_plugin_cached_installed(server) is True
+            assert _looks_up_item_id(server) is True
 
         assert server._media_preview_bridge_installed is True
 
-    def test_cold_cache_probe_failure_returns_false(self, jellyfin_server_stub):
-        """A transport error must not fail the dispatch: it runs without Mode A."""
+    def test_cold_cache_probe_failure_keeps_no_answer(self, jellyfin_server_stub):
+        """A transport error must not fail the dispatch, and must not be remembered as "no plugin"."""
         with patch.object(JellyfinServer, "_request", side_effect=RuntimeError("boom")):
-            assert _jellyfin_plugin_cached_installed(jellyfin_server_stub) is False
+            assert _looks_up_item_id(jellyfin_server_stub) is False
+            assert _server_needs_item_registration(jellyfin_server_stub) is True
+
+        assert jellyfin_server_stub._media_preview_bridge_installed is None
 
     def test_cold_cache_plugin_ping_returns_404(self, jellyfin_server_stub):
         """A 404 means no plugin: that answer is kept, so later dispatches don't ask again."""
         with patch.object(JellyfinServer, "_request", return_value=MagicMock(status_code=404)):
-            assert _jellyfin_plugin_cached_installed(jellyfin_server_stub) is False
+            assert _looks_up_item_id(jellyfin_server_stub) is False
 
         assert jellyfin_server_stub._media_preview_bridge_installed is False
 
@@ -703,7 +710,7 @@ class TestColdPluginCacheProbe:
         jellyfin_server_stub._media_preview_bridge_installed = True
 
         with patch.object(JellyfinServer, "_request") as request:
-            assert _jellyfin_plugin_cached_installed(jellyfin_server_stub) is True
+            assert _looks_up_item_id(jellyfin_server_stub) is True
 
         request.assert_not_called()
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from media_preview_generator.output.base import BifBundle
 from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
@@ -108,7 +109,7 @@ class TestServerNeedsItemRegistration:
     """
 
     def test_jellyfin_with_plugin_needs_item_registration(self):
-        with patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True):
+        with patch.object(JellyfinServer, "plugin_installed", return_value=True):
             assert _server_needs_item_registration(_jelly()) is True
 
     def test_jellyfin_without_plugin_does_not_need_item_registration(self):
@@ -116,8 +117,32 @@ class TestServerNeedsItemRegistration:
         ``None`` to avoid the 30s Pass-2 enumeration cost — so the chain
         could never resolve an id and would exhaust at attempt 5.
         """
-        with patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=False):
+        with patch.object(JellyfinServer, "plugin_installed", return_value=False):
             assert _server_needs_item_registration(_jelly()) is False
+
+    @pytest.mark.parametrize(
+        ("ping", "needed"),
+        [
+            ({"side_effect": requests.ConnectionError("restarting")}, True),
+            ({"return_value": MagicMock(status_code=503)}, True),
+            ({"return_value": MagicMock(status_code=404)}, False),
+        ],
+        ids=["unreachable", "starting-up", "no-plugin"],
+    )
+    def test_an_unanswered_plugin_ping_leaves_the_file_waiting_for_registration(self, tmp_path, ping, needed):
+        """Only a definite "not installed" publishes without an item id for good: nothing else would add the preview."""
+        adapter = _adapter()
+        adapter.compute_output_paths.return_value = [tmp_path / "Movie.trickplay" / "320 - 10x10" / "0.jpg"]
+
+        with (
+            patch.object(JellyfinServer, "_request", **ping),
+            patch.object(JellyfinServer, "trigger_refresh"),
+            patch.object(ms, "write_meta"),
+        ):
+            outcome = _publish_one(_jelly(), adapter, _bundle(tmp_path), item_id=None, skip_if_exists=False)
+
+        expected = PublisherStatus.PUBLISHED_PENDING_REGISTRATION if needed else PublisherStatus.PUBLISHED
+        assert outcome.status is expected
 
     def test_emby_does_not_need_item_registration(self):
         """Emby's resolver hard-codes ``None`` (Sonarr/Radarr never
@@ -152,7 +177,7 @@ class TestPublishSuccessReturnsPending:
         adapter = _adapter()
 
         with (
-            patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True),
+            patch.object(JellyfinServer, "plugin_installed", return_value=True),
             patch.object(JellyfinServer, "trigger_refresh") as refresh,
         ):
             outcome = _publish_one(
@@ -271,7 +296,7 @@ class TestSkipIfExistsBranchPromotesPending:
                 "media_preview_generator.processing.multi_server.outputs_fresh_for_source",
                 return_value=True,
             ),
-            patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True),
+            patch.object(JellyfinServer, "plugin_installed", return_value=True),
             patch.object(JellyfinServer, "trigger_refresh") as refresh,
         ):
             outcome = _publish_one(
@@ -341,7 +366,7 @@ class TestSkipIfExistsBranchPromotesPending:
         out.write_bytes(b"BIF")
 
         with (
-            patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=plugin),
+            patch.object(JellyfinServer, "plugin_installed", return_value=plugin),
             patch.object(type(client), "trigger_refresh") as refresh,
         ):
             row = ms._already_current_result(client, _adapter(), "42", [out], str(tmp_path / "Movie.mkv"), deleted)
@@ -366,7 +391,7 @@ class TestSkipIfExistsBranchPromotesPending:
                 "media_preview_generator.processing.multi_server.outputs_fresh_for_source",
                 return_value=True,
             ),
-            patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True),
+            patch.object(JellyfinServer, "plugin_installed", return_value=True),
             patch.object(JellyfinServer, "trigger_refresh") as refresh,
         ):
             outcome = _publish_one(
@@ -469,7 +494,7 @@ class TestAllFreshFastPathRegistrationRetry:
             # Plugin-installed Jellyfin is the only Jellyfin tier where the
             # resolver attempts a lookup → it's the only tier where the
             # discriminator returns True → PENDING is satisfiable here.
-            _patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True),
+            _patch.object(JellyfinServer, "plugin_installed", return_value=True),
         ):
             mock_config.working_tmp_folder = str(tmp_path / "tmp")
             result = process_canonical_path(
@@ -553,10 +578,7 @@ class TestAllFreshFastPathRegistrationRetry:
             # calls resolve_remote_path_to_item_id (otherwise the
             # vendor-branching short-circuit returns None for Jellyfin
             # without plugin — see _make_item_id_resolver).
-            _patch(
-                "media_preview_generator.processing.multi_server._jellyfin_plugin_cached_installed",
-                return_value=True,
-            ),
+            _patch.object(JellyfinServer, "plugin_installed", return_value=True),
         ):
             mock_config.working_tmp_folder = str(tmp_path / "tmp")
             result = process_canonical_path(
@@ -622,7 +644,7 @@ class TestRefreshIfFileChangedBeforePublish:
 
     def test_jellyfin_without_item_id_is_not_asked(self, tmp_path):
         with (
-            patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True),
+            patch.object(JellyfinServer, "plugin_installed", return_value=True),
             patch.object(JellyfinServer, "refresh_if_file_changed") as catch_up,
             patch.object(JellyfinServer, "trigger_refresh"),
         ):

@@ -2802,7 +2802,7 @@ def _jellyfin_with_plugin(server_id: str) -> MagicMock:
     server.id = server_id
     server.name = server_id
     server.type = ServerType.JELLYFIN
-    server._media_preview_bridge_installed = True
+    server.plugin_installed.return_value = True
     return server
 
 
@@ -2814,11 +2814,21 @@ class TestItemIdLookupPolicy:
             (ServerType.EMBY, None, None, None, False),
             (ServerType.JELLYFIN, False, None, None, False),
             (ServerType.JELLYFIN, True, None, "item-42", True),
+            (ServerType.JELLYFIN, None, None, None, False),
             (ServerType.PLEX, None, "7", "7", False),
             (ServerType.EMBY, None, "7", "7", False),
             (ServerType.JELLYFIN, False, "7", "7", False),
         ],
-        ids=["plex", "emby", "jellyfin", "jellyfin-plugin", "plex-hint", "emby-hint", "jellyfin-hint"],
+        ids=[
+            "plex",
+            "emby",
+            "jellyfin",
+            "jellyfin-plugin",
+            "jellyfin-no-answer",
+            "plex-hint",
+            "emby-hint",
+            "jellyfin-hint",
+        ],
     )
     def test_only_jellyfin_with_the_plugin_is_asked(self, server_type, plugin, hint, expected, looked_up):
         from media_preview_generator.processing import multi_server as ms
@@ -2827,7 +2837,7 @@ class TestItemIdLookupPolicy:
         server.id = "s-1"
         server.name = "Server"
         server.type = server_type
-        server._media_preview_bridge_installed = plugin
+        server.plugin_installed.return_value = plugin
         with patch.object(ms, "_resolve_item_id_for", return_value="item-42") as lookup:
             resolved = ms._make_item_id_resolver("/data/movies/x.mkv")(server, hint=hint)
 
