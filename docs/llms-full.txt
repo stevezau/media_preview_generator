@@ -4047,6 +4047,7 @@ These are not copied to settings.json and stay in effect:
 | `PUID` | `1000` | User ID (Unraid: `99`). |
 | `PGID` | `1000` | Group ID (Unraid: `100`). |
 | `TZ` | Host | Timezone, for example `America/New_York`. |
+| `UMASK` | `022` | File permission mask for the files the app and a node write, previews included. `002` makes them group-writable. |
 | `CORS_ORIGINS` | `*` | Allowed CORS origins, comma-separated. |
 | `HTTPS` | `false` | Marks session cookies secure. Set `true` when the app is served over HTTPS. |
 | `WEB_AUTH_TOKEN` | Auto-generated | A fixed access token. Overrides the token set in the wizard. |
