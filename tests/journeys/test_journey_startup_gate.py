@@ -34,7 +34,6 @@ from tests.helpers.waiting import wait_for
 
 # tests/test_preview_retry_deadline.py imports ``app`` from this file. It sits outside this folder, so ``app`` may not
 # depend on a fixture of the journeys conftest.
-from .conftest import build_journey_app, make_plex_config_folder
 
 pytestmark = pytest.mark.journey
 
@@ -54,27 +53,8 @@ def _job_gate():
 
 
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    return build_journey_app(
-        tmp_path,
-        monkeypatch,
-        {
-            "setup_complete": True,
-            "webhook_enabled": True,
-            "media_servers": [
-                {
-                    "id": "plex-1",
-                    "type": "plex",
-                    "name": "Plex Main",
-                    "enabled": True,
-                    "url": "http://plex:32400",
-                    "auth": {"token": "tok"},
-                    "libraries": [{"id": "1", "name": "Movies", "enabled": True}],
-                    "output": {"adapter": "plex_bundle", "plex_config_folder": make_plex_config_folder(tmp_path)},
-                }
-            ],
-        },
-    )
+def app(job_runner_app):
+    return job_runner_app
 
 
 def _job_threads() -> list[threading.Thread]:

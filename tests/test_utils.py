@@ -622,6 +622,7 @@ class TestParseBool:
         assert parse_bool(value, default) is default
 
 
+@pytest.mark.usefixtures("real_container_markers")
 class TestIsDockerEnvironment:
     """Test Docker environment detection."""
 

@@ -32,11 +32,3 @@ def test_sr_hints_stay_short_when_detail_moves_to_info_icon() -> None:
     assert not new, f"move the explanation into the label's ⓘ template: {new}"
     fixed = [start for start in AWAITING_SHORTER_COPY if not any(h.startswith(start) for h in too_long)]
     assert not fixed, f"no longer too long, remove from AWAITING_SHORTER_COPY: {fixed}"
-
-
-def test_no_message_says_on_on() -> None:
-    # "Turn that role on on the node" read as a typo; say which setting turns it on instead.
-    package = WEB.parent
-    sources = [*package.rglob("*.py"), *(WEB / "static" / "js").glob("*.js"), *(WEB / "templates").glob("*.html")]
-    doubled = [str(path.relative_to(package)) for path in sources if " on on " in path.read_text(encoding="utf-8")]
-    assert not doubled, f"' on on ' in: {doubled}"

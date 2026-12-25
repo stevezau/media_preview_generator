@@ -4,8 +4,9 @@ Usage: python scripts/check_prose.py [paths...]   (no paths: the default set bel
 
 Covers the README and other repo pages, the docs site, the Docker Hub and Unraid text, the app's templates and
 JS, and Python string literals (docstrings and comments excluded). Catches only what a regex can: dashes used as
-punctuation, a short list of padding words and the British spelling of "analyze" (the app and Plex say "Analyze";
-"analyses" is left alone, being also the plural noun). The rest of `.claude/rules/writing.md` needs a reader.
+punctuation, a short list of padding words, the British spelling of "analyze" (the app and Plex say "Analyze";
+"analyses" is left alone, being also the plural noun) and a word typed twice. The rest of `.claude/rules/writing.md`
+needs a reader.
 
 A line containing `prose-ok` is skipped: use it only for strings code must keep matching, such as a reason
 stored by an older version.
@@ -62,6 +63,9 @@ PADDING = re.compile(
     re.IGNORECASE,
 )
 SPELLING = re.compile(r"\b(?:un)?analys(?:e|ed|er|ers|ing)\b", re.IGNORECASE)
+# "on on": one literal space, and nothing around the pair that makes it markup or code ("btn btn--primary",
+# blanked Markdown code), which a plain \b(\w+)\s+\1\b reports by the thousand.
+DOUBLED = re.compile(r"(?<![\w\-.$/#])([A-Za-z]{2,}) \1(?![\w\-(=:/])", re.IGNORECASE)
 FENCE = re.compile(r"^\s*(```|~~~)")
 SKIP_MARK = "prose-ok"
 
@@ -152,6 +156,8 @@ def check(path: Path) -> list[str]:
             problems.append(f"{number}: padding word '{match.group()}'")
         for match in SPELLING.finditer(line):
             problems.append(f"{number}: '{match.group()}' is spelled with a z (analyze)")
+        for match in DOUBLED.finditer(line):
+            problems.append(f"{number}: doubled word '{match.group()}'")
     return problems
 
 

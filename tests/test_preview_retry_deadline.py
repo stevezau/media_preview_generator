@@ -10,8 +10,6 @@ import pytest
 from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.routes import job_runner
 
-from .journeys.test_journey_startup_gate import app  # noqa: F401
-
 NOW = datetime(2026, 10, 6, 1, 0, tzinfo=UTC)
 
 
@@ -52,7 +50,7 @@ class FrozenDateTime(datetime):
     ],
 )
 def test_real_preview_runner_waits_only_remaining_time_and_persists_deadline(
-    app,  # noqa: F811
+    job_runner_app,
     monkeypatch,
     saved,
     expected_sleeps,
@@ -88,7 +86,7 @@ def test_real_preview_runner_waits_only_remaining_time_and_persists_deadline(
     monkeypatch.setattr(job_runner, "datetime", FrozenDateTime)
     monkeypatch.setattr(manager, "update_progress", update)
     with (
-        app.app_context(),
+        job_runner_app.app_context(),
         patch("time.sleep", side_effect=sleep),
         patch(
             "media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}
@@ -109,7 +107,7 @@ def test_real_preview_runner_waits_only_remaining_time_and_persists_deadline(
 
 
 @pytest.mark.parametrize("action", ["cancel", "fire-now", "pause"])
-def test_retry_countdown_preserves_cancel_fire_now_and_global_pause(app, monkeypatch, action):  # noqa: F811
+def test_retry_countdown_preserves_cancel_fire_now_and_global_pause(job_runner_app, monkeypatch, action):
     from media_preview_generator.web.jobs import JobStatus
     from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -139,7 +137,7 @@ def test_retry_countdown_preserves_cancel_fire_now_and_global_pause(app, monkeyp
 
     monkeypatch.setattr(job_runner, "datetime", FrozenDateTime)
     with (
-        app.app_context(),
+        job_runner_app.app_context(),
         patch("time.sleep", side_effect=sleep),
         patch(
             "media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}

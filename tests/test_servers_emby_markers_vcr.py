@@ -16,9 +16,9 @@ from media_preview_generator.servers import EmbyServer, Library, ServerConfig, S
 from media_preview_generator.servers import emby as emby_module
 from tests.helpers import cassettes
 
-# Not every_recorded_request_sent: the store round trip's cassette holds one request the client no longer makes.
 fatal_cassette_miss = cassettes.fatal_cassette_miss
-pytestmark = [cassettes.VCR_MATCHING_BODIES, pytest.mark.usefixtures("fatal_cassette_miss")]
+every_recorded_request_sent = cassettes.every_recorded_request_sent
+pytestmark = [cassettes.VCR_MATCHING_BODIES, pytest.mark.usefixtures("every_recorded_request_sent")]
 
 
 @pytest.fixture(autouse=True)

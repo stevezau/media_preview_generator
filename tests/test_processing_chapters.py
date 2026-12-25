@@ -24,14 +24,8 @@ from media_preview_generator.processing.generator import CancellationError
 from media_preview_generator.processing.multi_server import MultiServerStatus, PublisherStatus, process_canonical_path
 from media_preview_generator.servers.base import Library
 from media_preview_generator.servers.plex_chapters import ChapterError
-from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source
-from tests.helpers.chapters import PLEX_THUMB, _image, _prepare_for, _registry, _with_thumbs, existing_bif
-
-
-@pytest.fixture(autouse=True)
-def _no_seek_index_subprocess(monkeypatch):
-    """The inspection spawns a Python process per publish; ``tests/test_chapter_recovery.py`` covers the real one."""
-    monkeypatch.setattr(chapters, "inspect_seek_index", lambda *args, **kwargs: None)
+from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source, write_chapter_image
+from tests.helpers.chapters import PLEX_THUMB, _prepare_for, _registry, _with_thumbs, existing_bif
 
 
 def test_partial_failure_keeps_success_and_retries_only_failed_chapter(
@@ -40,13 +34,13 @@ def test_partial_failure_keeps_success_and_retries_only_failed_chapter(
     run, register = chapter_extraction
     chapter_plan.folder.mkdir()
     old = chapter_plan.folder / "chapter2.jpg"
-    _image(old, "blue")
+    write_chapter_image(old, "blue")
     old_bytes = old.read_bytes()
 
     def first(_source, start, output, *_args, **_kw):
         if start:
             raise RuntimeError("decoder failed")
-        _image(output)
+        write_chapter_image(output)
 
     run.side_effect = first
     result = chapters.publish_chapters(chapter_plan, chapter_config)
@@ -55,7 +49,7 @@ def test_partial_failure_keeps_success_and_retries_only_failed_chapter(
     register.assert_not_called()
     assert set(chapters._fresh_images(chapter_plan)) == {"1"}
     run.reset_mock()
-    run.side_effect = lambda _source, _start, path, *_args, **_kw: _image(path, "green")
+    run.side_effect = lambda _source, _start, path, *_args, **_kw: write_chapter_image(path, "green")
     result = chapters.publish_chapters(chapter_plan, chapter_config)
     assert (result.status, result.completed) == ("ready", 2)
     assert run.call_count == 1
@@ -256,7 +250,7 @@ def test_source_changed_during_extraction_never_replaces_image_or_registers(
     run, register = chapter_extraction
 
     def replace_source(_source, _start, output, *_args, **_kw):
-        _image(output)
+        write_chapter_image(output)
         Path(chapter_plan.canonical_path).write_bytes(b"replacement source")
 
     run.side_effect = replace_source
@@ -340,7 +334,7 @@ def test_timestamp_runner_uses_correct_color_path_and_bounded_threads(tmp_path, 
         transfer_characteristics={"pq": "PQ", "hlg": "HLG"}.get(kind),
     )
     output = tmp_path / "frame.jpg"
-    runner = MagicMock(side_effect=lambda **_kw: (_image(output), (0, 0.1, 1, []))[1])
+    runner = MagicMock(side_effect=lambda **_kw: (write_chapter_image(output), (0, 0.1, 1, []))[1])
     factory = MagicMock(return_value=runner)
     monkeypatch.setattr(chapters, "create_ffmpeg_runner", factory)
     chapters.extract_chapter_frame(
@@ -500,7 +494,7 @@ def test_dv_record_on_an_sdr_curve_is_extracted_as_sdr(tmp_path, chapter_config,
         color_primaries="BT.709",
     )
     output = tmp_path / "frame.jpg"
-    runner = MagicMock(side_effect=lambda **_kw: (_image(output), (0, 0.1, 1, []))[1])
+    runner = MagicMock(side_effect=lambda **_kw: (write_chapter_image(output), (0, 0.1, 1, []))[1])
     factory = MagicMock(return_value=runner)
     monkeypatch.setattr(chapters, "create_ffmpeg_runner", factory)
 
@@ -976,7 +970,7 @@ def test_failed_chapter_attempt_advances_work_progress_without_counting_as_ready
     def extract(_source, start, output, *_args, **_kwargs):
         if start == 0:
             raise RuntimeError("Cannot decode first chapter")
-        _image(output)
+        write_chapter_image(output)
 
     run.side_effect = extract
     progress = []
@@ -1146,7 +1140,7 @@ def _past_end_on_second_chapter(run):
     def extract(_source, start_ms, path, *_args, **_kw):
         if start_ms == 1000:
             raise chapters.ChapterPastEndError("Chapter timestamp 1000ms is outside the current video's duration")
-        _image(path)
+        write_chapter_image(path)
 
     run.side_effect = extract
 
@@ -1243,7 +1237,7 @@ def test_past_end_chapter_removes_its_stale_image(chapter_plan, chapter_config, 
     _past_end_on_second_chapter(run)
     chapter_plan.folder.mkdir(parents=True)
     stale = chapter_plan.folder / "chapter2.jpg"
-    _image(stale)
+    write_chapter_image(stale)
 
     chapters.publish_chapters(chapter_plan, chapter_config)
 
@@ -1266,7 +1260,7 @@ def test_corrupt_index_with_past_end_chapter_is_ready_with_note(
 
     def recover(_plan, chapter, staged):
         recovered.append(chapter.index)
-        _image(staged)
+        write_chapter_image(staged)
         return {"timestamp_ms": 0}
 
     monkeypatch.setattr(chapters, "recover_bif_frame", recover)
@@ -1331,7 +1325,7 @@ class TestRememberedChapterFailures:
 
         forced = _prepare_for(chapter_plan, chapter_config, monkeypatch, regenerate=True)
         assert forced.target is not None
-        run.side_effect = lambda _source, _start, path, *_a, **_kw: _image(path)
+        run.side_effect = lambda _source, _start, path, *_a, **_kw: write_chapter_image(path)
         assert chapters.publish_chapters(forced, chapter_config, regenerate=True).status == "ready"
         assert _prepare_for(chapter_plan, chapter_config, monkeypatch).outcome.status != "skipped"
 
@@ -1402,7 +1396,7 @@ class TestImageStamps:
         self, chapter_plan, chapter_config, chapter_extraction, monkeypatch
     ):
         chapters.publish_chapters(chapter_plan, chapter_config)
-        _image(chapter_plan.folder / "chapter2.jpg", color="blue")
+        write_chapter_image(chapter_plan.folder / "chapter2.jpg", color="blue")
         hashed = self._hashes(monkeypatch)
         assert set(chapters._fresh_images(chapter_plan)) == {"1"}
         assert hashed == ["chapter2.jpg"]
@@ -1507,7 +1501,9 @@ class TestOneFileSeveralPlexItems:
         chapters.publish_chapters(second, chapter_config)
         manifest = json.loads(chapter_plan.manifest_path.read_text())
         assert [v["item"] for v in manifest["also_verified"]] == [1]
-        _image(chapter_plan.folder / "chapter1.jpg", color="blue")  # the image changed: no registration of it is proven
+        write_chapter_image(
+            chapter_plan.folder / "chapter1.jpg", color="blue"
+        )  # the image changed: no registration of it is proven
         assert chapters.chapter_work_needed(_as_item(chapter_plan, 1, 2, 3))
         register.reset_mock()
         chapters.publish_chapters(chapter_plan, chapter_config, regenerate=True)
@@ -1535,7 +1531,7 @@ class TestOneFileSeveralPlexItems:
         chapters.publish_chapters(chapter_plan, chapter_config)
         chapters.publish_chapters(_as_item(chapter_plan, 7, 8, 9), chapter_config)
         (chapter_plan.folder / "chapter1.jpg").unlink()  # gone: the next publish extracts it again, a new image
-        run.side_effect = lambda _source, _start, path, *_args, **_kw: _image(path, "green")
+        run.side_effect = lambda _source, _start, path, *_args, **_kw: write_chapter_image(path, "green")
         chapters.publish_chapters(chapter_plan, chapter_config)
         manifest = json.loads(chapter_plan.manifest_path.read_text())
         assert manifest["verified"]["item"] == 1

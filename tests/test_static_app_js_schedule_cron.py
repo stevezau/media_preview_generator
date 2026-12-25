@@ -10,7 +10,7 @@ expressions") shipped a real off-by-one bug to users for an unknown
 duration: APScheduler uses ISO weekday numbers (0=Mon..6=Sun) but the
 UI checkboxes used Unix cron numbering (0=Sun..6=Sat), so every weekly
 schedule fired one day late. Pure JS day arithmetic with no
-``test_static_app_js.py`` coverage was the hindsight-flagged gap.
+coverage was the hindsight-flagged gap.
 
 The functions involved are pure arithmetic on strings and numbers — no
 real DOM behaviour is required to exercise the bug shape — so we run
@@ -450,6 +450,36 @@ class TestDescribeScheduleCronFallback:
 
 
 # ---------------------------------------------------------------------------
+# _formatRelativeToNow — how far off the next run is
+# ---------------------------------------------------------------------------
+
+
+class TestRelativeTimeAroundMidnight:
+    @pytest.mark.parametrize(
+        ("now", "run", "words"),
+        [
+            # Over 23.5 hours away, but still the same day: not "in 0 days".
+            ((14, 0, 10), (14, 23, 50), "in about 24 hours"),
+            # Another day, but minutes away: not "tomorrow".
+            ((14, 23, 50), (15, 0, 10), "in 20 minutes"),
+        ],
+        ids=["late-the-same-day", "just-past-midnight"],
+    )
+    def test_the_distance_decides_before_the_calendar_day(self, now, run, words):
+        call = (
+            "(() => { const Real = Date;"
+            f" const now = new Real(2026, 0, {now[0]}, {now[1]}, {now[2]}).getTime();"
+            f" const run = new Real(2026, 0, {run[0]}, {run[1]}, {run[2]});"
+            " Date = class extends Real {"
+            " constructor(...args) { super(...(args.length ? args : [now])); }"
+            " static now() { return now; } };"
+            " return _formatRelativeToNow(run); })()"
+        )
+
+        assert _eval_js(call)["result"] == words
+
+
+# ---------------------------------------------------------------------------
 # saveSchedule — UI checkbox values (Unix 0=Sun..6=Sat) -> APS cron string
 # ---------------------------------------------------------------------------
 
@@ -856,6 +886,31 @@ class TestEditModalDayPrefill:
 # behaviour pinned by the bug. The function lives in app.js, not
 # schedules.js, but the hindsight audit asked for it to be covered here.
 # ---------------------------------------------------------------------------
+
+
+class TestPauseOverlapWarning:
+    """The pause schedule warning names only the days a schedule and a pause window really meet (0 = Monday)."""
+
+    @staticmethod
+    def _warning(cron: str, *, days: list[str], start: str = "00:00", end: str = "08:00") -> str:
+        config = {"enabled": True, "windows": [{"days": days, "start": start, "end": end}]}
+        schedule = {"trigger_type": "cron", "trigger_value": cron}
+        call = f"window._quietHoursConfig = {json.dumps(config)}; _scheduleQuietHoursOverlap({json.dumps(schedule)})"
+        return _eval_js(call)["result"]
+
+    def test_a_monday_schedule_and_a_saturday_window_never_meet(self) -> None:
+        assert self._warning("0 2 * * 0", days=["sat"]) == ""
+
+    def test_a_saturday_schedule_inside_a_saturday_window_is_named_by_its_day(self) -> None:
+        warning = self._warning("0 2 * * 5", days=["sat"])
+        assert "starts at 02:00 on Sat," in warning
+        assert "(00:00 to 08:00 on Sat)" in warning
+
+    def test_an_overnight_window_runs_into_the_next_day_only(self) -> None:
+        friday_night = {"days": ["fri"], "start": "22:00", "end": "06:00"}
+        assert "on Sat," in self._warning("0 2 * * 5", **friday_night)
+        assert self._warning("0 2 * * 4", **friday_night) == ""
+        assert "on Fri," in self._warning("0 23 * * 4", **friday_night)
 
 
 class TestPendingProgressReplay:

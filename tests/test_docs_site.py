@@ -21,10 +21,9 @@ from pathlib import Path
 
 import pytest
 import yaml
-from filelock import FileLock
 
 from scripts.generate_llms_full import published_sources
-from tests.docs_toolchain import DOCS_DIR, build_site, run_bundle
+from tests.docs_toolchain import DOCS_DIR, run_bundle
 
 pytestmark = [pytest.mark.tooling, pytest.mark.timeout(900)]
 
@@ -211,29 +210,6 @@ def json_ld_types(block: dict) -> set[str]:
 
 
 @pytest.fixture(scope="session")
-def site(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> Path:
-    shared = tmp_path_factory.getbasetemp()
-    if worker_id != "master":
-        shared = shared.parent  # one folder for every xdist worker, so the site is built once
-    out = shared / "docs-site"
-    log = shared / "docs-site.log"
-    with FileLock(str(shared / "docs-site.lock")):
-        if not log.exists():
-            result = build_site(out)
-            log.write_text(result.stdout + result.stderr, encoding="utf-8")
-            if result.returncode != 0:
-                pytest.fail(f"jekyll build failed:\n{result.stdout}\n{result.stderr}")
-        elif not (out / "index.html").is_file():
-            pytest.fail(f"an earlier jekyll build failed; its output is in {log}")
-    return out
-
-
-@pytest.fixture(scope="session")
-def build_output(site: Path) -> str:
-    return (site.parent / "docs-site.log").read_text(encoding="utf-8")
-
-
-@pytest.fixture(scope="session")
 def pages(site: Path) -> dict[str, Head]:
     # 404.html is served with a 404 status and has no canonical URL. A redirect stub (jekyll-redirect-from)
     # is a meta refresh to the page that replaced it, so it has no title or description of its own.
@@ -284,13 +260,26 @@ class TestBuild:
     def test_cname_names_the_configured_host(self, site: Path) -> None:
         assert (site / "CNAME").read_text(encoding="utf-8").strip() == CONFIG["url"].removeprefix("https://")
 
+    def test_search_sections_hold_no_footer_or_page_navigation(self, site: Path) -> None:
+        # The last section of a page once ran to the end of the built HTML, so every page's name matched it.
+        entries = json.loads((site / "search.json").read_text(encoding="utf-8"))
+        assert any("#" in entry["url"] for entry in entries)
+        layout_text = ("Edit this page on GitHub", "Not affiliated with")
+        assert [e["url"] for e in entries if any(text in e["content"] for text in layout_text)] == []
+
+    def test_the_how_to_page_links_every_guide_under_it(self) -> None:
+        how_to = (DOCS_DIR / "how-to.md").read_text(encoding="utf-8")
+        (section,) = [entry for entry in CONFIG["nav"] if entry["url"] == "/how-to/"]
+        assert section["children"]
+        assert [c["url"] for c in section["children"] if f"({c['url'].strip('/')}.md)" not in how_to] == []
+
     def test_search_index_holds_each_pages_rendered_text(self, site: Path) -> None:
         # search.json renders mid-build, when pages after it in build order still hold their Markdown.
         # Left as is, search snippets show "**" and "](" to the reader.
         entries = json.loads((site / "search.json").read_text(encoding="utf-8"))
         assert len(entries) > 10
         # "**bold" and "](" are Markdown; a redacted "****" token in a code sample is not.
-        raw = {entry["url"]: re.findall(r"\*\*[A-Za-z]|\]\(", entry["content"]) for entry in entries}
+        raw = {entry["url"]: re.findall(r"(?<!\*)\*\*[A-Za-z]|\]\(", entry["content"]) for entry in entries}
         assert {url: tokens for url, tokens in raw.items() if tokens} == {}
 
         # An empty or cut-short entry has no Markdown in it either, so each nav page's entry must also

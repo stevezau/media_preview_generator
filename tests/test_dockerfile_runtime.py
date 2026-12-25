@@ -298,12 +298,6 @@ def test_gunicorn_opens_no_control_socket():
     assert Version(floor.group(1)) >= Version("25.1"), "--no-control-socket is unknown to gunicorn before 25.1"
 
 
-def test_the_one_line_description_fits_docker_hub() -> None:
-    # The release workflow copies this line to Docker Hub, which rejects more than 100 characters.
-    description = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["description"]
-    assert len(description) <= 100, f"{len(description)} characters"
-
-
 def _run_dri_by_path(tmp_path: Path) -> subprocess.CompletedProcess[str]:
     """Run docker-init-dri-by-path.sh against folders under tmp_path, never the host's real /dev/dri."""
     script = (ROOT / "docker-init-dri-by-path.sh").read_text()

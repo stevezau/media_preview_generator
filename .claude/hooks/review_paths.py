@@ -72,11 +72,15 @@ DOCS_PATHS = (
     "unraid-templates/",
     "CONTRIBUTING.md",
     "DOCKERHUB_README.md",
+    "SECURITY.md",
+    "AI_POLICY.md",
+    "ca_profile.xml",
+    "docker-compose.example.yml",
     f"{PACKAGE}/web/templates/",
     f"{PACKAGE}/web/static/",
 )
 # Folders whose README files users read. The other READMEs (tests, .claude, docker) are for developers.
-USER_README_FOLDERS = ("emby-plugin/", "jellyfin-plugin/")
+USER_README_FOLDERS = ("emby-plugin/", "jellyfin-plugin/", "nodes/")
 # Cross-module duplication and key mismatches are what per-file reviewers miss; about 400 lines is where one
 # reviewer reading file by file stops seeing the whole change.
 ARCH_MAX_LINES = 400
@@ -118,9 +122,11 @@ def needs_code_review(path: str) -> bool:
 
 
 def needs_docs_review(path: str) -> bool:
-    """True for text a user reads: DOCS_PATHS, the root README and the READMEs in USER_README_FOLDERS."""
+    """True for text a user reads: DOCS_PATHS, the root README, the READMEs in USER_README_FOLDERS and the nodes'
+    compose files."""
     is_user_readme = is_readme(path) and path.startswith(USER_README_FOLDERS)
-    return path.startswith(DOCS_PATHS) or path == "README.md" or is_user_readme
+    is_node_compose = path.startswith("nodes/") and path.endswith("/docker-compose.yml")
+    return path.startswith(DOCS_PATHS) or path == "README.md" or is_user_readme or is_node_compose
 
 
 def safety_review_needs_opus(paths: list[str]) -> bool:

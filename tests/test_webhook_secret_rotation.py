@@ -33,34 +33,10 @@ from media_preview_generator.web.app import create_app
 from media_preview_generator.web.routes.api_settings import (
     _reregister_plex_webhooks_after_secret_rotation,
 )
-from media_preview_generator.web.settings_manager import (
-    get_settings_manager,
-    reset_settings_manager,
-)
+from media_preview_generator.web.settings_manager import get_settings_manager
 
-
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    reset_settings_manager()
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    import media_preview_generator.web.scheduler as sched_mod
-
-    with sched_mod._schedule_lock:
-        sched_mod._schedule_manager = None
-    yield
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-            sched_mod._schedule_manager = None
+pytest_plugins = ["tests.webhook_fixtures"]
+pytestmark = pytest.mark.usefixtures("clean_webhook_state")
 
 
 @pytest.fixture()

@@ -1,13 +1,10 @@
 """Setup shared by the chapter-thumbnail tests."""
 
-import functools
-import io
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from PIL import Image
 from pymediainfo import MediaInfo
 
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
@@ -16,6 +13,7 @@ from media_preview_generator.processing import chapters
 from media_preview_generator.results_versions.registry import CHAPTER_THUMBNAILS_VERSION
 from media_preview_generator.servers import ServerRegistry
 from media_preview_generator.servers.plex_chapters import Chapter, ChapterTarget
+from tests.conftest import write_chapter_image
 
 
 def existing_bif(plan, registry) -> Path:
@@ -61,21 +59,10 @@ def make_chapter_plan(tmp_path):
     )
 
 
-@functools.cache
-def _jpeg_bytes(color: str) -> bytes:
-    buffer = io.BytesIO()
-    Image.new("RGB", (1280, 720), color).save(buffer, "JPEG")
-    return buffer.getvalue()
-
-
-def _image(path, color="red"):
-    Path(path).write_bytes(_jpeg_bytes(color))
-
-
 def make_chapter_extraction(monkeypatch):
     """The ``chapter_extraction`` fixture: the frame grab and the registration replaced, each a mock to assert."""
     monkeypatch.setattr(MediaInfo, "parse", lambda _path: object())
-    run = MagicMock(side_effect=lambda _source, _start, path, *_args, **_kw: _image(path))
+    run = MagicMock(side_effect=lambda _source, _start, path, *_args, **_kw: write_chapter_image(path))
     monkeypatch.setattr(chapters, "extract_chapter_frame", run)
     register = MagicMock()
     monkeypatch.setattr("media_preview_generator.servers.plex_chapters.register_chapters", register)

@@ -7,11 +7,11 @@ the route accepts.
 from __future__ import annotations
 
 import re
-import struct
-from pathlib import Path
 
 import pytest
 from playwright.sync_api import BrowserContext, Page, expect
+
+from tests.conftest import write_bif
 
 from ._backend import api
 from .conftest import reset_shared_backend
@@ -35,41 +35,6 @@ _TINY_JPEG = bytes.fromhex(
 )
 
 
-def _build_real_bif(bif_path: Path, frame_count: int = 5, interval_ms: int = 1000) -> None:
-    """Write a real, valid BIF file with N copies of the same JPEG.
-
-    Mirrors the on-disk layout that bif_reader.read_bif_metadata expects.
-    """
-    bif_path.parent.mkdir(parents=True, exist_ok=True)
-    magic = bytes([0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A])
-    version = 0
-    bif_table_size = 8 + (8 * frame_count)
-    image_index = 64 + bif_table_size
-    image_size = len(_TINY_JPEG)
-
-    with open(bif_path, "wb") as f:
-        f.write(magic)
-        f.write(struct.pack("<I", version))
-        f.write(struct.pack("<I", frame_count))
-        f.write(struct.pack("<I", interval_ms))
-        f.write(b"\x00" * (64 - 20))
-
-        # Per-frame index entries.
-        offset = image_index
-        for i in range(frame_count):
-            f.write(struct.pack("<I", i))  # timestamp
-            f.write(struct.pack("<I", offset))
-            offset += image_size
-
-        # Sentinel + final offset.
-        f.write(struct.pack("<I", 0xFFFFFFFF))
-        f.write(struct.pack("<I", offset))
-
-        # Image bodies.
-        for _ in range(frame_count):
-            f.write(_TINY_JPEG)
-
-
 @pytest.fixture(scope="module")
 def real_bif_setup(tmp_path_factory):
     """Seed a config_dir with a real BIF file under plex_config_folder.
@@ -80,7 +45,7 @@ def real_bif_setup(tmp_path_factory):
     """
     plex_root = tmp_path_factory.mktemp("plex_root")
     bif_path = plex_root / "Media" / "localhost" / "a" / "bcdef.bundle" / "Contents" / "Indexes" / "index-sd.bif"
-    _build_real_bif(bif_path, frame_count=5, interval_ms=1000)
+    write_bif(bif_path, frames=5, multiplier_ms=1000, jpegs=[_TINY_JPEG] * 5)
 
     return {"plex_config_folder": str(plex_root)}, str(bif_path)
 

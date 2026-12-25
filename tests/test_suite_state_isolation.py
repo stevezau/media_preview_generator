@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
+from media_preview_generator import plex_client
+from media_preview_generator.audio_jobs import runner as audio_job_runner
 from media_preview_generator.config import Config
+from media_preview_generator.markers import job_runner as markers_job_runner
+from media_preview_generator.web.routes import job_runner
 from tests.helpers.probe_run import run_probe
 
 pytestmark = pytest.mark.tooling
 
 # The second test runs right after the first in the same process, so what it sees is what the resets left.
 PROBE = """
+import os
 import threading
 import time
 
@@ -24,6 +31,7 @@ from media_preview_generator.web import jobs, notifications, scheduler, settings
 from media_preview_generator.web.routes import _helpers
 
 left_behind = {}
+DEFAULT_CONFIG_DIR = os.environ["CONFIG_DIR"]
 TABLES = [
     plex_client._plex_outages,
     plex_client._unchecked_certificate_warned,
@@ -70,12 +78,15 @@ def test_first_leaves_everything_behind(tmp_path, monkeypatch):
             table.add("left")
         else:
             table.append("left")
+    with open(os.path.join(DEFAULT_CONFIG_DIR, "settings.json"), "w", encoding="utf-8") as saved:
+        saved.write("{}")
     assert all(TABLES) and all(singletons())
 
 
 def test_second_finds_nothing_of_it():
     assert [len(table) for table in TABLES] == [0] * len(TABLES)
     assert singletons() == [None] * len(singletons())
+    assert not os.path.exists(os.path.join(DEFAULT_CONFIG_DIR, "settings.json"))
     assert left_behind["scheduler"].scheduler.running is False
     left_behind["timer"].join(5)
     assert not left_behind["timer"].is_alive()
@@ -97,10 +108,57 @@ def test_second():
     assert settings_manager._settings_manager is seen[0]
 """
 
+# A dispatcher a test builds for itself and never shuts down, as when an assertion fails before its shutdown().
+DISPATCHER_PROBE = """
+from unittest.mock import MagicMock
 
-@pytest.mark.parametrize("probe", [PROBE, SHARED_APP_PROBE], ids=["state-is-dropped", "a-shared-app-keeps-its-own"])
+from media_preview_generator.jobs.dispatcher import JobDispatcher
+
+left_behind = []
+
+
+def test_first_leaves_the_loop_running():
+    dispatcher = JobDispatcher(MagicMock())
+    dispatcher._ensure_dispatch_running()
+    left_behind.append(dispatcher._dispatch_thread)
+    assert left_behind[0].is_alive()
+
+
+def test_second_finds_it_stopped():
+    assert not left_behind[0].is_alive()
+"""
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [PROBE, SHARED_APP_PROBE, DISPATCHER_PROBE],
+    ids=["state-is-dropped", "a-shared-app-keeps-its-own", "a-tests-own-dispatcher-is-shut-down"],
+)
 def test_what_one_test_leaves_for_the_next(tmp_path, probe):
     assert "2 passed" in run_probe(tmp_path, probe)
+
+
+@pytest.mark.parametrize(
+    "module", [job_runner, markers_job_runner, audio_job_runner], ids=["previews", "markers", "loudness-and-voice"]
+)
+def test_a_job_runners_thread_runs_inline(module):
+    ran_on = []
+    module.threading.Thread(target=lambda: ran_on.append(threading.current_thread()), daemon=True).start()
+    assert ran_on == [threading.current_thread()]
+
+
+@pytest.fixture
+def plex_credentials():
+    """Stands in for the live-server suite's fixture of this name (tests/integration/conftest.py)."""
+    return {}
+
+
+def test_a_test_that_asks_for_the_live_plex_server_keeps_the_real_client(plex_credentials):
+    assert plex_client.plex_server.__module__ == plex_client.__name__
+
+
+def test_a_test_that_does_not_gets_a_stand_in():
+    assert plex_client.plex_server(None).library.sections() == []
 
 
 def test_mock_config_has_the_defaults_of_a_real_run_and_no_other_names(mock_config, tmp_path):

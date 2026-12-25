@@ -6,6 +6,8 @@ temporary directories, and helper functions for mocking FFmpeg and Plex.
 """
 
 import atexit
+import functools
+import io
 import os
 import shutil
 import socket
@@ -17,7 +19,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from tests import module_app
-from tests.docs_toolchain import DOCS_BUILD_TIMEOUT_S
+from tests.docs_toolchain import DOCS_BUILD_TIMEOUT_S, build_site
 from tests.helpers.app_state import reset_app_state
 from tests.helpers.ram_temp import ram_temp_root
 from tests.helpers.vcr_scrub import _scrub_request_uri, _scrub_response_body
@@ -47,6 +49,13 @@ if "PYTEST_DEBUG_TEMPROOT" not in os.environ and (_ram_root := ram_temp_root()):
 _TEST_CONFIG_DIR = tempfile.mkdtemp(prefix="mpg-test-config-")
 os.environ["CONFIG_DIR"] = _TEST_CONFIG_DIR
 atexit.register(shutil.rmtree, _TEST_CONFIG_DIR, ignore_errors=True)
+
+
+def _container_markers() -> tuple[str, ...]:
+    """The app's container marker files, read before ``_outside_docker`` blanks them for a test."""
+    from media_preview_generator import utils
+
+    return utils._CONTAINER_MARKERS
 
 
 def _share_werkzeug_url_builders() -> None:
@@ -80,6 +89,7 @@ def _share_werkzeug_url_builders() -> None:
 
 
 _share_werkzeug_url_builders()
+_CONTAINER_MARKERS = _container_markers()
 
 
 if sys.platform == "darwin":
@@ -101,6 +111,33 @@ if sys.platform == "darwin":
         from media_preview_generator import utils
 
         monkeypatch.setattr(utils, "is_macos", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def _outside_docker(monkeypatch):
+    """Every test starts outside Docker, whatever the host is, so the suite takes the same branches on a developer
+    machine, in CI and inside the app image. ``in_docker`` turns Docker on."""
+    from media_preview_generator import utils
+
+    monkeypatch.setattr(utils, "_CONTAINER_MARKERS", ())
+    monkeypatch.delenv("container", raising=False)
+    monkeypatch.delenv("DOCKER_CONTAINER", raising=False)
+    # The answer to "can this setpriv set a parent death signal" is kept per process; a test may have faked it.
+    utils._setpriv_checked.cache_clear()
+    yield
+    utils._setpriv_checked.cache_clear()
+
+
+@pytest.fixture
+def in_docker(monkeypatch):
+    """Run as the app does in Docker, where FFmpeg and the analysis helpers start behind ``setpriv``."""
+    monkeypatch.setenv("DOCKER_CONTAINER", "true")
+
+
+@pytest.fixture
+def real_container_markers(monkeypatch):
+    """The marker files ``is_docker_environment`` looks for, for the tests of that detection itself."""
+    monkeypatch.setattr("media_preview_generator.utils._CONTAINER_MARKERS", _CONTAINER_MARKERS)
 
 
 @pytest.fixture(autouse=True)
@@ -131,6 +168,8 @@ def _reset_process_state():
       went unchecked (both logged once) and its scheduled-jobs settings; and the Inspector's servers resting after a
       timeout.
     - The Vulkan probe's answer, so one test's fake device isn't the next one's.
+    - A ``settings.json`` saved in the per-process config folder by a test that set no folder of its own: the next
+      test's first settings read would load it, and log that it did.
     - The text-detection pool's CPU limit source: a node's credits op sizes the pool by its own tasks, the app's tests
       by the settings. Looked up, not imported: most tests never load text detection.
     """
@@ -155,6 +194,8 @@ def _reset_process_state():
         jellyfin._full_refresh_sent_at.clear()
         plex_db._ready_file_checks.clear()
         plex_db._schema_read_ok_at.clear()
+        # Unlinked by name, without looking first: a test's stand-in for os.stat can still be in place here.
+        Path(_TEST_CONFIG_DIR, "settings.json").unlink(missing_ok=True)
 
     reset()
     yield
@@ -193,7 +234,7 @@ def _grouped_by_folder(args: list[str], invocation_dir: Path) -> list[str]:
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Give every test that needs the built docs site the time a Jekyll build may take.
 
-    The build runs inside whichever test asks first (tests/test_docs_site.py ``site``), and a Docker build installs
+    The build runs inside whichever test asks first (the ``site`` fixture), and a Docker build installs
     the gems first; under the 30 s default a slow one ends the whole run.
     """
     for item in items:
@@ -470,6 +511,33 @@ def flask_app(request):
 def client(flask_app):
     """Flask test client for ``flask_app``."""
     return flask_app.test_client()
+
+
+@pytest.fixture
+def job_runner_app(tmp_path, monkeypatch):
+    """A set-up app with one Plex server, for tests that drive real preview jobs through ``_start_job_async``."""
+    from tests.journeys.conftest import build_journey_app, make_plex_config_folder
+
+    return build_journey_app(
+        tmp_path,
+        monkeypatch,
+        {
+            "setup_complete": True,
+            "webhook_enabled": True,
+            "media_servers": [
+                {
+                    "id": "plex-1",
+                    "type": "plex",
+                    "name": "Plex Main",
+                    "enabled": True,
+                    "url": "http://plex:32400",
+                    "auth": {"token": "tok"},
+                    "libraries": [{"id": "1", "name": "Movies", "enabled": True}],
+                    "output": {"adapter": "plex_bundle", "plex_config_folder": make_plex_config_folder(tmp_path)},
+                }
+            ],
+        },
+    )
 
 
 @pytest.fixture
@@ -756,6 +824,33 @@ def _reset_shared_dispatcher():
 
 
 @pytest.fixture(autouse=True)
+def _shut_down_dispatchers(monkeypatch):
+    """Stop the dispatch loop of every ``JobDispatcher`` a test builds and leaves running, pass or fail.
+
+    ``_reset_shared_dispatcher`` only knows the singleton; a test that builds its own and fails before
+    ``shutdown()`` would leave the loop thread running for the rest of the xdist worker.
+    """
+    import threading
+
+    from media_preview_generator.jobs import dispatcher as dispatcher_mod
+
+    created = []
+    real_init = dispatcher_mod.JobDispatcher.__init__
+
+    def recording_init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        created.append(self)
+
+    monkeypatch.setattr(dispatcher_mod.JobDispatcher, "__init__", recording_init)
+    yield
+    for dispatcher in created:
+        # A test of the start-up itself leaves a stand-in thread here, which there is nothing to stop.
+        thread = dispatcher._dispatch_thread
+        if isinstance(thread, threading.Thread) and thread.is_alive():
+            dispatcher.shutdown()
+
+
+@pytest.fixture(autouse=True)
 def _close_job_managers(monkeypatch):
     """Close every JobManager a test creates, directly or through ``create_app`` / ``get_job_manager``.
 
@@ -798,7 +893,9 @@ def _neutralize_real_world_calls(request, monkeypatch):
 
     Tests that want the real call (the vendor-API cassette tests and the
     integration suite) opt out by marking themselves ``real_plex_server`` or
-    ``real_gpu_detection``.
+    ``real_gpu_detection``. Asking for ``plex_credentials`` (the live test
+    server) keeps the real ``plex_server`` too, so a forgotten marker can't
+    let a live-server test pass against the stand-in.
     """
     from media_preview_generator import plex_client
     from media_preview_generator.gpu import detect, ffmpeg_capabilities
@@ -812,7 +909,7 @@ def _neutralize_real_world_calls(request, monkeypatch):
     monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_VIDEOTOOLBOX_DOVI", False)
     monkeypatch.setattr(ffmpeg_capabilities, "_NVIDIA_DV5_PATH_LOGGED", True)
 
-    if request.node.get_closest_marker("real_plex_server") is None:
+    if request.node.get_closest_marker("real_plex_server") is None and "plex_credentials" not in request.fixturenames:
         mock_server = MagicMock()
         mock_server.library.sections.return_value = []
         monkeypatch.setattr(plex_client, "plex_server", lambda *a, **kw: mock_server)
@@ -833,8 +930,9 @@ def _sync_start_job_async(request, monkeypatch):
     """Run ``_start_job_async`` synchronously (no daemon thread) by default.
 
     Route handlers (``POST /api/jobs``, webhook endpoints, settings resume, …)
-    normally spawn a daemon ``run_job`` thread via
-    ``media_preview_generator.web.routes.job_runner._start_job_async``. That
+    normally spawn a daemon ``run_job`` thread: previews in
+    ``web/routes/job_runner``, Intro & Credits in ``markers/job_runner``,
+    loudness and voice activity in ``audio_jobs/runner``. That
     thread escapes the test's ``with patch(...)`` scope and keeps running
     after teardown — enumerating the real Plex library (if ``PLEX_URL`` is
     set), probing real GPUs, and flooding stderr with ``I/O operation on
@@ -842,24 +940,22 @@ def _sync_start_job_async(request, monkeypatch):
     surviving threads pile up in a single xdist worker and stall progress
     for ~10 minutes before the last batch drains.
 
-    Replacing ``threading.Thread`` (in the modules that start runners)
+    Replacing ``threading.Thread`` (only inside those three modules)
     with a synchronous shim means ``run_job`` runs to completion *before*
     the route handler returns. Patches on ``run_processing`` /
     ``load_config`` / etc. are still in effect, coverage of ``run_job`` /
     ``worker.py`` is preserved, and no daemon thread survives teardown.
 
-    Tests that genuinely need asynchronous dispatch (e.g.
-    ``test_routes.py::TestJobConfigPathMappings`` which asserts that
-    ``run_processing`` is invoked on a separate thread within 2 s, or
-    a test that spies on
-    ``threading.Thread`` directly) opt out with
-    ``@pytest.mark.real_job_async``.
+    Tests that need the real thread (one that looks it up by name and waits
+    for it, or one that needs the request to return while the job still runs)
+    opt out with ``@pytest.mark.real_job_async``.
     """
     if request.node.get_closest_marker("real_job_async"):
         return
 
     import threading as _real_threading
 
+    from media_preview_generator.audio_jobs import runner as audio_job_runner
     from media_preview_generator.jobs import admission
     from media_preview_generator.markers import job_runner as markers_job_runner
     from media_preview_generator.web.routes import job_runner
@@ -893,12 +989,12 @@ def _sync_start_job_async(request, monkeypatch):
         def __getattr__(self, name):
             return getattr(_real_threading, name)
 
-    for module in (job_runner, markers_job_runner):
+    for module in (job_runner, markers_job_runner, audio_job_runner):
         monkeypatch.setattr(module, "threading", _ThreadingShim())
 
-    # ``start_job_thread`` starts every kind's runner: previews and Intro & Credits run inline, the rest keep threads.
+    # ``start_job_thread`` starts every kind's runner: previews, Intro & Credits, loudness and voice run inline.
     def _start_runner(*args, name="", **kwargs):
-        inline = name.startswith(("run_job_previews_", "run_job_intro_credits_"))
+        inline = name.startswith(("run_job_previews_", "run_job_intro_credits_", "run_job_loudness_", "run_job_voice_"))
         return (_SyncThread if inline else _real_threading.Thread)(*args, name=name, **kwargs)
 
     class _AdmissionThreading(_ThreadingShim):
@@ -1058,6 +1154,56 @@ def make_gate(monkeypatch):
         return job_gate.JobGate(kind_capacity_provider)
 
     return build
+
+
+@pytest.fixture(autouse=True)
+def _no_seek_index_subprocess(monkeypatch):
+    """``publish_chapters`` checks the video's seek index in a new Python process (5 s limit); on a test's stand-in
+    file the answer is "nothing wrong" anyway. ``tests/test_chapter_recovery.py`` covers the real function, under its
+    own name in ``chapter_recovery``."""
+    from media_preview_generator.processing import chapters
+
+    monkeypatch.setattr(chapters, "inspect_seek_index", lambda *args, **kwargs: None)
+
+
+@functools.cache
+def _chapter_jpeg(color: str) -> bytes:
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (1280, 720), color).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+def write_chapter_image(path, color: str = "red") -> None:
+    """Write a 1280x720 JPEG of one colour, the size of a chapter thumbnail."""
+    Path(path).write_bytes(_chapter_jpeg(color))
+
+
+@pytest.fixture(scope="session")
+def site(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> Path:
+    """The docs site, built once per test run and shared by every xdist worker (tooling tests of docs/)."""
+    from filelock import FileLock
+
+    shared = tmp_path_factory.getbasetemp()
+    if worker_id != "master":
+        shared = shared.parent  # one folder for every xdist worker, so the site is built once
+    out = shared / "docs-site"
+    log = shared / "docs-site.log"
+    with FileLock(str(shared / "docs-site.lock")):
+        if not log.exists():
+            result = build_site(out)
+            log.write_text(result.stdout + result.stderr, encoding="utf-8")
+            if result.returncode != 0:
+                pytest.fail(f"jekyll build failed:\n{result.stdout}\n{result.stderr}")
+        elif not (out / "index.html").is_file():
+            pytest.fail(f"an earlier jekyll build failed; its output is in {log}")
+    return out
+
+
+@pytest.fixture(scope="session")
+def build_output(site: Path) -> str:
+    return (site.parent / "docs-site.log").read_text(encoding="utf-8")
 
 
 def tls_error(handshake_message: str, *, verify_message: str | None = None):

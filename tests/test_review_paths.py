@@ -161,6 +161,17 @@ def test_safety_paths_cover_library_safety_rule():
         assert any(prefix.startswith(covered) for covered in module.SAFETY_PATHS), glob
 
 
+def test_docs_review_covers_the_user_text_writing_rule():
+    rule = (REPO / ".claude" / "rules" / "writing.md").read_text(encoding="utf-8")
+    globs = re.findall(r'^\s*-\s*"([^"]+)"', rule.split("---")[1], re.MULTILINE)
+    # The package's text is Python, templates and scripts; DOCS_PATHS routes only its templates and static files.
+    files = [glob.replace("**", "x").replace("*", "x") for glob in globs if not glob.startswith(f"{PKG}/")]
+    module = review_paths_module()
+
+    assert files
+    assert [path for path in files if "docs-review" not in module.reviewers_for([(path, 1, 0)])] == []
+
+
 def test_opus_paths_are_a_subset_of_safety_paths():
     module = review_paths_module()
 
@@ -397,6 +408,8 @@ def test_every_module_that_writes_plex_s_database_is_a_safety_path():
         "unraid-templates/media-preview-generator.xml",
         "emby-plugin/README.md",
         "jellyfin-plugin/README.md",
+        "nodes/README.md",
+        "nodes/macos/README-worker.md",
     ],
 )
 def test_user_text_outside_docs_gets_a_docs_review(path):
