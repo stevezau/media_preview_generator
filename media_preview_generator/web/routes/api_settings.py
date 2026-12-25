@@ -159,7 +159,6 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
       "the user didn't change it" — the existing token is preserved.
     - A URL that moves to another scheme, host or port needs ``plex_token`` in the same save when a credential is
       saved, else ``InvalidPayload`` is raised.
-    - An entry left with no token takes the one the Plex sign-in saved, unless this save changes its URL.
     - ``plex_name`` names the entry only when the save creates it or changes its URL.
     - When no Plex entry exists yet (fresh install, completing the
       Setup Wizard), a new entry is created with a UUID id matching
@@ -233,11 +232,6 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
         server_auth.setdefault("method", "token")
         server_auth["token"] = token_val
         plex_entry["auth"] = server_auth
-    # A page reload after Plex sign-in loses the browser's copy of the token. A server saved with an address only
-    # gets it while the request keeps that address: a saved credential is never sent to a newly typed one.
-    signed_in_token = settings.get("plex_token")
-    if signed_in_token and (same_url or not saved_url) and not (plex_entry.get("auth") or {}).get("token"):
-        plex_entry["auth"] = {**(plex_entry.get("auth") or {}), "method": "token", "token": signed_in_token}
     # A saved identity belongs to the address and token it was read with. Without one, webhooks are let through.
     if (plex_entry.get("url"), plex_entry.get("auth")) != (saved_entry.get("url"), saved_entry.get("auth")):
         plex_entry.pop("server_identity", None)
@@ -341,12 +335,12 @@ def get_settings():
 
     return jsonify(
         {
-            "plex_url": _from_view("plex_url", settings.plex_url or ""),
-            "plex_token": "****" if (plex_view.get("plex_token") or settings.plex_token) else "",
+            "plex_url": plex_view.get("plex_url", ""),
+            "plex_token": "****" if plex_view.get("plex_token") else "",
             "plex_name": _plex_server_name(settings.get("media_servers")),
-            "plex_verify_ssl": plex_view.get("plex_verify_ssl", settings.plex_verify_ssl),
-            "plex_config_folder": _from_view("plex_config_folder", settings.plex_config_folder or "/plex"),
-            "selected_libraries": _from_view("selected_libraries", settings.selected_libraries),
+            "plex_verify_ssl": plex_view.get("plex_verify_ssl", settings.get("plex_verify_ssl", True)),
+            "plex_config_folder": _from_view("plex_config_folder", settings.get("plex_config_folder") or "/plex"),
+            "selected_libraries": settings.selected_libraries,
             "plex_videos_path_mapping": settings.get("plex_videos_path_mapping", ""),
             "plex_local_videos_path_mapping": settings.get("plex_local_videos_path_mapping", ""),
             "path_mappings": _from_view("path_mappings", settings.get("path_mappings", [])),

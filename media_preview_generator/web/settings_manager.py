@@ -117,7 +117,6 @@ class SettingsManager:
                 self._load_failed = True
         else:
             self._settings = {}
-        self._migrate_global_plex_webhook_to_per_server()
         self._repair_hand_written_nodes()
         # After the node repair, which saves: a group left out here must not be written by that save.
         self._repair_hand_written_worker_groups()
@@ -267,46 +266,6 @@ class SettingsManager:
             else:
                 usable.append(group)
         self._settings["worker_groups"] = usable
-
-    def _migrate_global_plex_webhook_to_per_server(self) -> None:
-        """One-shot migration: move legacy global Plex webhook keys onto the Plex server entry.
-
-        Pre-multi-server installs stored ``plex_webhook_public_url`` /
-        ``plex_webhook_enabled`` at the top level. With multi-server they need
-        to live on each Plex server's ``output`` so the registration can use
-        the right per-server token. A file that still has the old keys holds at
-        most one Plex server, so the move is a straight copy.
-
-        A file from before the v7 upgrade has no server list yet: the keys stay for that step, which moves them onto
-        the Plex server it makes. The move is made in memory only, so the upgrade's pre-upgrade copy of settings.json
-        is the file as the old build wrote it; the next save stores it.
-        """
-        saved_url = self._settings.get("plex_webhook_public_url")
-        legacy_url = saved_url.strip() if isinstance(saved_url, str) else ""
-        legacy_enabled = self._settings.get("plex_webhook_enabled")
-        if not legacy_url and legacy_enabled is None:
-            return  # nothing to migrate
-
-        media_servers = self._settings.get("media_servers")
-        if not isinstance(media_servers, list):
-            return
-        plex_entry = next(
-            (s for s in media_servers if isinstance(s, dict) and s.get("type") == "plex"),
-            None,
-        )
-        if plex_entry is not None:
-            output = plex_entry.get("output")
-            if not isinstance(output, dict):
-                output = plex_entry["output"] = {}
-            if legacy_url and not output.get("webhook_public_url"):
-                output["webhook_public_url"] = legacy_url
-            logger.info(
-                "Migrated legacy global plex_webhook_* keys onto Plex server {!r}",
-                plex_entry.get("name") or plex_entry.get("id"),
-            )
-
-        self._settings.pop("plex_webhook_public_url", None)
-        self._settings.pop("plex_webhook_enabled", None)
 
     def _save(self) -> None:
         """Write settings.json, then drop the config built from the values before."""
@@ -580,10 +539,9 @@ class SettingsManager:
     # Convenience properties (settings.json is the sole source)
     #
     # Plex-flavoured fields (plex_url / plex_token / plex_verify_ssl /
-    # plex_config_folder / selected_libraries) are derived from the first
-    # enabled Plex entry in ``media_servers`` when present, falling back to
-    # the legacy top-level keys for installs that haven't been migrated yet.
-    # See ``config.derive_legacy_plex_view`` for the projection rules.
+    # plex_config_folder / selected_libraries) are those of the first enabled
+    # Plex entry in ``media_servers``. See ``config.derive_legacy_plex_view``
+    # for the projection rules.
     # =========================================================================
 
     def _plex_view(self) -> dict:
@@ -596,32 +554,22 @@ class SettingsManager:
     @property
     def plex_url(self) -> str | None:
         """Plex server URL."""
-        return self._plex_view().get("plex_url") or self.get("plex_url")
+        return self._plex_view().get("plex_url")
 
     @property
     def plex_token(self) -> str | None:
         """Plex authentication token."""
-        return self._plex_view().get("plex_token") or self.get("plex_token")
-
-    @plex_token.setter
-    def plex_token(self, value: str) -> None:
-        self.set("plex_token", value)
+        return self._plex_view().get("plex_token")
 
     @property
     def plex_config_folder(self) -> str | None:
         """Plex configuration folder path."""
-        return self._plex_view().get("plex_config_folder") or self.get("plex_config_folder") or "/plex"
+        return self._plex_view().get("plex_config_folder") or "/plex"
 
     @property
     def plex_verify_ssl(self) -> bool:
         """Whether to verify Plex server TLS certificates."""
-        view = self._plex_view()
-        if "plex_verify_ssl" in view:
-            return bool(view["plex_verify_ssl"])
-        val = self.get("plex_verify_ssl")
-        if val is not None:
-            return bool(val)
-        return True
+        return bool(self._plex_view().get("plex_verify_ssl", True))
 
     @property
     def thumbnail_interval(self) -> int:
@@ -674,10 +622,7 @@ class SettingsManager:
     @property
     def selected_libraries(self) -> list[str]:
         """List of selected library IDs (Plex)."""
-        view = self._plex_view()
-        if view.get("selected_libraries"):
-            return view["selected_libraries"]
-        return self.get("selected_libraries", [])
+        return self._plex_view().get("selected_libraries", [])
 
     @property
     def processing_paused(self) -> bool:
@@ -780,24 +725,18 @@ class SettingsManager:
     def is_configured(self, *, switched_off_too: bool = False) -> bool:
         """Check if the application is fully configured.
 
-        Returns True when at least one media server is configured well
-        enough to dispatch previews to:
+        Returns True when at least one enabled entry in ``media_servers`` is
+        configured well enough to dispatch previews to: a non-empty ``url``
+        and a vendor-appropriate auth shape:
 
-        * Settings from before there was a server list: ``plex_url`` + ``plex_token`` set.
-        * Otherwise: any enabled entry in ``media_servers``
-          with a non-empty ``url`` and a vendor-appropriate auth shape:
-          - Plex: ``auth.token``
-          - Emby / Jellyfin: ``auth.api_key`` (api-key flow) OR
-            ``auth.access_token`` (password / QuickConnect flow)
-
-        Once ``media_servers`` exists the flat keys don't count: they can outlive a deleted server.
+        * Plex: ``auth.token``
+        * Emby / Jellyfin: ``auth.api_key`` (api-key flow) OR
+          ``auth.access_token`` (password / QuickConnect flow)
 
         Args:
             switched_off_too: Count servers that are switched off.
         """
         servers = self.get("media_servers")
-        if servers is None:
-            return bool(self.plex_url and self.plex_token)
         if not isinstance(servers, list):
             return False
 
@@ -938,10 +877,9 @@ class SettingsManager:
 
         Returns True when:
         - The setup_complete flag was explicitly set (wizard finished, or saved at start-up), or
-        - The wizard is not in progress and a server is set up (switched off or not), or the old ``plex_url`` +
-          ``plex_token`` are stored.
+        - The wizard is not in progress and a server is set up (switched off or not).
 
-        A partial wizard run (e.g. Step 2 saved plex_url/token but the user never finished) is not complete. False
+        A partial wizard run (e.g. Step 2 saved a server but the user never finished) is not complete. False
         opens the app to anyone, so switching a server off must not be enough for it.
         """
         with self._lock:
@@ -951,7 +889,7 @@ class SettingsManager:
                 return True
             if self._setup_state.get("step", 0) > 0:
                 return False
-            return self.is_configured(switched_off_too=True) or bool(self.get("plex_url") and self.get("plex_token"))
+            return self.is_configured(switched_off_too=True)
 
 
 # Global instance

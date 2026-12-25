@@ -44,7 +44,7 @@ class TestRunMigrations:
         """run_migrations runs both env-var and schema migrations end-to-end.
 
         We assert real side effects from each phase:
-          * env-migrate phase wrote PLEX_URL into settings.json (settings.plex_url),
+          * env-migrate phase imported PLEX_URL and PLEX_TOKEN,
           * schema-migrate phase bumped _schema_version to the current value,
           * v7 phase synthesised a media_servers entry from the legacy plex_url.
         Just checking the boolean flags would let a regression that runs
@@ -58,13 +58,11 @@ class TestRunMigrations:
 
         assert settings_manager.get("_env_migrated") is True
         assert settings_manager.get("_schema_version") == CURRENT_SCHEMA_VERSION
-        # env-var side effect:
-        assert settings_manager.get("plex_url") == "http://plex:32400"
-        assert settings_manager.get("plex_token") == "tok"
         # v7 schema-migration side effect: media_servers got synthesised from legacy keys.
         servers = settings_manager.get("media_servers")
         assert isinstance(servers, list) and len(servers) == 1
         assert servers[0]["url"] == "http://plex:32400"
+        assert servers[0]["auth"]["token"] == "tok"
         assert servers[0]["type"] == "plex"
         # v11 schema-migration side effect: frame_reuse defaults seeded.
         assert settings_manager.get("frame_reuse") is not None
@@ -4461,3 +4459,130 @@ class TestMigrateToV28:
         assert settings_manager.get("plex_bif_frame_interval") is None
         assert settings_manager.get("media_servers")[0]["output"] == {"adapter": "emby_sidecar"}
         assert _migrate_to_v28(settings_manager) == []
+
+
+class TestMigrateToV28FlatPlexKeys:
+    """The single-server ``plex_*`` settings are gone: the Plex server's own entry is the only place they live."""
+
+    _FLAT = {
+        "plex_url": "http://plex:32400",
+        "plex_token": "flat-token",
+        "plex_verify_ssl": False,
+        "plex_timeout": 90,
+        "plex_config_folder": "/plex/config",
+        "selected_libraries": ["1"],
+        "path_mappings": [{"plex_prefix": "/media", "local_prefix": "/mnt"}],
+        "exclude_paths": [{"value": "/mnt/skip", "type": "path"}],
+    }
+    _SEEDS = ("plex_verify_ssl", "plex_config_folder", "path_mappings", "exclude_paths")
+
+    @staticmethod
+    def _plex(**over) -> dict:
+        return {
+            "id": "p",
+            "type": "plex",
+            "url": "http://plex:32400",
+            "auth": {"token": "entry-token"},
+            "output": {"adapter": "plex_bundle"},
+            **over,
+        }
+
+    @staticmethod
+    def _run(settings_manager, **stored) -> list[str]:
+        from media_preview_generator.upgrade import _migrate_to_v28
+
+        settings_manager.apply_changes(updates=stored)
+        notes = _migrate_to_v28(settings_manager)
+        assert _migrate_to_v28(settings_manager) == []
+        return notes
+
+    def test_every_flat_key_is_deleted_and_the_entry_keeps_its_own_values(self, settings_manager):
+        entry = self._plex()
+
+        self._run(settings_manager, media_servers=[entry], **self._FLAT)
+
+        assert [key for key in self._FLAT if settings_manager.get(key) is not None] == []
+        assert settings_manager.get("media_servers") == [entry]
+        assert settings_manager.get("setup_complete") is True
+
+    @pytest.mark.parametrize(
+        ("url", "token"),
+        [("http://plex:32400/", "flat-token"), ("http://other:32400", None)],
+        ids=["same-address", "another-address"],
+    )
+    def test_the_flat_token_goes_only_into_an_entry_at_its_address(self, settings_manager, url, token):
+        self._run(settings_manager, media_servers=[self._plex(url=url, auth={})], **self._FLAT)
+
+        assert settings_manager.get("media_servers")[0]["auth"].get("token") == token
+
+    @pytest.mark.parametrize("flat", [{"plex_url": "http://plex:32400"}, {"plex_token": "t"}, {}])
+    def test_a_flat_url_or_token_alone_does_not_finish_setup(self, settings_manager, flat):
+        self._run(settings_manager, media_servers=[], **flat)
+
+        assert not settings_manager.get("setup_complete")
+        assert settings_manager.get("media_servers") == []
+
+    def test_what_the_wizard_still_offers_is_kept_until_setup_is_finished(self, settings_manager):
+        """An install seeded by ``PLEX_CONFIG_FOLDER`` and the path variables alone, with no server yet."""
+        seeds = {key: self._FLAT[key] for key in self._SEEDS}
+
+        self._run(settings_manager, media_servers=[], selected_libraries=["1"], **seeds)
+
+        assert {key: settings_manager.get(key) for key in seeds} == seeds
+        assert settings_manager.get("selected_libraries") is None
+
+    def test_a_finished_install_with_no_server_keeps_none_of_them(self, settings_manager):
+        notes = self._run(
+            settings_manager, media_servers=[], setup_complete=True, **{key: self._FLAT[key] for key in self._SEEDS}
+        )
+
+        assert [key for key in self._FLAT if settings_manager.get(key) is not None] == []
+        assert any("Folder mappings and excluded paths" in note for note in notes)
+
+    def test_rules_no_server_holds_are_named_on_the_upgrade_card(self, settings_manager):
+        from media_preview_generator.upgrade import _CardNote
+
+        notes = self._run(settings_manager, media_servers=[self._plex(), self._plex(id="q")], **self._FLAT)
+
+        assert [note for note in notes if isinstance(note, _CardNote)]
+
+    def test_rules_a_server_already_holds_say_nothing(self, settings_manager):
+        entry = self._plex(path_mappings=self._FLAT["path_mappings"], exclude_paths=self._FLAT["exclude_paths"])
+
+        notes = self._run(settings_manager, media_servers=[entry], **self._FLAT)
+
+        assert not [note for note in notes if "Folder mappings" in note]
+
+
+class TestMigrateToV28PlexWebhookKeys:
+    """The old global webhook address moves onto the Plex server; the old on/off switch nothing reads goes."""
+
+    @staticmethod
+    def _run(settings_manager, servers, url):
+        from media_preview_generator.upgrade import _migrate_to_v28
+
+        settings_manager.apply_changes(
+            updates={"media_servers": servers, "plex_webhook_public_url": url, "plex_webhook_enabled": True}
+        )
+        _migrate_to_v28(settings_manager)
+        assert settings_manager.get("plex_webhook_public_url") is None
+        assert settings_manager.get("plex_webhook_enabled") is None
+        return settings_manager.get("media_servers")
+
+    def test_the_address_moves_onto_the_first_plex_server(self, settings_manager):
+        servers = [{"id": "e", "type": "emby"}, {"id": "p", "type": "plex"}]
+
+        saved = self._run(settings_manager, servers, " http://app/api/webhooks/incoming ")
+
+        assert saved == [
+            {"id": "e", "type": "emby"},
+            {"id": "p", "type": "plex", "output": {"webhook_public_url": "http://app/api/webhooks/incoming"}},
+        ]
+
+    def test_a_server_that_has_an_address_keeps_it(self, settings_manager):
+        servers = [{"id": "p", "type": "plex", "output": {"webhook_public_url": "http://own"}}]
+
+        assert self._run(settings_manager, servers, "http://old") == servers
+
+    def test_without_a_plex_server_the_keys_are_only_dropped(self, settings_manager):
+        assert self._run(settings_manager, [{"id": "e", "type": "emby"}], "http://old") == [{"id": "e", "type": "emby"}]

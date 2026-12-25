@@ -13,6 +13,7 @@ from media_preview_generator.bif_reader import (
     unpack_bif_to_jpegs,
 )
 from tests.conftest import write_bif
+from tests.helpers.plex_server import save_plex_server
 from tests.helpers.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
@@ -187,9 +188,7 @@ MODULE_APP_AUTH_TOKEN = "test-token-12345678"
 
 @pytest.fixture()
 def app(shared_flask_app, tmp_path):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    get_settings_manager().set("plex_config_folder", str(tmp_path / "plex"))
+    save_plex_server("", "", config_folder=str(tmp_path / "plex"))
     return shared_flask_app
 
 
@@ -229,9 +228,6 @@ def _configure_server(server_id: str, server_type: str, **fields) -> str:
 def _configure_plex_server(
     plex_config_dir: str, *, libraries: list[dict] | None = None, path_mappings: list[dict] | None = None
 ) -> str:
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    get_settings_manager().set("plex_config_folder", plex_config_dir)
     return _configure_server(
         "plex-1",
         "plex",
@@ -240,6 +236,7 @@ def _configure_plex_server(
         verify_ssl=False,
         libraries=libraries or [],
         path_mappings=path_mappings or [],
+        output={"plex_config_folder": plex_config_dir},
     )
 
 
@@ -1005,9 +1002,7 @@ class TestBifSearchShowHubUsesRatingKey:
 
         with app.app_context():
             sm = get_settings_manager()
-            sm.set("plex_url", "http://plex.test:32400")
-            sm.set("plex_token", "test-plex-token")
-            sm.set("plex_verify_ssl", False)
+            save_plex_server("http://plex.test:32400", "test-plex-token", verify_ssl=False, settings=sm)
 
         hub_payload = {
             "MediaContainer": {
@@ -1085,9 +1080,7 @@ class TestBifSearchShowHubUsesRatingKey:
 
         with app.app_context():
             sm = get_settings_manager()
-            sm.set("plex_url", "http://plex.test:32400")
-            sm.set("plex_token", "test-plex-token")
-            sm.set("plex_verify_ssl", False)
+            save_plex_server("http://plex.test:32400", "test-plex-token", verify_ssl=False, settings=sm)
 
         hub_payload = {
             "MediaContainer": {

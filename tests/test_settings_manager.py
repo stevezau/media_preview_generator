@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers.plex_server import save_plex_server
+
 
 class TestSettingsManager:
     """Tests for SettingsManager."""
@@ -171,34 +173,46 @@ class TestSettingsManagerProperties:
 
         return SettingsManager(config_dir=str(tmp_path))
 
-    def test_plex_url_property(self, settings_manager):
-        """Test plex_url property."""
-        settings_manager.set("plex_url", "http://localhost:32400")
-        assert settings_manager.plex_url == "http://localhost:32400"
+    def test_the_plex_properties_are_the_plex_servers(self, settings_manager):
+        entry = {
+            "id": "p",
+            "type": "plex",
+            "url": "http://localhost:32400",
+            "auth": {"token": "test-token-123"},
+            "verify_ssl": False,
+            "output": {"plex_config_folder": "/plex/config"},
+            "libraries": [{"id": "1", "enabled": True}, {"id": "2", "enabled": False}],
+        }
+        settings_manager.set("media_servers", [entry])
 
-    def test_plex_token_property(self, settings_manager):
-        """Test plex_token property."""
-        settings_manager.plex_token = "test-token-123"
+        assert settings_manager.plex_url == "http://localhost:32400"
         assert settings_manager.plex_token == "test-token-123"
+        assert settings_manager.plex_verify_ssl is False
+        assert settings_manager.plex_config_folder == "/plex/config"
+        assert settings_manager.selected_libraries == ["1"]
+
+    def test_a_top_level_plex_key_is_not_read(self, settings_manager):
+        settings_manager.apply_changes(
+            updates={
+                "media_servers": [],
+                "plex_url": "http://old:32400",
+                "plex_token": "old",
+                "plex_verify_ssl": False,
+                "plex_config_folder": "/old",
+                "selected_libraries": ["1"],
+            }
+        )
+
+        assert settings_manager.plex_url is None
+        assert settings_manager.plex_token is None
+        assert settings_manager.plex_verify_ssl is True
+        assert settings_manager.plex_config_folder == "/plex"
+        assert settings_manager.selected_libraries == []
+        assert settings_manager.is_setup_complete() is False
 
     def test_plex_verify_ssl_defaults_true(self, settings_manager):
         """Test plex_verify_ssl defaults to True when unset."""
         assert settings_manager.plex_verify_ssl is True
-
-    def test_plex_verify_ssl_saved_true(self, settings_manager):
-        """Test plex_verify_ssl persists True across a reload."""
-        from media_preview_generator.web.settings_manager import SettingsManager
-
-        settings_manager.set("plex_verify_ssl", True)
-        assert SettingsManager(config_dir=str(settings_manager.config_dir)).plex_verify_ssl is True
-
-    def test_plex_verify_ssl_saved_false(self, settings_manager):
-        """Test plex_verify_ssl persists False across a reload (default is True)."""
-        from media_preview_generator.web.settings_manager import SettingsManager
-
-        settings_manager.set("plex_verify_ssl", False)
-        assert settings_manager.plex_verify_ssl is False
-        assert SettingsManager(config_dir=str(settings_manager.config_dir)).plex_verify_ssl is False
 
     def test_cpu_threads_default_when_missing(self, settings_manager):
         """Test cpu_threads defaults to 1 when key is not set."""
@@ -382,9 +396,8 @@ class TestSettingsManagerConfigStatus:
         assert settings_manager.is_configured() is False
 
     def test_is_configured_true_when_set(self, settings_manager):
-        """Test is_configured returns True when plex_url and plex_token are set."""
-        settings_manager.set("plex_url", "http://localhost:32400")
-        settings_manager.set("plex_token", "test-token")
+        """A Plex server with an address and a token is enough."""
+        save_plex_server(settings=settings_manager)
         assert settings_manager.is_configured() is True
 
     def test_the_old_plex_settings_dont_count_once_the_server_list_is_emptied(self, settings_manager):
@@ -520,8 +533,8 @@ class TestSettingsManagerConfigStatus:
         assert settings_manager.is_plex_authenticated() is False
 
     def test_is_plex_authenticated_true(self, settings_manager):
-        """Test is_plex_authenticated returns True when token set."""
-        settings_manager.set("plex_token", "test-token")
+        """Test is_plex_authenticated returns True when the Plex server has a token."""
+        save_plex_server(settings=settings_manager)
         assert settings_manager.is_plex_authenticated() is True
 
 
@@ -865,82 +878,6 @@ def test_a_pause_change_logs_one_line_in_the_apps_own_words_and_a_repeat_none(tm
         "Processing stays paused (Pause all ended; Pause schedule is still on)",
         "Processing resumed (Pause schedule ended)",
     ]
-
-
-class TestSettingsManagerWebhookMigration:
-    """Loading settings moves the old global Plex webhook keys onto the Plex server."""
-
-    def test_migration_moves_url_onto_plex_server(self, tmp_path):
-        from media_preview_generator.web.settings_manager import SettingsManager
-
-        cfg = tmp_path / "config"
-        cfg.mkdir()
-        (cfg / "settings.json").write_text(
-            json.dumps(
-                {
-                    "plex_webhook_public_url": "http://legacy.example/api/webhooks/plex",
-                    "plex_webhook_enabled": True,
-                    "media_servers": [
-                        {
-                            "id": "plex-1",
-                            "type": "plex",
-                            "name": "Plex",
-                            "enabled": True,
-                            "url": "http://p:32400",
-                            "auth": {},
-                            "output": {"adapter": "plex_bundle"},
-                        }
-                    ],
-                }
-            )
-        )
-
-        sm = SettingsManager(config_dir=str(cfg))
-
-        # Legacy keys gone
-        assert sm.get("plex_webhook_public_url") is None
-        assert sm.get("plex_webhook_enabled") is None
-        # Migrated onto plex-1 output
-        plex = sm.get("media_servers")[0]
-        assert plex["output"]["webhook_public_url"] == "http://legacy.example/api/webhooks/plex"
-
-    def test_migration_drops_keys_when_no_plex_server(self, tmp_path):
-        from media_preview_generator.web.settings_manager import SettingsManager
-
-        cfg = tmp_path / "config"
-        cfg.mkdir()
-        (cfg / "settings.json").write_text(
-            json.dumps(
-                {
-                    "plex_webhook_public_url": "http://legacy/api/webhooks/plex",
-                    "media_servers": [],
-                }
-            )
-        )
-
-        sm = SettingsManager(config_dir=str(cfg))
-        assert sm.get("plex_webhook_public_url") is None
-        assert sm.get("media_servers") == []
-
-    @pytest.mark.parametrize(
-        "saved",
-        [
-            {"plex_webhook_public_url": 7, "media_servers": [{"type": "plex"}]},
-            {"plex_webhook_public_url": "http://old", "media_servers": 7},
-            {"plex_webhook_enabled": True, "media_servers": "plex"},
-            {"plex_webhook_public_url": "http://old", "media_servers": [{"type": "plex", "output": "text"}]},
-        ],
-        ids=["url-not-text", "servers-a-number", "servers-text", "output-text"],
-    )
-    def test_a_wrong_typed_value_never_stops_the_settings_loading(self, tmp_path, saved):
-        from media_preview_generator.web.settings_manager import SettingsManager
-
-        (tmp_path / "settings.json").write_text(json.dumps(saved))
-
-        sm = SettingsManager(config_dir=str(tmp_path))
-
-        assert not sm.load_failed
-        assert sm.get("media_servers") is not None
 
 
 def _group(group_id: str, **member) -> dict:

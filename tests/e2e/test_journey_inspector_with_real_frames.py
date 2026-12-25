@@ -1,6 +1,6 @@
 """Backend-real E2E: the Inspector shows the frames of a real BIF file, served by the real route.
 
-The BIF holds one tiny JPEG the browser can decode and lives under the seeded ``plex_config_folder``, one of the roots
+The BIF holds one tiny JPEG the browser can decode and lives under the seeded Plex config folder, one of the roots
 the route accepts.
 """
 
@@ -37,17 +37,18 @@ _TINY_JPEG = bytes.fromhex(
 
 @pytest.fixture(scope="module")
 def real_bif_setup(tmp_path_factory):
-    """Seed a config_dir with a real BIF file under plex_config_folder.
+    """Seed a config_dir with a real BIF file under the Plex config folder.
 
-    Returns (settings_overrides, bif_absolute_path) — the overrides
-    point ``plex_config_folder`` at our temp dir so ``_validate_bif_path``
+    Returns (settings_overrides, bif_absolute_path) — the overrides give a
+    Plex server whose config folder is our temp dir, so ``_validate_bif_path``
     accepts the BIF.
     """
     plex_root = tmp_path_factory.mktemp("plex_root")
     bif_path = plex_root / "Media" / "localhost" / "a" / "bcdef.bundle" / "Contents" / "Indexes" / "index-sd.bif"
     write_bif(bif_path, frames=5, multiplier_ms=1000, jpegs=[_TINY_JPEG] * 5)
 
-    return {"plex_config_folder": str(plex_root)}, str(bif_path)
+    plex = {"id": "plex-1", "type": "plex", "enabled": True, "output": {"plex_config_folder": str(plex_root)}}
+    return {"media_servers": [plex]}, str(bif_path)
 
 
 @pytest.fixture

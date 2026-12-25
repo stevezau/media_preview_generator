@@ -510,8 +510,10 @@ document.addEventListener('DOMContentLoaded', function() {
     let isAuthenticated = false;
     // The Plex server in use: a server from the signed-in account, or {manual: true, ...} from the manual form.
     let selectedServer = null;
-    // The browser holds a Plex token only after a sign-in or a manual test in this page view.
-    let plexToken = '';
+    // The Plex token of this browser tab's sign-in or manual test. The app saves it only with the server, so it is kept
+    // for the tab: a reload before step 2's Next still has it.
+    const TOKEN_KEY = 'setupPlexToken';
+    let plexToken = sessionStorage.getItem(TOKEN_KEY) || '';
     let selectedLibraries = [];
     // Which server the ticks belong to (ids repeat between servers): 'saved' for the server already in the settings.
     let tickedServer = null;
@@ -700,9 +702,14 @@ document.addEventListener('DOMContentLoaded', function() {
         this.innerHTML = '<i class="bi bi-box-arrow-in-right me-2"></i>Sign in with Plex';
     });
 
+    function rememberPlexToken(token) {
+        plexToken = token;
+        sessionStorage.setItem(TOKEN_KEY, token);
+    }
+
     function onAuthSuccess(token) {
         isAuthenticated = true;
-        plexToken = typeof token === 'string' ? token : '';
+        rememberPlexToken(typeof token === 'string' ? token : '');
         // Signing in replaces a manual connection; step 2 then lists the account's servers.
         if (selectedServer?.manual) selectedServer = null;
         document.getElementById('authStatus').classList.remove('d-none');
@@ -836,7 +843,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
             const name = await readPlexName(url, token, verifySsl);
             selectedServer = { manual: true, name, uri: url, verifySsl };
-            plexToken = token;
+            rememberPlexToken(token);
 
             isAuthenticated = true;
             document.getElementById('authStatus').classList.remove('d-none');
@@ -1431,6 +1438,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
             // Complete setup
             const result = await setupManager.complete();
+            sessionStorage.removeItem(TOKEN_KEY);
 
             // Redirect to dashboard
             window.location.href = result.redirect || '/';
@@ -1485,7 +1493,8 @@ document.addEventListener('DOMContentLoaded', function() {
                 return;
             }
 
-            if (status.plex_authenticated) {
+            const signedIn = status.plex_authenticated || !!plexToken;
+            if (signedIn) {
                 isAuthenticated = true;
                 document.getElementById('authStatus').classList.remove('d-none');
                 document.getElementById('authStatus').classList.add('authenticated');
@@ -1493,7 +1502,7 @@ document.addEventListener('DOMContentLoaded', function() {
             }
 
             if (requestedStep > 1) {
-                const looksPlex = !!status.plex_authenticated && (!saved.chosenVendor || saved.chosenVendor === 'plex');
+                const looksPlex = signedIn && (!saved.chosenVendor || saved.chosenVendor === 'plex');
                 chosenVendor = looksPlex ? 'plex' : null;
                 goToStep(looksPlex ? requestedStep : 1);
                 if (looksPlex) showSetupResumeMessage('Continuing your Plex setup. Re-enter any fields you hadn\'t saved.');

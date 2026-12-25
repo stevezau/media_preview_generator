@@ -626,7 +626,6 @@ def mock_config(tmp_path):
         plex_token="test_token_12345",
         plex_timeout=60,
         plex_verify_ssl=True,
-        plex_libraries=[],
         plex_config_folder="/config/plex",
         plex_local_videos_path_mapping="",
         plex_videos_path_mapping="",

@@ -368,7 +368,6 @@ def live_config(tmp_path: Path) -> MagicMock:
     config.plex_url = ""
     config.plex_token = ""
     config.plex_timeout = 60
-    config.plex_libraries = []
     config.plex_config_folder = ""
     config.plex_local_videos_path_mapping = ""
     config.plex_videos_path_mapping = ""
@@ -411,7 +410,6 @@ def plex_legacy_config(live_config, plex_credentials, tmp_path):
     """
     live_config.plex_url = plex_credentials["PLEX_URL"]
     live_config.plex_token = plex_credentials["PLEX_ACCESS_TOKEN"]
-    live_config.plex_libraries = ["Movies"]
     live_config.plex_config_folder = str(tmp_path / "plex_config")
     (Path(live_config.plex_config_folder) / "Media" / "localhost").mkdir(parents=True)
     return live_config

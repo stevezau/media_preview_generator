@@ -154,7 +154,6 @@ def _apply_library_scope(config, overrides: dict, media_servers: list, pinned_se
     if by_server:
         config.library_ids_by_server = by_server
         config.plex_library_ids = None
-        config.plex_libraries = []
         return
 
     if not {"selected_library_ids", "selected_libraries"} & overrides.keys():
@@ -164,8 +163,7 @@ def _apply_library_scope(config, overrides: dict, media_servers: list, pinned_se
     if not ids:
         ids, titles = split_library_selectors(overrides.get("selected_libraries"))
     config.plex_library_ids = ids or None
-    config.plex_libraries = titles
-    # Scans only read ids. A webhook job runs its own files, and an install with no saved servers matches titles.
+    # Scans only read ids. A webhook job runs its own files, so it needs no titles resolved.
     if titles and media_servers and not overrides.get("webhook_paths"):
         config.library_ids_by_server = resolve_library_names(ids, titles, media_servers, pinned_server_id)
         config.plex_library_ids = None
@@ -230,7 +228,6 @@ def _apply_job_config(config, job, config_overrides: dict | None, settings) -> N
             if str(pinned.get("type") or "").lower() != "plex":
                 # The Config's libraries are a Plex server's, and their ids mean nothing to this one.
                 config.plex_library_ids = None
-                config.plex_libraries = []
         if not pinned or not pinned.get("enabled", True):
             logger.warning(
                 "This job is set to a server that isn't set up or is turned off (id {!r}), so its files are "

@@ -73,7 +73,6 @@ class Config:
     plex_token: str
     plex_timeout: int
     plex_verify_ssl: bool
-    plex_libraries: list[str]
 
     # Media paths
     plex_config_folder: str
@@ -134,7 +133,7 @@ class Config:
     # Runtime state (set after construction)
     working_tmp_folder: str = ""
 
-    # When set, filter libraries by Plex section key (ID) instead of plex_libraries (names)
+    # When set, only the libraries with these Plex section keys (IDs) are processed
     plex_library_ids: list[str] | None = None
 
     # Runtime-only file targets for webhook-triggered single-file processing.
@@ -337,18 +336,10 @@ def clear_config_cache() -> None:
 
 
 def derive_legacy_plex_view(media_servers: list, server_id: str | None = None) -> dict:
-    """Project a Plex entry from ``media_servers`` into legacy ``plex_*`` keys.
+    """Project a Plex entry from ``media_servers`` into flat ``plex_*`` keys.
 
-    The new multi-server model stores Plex config inside ``media_servers[i]``
-    where ``type == "plex"``. But every legacy consumer (plex_client,
-    job_runner, the Plex bundle output path) still
-    reads flat ``plex_url`` / ``plex_token`` / ``selected_libraries`` /
-    ``path_mappings`` / ``exclude_paths`` / ``plex_config_folder`` keys
-    from settings.
-
-    This function returns a dict that looks like the legacy flat view but
-    is derived from the per-server config, so the read path can prefer it
-    and the legacy globals become a fallback only.
+    Plex settings live in the server's own entry. Consumers that think in one Plex server (plex_client, job_runner,
+    ``load_config``, the settings API) read them through this flat view.
 
     Args:
         media_servers: The persisted ``media_servers`` array.
@@ -357,8 +348,7 @@ def derive_legacy_plex_view(media_servers: list, server_id: str | None = None) -
             install). When None or unmatched, falls back to the first enabled
             Plex entry — the historical behaviour.
 
-    Returns an empty dict when no matching Plex server is configured —
-    callers should fall back to the legacy global keys in that case.
+    Returns an empty dict when no matching Plex server is configured.
     """
     if not isinstance(media_servers, list):
         return {}
@@ -421,45 +411,14 @@ def derive_legacy_plex_view(media_servers: list, server_id: str | None = None) -
     return view
 
 
-# The single-server settings that ``media_servers`` replaces, and the variables that seeded them.
-_FLAT_PLEX_KEYS = (
-    "plex_url",
-    "plex_token",
-    "plex_timeout",
-    "plex_verify_ssl",
-    "plex_config_folder",
-    "selected_libraries",
-)
-
-
-def with_plex_view(settings: dict, server_id: str | None = None) -> dict:
-    """``settings`` with its Plex connection keys read from ``media_servers``.
-
-    Once that list exists, even empty, it is the only place a server comes from: the saved flat keys can outlive a
-    deleted server, so they are left out.
-
-    Args:
-        settings: The saved settings.
-        server_id: The Plex entry to read, as for :func:`derive_legacy_plex_view`.
-
-    Returns:
-        A new dict; ``settings`` unchanged in it when there is no server list yet.
-    """
-    servers = settings.get("media_servers")
-    if servers is None:
-        return dict(settings)
-    kept = {key: value for key, value in settings.items() if key not in _FLAT_PLEX_KEYS}
-    return {**kept, **derive_legacy_plex_view(servers, server_id=server_id)}
-
-
 def load_config(*, log_validation_errors: bool = True, server_id: str | None = None) -> Config:
     """Load and validate configuration from settings.json.
 
     ``upgrade._migrate_env_vars`` copies the documented environment variables into settings.json once, on the first
     start. They aren't read here: a setting missing from settings.json gets its default.
 
-    Once ``media_servers`` exists, the Plex connection and libraries come from its Plex entry only (see
-    :func:`with_plex_view`); the flat ``plex_*`` keys are read only before that.
+    The Plex connection, libraries and path mappings come from the Plex entry in ``media_servers``
+    (:func:`derive_legacy_plex_view`).
 
     Args:
         log_validation_errors: When ``True`` (default), prints user-facing
@@ -495,32 +454,24 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
         logger.warning("Could not load settings.json, so default settings are used: {}", e)
 
     has_server_list = ui_settings.get("media_servers") is not None
-    ui_settings = with_plex_view(ui_settings, server_id=server_id)
+    plex = derive_legacy_plex_view(ui_settings.get("media_servers") or [], server_id=server_id)
 
     def get_value(settings_key: str, default: Any, value_type: type = str) -> Any:
         return get_setting(ui_settings, settings_key, default, value_type)
 
-    plex_url = get_value("plex_url", "")
-    plex_token = get_value("plex_token", "")
-    plex_timeout = get_value("plex_timeout", DEFAULT_SERVER_TIMEOUT, int)
-    plex_verify_ssl = get_value("plex_verify_ssl", True, bool)
+    plex_url = plex.get("plex_url", "")
+    plex_token = plex.get("plex_token", "")
+    plex_timeout = plex.get("plex_timeout", DEFAULT_SERVER_TIMEOUT)
+    plex_verify_ssl = plex.get("plex_verify_ssl", True)
 
-    # Handle plex_libraries (comma-separated string OR list from settings.json)
-    plex_libraries_setting = ui_settings.get("selected_libraries", [])
-    plex_library_ids: list[str] | None = None
-    if isinstance(plex_libraries_setting, list) and plex_libraries_setting:
-        selected_ids, selected_titles = split_library_selectors(plex_libraries_setting)
-        plex_libraries = selected_titles
-        plex_library_ids = selected_ids or None
-    else:
-        plex_libraries_raw = get_value("selected_libraries", "")
-        plex_libraries = [library.strip().lower() for library in plex_libraries_raw.split(",") if library.strip()]
+    selected_ids, _ = split_library_selectors(plex.get("selected_libraries"))
+    plex_library_ids = selected_ids or None
 
-    plex_config_folder = get_value("plex_config_folder", "/path_to/plex/Library/Application Support/Plex Media Server")
+    plex_config_folder = plex.get("plex_config_folder", "/path_to/plex/Library/Application Support/Plex Media Server")
     plex_local_videos_path_mapping = get_value("plex_local_videos_path_mapping", "")
     plex_videos_path_mapping = get_value("plex_videos_path_mapping", "")
 
-    path_mappings = normalize_path_mappings(ui_settings)
+    path_mappings = normalize_path_mappings(plex)
     if not path_mappings and (plex_videos_path_mapping or plex_local_videos_path_mapping):
         path_mappings = legacy_settings_to_path_mappings(plex_videos_path_mapping, plex_local_videos_path_mapping)
 
@@ -703,7 +654,6 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
         plex_token=plex_token,
         plex_timeout=plex_timeout,
         plex_verify_ssl=plex_verify_ssl,
-        plex_libraries=plex_libraries,
         plex_config_folder=plex_config_folder,
         plex_local_videos_path_mapping=plex_local_videos_path_mapping,
         plex_videos_path_mapping=plex_videos_path_mapping,

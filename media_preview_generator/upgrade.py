@@ -245,12 +245,7 @@ def _seed_last_seen_version_for_upgraders(sm) -> None:
     if sm.get("last_seen_version") is not None:
         return
 
-    looks_like_upgrade = (
-        sm.get("plex_url") is not None
-        or sm.get("plex_token") is not None
-        or bool(sm.get("media_servers"))
-        or bool(sm.get("setup_complete"))
-    )
+    looks_like_upgrade = bool(sm.get("media_servers")) or bool(sm.get("setup_complete"))
     if not looks_like_upgrade:
         return
 
@@ -587,7 +582,8 @@ def _migrate_schema(
                must not start on thousands of videos.
         v27 -- Gives the Plex server the flat ``plex_token`` when Setup's sign-in saved the server without one.
         v28 -- Deletes settings nothing reads (``output.width``, ``output.webhook_enabled``, ``media_path``,
-               top-level ``plex_name`` and ``ffmpeg_threads``) and keeps ``thumbnail_interval`` as the only interval.
+               top-level ``plex_name`` and ``ffmpeg_threads``), keeps ``thumbnail_interval`` as the only interval,
+               and deletes the flat single-server ``plex_*``, library and path settings.
 
     A step that raises :class:`_StepUnfinished` is run again on a later start.
     """
@@ -2214,6 +2210,7 @@ def _migrate_to_v28(sm) -> list[str]:
         is one the user can see.
     """
     notes: list[str] = []
+    _delete_flat_plex_keys(sm, notes)
     _keep_one_interval(sm, notes)
     _drop_unread_server_settings(sm, notes)
     unread = [key for key in ("media_path", "plex_name", "ffmpeg_threads") if sm.get(key) is not None]
@@ -2221,6 +2218,63 @@ def _migrate_to_v28(sm) -> list[str]:
         sm.apply_changes(deletes=unread)
         notes.append(f"v28: removed unused settings ({', '.join(unread)})")
     return notes
+
+
+# The single-server settings the ``media_servers`` entries replace.
+_FLAT_PLEX_KEYS = ("plex_url", "plex_token", "plex_timeout", "selected_libraries")
+# The ones the setup wizard fills its fields from until a server is saved (seeded by environment variables, or left
+# at the top level by v8 when there was no server to move them to).
+_WIZARD_SEED_KEYS = ("plex_config_folder", "plex_verify_ssl", "path_mappings", "exclude_paths")
+
+_RULES_NOT_ON_A_SERVER = _CardNote(
+    "Folder mappings and excluded paths that were saved outside any server are gone; nothing used them. Add them to "
+    "each server on the Servers page if you need them. The copy of settings.json taken before this upgrade still has "
+    "them."
+)
+
+
+def _delete_flat_plex_keys(sm, notes: list[str]) -> None:
+    """Delete the top-level ``plex_*``, library and path settings.
+
+    First, what only they say is saved where it is read now: a finished setup gets ``setup_complete`` (an install that
+    stored a Plex address and token was finished, and without the flag losing them would leave the app open with no
+    sign-in), the sign-in token goes onto a Plex server saved without one, and the old webhook address goes onto the
+    Plex server. No server is created: with no Plex entry, the owner deleted it.
+
+    Until setup is finished, an install with no Plex server keeps what its wizard still offers.
+    """
+    if not sm.get("setup_complete") and sm.get("plex_url") and sm.get("plex_token"):
+        sm.apply_changes(updates={"setup_complete": True})
+
+    servers = copy.deepcopy(sm.get("media_servers"))
+    servers = servers if isinstance(servers, list) else []
+    plex = next(
+        (s for s in servers if isinstance(s, dict) and str(s.get("type") or "").strip().lower() == "plex"), None
+    )
+    changed = _copy_signed_in_plex_token(sm, servers)
+    webhook_url = _text(sm.get("plex_webhook_public_url"))
+    if webhook_url and plex is not None:
+        output = plex.get("output")
+        output = output if isinstance(output, dict) else {}
+        if not output.get("webhook_public_url"):
+            plex["output"] = {**output, "webhook_public_url": webhook_url}
+            changed = True
+    if changed:
+        sm.apply_changes(updates={"media_servers": servers})
+
+    doomed = [*_FLAT_PLEX_KEYS, "plex_webhook_public_url", "plex_webhook_enabled"]
+    if plex is not None or sm.is_setup_complete():
+        doomed += _WIZARD_SEED_KEYS
+        if any(
+            row not in [kept for s in servers if isinstance(s, dict) for kept in _list(s.get(key))]
+            for key in ("path_mappings", "exclude_paths")
+            for row in _list(sm.get(key))
+        ):
+            notes.append(_RULES_NOT_ON_A_SERVER)
+    doomed = [key for key in doomed if sm.get(key) is not None]
+    if doomed:
+        sm.apply_changes(deletes=doomed)
+        notes.append(f"v28: removed the old single-server settings ({', '.join(doomed)})")
 
 
 def _keep_one_interval(sm, notes: list[str]) -> None:
