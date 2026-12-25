@@ -36,7 +36,7 @@ def _server(**query) -> MagicMock:
     ids=["connection", "timeout", "bad-request", "unauthorized", "os", "html-page", "empty-body"],
 )
 def test_a_plex_that_gives_no_usable_answer_is_unreachable(answer):
-    with pytest.raises(PublishError, match="didn't answer") as caught:
+    with pytest.raises(PublishError, match="Plex (didn't answer|sent an empty answer)") as caught:
         guard._verify_parts(_server(**answer), [PART])
 
     assert caught.value.state is Capability.UNREACHABLE

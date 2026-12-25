@@ -9,6 +9,7 @@ from media_preview_generator.markers.publishers.base import DatabaseBusyError
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.results_versions import registry
 from media_preview_generator.voice import job, written
+from media_preview_generator.voice.plex_db import LocalVoiceDb
 from tests.voice.conftest import execute, make_blob, plex  # noqa: F401 - fixtures
 
 from .test_job import Env, _own_config_dir, env  # noqa: F401 - fixtures
@@ -68,18 +69,18 @@ def test_a_redo_stopped_between_two_copies_keeps_its_record_for_the_second(env, 
     part_hash = _written_twice_at_version_1(env)
     new_blob = _new_speech_map(monkeypatch)
     _redo_at_version_2(env, monkeypatch)
-    real_write = job.write_voice_part
+    real_write = LocalVoiceDb.write_part
 
     def busy_on_the_second_copy(db, part_id, *args, **kwargs):
         if part_id == 2:
             raise DatabaseBusyError("Plex database busy")
         return real_write(db, part_id, *args, **kwargs)
 
-    monkeypatch.setattr(job, "write_voice_part", busy_on_the_second_copy)
+    monkeypatch.setattr(LocalVoiceDb, "write_part", busy_on_the_second_copy)
     assert env.process().outcome_key == job.WAITING
     assert written.read_records()[("plex1", part_hash)][0] == 1
 
-    monkeypatch.setattr(job, "write_voice_part", real_write)
+    monkeypatch.setattr(LocalVoiceDb, "write_part", real_write)
     _redo_at_version_2(env, monkeypatch)
     assert env.process().outcome_key == job.WRITTEN
 

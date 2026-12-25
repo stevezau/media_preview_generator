@@ -54,7 +54,7 @@ from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import apply_inverse_path_mappings
 from . import analyze, written
 from . import blob as voice_blob
-from .guard import create_voice_db, read_blob_part_ids, read_voice_parts, write_voice_part
+from .guard import create_voice_db
 from .plex_db import VoicePart, WrittenUnconfirmed, mark_done, mark_newer
 from .settings import load_server_voice, voice_libraries
 from .tracks import AudioTrack, choose_track, fallback_tracks
@@ -131,7 +131,7 @@ class VoiceContext(PlexAudioContext):
             if known is not None and time.monotonic() - known[1] < RECHECK_S:
                 return known[0]
             deadline = time.monotonic() + BUSY_TIMEOUT_S
-            ids = read_blob_part_ids(db, deadline=deadline)
+            ids = db.blob_part_ids(deadline=deadline)
             self._blob_ids[cfg.id] = (ids, time.monotonic())
             return ids
 
@@ -231,7 +231,7 @@ def _lookup(ctx: VoiceContext, cfg: ServerConfig, path: str) -> tuple[dict | Non
             return server_row(cfg, status, why), []
         plex_paths = apply_inverse_path_mappings(path, cfg.path_mappings or [])
         deadline = time.monotonic() + BUSY_TIMEOUT_S
-        parts, in_plex = read_voice_parts(db, plex_paths, deadline=deadline)
+        parts, in_plex = db.read_parts(plex_paths, deadline=deadline)
         if not in_plex:
             if is_extra(path):
                 return server_row(cfg, SKIPPED, EXTRAS_NOT_ANALYSED), []
@@ -464,8 +464,7 @@ class _FileRun:
                     bits = self.speech_map(part, cfg.name)
                     blob = voice_blob.encode(bits)
                     with cancellable_waits(self.cancel_check):
-                        did_write = write_voice_part(
-                            db,
+                        did_write = db.write_part(
                             part.part_id,
                             blob,
                             deadline=time.monotonic() + BUSY_TIMEOUT_S,

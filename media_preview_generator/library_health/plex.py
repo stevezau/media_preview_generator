@@ -33,7 +33,7 @@ from ..processing import plex_held_rereads
 from ..processing.plex_refresh import queued_plex_refresh_paths
 from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig
 from ..servers.plex import photo_videos_key, preview_flag_shown
-from ..voice.guard import create_voice_db, read_blob_part_ids
+from ..voice.guard import create_voice_db
 from ..voice.plex_db import mark_done, mark_of
 from .disk import DiskLook, unseen_previews
 from .markers_db import path_key
@@ -327,7 +327,7 @@ def _read_voice_blobs(cfg: ServerConfig, server: MediaServer) -> tuple[frozenset
     """The ids of the parts that have a voice activity blob, or ``(empty, why not)``. One read for the whole server."""
     try:
         db = create_voice_db(cfg, server)
-        return read_blob_part_ids(db, deadline=time.monotonic() + _DB_WAIT_S), ""
+        return db.blob_part_ids(deadline=time.monotonic() + _DB_WAIT_S), ""
     except (PublishError, sqlite3.Error, ValueError) as exc:
         logger.warning("Library Health: could not read Plex's voice activity on {}: {}", cfg.name, exc)
         return frozenset(), error_reason(exc) or "Can't read Plex's voice activity"

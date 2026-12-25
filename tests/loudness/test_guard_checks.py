@@ -68,3 +68,10 @@ def test_a_fault_in_the_comparison_is_not_blamed_on_plex(served, monkeypatch):
     monkeypatch.setattr(guard, "decode_extra_data", broken)
     with pytest.raises(TypeError, match="a bug in this app"):
         db.verify_streams([expected])
+
+
+def test_a_fault_while_reading_the_identity_is_not_blamed_on_plex(guarded):
+    db, _, server = guarded
+    server._connect.side_effect = AttributeError("a bug in this app")
+    with pytest.raises(AttributeError, match="a bug in this app"):
+        db._identity()
