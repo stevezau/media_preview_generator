@@ -1172,12 +1172,7 @@ class JobManager:
         try:
             self._storage.upsert(job)
             if reference:
-                from ..jobs.checkpoints import delete_checkpoint
-
-                try:
-                    delete_checkpoint(self.config_dir, job.id, reference)
-                except (OSError, ValueError):
-                    logger.warning("Could not remove an ended job's checkpoint: {}", job.id)
+                self._delete_parked_checkpoint(job.id, reference)
         except sqlite3.Error as e:
             job.config = previous_config
             logger.error(
@@ -1188,12 +1183,30 @@ class JobManager:
                 e,
             )
 
-    def _persist_delete(self, job_id: str, *, input_reference: str | None = None) -> None:
-        """Delete a single job's row from disk."""
+    def _delete_parked_checkpoint(self, job_id: str, reference: str) -> None:
+        """Remove the checkpoint of a job that no longer needs it."""
+        from ..jobs.checkpoints import delete_checkpoint
+
+        try:
+            delete_checkpoint(self.config_dir, job_id, reference)
+        except (OSError, ValueError) as exc:
+            logger.warning("Could not remove the parked checkpoint of job {}: {}", job_id, exc)
+
+    def _persist_delete(self, job_id: str, config: dict | None = None) -> None:
+        """Delete a single job's row from disk, with the files only its config refers to.
+
+        Args:
+            job_id: The removed job.
+            config: Its config: its saved file list and parked checkpoint go too.
+        """
         if self._storage is None:
             return
+        input_reference = (config or {}).get("file_paths_ref")
+        parked = (config or {}).get("parked_checkpoint")
         try:
             self._storage.delete(job_id)
+            if parked:
+                self._delete_parked_checkpoint(job_id, parked)
             if (
                 input_reference
                 and not any((job.config or {}).get("file_paths_ref") == input_reference for job in self._jobs.values())
@@ -1286,7 +1299,7 @@ class JobManager:
         self._pause_events.pop(job_id, None)
         self._cancellation_flags.pop(job_id, None)
         removed = self._jobs.pop(job_id)
-        self._persist_delete(job_id, input_reference=(removed.config or {}).get("file_paths_ref"))
+        self._persist_delete(job_id, removed.config)
 
     def _get_job_history_days(self) -> int:
         """Read job_history_days from settings; unreadable, not a number or below 1 reads as the default."""
@@ -1335,6 +1348,7 @@ class JobManager:
             return
 
         self._sweep_loudness_ledgers()
+        self._sweep_parked_checkpoints()
 
         # Clean orphaned job log files
         if os.path.isdir(self._job_logs_dir):
@@ -1378,6 +1392,18 @@ class JobManager:
         removed = delete_unneeded_ledgers(self.config_dir, needed)
         if removed:
             logger.info("Retention: removed {} finished loudness resume ledger(s)", removed)
+
+    def _sweep_parked_checkpoints(self) -> None:
+        """Remove checkpoint files no job refers to. Caller must hold _lock."""
+        from ..jobs.checkpoints import delete_unreferenced_checkpoints
+
+        removed = delete_unreferenced_checkpoints(
+            self.config_dir,
+            {(job.config or {}).get("parked_checkpoint") for job in self._jobs.values()},
+            keep_job_ids=self._unreadable_job_ids,
+        )
+        if removed:
+            logger.info("Retention: removed {} checkpoint(s) no job refers to", removed)
 
     _RETENTION_INTERVAL_SEC = 3600  # 1 hour
 
