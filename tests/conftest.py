@@ -576,12 +576,6 @@ def hdr10_video_mediainfo_cant_read(tmp_path_factory) -> str:
 
 
 @pytest.fixture
-def temp_dir(tmp_path):
-    """``tmp_path`` as a string."""
-    return str(tmp_path)
-
-
-@pytest.fixture
 def mock_plex_server():
     """Create a mock Plex server with common methods."""
     plex = MagicMock()
