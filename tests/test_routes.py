@@ -2468,7 +2468,8 @@ class TestSetupWizardAPI:
         sm = get_settings_manager()
         sm.set("setup_complete", set_up)
         if set_up:
-            sm.update({"plex_url": "http://plex:32400", "plex_token": "token"})
+            plex = {"id": "p", "type": "plex", "enabled": True, "url": "http://plex:32400", "auth": {"token": "token"}}
+            sm.update({"plex_url": "http://plex:32400", "plex_token": "token", "media_servers": [plex]})
 
         resp = client.get("/api/setup/status")
 

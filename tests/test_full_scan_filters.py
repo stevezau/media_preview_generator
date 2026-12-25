@@ -135,7 +135,7 @@ def _full_scan(
     dispatch = MagicMock(return_value={"completed": 4, "failed": 0, "cancelled": False})
     if route == "single":
         counts = {"processed": 0, "successful": 0, "failed": 0, "cancelled": False}
-        assert orchestrator._run_plex_full_scan_phase(
+        assert not orchestrator._run_plex_full_scan_phase(
             config,
             registry,
             dispatch_items=dispatch,

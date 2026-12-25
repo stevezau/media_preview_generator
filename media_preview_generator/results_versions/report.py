@@ -47,15 +47,9 @@ def _server_entries() -> list[dict]:
 
 
 def _server_configs() -> list:
-    from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
+    from ..servers.registry import saved_server_configs
 
-    configs = []
-    for entry in _server_entries():
-        try:
-            configs.append(server_config_from_dict(entry))
-        except (UnsupportedServerTypeError, ValueError, TypeError, KeyError):
-            continue
-    return configs
+    return saved_server_configs(_server_entries())
 
 
 def _is_enabled(key: str) -> bool:

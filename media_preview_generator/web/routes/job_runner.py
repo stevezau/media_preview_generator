@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 from loguru import logger
 
-from ...config import derive_legacy_plex_view, normalize_exclude_paths, normalize_path_mappings, split_library_selectors
+from ...config import normalize_exclude_paths, normalize_path_mappings, split_library_selectors, with_plex_view
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
 from ...jobs.orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 from ...jobs.parking import JobParked
@@ -105,7 +105,7 @@ def _resolve_library_names(
     Raises:
         LibrarySelectionError: A name matches no library. Scanning everything instead would not be what was asked.
     """
-    from ..job_details import saved_server_configs
+    from ...servers.registry import saved_server_configs
 
     by_server: dict[str, list[str]] = {}
     found: set[str] = set()
@@ -213,9 +213,9 @@ def _apply_job_config(config, job, config_overrides: dict | None, settings) -> N
     overrides = config_overrides or {}
     media_servers = settings.get("media_servers") or []
     # A job pinned to one server takes its URL, token, config folder and path mappings from that entry, not from
-    # whatever media_servers[0] has. The view is layered over the legacy flat keys as load_config does.
+    # whatever media_servers[0] has.
     pinned_server_id = overrides.get("server_id") or None
-    effective = {**settings.get_all(), **derive_legacy_plex_view(media_servers, server_id=pinned_server_id)}
+    effective = with_plex_view(settings.get_all(), server_id=pinned_server_id)
 
     if effective.get("plex_url"):
         config.plex_url = effective["plex_url"]

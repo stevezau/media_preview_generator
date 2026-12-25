@@ -286,7 +286,8 @@ def _job_rows(
     (``job_details.job_library_names``; empty where its config names none)."""
     rows = [j.to_dict() for j in jobs]
     try:
-        from ..job_details import job_file_paths, job_library_names, job_library_scope, saved_server_configs
+        from ...servers.registry import saved_server_configs
+        from ..job_details import job_file_paths, job_library_names, job_library_scope
         from ..settings_manager import get_settings_manager
 
         if configs is None:
@@ -337,7 +338,8 @@ def _filter_jobs_by_query(
     jobs: list, query: str, configs: list | None = None, scopes: dict | None = None, path_cache: dict | None = None
 ) -> list:
     """Match queue labels across all pages without consulting media servers."""
-    from ..job_details import job_library_names, job_library_scope, saved_server_configs
+    from ...servers.registry import saved_server_configs
+    from ..job_details import job_library_names, job_library_scope
     from ..settings_manager import get_settings_manager
 
     if configs is None:
@@ -407,7 +409,8 @@ def get_jobs() -> Any:
     try:
         job_manager = get_job_manager()
         all_jobs = job_manager.get_all_jobs()
-        from ..job_details import job_has_chapter_warning, job_library_scope, saved_server_configs
+        from ...servers.registry import saved_server_configs
+        from ..job_details import job_has_chapter_warning, job_library_scope
         from ..settings_manager import get_settings_manager
 
         try:

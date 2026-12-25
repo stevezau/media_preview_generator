@@ -15,7 +15,7 @@ from media_preview_generator.jobs.orchestrator import _build_path_mapping_mismat
 from media_preview_generator.processing import ProcessingResult
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.web.jobs import PRIORITY_NORMAL
-from media_preview_generator.web.settings_manager import reset_settings_manager
+from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 
 MODULE = "media_preview_generator.jobs.orchestrator"
 
@@ -131,13 +131,15 @@ def loguru_lines():
 
 @pytest.fixture(autouse=True)
 def _isolate(tmp_path, monkeypatch):
-    """Keep the failure log and the saved settings of other tests out.
+    """Keep the failure log and the saved settings of other tests out, and save one Plex server.
 
     ``run_processing`` reads the saved servers to choose between the single-Plex and the multi-server scan, so a
     settings manager left holding an Emby or second Plex server would send a test down the other path.
     """
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
     reset_settings_manager()
+    plex = {"id": "plex-1", "type": "plex", "name": "Plex", "enabled": True, "url": "http://plex:32400", "auth": {}}
+    get_settings_manager().set("media_servers", [plex])
     with (
         patch(f"{MODULE}.clear_failures"),
         patch(f"{MODULE}.log_failure_summary"),

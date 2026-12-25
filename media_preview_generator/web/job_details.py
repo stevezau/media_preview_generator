@@ -15,7 +15,6 @@ from loguru import logger
 from ..job_kinds import JOB_KIND_PREVIEWS
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig
 from ..servers.ownership import OwnershipMatch, apply_path_mappings, webhook_path_candidates
-from ..servers.registry import server_config_from_dict
 from .jobs import Job, JobStatus, is_user_visible_job
 
 # The files of a saved list (over 500) looked up for its library names. The Jobs page works out the job's scope beside
@@ -68,28 +67,6 @@ def job_file_paths(job: Job) -> list[str]:
     except (OSError, ValueError) as exc:
         logger.warning("Couldn't read the selected files of {} job {}: {}", job.kind, job.id, exc)
         return []
-
-
-def saved_server_configs(entries: object) -> list[ServerConfig]:
-    """The server configs in the ``media_servers`` setting, skipping an entry that can't be read, as a job does
-    (``ServerRegistry.from_settings``): one bad entry must not cost the other servers' jobs their libraries.
-
-    Args:
-        entries: The setting's value.
-
-    Returns:
-        The configs, in settings order.
-    """
-    configs: list[ServerConfig] = []
-    for entry in entries if isinstance(entries, list) else []:
-        if not isinstance(entry, dict):
-            continue
-        try:
-            configs.append(server_config_from_dict(entry))
-        except Exception as exc:
-            # The Jobs page comes here on every refresh; the warning is the registry's, once per job.
-            logger.debug("Skipped media server {!r}: {}: {}", entry.get("name"), type(exc).__name__, exc)
-    return configs
 
 
 def job_library_names(

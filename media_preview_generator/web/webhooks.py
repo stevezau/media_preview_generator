@@ -387,15 +387,9 @@ def _url_server_labels() -> ServerLabels:
 def _webhook_servers(path: str, pin: str | None) -> tuple[list, list[str]]:
     """The servers a webhook's file counts on (only the pinned one, when pinned) and the file's local path forms."""
     from ..servers.ownership import webhook_path_candidates
-    from ..servers.registry import server_config_from_dict
+    from ..servers.registry import saved_server_configs
 
-    configs = []
-    for entry in get_settings_manager().get("media_servers") or []:
-        if isinstance(entry, dict):
-            try:
-                configs.append(server_config_from_dict(entry))
-            except Exception:
-                continue
+    configs = saved_server_configs(get_settings_manager().get("media_servers"))
     servers = [cfg for cfg in configs if cfg.id == pin] if pin else configs
     return servers, webhook_path_candidates(path, configs)
 

@@ -2150,6 +2150,13 @@ def run_processing(
                 "warning": "Couldn't process this webhook: its file list was lost. Send the webhook again.",
             }
 
+        from ..web.settings_manager import get_settings_manager
+
+        if not get_settings_manager().get("media_servers"):
+            message = "No media servers are set up. Add one on the Servers page, then run the job again."
+            logger.error(message)
+            return {"outcome": {r.value: 0 for r in ProcessingResult}, "warning": message}
+
         if _should_use_multi_server_full_scan(config):
             library_ids = list(getattr(config, "plex_library_ids", None) or [])
             logger.info(
@@ -2176,30 +2183,14 @@ def run_processing(
                 result["warning"] = " | ".join(scan_warnings)
             return result
 
-        from ..web.settings_manager import get_settings_manager
-
-        saved_servers = get_settings_manager().get("media_servers")
-        if saved_servers is not None and not saved_servers:
-            # The server list exists and is empty: the last server was deleted. The old flat Plex settings and
-            # PLEX_* variables may still name it, so don't rebuild it from them.
-            message = "No media servers are set up. Add one on the Servers page, then run the job again."
-            logger.error(message)
-            return {"outcome": {r.value: 0 for r in ProcessingResult}, "warning": message}
-
         # No Plex connection is opened here: the dispatch connects per path, so a Plex outage can't stop files only
         # Emby or Jellyfin own.
         clear_failures()
 
-        # Every configured server, so the dispatch can fan out to all owning publishers. The single-Plex shim is only
-        # for settings that never had a server list.
-        if saved_servers is None:
-            from ..servers.registry import ServerRegistry
-
-            registry = ServerRegistry.from_legacy_config(config)
-        else:
-            registry = _build_multi_server_registry()
-            if registry is None:
-                raise RuntimeError("Could not load the media server configuration")
+        # Every configured server, so the dispatch can fan out to all owning publishers.
+        registry = _build_multi_server_registry()
+        if registry is None:
+            raise RuntimeError("Could not load the media server configuration")
 
         # Mutable accumulators threaded through the phase helpers. A dict
         # rather than several `nonlocal` ints because the phase helpers

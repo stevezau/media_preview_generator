@@ -81,16 +81,12 @@ def library_roots(servers: list[dict]) -> list[LibraryRoot]:
         One entry per distinct (server, library, folder), in settings order.
     """
     from ..servers.ownership import apply_path_mappings
-    from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
+    from ..servers.registry import saved_server_configs
 
     out: list[LibraryRoot] = []
     seen: set[tuple[str, str, str]] = set()
-    for entry in servers or []:
-        if not isinstance(entry, dict) or not entry.get("enabled", True):
-            continue
-        try:
-            cfg = server_config_from_dict(entry)
-        except UnsupportedServerTypeError:
+    for cfg in saved_server_configs(servers):
+        if not cfg.enabled:
             continue
         for lib in cfg.libraries:
             if not lib.enabled:

@@ -366,6 +366,13 @@ class TestSettingsManagerConfigStatus:
         settings_manager.set("plex_token", "test-token")
         assert settings_manager.is_configured() is True
 
+    def test_the_old_plex_settings_dont_count_once_the_server_list_is_emptied(self, settings_manager):
+        settings_manager.set("plex_url", "http://localhost:32400")
+        settings_manager.set("plex_token", "test-token")
+        settings_manager.set("media_servers", [])
+
+        assert settings_manager.is_configured() is False
+
     def test_is_configured_true_for_jellyfin_only_install(self, settings_manager):
         """A Jellyfin server alone is enough: setup must not ask for Plex."""
         settings_manager.set(
