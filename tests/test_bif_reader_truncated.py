@@ -41,18 +41,38 @@ class TestFrameDataCutShort:
             with pytest.raises(ValueError, match=f"frame {index} is cut short"):
                 read_bif_frame(cut_bif, index)
 
-    def test_unpack_raises_instead_of_writing_a_damaged_frame(self, cut_bif, tmp_path):
+    def test_unpack_refuses_the_file_before_writing_a_frame(self, cut_bif, tmp_path):
         out = tmp_path / "frames"
         out.mkdir()
 
-        with pytest.raises(ValueError, match=f"frame {self.CUT_FRAME} is cut short"):
+        with pytest.raises(ValueError, match="bad index table"):
             unpack_bif_to_jpegs(cut_bif, str(out))
 
-        assert sorted(os.listdir(out)) == ["00001.jpg", "00002.jpg"]
+        assert os.listdir(out) == []
 
     def test_metadata_still_reads(self, cut_bif):
         """``delete_preview`` takes a ValueError here for "Plex made this preview itself" and refuses to delete it."""
         assert read_bif_metadata(cut_bif).frame_count == FRAMES
+
+
+@pytest.mark.parametrize(
+    ("field_at", "value"),
+    [(8, 1), (64 + 8, 0), (64 + 8 + 4, 20)],
+    ids=["unknown-version", "timestamp-not-after-the-last", "offset-inside-the-index"],
+)
+def test_unpack_refuses_an_index_that_does_not_add_up(bif, tmp_path, field_at, value):
+    """A frame copied to another server from an index like this would be another frame, or no image at all."""
+    with open(bif, "r+b") as f:
+        f.seek(field_at)
+        f.write(struct.pack("<I", value))
+    out = tmp_path / "frames"
+    out.mkdir()
+
+    with pytest.raises(ValueError, match="bad index table"):
+        unpack_bif_to_jpegs(bif, str(out))
+
+    assert os.listdir(out) == []
+    assert read_bif_metadata(bif).frame_count == FRAMES
 
 
 @pytest.mark.parametrize("size", [0, -1])
