@@ -2592,6 +2592,19 @@ class TestQuietHoursAPI:
 class TestSchedulesAPI:
     """Test /api/schedules/* endpoints."""
 
+    def test_a_server_that_isnt_configured_is_refused_on_create_and_update(self, client):
+        base = {"name": "Nightly", "cron_expression": "0 1 * * *"}
+        created = client.post("/api/schedules", headers=_api_headers(), json=base).get_json()
+
+        refused = [
+            client.post("/api/schedules", headers=_api_headers(), json={**base, "server_id": "gone"}),
+            client.put(f"/api/schedules/{created['id']}", headers=_api_headers(), json={"server_id": "gone"}),
+        ]
+
+        assert [r.status_code for r in refused] == [400, 400]
+        listed = client.get("/api/schedules", headers=_api_headers()).get_json()["schedules"]
+        assert [(s["id"], s["server_id"]) for s in listed] == [(created["id"], None)]
+
     def test_get_schedules_empty(self, client):
         resp = client.get("/api/schedules", headers=_api_headers())
         assert resp.status_code == 200

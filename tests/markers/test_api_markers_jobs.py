@@ -10,6 +10,14 @@ from tests.sign_in import sign_in
 SHARED_FLASK_APP = "signed_in"
 
 
+@pytest.fixture(autouse=True)
+def configured_servers(app):
+    """The servers the requests name; an id that isn't configured is refused."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().set("media_servers", [{"id": "plex-1", "type": "plex"}, {"id": "jf-1", "type": "jellyfin"}])
+
+
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
@@ -576,4 +584,14 @@ def test_create_marker_job_rejects_bad_scan_filters(client, created, scan_filter
     body = {"libraries": [{"server_id": "plex-1", "library_id": "1"}], "scan_filters": scan_filters}
     resp = client.post("/api/markers/jobs", json=body, headers=_api_headers())
     assert resp.status_code == 400, resp.get_json()
+    assert created == []
+
+
+def test_a_library_of_a_server_that_isnt_configured_is_refused(client, created):
+    body = {"libraries": [{"server_id": "plex-1", "library_id": "1"}, {"server_id": "gone", "library_id": "1"}]}
+
+    resp = client.post("/api/markers/jobs", json=body, headers=_api_headers())
+
+    assert resp.status_code == 400
+    assert resp.get_json()["error"].startswith("Server not found")
     assert created == []

@@ -30,6 +30,7 @@ from ..scheduler import (
 from ..settings_manager import get_settings_manager
 from . import api
 from ._request import json_object
+from .api_jobs import _requested_server
 
 
 def _normalised_config(raw_config):
@@ -155,6 +156,8 @@ def create_schedule():
     if not data.get("cron_expression") and not data.get("interval_minutes"):
         return jsonify({"error": "Either cron_expression or interval_minutes is required"}), 400
 
+    _requested_server(data.get("server_id"))
+
     # Both schedule types work for every vendor: full-library scans go
     # through _run_full_scan_multi_server and recently-added through
     # _run_recently_added_multi_server, both of which dispatch via the
@@ -186,6 +189,8 @@ def update_schedule(schedule_id):
             data["config"] = _normalised_config(data["config"])
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
+
+    _requested_server(data.get("server_id"))
 
     # stop_time: pass through only when the client included the
     # field (None = leave alone; "" = clear; "HH:MM" = set).

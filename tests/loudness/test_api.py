@@ -28,6 +28,14 @@ def _retry_chain():
     return jm, head, child
 
 
+@pytest.fixture(autouse=True)
+def configured_servers(app):
+    """The servers the requests name; an id that isn't configured is refused."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().set("media_servers", [{"id": "plex-1", "type": "plex"}, {"id": "jf-1", "type": "jellyfin"}])
+
+
 @pytest.mark.parametrize(
     "counts,expected",
     [
@@ -174,3 +182,13 @@ def test_job_route_rejects_bad_scan_filters(client, created):
     body = {"scan_filters": {"added_filter": "last_days", "added_last_days": 0}}
     resp = client.post("/api/loudness/jobs", json=body, headers=api_headers())
     assert resp.status_code == 400 and created == []
+
+
+def test_a_library_of_a_server_that_isnt_configured_is_refused(client, created):
+    body = {"libraries": [{"server_id": "plex-1", "library_id": "1"}, {"server_id": "gone", "library_id": "1"}]}
+
+    resp = client.post("/api/loudness/jobs", json=body, headers=api_headers())
+
+    assert resp.status_code == 400
+    assert resp.get_json()["error"].startswith("Server not found")
+    assert created == []

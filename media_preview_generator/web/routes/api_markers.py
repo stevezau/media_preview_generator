@@ -30,7 +30,7 @@ from ._helpers import (
     user_path_within,
 )
 from .api_bif import _validate_path_under_any_server
-from .api_jobs import _check_servers_answer
+from .api_jobs import _check_servers_answer, _requested_server
 
 FILE_NOT_CHECKED = "Intro & Credits hasn't checked this file yet. Click Check Intro & Credits now first."
 FILE_CHANGED_SINCE_CHECK = "This file changed on disk since Intro & Credits checked it. Check it again first."
@@ -90,6 +90,8 @@ def parse_job_request():
             return None, (jsonify({"error": f"{PATH_OUTSIDE_MEDIA_ROOT} ({raw.strip()})"}), 400)
         paths.append(path)
     libraries = [{"server_id": str(x["server_id"]), "library_id": str(x["library_id"])} for x in libraries]
+    for pair in libraries:
+        _requested_server(pair["server_id"])  # 400 for a server that isn't configured
     return (libraries, paths, priority, library_name, data), None
 
 
