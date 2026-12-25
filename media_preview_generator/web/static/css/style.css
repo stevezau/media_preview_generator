@@ -1312,7 +1312,9 @@ main {
     .btn, .nav-link, .log-level-btn, .log-fbtn, .log-nav-btn { min-height: 44px; }
     .log-nav-btn, .log-level-btn { min-width: 44px; }
     .form-control, .form-select { min-height: 44px; }
-    summary { min-height: 44px; display: flex; align-items: center; }
+    /* Padding, not a flex box: a summary keeps its open/close triangle only as a list item, and its words stay
+       one line of text. */
+    summary { min-height: 44px; padding-block: max(0px, calc((44px - 1lh) / 2)); }
     /* Hit area only: the glyph keeps its size, a transparent 44px square centred on it takes the tap. */
     .info-icon { position: relative; }
     .info-icon::before { content: ''; position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }

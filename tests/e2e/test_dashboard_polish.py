@@ -412,6 +412,52 @@ def test_settings_touch_targets_reach_switches_and_day_chips(browser, app_url: s
 
 
 @pytest.mark.e2e
+def test_settings_stepper_and_icon_buttons_are_finger_sized_on_a_tablet(
+    browser, app_url: str, session_cookie: dict
+) -> None:
+    context = browser.new_context(viewport={"width": 800, "height": 1000}, has_touch=True, is_mobile=True)
+    context.add_cookies([session_cookie])
+    page = context.new_page()
+    page.goto(f"{app_url}/settings")
+    expect(page.locator(".stepper-minus").first).to_be_attached()
+    page.evaluate("document.querySelectorAll('details').forEach(d => { d.open = true; })")
+
+    sizes = page.evaluate(
+        """() => [...document.querySelectorAll('.stepper-minus, .stepper-plus, .btn-icon')]
+            .map(e => e.getBoundingClientRect())
+            .filter(r => r.width > 0)
+            .map(r => [Math.round(r.width), Math.round(r.height)])"""
+    )
+    context.close()
+
+    assert sizes
+    assert all(width >= 44 and height >= 44 for width, height in sizes), sizes
+
+
+@pytest.mark.e2e
+def test_a_plain_summary_keeps_its_triangle_and_a_finger_sized_row_on_touch(
+    browser, app_url: str, session_cookie: dict
+) -> None:
+    context = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    context.add_cookies([session_cookie])
+    page = context.new_page()
+    page.goto(f"{app_url}/settings")
+
+    display, height = page.evaluate(
+        """() => {
+            document.querySelector('main').insertAdjacentHTML(
+                'afterbegin', '<details><summary id="plain">Setup <code>steps</code></summary></details>');
+            const summary = document.getElementById('plain');
+            return [getComputedStyle(summary).display, summary.getBoundingClientRect().height];
+        }"""
+    )
+    context.close()
+
+    assert display == "list-item"
+    assert height >= 44
+
+
+@pytest.mark.e2e
 def test_the_no_workers_warning_shows_above_the_workers_card(authed_page: Page, app_url: str) -> None:
     page = authed_page
     errors: list[str] = []
