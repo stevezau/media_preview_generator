@@ -691,7 +691,8 @@ docker run -d --name media-preview-node -p 9494:9494 \
 
 The node card shows its state: **Ready**, **Connecting…** (not checked yet), **Offline**, **Key refused**, **Update needed**,
 **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost**, **Added twice** (the same machine at two
-addresses) or **Turned off**. Only a ready node gets work. A node that lost its GPU keeps its CPU workers. Each node also
+addresses) or **Turned off**. Only a ready node gets work. A node that lost a GPU pauses only that GPU's workers:
+its other GPUs and its CPU workers keep running. Each node also
 has its own **Setup Health** and **Log** tabs.
 
 If a node goes away mid-file, the file goes back to the line and runs on another worker. A file the node can't see at its

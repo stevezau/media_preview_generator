@@ -113,11 +113,14 @@
         const state = nodeState(node.state);
         const reason = state?.causes?.[node.cause] || state?.short || node.reason
             || `node ${nodeStateLabel(node).toLowerCase()}`;
-        if (member.resource === 'cpu') return ['ready', 'gpu_lost'].includes(node.state) ? '' : reason;
-        if (node.state !== 'ready') return reason;
-        const gpu = (node.devices || []).find(item => item.device === member.device);
-        if (!gpu) return 'GPU not found on this node';
-        return gpu.status === 'failed' ? 'GPU failed its test on this node' : '';
+        if (!['ready', 'gpu_lost'].includes(node.state)) return reason;
+        if (member.resource === 'cpu') return '';
+        const devices = node.devices || [];
+        const gpu = devices.find(item => item.device === member.device);
+        if (gpu?.status === 'ok') return '';
+        // With no working GPU left (or none detected yet) every GPU member waits for the node's reason.
+        if (node.state === 'gpu_lost' && !devices.some(item => item.status === 'ok')) return reason;
+        return gpu ? 'GPU failed its test on this node' : 'GPU not found on this node';
     }
 
     // The node's own sentence for it (a chip's tooltip), or the short reason when the node gave none.

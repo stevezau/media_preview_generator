@@ -821,3 +821,17 @@ def test_a_node_gpu_that_failed_its_test_says_so_instead_of_not_found(
     open_worker_groups_settings(authed_page, app_url)
     chip = authed_page.locator('#workerGroupRows [data-group-id="cpu-night"] .mchip', has_text="P5000")
     expect(chip).to_have_attribute("title", re.compile("GPU failed its test on this node"))
+
+
+def test_a_node_that_lost_one_of_two_gpus_marks_only_that_gpu(authed_page: Page, app_url: str, group_api: dict) -> None:
+    _with_nas_node(group_api)
+    node = group_api["state"]["nodes"][0]
+    node.update(state="gpu_lost", reason="nas-node lost its GPU cuda:1 (gone).")
+    node["devices"].append({"device": "cuda:1", "name": "Quadro T400", "type": "NVIDIA", "status": "failed"})
+    group_api["state"]["groups"][0]["members"].append(
+        {"id": "m-ngpu1", "resource": "gpu", "device": "cuda:1", "count": 1, "job_types": ["previews"], "node": "nas"}
+    )
+    open_worker_groups_settings(authed_page, app_url)
+    row = authed_page.locator('#workerGroupRows [data-group-id="cpu-night"]')
+    expect(row.locator(".mchip", has_text="T400")).to_have_attribute("title", re.compile("lost its GPU cuda:1"))
+    expect(row.locator(".mchip", has_text="P5000")).not_to_have_attribute("title", re.compile("lost its GPU|GPU lost"))
