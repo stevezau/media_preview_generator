@@ -21,6 +21,8 @@
     let showAllGroups = false;
     // Rows shown per member before the "Show N more" expander; problem rows are always shown.
     const DENSE_TABLE_ROW_CAP = 8;
+    // Groups the Dashboard shows before "Show all": two rows of three.
+    const SHOWN_GROUPS_CAP = 6;
     const EXPANDED_KEY = 'workerGroupsExpanded';
     let idleByMember = new Map();
     const memberNotes = new Map();
@@ -553,7 +555,7 @@
         const occupied = ([id, entry]) => entry.occupied || occupiedWorkerGroups.has(id);
         const matches = entries.filter(pair => (!occupiedOnly || occupied(pair)) &&
             (!groupSearch || (pair[1].searchText || pair[1].name || '').toLocaleLowerCase().includes(groupSearch)));
-        const visible = showAllGroups ? matches : matches.slice(0, 6);
+        const visible = showAllGroups ? matches : matches.slice(0, SHOWN_GROUPS_CAP);
         const visibleIds = new Set(visible.map(([id]) => id));
         entries.forEach(([id, entry]) => {
             entry.section.hidden = !visibleIds.has(id);
@@ -562,7 +564,7 @@
             entry.section.classList.toggle('worker-group-row-start-two', index >= 0 && index % 2 === 0);
         });
         rows.dataset.visibleCount = visible.length;
-        controls.hidden = entries.length <= 6 && !groupSearch && !occupiedOnly;
+        controls.hidden = entries.length <= SHOWN_GROUPS_CAP && !groupSearch && !occupiedOnly;
         const occupiedTotal = entries.filter(occupied).length;
         const outsideCount = entries.filter(pair => !visibleIds.has(pair[0]) && occupied(pair)).length;
         const filtered = groupSearch || occupiedOnly;
@@ -574,8 +576,8 @@
         outside.hidden = !outsideCount;
         outside.textContent = `${outsideCount} occupied ${outsideCount === 1 ? 'group' : 'groups'} outside this view`;
         const reveal = controls.querySelector('[data-group-reveal]');
-        reveal.hidden = matches.length <= 6;
-        reveal.textContent = showAllGroups ? 'Show first 6' : `Show all ${matches.length}`;
+        reveal.hidden = matches.length <= SHOWN_GROUPS_CAP;
+        reveal.textContent = showAllGroups ? `Show first ${SHOWN_GROUPS_CAP}` : `Show all ${matches.length}`;
         controls.querySelector('[data-group-clear]').hidden = !filtered;
         controls.querySelectorAll('[data-group-filter]').forEach(button => {
             const selected = (button.dataset.groupFilter === 'occupied') === occupiedOnly;
@@ -878,7 +880,7 @@
     function add(loudness) {
         ensureDraft();
         dirty = true;
-        const id = window.crypto?.randomUUID?.() || 'group-' + Date.now().toString(36) + Math.random().toString(36).slice(2);
+        const id = newId('group-');
         draft.push({ id, name: loudness ? 'CPU loudness' : 'New worker group', enabled: true, availability: { mode: 'always', windows: [] },
             members: [{ id: newId('m'), resource: 'cpu', device: null, count: 1, job_types: loudness ? ['loudness'] : ['previews', 'intro_credits', 'loudness', 'voice'] }] });
         edit(id);
@@ -1183,7 +1185,7 @@
             row.querySelector('[data-remove-window]').onclick = () => { group.availability.windows.splice(Number(row.dataset.window), 1); changed(); renderEditor(); };
         });
         document.getElementById('workerGroupClose').onclick = () => { editing = null; if (!dirty) draft = null; renderSettings(); renderEditor(); document.getElementById(dirty ? 'workerGroupApply' : 'workerGroupAdd').focus(); };
-        document.getElementById('workerGroupDuplicate').onclick = () => { const duplicate = clone(group); duplicate.id = 'group-' + Date.now().toString(36) + Math.random().toString(36).slice(2); duplicate.name += ' copy'; duplicate.members.forEach(member => { member.id = newId('m'); }); dirty = true; draft.push(duplicate); edit(duplicate.id); };
+        document.getElementById('workerGroupDuplicate').onclick = () => { const duplicate = clone(group); duplicate.id = newId('group-'); duplicate.name += ' copy'; duplicate.members.forEach(member => { member.id = newId('m'); }); dirty = true; draft.push(duplicate); edit(duplicate.id); };
         document.getElementById('workerGroupRemove').onclick = () => { draft = draft.filter(item => item.id !== group.id); editing = null; changed(); renderEditor(); };
     }
 
