@@ -198,7 +198,8 @@ def rec_model_path() -> str:
 
 
 def script_model_dir() -> str:
-    """Where the script models are (``textrec.SCRIPT_MODELS``): ``MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR``, else the image's."""
+    """Where the script models are (``textrec.SCRIPT_MODELS``): ``MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR``, else the
+    image's."""
     return os.environ.get(SCRIPT_DIR_ENV) or DEFAULT_SCRIPT_DIR
 
 
@@ -1112,8 +1113,8 @@ class TextDetectorPool:
     # ---------------------------------------------------------------------------------------------------- GPU helpers
 
     def _gpu_refused(self, key: str, vulkan: Any, gpu: str | None) -> str | None:
-        """Why this request can't try the device's GPU (its CPU verdict, a start failure's cool-down, or no answer yet on
-        whether it has Vulkan); None: try it."""
+        """Why this request can't try the device's GPU (its CPU verdict, a start failure's cool-down, or no answer yet
+        on whether it has Vulkan); None: try it."""
         with self._guard:
             state = self._gpus.setdefault(key, _GpuState())
             verdict, retry_at = state.verdict, state.retry_at
@@ -1178,7 +1179,7 @@ class TextDetectorPool:
                     test.get("gpu_ms"),
                     test.get("cpu_ms"),
                     test.get("ratio"),
-                    pci_bus_id or "no address (unpinned)",  # fmt: skip
+                    pci_bus_id or "no address (unpinned)",
                 )
             return True
         if ready.get("failed") or before == "webgpu":
@@ -1852,7 +1853,8 @@ def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tup
         raise
     except textdet.WebGpuSessionError as exc:
         # Expected on a host whose Vulkan environment leaves Dawn no adapter, or a GPU Dawn rejects, for the
-        # detection or Latin model (the error names which): both run on the worker's one device, so the GPU can't run credit text here.
+        # detection or Latin model (the error names which): both run on the worker's one device, so the GPU can't run
+        # credit text here.
         # ONNX Runtime has already printed its own "falling back to CPUExecutionProvider" block to stderr above this.
         return cpu(), ready("cpu", None, f"this GPU has no usable WebGPU adapter: {exc}")
     except Exception as exc:  # noqa: BLE001 - any EP or driver failure means the CPU, this time

@@ -53,12 +53,12 @@ increasing, and sorting them changes an answer.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from statistics import median
 
-# The size of the frames credits are read at. A larger reading's frames are a whole multiple of it (``cards.RETRY_SCALE``,
-# ``cards.READ_SCALE``), and its boxes come back in these pixels.
+# The size of the frames credits are read at. A larger reading's frames are a whole multiple of it
+# (``cards.RETRY_SCALE``, ``cards.READ_SCALE``), and its boxes come back in these pixels.
 FRAME_W = 320
 FRAME_H = 180
 # One text box's place in its frame: left, top, right, bottom as **inclusive** pixel indices of the frame's own
@@ -67,10 +67,7 @@ FRAME_H = 180
 # the bounds are exact.
 Box = tuple[int, int, int, int]
 # A frame: its time in seconds from the start of the file, how many text boxes it holds, its mean luma, and where those
-# boxes are. Only :func:`overlay_boxes`, :func:`same_roll` and :func:`reach_back` read the fourth field;
-# every other comparison, sort and index here is on the first three. A row that
-# carries only three is read as a frame whose text could be anywhere, so it has no overlay and is never taken for a
-# roll's own (:func:`boxes_of`).
+# boxes are.
 Row = tuple[float, int, float, tuple[Box, ...]]
 
 FADE_LUMA = 12.0
@@ -93,8 +90,8 @@ REFINE_END_AFTER_S = 20.0
 STORY_BEFORE_RUN_S = 30.0
 # ... and fewer than this share of those keyframes carry any text. The 245 labelled files reach 0.54 (a stand-up
 # special); a synthetic test pattern with its running timecode, 1.00. The cost: a channel logo or ticker
-# boxed on this share of the story loses a real roll's answer too. On 51 broadcast recordings with channel logos (final
-# review) that was one answer (one episode on the GPU decode, 0.895), against five wrong ones this share and
+# boxed on this share of the story loses a real roll's answer too. On 51 broadcast recordings with channel logos that
+# was one answer (one episode on the GPU decode, 0.895), against five wrong ones this share and
 # the 30 s above took away over both decode paths.
 TEXT_ALL_THROUGH_SHARE = 0.8
 # A story that carries text on this share of its keyframes or more -- burned-in captions on most shots -- makes
@@ -158,8 +155,9 @@ CHAPTER_AGREES_S = 10.0
 CHAPTER_TEXT_GAP_S = 8.0
 # ... and while no keyframe of lit footage without text sits between them, apart from the one fine sample the start
 # was refined to (the fade into the first card). Credits over footage keep a card on the screen; a lit keyframe without
-# one is the story, and the text before it was the story's: a T-shirt, a poster, a screen, an epilogue caption. Every chapter that a replay
-# wrongly moved earlier onto the story had such a keyframe; none of the moves that checked right did.
+# one is the story, and the text before it was the story's: a T-shirt, a poster, a screen, an epilogue caption. Every
+# chapter that a replay wrongly moved earlier onto the story had such a keyframe; none of the moves that checked right
+# did.
 CHAPTER_START_FADE_S = 1.0
 
 
@@ -227,15 +225,9 @@ class Coarse:
 
 
 def boxes_of(row: Row) -> tuple[Box, ...]:
-    """Where a frame's text is, or nothing when the row doesn't say.
-
-    Every row the app decodes carries its boxes (``frames.decode_rows``). The rows that don't are the 80-file fixture's
-    (``tests/fixtures/markers/credits_rule_j_80.json.gz``, which recorded how many boxes a frame held and never where
-    they were) and a few raw tuples in the tests. A row without them is read as a frame whose text could be anywhere: it
-    has no overlay (:func:`overlay_boxes`) and is never taken for a roll's own (:func:`same_roll`, :func:`reach_back`),
-    so only the run itself is read.
-    """
-    return row[3] if len(row) > 3 else ()
+    """Where a frame's text is. A row whose boxes are empty while its count isn't has its text anywhere: it has no
+    overlay (:func:`overlay_boxes`) and is never taken for a roll's own (:func:`same_roll`, :func:`reach_back`)."""
+    return row[3]
 
 
 def _iou(a: Box, b: Box) -> float:
@@ -350,11 +342,6 @@ def without_overlays(rows: Sequence[Row], overlays: Sequence[Box]) -> list[Row]:
         return list(rows)
     out = []
     for row in rows:
-        if len(row) <= 3:
-            # A row that never recorded its boxes keeps the count it was measured with, rather than losing it to an
-            # overlay found on rows that did (:func:`boxes_of`).
-            out.append(row)
-            continue
         kept = tuple(
             box for box in row[3] if not any(inside(box, overlay) >= OVERLAY_CONTAINMENT for overlay in overlays)
         )
@@ -589,10 +576,10 @@ def same_roll(rows: Sequence[Row], runs: Sequence[tuple[int, int]], params: Rule
     tail and makes "the text never stops" true of any two of them. An earlier run the overlay leaves fewer than two
     credit frames of is no more a roll than the last one would be (:func:`_credit_bounds`), so the merge stops there.
 
-    The cost of reading the suppressed rows is the one place the overlay step and the band steps work against each other: a roll
-    that fills most of its tail and that the 24 s join split has its own opening block and names over footage in front
-    of the last run, which is where :func:`overlay_boxes` looks for its story, so the roll's text can be gathered as
-    an overlay and the keyframes between the blocks then read as blank -- and this merge is refused. See
+    The cost of reading the suppressed rows is the one place the overlay step and the band steps work against each
+    other: a roll that fills most of its tail and that the 24 s join split has its own opening block and names over
+    footage in front of the last run, which is where :func:`overlay_boxes` looks for its story, so the roll's text can
+    be gathered as an overlay and the keyframes between the blocks then read as blank -- and this merge is refused. See
     :func:`overlay_boxes`; no file of the labelled sets, the synthetic files or the 51 broadcast recordings has that
     shape, and every way of reading round it that was measured cost a broadcast answer.
 
@@ -671,7 +658,8 @@ def reach_back(
 
     The rows are what the rule reads -- the decoded rows without the overlays' boxes. Read raw, a keyframe whose only
     box is a channel bug is in the roll's band whenever the bug is, and the walk crosses the whole story on it: that
-    is what cost two right answers on the broadcast recordings when the overlay step and the band steps were measured apart.
+    is what cost two right answers on the broadcast recordings when the overlay step and the band steps were measured
+    apart.
 
     **The cadence is capped by the run as it was decoded** (``raw``). Dropping an overlay's boxes takes credit frames
     out of the run, which *grows* the spacing between the ones that are left, which would grow this limit -- and
@@ -716,7 +704,7 @@ def reach_back(
         # are credit frames of ``raw`` too: ``_run_spacing`` always has its two frames here.
         spacing = min(spacing, _run_spacing(raw, first, last, params))
     limit = min(params.gap_s, ANCHOR_SPACING_FACTOR * spacing)
-    inside = frozenset(run or ())
+    run_rows = frozenset(run or ())
     # Presentation order, not ffmpeg's: the walk asks what comes *before* this frame, and the measured keyframe rows
     # aren't always increasing. Read in decode order a swapped pair puts a later frame before the start, and the walk
     # steps onto it -- the start then sits inside the roll, which is the mistake ``fade_back`` and ``coarse_end_s``
@@ -725,7 +713,7 @@ def reach_back(
     at = order.index(index)
     while at > 0:
         before = at - 1
-        while before >= 0 and (order[before] in inside or not in_band(rows[order[before]], band)):
+        while before >= 0 and (order[before] in run_rows or not in_band(rows[order[before]], band)):
             before -= 1
         if before < 0 or rows[order[at]][0] - rows[order[before]][0] > limit:
             break
@@ -1082,11 +1070,11 @@ def refine_start(
     ``REFINE_GAP_S`` apart, then back over the fade. A roll's frame is a credit frame, or a frame
     whose text sits in the roll's band (:func:`in_band`, the band of the run the start came from): a roll's first card
     over the closing footage or an interview reads one or two boxes on a lit frame, under the three a lit credit frame
-    needs, and the walk stopped at the first dense card behind it (6-8 s late). The walk starts from the latest roll frame within ``REFINE_GAP_S`` of the coarse start,
-    not from the latest credit frame anywhere in the window: a caption on the closing footage 14 s before the roll is
-    no step of it (one episode answered 13 s early that way). Only when no 1 fps frame near the coarse
-    start shows the roll (its card fell between two samples) does the walk start from the latest credit frame in the
-    window.
+    needs, and the walk stopped at the first dense card behind it (6-8 s late). The walk starts from the latest roll
+    frame within ``REFINE_GAP_S`` of the coarse start, not from the latest credit frame anywhere in the window: a
+    caption on the closing footage 14 s before the roll is no step of it (one episode answered 13 s early that way).
+    Only when no 1 fps frame near the coarse start shows the roll (its card fell between two samples) does the walk
+    start from the latest credit frame in the window.
 
     Args:
         rows: The keyframe rows the coarse start came from.
@@ -1119,7 +1107,7 @@ def _refine_walk(
     band = band_of(rows, coarse.index if coarse.run_index is None else coarse.run_index, coarse.end_index, params)
     roll = [j for j in window if is_credit(fine_rows[j], params) or (band is not None and in_band(fine_rows[j], band))]
     # A coarse start whose text the 1 fps frames don't show (a card between two samples) walks from the latest credit
-    # frame in the window, as every version before 6 did.
+    # frame in the window.
     near = [j for j in roll if fine_rows[j][0] >= t - REFINE_GAP_S]
     walk_from = near or [j for j in window if is_credit(fine_rows[j], params)]
     if not walk_from:
@@ -1144,9 +1132,9 @@ def refine_reaches_floor(
     """Whether :func:`refine_start`'s walk over the roll ended within one of its steps (``REFINE_GAP_S``) of the first
     1 fps row of its window, so a roll frame before that row would have carried it on. The coarse start can
     sit up to one 24 s join after the roll's first frame -- the anchor's one step over a frame, or a decode order that
-    puts a later keyframe first in the run -- and the window reaches only ``before_s`` back (12 s late on that floor in one
-    audit). Only the roll's own frames count: a fade over black down to the floor, or a walk from a
-    lone credit frame when nothing near the coarse start shows the roll, is no reason to read further.
+    puts a later keyframe first in the run -- and the window reaches only ``before_s`` back (12 s late on that floor in
+    one audit). Only the roll's own frames count: a fade over black down to the floor, or a walk from a lone credit
+    frame when nothing near the coarse start shows the roll, is no reason to read further.
 
     Args:
         rows: The keyframe rows the coarse start came from.
@@ -1162,30 +1150,77 @@ def refine_reaches_floor(
     return from_roll and j is not None and fine_rows[j][0] - min(fine_rows[k][0] for k in window) < REFINE_GAP_S
 
 
-def credits_start(
+def no_roll(
     rows: Sequence[Row],
-    fine_rows: Sequence[Row],
-    *,
-    before_s: float = REFINE_BEFORE_S,
+    rule_rows: Sequence[Row],
+    coarse: Coarse,
+    overlays: Sequence[Box],
     params: RuleParams = RULE_J,
-) -> float | None:
-    """Coarse start then refinement on rows already decoded (the 80-file fixture's tests; the detector decodes the fine
-    rows only after it knows the coarse start).
+) -> bool:
+    """Whether the run at ``coarse`` is no roll: its text is on screen all through the tail (:func:`text_all_through`),
+    or it is a captioned story's own captions (:func:`captions_all_through`).
+
+    The story's share is counted on the rows as decoded in both. The text-free lit keyframes inside the run are read on
+    the rows as decoded without the overlays -- at 640x360 with the text the 320x180 reading boxed still in them, so a
+    keyframe only that reading boxed text on is no story -- up to the run's latest credit keyframe, found on the rows
+    rule J read.
+
+    Args:
+        rows: The keyframe rows as decoded (joined with the steps before the tail when those were read).
+        rule_rows: The rows rule J read (``coarse`` indexes them).
+        coarse: The coarse start.
+        overlays: The tail's overlays.
+        params: Rule thresholds.
 
     Returns:
-        The credits start in seconds, or None when the keyframe rows hold no credit run, when the overlay leaves the
-        chosen run fewer than two credit frames (:func:`coarse_start`), when its text is on screen all through the
-        tail (:func:`text_all_through`), or when the run is a captioned story's captions (:func:`captions_all_through`).
+        True when there should be no answer.
     """
-    overlays = overlay_boxes(rows, params)
-    rule_rows = without_overlays(rows, overlays)
-    coarse = coarse_start(rows, params, without=rule_rows)
-    # The guard counts the rows as they were decoded, exactly as the detector does: see :func:`overlay_boxes`.
-    if coarse is None or text_all_through(rows, coarse):
-        return None
-    if captions_all_through(rows, rule_rows, coarse, coarse_end_s(rule_rows, coarse, params), params):
-        return None
-    return refine_start(rule_rows, coarse, without_overlays(fine_rows, overlays), before_s=before_s, params=params)
+    if text_all_through(rows, coarse):
+        return True
+    shown = without_overlays(rows, overlays)
+    return captions_all_through(rows, shown, coarse, coarse_end_s(rule_rows, coarse, params), params)
+
+
+def refined_start(
+    rule_rows: Sequence[Row],
+    coarse: Coarse,
+    overlays: Sequence[Box],
+    read_1fps: Callable[[float, float], list[Row]],
+    params: RuleParams = RULE_J,
+) -> tuple[float, list[Row]]:
+    """The coarse start refined on 1 fps rows (:func:`refine_start`), read once more further back when the walk reaches
+    their first second.
+
+    Args:
+        rule_rows: The keyframe rows ``coarse`` came from.
+        coarse: The coarse start.
+        overlays: The tail's overlays.
+        read_1fps: The 1 fps rows of a window, given its start and length in seconds.
+        params: Rule thresholds.
+
+    Returns:
+        The refined start in seconds, and the 1 fps rows read, as decoded.
+    """
+    # max() can't bind while text_all_through holds an answered run 30 s past its first row; it keeps -ss non-negative.
+    fine_start = max(0.0, coarse.pts_s - REFINE_BEFORE_S)
+    fine_rows = read_1fps(fine_start, coarse.pts_s + REFINE_AFTER_S - fine_start)
+    own_fine = without_overlays(fine_rows, overlays)
+    start_s = refine_start(rule_rows, coarse, own_fine, params=params)
+    if fine_start > 0 and refine_reaches_floor(rule_rows, coarse, own_fine, params=params):
+        # The walk over the roll's own frames ran to the window's first second: read once more, one 24 s join further
+        # back, the most rule J's coarse start can sit after the roll's first frame (refine_reaches_floor).
+        more_start = max(0.0, fine_start - params.gap_s)
+        first_s = min(row[0] for row in fine_rows)
+        more = read_1fps(more_start, fine_start - more_start)
+        fine_rows = [*(row for row in more if row[0] < first_s), *fine_rows]
+        start_s = refine_start(
+            rule_rows,
+            coarse,
+            without_overlays(fine_rows, overlays),
+            before_s=coarse.pts_s - more_start,
+            params=params,
+        )
+    return start_s, fine_rows
 
 
 def _run_rows(rows: Sequence[Row], coarse: Coarse) -> Sequence[Row]:
@@ -1351,7 +1386,7 @@ def credits_end(
 
 
 def chapter_moves_to(rows: Sequence[Row], start_s: float, chapter_s: float) -> float | None:
-    """Where the frames put a file's "Credits" chapter when they show it off the roll that starts at ``start_s`` or None when they keep it.
+    """Where the frames move a file's "Credits" chapter when they show it off the roll that starts at ``start_s``.
 
     A release's credits chapter is often off the first card: early on the last shot or on epilogue text, or late in
     the roll, on its closing logos, or where a montage after the first cards ends (in one audit 6 of 21 movie credits

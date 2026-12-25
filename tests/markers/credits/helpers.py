@@ -31,13 +31,33 @@ def vaapi_node() -> tuple[str, str] | None:
 def cards(boxes: int) -> tuple[rule_j.Box, ...]:
     """Text boxes stacked down the frame, one per box, centred: where a row with this many boxes might hold them.
 
-    Version 3 reads them in three places (:class:`TestWhereRuleJReadsPositions`, :class:`TestOverlayBoxes`). Centred
-    is the roll's own band, so these rows carry text the band steps can reach for; and box *n* is in the same place
-    on every row these make, which to :func:`rule_j.overlay_boxes` is a channel bug -- text right across the story in
-    one spot. That is why a tail of them carrying text all through has no answer (:class:`TestTextAllThrough`'s
-    subtitled rows), and why a fixture that wants two different bands must move its boxes (:func:`band`).
+    Centred is the roll's own band, so these rows carry text the band steps can reach for; and box *n* is in the same
+    place on every row these make, which to :func:`rule_j.overlay_boxes` is a channel bug -- text right across the story
+    in one spot. So a tail of them carrying text all through has no answer, and a fixture that wants two different bands
+    must move its boxes.
     """
     return tuple((40, 20 + 30 * n, 280, 44 + 30 * n) for n in range(boxes))
+
+
+def unplaced(rows) -> list[rule_j.Row]:
+    """Rows of (time, box count, luma, ...) as frames whose text could be anywhere: no boxes, so no overlay and no
+    band."""
+    return [(row[0], row[1], row[2], ()) for row in rows]
+
+
+def credits_start(rows: list[rule_j.Row], fine_rows: list[rule_j.Row]) -> float | None:
+    """The credits start of rows already decoded, by the detector's own shared steps: rule J's coarse start, its two
+    "no roll" guards and the refine. The detector's look-back before the tail and larger reading are its own."""
+    overlays = rule_j.overlay_boxes(rows)
+    rule_rows = rule_j.without_overlays(rows, overlays)
+    coarse = rule_j.coarse_start(rows, without=rule_rows)
+    if coarse is None or rule_j.no_roll(rows, rule_rows, coarse, overlays):
+        return None
+
+    def read_1fps(start_s: float, length_s: float) -> list[rule_j.Row]:
+        return [row for row in fine_rows if start_s <= row[0] <= start_s + length_s]
+
+    return rule_j.refined_start(rule_rows, coarse, overlays, read_1fps)[0]
 
 
 def dark(t: float, boxes: int = 0, luma: float = 10.0) -> rule_j.Row:

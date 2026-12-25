@@ -29,10 +29,10 @@ CARD_WINDOW_S = 90.0
 # run and are refused. So is the rest of the file after a 320x180 answer that ends in a scene (a roll invisible at
 # 320x180 may follow it); an answer that runs to the end of the file is never read again and stays exactly as it was.
 RETRY_SCALE = 2
-# A card is read at this many times 320x180 (1280x720): through the app's own decode it calls every one of M2's 84
+# A card is read at this many times 320x180 (1280x720): through the app's own decode it calls every one of 84 measured
 # cards as 1920x1080 does (10 of 11 epilogue cards prose, 1 of 41 first credit cards), at under half the CPU time.
 READ_SCALE = 4
-# Prose (M2): a sentence (ending in a full stop at the end of a line), or a line of this many words or more, most of
+# Prose: a sentence (ending in a full stop at the end of a line), or a line of this many words or more, most of
 # them starting lower-case.
 PROSE_WORDS = 7
 # ... where a sentence runs from the last line-end full stop and holds at least this many words, and its full stop
@@ -132,7 +132,7 @@ def _ends_a_sentence(token: str) -> bool:
 
 
 def is_prose(lines: Sequence[str]) -> bool:
-    """Whether a card's text reads as prose (M2: 10 of 11 epilogue cards, 1 of 41 first credit cards, itself an
+    """Whether a card's text reads as prose (measured: 10 of 11 epilogue cards, 1 of 41 first credit cards, itself an
     epilogue's sentence): a sentence of at least ``SENTENCE_WORDS`` words and ``SENTENCE_WORDS_PER_LINE`` to a line, or
     a line of at least ``PROSE_WORDS`` words, more than half of them starting lower-case.
 

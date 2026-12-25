@@ -1,7 +1,7 @@
 # Pre- and post-processing below are adapted from rapidocr_onnxruntime 1.4.4 (ch_ppocr_det/text_detect.py and
 # ch_ppocr_det/utils.py): Copyright (c) 2020 PaddlePaddle Authors, Licensed under the Apache License, Version 2.0
 # (http://www.apache.org/licenses/LICENSE-2.0). See PP-OCRv4-det-NOTICE.txt.
-"""Text boxes on credit frames: PP-OCRv4's detection model on ONNX Runtime .
+"""Text boxes on credit frames: PP-OCRv4's detection model on ONNX Runtime.
 
 Vendored because rapidocr_onnxruntime 1.4.4 caps Python below 3.13 and is no longer maintained. It must give the same
 boxes: ``tests/markers/credits/test_textdet.py`` compares it with a verbatim copy on generated inputs. Left out:
@@ -148,8 +148,8 @@ def _box_score_fast(bitmap: np.ndarray, points: np.ndarray) -> float:
 
 def _area_and_length(points: np.ndarray) -> tuple[float, float]:
     """A simple polygon's area and perimeter with the same float operations as shapely 2.1 (GEOS): shoelace relative to
-    the first x, and summed ``sqrt(dx² + dy²)``. Other orderings (``np.hypot``, the textbook shoelace) differ in the last
-    bit on 9–347 of 20,000 boxes, which moves pyclipper's offset."""
+    the first x, and summed ``sqrt(dx² + dy²)``. Other orderings (``np.hypot``, the textbook shoelace) differ in the
+    last bit on 9–347 of 20,000 boxes, which moves pyclipper's offset."""
     ring = [(float(p[0]), float(p[1])) for p in points]
     ring.append(ring[0])
     x0 = ring[0][0]

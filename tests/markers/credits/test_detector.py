@@ -28,7 +28,7 @@ from media_preview_generator.markers.store import FileRecord, MarkerStore
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
-from tests.markers.credits.helpers import captioned_tail
+from tests.markers.credits.helpers import captioned_tail, credits_start
 from tests.markers.fakes import ready_publisher
 
 media = pipeline_helpers.media
@@ -54,6 +54,17 @@ def small(rows: list) -> list:
     """The rows with CARDS' boxes as the 640x360 reading's small-text boxes."""
     swap = dict(zip(CARDS, SMALL_CARDS, strict=True))
     return [(row[0], row[1], row[2], tuple(swap.get(box, box) for box in row[3])) for row in rows]
+
+
+def text(boxes: int) -> tuple:
+    """Small text boxes, one over the other: a frame the larger reading recounts by its boxes, none tall enough for it
+    to drop."""
+    return tuple((40, 24 + 16 * n, 128, 32 + 16 * n) for n in range(boxes))
+
+
+def boxed(rows: list) -> list:
+    """The larger reading of rows the 320x180 reading counted without placing: each row's text boxed, so it is new."""
+    return [(row[0], row[1], row[2], text(row[1])) for row in rows]
 
 
 def count(planes):
@@ -192,10 +203,14 @@ class TestFindCredits:
     def test_the_larger_read_steps_back_before_the_tail_at_its_own_size(self, monkeypatch, probes):
         # The roll the 640x360 read finds opens the tail, so the 120 s before the tail are read -- at 640x360, like
         # the tail they are joined to: a 320x180 step would box none of the roll's cards and stop the join.
-        tail = [(870.0 + 2 * i, 3, 10.0) for i in range(225)]
-        before = [(750.0 + 2 * i, 0, 120.0) for i in range(54)] + [(858.0 + 2 * i, 3, 10.0) for i in range(7)]
-        fine = [(float(t), 0, 120.0) for t in range(838, 858)] + [(float(t), 3, 10.0) for t in range(858, 860)]
-        unboxed_tail = [(pts, 0, luma) for pts, _, luma in tail]
+        tail = [(870.0 + 2 * i, 3, 10.0, text(3)) for i in range(225)]
+        before = [(750.0 + 2 * i, 0, 120.0, ()) for i in range(54)] + [
+            (858.0 + 2 * i, 3, 10.0, text(3)) for i in range(7)
+        ]
+        fine = [(float(t), 0, 120.0, ()) for t in range(838, 858)] + [
+            (float(t), 3, 10.0, text(3)) for t in range(858, 860)
+        ]
+        unboxed_tail = [(pts, 0, luma, ()) for pts, _, luma, _ in tail]
         decodes = Decodes(unboxed_tail, tail, before, fine)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = detector.find_credits(EPISODE.canonical_path, duration_ms=1_320_000, is_episode=True, ffmpeg="/ff",
@@ -223,10 +238,14 @@ class TestFindCredits:
         # Version 7's anchor reads dark keyframes after a card as its black ground. The 640x360 reading's rows leave out
         # the text 320x180 boxed, so there the rest of an epilogue card reads the same way (Accused (2020) S05E01: kept,
         # 27.5 s early). Every call that finds a start, the join before the tail included, reads at its decode's size.
-        tail = [(870.0 + 2 * i, 3, 10.0) for i in range(225)]
-        before = [(750.0 + 2 * i, 0, 120.0) for i in range(54)] + [(858.0 + 2 * i, 3, 10.0) for i in range(7)]
-        fine = [(float(t), 0, 120.0) for t in range(838, 858)] + [(float(t), 3, 10.0) for t in range(858, 860)]
-        unboxed_tail = [(pts, 0, luma) for pts, _, luma in tail]
+        tail = [(870.0 + 2 * i, 3, 10.0, text(3)) for i in range(225)]
+        before = [(750.0 + 2 * i, 0, 120.0, ()) for i in range(54)] + [
+            (858.0 + 2 * i, 3, 10.0, text(3)) for i in range(7)
+        ]
+        fine = [(float(t), 0, 120.0, ()) for t in range(838, 858)] + [
+            (float(t), 3, 10.0, text(3)) for t in range(858, 860)
+        ]
+        unboxed_tail = [(pts, 0, luma, ()) for pts, _, luma, _ in tail]
         decodes = Decodes(tail, before, fine) if scale == 1 else Decodes(unboxed_tail, tail, before, fine)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         calls: list[tuple[str, bool, int]] = []
@@ -908,7 +927,7 @@ class TestFindCredits:
         result = detector.find_credits(MOVIE.canonical_path, duration_ms=5_910_000, is_episode=False, ffmpeg="/ff",
                                        detect_boxes=count, gpu=None, gpu_device_path=None, cancel_check=cancel,
                                        phase=phases.append)  # fmt: skip
-        assert (result.start_s, result.end_s) == (rule_j.credits_start(STORY + ROLL, FINE), None) == (5690.0, None)
+        assert (result.start_s, result.end_s) == (credits_start(STORY + ROLL, FINE), None) == (5690.0, None)
         assert len(decodes.calls) == 2
         # Whole-dict equality, like the tail decode above: every kwarg the refine decode forwards is the detector's to
         # get right. Every decode gets the start time probed once in this run: a stale or defaulted one would put a
@@ -933,7 +952,7 @@ class TestFindCredits:
         assert len(decodes.calls) == 2
 
     def test_the_picture_ends_at_the_last_frame_only_when_the_file_runs_on_past_it(self):
-        rows = [(t, 0, 0.0) for t in (100.0, 102.0, 104.0)]
+        rows = [(t, 0, 0.0, ()) for t in (100.0, 102.0, 104.0)]
         assert detector.picture_end_s(rows, 120.0) == 120.0  # 16 s on: a keyframe's reach of the end
         assert detector.picture_end_s(rows, 140.0) == 104.0
         assert detector.picture_end_s([], 140.0) == 140.0
@@ -962,7 +981,7 @@ class TestFindCredits:
         # and no refine window is decoded. It is read again at 640x360 like any tail without an answer -- Accused
         # (2020) S03E04 is this shape at 320x180 over story captions, with a roll only the larger read boxes -- and
         # reads the same there.
-        timecode = [(5100.0 + 2 * i, 3 if i >= 50 and i % 5 == 0 else 1, 120.0) for i in range(450)]
+        timecode = [(5100.0 + 2 * i, 3 if i >= 50 and i % 5 == 0 else 1, 120.0, ()) for i in range(450)]
         decodes = Decodes(timecode, timecode)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = detector.find_credits(MOVIE.canonical_path, duration_ms=6_000_000, is_episode=False, ffmpeg="/ff",
@@ -980,10 +999,10 @@ class TestFindCredits:
         # is decoded from the roll's last card (5898 s) to 20 s past the scene's text (5910 s): whether there is an end
         # is decided from the latest credit keyframe exactly as before, and the skip then stops on the roll.
         glued = [
-            (5900.0, 0, 120.0),
-            (5904.0, 0, 120.0),
-            (5910.0, 3, 120.0),
-            *[(5912.0 + 2 * i, 0, 120.0) for i in range(40)],
+            (5900.0, 0, 120.0, ()),
+            (5904.0, 0, 120.0, ()),
+            (5910.0, 3, 120.0, ()),
+            *[(5912.0 + 2 * i, 0, 120.0, ()) for i in range(40)],
         ]
         decodes = Decodes(STORY + ROLL + glued, FINE, END)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
@@ -1001,7 +1020,7 @@ class TestFindCredits:
         def decode(path, *, start_s, length_s, keyframes_only, **kwargs):
             if keyframes_only:
                 return STORY + ROLL + SCENE
-            return [(float(t), 2, 20.0) for t in range(math.ceil(start_s), math.floor(start_s + length_s) + 1)]
+            return [(float(t), 2, 20.0, ()) for t in range(math.ceil(start_s), math.floor(start_s + length_s) + 1)]
 
         monkeypatch.setattr(detector.frames, "decode_rows", decode)
         result = detector.find_credits(MOVIE.canonical_path, duration_ms=6_000_000, is_episode=False, ffmpeg="/ff",
@@ -1033,7 +1052,7 @@ class TestFindCredits:
                 return STORY + ROLL + SCENE
             fine_calls.append((start_s, length_s))
             return [
-                (float(t), 2, 20.0) if t >= roll_from else (float(t), 0, 120.0)
+                (float(t), 2, 20.0, ()) if t >= roll_from else (float(t), 0, 120.0, ())
                 for t in range(math.ceil(start_s), math.floor(start_s + length_s) + 1)
                 if t <= 5701
             ]
@@ -1137,9 +1156,9 @@ class TestFindCredits:
         # the tail are read through the same keyframe pass (an intra-only stride or VP9's packet drop included), the
         # rows the two windows share are kept once, and rule J runs on both: 108 s of story now precede the roll.
         probes.thinning = thinning
-        tail = [(870.0 + 2 * i, 3, 10.0) for i in range(225)]  # 870-1318 s, the roll to the end of the file
-        before = [(750.0 + 2 * i, 0, 120.0) for i in range(54)] + [(858.0 + 2 * i, 3, 10.0) for i in range(7)]
-        fine = [(float(t), 0, 120.0) for t in range(838, 858)] + [(float(t), 3, 10.0) for t in range(858, 860)]
+        tail = [(870.0 + 2 * i, 3, 10.0, ()) for i in range(225)]  # 870-1318 s, the roll to the end of the file
+        before = [(750.0 + 2 * i, 0, 120.0, ()) for i in range(54)] + [(858.0 + 2 * i, 3, 10.0, ()) for i in range(7)]
+        fine = [(float(t), 0, 120.0, ()) for t in range(838, 858)] + [(float(t), 3, 10.0, ()) for t in range(858, 860)]
         decodes = Decodes(tail, before, fine)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = detector.find_credits(EPISODE.canonical_path, duration_ms=1_320_000, is_episode=True, ffmpeg="/ff",
@@ -1360,8 +1379,8 @@ class TestFindCredits:
     def test_a_run_after_story_in_the_tails_first_30_s_reads_nothing_before_the_tail(self, monkeypatch, probes):
         # Story, then a 24 s run of captions 28 s into the tail, then story (a broadcast episode's CPU decode): story
         # came first, so nothing before the tail is read and the run is too close to the tail's start to answer.
-        tail = [(870.0 + 2 * i, 0, 120.0) for i in range(14)] + [(898.0 + 2 * i, 2, 10.0) for i in range(13)]
-        tail += [(924.0 + 2 * i, 0, 120.0) for i in range(170)]
+        tail = [(870.0 + 2 * i, 0, 120.0, ()) for i in range(14)] + [(898.0 + 2 * i, 2, 10.0, ()) for i in range(13)]
+        tail += [(924.0 + 2 * i, 0, 120.0, ()) for i in range(170)]
         decodes = Decodes(tail)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = detector.find_credits(EPISODE.canonical_path, duration_ms=1_320_000, is_episode=True, ffmpeg="/ff",
@@ -1373,10 +1392,10 @@ class TestFindCredits:
     def test_rows_before_the_tail_that_dont_carry_the_run_on_are_dropped(self, monkeypatch, probes):
         # Captions on a night scene 10 s into the tail: nothing lit before them, so the window before the tail is read,
         # but it is lit story: the run didn't begin before the tail, so it is judged on the tail alone -- no answer.
-        tail = [(870.0 + 2 * i, 0, 22.0) for i in range(5)] + [(880.0 + 2 * i, 1, 22.0) for i in range(12)]
-        tail += [(904.0 + 2 * i, 0, 120.0) for i in range(200)]
-        before = [(750.0 + 2 * i, 0, 120.0) for i in range(60)]
-        decodes = Decodes(tail, before)
+        tail = [(870.0 + 2 * i, 0, 22.0, ()) for i in range(5)] + [(880.0 + 2 * i, 1, 22.0, ()) for i in range(12)]
+        tail += [(904.0 + 2 * i, 0, 120.0, ()) for i in range(200)]
+        before = [(750.0 + 2 * i, 0, 120.0, ()) for i in range(60)]
+        decodes = Decodes(tail, before, boxed(tail), boxed(before))
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = detector.find_credits(EPISODE.canonical_path, duration_ms=1_320_000, is_episode=True, ffmpeg="/ff",
                                        detect_boxes=count, gpu=None, gpu_device_path=None)  # fmt: skip
@@ -1388,8 +1407,8 @@ class TestFindCredits:
     def test_a_tail_less_than_120_s_into_the_file_reads_from_its_start(self, monkeypatch, probes):
         # A 500 s episode: the tail starts at 50 s, so the window before it is the file's first 50 s. It holds no
         # keyframe, so ffmpeg gives the first one after it -- the tail's own first row, which the join drops.
-        tail = [(50.0 + 2 * i, 3, 10.0) for i in range(224)]
-        decodes = Decodes(tail, tail[:1])
+        tail = [(50.0 + 2 * i, 3, 10.0, ()) for i in range(224)]
+        decodes = Decodes(tail, tail[:1], boxed(tail), boxed(tail[:1]))
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = detector.find_credits(EPISODE.canonical_path, duration_ms=500_000, is_episode=True, ffmpeg="/ff",
                                        detect_boxes=count, gpu=None, gpu_device_path=None)  # fmt: skip
@@ -1400,9 +1419,9 @@ class TestFindCredits:
         # The window before the tail is the roll as well: the run still starts under 30 s after the first row read.
         # The 22 min episode's tail already starts before the last 25 % (990 s), so any start further back is one
         # the decision refuses, and no step after the first is read.
-        tail = [(870.0 + 2 * i, 3, 10.0) for i in range(225)]
-        before = [(750.0 + 2 * i, 3, 10.0) for i in range(60)]
-        decodes = Decodes(tail, before)
+        tail = [(870.0 + 2 * i, 3, 10.0, ()) for i in range(225)]
+        before = [(750.0 + 2 * i, 3, 10.0, ()) for i in range(60)]
+        decodes = Decodes(tail, before, boxed(tail), boxed(before))
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = detector.find_credits(EPISODE.canonical_path, duration_ms=1_320_000, is_episode=True, ffmpeg="/ff",
                                        detect_boxes=count, gpu=None, gpu_device_path=None, earliest_start_s=990.0)  # fmt: skip
@@ -1415,7 +1434,7 @@ class TestFindCredits:
         # can't tell it from text on screen from the first frame (rule_j.STORY_BEFORE_RUN_S), and the tail starts at
         # the start of the file, so there is nothing before it to read: no answer and no refine window; version 1
         # refined it from 0 s.
-        roll = [(10.0 + 2 * i, 2, 12.0) for i in range(20)]
+        roll = [(10.0 + 2 * i, 2, 12.0, ()) for i in range(20)]
         decodes = Decodes(roll, [])
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = detector.find_credits(
@@ -1452,8 +1471,11 @@ class FileDecodes:
         self.worker: list[dict] = []  # each decode's pause check and threads, kept apart from its window
         self.on_decode = None  # called with each keyframe window's start and its pause check
 
-    def row(self, t: float) -> tuple:
-        return (t, 3, 10.0) if t >= self.roll_from else (t, 0, 120.0)
+    def row(self, t: float, scale: int = 1) -> tuple:
+        if t < self.roll_from:
+            return (t, 0, 120.0, ())
+        # Placed only by the larger reading, so the text is new to it there and rule J reads it at both sizes.
+        return (t, 3, 10.0, text(3) if scale > 1 else ())
 
     def __call__(self, path, *, start_s, length_s, keyframes_only, **kwargs):
         self.worker.append(
@@ -1469,14 +1491,15 @@ class FileDecodes:
             raise frames.GpuDecodeError(f"ffmpeg exited 1 decoding {name} on the GPU")
         end_s = self.duration_s if length_s is None else start_s + length_s
         if not keyframes_only:
-            return [self.row(float(t)) for t in range(0, self.duration_s) if start_s <= t < end_s]
+            times = (float(t) for t in range(0, self.duration_s) if start_s <= t < end_s)
+            return [self.row(t, kwargs.get("scale", 1)) for t in times]
         keyframes = [
             float(t) for t in range(0, self.duration_s, self.keyframe_s)
             if not self.no_keyframes[0] <= t < self.no_keyframes[1]
         ]  # fmt: skip
         inside = [t for t in keyframes if start_s <= t < end_s]
         after = [t for t in keyframes if t >= end_s][:1]
-        return [self.row(t) for t in (inside or after)]
+        return [self.row(t, kwargs.get("scale", 1)) for t in (inside or after)]
 
     def windows(self, *, keyframes_only: bool | None = None, scale: int = 1) -> list[tuple[float, float | None]]:
         """The windows decoded at ``scale`` (the 320x180 reading by default; 2 is the larger one after no answer)."""

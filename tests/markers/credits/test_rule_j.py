@@ -13,7 +13,8 @@ import pytest
 
 from media_preview_generator.markers.credits import rule_j
 from media_preview_generator.markers.credits.rule_j import Coarse
-from tests.markers.credits.helpers import bright, captioned_tail, dark
+from media_preview_generator.markers.decide import CREDITS_START_TOLERANCE_MS
+from tests.markers.credits.helpers import bright, captioned_tail, credits_start, dark, unplaced
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "markers" / "credits_rule_j_80.json.gz"
 SYNTH_FIXTURE = FIXTURE.with_name("credits_synth_lab.json.gz")
@@ -120,7 +121,7 @@ class TestCoarse:
 
     def test_no_run_means_no_answer(self):
         assert rule_j.coarse_start([bright(0), bright(10, 2), dark(20)]) is None
-        assert rule_j.credits_start([bright(0)], []) is None
+        assert credits_start([bright(0)], []) is None
 
 
 class TestAnchorSpacing:
@@ -587,7 +588,7 @@ class TestEpilogueCards:
     def test_cards_right_before_the_roll_become_the_start(self):
         rows = [*self.STORY, *self.CARDS, *[dark(t, 2) for t in range(100, 162, 2)]]
         fine = [*[bright(t) for t in range(80, 90)], *[dark(t, 1) for t in range(90, 100)], dark(100, 2)]
-        assert rule_j.credits_start(rows, fine) == 90.0
+        assert credits_start(rows, fine) == 90.0
 
     def test_cards_bridged_to_the_roll_by_black_become_the_start(self):
         rows = [
@@ -597,7 +598,7 @@ class TestEpilogueCards:
             *[dark(t, 2) for t in range(130, 190, 2)],
         ]
         fine = [*[dark(t) for t in range(110, 130)], dark(130, 2)]
-        assert rule_j.credits_start(rows, fine) == 90.0
+        assert credits_start(rows, fine) == 90.0
 
     def test_cards_split_from_the_roll_by_a_lit_scene_are_not_the_start(self):
         rows = [
@@ -607,7 +608,7 @@ class TestEpilogueCards:
             *[dark(t, 2) for t in range(130, 190, 2)],
         ]
         fine = [*[bright(t) for t in range(110, 130)], dark(130, 2)]
-        assert rule_j.credits_start(rows, fine) == 130.0
+        assert credits_start(rows, fine) == 130.0
 
 
 class TestEnd:
@@ -837,7 +838,7 @@ class TestTextAllThrough:
         assert all(row[1] >= 1 for row in key)
         assert rule_j.refine_start(key, coarse, fine) == version_1_start_s  # what version 2 answers without the guard
         assert rule_j.text_all_through(key, coarse)
-        assert rule_j.credits_start(key, fine) is None
+        assert credits_start(key, fine) is None
 
     @pytest.mark.parametrize(
         "name", ["Synth Audio (2022) - S01E01", "Synth Audio (2022) - S01E03", "Synth Audio (2022) - S02E02"]
@@ -855,7 +856,7 @@ class TestTextAllThrough:
         item = _synth()[name]
         key, fine = _rows(item["key"]), _rows(item["fine"])
         assert not rule_j.text_all_through(key, rule_j.coarse_start(key))
-        assert rule_j.credits_start(key, fine) == item["version_1_start_s"] == 541.0
+        assert credits_start(key, fine) == item["version_1_start_s"] == 541.0
 
     @staticmethod
     def _tail(story: list, roll_at: float) -> list:
@@ -884,7 +885,7 @@ class TestTextAllThrough:
         coarse = rule_j.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 1100.0
         assert rule_j.text_all_through(rows, coarse) is not answered
-        assert (rule_j.credits_start(rows, []) is None) is not answered
+        assert (credits_start(rows, []) is None) is not answered
 
     SUBTITLE = [dark(t, 1 if t % 6 else 0, 15.0) for t in range(0, 450, 2)]  # a line on two keyframes in three
 
@@ -911,14 +912,14 @@ class TestTextAllThrough:
         rows = [*lead, *self.SUBTITLE]
         coarse = rule_j.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == coarse_s
-        assert rule_j.credits_start(rows, []) == start
+        assert credits_start(rows, []) == start
 
     def test_subtitles_on_a_dark_scene_after_text_free_story_still_start_early(self):
         # Pinned as a known limit: after 200 s of lit story without text, the tail before the run is text-free, so the
         # subtitled dark scene reads as the roll's opening and the start is 250 s before a roll at 450 s.
         story = [bright(t - 200) for t in range(0, 200, 2)]
         rows = [*story, *self.SUBTITLE, *[dark(t, 4) for t in range(450, 510, 2)]]
-        assert rule_j.credits_start(rows, []) == 2.0
+        assert credits_start(rows, []) == 2.0
 
 
 class TestCaptionsAllThrough:
@@ -943,7 +944,7 @@ class TestCaptionsAllThrough:
         coarse = rule_j.coarse_start(rows)
         # The anchor steps over the first caption (10 s from the next, more than 1.5 x the dark cards' 1 s cadence).
         assert coarse is not None and coarse.pts_s == 1210.0 and rule_j.overlay_boxes(rows) == ()
-        assert rule_j.credits_start(rows, []) == start
+        assert credits_start(rows, []) == start
 
     @staticmethod
     def _run(story: list[rule_j.Row], run: list[rule_j.Row]) -> tuple[list[rule_j.Row], Coarse, float]:
@@ -1060,7 +1061,7 @@ class TestARollThatBeganBeforeTheTail:
         coarse = rule_j.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 2278.0
         assert not rule_j.opens_on_the_run(rows, coarse)
-        assert rule_j.credits_start(rows, []) is None
+        assert credits_start(rows, []) is None
 
     @staticmethod
     def _before(roll_from: float) -> list:
@@ -1083,7 +1084,7 @@ class TestARollThatBeganBeforeTheTail:
         assert [row[0] for row in joined].count(1000.0) == 1
         coarse = rule_j.coarse_start(joined)
         assert coarse is not None and coarse.pts_s == roll_from
-        assert rule_j.credits_start(joined, []) == start
+        assert credits_start(joined, []) == start
 
     def test_a_roll_whose_one_card_before_the_tail_sits_on_black_is_joined_on_it(self):
         # The roll's first card at 996 s, then its ground (luma 18) from the tail at 1000 s and cards every 6 s from
@@ -1097,8 +1098,8 @@ class TestARollThatBeganBeforeTheTail:
         coarse = rule_j.coarse_start(tail)
         assert coarse is not None and coarse.pts_s == 1006.0 and rule_j.opens_on_the_run(tail, coarse)
         assert rule_j.joined_before(before, tail) == [*before, *tail]
-        assert rule_j.credits_start(tail, []) is None
-        assert rule_j.credits_start([*before, *tail], []) == 996.0
+        assert credits_start(tail, []) is None
+        assert credits_start([*before, *tail], []) == 996.0
 
     @pytest.mark.parametrize(
         "before",
@@ -1116,7 +1117,7 @@ class TestARollThatBeganBeforeTheTail:
         coarse = rule_j.coarse_start(tail)
         assert coarse is not None and coarse.pts_s == 1010.0 and rule_j.opens_on_the_run(tail, coarse)
         assert rule_j.joined_before(before, tail) is None
-        assert rule_j.credits_start(tail, []) is None
+        assert credits_start(tail, []) is None
 
 
 class TestAShortRollOverACardJustBrighterThanDark:
@@ -1125,23 +1126,23 @@ class TestAShortRollOverACardJustBrighterThanDark:
     paths, only box counts on lit scene frames differ. Rule J version 2 fixes the CPU decode's end;
     the GPU decode's missing answer is pinned as rule J reads it."""
 
-    GPU = [(1158.657, 0, 50.7), (1162.203, 2, 30.5), (1170.294, 9, 33.5), (1173.047, 11, 34.1), (1179.470, 4, 32.2),
+    GPU = unplaced([(1158.657, 0, 50.7), (1162.203, 2, 30.5), (1170.294, 9, 33.5), (1173.047, 11, 34.1), (1179.470, 4, 32.2),
            (1183.015, 12, 34.2), (1186.519, 0, 153.5), (1188.145, 0, 130.8), (1189.647, 0, 130.6), (1191.649, 1, 158.3),
            (1195.611, 0, 146.0), (1198.406, 2, 145.2), (1200.157, 0, 134.4), (1206.122, 0, 83.1), (1216.549, 0, 142.0),
            (1226.976, 0, 141.9), (1236.652, 0, 168.5), (1242.491, 0, 172.6), (1243.742, 0, 139.4), (1247.705, 0, 156.4),
-           (1256.046, 9, 130.4), (1257.548, 2, 42.2), (1259.049, 2, 210.3), (1261.051, 2, 163.9), (1264.054, 0, 29.7)]  # fmt: skip
-    CPU = [(1158.657, 0, 50.9), (1162.203, 2, 30.7), (1170.294, 9, 33.8), (1173.047, 11, 34.4), (1179.470, 4, 32.5),
+           (1256.046, 9, 130.4), (1257.548, 2, 42.2), (1259.049, 2, 210.3), (1261.051, 2, 163.9), (1264.054, 0, 29.7)])  # fmt: skip
+    CPU = unplaced([(1158.657, 0, 50.9), (1162.203, 2, 30.7), (1170.294, 9, 33.8), (1173.047, 11, 34.4), (1179.470, 4, 32.5),
            (1183.015, 12, 34.5), (1186.519, 0, 153.5), (1188.145, 2, 130.8), (1189.647, 1, 130.6), (1191.649, 1, 158.5),
            (1195.611, 0, 146.1), (1198.406, 3, 145.6), (1200.157, 0, 134.5), (1206.122, 0, 83.3), (1216.549, 0, 142.1),
            (1226.976, 0, 142.1), (1236.652, 0, 168.6), (1242.491, 0, 172.7), (1243.742, 0, 139.6), (1247.705, 0, 156.5),
-           (1256.046, 10, 130.7), (1257.548, 2, 42.4), (1259.049, 2, 210.5), (1261.051, 2, 164.3), (1264.054, 0, 30.0)]  # fmt: skip
+           (1256.046, 10, 130.7), (1257.548, 2, 42.4), (1259.049, 2, 210.5), (1261.051, 2, 164.3), (1264.054, 0, 30.0)])  # fmt: skip
     # The CPU decode's 1 fps rows from 1 s before the roll's last card (1182.0 s) to 1202 s. The app's end window runs
     # on to 20 s past the latest credit keyframe (1198.4 s); the rows past 1202 s only tell that an end exists.
-    CPU_END = [(1182.0, 5, 31.9), (1183.0, 12, 34.5), (1184.0, 14, 36.0), (1185.0, 2, 30.9), (1186.0, 3, 31.6),
+    CPU_END = unplaced([(1182.0, 5, 31.9), (1183.0, 12, 34.5), (1184.0, 14, 36.0), (1185.0, 2, 30.9), (1186.0, 3, 31.6),
                (1187.0, 0, 153.2), (1188.0, 2, 130.7), (1189.0, 3, 131.1), (1190.0, 1, 130.6), (1191.0, 1, 130.6),
                (1192.0, 1, 157.4), (1193.0, 1, 155.6), (1194.0, 1, 154.0), (1195.0, 0, 153.7), (1196.0, 0, 146.1),
                (1197.0, 0, 146.1), (1198.0, 3, 145.6), (1199.0, 2, 146.0), (1200.0, 0, 138.1), (1201.0, 0, 133.9),
-               (1202.0, 0, 133.8)]  # fmt: skip
+               (1202.0, 0, 133.8)])  # fmt: skip
     DURATION_S = 1265.024
 
     def test_the_rolls_credit_keyframes_span_under_15_s_so_there_is_no_answer(self):
@@ -1169,13 +1170,13 @@ def _fixture() -> dict:
     return json.loads(gzip.decompress(FIXTURE.read_bytes()))
 
 
-def _rows(raw: list) -> list[tuple[float, int, float]]:
-    """A fixture's rows as rule J reads them: time, box count, luma.
+def _rows(raw: list) -> list[rule_j.Row]:
+    """A fixture's rows as rule J reads them: time, box count, luma, and no boxes.
 
     The 80-file fixture holds nothing else: the measurements it was built from counted the boxes in each frame and
     never recorded where they were. Tests that need positions use the fixture below.
     """
-    return [(float(r[0]), int(r[1]), float(r[2])) for r in raw]
+    return unplaced([(float(r[0]), int(r[1]), float(r[2])) for r in raw])
 
 
 # Every file whose refined answer differs from the prototype's, as (prototype error, port error) against the
@@ -1197,6 +1198,8 @@ PORT_DIVERGENCES = {
     "tv-09": (21.125, 0.125),  # 3.670 s roll under a 2.336 s tail median: another collapse onto the run's last frame
     "tv-22": (19.866, 16.866),  # 16 rows, 6 credit frames: 1.919 s keyframes against a 6.256 s credit cadence
     "tv-31": (13.0, 4.0),  # 42 rows, 16 credit frames: 2.002 s keyframes against a 4.004 s credit cadence
+    # The walk reaches the floor of its 20 s window, so the rows 24 s further back are read too, as the app reads them.
+    "tv-26": (-3.54, -13.54),
     # a card on black followed by nothing brighter than its own frame is no longer stepped over.
     "movie-28": (
         10.354,
@@ -1231,10 +1234,11 @@ class TestEightyFiles:
         # longer collapses onto the end of its run, 21.1 -> 0.1), movie-12, tv-07, tv-31 and movie-03 (71.7 ->
         # 5.6: the anchor no longer steps past the 24 s join, CREDITS_TEXT_VERSION 2). movie-25, movie-29, movie-38 and
         # tv-22 improve without changing bucket, and nothing else moves at all.
-        # Version 7's anchor keeps movie-28's first card on black (10.4 -> 8.4): 65 within 10 s.
+        # Version 7's anchor keeps movie-28's first card on black (10.4 -> 8.4): 65 within 10 s. The detector's read
+        # further back when the walk reaches its window's floor puts tv-26 13.5 s early (3.5 s before it): 64.
         tally = Counter()
         for item in _fixture()["items"]:
-            start = rule_j.credits_start(_rows(item["key"]), _rows(item["fine"]))
+            start = credits_start(_rows(item["key"]), _rows(item["fine"]))
             if start is None:
                 tally["none"] += 1
                 continue
@@ -1243,12 +1247,12 @@ class TestEightyFiles:
             if abs(error) > 30:
                 tally["early" if error < 0 else "late"] += 1
         assert len(_fixture()["items"]) == 80
-        assert (tally["within_10s"], tally["early"], tally["late"], tally["none"]) == (65, 1, 7, 3)
+        assert (tally["within_10s"], tally["early"], tally["late"], tally["none"]) == (64, 1, 7, 3)
 
     def test_matches_the_prototype_item_for_item_bar_the_named_divergences(self):
         seen = set()
         for item in _fixture()["items"]:
-            start = rule_j.credits_start(_rows(item["key"]), _rows(item["fine"]))
+            start = credits_start(_rows(item["key"]), _rows(item["fine"]))
             expected = item["expected_error_s"]
             if item["id"] in PORT_DIVERGENCES:
                 prototype, port = PORT_DIVERGENCES[item["id"]]
@@ -1331,15 +1335,11 @@ class TestWhereRuleJReadsPositions:
             coarse = rule_j.coarse_start(_rows(item["key"]))
             assert coarse is None or coarse.run_index is None, item["id"]
 
-    def test_a_row_that_does_not_say_where_its_text_is_is_never_the_rolls(self):
-        assert rule_j.boxes_of((1.0, 2, 10.0)) == ()
-        assert rule_j.in_band((1.0, 2, 10.0), 160.0) is False
-
     def test_the_band_steps_only_ever_move_a_start_earlier_and_never_an_end(self):
         # The synthetic fixture's rows are the app's own, so these are real boxes, not made-up ones.
         for item in _synth().values():
             key, fine = _synth_rows(item["key"]), _synth_rows(item["fine"])
-            bare = [row[:3] for row in key]
+            bare = unplaced(key)
             with_boxes, without = rule_j.coarse_start(key), rule_j.coarse_start(bare)
             assert (with_boxes is None) == (without is None), item["name"]
             if with_boxes is None:
@@ -1349,7 +1349,7 @@ class TestWhereRuleJReadsPositions:
             assert rule_j.coarse_end_s(key, with_boxes) == rule_j.coarse_end_s(bare, without), item["name"]
             assert rule_j.end_keyframe_s(key, with_boxes) == rule_j.end_keyframe_s(bare, without), item["name"]
             assert rule_j.credits_end(key, with_boxes, fine, 100000.0) == rule_j.credits_end(
-                bare, without, [row[:3] for row in fine], 100000.0
+                bare, without, unplaced(fine), 100000.0
             ), item["name"]
 
 
@@ -1488,14 +1488,14 @@ class TestSameRoll:
         ]
         runs = rule_j.credit_runs(rows)
         assert rule_j.band_of(rows, runs[-1][0], runs[-1][1], rule_j.RULE_J) == 160.0
-        bare = [row[:3] for row in rows]  # the same rows with nothing to say where their text is
+        bare = unplaced(rows)  # the same rows with nothing to say where their text is
         assert rule_j.band_of(bare, runs[-1][0], runs[-1][1], rule_j.RULE_J) is None
         assert rule_j.same_roll(bare, runs, rule_j.RULE_J) == len(runs) - 1
 
 
 class TestTheTwoHalvesTogether:
     """The cells no single-mechanism class covers: the band steps read the rows the overlay step left, which is how
-    the detector and :func:`rule_j.credits_start` always run them.
+    the detector and the detector always run them.
 
     The matrix is ``without`` (None or set) x merge (fired or not) x reach back (fired or not). ``TestSameRoll`` and
     ``TestReachBack`` cover the ``without=None`` half, and ``TestOverlayBoxes`` the cells with one run and no merge.
@@ -1543,7 +1543,7 @@ class TestTheTwoHalvesTogether:
         # `credits_start` still refuses the file: the guard counts the rows **as they were decoded**, and a bug on
         # every keyframe of the story is the share it is there to refuse. The overlay step never
         # buys a file past it.
-        assert rule_j.credits_start(rows, []) is None
+        assert credits_start(rows, []) is None
 
     def test_the_walk_fires_alone_through_the_bug(self):
         # No earlier run to merge: names over bright footage run straight into the roll. The walk still has to read
@@ -1747,7 +1747,7 @@ class TestOverlayBoxes:
         assert not rule_j.text_all_through(rows, coarse)  # 25 % of the keyframes before it carry text, under 80 %
         assert self._overlays(rows) == (self._bug(0),)
         assert rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, self._overlays(rows))) is None
-        assert rule_j.credits_start(rows, []) is None
+        assert credits_start(rows, []) is None
 
     def test_sightings_of_one_bug_are_gathered_by_overlap_not_equality(self):
         # Every sighting is a different box; at IoU 1.0 each would be its own group and none would be seen often
@@ -1763,7 +1763,7 @@ class TestOverlayBoxes:
         assert len(overlays) == 1
         coarse = rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, overlays))
         assert coarse is not None and coarse.pts_s == 1400.0
-        assert rule_j.credits_start(rows, []) == 1400.0
+        assert credits_start(rows, []) == 1400.0
 
     def test_thinning_a_run_can_stop_the_anchor_stepping(self, monkeypatch):
         # The overlay step is not monotone in either direction, and this is the direction the two halves' own
@@ -1789,19 +1789,19 @@ class TestOverlayBoxes:
                 rows.append((float(t), 1, 12.0, (self._bug(i),)))
             else:
                 rows.append((float(t), 0, 12.0, ()))
-        bare = [row[:3] for row in rows]
+        bare = unplaced(rows)
         assert self._overlays(rows) == (self.BUG,)
         assert len(rule_j.credit_runs(rows)) == 1  # no split roll, no merge
         assert rule_j.coarse_start(bare).pts_s == 500.0  # version 2: the roll's first card
-        assert rule_j.credits_start(bare, []) == 500.0
-        assert rule_j.credits_start(rows, []) == 480.0  # version 3: the shop front, 20 s of story earlier
+        assert credits_start(bare, []) == 500.0
+        assert credits_start(rows, []) == 480.0  # version 3: the shop front, 20 s of story earlier
         # And it is the overlay step's own bound, not something the band steps bring: five places in the code and the
         # docs say "reproduces with the band steps stubbed out", so stub them and say it here.
         monkeypatch.setattr(rule_j, "same_roll", lambda rows, runs, params=rule_j.RULE_J: len(runs) - 1)
         monkeypatch.setattr(
             rule_j, "reach_back", lambda rows, index, first, last, params=rule_j.RULE_J, *, run=None, raw=None: index
         )
-        assert rule_j.credits_start(rows, []) == 480.0
+        assert credits_start(rows, []) == 480.0
 
     def test_a_split_roll_can_be_gathered_as_its_own_overlay(self):
         # The one place version 3's two halves work against each other, pinned so it can't be lost. The roll fills most of its tail: opening cards, then names over bright footage,
@@ -1902,7 +1902,7 @@ class TestOverlayBoxes:
             (1050 + 2 * i, 3, 8.0, ((60, 40, 260, 58), (60, 70, 260, 88), (60, 100, 260, 118))) for i in range(200)
         ]
         assert rule_j.overlay_boxes(rows) == ()
-        assert rule_j.credits_start(rows, []) == 1050.0
+        assert credits_start(rows, []) == 1050.0
 
     def test_the_refine_rows_are_read_without_the_bug_too(self):
         # The 1 fps rows before the roll are a dark scene the bug is the only text on. Read as they are, the walk back
@@ -1915,7 +1915,7 @@ class TestOverlayBoxes:
         overlays = self._overlays(rows)
         coarse = rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, overlays))
         assert rule_j.refine_start(rows, coarse, fine) == 1380.0  # what reading them as they are would give
-        assert rule_j.credits_start(rows, fine) == 1400.0
+        assert credits_start(rows, fine) == 1400.0
 
     def test_a_start_the_bug_pushed_later_can_carry_a_run_past_the_30_s_floor(self):
         # One of the two ways version 3 can *gain* an answer (the other is the share, below). The guard counts each
@@ -1934,7 +1934,7 @@ class TestOverlayBoxes:
         overlays = self._overlays(rows)
         v3 = rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, overlays))
         assert v3.pts_s == 1060.0 and not rule_j.text_all_through(rows, v3)
-        assert rule_j.credits_start(rows, []) == 1060.0
+        assert credits_start(rows, []) == 1060.0
 
     def test_a_start_the_bug_pushed_later_can_drop_the_guards_share(self):
         # The guard's other test, the same way: its window is everything before the start, so moving the start moves
@@ -1948,14 +1948,14 @@ class TestOverlayBoxes:
         rows += [(1040.0 + 2 * i, 1, 12.0, (self._bug(i),)) for i in range(11)]  # the bug over a night scene
         rows += [(1062.0 + 2 * i, 0, 12.0, ()) for i in range(30)]  # blank dark: the dark bridge sweeps these in
         rows += [(1122.0 + 2 * i, 2, 12.0, (self._bug(i), card)) for i in range(40)]  # the roll
-        bare = [row[:3] for row in rows]
+        bare = unplaced(rows)
         v2 = rule_j.coarse_start(bare)
         assert v2.pts_s == 1040.0 and v2.pts_s - rows[0][0] >= rule_j.STORY_BEFORE_RUN_S  # the floor is clear
-        assert rule_j.text_all_through(bare, v2) and rule_j.credits_start(bare, []) is None  # refused on the share
+        assert rule_j.text_all_through(bare, v2) and credits_start(bare, []) is None  # refused on the share
         v3 = rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, self._overlays(rows)))
         assert v3.pts_s == 1122.0
         assert not rule_j.text_all_through(rows, v3)
-        assert rule_j.credits_start(rows, []) == 1122.0
+        assert credits_start(rows, []) == 1122.0
 
     def test_a_roll_the_bug_started_early_keeps_only_its_own_first_card(self):
         # A stand-up special's stage backdrop signage, boxed in one place through the act: the 24 s join glues the
@@ -2010,9 +2010,9 @@ class TestOverlayBoxes:
 
     def test_rows_without_positions_have_no_overlay_and_keep_their_counts(self):
         # The 80-file fixture's rows were measured before positions were recorded; rule J answers them as it did.
-        rows = [(1000 + 2 * i, 1, 12.0) for i in range(200)]
+        rows = unplaced([(1000 + 2 * i, 1, 12.0) for i in range(200)])
         assert rule_j.overlay_boxes(rows) == ()
-        assert [row[1] for row in rule_j.without_overlays(rows, (self.BUG,))] == [1] * 200
+        assert [row[1] for row in rule_j.without_overlays(rows, ())] == [1] * 200
 
     def test_a_row_list_that_isnt_the_same_rows_is_refused(self):
         rows = self._tail()
@@ -2046,7 +2046,7 @@ class TestOverlayBoxes:
         item = _synth()[name]
         key, fine = _synth_rows(item["key"]), _synth_rows(item["fine"])
         assert rule_j.overlay_boxes(key) == ()
-        assert rule_j.credits_start(key, fine) == 541.0
+        assert credits_start(key, fine) == 541.0
 
 
 class TestStartOnDenseText:
@@ -2176,3 +2176,7 @@ def test_only_a_short_run_at_the_end_is_flagged_for_the_larger_reading() -> None
     long = [dark(0, 1), dark(10, 1), dark(20, 1), bright(30), bright(40)]
     assert not rule_j.short_end_run_only(long)
     assert not rule_j.short_end_run_only([bright(0), bright(10)])
+
+
+def test_the_chapter_is_read_by_the_tolerance_the_decision_judges_its_move_by():
+    assert rule_j.CHAPTER_AGREES_S * 1000 == CREDITS_START_TOLERANCE_MS

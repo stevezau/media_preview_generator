@@ -70,9 +70,10 @@ LOOK_BACK_BASIS = "steps back to the earliest kept start"
 # for one decode's own limit.
 LOOK_BACK_TIMEOUT_S = frames.DECODE_TIMEOUT_S
 # An episode whose tail gave no roll is read again around the online sources' credits start
-# (:func:`_read_at_online_start`): from this long before it (30 s of story for rule J, the 10 s agreement tolerance,
-# 5 s of slack) to this long after it (enough of the roll for a run), at this many frames a second.
-ONLINE_READ_BEFORE_S = 45.0
+# (:func:`_read_at_online_start`): from this long before it (the story rule J needs before a run, the agreement
+# tolerance and some slack) to this long after it (enough of the roll for a run), at this many frames a second.
+ONLINE_READ_SLACK_S = 5.0
+ONLINE_READ_BEFORE_S = rule_j.STORY_BEFORE_RUN_S + CREDITS_START_TOLERANCE_MS / 1000.0 + ONLINE_READ_SLACK_S
 ONLINE_READ_AFTER_S = 80.0
 ONLINE_READ_FPS = 2
 # In the 640x360 reading (``cards.RETRY_SCALE``) a box more than this many pixels tall (in 320x180 pixels) is not the
@@ -87,7 +88,7 @@ SMALL_TEXT_MAX_HEIGHT_PX = 15
 # with this many boxes, twice the 3 a lit credit frame needs. Swept at 4, 5, 6 and 8 over a set of real rolls: 4 and 5
 # leave a start on court footage whose small print boxes four and five a frame, 68 s early; 6 and 8 give every file the
 # same verdict, but 8 starts one 241 s later.
-DENSE_BOXES = rule_j.RULE_J.dense * RETRY_SCALE
+DENSE_BOXES = 6
 # A scene (lit frames without text) of this many seconds splits one credits section from the next (a mid-credits
 # scene); a shorter one is a cut inside the same cards. Dev-tuned.
 SCENE_MIN_S = 12.0
@@ -123,7 +124,7 @@ ROLL_LEAD_S = 5.0
 # The frames between two sections are read every this many seconds, at most BRIDGE_MAX_READS of them (gaps longer than
 # that stay): the 320x180 decode that split them misses small or faint credits (a roll beside bloopers, names over a
 # textured background), which the larger read sees. A mid-credits scene shows no text on a read, so it stays a gap.
-BRIDGE_STEP_S = 12.0
+BRIDGE_STEP_S = SCENE_MIN_S  # no longer than it, or a scene that splits two sections falls between reads
 BRIDGE_MAX_READS = 24
 # How far back a credits section's start looks for the cards that open it (:func:`_from_cards_before`): 12 s.
 TITLE_BEFORE_STEP_S = 1.5
@@ -234,7 +235,7 @@ class CreditsTextResult:
 
     Attributes:
         start_s: The credits start, or None for no credits: no credit run in the tail, text on screen all through it
-            (``rule_j.text_all_through``) or a captioned story (:func:`_captions`), or a roll left out as story
+            (``rule_j.text_all_through``) or a captioned story (``rule_j.no_roll``), or a roll left out as story
             (:func:`_sections`, :func:`_without_scenes`).
         end_s: Where the skip ends, or None: it runs to the end of the file.
         key_rows: The tail's keyframe rows, each ``(pts, box count, luma, boxes)``.
@@ -1418,25 +1419,14 @@ def _read_credits(
     if coarse is not None and scale > 1:
         shown = rule_j.without_overlays(key_rows, overlays)
         coarse = rule_j.start_on_dense_text(rule_rows, coarse, run_rows, shown, dense_boxes=DENSE_BOXES)
-    if coarse is None or rule_j.text_all_through(key_rows, coarse) or _captions(key_rows, rule_rows, coarse, overlays):
+    if coarse is None or rule_j.no_roll(key_rows, rule_rows, coarse, overlays):
         return CreditsTextResult(None, None, tuple(key_rows), (), (), overlays, scale, run_rows)
     show(REFINING_PHASE)
-    # max() can't bind while text_all_through holds an answered run 30 s past its first row; it keeps -ss non-negative.
-    fine_start = max(0.0, coarse.pts_s - rule_j.REFINE_BEFORE_S)
-    fine_length = coarse.pts_s + rule_j.REFINE_AFTER_S - fine_start
-    fine_rows = decode_rows(start_s=fine_start, length_s=fine_length, keyframes_only=False, fps=1)
-    own_fine = rule_j.without_overlays(fine_rows, overlays)
-    start_s = rule_j.refine_start(rule_rows, coarse, own_fine)
-    if fine_start > 0 and rule_j.refine_reaches_floor(rule_rows, coarse, own_fine):
-        # The walk over the roll's own frames ran to the window's first second: read once more, one 24 s join further
-        # back, the most rule J's coarse start can sit after the roll's first frame (rule_j.refine_reaches_floor).
-        more_start = max(0.0, fine_start - rule_j.RULE_J.gap_s)
-        first_s = min(row[0] for row in fine_rows)
-        more = decode_rows(start_s=more_start, length_s=fine_start - more_start, keyframes_only=False, fps=1)
-        fine_rows = [*(row for row in more if row[0] < first_s), *fine_rows]
-        start_s = rule_j.refine_start(
-            rule_rows, coarse, rule_j.without_overlays(fine_rows, overlays), before_s=coarse.pts_s - more_start
-        )
+
+    def read_1fps(start_s: float, length_s: float) -> list[rule_j.Row]:
+        return decode_rows(start_s=start_s, length_s=length_s, keyframes_only=False, fps=1)
+
+    start_s, fine_rows = rule_j.refined_start(rule_rows, coarse, overlays, read_1fps)
     duration_s = duration_ms / 1000.0 if window_end_s is not None else picture_end_s(key_rows, duration_ms / 1000.0)
     last_keyframe = rule_j.coarse_end_s(rule_rows, coarse)
     # A reading that stops at ``window_end_s`` saw a scene after the roll only when one fits before it: past it the
@@ -2034,32 +2024,6 @@ def _section_end(
     return rule_j.credits_end(rows, coarse, fine, duration_s)
 
 
-def _captions(
-    key_rows: Sequence[rule_j.Row],
-    rule_rows: Sequence[rule_j.Row],
-    coarse: rule_j.Coarse,
-    overlays: Sequence[rule_j.Box],
-) -> bool:
-    """Whether the run is a captioned story's own captions (``rule_j.captions_all_through``, version 9).
-
-    The story's share is counted on the rows as decoded, as ``rule_j.text_all_through`` counts it. The text-free lit
-    keyframes inside the run are read on the rows as decoded without the overlays -- at 640x360 with the text the
-    320x180 reading boxed still in them, so a keyframe only that reading boxed text on is no story -- up to the run's
-    latest credit keyframe, found on the rows rule J read.
-
-    Args:
-        key_rows: The keyframe rows as decoded (joined with the steps before the tail when those were read).
-        rule_rows: The rows rule J read (``coarse`` indexes them).
-        coarse: The coarse start.
-        overlays: The tail's overlays.
-
-    Returns:
-        True when there should be no answer.
-    """
-    shown = rule_j.without_overlays(key_rows, overlays)
-    return rule_j.captions_all_through(key_rows, shown, coarse, rule_j.coarse_end_s(rule_rows, coarse))
-
-
 def _small_text(rows: Sequence[rule_j.Row], seen_boxes: dict[float, tuple[rule_j.Box, ...]]) -> list[rule_j.Row]:
     """The larger reading's rows without the boxes taller than ``SMALL_TEXT_MAX_HEIGHT_PX`` that the 320x180 reading
     didn't box, each recounted.
@@ -2068,8 +2032,7 @@ def _small_text(rows: Sequence[rule_j.Row], seen_boxes: dict[float, tuple[rule_j
     640x360 frame gives is either text the 320x180 reading boxes too -- kept: a logo or a title boxed at every size is
     text, and the overlays and ``rule_j.text_all_through`` have to see it, as they do at 320x180 -- or no text at all:
     the model boxes dark footage at 640x360. A tall box is the 320x180 reading's when it lies
-    ``rule_j.OVERLAY_CONTAINMENT`` or more inside one of that frame's boxes there, the test :func:`_not_seen` uses. A
-    row that never recorded its boxes keeps its count (``rule_j.boxes_of``).
+    ``rule_j.OVERLAY_CONTAINMENT`` or more inside one of that frame's boxes there, the test :func:`_not_seen` uses.
 
     Args:
         rows: Rows decoded at ``RETRY_SCALE``, boxes in 320x180 pixels.
@@ -2080,9 +2043,6 @@ def _small_text(rows: Sequence[rule_j.Row], seen_boxes: dict[float, tuple[rule_j
     """
     out = []
     for row in rows:
-        if len(row) <= 3:
-            out.append(row)
-            continue
         tall = tuple(box for box in row[3] if box[3] - box[1] + 1 > SMALL_TEXT_MAX_HEIGHT_PX)
         unseen = set(rule_j.without_overlays([(row[0], len(tall), row[2], tall)], seen_boxes.get(row[0], ()))[0][3])
         kept = tuple(box for box in row[3] if box not in unseen)
@@ -2708,8 +2668,8 @@ def online_credits_starts_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int
 
 
 def _tail_s(rec: FileRecord, ctx: PipelineContext) -> float:
-    """The tail length for a file (:func:`frames.tail_length_s`). A file whose path names no episode (``season_key`` None) is a
-    movie, as it is everywhere else."""
+    """The tail length for a file (:func:`frames.tail_length_s`). A file whose path names no episode (``season_key``
+    None) is a movie, as it is everywhere else."""
     return frames.tail_length_s(
         is_episode=rec.season_key is not None,
         duration_ms=rec.duration_ms,

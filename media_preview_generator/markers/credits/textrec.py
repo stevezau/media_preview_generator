@@ -1,12 +1,13 @@
 # The crop, pre- and post-processing below are adapted from rapidocr_onnxruntime 1.4.4 (ch_ppocr_rec/text_recognize.py,
 # ch_ppocr_rec/utils.py and utils.py's get_rotate_crop_image): Copyright (c) 2020 PaddlePaddle Authors, Licensed under
 # the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). See PP-OCRv5-rec-NOTICE.txt.
-"""Reading a credits card's words: PP-OCRv5's recognition models (Latin, then Chinese/Japanese and Korean) on ONNX Runtime.
+"""Reading a credits card's words with PP-OCRv5's recognition models (Latin, Chinese/Japanese, Korean) on ONNX Runtime.
 
 Each line the detection model boxes on a full-size frame is cropped, scaled to 48 px tall and read by greedy CTC over
-the model's own character list (stored in the model file). A line the Latin model is unsure of is read again by the Chinese and Japanese
-model and the Korean one, when the helper has them (``SCRIPT_MODELS``). Only the credits detector's card reading uses it, on the
-few frames at a credits start, in the same helper process and on the same device as the detection model.
+the model's own character list (stored in the model file). A line the Latin model is unsure of is read again by the
+Chinese and Japanese model and the Korean one, when the helper has them (``SCRIPT_MODELS``). Only the credits detector's
+card reading uses it, on the few frames at a credits start, in the same helper process and on the same device as the
+detection model.
 
 Imported only by the text detection helper process and tests: never by the web app.
 """
@@ -165,7 +166,7 @@ def ctc_decode(pred: np.ndarray, chars: list[str]) -> tuple[str, float]:
 
 
 def reading_order(quads: np.ndarray) -> list[int]:
-    """The boxes top to bottom, then left to right (indices), as the research read them (M2)."""
+    """The boxes top to bottom, then left to right (indices)."""
     return sorted(
         range(len(quads)), key=lambda i: (round(float(quads[i][:, 1].mean()) / 8), float(quads[i][:, 0].min()))
     )
