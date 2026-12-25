@@ -1923,12 +1923,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                                 server_name=parent_server_name,
                                 server_type=parent_server_type,
                             )
-                        selected_libs = settings.get("selected_libraries", []) or []
-                        if not isinstance(selected_libs, list):
-                            selected_libs = []
-                        selected_libs = [str(x).strip() for x in selected_libs if str(x).strip()]
                         retry_async_config = {
-                            "selected_libraries": selected_libs,
                             "sort_by": "newest",
                             "webhook_paths": paths,
                             "webhook_retry_count": effective_max,
