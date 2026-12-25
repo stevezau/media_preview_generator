@@ -88,9 +88,10 @@ def test_every_write_route_answers_a_failed_write_the_same_way(
 @pytest.mark.parametrize(
     ("window", "error"),
     [
-        ({"start": "08:00", "end": "25:00"}, "Window #1: end must be a time from 00:00 to 23:59, got '25:00'"),
-        ({"start": "8", "end": "09:00"}, "Window #1: start must be a time from 00:00 to 23:59, got '8'"),
-        ({"start": "08:00", "end": "8:00"}, "Window #1: start and end can't be the same time"),
+        ({"start": "08:00", "end": "25:00"}, "Window #1: end must be HH:MM from 00:00 to 23:59, got '25:00'"),
+        ({"start": "8", "end": "09:00"}, "Window #1: start must be HH:MM from 00:00 to 23:59, got '8'"),
+        ({"start": "8:00", "end": "09:00"}, "Window #1: start must be HH:MM from 00:00 to 23:59, got '8:00'"),
+        ({"start": "08:00", "end": "08:00"}, "Window #1: start and end can't be the same time"),
     ],
 )
 @pytest.mark.parametrize("enabled", [True, False])
@@ -101,7 +102,7 @@ def test_a_bad_pause_window_is_refused_naming_its_field(send, window, error, ena
 
 
 def test_a_pause_window_is_stored_in_its_normalised_form(send):
-    window = {"start": "8:5", "end": "17:00", "days": ["Fri", "mon"]}
+    window = {"start": " 08:05 ", "end": "17:00", "days": ["Fri", "mon"]}
 
     assert send("POST", "/api/quiet-hours", {"enabled": False, "windows": [window]}).status_code == 200
 

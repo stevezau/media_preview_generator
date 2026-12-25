@@ -474,7 +474,8 @@ class TestScheduleStopTime:
         assert _parse_hhmm(None) is None
         assert _parse_hhmm("06:00") == (6, 0)
         assert _parse_hhmm("23:59") == (23, 59)
-        assert _parse_hhmm("0:0") == (0, 0)
+        with pytest.raises(ValueError):
+            _parse_hhmm("6:00")
         with pytest.raises(ValueError):
             _parse_hhmm("24:00")
         with pytest.raises(ValueError):
@@ -2867,3 +2868,23 @@ class TestQuietHoursRecomputeDrainsPending:
         assert sm.processing_paused is True, "window start sets the pause"
         jm.emit_processing_paused_changed.assert_called_once_with(True)
         mock_drain.assert_not_called()
+
+
+class TestStopTimeSavedWithoutItsZero:
+    """A stop time on disk such as "6:00" keeps working, and is shown so the edit window can hold it."""
+
+    def test_it_is_padded_at_load_and_keeps_its_stop_cron(self, tmp_path):
+        from media_preview_generator.web.scheduler import ScheduleManager
+
+        record = {"name": "n", "enabled": True, "trigger_type": "cron", "trigger_value": "0 1 * * *"}
+        (tmp_path / "schedules.json").write_text(json.dumps({"schedules": {"s1": {**record, "stop_time": "6:00"}}}))
+
+        manager = ScheduleManager(config_dir=str(tmp_path))
+        try:
+            manager.start()
+
+            assert manager.get_schedule("s1")["stop_time"] == "06:00"
+            assert manager.scheduler.get_job("s1__stop") is not None
+            assert json.loads((tmp_path / "schedules.json").read_text())["schedules"]["s1"]["stop_time"] == "06:00"
+        finally:
+            manager.stop()

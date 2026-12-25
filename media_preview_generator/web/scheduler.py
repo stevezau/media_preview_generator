@@ -27,6 +27,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
+from ..clock_time import normalise_hhmm, parse_hhmm
 from ..quiet_hours import DAYS
 from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs, parse_time
 from .state_files import newest_readable_backup
@@ -40,29 +41,17 @@ class ScheduleSaveError(RuntimeError):
 
 
 def _parse_hhmm(value: str | None, *, field: str = "time") -> tuple[int, int] | None:
-    """Parse an "HH:MM" string into ``(hour, minute)``.
+    """A new "HH:MM" value as ``(hour, minute)``; None when it is empty (no stop time).
 
-    Returns ``None`` when ``value`` is empty / None (caller treats this
-    as "no stop time configured"). Raises ``ValueError`` on a non-empty
-    but malformed input so the API layer can surface a 400 rather than
-    silently dropping a misconfiguration.
+    Raises:
+        ValueError: It isn't ``HH:MM``. The API answers 400 with the message, which starts with ``field``.
     """
     if not value:
         return None
-    raw = str(value).strip()
-    if not raw:
-        return None
-    parts = raw.split(":")
-    if len(parts) != 2:
-        raise ValueError(f"{field} must be HH:MM, got {value!r}")
     try:
-        hour = int(parts[0])
-        minute = int(parts[1])
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field} must be HH:MM, got {value!r}") from exc
-    if not (0 <= hour < 24 and 0 <= minute < 60):
-        raise ValueError(f"{field} out of range, got {value!r}")
-    return hour, minute
+        return parse_hhmm(value)
+    except ValueError as exc:
+        raise ValueError(f"{field} {exc}") from None
 
 
 # Quiet-hours job ids. The per-minute recheck is the only live job; the other
@@ -82,10 +71,8 @@ _QUIET_HOURS_DAYS = DAYS
 
 def _saved_stop_hm(schedule: dict) -> tuple[int, int] | None:
     """A saved schedule's daily stop time as ``(hour, minute)``; None when it has none or it doesn't parse."""
-    try:
-        return _parse_hhmm(str(schedule.get("stop_time") or ""), field="stop_time")
-    except ValueError:
-        return None  # Tolerate bad on-disk data.
+    stored = normalise_hhmm(schedule.get("stop_time"))
+    return parse_hhmm(stored) if stored else None
 
 
 def normalise_quiet_hours(raw: dict | None) -> dict:
@@ -1349,13 +1336,18 @@ class ScheduleManager:
         return retired
 
     def _normalise_loaded_configs(self) -> bool:
-        """Bring every loaded schedule's config to the current shape (``normalize_schedule_config``).
+        """Bring every loaded schedule's config to the current shape (``normalize_schedule_config``) and its stop time
+        to ``HH:MM``, which the edit window's time field needs to show it.
 
         Returns:
-            True when any config changed and schedules.json needs saving.
+            True when anything changed and schedules.json needs saving.
         """
         changed = False
         for sched_id, sched in self._schedules.items():
+            stop_time = normalise_hhmm(sched.get("stop_time"))
+            if stop_time and stop_time != sched.get("stop_time"):
+                sched["stop_time"] = stop_time
+                changed = True
             try:
                 normalised = normalize_schedule_config(sched.get("config"))
             except ValueError as exc:

@@ -437,9 +437,7 @@ class TestStopTimeWarnings:
 
 
 class TestStopTimeErrors:
-    @pytest.mark.parametrize(
-        ("field", "message"), [({}, "time must be HH:MM"), ({"field": "stop_time"}, "stop_time must be HH:MM")]
-    )
-    def test_names_the_field_only_when_told(self, field, message):
-        with pytest.raises(ValueError, match=f"^{message}, got 'late'$"):
+    @pytest.mark.parametrize(("field", "named"), [({}, "time"), ({"field": "stop_time"}, "stop_time")])
+    def test_names_the_field_only_when_told(self, field, named):
+        with pytest.raises(ValueError, match=f"^{named} must be HH:MM from 00:00 to 23:59, got 'late'$"):
             sched_mod._parse_hhmm("late", **field)
