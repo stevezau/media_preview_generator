@@ -153,6 +153,32 @@ class TestEveryWriteRouteChecksThePlex:
         with pytest.raises(ChapterError, match="Cannot prove"):
             chapters._identity("plex-b", VERSION)
 
+    def test_a_chapter_registration_for_another_plex_is_refused(self, node):
+        chapter = {"index": 1, "start_ms": 0, "end_ms": 1000, "thumb_url": "", "row_id": 1, "tag_id": 1}
+        target = {
+            "rating_key": 1,
+            "media_id": 1,
+            "part_id": 1,
+            "bundle_hash": "a" * 40,
+            "source_path": WINDOWS_FILE,
+            "source_size": 70_000,
+            "source_updated_at": None,
+            "chapters": [chapter],
+            "machine_identifier": "plex-b",
+        }
+        body = {
+            "machine_identifier": "plex-b",
+            "pms_version": VERSION,
+            "deadline_s": 5,
+            "target": target,
+            "revisions": [{"index": 1, "sha256": "b" * 64}],
+        }
+
+        refused = node.post("/v1/chapters/register", json=body, headers=AUTH)
+
+        assert refused.status_code == 409
+        assert "Cannot prove" in refused.get_json()["error"]["message"]
+
     def test_markers_for_another_plex_are_refused_by_the_app(self, node):
         publisher = _publisher_through(FlaskSession(node), identity="plex-b")
         report = publisher.capability()

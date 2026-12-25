@@ -173,22 +173,28 @@ class TestItStartsOnlyWhenItIsSetUp:
         assert {"/v1/ping", "/v1/item/write", "/v1/loudness/<operation>", "/v1/library-health/rows"} <= routes
 
 
+def _role_endpoints() -> list:
+    """Every route the role adds, from the app's own URL map: a new one is guarded-tested without being listed here."""
+    with pytest.MonkeyPatch.context() as patched:
+        # Registering remembers the folder for the node's info block; this throwaway app must not leave one behind.
+        patched.setattr(plex_db_role, "_registered_config_dir", plex_db_role._registered_config_dir)
+        app = node_app("/nowhere")
+    endpoints = []
+    for rule in sorted(app.url_map.iter_rules(), key=lambda rule: rule.rule):
+        if rule.endpoint == "static" or rule.rule == "/v1/health":  # /v1/health is the node server's, not the role's
+            continue
+        path = rule.rule.replace("<operation>", "check")
+        assert "<" not in path, f"give {rule.rule} a value to call it with"
+        for method in sorted(rule.methods - {"HEAD", "OPTIONS"}):
+            body = None if method == "GET" else {}
+            endpoints.append(pytest.param(method.lower(), path, body, id=f"{method}-{path}"))
+    return endpoints
+
+
 class TestTheGuards:
     """Nothing reaches the database without the key and a protocol both sides know."""
 
-    ENDPOINTS = [
-        ("post", "/v1/checks/file", {}),
-        ("post", "/v1/checks/db", {}),
-        ("post", "/v1/item/read", {"rating_key": 7}),
-        ("post", "/v1/item/write", {"write": {}}),
-        ("post", "/v1/item/remove-own", {"remove": {}}),
-        ("post", "/v1/items/shown", {"items": []}),
-        ("post", "/v1/item/exists", {"rating_key": 7}),
-        ("post", "/v1/chapters/check", {}),
-        ("post", "/v1/loudness/check", {}),
-        ("post", "/v1/library-health/rows", {"section_ids": [1]}),
-        ("get", "/v1/ping", None),
-    ]
+    ENDPOINTS = _role_endpoints()
 
     @pytest.mark.parametrize(("method", "path", "body"), ENDPOINTS)
     @pytest.mark.parametrize(
