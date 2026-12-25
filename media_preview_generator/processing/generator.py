@@ -50,6 +50,7 @@ from loguru import logger
 from .. import utils
 from ..config import Config
 from ..display_rotation import display_matrix, rotation_filter
+from ..ffmpeg_text import extract_ffmpeg_error_summary
 from ..markers.probe import (
     FFPROBE_REAPER,
     ProbeError,
@@ -71,7 +72,6 @@ from ..utils import (
 from .ffmpeg_runner import (
     GPU_CANT_DECODE_LINE,
     GPU_CANT_DECODE_VERDICT,
-    SAYS_NOTHING_RE,
     STALL_WATCHDOG_LINE,
 )
 from .filter_chain import (
@@ -1244,64 +1244,6 @@ def _without_metadata_tags(stderr_lines: list[str]) -> list[str]:
             in_tag_block = False
             kept.append(line)
     return kept
-
-
-def _extract_ffmpeg_error_summary(stderr_lines: list[str]) -> str:
-    """Extract a concise, human-readable error summary from FFmpeg stderr.
-
-    Scans the last lines for the most informative error messages (e.g.
-    "Error opening input", "Invalid data found", codec errors) and
-    returns the single best line suitable for UI display.
-
-    Args:
-        stderr_lines: Full FFmpeg stderr output lines.
-
-    Returns:
-        Short error string, or empty string if nothing useful was found.
-    """
-    if not stderr_lines:
-        return ""
-
-    error_keywords = (
-        "error",
-        "invalid",
-        "permission denied",
-        "no such file",
-        "cannot",
-        "failed",
-        "unknown",
-        "unrecognized",
-        "not found",
-        "codec",
-        "corrupt",
-    )
-
-    candidates: list[str] = []
-    for line in stderr_lines[-10:]:
-        stripped = line.strip()
-        if not stripped or SAYS_NOTHING_RE.search(stripped):
-            continue
-        lower = stripped.lower()
-        if not any(kw in lower for kw in error_keywords):
-            continue
-        # Drop FFmpeg internal address prefixes like "[in#0 @ 0x...]"
-        # and demuxer tags like "[matroska,webm @ 0x...]"
-        clean = re.sub(r"\[.*?@\s*0x[0-9a-fA-F]+\]\s*", "", stripped).strip()
-        if not clean:
-            continue
-        candidates.append(clean)
-
-    if not candidates:
-        return ""
-
-    # Prefer the last line that starts with "Error" — FFmpeg puts the
-    # most user-readable summary there (e.g. "Error opening input files:
-    # Invalid data found when processing input").
-    for candidate in reversed(candidates):
-        if candidate.lower().startswith("error"):
-            return candidate
-
-    return candidates[-1]
 
 
 def _save_ffmpeg_failure_log(video_file: str, returncode: int | None, stderr_lines: list[str]) -> None:
@@ -2995,7 +2937,7 @@ def generate_images(
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
         did_sw_libplacebo_retry = True
-        cause = _extract_ffmpeg_error_summary(stderr_lines) or f"exit code {rc}"
+        cause = extract_ffmpeg_error_summary(stderr_lines) or f"exit code {rc}"
         if any("No matching devices found" in line for line in stderr_lines):
             cause += " (OpenCL found no GPU, usually a conflict between the container runtime and the GPU driver)"
         logger.warning(
@@ -3217,7 +3159,7 @@ def generate_images(
         else:
             fallback_suffix = " after retry" if did_retry else ""
         # The FFmpeg run already logged the one line for a video no device can decode; any other file gets its one here.
-        error_summary = NO_DECODER_SUMMARY if no_decoder else _extract_ffmpeg_error_summary(stderr_lines_all)
+        error_summary = NO_DECODER_SUMMARY if no_decoder else extract_ffmpeg_error_summary(stderr_lines_all)
         # A file that went away under FFmpeg isn't a failed file: the caller ends it as replaced or not found. A node
         # can't tell (its disk may differ from the app's), so it reports the failure and the app decides.
         source_gone = (

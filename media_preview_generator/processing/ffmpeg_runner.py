@@ -95,14 +95,6 @@ _HEVC_PARAMETER_ERROR = re.compile(
 )
 
 
-# Lines that never say why ffmpeg failed: showinfo's per-frame lines ("color_space:unknown" reads as an error to an
-# error summary), the end-of-run stats ("video:0KiB audio:0KiB ... muxing overhead: unknown", the progress line) and
-# the "Conversion failed!" every failed run ends on, which would hide the line before it.
-SAYS_NOTHING_RE = re.compile(
-    r"\[Parsed_showinfo_\d+ @|^Conversion failed!\s*$|^frame=|muxing overhead|\bvideo:\d+\w*B\s+audio:\d+\w*B"
-)
-
-
 def is_matroska_corruption_line(line: str) -> bool:
     """Identify explicit structural errors, not optional unknown EBML elements."""
     context = _MATROSKA_CONTEXT.match(line.strip())

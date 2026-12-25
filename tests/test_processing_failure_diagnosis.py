@@ -14,11 +14,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.ffmpeg_text import extract_ffmpeg_error_summary
 from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
 from media_preview_generator.processing.generator import (
     NO_DECODER_SUMMARY,
     _diagnose_ffmpeg_exit_code,
-    _extract_ffmpeg_error_summary,
     _gpu_hand_off,
     _save_ffmpeg_failure_log,
     _without_metadata_tags,
@@ -215,11 +215,11 @@ class TestExtractFfmpegErrorSummary:
         ids=["error-before-stats", "decode-error-before-stats", "prefix-stripped", "stats-only", "no-error", "empty"],
     )
     def test_skips_the_stats_lines(self, stderr, expected):
-        assert _extract_ffmpeg_error_summary(stderr) == expected
+        assert extract_ffmpeg_error_summary(stderr) == expected
 
     @pytest.mark.parametrize("line", STATS_LINES)
     def test_a_stats_line_is_never_the_reason_even_with_an_error_keyword_in_it(self, line):
-        assert _extract_ffmpeg_error_summary([line]) == ""
+        assert extract_ffmpeg_error_summary([line]) == ""
 
 
 class TestBadInputIsNotTheGpusFault:
@@ -325,7 +325,7 @@ class TestBadInputIsNotTheGpusFault:
         # The app log has the file's one ERROR with the reason; the job log goes on to show the run's own line.
         app_errors = [line for line in outcome.app_log if line.startswith(("ERROR|", "WARNING|"))]
         assert len(app_errors) == 1 and app_errors[0].startswith("ERROR|"), outcome.app_log
-        assert "(bad_input)" in app_errors[0] and _extract_ffmpeg_error_summary(stderr) in app_errors[0]
+        assert "(bad_input)" in app_errors[0] and extract_ffmpeg_error_summary(stderr) in app_errors[0]
         assert any(f"exit code {rc}: bad_input" in line for line in outcome.job_log), outcome.job_log
         assert not any(f"exit code {rc}: bad_input" in line for line in outcome.app_log), outcome.app_log
 
