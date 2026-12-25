@@ -18,8 +18,10 @@ from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .clock_times import parse_hhmm
 from .job_kinds import CPU_ONLY_KINDS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE, JOB_KINDS
+
+# [0-9], not \d: \d also matches other scripts' digits, which a time field on a page can't show.
+_PADDED_HHMM = re.compile(r"[0-9]{2}:[0-9]{2}")
 
 MAX_CPU_WORKERS = 64
 MAX_GPU_WORKERS = 64
@@ -387,6 +389,31 @@ def _clean_members(raw: dict, name: str, nodes: Mapping[str, str] | None, strict
         )
         for member in members
     ]
+
+
+def parse_hhmm(value: object, *, field: str = "time", padded: bool = False) -> tuple[int, int]:
+    """Read a 24-hour time of day.
+
+    Args:
+        value: The time, such as ``"03:00"``.
+        field: What the error calls it.
+        padded: Accept only the two-digit form a page's time field can show.
+
+    Returns:
+        ``(hour, minute)``.
+
+    Raises:
+        ValueError: ``value`` is not a time from 00:00 to 23:59 in the accepted form.
+    """
+    if padded and not (isinstance(value, str) and _PADDED_HHMM.fullmatch(value)):
+        raise ValueError(f"{field} must be HH:MM, got {value!r}")
+    try:
+        hour, minute = (int(part) for part in str(value).split(":"))
+    except ValueError:
+        raise ValueError(f"{field} must be HH:MM, got {value!r}") from None
+    if not (0 <= hour < 24 and 0 <= minute < 60):
+        raise ValueError(f"{field} out of range, got {value!r}")
+    return hour, minute
 
 
 def _clean_availability(raw: dict, name: str) -> dict:

@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from .clock_times import parse_hhmm
-from .worker_groups import group_weekly_mask
+from .worker_groups import group_weekly_mask, parse_hhmm
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 

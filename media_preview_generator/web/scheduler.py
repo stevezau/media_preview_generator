@@ -27,8 +27,8 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
-from ..clock_times import parse_hhmm
 from ..sqlite_maintenance import set_aside_if_corrupt
+from ..worker_groups import parse_hhmm
 from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs, parse_time
 
 

@@ -12,7 +12,7 @@ migration. Times are ``HH:MM`` in the same timezone the scheduler's other daily 
 from copy import deepcopy
 from typing import Any
 
-from ..clock_times import parse_hhmm
+from ..worker_groups import parse_hhmm
 
 LIBRARY_HEALTH_ID = "library_health"
 CHECK_SERVERS_ID = "check_servers"

@@ -2,7 +2,7 @@
 
 import pytest
 
-from media_preview_generator.clock_times import parse_hhmm
+from media_preview_generator.worker_groups import parse_hhmm
 
 
 @pytest.mark.parametrize(("value", "expected"), [("06:00", (6, 0)), ("23:59", (23, 59)), ("0:5", (0, 5))])
