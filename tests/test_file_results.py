@@ -727,6 +727,18 @@ class TestFileResultBifPath:
         assert "bif_path" not in r
 
 
+class TestARowThatCannotBeWritten:
+    def test_a_job_is_warned_about_it_once(self, jm, loguru_caplog):
+        job = jm.create_job(library_name="Movies")
+        with patch("builtins.open", side_effect=OSError(28, "No space left on device")):
+            for name in ("a", "b", "c"):
+                jm.record_file_result(job.id, f"/media/{name}.mkv", "generated")
+
+        warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 1
+        assert "/media/a.mkv" in warnings[0] and "No space left on device" in warnings[0]
+
+
 class TestFileResultsCap:
     """The 5000-entry per-outcome soft cap protects /config from 100k-item scans
     while keeping rare outcomes (failed, unresolved_vendor, ...) intact even

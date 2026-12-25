@@ -887,6 +887,8 @@ class JobManager:
         # failures — every failure row had been dropped past the cap.
         self._file_result_counts: dict[str, dict[str, int]] = {}
         self._file_result_counts_lock = threading.Lock()
+        # Jobs already warned that a row couldn't be written: a full config disk loses every row, one per file.
+        self._file_result_warned: set[str] = set()
 
         # Worker status tracking
         self._worker_statuses: dict[str, WorkerStatus] = {}
@@ -3167,7 +3169,19 @@ class JobManager:
                 counts = self._file_result_counts.setdefault(job_id, {})
                 counts[bucket] = counts.get(bucket, 0) + 1
         except OSError as e:
-            logger.debug("Could not append file result to {}: {}", path, e)
+            with self._file_result_counts_lock:
+                first_of_the_job = job_id not in self._file_result_warned
+                self._file_result_warned.add(job_id)
+            if first_of_the_job:
+                logger.warning(
+                    "Couldn't add {} to the job's Files list ({}: {}). Further rows this job can't add are logged "
+                    "at DEBUG only.",
+                    file_path,
+                    path,
+                    e,
+                )
+            else:
+                logger.debug("Could not append file result to {}: {}", path, e)
 
     def get_file_results(self, job_id: str, dedup_by_path: bool = True) -> list[dict]:
         """Read per-file results for a job from its JSONL file.
@@ -3242,6 +3256,7 @@ class JobManager:
         # (or a fresh fixture) doesn't inherit a stale "saturated" state.
         with self._file_result_counts_lock:
             self._file_result_counts.pop(job_id, None)
+            self._file_result_warned.discard(job_id)
 
     # ========================================================================
     # Worker Status Management
