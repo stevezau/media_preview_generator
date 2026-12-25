@@ -513,6 +513,25 @@ def mock_config(tmp_path):
     )
 
 
+def plex_server_config(config):
+    """The saved Plex server the Plex settings of ``config`` (the ``mock_config`` fixture) describe."""
+    from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+
+    return ServerConfig(
+        id="plex-test",
+        type=ServerType.PLEX,
+        name="Test Plex",
+        enabled=True,
+        url=config.plex_url,
+        auth={"token": config.plex_token},
+        verify_ssl=config.plex_verify_ssl,
+        timeout=config.plex_timeout,
+        libraries=[Library(id=key, name=key, remote_paths=(), enabled=True) for key in config.plex_library_ids or []],
+        path_mappings=list(config.path_mappings),
+        output={"plex_config_folder": config.plex_config_folder},
+    )
+
+
 @pytest.fixture(scope="session")
 def video_mediainfo_cant_read(tmp_path_factory) -> str:
     """A real 4 s video whose title holds U+FFFF: MediaInfo copies the tag into its XML as it is, so pymediainfo can't

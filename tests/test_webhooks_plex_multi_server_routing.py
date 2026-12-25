@@ -101,8 +101,8 @@ class TestLookupConnectsAsTheSendingServer:
         with patch("media_preview_generator.plex_client.plex_server") as connect:
             _resolve_plex_paths_from_rating_key("777", server_id=server_id)
 
-        used = connect.call_args.args[0]
-        assert (used.plex_url, used.plex_token, used.plex_verify_ssl, used.plex_timeout) == expected
+        used = (*connect.call_args.args, connect.call_args.kwargs["verify_ssl"], connect.call_args.kwargs["timeout"])
+        assert used == expected
 
 
 class TestPlexWebhookRoutesToOriginatingServer:

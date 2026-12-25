@@ -20,7 +20,7 @@ from media_preview_generator.output.plex_hash import (
     get_source_fingerprint,
 )
 from media_preview_generator.servers import PlexServer
-from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
+from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source, plex_server_config
 
 
 def _make_bundle(canonical_path: str, frame_dir: Path) -> BifBundle:
@@ -58,7 +58,7 @@ class TestComputeOutputPaths:
     def test_never_contacts_plex(self, tmp_path, mock_config, item_id):
         media = tmp_path / "movie.mkv"
         media.write_bytes(b"current media" * 20000)
-        server = PlexServer(mock_config)
+        server = PlexServer(plex_server_config(mock_config))
         server._ensure_connected = MagicMock(side_effect=AssertionError("must not connect"))
         server.get_bundle_metadata = MagicMock(side_effect=AssertionError("must not request metadata"))
         adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
@@ -130,7 +130,7 @@ class TestOutputPathPerPart:
     )
     def test_output_path_is_the_parts_own_bundle(self, tmp_path, mock_config, parts, selected, expected_hash):
         adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
-        server = PlexServer(mock_config)
+        server = PlexServer(plex_server_config(mock_config))
         server._plex = MagicMock()
         server._plex.query.side_effect = AssertionError("must not call /tree")
         local_paths = []

@@ -16,7 +16,6 @@ from urllib3.util.retry import Retry
 
 from . import utils
 from .config import (
-    Config,
     expand_path_mapping_candidates,
 )
 
@@ -128,19 +127,6 @@ class _PlexSession(requests.Session):
         if self.verify is False and verify is None:
             settings["verify"] = False
         return settings
-
-
-def _log_prefix(config: Config) -> str:
-    """Return the per-server log prefix for a Config view, or empty string.
-
-    When ``Config.server_display_name`` is set (i.e. the Config was
-    derived from a specific media_servers entry), every Plex log line prepends
-    ``[<name>] `` so multi-server installs get clear attribution. When unset
-    (setup wizard / legacy global view), returns ``""`` and the wording stays
-    backward-compatible.
-    """
-    name = getattr(config, "server_display_name", None)
-    return f"[{name}] " if name else ""
 
 
 # requests' own ConnectionError and Timeout are not Python's.
@@ -258,11 +244,15 @@ def _log_plex_failure(session: _PlexSession | None, error: Exception) -> None:
     logger.error("{}{} Further failures are logged at debug level until Plex answers.", prefix, why)
 
 
-def plex_server(config: Config):
+def plex_server(url: str, token: str, *, verify_ssl: bool, timeout: int, server_display_name: str | None = None):
     """Connect to a Plex server.
 
     Args:
-        config: Configuration object
+        url: The server's address.
+        token: The Plex token.
+        verify_ssl: Whether to check the server's certificate.
+        timeout: Seconds to wait for an answer.
+        server_display_name: The server's name, put in front of the log lines; None leaves it out.
 
     Returns:
         PlexServer: The connected server
@@ -270,15 +260,14 @@ def plex_server(config: Config):
     Raises:
         ConnectionError: Plex didn't answer, or its certificate was refused.
     """
-    prefix = _log_prefix(config)
-    session = _PlexSession(config.plex_url, prefix)
+    prefix = f"[{server_display_name}] " if server_display_name else ""
+    session = _PlexSession(url, prefix)
 
-    verify_ssl = config.plex_verify_ssl
     session.verify = verify_ssl
     if not verify_ssl:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        if config.plex_url not in _unchecked_certificate_warned:
-            _unchecked_certificate_warned.add(config.plex_url)
+        if url not in _unchecked_certificate_warned:
+            _unchecked_certificate_warned.add(url)
             logger.warning(
                 "{}Plex's HTTPS certificate isn't checked: Verify SSL certificate is off on the server's "
                 "Connection tab.",
@@ -289,19 +278,19 @@ def plex_server(config: Config):
 
     # The address stays out of these progress lines, which a user reads and shares; a failure names it.
     logger.info("{}Connecting to Plex...", prefix)
-    logger.debug("{}Plex address: {}", prefix, config.plex_url)
+    logger.debug("{}Plex address: {}", prefix, url)
     try:
         plex = PlexServer(
-            config.plex_url,
-            config.plex_token,
-            timeout=config.plex_timeout,
+            url,
+            token,
+            timeout=timeout,
             session=session,
         )
     except requests.exceptions.RequestException as e:
         # The retry has logged a missing reply. This is the rest: usually the 503 of a Plex that is still starting.
         if not isinstance(e, _NO_REPLY_ERRORS):
             _log_plex_failure(session, e)
-        raise ConnectionError(f"Unable to connect to Plex server at {config.plex_url}: {e}") from e
+        raise ConnectionError(f"Unable to connect to Plex server at {url}: {e}") from e
     logger.info("{}Successfully connected to Plex", prefix)
     return plex
 

@@ -16,6 +16,7 @@ import requests
 
 from media_preview_generator.servers import (
     ConnectionResult,
+    Library,
     MediaItem,
     PlexServer,
     ServerConfig,
@@ -24,13 +25,13 @@ from media_preview_generator.servers import (
     plex_scheduled_jobs,
 )
 from media_preview_generator.servers.base import ItemLookupError
-from tests.conftest import tls_error
+from tests.conftest import plex_server_config, tls_error
 
 
 @pytest.fixture
 def plex_wrapper(mock_config):
     """Construct a :class:`PlexServer` from the standard ``mock_config``."""
-    return PlexServer(mock_config, server_id="plex-test", name="Test Plex")
+    return PlexServer(plex_server_config(mock_config))
 
 
 @pytest.fixture
@@ -42,7 +43,7 @@ def plex_server_under_test(mock_config):
     loop (which only matters for ``ParseError``/connection-error handling,
     already covered elsewhere).
     """
-    server = PlexServer(mock_config, server_id="plex-test", name="Test Plex")
+    server = PlexServer(plex_server_config(mock_config))
     server._connect = MagicMock()
     with patch("media_preview_generator.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)):
         yield server
@@ -62,7 +63,7 @@ class TestConstruction:
     def test_construction_does_not_connect(self, mock_config):
         # Constructing a wrapper should be cheap; no plexapi import call yet.
         with patch("media_preview_generator.plex_client.plex_server") as connect:
-            PlexServer(mock_config)
+            PlexServer(plex_server_config(mock_config))
             connect.assert_not_called()
 
     def test_connect_is_thread_safe_under_concurrent_cold_hits(self, mock_config):
@@ -81,7 +82,7 @@ class TestConstruction:
         """
         import threading
 
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
         sentinel = object()
         call_count = {"n": 0}
         # Block until every thread has reached _connect, so the test
@@ -91,7 +92,7 @@ class TestConstruction:
         results: list[object] = []
         results_lock = threading.Lock()
 
-        def slow_build(_config):
+        def slow_build(*_args, **_kwargs):
             # Simulate the real ~300ms TLS+probe cost so all threads
             # are guaranteed to be inside ``_connect`` together.
             ready.wait(timeout=2)
@@ -145,7 +146,7 @@ class TestTestConnection:
     def test_missing_credentials_short_circuits(self, mock_config, url, token):
         mock_config.plex_url = url
         mock_config.plex_token = token
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
 
         # Patch requests.get to prove the short-circuit avoided a wasted call.
         with patch("media_preview_generator.servers.plex.requests.get") as get:
@@ -161,7 +162,7 @@ class TestTestConnection:
 
             result = plex_wrapper.test_connection()
 
-        url = plex_wrapper.config.plex_url.rstrip("/")
+        url = plex_wrapper.server_config.url.rstrip("/")
         assert result.ok is False
         assert result.message.startswith(f"Couldn't connect to Plex at {url}: Connection refused. ")
 
@@ -212,9 +213,8 @@ class TestTestConnection:
 
 class TestListLibraries:
     def test_returns_library_objects_with_enabled_filter_by_id(self, mock_config):
-        mock_config.plex_libraries = []
         mock_config.plex_library_ids = ["1"]
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
 
         section_movies = MagicMock()
         section_movies.key = 1
@@ -241,36 +241,8 @@ class TestListLibraries:
         assert by_name["Movies"].remote_paths == ("/media/movies",)
         assert by_name["Movies"].kind == "movie"
 
-    def test_returns_library_objects_with_enabled_filter_by_title(self, mock_config):
-        mock_config.plex_libraries = ["movies"]
-        mock_config.plex_library_ids = None
-        wrapper = PlexServer(mock_config)
-
-        section_movies = MagicMock()
-        section_movies.key = 1
-        section_movies.title = "Movies"
-        section_movies.locations = ["/m"]
-        section_movies.METADATA_TYPE = "movie"
-
-        section_tv = MagicMock()
-        section_tv.key = 2
-        section_tv.title = "TV Shows"
-        section_tv.locations = ["/tv"]
-        section_tv.METADATA_TYPE = "episode"
-
-        plex = MagicMock()
-        plex.library.sections.return_value = [section_movies, section_tv]
-        wrapper._plex = plex
-
-        libs = wrapper.list_libraries()
-        by_name = {lib.name: lib for lib in libs}
-        assert by_name["Movies"].enabled is True
-        assert by_name["TV Shows"].enabled is False
-
     def test_no_filter_means_all_enabled(self, mock_config):
-        mock_config.plex_libraries = []
-        mock_config.plex_library_ids = None
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
 
         section = MagicMock()
         section.key = 99
@@ -424,7 +396,7 @@ class TestListLibraries:
 
 class TestListItems:
     def test_yields_movies(self, mock_config, mock_plex_movie):
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
         section = MagicMock()
         section.key = 1
         section.title = "Movies"
@@ -469,7 +441,7 @@ class TestListItems:
             ),
             initpath="/library/sections/1/all",
         )
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
         section = MagicMock()
         section.key = 1
         section.title = "Movies"
@@ -486,7 +458,7 @@ class TestListItems:
 
     def test_an_episode_row_has_no_original_title(self, mock_config, mock_plex_episode):
         mock_plex_episode.originalTitle = "Pilote"
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
         section = MagicMock()
         section.key = 2
         section.title = "TV Shows"
@@ -501,7 +473,7 @@ class TestListItems:
         assert item.original_title is None
 
     def test_yields_episodes_with_formatted_title(self, mock_config, mock_plex_episode):
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
         section = MagicMock()
         section.key = 2
         section.title = "TV Shows"
@@ -521,7 +493,7 @@ class TestListItems:
     def test_falls_back_to_key_when_ratingkey_missing(self, mock_config):
         """``_plex_item_id`` strips ``/library/metadata/`` from ``m.key`` when
         ``ratingKey`` is unavailable — defensive against custom plexapi shims."""
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
         movie = MagicMock(spec=["key", "title", "locations"])
         movie.key = "/library/metadata/777"
         movie.title = "Legacy"
@@ -540,7 +512,7 @@ class TestListItems:
         assert items[0].id == "777"
 
     def test_unknown_library_yields_nothing(self, mock_config):
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
         plex = MagicMock()
         plex.library.sections.return_value = []
         wrapper._plex = plex
@@ -557,7 +529,7 @@ class TestListItems:
         capture, a 9981-item full-library scan paid 9981 sequential
         round-trips for hashes that ``section.search()`` already returned.
         """
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
         # Build a movie with a real .media[*].parts[*] structure (the bare
         # MagicMock fixture skips this — getattr would return a MagicMock
         # the iteration helper wouldn't decode correctly).
@@ -594,7 +566,7 @@ class TestListItems:
         """#268: a movie with multiple versions (multiple files) must yield ONE
         MediaItem per version so each version gets its own BIF — regression from
         the #225 rewrite which collapsed to ``locations[0]`` (first version only)."""
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
 
         def _media(hash_, file_):
             part = MagicMock()
@@ -632,7 +604,7 @@ class TestListItems:
 
     def test_yields_one_item_per_version_for_multi_version_episode(self, mock_config):
         """#268, episode side: multi-version episodes must also fan out per version."""
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
         ep = MagicMock(
             spec=["key", "ratingKey", "title", "grandparentTitle", "parentIndex", "index", "locations", "media"]
         )
@@ -881,7 +853,7 @@ class TestResolveOnePath:
         plex.library.sections.assert_not_called()
 
     def test_disabled_library_is_skipped_when_plex_library_ids_set(self, plex_wrapper):
-        """When ``Config.plex_library_ids`` filters libraries
+        """When the saved libraries leave out one
         the user has disabled, the resolver must NOT walk the disabled
         sections.
 
@@ -900,7 +872,7 @@ class TestResolveOnePath:
         plex.fetchItems.return_value = [self._item(rating_key="100", file_path="/media/movies/Foo.mkv")]
         plex_wrapper._plex = plex
         # User has only enabled the HD library (key=1).
-        plex_wrapper._config.plex_library_ids = ["1"]
+        plex_wrapper.server_config.libraries = [Library(id="1", name="Movies HD", remote_paths=(), enabled=True)]
 
         plex_wrapper._resolve_one_path("/media/movies/Foo.mkv")
 
@@ -1331,7 +1303,7 @@ class TestPlexApplyFailures:
     @pytest.mark.parametrize("apply", _APPLY_CALLS.values(), ids=_APPLY_CALLS)
     def test_without_credentials_nothing_is_sent(self, mock_config, apply):
         mock_config.plex_token = ""
-        server = PlexServer(mock_config)
+        server = PlexServer(plex_server_config(mock_config))
         with (
             patch("media_preview_generator.servers.plex.requests.get") as get,
             patch("media_preview_generator.servers.plex.requests.put") as put,
@@ -1566,7 +1538,7 @@ class TestPlexPreviewsReadiness:
             return plex_wrapper.previews_readiness()
 
     def test_unreadable_settings_give_one_row_and_no_verdicts(self, plex_wrapper, tmp_path):
-        plex_wrapper._config.plex_config_folder = str(tmp_path)
+        plex_wrapper.server_config.output["plex_config_folder"] = str(tmp_path)
         failure = requests.ConnectionError("no route to http://bob:hunter2@plex")
 
         with (
@@ -1587,7 +1559,7 @@ class TestPlexPreviewsReadiness:
 
     def test_library_name_is_html_escaped_in_confirm_bodies(self, plex_wrapper, tmp_path):
         """The frontend renders confirm.body with innerHTML, so a hostile library name must not pass through raw."""
-        plex_wrapper._config.plex_config_folder = str(tmp_path)
+        plex_wrapper.server_config.output["plex_config_folder"] = str(tmp_path)
         evil = "<img src=x onerror=alert(1)>"
 
         payload = self._readiness(
@@ -1615,7 +1587,7 @@ class TestPlexPreviewsReadiness:
         plex_config_folder, vendor_extraction, path_mappings."""
         # Point config folder at a writable tmp_path so the folder probe
         # returns ok.
-        plex_wrapper._config.plex_config_folder = str(tmp_path)
+        plex_wrapper.server_config.output["plex_config_folder"] = str(tmp_path)
 
         payload = self._readiness(
             plex_wrapper,
@@ -1662,7 +1634,7 @@ class TestPlexPreviewsReadiness:
         catastrophic side-effect we don't want. Regressions here
         would quietly start creating temp files under the user's
         Media/localhost/ tree."""
-        plex_wrapper._config.plex_config_folder = str(tmp_path)
+        plex_wrapper.server_config.output["plex_config_folder"] = str(tmp_path)
 
         # Patch every filesystem WRITE primitive to error — if the
         # probe tries to use any of them, the test fails.
@@ -1697,7 +1669,7 @@ class TestPlexPreviewsReadiness:
         ids=["unset", "read-only", "writable"],
     )
     def test_config_folder_row_says_what_is_wrong(self, plex_wrapper, tmp_path, folder, writable, ok, current, reason):
-        plex_wrapper._config.plex_config_folder = str(tmp_path) if folder else ""
+        plex_wrapper.server_config.output["plex_config_folder"] = str(tmp_path) if folder else ""
 
         # os.access rather than chmod: the read-only case also has to hold when the tests run as root.
         with patch("media_preview_generator.servers.plex.os.access", return_value=writable):
@@ -1713,8 +1685,8 @@ class TestPlexPreviewsReadiness:
 
     def test_a_mapping_to_a_missing_folder_is_named(self, plex_wrapper, tmp_path):
         missing = str(tmp_path / "gone")
-        plex_wrapper._config.plex_config_folder = str(tmp_path)
-        plex_wrapper._config.path_mappings = [
+        plex_wrapper.server_config.output["plex_config_folder"] = str(tmp_path)
+        plex_wrapper.server_config.path_mappings = [
             {"plex_prefix": "/data", "local_prefix": str(tmp_path)},
             {"plex_prefix": "/tv", "local_prefix": missing},
         ]
@@ -1728,7 +1700,7 @@ class TestPlexPreviewsReadiness:
 
     def test_plex_config_folder_reports_missing(self, plex_wrapper):
         """Folder that doesn't exist → ok=False + a clear reason."""
-        plex_wrapper._config.plex_config_folder = "/nonexistent/path/that/is/not/there"
+        plex_wrapper.server_config.output["plex_config_folder"] = "/nonexistent/path/that/is/not/there"
 
         payload = self._readiness(plex_wrapper)
 
@@ -1745,7 +1717,7 @@ class TestPlexPreviewsReadiness:
 
         Regression would be: row emits no actions at all, or emits a
         library_ids key (Plex prefs are server-wide, not per-library)."""
-        plex_wrapper._config.plex_config_folder = str(tmp_path)
+        plex_wrapper.server_config.output["plex_config_folder"] = str(tmp_path)
 
         # FSEventLibraryUpdatesEnabled mis-set: should surface as a row with an enable action.
         payload = self._readiness(plex_wrapper, prefs={**self._FSEVENTS_ON, "FSEventLibraryUpdatesEnabled": False})
@@ -1782,7 +1754,7 @@ class TestPlexPreviewsReadiness:
         severity=recommended, and a per-library disable action carrying
         ``library_ids: [section_key]``.
         """
-        plex_wrapper._config.plex_config_folder = str(tmp_path)
+        plex_wrapper.server_config.output["plex_config_folder"] = str(tmp_path)
 
         payload = self._readiness(
             plex_wrapper,
@@ -1841,7 +1813,7 @@ class TestPlexPreviewsReadiness:
 
     def test_vendor_extraction_probe_failure_is_not_green(self, plex_wrapper, tmp_path):
         """A library list that can't be read is a failing row the page shows (it hides plain 'info' rows)."""
-        plex_wrapper._config.plex_config_folder = str(tmp_path)
+        plex_wrapper.server_config.output["plex_config_folder"] = str(tmp_path)
         plex = MagicMock()
         plex.library.sections.side_effect = RuntimeError("boom")
         plex_wrapper._plex = plex
@@ -2566,7 +2538,7 @@ class TestListItemsPaging:
     def _wrapper_with_section(mock_config, metadata_type: str, names: list[str]):
         from types import SimpleNamespace
 
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
         section = MagicMock()
         section.key = 2
         section.title = "Library"
@@ -2786,7 +2758,7 @@ class TestPhotoLibraries:
     def _wrapper(mock_config, names: list[str]):
         from types import SimpleNamespace
 
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
         section = MagicMock()
         section.key = 5
         section.title = "Phone"
@@ -2848,9 +2820,7 @@ class TestPhotoLibraries:
         ("metadata_type", "type_id"), [("photo", 12), ("movie", 1), ("episode", 4), ("track", None)]
     )
     def test_the_path_lookup_asks_for_the_librarys_video_type(self, mock_config, metadata_type, type_id):
-        wrapper = PlexServer(mock_config)
-        mock_config.plex_library_ids = []
-        mock_config.plex_libraries = []
+        wrapper = PlexServer(plex_server_config(mock_config))
         section = MagicMock()
         section.key = 5
         section.METADATA_TYPE = metadata_type
@@ -2868,9 +2838,7 @@ class TestPhotoLibraries:
         ("metadata_type", "enabled"), [("photo", False), ("movie", True), ("episode", True), ("track", True)]
     )
     def test_with_no_saved_choice_only_photo_libraries_start_off(self, mock_config, metadata_type, enabled):
-        mock_config.plex_libraries = []
-        mock_config.plex_library_ids = []
-        wrapper = PlexServer(mock_config)
+        wrapper = PlexServer(plex_server_config(mock_config))
         section = MagicMock()
         section.key = 5
         section.title = "Library"
@@ -3038,7 +3006,7 @@ class TestPathLookupPicksTheRightFile:
     def test_a_mapped_exact_file_wins_before_the_unmapped_tail(self, plex_server_under_test):
         """The unmapped app path is tried first; the exact Plex path is one mapping away."""
         _plex_holding(plex_server_under_test, [("1", self.OTHER), ("2", self.MINE)])
-        plex_server_under_test._config.path_mappings = [{"remote_prefix": "/tv", "local_prefix": "/data/tv"}]
+        plex_server_under_test.server_config.path_mappings = [{"remote_prefix": "/tv", "local_prefix": "/data/tv"}]
 
         assert plex_server_under_test.resolve_remote_path_to_item_id("/data/tv/Show A/Season 01/S01E01.mkv") == "2"
 

@@ -10,12 +10,6 @@ import pytest
 from media_preview_generator.servers import ConnectionResult, Library, PlexServer, ServerConfig, ServerType
 
 
-@pytest.fixture
-def plex_wrapper(mock_config):
-    """A :class:`PlexServer` built from the legacy single-server ``mock_config``."""
-    return PlexServer(mock_config, server_id="plex-test", name="Test Plex")
-
-
 class _MarkerReadinessHarness:
     """Drives ``previews_readiness`` with every non-marker probe stubbed out, for the classes below."""
 
@@ -172,12 +166,6 @@ class TestPlexMarkersReadiness(_MarkerReadinessHarness):
         """A server added before Intro & Credits existed reads as off, not as unknown."""
         payload = self._readiness(self._server(None), self._capability("ready"))
         assert list(self._marker_checks(payload)) == ["markers_off"]
-
-    def test_legacy_config_server_emits_no_markers_section(self, plex_wrapper, tmp_path):
-        """A PlexServer built from the legacy single-server Config has no per-server markers block."""
-        plex_wrapper._config.plex_config_folder = str(tmp_path)
-        payload = self._readiness(plex_wrapper, self._capability("ready"))
-        assert [s["id"] for s in payload["sections"] if s["id"] == "markers"] == []
 
     def test_everything_healthy_shows_four_passing_rows(self, tmp_path):
         """Feature on, capability READY: all four facts are known and good."""

@@ -302,6 +302,8 @@ def emby_and_jellyfin(tmp_path):
             server_config(server_id="jf-1", server_type=ServerType.JELLYFIN, libraries=libraries),
         ]
     )
+    # Without the plugin there is nothing to register, so Jellyfin's current preview needs no lookup.
+    registry.get("jf-1")._media_preview_bridge_installed = False
     return seed_canonical_file(media_dir, name="Old (2020).mkv"), registry
 
 

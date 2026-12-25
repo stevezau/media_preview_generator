@@ -9,7 +9,6 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterator
 from functools import partial
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import quote, urlencode
 
@@ -17,7 +16,6 @@ import requests
 import urllib3
 from loguru import logger
 
-from ..config import resolve_frame_interval
 from ..config.paths import expand_path_mapping_candidates
 from ..markers.external_ids import ORDER_UNKNOWN
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
@@ -51,7 +49,6 @@ from .rating_key import bare_rating_key
 if TYPE_CHECKING:
     import xml.etree.ElementTree as ET
 
-    from ..config import Config
 
 # Each library's own "Intro markers" / "Credits markers" setting (Edit library → Advanced). Plex detects in a library
 # only when this is on AND the server-wide ``Generate…MarkerBehavior`` pref isn't ``never``. While it is off, Plex also
@@ -253,33 +250,6 @@ def _extract_plex_bundle_metadata(m: Any) -> tuple[tuple[str, str], ...]:
     return tuple(pairs)
 
 
-def _synthesize_legacy_config(cfg: ServerConfig) -> SimpleNamespace:
-    """Build a legacy Config-shaped namespace from a per-server ServerConfig.
-
-    The ``plex_client`` helpers all key off ``config.plex_*`` attributes
-    (``plex_url`` / ``plex_token`` / ``plex_verify_ssl`` / ``plex_timeout``
-    / ``path_mappings`` / ``exclude_paths`` / ``plex_libraries`` /
-    ``plex_library_ids`` / ``plex_config_folder`` /
-    ``plex_bif_frame_interval`` / ``server_display_name``). Rather than
-    refactor every caller, the wrapper synthesizes a SimpleNamespace with
-    those fields from a ServerConfig — single point of translation.
-    """
-    enabled_lib_ids = [str(lib.id) for lib in (cfg.libraries or []) if getattr(lib, "enabled", True)]
-    return SimpleNamespace(
-        plex_url=cfg.url or "",
-        plex_token=str((cfg.auth or {}).get("token") or ""),
-        plex_verify_ssl=bool(cfg.verify_ssl),
-        plex_timeout=int(cfg.timeout) if cfg.timeout else 10,
-        server_display_name=cfg.name,
-        path_mappings=list(cfg.path_mappings or []),
-        exclude_paths=list(cfg.exclude_paths or []),
-        plex_library_ids=enabled_lib_ids,
-        plex_libraries=[],  # legacy name-based selector — superseded by ids
-        plex_config_folder=str((cfg.output or {}).get("plex_config_folder") or ""),
-        plex_bif_frame_interval=resolve_frame_interval(cfg.output),
-    )
-
-
 def _part_files(item: Any) -> list[str]:
     """The files of a plexapi item's own versions (``media[*].parts[*].file``)."""
     return [
@@ -338,41 +308,14 @@ class _PlexPref(NamedTuple):
 class PlexServer(MediaServer):
     """Wrap a single Plex Media Server in the :class:`MediaServer` interface.
 
-    Accepts either:
-
-    * A :class:`ServerConfig` (new canonical shape, used by the multi-server
-      registry) — internally synthesized into a legacy Config-shaped
-      namespace so existing ``plex_client`` helpers keep working unchanged.
-    * A duck-typed legacy ``Config`` (or test mock with ``plex_*`` attrs),
-      used as-is. Only tests build a client this way.
-
     The underlying ``plexapi`` connection is created lazily on first use; the
     class is therefore cheap to instantiate from configuration without paying
     a round-trip cost.
     """
 
-    def __init__(
-        self,
-        config: ServerConfig | Config | Any,
-        *,
-        server_id: str | None = None,
-        name: str | None = None,
-    ) -> None:
-        if isinstance(config, ServerConfig):
-            self._server_config: ServerConfig | None = config
-            self._config: Config = cast("Config", _synthesize_legacy_config(config))
-            super().__init__(
-                server_id=server_id or config.id,
-                name=name or config.name,
-            )
-        else:
-            # Duck-typed legacy Config (or test mock).
-            self._server_config = None
-            self._config = config
-            super().__init__(
-                server_id=server_id or "plex",
-                name=name or "Plex",
-            )
+    def __init__(self, config: ServerConfig) -> None:
+        super().__init__(server_id=config.id, name=config.name)
+        self._server_config = config
         self._plex: Any = None
         # Double-checked-locking guard for ``_connect``. Without this,
         # N parallel workers cold-hitting the same PlexServer instance
@@ -404,11 +347,6 @@ class PlexServer(MediaServer):
     def type(self) -> ServerType:
         return ServerType.PLEX
 
-    @property
-    def config(self) -> Config:
-        """Expose the wrapped :class:`Config` for transitional callers."""
-        return self._config
-
     def _connect(self):
         """Lazily create the underlying ``plexapi`` server connection.
 
@@ -424,16 +362,41 @@ class PlexServer(MediaServer):
 
         with self._plex_lock:
             if self._plex is None:
-                self._plex = _build_plex(self._config)
+                self._plex = _build_plex(
+                    self._url,
+                    self._token,
+                    verify_ssl=self._server_config.verify_ssl,
+                    timeout=self._timeout,
+                    server_display_name=self.name,
+                )
         return self._plex
 
     @property
-    def server_config(self) -> ServerConfig | None:
-        """The saved server config; None for a client built from the legacy single-server Config."""
+    def server_config(self) -> ServerConfig:
+        """The saved server config."""
         return self._server_config
 
+    @property
+    def path_mappings(self) -> list[dict[str, Any]]:
+        return self._server_config.path_mappings or []
+
+    @property
+    def _url(self) -> str:
+        return self._server_config.url or ""
+
+    @property
+    def _token(self) -> str:
+        return str((self._server_config.auth or {}).get("token") or "")
+
+    @property
+    def _timeout(self) -> int:
+        return int(self._server_config.timeout or 10)
+
+    def _enabled_library_ids(self) -> set[str]:
+        return {str(lib.id) for lib in self._server_config.libraries if lib.enabled}
+
     def _has_credentials(self) -> bool:
-        return bool((self._config.plex_url or "").strip() and self._config.plex_token)
+        return bool(self._url.strip() and self._token)
 
     def _plex_http(self, method: str, path: str, *, params: dict[str, str] | None = None) -> requests.Response:
         """Send one authenticated request to Plex's HTTP API and raise on an error status.
@@ -446,10 +409,10 @@ class PlexServer(MediaServer):
         Raises:
             requests.RequestException: Transport failure or an error status.
         """
-        url = (self._config.plex_url or "").rstrip("/")
-        verify_ssl = bool(getattr(self._config, "plex_verify_ssl", True))
-        timeout = int(getattr(self._config, "plex_timeout", 10) or 10)
-        headers = {"X-Plex-Token": self._config.plex_token or ""}
+        url = self._url.rstrip("/")
+        verify_ssl = self._server_config.verify_ssl
+        timeout = self._timeout
+        headers = {"X-Plex-Token": self._token}
         if method == "get":
             headers["Accept"] = "application/json"
         if not verify_ssl:
@@ -538,13 +501,13 @@ class PlexServer(MediaServer):
 
     def _connection_failure(self, exc: Exception) -> str:
         """What a failed :meth:`test_connection` tells the user to do."""
-        url = (self._config.plex_url or "").rstrip("/")
+        url = self._url.rstrip("/")
         # The order matters: SSLError is a ConnectionError, and MissingSchema, InvalidURL and requests' own
         # JSONDecodeError are all ValueErrors and RequestExceptions.
         if isinstance(exc, requests.exceptions.SSLError):
             return ssl_failed_message(exc)
         if isinstance(exc, requests.exceptions.Timeout):
-            return timed_out_message("Plex", url, int(getattr(self._config, "plex_timeout", 10) or 10))
+            return timed_out_message("Plex", url, self._timeout)
         if isinstance(exc, requests.exceptions.ConnectionError):
             return unreachable_message("Plex", url, exc)
         if isinstance(exc, requests.exceptions.HTTPError):
@@ -569,8 +532,8 @@ class PlexServer(MediaServer):
     def list_libraries(self) -> list[Library]:
         """Enumerate libraries from Plex, applying the user's enabled-list filter.
 
-        A saved ``ServerConfig`` decides with each library's ``enabled`` flag, so unticking every library means none
-        is enabled. The ``plex_library_ids`` / ``plex_libraries`` selectors are the fallback for a client without one.
+        Each saved library's ``enabled`` flag decides, so unticking every library means none is enabled. With no
+        saved libraries, every library but a photo one is enabled.
 
         Raises:
             Exception: Plex couldn't be reached, or refused.
@@ -579,18 +542,7 @@ class PlexServer(MediaServer):
 
         sections = retry_plex_call(self._connect().library.sections)
 
-        # Modern path: an explicit per-library snapshot exists on ServerConfig.
-        # Honour it directly so unticking ALL libraries means "none enabled".
-        sc = self._server_config
-        saved = {str(lib.id): lib for lib in sc.libraries} if sc is not None else {}
-
-        # Legacy path (tests + duck-typed Config): fall back to ID/title filters.
-        selected_ids = {str(s).strip() for s in (getattr(self._config, "plex_library_ids", None) or [])}
-        selected_titles = {
-            str(name).strip().lower()
-            for name in (getattr(self._config, "plex_libraries", None) or [])
-            if str(name).strip()
-        }
+        saved = {str(lib.id): lib for lib in self._server_config.libraries}
 
         libraries: list[Library] = []
         for section in sections:
@@ -603,10 +555,6 @@ class PlexServer(MediaServer):
                 # (the user hasn't ticked it). Library in the snapshot →
                 # respect its explicit enabled state.
                 enabled = section_key in saved and saved[section_key].enabled_as(kind)
-            elif selected_ids:
-                enabled = section_key in selected_ids
-            elif selected_titles:
-                enabled = section_title.lower() in selected_titles
             else:
                 # A photo library can hold thousands of phone videos, so the user switches it on.
                 enabled = kind != PHOTO_LIBRARY_KIND
@@ -961,7 +909,7 @@ class PlexServer(MediaServer):
         config = self._server_config
         from . import plex_scheduled_jobs
 
-        if config is None or not prefs or plex_scheduled_jobs.chapter_thumbnails_on(config):
+        if not prefs or plex_scheduled_jobs.chapter_thumbnails_on(config):
             return None
 
         try:
@@ -1104,7 +1052,7 @@ class PlexServer(MediaServer):
 
     def _config_folder_section(self) -> dict[str, Any]:
         """Whether the Plex config folder is there and writable. Read-only: ``os.access``, never a test write."""
-        plex_config_folder = str(getattr(self._config, "plex_config_folder", "") or "").strip()
+        plex_config_folder = str((self._server_config.output or {}).get("plex_config_folder") or "").strip()
         folder_ok = True
         folder_current = "unset"
         folder_reason: str | None = None
@@ -1317,7 +1265,7 @@ class PlexServer(MediaServer):
 
     def _path_mappings_section(self) -> dict[str, Any]:
         """Whether each path mapping's local folder exists here."""
-        mapping_rows = list(getattr(self._config, "path_mappings", None) or [])
+        mapping_rows = list(self._server_config.path_mappings or [])
         broken: list[str] = []
         for row in mapping_rows:
             if not isinstance(row, dict):
@@ -1769,12 +1717,7 @@ class PlexServer(MediaServer):
         # library's id → downstream ``server_owns_path`` re-check
         # drops the publisher → silent no-publish for the file the
         # user actually wanted.
-        selected_library_ids: set[str] = {
-            str(s).strip() for s in (getattr(self._config, "plex_library_ids", None) or []) if str(s).strip()
-        }
-        selected_library_titles: set[str] = {
-            str(n).strip().lower() for n in (getattr(self._config, "plex_libraries", None) or []) if str(n).strip()
-        }
+        selected_library_ids = self._enabled_library_ids()
         scoped_library_ids = None if library_ids is None else {str(s).strip() for s in library_ids}
 
         def _is_selected(section) -> bool:
@@ -1782,8 +1725,6 @@ class PlexServer(MediaServer):
                 return str(getattr(section, "key", "")).strip() in scoped_library_ids
             if selected_library_ids:
                 return str(getattr(section, "key", "")).strip() in selected_library_ids
-            if selected_library_titles:
-                return str(getattr(section, "title", "")).strip().lower() in selected_library_titles
             return True
 
         found_exactly = False
@@ -1849,12 +1790,12 @@ class PlexServer(MediaServer):
         from ..plex_client import trigger_plex_partial_scan
 
         trigger_plex_partial_scan(
-            plex_url=self._config.plex_url,
-            plex_token=self._config.plex_token,
+            plex_url=self._url,
+            plex_token=self._token,
             unresolved_paths=[server_view_path],
             path_mappings=None,
-            verify_ssl=bool(getattr(self._config, "plex_verify_ssl", True)),
-            server_display_name=getattr(self._config, "server_display_name", None) or self.name,
+            verify_ssl=self._server_config.verify_ssl,
+            server_display_name=self.name,
         )
 
     def refresh_preview_metadata(self, canonical_path: str, item_id: str | None = None) -> bool:
@@ -2153,9 +2094,7 @@ class PlexServer(MediaServer):
         through this same file (SQLite's shared index of a database in use can't be kept right across machines or two
         cached views of one file: even a reader could damage Plex's), or when it can't be read.
         """
-        folder = str(
-            ((self._server_config.output or {}) if self._server_config else {}).get("plex_config_folder") or ""
-        )
+        folder = str((self._server_config.output or {}).get("plex_config_folder") or "")
         if not folder:
             return None
         from ..markers.fs import filesystem_type, is_local_filesystem
