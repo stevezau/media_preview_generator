@@ -85,6 +85,7 @@ from tests.markers.pipeline_helpers import (
     _run,
     _state,
     detector_answer,
+    store_file,
 )
 from tests.markers.test_external_ids import EXTRA_SUFFIXES, EXTRAS_FOLDERS
 
@@ -1318,13 +1319,7 @@ class TestEvidenceAndDecisions:
 
     def test_disabled_source_is_not_queried_and_its_stored_evidence_is_ignored(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns),
-            duration_ms=DUR,
-            season_key=os.path.dirname(media),
-            is_movie=False,
-        )
+        rec = store_file(store, media, season_key=os.path.dirname(media))
         store.replace_evidence(rec.id, Source.SKIPDB, [Candidate(T.INTRO, 127_000, 157_000, Source.SKIPDB)])
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
         raw = {
@@ -1344,10 +1339,7 @@ class TestEvidenceAndDecisions:
     def test_a_lock_wins_whatever_an_old_settings_file_says(self, store, media, old_setting):
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(store, media)
         locked = Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True)
         store.lock_marker(rec.id, (locked,))
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
@@ -1932,10 +1924,7 @@ class TestServerMarkers:
 
     def test_server_markers_after_an_empty_publish_can_be_read(self, store, media):
         reg = _registry(media, ServerType.PLEX)
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(store, media)
         store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=[], status="written")
         _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
         reg.get("plex-1").get_markers.assert_called_once_with("item-plex-1", unknown_if_hidden=True, part_durations=ANY)
@@ -1977,10 +1966,7 @@ class TestServerMarkers:
         reg.get("jellyfin-1").get_bridge_markers.return_value = [
             {"type": "Intro", "startTicks": _ticks(126_771), "endTicks": _ticks(157_068)}
         ]
-        st = os.stat(version_b)
-        rec_b = store.upsert_file(
-            FileIdentity(version_b, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec_b = store_file(store, version_b)
         for sid in configs:
             store.set_publish_state(rec_b.id, sid, item_id="shared-item", markers=[INTRO_CH], status="written")
             store.set_item_publish_state(sid, "shared-item", [INTRO_CH], "written")
@@ -2046,10 +2032,7 @@ class TestServerMarkers:
         server.resolve_remote_path_to_item_id.return_value = "42"
 
         def plex_markers(item_id, **_kwargs):
-            st = os.stat(version_b)  # version B's check commits to the same Plex item while A's HTTP read is out
-            rec_b = store.upsert_file(
-                FileIdentity(version_b, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=True
-            )
+            rec_b = store_file(store, version_b, is_movie=True)
             store.set_publish_state(rec_b.id, "plex-1", item_id="42", markers=[CREDITS_CH], status="written")
             store.set_item_publish_state("plex-1", "42", [CREDITS_CH], "written")
             return [{"type": "credits", "start_ms": 1_295_000, "end_ms": DUR, "final": True}]
@@ -2772,13 +2755,7 @@ class TestServerMarkersFromVendors:
             {"Type": "Intro", "StartTicks": _ticks(24_046), "EndTicks": _ticks(114_105)}
         ]
         server.get_plugin_names.return_value = ["SkipDB", "TheIntroDB"]
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns),
-            duration_ms=S03E05_BLURAY_MS,
-            season_key=None,
-            is_movie=False,
-        )
+        rec = store_file(store, media, duration_ms=S03E05_BLURAY_MS)
         old = Candidate(T.INTRO, 24_046, 114_105, Source.SERVER_MARKERS, origin="jellyfin-1")
         store.replace_evidence(
             rec.id,
@@ -2824,13 +2801,7 @@ class TestServerMarkersFromVendors:
             {"Type": "Intro", "StartTicks": _ticks(24_046), "EndTicks": _ticks(114_105)}
         ]
         server.get_plugin_names.return_value = None
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns),
-            duration_ms=S03E05_BLURAY_MS,
-            season_key=None,
-            is_movie=False,
-        )
+        rec = store_file(store, media, duration_ms=S03E05_BLURAY_MS)
         old = Candidate(T.INTRO, 24_046, 114_105, Source.SERVER_MARKERS, origin="jellyfin-1")
         store.replace_evidence(rec.id, Source.SERVER_MARKERS, [old], origin="jellyfin-1")  # no reader version yet
         plex = ready_publisher()
@@ -3100,10 +3071,7 @@ class TestRulesVersions:
         # Reader version 2 stored an Emby item's markers without checking the item was this file's own version.
         reg = _registry(media, ServerType.EMBY)
         server = reg.get("emby-1")
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(store, media)
         old = Candidate(T.INTRO, 24_046, 114_105, Source.SERVER_MARKERS, origin="emby-1")
         store.replace_evidence(rec.id, Source.SERVER_MARKERS, [old], origin="emby-1", version=2)
         ctx = _ctx(store, reg, settings_raw=INTRO_DEFAULTS)
@@ -3714,10 +3682,7 @@ class TestPublishFanOut:
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
         raw = {"detect": {"intro": False, "credits": False}}
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(store, media)
         store.lock_marker(rec.id, (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),))
         ctx = _ctx(store, reg, settings_raw=raw)
         out, _ = _run(ctx, media, {"plex-1": plex})
@@ -5988,10 +5953,7 @@ class TestRealPlexPublisher:
 
 def test_markers_for_path(store, media):
     assert pipeline.markers_for_path(store, media) is None
-    st = os.stat(media)
-    rec = store.upsert_file(
-        FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-    )
+    rec = store_file(store, media)
     assert pipeline.markers_for_path(store, media) is None  # known file, never decided
     reg = _registry(media, ServerType.PLEX)
     _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
@@ -6360,10 +6322,7 @@ class TestCutShortFile:
 
     @staticmethod
     def _keep_reason(store, media, readable_s):
-        st = os.stat(media)
-        rec = store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(store, media)
         if readable_s is not None:
             store.set_detector_failure(rec.id, Source.CREDITS_TEXT, cut_short_reason(readable_s, DUR))
 

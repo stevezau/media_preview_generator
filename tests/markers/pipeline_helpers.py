@@ -9,11 +9,12 @@ from unittest.mock import patch
 
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.decide import FileLimits
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
+from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.pipeline import DetectorAnswer, PipelineContext, check_item, process_item
 from media_preview_generator.markers.probe import Chapter, MediaProbe
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.markers.store import FileRecord, MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
 from tests.markers.fakes import FakeClient, FakeRegistry, server_config
 
@@ -90,6 +91,20 @@ INTRO_ONLY = {"sources": [{"id": "theintrodb", "enabled": True}], "detect": {"in
 def detector_answer(*candidates: Candidate) -> DetectorAnswer:
     """A fake detector's answer. Its signature is stored as the answer's basis, as a real detector's is."""
     return DetectorAnswer(candidates, "fake")
+
+
+def store_file(
+    store: MarkerStore,
+    path: str,
+    *,
+    duration_ms: int | None = DUR,
+    season_key: str | None = None,
+    is_movie: bool = False,
+) -> FileRecord:
+    """Store ``path`` under the identity it has on disk."""
+    st = os.stat(path)
+    identity = FileIdentity(path, st.st_size, st.st_mtime_ns)
+    return store.upsert_file(identity, duration_ms=duration_ms, season_key=season_key, is_movie=is_movie)
 
 
 def _clients(theintrodb=NO_DATA, introdb=NO_DATA, skipdb=NO_DATA):

@@ -25,7 +25,7 @@ from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.store import PreviousDecision
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import SettableClock, ready_publisher
-from tests.markers.pipeline_helpers import _clients, _ctx, _registry, _run, detector_answer
+from tests.markers.pipeline_helpers import _clients, _ctx, _registry, _run, detector_answer, store_file
 
 T = MarkerType
 DUR = 1_417_088  # S01E12: the replaced file and the new one are the same length
@@ -591,9 +591,7 @@ class TestContentDetectorsReadingTheNewFile:
             f.write(b"replaced")
         if legacy:
             # The replacement seen by a build without replaced_versions (82dc2bc): its snapshot has no versions.
-            st = os.stat(path)
-            store.upsert_file(FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=DUR,
-                              season_key=os.path.dirname(path), is_movie=False)  # fmt: skip
+            store_file(store, path, duration_ms=DUR, season_key=os.path.dirname(path))
             store._conn.execute("DELETE FROM replaced_versions")
             (held,) = [d for d in store.replaced_in_place(rec.id) if d.type is mtype]
             assert held.versions is None

@@ -20,7 +20,7 @@ import pytest
 
 from media_preview_generator.markers import job_runner, pipeline, reconcile
 from media_preview_generator.markers.decide import NO_EVIDENCE_REASON, DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import PLEX_DB_BUSY, FileOutcome, kept_own_reason
 from media_preview_generator.markers.probe import Chapter, MediaProbe
 from media_preview_generator.markers.publishers import plex_db
@@ -33,7 +33,7 @@ from media_preview_generator.servers.base import ServerType
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.plex import PlexServer
 from tests.markers.fakes import FakeRegistry, server_config
-from tests.markers.pipeline_helpers import CHAPTERS_BOTH, DUR, _ctx, detector_answer
+from tests.markers.pipeline_helpers import CHAPTERS_BOTH, DUR, _ctx, detector_answer, store_file
 from tests.markers.test_plex_db_publisher import PLEX_VERSION, _make_db, _rows, _writes
 from tests.markers.test_plex_db_publisher import _served as _plex_served
 
@@ -1813,10 +1813,7 @@ class TestKeepPlexsPerType:
         item.cfg.markers["plex"]["on_plex_redetect"] = "keep_plex"
         _native_credits(item)
         item.server.get_part_durations.return_value = [DUR, DUR]
-        st = os.stat(path)
-        rec = item.store.upsert_file(
-            FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(item.store, path)
         kept = TypeDecision(MarkerType.CREDITS, DecisionStatus.DISABLED, (), None, kept_own_reason(["Plex"]))
         item.store.save_decisions(rec.id, {MarkerType.CREDITS: kept}, settings_fingerprint="x")
         text, detectors = _credit_text()

@@ -18,7 +18,7 @@ import pytest
 
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.decide import DecisionStatus
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome, ServerStatus
 from media_preview_generator.markers.pipeline import LocalDetectorSpec
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, Shown, wait_cancelled
@@ -37,6 +37,7 @@ from tests.markers.pipeline_helpers import (
     _registry,
     _run,
     detector_answer,
+    store_file,
 )
 
 T = MarkerType
@@ -143,13 +144,7 @@ def _decision(store, path, mtype):
 
 
 def _known_file(store, path, *, episode=False):
-    st = os.stat(path)
-    return store.upsert_file(
-        FileIdentity(path, st.st_size, st.st_mtime_ns),
-        duration_ms=DUR,
-        season_key=os.path.dirname(path) if episode else None,
-        is_movie=not episode,
-    )
+    return store_file(store, path, season_key=os.path.dirname(path) if episode else None, is_movie=not episode)
 
 
 def _published_with_plexs_intro(store, media, *, reg=None, setting="restore", stale=frozenset(), others=None):

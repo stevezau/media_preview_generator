@@ -10,12 +10,12 @@ import pytest
 
 from media_preview_generator.markers import pipeline, triggers, versions
 from media_preview_generator.markers.credits import detector
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.pipeline import LocalDetectorSpec
 from media_preview_generator.servers.base import ServerType
 from tests.markers.conftest import api_headers as _api_headers
 from tests.markers.fakes import editor_server, ready_publisher
-from tests.markers.pipeline_helpers import DUR, _ctx, _registry, _run, detector_answer
+from tests.markers.pipeline_helpers import DUR, _ctx, _registry, _run, detector_answer, store_file
 
 T = MarkerType
 STEP = 1_000
@@ -132,10 +132,7 @@ def test_cheap_rechecks_stay_automatic(store, episode):
 def _file(store, path, source, version):
     with open(path, "wb") as fh:
         fh.write(b"z" * 10)
-    st = os.stat(path)
-    rec = store.upsert_file(
-        FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=True
-    )
+    rec = store_file(store, path, is_movie=True)
     store.replace_evidence(rec.id, source, [], version=version)
     return rec
 

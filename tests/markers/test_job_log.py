@@ -61,7 +61,6 @@ from media_preview_generator.markers.job_log import (
 from media_preview_generator.markers.models import (
     STALE_SERVER_MARKERS_DETAIL,
     Candidate,
-    FileIdentity,
     Marker,
     MarkerType,
     MediaIds,
@@ -88,6 +87,7 @@ from tests.markers.pipeline_helpers import (
     _registry,
     _run,
     detector_answer,
+    store_file,
 )
 
 T = MarkerType
@@ -872,10 +872,7 @@ class TestFileBlocks:
         # one"). The server never learned of the wait: what it has is still that older write.
         reg = _plex(media)
         ctx = _job(store, media, reg)
-        st = os.stat(media)
-        rec = ctx.store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(ctx.store, media)
         last_sent = (Marker(T.CREDITS, 999_000, 1_000_000, ()),)
         ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=list(last_sent), status="written")
         ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=None, status="waiting")
@@ -891,10 +888,7 @@ class TestFileBlocks:
         # the server was never told to remove them, so the next write must say what changed, not "added".
         reg = _plex(media)
         ctx = _job(store, media, reg)
-        st = os.stat(media)
-        rec = ctx.store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(ctx.store, media)
         last_sent = (Marker(T.CREDITS, 999_000, 1_000_000, ()),)
         ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=list(last_sent), status="written")
         ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=None, status="failed")
@@ -910,10 +904,7 @@ class TestFileBlocks:
         # never sent to *this* item, so they aren't "our last sent" for it.
         reg = _plex(media)
         ctx = _job(store, media, reg)
-        st = os.stat(media)
-        rec = ctx.store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(ctx.store, media)
         old = (Marker(T.CREDITS, 999_000, 1_000_000, ()),)
         ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-old", markers=list(old), status="written")
         reg.get("plex-1").resolve_remote_path_to_item_id.return_value = "item-new"
@@ -1116,10 +1107,7 @@ class TestASourceOfferedAgain:
         ctx = _ctx(store, reg, clients=clients, settings_raw=raw)
         ctx.monotonic = FakeClock()
 
-        st = os.stat(media)
-        rec = ctx.store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(ctx.store, media)
         ctx.store.replace_evidence(
             rec.id, Source.THEINTRODB, [TIDB_INTRO], version=pipeline.PARSER_VERSIONS[Source.THEINTRODB]
         )
@@ -1780,10 +1768,7 @@ class TestTitles:
     @staticmethod
     def _known_movie(store, path):
         """A film whose kind an earlier process stored: this process has no server answer for it."""
-        st = os.stat(path)
-        rec = store.upsert_file(
-            FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=True
-        )
+        rec = store_file(store, path, is_movie=True)
         store.set_server_kind(rec.id, "movie")
 
     @staticmethod
