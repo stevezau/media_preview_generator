@@ -7,7 +7,6 @@ cell too, which pins the rule that hasn't changed: a decision the user never tou
 
 from __future__ import annotations
 
-import os
 import sqlite3
 import time
 from dataclasses import replace
@@ -32,7 +31,7 @@ from tests.markers import pipeline_helpers
 from tests.markers.emby_fake import EMBY_INTRO, FakeEmby
 from tests.markers.emby_fake import _publisher as _emby_publisher
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config
-from tests.markers.pipeline_helpers import _ctx
+from tests.markers.pipeline_helpers import _ctx, store_file
 from tests.markers.plex_db_fixture import (
     CREDITS_FINAL_ROW_EXTRA,
     CREDITS_ROW_EXTRA,
@@ -450,10 +449,7 @@ def _registry(media, stype, *, setting):
 
 
 def _known(store, media, markers, *, locked=()):
-    st = os.stat(media)
-    rec = store.upsert_file(
-        FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=MEDIA_DUR, season_key=None, is_movie=False
-    )
+    rec = store_file(store, media, duration_ms=MEDIA_DUR)
     store.save_decisions(
         rec.id,
         {

@@ -1146,15 +1146,13 @@ class TestUndeliveredLocks:
             ("/m/b.mkv", "jf-1"),
         ]
 
-    def test_the_longest_untried_come_first_whatever_their_path(self, tmp_path):
-        clock = {"t": datetime(2026, 1, 1, tzinfo=UTC)}
-        store = MarkerStore(str(tmp_path / "turns.db"), clock=lambda: clock["t"])
+    def test_the_longest_untried_come_first_whatever_their_path(self, clocked_store):
+        store, clock = clocked_store
         a, b = self._file(store, "/m/a.mkv"), self._file(store, "/m/b.mkv")
         for day, rec in ((0, a), (1, b), (2, a)):  # a was tried again after b
-            clock["t"] = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=day)
+            clock.now = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=day)
             store.set_publish_state(rec.id, "jf-1", item_id="7", markers=None, status="skipped")
         assert store.files_with_undelivered_locks(["jf-1"]) == [("/m/b.mkv", "jf-1"), ("/m/a.mkv", "jf-1")]
-        store.close()
 
     def test_no_servers_lists_nothing(self, store):
         rec = self._file(store)

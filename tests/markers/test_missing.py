@@ -46,13 +46,7 @@ def _episode(folder, name: str) -> str:
 
 def _known(store: MarkerStore, path: str, status: DecisionStatus = DecisionStatus.NO_EVIDENCE):
     """A file markers.db knows, with its identity as it is on disk and an intro in ``status``."""
-    st = os.stat(path)
-    rec = store.upsert_file(
-        FileIdentity(path, st.st_size, st.st_mtime_ns),
-        duration_ms=1_500_000,
-        season_key=os.path.dirname(path),
-        is_movie=False,
-    )
+    rec = pipeline_helpers.store_file(store, path, duration_ms=1_500_000, season_key=os.path.dirname(path))
     shown = (
         {"markers": (INTRO,), "proposed": None}
         if status is DecisionStatus.DECIDED
@@ -360,9 +354,7 @@ class TestAFileStoredAgainWhileChecked:
             if p == path:  # a sweep checks other files first, before this one's row is read
                 with open(path, "wb") as fh:
                     fh.write(b"y" * 20)
-                st = os.stat(path)
-                store.upsert_file(FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=1, season_key=None,
-                                  is_movie=False)  # fmt: skip
+                pipeline_helpers.store_file(store, path, duration_ms=1)
             return gone
 
         monkeypatch.setattr(missing, "_missing", checked_then_file_lands)
@@ -442,9 +434,7 @@ class TestStore:
         assert store.mark_missing(rec)
         with open(path, "wb") as fh:
             fh.write(b"y" * 20)
-        st = os.stat(path)
-        new = store.upsert_file(FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=1, season_key=None,
-                                is_movie=False)  # fmt: skip
+        new = pipeline_helpers.store_file(store, path, duration_ms=1)
         assert new.id == rec.id and new.missing_since is None
         assert store.get_locked(new.id) == {MarkerType.CREDITS: (LOCK,)}
 

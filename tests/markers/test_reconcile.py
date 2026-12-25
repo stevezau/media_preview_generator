@@ -32,6 +32,7 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers import EmbyServer
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config, warnings_in
+from tests.markers.pipeline_helpers import store_file
 from tests.markers.store_seeds import INTRO, T, _published
 
 NOW = datetime(2026, 9, 15, 12, tzinfo=UTC)
@@ -109,9 +110,7 @@ class TestFindDrift:
         self, store, media, change
     ):
         path = media("a.mkv")
-        stat = os.stat(path)
-        identity = FileIdentity(path, stat.st_size, stat.st_mtime_ns)
-        rec = store.upsert_file(identity, duration_ms=1, season_key=None, is_movie=True)
+        rec = store_file(store, path, duration_ms=1, is_movie=True)
         store.set_publish_state(rec.id, "jf-1", item_id="x", markers=[], status="written")
         kept = TypeDecision(T.INTRO, DecisionStatus.DISABLED, (), None, "kept Jellyfin's own marker")
         store.save_decisions(rec.id, {T.INTRO: kept}, settings_fingerprint="f")
@@ -853,9 +852,9 @@ class TestCheckServersListing:
         assert tuple(sum(p.startswith(f"/m/{name}/") for p in paths) for name in ("drift", "locked", "failed", "recheck")) == taken  # fmt: skip
         assert (len(listing.drifted), len(listing.retries), len(listing.rechecks)) == (taken[0], taken[2], taken[3])
 
-    def test_stuck_locked_edits_dont_hide_one_behind_them_on_the_next_run(self, tmp_path, media):
-        clock = {"t": NOW}
-        store = MarkerStore(str(tmp_path / "locks.db"), clock=lambda: clock["t"])
+    def test_stuck_locked_edits_dont_hide_one_behind_them_on_the_next_run(self, clocked_store, media):
+        store, clock = clocked_store
+        clock.now = NOW
         paths = [media(f"{n:03d}.mkv") for n in range(reconcile.UNDELIVERED_LOCKS_SHARE + 1)]
         for path in paths:
             TestUndeliveredLocks._locked(store, path, "jf-1", "skipped")
@@ -869,12 +868,11 @@ class TestCheckServersListing:
 
         first = check_servers()
         assert first == paths[:-1]
-        clock["t"] = NOW + timedelta(days=1)
+        clock.now = NOW + timedelta(days=1)
         for path in first:  # the run tries each again, and the server still can't take it
             rec = store.get_file(path)
             store.set_publish_state(rec.id, "jf-1", item_id="7", markers=None, status="skipped")
         assert paths[-1] in check_servers()
-        store.close()
 
     def test_the_listing_survives_a_round_trip_through_the_jobs_config(self, store):
         drifts = [reconcile.Drift("plex-1", "2", Shown.REPLACED, ("/tv/S/e2.mkv", "/tv/S/e1.mkv")),
@@ -914,15 +912,15 @@ class TestCheckServersListing:
         ask.assert_not_called()
         self.locked_files.assert_not_called()
 
-    def test_more_unfixable_drift_than_a_run_takes_neither_hides_later_drift_nor_starves_rechecks(self, tmp_path):
-        clock = {"t": NOW}
-        store = MarkerStore(str(tmp_path / "turns.db"), clock=lambda: clock["t"])
+    def test_more_unfixable_drift_than_a_run_takes_neither_hides_later_drift_nor_starves_rechecks(self, clocked_store):
+        store, clock = clocked_store
+        clock.now = NOW
         stuck = [reconcile.Drift("jf-1", f"s{n:03d}", Shown.MISSING, (f"/m/stuck/{n:03d}.mkv",)) for n in range(600)]
         later = reconcile.Drift("jf-1", "later", Shown.MISSING, ("/m/later.mkv",))
         stuck_files = [d.files[0] for d in stuck]
         listed = []
         for run in range(3):
-            clock["t"] = NOW + timedelta(days=run)
+            clock.now = NOW + timedelta(days=run)
             drifts = stuck if run == 0 else [*stuck, later]  # "later" drifts after the first run
             listing, _find, _retry, ask = self._listing(store, drifts, rechecks=[f"/m/recheck/{run}.mkv"])
             assert f"/m/recheck/{run}.mkv" in [i.canonical_path for i in listing.items]  # rechecks keep a place
@@ -936,7 +934,6 @@ class TestCheckServersListing:
         assert listed[1] == {"/m/later.mkv", *stuck_files[499:], *stuck_files[:397]}
         assert listed[2] == set(stuck_files[397:499]) | {"/m/later.mkv", *stuck_files[:396]}
         assert set().union(*listed) == {*stuck_files, "/m/later.mkv"}
-        store.close()
 
     def test_a_file_whose_server_dropped_the_item_stops_being_listed_on_the_next_run(self, store, media):
         cfg = server_config("jf-1", ServerType.JELLYFIN, root=media.root)

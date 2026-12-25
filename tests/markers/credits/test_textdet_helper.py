@@ -1933,25 +1933,16 @@ def test_a_second_worker_on_one_device_never_acts_on_a_stale_gpu_verdict(envs, m
         return real_start(spec, **kwargs)
 
     monkeypatch.setattr(th, "_start", slow_start)
-    results: list[list[int]] = []
-    errors: list[BaseException] = []
 
-    def work():
-        try:
-            results.append(env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0"))
-        except BaseException as exc:  # collected for the assertion
-            errors.append(exc)
+    def detect():
+        return env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0")
 
-    first = threading.Thread(target=work)
-    first.start()
+    first = Concurrent(detect)
     assert started.wait(20)
-    second = threading.Thread(target=work)
-    second.start()
+    second = Concurrent(detect)
     time.sleep(0.3)  # the second worker is now asking for this device while the first is still starting its helper
     release.set()
-    for thread in (first, second):
-        thread.join(60)
-    assert errors == [] and results == [ANSWER, ANSWER]
+    assert [first.join(), second.join()] == [([ANSWER], []), ([ANSWER], [])]
     gpu_starts = [spec for spec in env.specs if spec.backend == "webgpu"]
     assert env.specs[0] is gpu_starts[0] and gpu_starts[0].selftest is True
     # selftest-cpu: the first's self-test gave the device its CPU verdict. crash-on-request: the first's self-test

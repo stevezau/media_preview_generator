@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from unittest.mock import MagicMock
 
 import pytest
@@ -10,9 +9,9 @@ import pytest
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.credits import detector
 from media_preview_generator.markers.credits.detector import CreditsTextResult
-from media_preview_generator.markers.models import FileIdentity, MarkerType
+from media_preview_generator.markers.models import MarkerType
 from media_preview_generator.servers.base import ServerType
-from tests.markers.pipeline_helpers import DUR, _ctx, _registry
+from tests.markers.pipeline_helpers import _ctx, _registry, store_file
 
 DOUBLE = "Show - S01E04-E05 - Two.mkv"
 SINGLE = "Show - S01E04 - One.mkv"
@@ -32,13 +31,7 @@ def test_the_decision_gets_the_episode_count_from_the_files_name(store, tmp_path
         f.write(b"x" * 100)
     seen = []
     monkeypatch.setattr(pipeline, "decide", lambda candidates, dctx, locked, **_kw: seen.append(dctx) or {})
-    stat = os.stat(path)
-    rec = store.upsert_file(
-        FileIdentity(path, stat.st_size, stat.st_mtime_ns),
-        duration_ms=DUR,
-        season_key=None if is_movie else str(folder),
-        is_movie=is_movie,
-    )
+    rec = store_file(store, path, season_key=None if is_movie else str(folder), is_movie=is_movie)
 
     pipeline._decide(_ctx(store, _registry(path, ServerType.PLEX)), rec, frozenset({MarkerType.CREDITS}))
 

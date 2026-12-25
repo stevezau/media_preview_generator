@@ -849,7 +849,7 @@ class TestAgreement:
         ]
         d = decide(cands, ctx(), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
-        assert next(iter(d.markers)).start_ms == 1_249_000
+        assert the_marker(d).start_ms == 1_249_000
         assert "the side credit text agrees with is used" in d.reason
 
     def test_duplicate_candidates_from_one_source_alone_do_not_fake_independence(self):
@@ -1105,7 +1105,8 @@ class TestSingleSource:
 
 class TestContradiction:
     """Only credit text wins a disagreement with another source; season audio and the sources that don't read
-    the file decide nothing against a contradiction."""
+    the file decide nothing against a contradiction, except an intro's shared part of at least 20 s where no
+    server has its own marker."""
 
     @pytest.mark.parametrize("other", [S.THEINTRODB, S.SKIPDB, S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED])
     def test_a_contradicting_source_doesnt_stop_credit_text(self, other):
@@ -1410,13 +1411,13 @@ class TestServerMarkersShortenTheDecidedEdge:
             credits(S.SERVER_MARKERS, plex, None, "plex-1"),
             credits(S.SERVER_MARKERS, jellyfin, None, "jf-1"),
         ]
-        assert decide(cands, ctx(), {})[T.CREDITS].markers[0].start_ms == start
+        assert the_marker(decide(cands, ctx(), {})[T.CREDITS]).start_ms == start
 
     def test_a_movies_online_credits_still_move_from_10_s(self):
         # Batman Returns, Flight: the online start is at the cut to black, the server's a few seconds into the roll.
         start = MOVIE_DUR - 400_000
         cands = [credits(S.SKIPDB, start), credits(S.SERVER_MARKERS, start + 9_000, None, "plex-1")]
-        assert decide(cands, ctx(is_movie=True, duration=MOVIE_DUR), {})[T.CREDITS].markers[0].start_ms == start
+        assert the_marker(decide(cands, ctx(is_movie=True, duration=MOVIE_DUR), {})[T.CREDITS]).start_ms == start
 
     @pytest.mark.parametrize("read", [S.CHAPTERS, S.CREDITS_TEXT])
     def test_credits_read_from_the_file_still_move_from_10_s(self, read):
@@ -3588,9 +3589,16 @@ def _random_file(rng, drawn=None):
             cands, x, locked = shaped
             if drawn is not None:
                 drawn[shape] += 1
-    # Credit text only ever answers credits.
-    cands = [c for c in cands if c.source is not S.CREDITS_TEXT or c.type is T.CREDITS]
+    cands = [c for c in cands if _can_answer(c.source, c.type)]
     return [_without_words(c) for c in cands], x, locked
+
+
+# What these sources can answer at all: the frames are read for credits, and audio is compared for openings.
+_ONLY_TYPE = {S.CREDITS_TEXT: T.CREDITS, S.SEASON_AUDIO: T.INTRO, S.SEASON_AUDIO_PREVIOUS: T.INTRO}
+
+
+def _can_answer(source, mtype):
+    return _ONLY_TYPE.get(source, mtype) is mtype
 
 
 def _without_words(c):
@@ -3609,7 +3617,7 @@ class TestMatchesReference:
     """decide() against the independent reference above, over dense random files.
 
     Clustered values make agreeing sets bridge, overlap and conflict; files also mix chapters with
-    tied starts, locks (including mistyped ones), both publish settings, all four types, missing
+    tied starts, locks (including mistyped ones), all four types, missing
     and overshooting ends, movies, partial/shuffled source orders, duplicate candidates and several
     server markers. Every result must equal the reference exactly and survive shuffling the input.
     """
@@ -3984,24 +3992,17 @@ class TestSeasonAudioSources:
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "single source (season_audio)")
         assert the_marker(d) == Marker(MarkerType.INTRO, 126_000, 157_000, ("season_audio",))
 
-    @pytest.mark.parametrize(
-        ("audio", "server"),
-        [
-            (S.SEASON_AUDIO_PREVIOUS, S.SERVER_MARKERS),
-            (S.SEASON_AUDIO_PREVIOUS, S.SERVER_MARKERS_IMPORTED),
-        ],
-        ids=["hint-and-server", "hint-and-importer-copy"],
-    )
-    def test_season_audio_and_markers_on_servers_alone_decide_nothing(self, audio, server):
+    @pytest.mark.parametrize("server", [S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED], ids=["server", "importer-copy"])
+    def test_the_previous_seasons_hint_and_a_server_marker_decide_nothing(self, server):
         # a server's own intro detection matches audio across episodes too, so they aren't independent;
         # the previous season's hint never decides alone.
         c = [
-            Candidate(MarkerType.INTRO, 126_000, 157_000, audio, 1.0, "9/9"),
+            Candidate(MarkerType.INTRO, 126_000, 157_000, S.SEASON_AUDIO_PREVIOUS, 1.0, "9/9"),
             Candidate(MarkerType.INTRO, 125_000, 158_000, server, 1.0, "plex-1"),
         ]
         d = decide(c, self._ctx(), {})[MarkerType.INTRO]
         assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
-        assert d.proposed == Marker(MarkerType.INTRO, 126_000, 157_000, (audio.value,))
+        assert d.proposed == Marker(MarkerType.INTRO, 126_000, 157_000, ("season_audio_previous",))
         # Said plainly: "only season audio found the intro" would be wrong, a server's marker agrees.
         assert d.reason == (
             "Season audio and a server's own marker agree, but both come from matching audio; needs another source"
@@ -4351,6 +4352,11 @@ _MATRIX_DISAGREEING_PAIRS = [
 ]
 
 
+def _matrix_cells(groups):
+    """Each (kinds, type) of ``groups`` whose sources can all answer that type."""
+    return [(kinds, t) for kinds in groups for t in T if all(_can_answer(source, t) for source, _ in kinds)]
+
+
 def _kind_id(kind):
     source, copied_from = kind
     return source.value + (f"[{copied_from}]" if copied_from else "")
@@ -4461,25 +4467,28 @@ def _expected_disagreeing(kinds, near, far):
 
 
 def _got(decision):
-    marker = next(iter(decision.markers), None)
+    marker = the_marker(decision)
     shown = (marker.start_ms, marker.end_ms) if marker else None
     return decision.status, shown, marker.decided_by if marker else None, decision.reason
 
 
 class TestDecisionMatrix:
-    """Every source alone and in every pair x every marker type (testing.md "Cover the matrix")."""
+    """Every source alone and in every pair x every marker type it can answer (testing.md "Cover the matrix")."""
 
-    @pytest.mark.parametrize("mtype", list(T), ids=lambda t: t.value)
-    @pytest.mark.parametrize("kind", _MATRIX_KINDS, ids=_kind_id)
-    def test_alone(self, kind, mtype):
+    @pytest.mark.parametrize(
+        ("kinds", "mtype"),
+        _matrix_cells([(k,) for k in _MATRIX_KINDS]),
+        ids=lambda v: _kind_id(v[0]) if isinstance(v, tuple) else v.value,
+    )
+    def test_alone(self, kinds, mtype):
+        (kind,) = kinds
         c = _matrix_candidate(kind, mtype, _MATRIX_NEAR)
         assert _got(decide([c], ctx(types=(mtype,)), {})[mtype]) == _expected_alone(c)
 
-    @pytest.mark.parametrize("mtype", list(T), ids=lambda t: t.value)
     @pytest.mark.parametrize(
-        "kinds",
-        _MATRIX_AGREEING_PAIRS,
-        ids=lambda ks: "+".join(_kind_id(k) for k in ks),
+        ("kinds", "mtype"),
+        _matrix_cells(_MATRIX_AGREEING_PAIRS),
+        ids=lambda v: "+".join(_kind_id(k) for k in v) if isinstance(v, tuple) else v.value,
     )
     def test_agreeing_pair(self, kinds, mtype):
         a, b = (_matrix_candidate(k, mtype, _MATRIX_NEAR) for k in kinds)
@@ -4487,11 +4496,10 @@ class TestDecisionMatrix:
         for order in ([a, b], [b, a]):
             assert _got(decide(order, ctx(types=(mtype,)), {})[mtype]) == expected
 
-    @pytest.mark.parametrize("mtype", list(T), ids=lambda t: t.value)
     @pytest.mark.parametrize(
-        "kinds",
-        _MATRIX_DISAGREEING_PAIRS,
-        ids=lambda ks: "near-" + _kind_id(ks[0]) + "+far-" + _kind_id(ks[1]),
+        ("kinds", "mtype"),
+        _matrix_cells(_MATRIX_DISAGREEING_PAIRS),
+        ids=lambda v: "near-" + _kind_id(v[0]) + "+far-" + _kind_id(v[1]) if isinstance(v, tuple) else v.value,
     )
     def test_disagreeing_pair(self, kinds, mtype):
         near = _matrix_candidate(kinds[0], mtype, _MATRIX_NEAR)
@@ -4963,8 +4971,8 @@ class TestListingsMovedByTheSeason:
     def test_a_small_shift_gives_the_start_back(self):
         """Close enough to agree as they are, but the titles would start where they're listed."""
         cands = [self.HEARD, intro(S.THEINTRODB, 97_000, 112_000)]
-        assert decide(cands, ctx(), {})[T.INTRO].markers[0].start_ms == 97_000
-        assert self._decide(*cands, shift=-4_000)[T.INTRO].markers[0].start_ms == 93_000
+        assert the_marker(decide(cands, ctx(), {})[T.INTRO]).start_ms == 97_000
+        assert the_marker(self._decide(*cands, shift=-4_000)[T.INTRO]).start_ms == 93_000
 
     def test_a_listing_another_source_has_too_stays(self):
         cands = [self.HEARD, self.LISTED, intro(S.SKIPDB, 83_000, 98_000)]
@@ -6138,7 +6146,7 @@ class TestAgreeingSourcesContradictAChapter:
             credits(S.THEINTRODB, 1_230_000),
             credits(S.SKIPDB, 1_230_000, end),
         ]
-        assert self._credits(cands).markers[0].end_ms == (end if used else 1_300_000)
+        assert the_marker(self._credits(cands)).end_ms == (end if used else 1_300_000)
 
     @pytest.mark.parametrize(("start", "decided"), [(70_000, True), (70_001, False)])
     def test_an_intro_nothing_settles_is_the_part_every_side_has_if_20_seconds(self, start, decided):
