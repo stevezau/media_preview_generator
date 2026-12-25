@@ -39,7 +39,6 @@ class TestSearchQueryParse:
         [
             ("the boys s01e01", "the boys", 1, 1),
             ("The Boys S01E01", "the boys", 1, 1),
-            ("the boys S01E01", "the boys", 1, 1),
             ("the.boys.s01e01.1080p.web.h264-rarbg", "the boys", 1, 1),
             # PROPER is release metadata — gets stripped from the right edge.
             ("The.Boys.S02E08.PROPER.1080p.WEB.H264-CAKES", "the boys", 2, 8),
@@ -137,13 +136,13 @@ class TestSearchQueryParse:
         assert q.title == "boys state"
         assert q.tokens == ("boys", "state")
 
-    def test_release_junk_in_middle_is_kept(self):
-        # We only strip junk from the right edge — a real title with
-        # release-looking words in the middle (rare but possible) is
-        # preserved.
-        q = SearchQuery.parse("HDR Story")
-        # HDR is at the LEFT edge so it stays. (We're conservative.)
-        assert q.title == "hdr story"
+    @pytest.mark.parametrize(
+        ("raw", "expected_title"),
+        [("HDR Story", "hdr story"), ("The Proper Way", "the proper way")],
+        ids=["tag-at-the-start", "tag-in-the-middle"],
+    )
+    def test_release_tags_away_from_the_right_edge_are_kept(self, raw, expected_title):
+        assert SearchQuery.parse(raw).title == expected_title
 
     def test_has_episode_property(self):
         assert SearchQuery.parse("the boys s01e01").has_episode is True
