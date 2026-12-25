@@ -2337,7 +2337,10 @@ class TestAgreementSearch:
 
 # Independent reference for TestMatchesReference, written from the decision rules rather than from
 # decide.py: its own sanity bounds, brute-force (every subset) search for maximal agreeing sets,
-# and no decide.py helpers.
+# and no decide.py functions. It does take decide.py's result types and reason texts, so a wrong
+# reason constant is wrong on both sides. The files it is compared on (``_random_file``) never have a
+# frame rate, a chosen or scanned credits window, listing shifts, more than one episode part, credit
+# text with words or a marked credit roll, or a late-intro allowance; tests of their own cover those.
 _REF_START_TYPES = (T.INTRO, T.RECAP)
 _REF_SOURCES = list(S)
 # Rule 7: markers already on servers (an importer plugin's copy included) confirm and may shorten, never decide alone;
@@ -3901,13 +3904,50 @@ class TestProperties:
                     ), (cands, x)
 
     @pytest.mark.parametrize("seed", SEEDS)
-    def test_every_decided_marker_passes_the_sanity_checks(self, seed):
+    def test_every_decided_span_passes_the_sanity_and_span_checks(self, seed):
         for cands, x, locked in self._files(seed):
             for mtype, decision in decide(cands, x, locked).items():
-                if _unlocked_decided(decision):
-                    marker = next(iter(decision.markers), None)
+                if not _unlocked_decided(decision):
+                    continue
+                assert spans_problem(mtype, decision.markers) is None, (cands, x, decision)
+                for marker in decision.markers:
                     probe = Candidate(mtype, marker.start_ms, marker.end_ms, S.CHAPTERS)
                     assert sanity_problem(probe, x) is None, (cands, x, decision)
+
+    @pytest.mark.parametrize("seed", SEEDS)
+    def test_input_order_never_matters(self, seed):
+        shuffler = random.Random(seed)
+        for cands, x, locked in self._files(seed):
+            shuffled = cands[:]
+            shuffler.shuffle(shuffled)
+            assert decide(shuffled, x, locked) == decide(cands, x, locked), (cands, shuffled, x, locked)
+
+    @pytest.mark.parametrize("seed", SEEDS)
+    def test_a_lock_of_the_right_type_always_wins(self, seed):
+        won = 0
+        for cands, x, locked in self._files(seed):
+            got = decide(cands, x, locked)
+            for mtype, lock in locked.items():
+                if any(m.type is not mtype for m in lock):
+                    continue
+                assert got[mtype].markers == tuple(replace(m, locked=True) for m in lock), (cands, x, locked)
+                won += 1
+        assert won
+
+    @pytest.mark.parametrize("seed", SEEDS)
+    def test_one_group_that_does_not_read_the_file_never_decides_alone(self, seed):
+        never_alone = {S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SEASON_AUDIO_PREVIOUS, *_REF_SERVER}
+        checked = 0
+        for cands, x, locked in self._files(seed):
+            for mtype, decision in decide(cands, x, locked).items():
+                if not _unlocked_decided(decision):
+                    continue
+                sources = {S(name) for name in decision.markers[0].decided_by}
+                if sources <= never_alone:
+                    groups = {_ref_group(c) for c in cands if c.type is mtype and c.source in sources}
+                    assert len(groups) > 1, (cands, x, decision)
+                    checked += 1
+        assert checked
 
 
 class TestSeasonAudioSources:
