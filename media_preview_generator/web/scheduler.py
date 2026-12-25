@@ -1619,6 +1619,14 @@ class ScheduleManager:
         """The stop time a schedule's stop cron runs at: only schedules on a time of day have one."""
         return _saved_stop_hm(schedule) if schedule.get("trigger_type") == "cron" else None
 
+    @staticmethod
+    def _stopped_since(stop_hm: tuple[int, int] | None, due: datetime, now: datetime) -> bool:
+        """Whether the daily stop time has come between a run that was ``due`` and ``now``."""
+        if stop_hm is None:
+            return False
+        stop = CronTrigger(hour=stop_hm[0], minute=stop_hm[1]).get_next_fire_time(None, due + timedelta(seconds=1))
+        return stop is not None and stop <= now
+
     def _remove_cron(self, job_id: str) -> None:
         """Remove a scheduler job if there is one.
 
@@ -1662,9 +1670,11 @@ class ScheduleManager:
             anchor = saved or _parse_next_run(schedule.get("created_at"))
         trigger = self._build_trigger(trigger_type, trigger_value, start_date=anchor)
 
+        stop_hm = self._daily_stop(schedule)
         timing: dict[str, Any] = {}
-        # A running scheduler has already run whatever was due, so only a start-up catches up.
-        if saved and (saved > now or not self.scheduler.running):
+        # A running scheduler has already run whatever was due, so only a start-up catches up. A missed run whose stop
+        # time has gone by too isn't caught up: nothing would stop it until the next day's.
+        if saved and (saved > now or (not self.scheduler.running and not self._stopped_since(stop_hm, saved, now))):
             if trigger.get_next_fire_time(None, saved) == saved:
                 timing["next_run_time"] = saved
         job = self.scheduler.add_job(
@@ -1682,7 +1692,6 @@ class ScheduleManager:
             replace_existing=True,
             **timing,
         )
-        stop_hm = self._daily_stop(schedule)
         if stop_hm is None:
             self._remove_cron(self._stop_job_id(schedule_id))
         else:
