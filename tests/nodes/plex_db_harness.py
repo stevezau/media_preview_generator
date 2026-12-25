@@ -1,8 +1,14 @@
-"""The Plex database role on a bare node app, and a ``requests``-shaped session that calls it in-process."""
+"""Shared setup for the Plex database node's tests: the role on a bare node app, a ``requests``-shaped session that
+calls it in-process, the mocked Plex server the app reads its identity from, and the node's standalone entry point."""
 
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
+from types import ModuleType
+from unittest.mock import MagicMock
 from urllib.parse import urlsplit
+from xml.etree.ElementTree import Element
 
 import requests
 from flask import Flask, jsonify
@@ -13,6 +19,24 @@ from media_preview_generator.nodes.server import plex_db as plex_db_role
 TOKEN = "lab-shared-key-0123456789"
 AUTH = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL)}
 NODE_URL = "http://plex-host.lan:9494"
+_ENTRY_POINT = Path(__file__).resolve().parents[2] / "nodes" / "standalone" / "plex_db_node.py"
+
+
+def plex_server(machine: str = "plex-a", version: str = "1.43.4.12345-abc123") -> MagicMock:
+    """The app's connection to a Plex server, answering its identity."""
+    server = MagicMock()
+    server._connect.return_value.query.return_value = Element(
+        "MediaContainer", machineIdentifier=machine, version=version
+    )
+    return server
+
+
+def entry_point() -> ModuleType:
+    """The Windows and macOS packages' entry point, loaded fresh from its file (``nodes/`` is not a package)."""
+    spec = importlib.util.spec_from_file_location("plex_db_node", _ENTRY_POINT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def node_app(

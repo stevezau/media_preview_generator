@@ -28,7 +28,7 @@ from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from tests.loudness.test_plex_db import BEFORE, FIELDS, FILE, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
 from tests.markers.test_plex_db_publisher import _mountinfo, linux_mount_table
-from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
+from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app, plex_server
 
 MACHINE = "plex-a"
 VERSION = "1.43.4.12345-abc123"
@@ -78,17 +78,9 @@ def node(folder, tmp_path):
     return node_app(str(folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
 
 
-def _plex(machine: str = MACHINE, version: str = VERSION) -> MagicMock:
-    server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
-        "MediaContainer", machineIdentifier=machine, version=version
-    )
-    return server
-
-
 def _remote(node, server=None) -> tuple[RemoteLoudnessDb, FlaskSession]:
     session = FlaskSession(node)
-    return RemoteLoudnessDb(server or _plex(), RemotePlexDb(NODE_URL, TOKEN, session=session)), session
+    return RemoteLoudnessDb(server or plex_server(), RemotePlexDb(NODE_URL, TOKEN, session=session)), session
 
 
 def _extra(folder: Path, table: str, row_id: int) -> str | None:
@@ -297,7 +289,7 @@ class TestTheLoudnessJobThroughTheNode:
 
 class TestTheNodeProvesWhichPlexItWrites:
     def test_a_node_beside_another_plex_writes_nothing(self, node, folder):
-        db, _ = _remote(node, _plex(machine="plex-b"))
+        db, _ = _remote(node, plex_server(machine="plex-b"))
         with pytest.raises(PublishError) as ei:
             loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
         assert ei.value.state is Capability.MISCONFIGURED
@@ -307,7 +299,7 @@ class TestTheNodeProvesWhichPlexItWrites:
         """Naming the node and the server, and what to check, instead of "Cannot prove this database belongs..."."""
         session = FlaskSession(node)
         db = RemoteLoudnessDb(
-            _plex(machine="plex-b"), RemotePlexDb(NODE_URL, TOKEN, session=session), server_name="Home"
+            plex_server(machine="plex-b"), RemotePlexDb(NODE_URL, TOKEN, session=session), server_name="Home"
         )
         wrong_plex = (
             f"The Plex database node at {NODE_URL} is next to a different Plex server than Home. Check the address: "
@@ -331,7 +323,7 @@ class TestTheNodeProvesWhichPlexItWrites:
         )
 
     def test_a_plex_older_than_1_43_4_writes_nothing(self, node, folder):
-        db, _ = _remote(node, _plex(version="1.43.3.1-old"))
+        db, _ = _remote(node, plex_server(version="1.43.3.1-old"))
         with pytest.raises(PublishError) as ei:
             loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
         assert ei.value.state is Capability.UNSUPPORTED_SCHEMA
@@ -343,7 +335,7 @@ class TestTheNodeProvesWhichPlexItWrites:
         conn.execute("CREATE TRIGGER newer AFTER UPDATE ON media_streams BEGIN SELECT 1; END")
         conn.commit()
         conn.close()
-        db, session = _remote(node, _plex(version="1.99.0.1-new"))
+        db, session = _remote(node, plex_server(version="1.99.0.1-new"))
         with pytest.raises(PublishError) as ei:
             loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
         assert ei.value.state is Capability.UNSUPPORTED_SCHEMA
@@ -351,7 +343,7 @@ class TestTheNodeProvesWhichPlexItWrites:
         assert _extra(folder, "media_streams", 11) == BEFORE
 
     def test_a_newer_plex_with_the_same_schema_is_written(self, node, folder):
-        db, session = _remote(node, _plex(version="1.99.0.1-new"))
+        db, session = _remote(node, plex_server(version="1.99.0.1-new"))
         loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
         assert "/v1/loudness/write" in session.paths
         assert _extra(folder, "media_streams", 11) != BEFORE
@@ -408,7 +400,7 @@ class TestAnOlderHelper:
         self, node, folder, monkeypatch, node_version, plex_version, needed
     ):
         monkeypatch.setattr(plex_db_role, "AGENT_VERSION", node_version)
-        db, session = _remote(node, _plex(version=plex_version))
+        db, session = _remote(node, plex_server(version=plex_version))
         if needed:
             with pytest.raises(PublishError) as ei:
                 loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())

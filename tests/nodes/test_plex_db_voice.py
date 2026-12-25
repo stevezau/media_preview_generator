@@ -12,7 +12,6 @@ import sqlite3
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
-from xml.etree.ElementTree import Element
 
 import pytest
 
@@ -26,7 +25,7 @@ from media_preview_generator.voice import blob as voice_blob
 from media_preview_generator.voice import plex_db as voice_db
 from media_preview_generator.voice.guard import RemoteVoiceDb, VoicePlexDb
 from tests.markers.test_plex_db_publisher import _mountinfo
-from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
+from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app, plex_server
 from tests.voice.conftest import FILE, FIXTURES, _build, make_blob, query
 
 MACHINE = "plex-a"
@@ -35,8 +34,6 @@ IDENTITY = {"machine_identifier": MACHINE, "pms_version": VERSION}
 
 
 def _deadline() -> float:
-    import time
-
     return time.monotonic() + 10
 
 
@@ -81,17 +78,9 @@ def node(folder, tmp_path):
     return node_app(str(folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
 
 
-def _plex() -> MagicMock:
-    server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
-        "MediaContainer", machineIdentifier=MACHINE, version=VERSION
-    )
-    return server
-
-
 def _remote(node) -> tuple[RemoteVoiceDb, FlaskSession]:
     session = FlaskSession(node)
-    return RemoteVoiceDb(_plex(), RemotePlexDb(NODE_URL, TOKEN, session=session)), session
+    return RemoteVoiceDb(plex_server(MACHINE, VERSION), RemotePlexDb(NODE_URL, TOKEN, session=session)), session
 
 
 def _local(folder: Path, tmp_path: Path) -> VoicePlexDb:

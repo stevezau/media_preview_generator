@@ -8,7 +8,6 @@ file on a real Windows machine too.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import sqlite3
@@ -29,7 +28,7 @@ from media_preview_generator.nodes.server import winplatform
 from media_preview_generator.servers.ownership import apply_inverse_path_mappings
 from tests.loudness.test_plex_db import BEFORE, FIELDS, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
 from tests.markers.test_plex_db_publisher import _mountinfo
-from tests.nodes.plex_db_harness import AUTH, FlaskSession, node_app
+from tests.nodes.plex_db_harness import AUTH, FlaskSession, entry_point, node_app
 from tests.nodes.test_plex_db_loudness import _extra, _remote
 from tests.nodes.test_plex_db_role import _publisher_through
 
@@ -198,15 +197,6 @@ class TestLibraryHealthReadsOnlyALocalDrive:
         assert response.status_code == 200
 
 
-def _entry_point():
-    spec = importlib.util.spec_from_file_location(
-        "plex_db_node", REPO_ROOT / "nodes" / "standalone" / "plex_db_node.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 @pytest.mark.usefixtures("clean_node_env")  # main() assigns to os.environ
 class TestTheWindowsEntryPoint:
     @pytest.fixture
@@ -237,7 +227,7 @@ class TestTheWindowsEntryPoint:
         monkeypatch.setattr(waitress, "create_server", create_server)
         monkeypatch.setattr(node_app_module, "create_node_app", create_node_app)
         monkeypatch.setattr(plex_db_role, "_ON_WINDOWS", True)
-        entry = _entry_point()
+        entry = entry_point()
         monkeypatch.setattr(entry, "_log_to", lambda d: os.path.join(d, "node.log"))
         node_dir = tmp_path / "LocalAppData" / "MediaPreviewGenerator" / "node"
         plex_dir = tmp_path / "Plex Media Server"
@@ -287,7 +277,7 @@ class TestTheWindowsEntryPoint:
         monkeypatch.setattr(waitress, "create_server", create_server)
         monkeypatch.setattr(node_app_module, "create_node_app", lambda **kwargs: object())
         monkeypatch.setattr(plex_db_role, "_ON_WINDOWS", True)
-        entry = _entry_point()
+        entry = entry_point()
         monkeypatch.setattr(entry, "_log_to", lambda d: os.path.join(d, "node.log"))
         plex_dir = tmp_path / "Plex Media Server"
         plex_dir.mkdir()
@@ -313,7 +303,7 @@ class TestTheWindowsEntryPoint:
         assert "CONFIG_DIR" in plex_db_role.undo_record_problem()
 
     def test_log_sinks_never_print_a_tracebacks_variables(self, tmp_path, monkeypatch):
-        entry = _entry_point()
+        entry = entry_point()
         sinks: list[dict] = []
         monkeypatch.setattr(entry.logger, "remove", lambda *_a: None)
         monkeypatch.setattr(entry.logger, "add", lambda _sink, **kwargs: sinks.append(kwargs))
@@ -336,7 +326,7 @@ class TestTheWindowsEntryPoint:
             (node_dir / "node.json").write_text(
                 json.dumps({"id": "a" * 32, "key": secrets.token_hex(24), "announced": False})
             )
-        entry = _entry_point()
+        entry = entry_point()
         assert entry.CONSOLE_ONLY == nodelog.SECRET_EXTRA
         monkeypatch.setattr(entry.logging, "basicConfig", lambda **_kw: None)
         # _log_to drops every sink first: keep the process's own, and take away only the ones it adds.
@@ -365,7 +355,7 @@ class TestTheWindowsEntryPoint:
         calls: list[list[str]] = []
         monkeypatch.setattr(undo, "main", lambda argv: calls.append(argv) or 0)
         monkeypatch.delenv("CONFIG_DIR", raising=False)
-        entry = _entry_point()
+        entry = entry_point()
         argv = ["--config-dir", str(node_dir), "--plex-config-dir", str(plex_dir), "--undo-loudness", "--dry-run"]
         assert entry.main(argv) == 0
         assert calls == [
@@ -392,7 +382,7 @@ class TestTheWindowsEntryPoint:
         calls: list[list[str]] = []
         monkeypatch.setattr(undo, "main", lambda argv: calls.append(argv) or 0)
         monkeypatch.delenv("CONFIG_DIR", raising=False)
-        code = _entry_point().main(["--config-dir", str(node_dir), "--undo-loudness", *extra])
+        code = entry_point().main(["--config-dir", str(node_dir), "--undo-loudness", *extra])
         return code, calls
 
     def test_undo_loudness_finds_the_database_its_record_names(self, tmp_path, monkeypatch):
@@ -416,7 +406,7 @@ class TestTheWindowsEntryPoint:
 
     def test_undo_loudness_without_a_record_says_so(self, tmp_path, capsys, monkeypatch):
         monkeypatch.delenv("CONFIG_DIR", raising=False)
-        entry = _entry_point()
+        entry = entry_point()
         argv = ["--config-dir", str(tmp_path / "node"), "--plex-config-dir", str(tmp_path), "--undo-loudness"]
         assert entry.main(argv) == 1
         assert "No loudness undo record" in capsys.readouterr().err
@@ -426,7 +416,7 @@ def test_the_windows_node_serves_with_as_many_threads_as_any_node():
     # With 4, an app's workers queued their requests, and the node's health check behind them.
     from media_preview_generator.nodes.server import wsgi
 
-    assert _entry_point().THREADS == wsgi.DEFAULT_THREADS
+    assert entry_point().THREADS == wsgi.DEFAULT_THREADS
 
 
 class TestTheInstaller:

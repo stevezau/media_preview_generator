@@ -137,6 +137,7 @@ def self_test() -> int:
     Returns:
         0 when everything loads.
     """
+    import importlib
     import io
 
     from PIL import Image
@@ -144,6 +145,9 @@ def self_test() -> int:
     from media_preview_generator.loudness import undo  # noqa: F401
     from media_preview_generator.markers.publishers import plex_chapters, plex_db  # noqa: F401
     from media_preview_generator.nodes.server import app  # noqa: F401
+
+    # The role itself, with voice activity: create_node_app imports it only when it mounts it.
+    importlib.import_module("media_preview_generator.nodes.server.plex_db")
 
     buf = io.BytesIO()
     Image.new("RGB", (2, 2)).save(buf, format="JPEG")
