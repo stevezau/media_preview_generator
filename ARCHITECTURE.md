@@ -85,6 +85,7 @@ Inside `media_preview_generator/`:
 - Small shared modules, kept free of app imports where a Plex database node loads them: `bounded_process.py` (run a
   child process without waiting on it without limit), `ffmpeg_text.py` (reading FFmpeg's stderr),
   `display_rotation.py`, `media_length.py` (when a file is cut short), `rating_key.py`, `time_of_day.py`,
+  `freeze.py` (stops a running subprocess while processing is paused),
   `setting_values.py` (read a hand-edited setting as its type), `sqlite_maintenance.py`.
 
 ## Key design decisions

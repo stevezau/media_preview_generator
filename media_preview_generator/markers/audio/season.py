@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 import numpy as np
 from loguru import logger
 
+from ...freeze import Freeze
 from ...plex_client import VIDEO_EXTENSIONS
 from ...shutdown import is_shutting_down
 from ..carry_over import is_carried_over
@@ -74,7 +75,6 @@ from ..decide import (
     vouched_opening_ends_ms,
 )
 from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names, season_folder_number
-from ..freeze import Freeze
 from ..fs import disk_identity
 from ..missing import adopt_moved, library_folders
 from ..models import (

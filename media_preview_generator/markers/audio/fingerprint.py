@@ -24,8 +24,8 @@ import numpy as np
 from loguru import logger
 
 from ...config import JELLYFIN_FFMPEG_PATH
+from ...freeze import Freeze
 from ...utils import dies_with_caller, setpriv_could_not_start
-from ..freeze import Freeze
 from ..fs import gone_from_disk
 from ..locks import KeyedLocks
 from ..missing import sweep_missing_files

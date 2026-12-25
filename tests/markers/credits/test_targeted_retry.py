@@ -8,9 +8,9 @@ from unittest.mock import Mock
 
 import pytest
 
+from media_preview_generator.freeze import Freeze
 from media_preview_generator.markers.credits import detector, frames
 from media_preview_generator.markers.credits.textdet_helper import TextDetShuttingDownError, TextDetUnavailableError
-from media_preview_generator.markers.freeze import Freeze
 from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers.pipeline import DetectorAnswer
 from media_preview_generator.markers.store import MarkerStore

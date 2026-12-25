@@ -1366,7 +1366,7 @@ class TestCancelAndPause:
         assert controls == ["pause", "resume"]
 
     def test_time_paused_on_the_node_counts_on_a_shared_freeze(self, media):
-        from media_preview_generator.markers.freeze import Freeze
+        from media_preview_generator.freeze import Freeze
 
         paused = {"now": True}
         polls = {"n": 0}

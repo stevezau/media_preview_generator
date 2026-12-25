@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.freeze import Freeze
 from media_preview_generator.markers.credits import detector, frames, rule_j
 from media_preview_generator.markers.credits.textdet_helper import (
     TextDetCancelledError,
@@ -19,7 +20,6 @@ from media_preview_generator.markers.credits.textdet_helper import (
     TextDetUnavailableError,
 )
 from media_preview_generator.markers.decide import chapter_hint, chapter_over_story
-from media_preview_generator.markers.freeze import Freeze
 from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers.pipeline import DetectorAnswer, DetectorUnavailableError
 from media_preview_generator.markers.probe import MediaProbe, ProbeStalledError, ProbeTimeoutError

@@ -23,6 +23,7 @@ import pytest
 from pymediainfo import MediaInfo
 
 from media_preview_generator import utils
+from media_preview_generator.freeze import Freeze
 from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.credits.frames import (
     DecodeCancelledError,
@@ -32,7 +33,6 @@ from media_preview_generator.markers.credits.frames import (
     GpuReadNothingError,
     KeyframeThinning,
 )
-from media_preview_generator.markers.freeze import Freeze
 from media_preview_generator.markers.probe import (
     MediaProbe,
     ProbeError,
@@ -1714,7 +1714,7 @@ class TestAFirstFrameTheGpuDecodedWrong:
 @pytest.fixture
 def group_signals(monkeypatch):
     """The signals sent to a process group by the pause, still sent."""
-    from media_preview_generator.markers import freeze
+    from media_preview_generator import freeze
 
     sent: list[tuple[int, int]] = []
     real = os.killpg
@@ -1731,7 +1731,7 @@ def group_signals(monkeypatch):
 @pytest.fixture
 def held_time(monkeypatch):
     """Moves the freeze's monotonic clock on by the seconds asked for, as a long pause would."""
-    from media_preview_generator.markers import freeze
+    from media_preview_generator import freeze
 
     moved = [0.0]
     monkeypatch.setattr(

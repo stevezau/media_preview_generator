@@ -13,8 +13,8 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
+from media_preview_generator.freeze import Freeze
 from media_preview_generator.markers import probe as probe_module
-from media_preview_generator.markers.freeze import Freeze
 from media_preview_generator.markers.probe import MediaProbe, ProbeError, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.voice import analyze, detector, helper
 

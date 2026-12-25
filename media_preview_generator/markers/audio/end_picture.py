@@ -31,8 +31,8 @@ from typing import Any
 import numpy as np
 from loguru import logger
 
+from ...freeze import Freeze
 from ..credits import frames
-from ..freeze import Freeze
 from ..probe import ProbeError, ProbeStalledError, StreamStarts, ffprobe_path_for, stream_starts
 from ..progress import WorkerProgress
 from . import gpu_decode

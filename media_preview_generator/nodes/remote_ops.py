@@ -385,8 +385,8 @@ def compute_fingerprint(
     """
     import time
 
+    from ..freeze import Freeze
     from ..markers.audio import fingerprint
-    from ..markers.freeze import Freeze
 
     name = os.path.basename(path)
     clock = Freeze.of(pause_check).clock if pause_check is not None else time.monotonic
