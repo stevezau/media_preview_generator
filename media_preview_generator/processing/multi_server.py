@@ -1959,9 +1959,13 @@ def _process_canonical_path_previews(
             phase_callback(text)
 
     # A retry of a preview that waits to be registered: another file's unanswered request mustn't cost it this attempt.
-    for server, _adapter, _hint in publishers:
+    for server, _adapter, hint in publishers:
         if server.id in waiting_servers:
             server.forget_silence()
+            # On its first refresh of a file replaced under the same name, Jellyfin drops the item's trickplay. Have
+            # that happen before the tiles are looked for, or it takes away what is registered below.
+            if item_id := resolve_item_id(server, hint):
+                server.refresh_if_file_changed(item_id, canonical_path)
 
     # Servers whose preview an earlier version made, when this job redoes older previews. Only these are rewritten:
     # another server's current preview (and its ``.meta``) stays as it is.

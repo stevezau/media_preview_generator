@@ -8,6 +8,7 @@ Covers Plex, Emby and Jellyfin with and without an item id, on both the publish 
 
 from __future__ import annotations
 
+import shutil
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
@@ -727,6 +728,7 @@ class _FakeJellyfin:
         self.broken: set[str] = set()
         self.sent: list[str] = []
         self.registered: list[str] = []
+        self.on_refresh = lambda: None
 
     def request(self, method: str, path: str, **kwargs) -> MagicMock:
         self.sent.append(path)
@@ -735,6 +737,8 @@ class _FakeJellyfin:
             raise requests.ConnectionError("refused")
         if path in self.slow or wanted in self.slow:
             raise requests.Timeout("slow")
+        if "RefreshIfChanged" in path:
+            self.on_refresh()
         response = MagicMock(status_code=503 if self.state == "starting" else 500 if path in self.broken else 200)
         response.json.return_value = {"ok": True, "version": "1", "itemId": f"id-{Path(wanted).stem}"}
         if response.status_code >= 500:
@@ -797,6 +801,7 @@ class TestWaitingForJellyfinToRegister:
             return row
 
         run.server = registry.get("jelly-1")
+        run.folder = tmp_path
         return run
 
     @pytest.mark.parametrize("state", ["down", "starting"])
@@ -893,6 +898,25 @@ class TestWaitingForJellyfinToRegister:
             "jelly-a": PublisherStatus.SKIPPED_OUTPUT_EXISTS,
             "jelly-b": PublisherStatus.SKIPPED_OUTPUT_EXISTS,
         }
+
+    def test_tiles_jellyfin_drops_for_a_replaced_file_are_made_again_before_they_are_registered(self, library):
+        """On its first refresh of a file replaced under the same name, Jellyfin deletes the item's trickplay."""
+        jellyfin = _FakeJellyfin()
+        jellyfin.state = "down"
+        with jellyfin.answering():
+            library("a", item_id_by_server={"jelly-1": "id-a"})
+            jellyfin.state = "up"
+            library.server.forget_silence()
+            tiles = library.folder / "a.trickplay"
+            jellyfin.on_refresh = lambda: shutil.rmtree(tiles, ignore_errors=True)
+            row = library("a", waiting=True, item_id_by_server={"jelly-1": "id-a"})
+
+        assert row.status is PublisherStatus.PUBLISHED
+        assert [path for path in jellyfin.sent if "RefreshIfChanged" in path or "/Trickplay/" in path][-2:] == [
+            "/MediaPreviewBridge/RefreshIfChanged/id-a",
+            "/MediaPreviewBridge/Trickplay/id-a",
+        ]
+        assert any(tiles.rglob("*.jpg"))
 
     def test_a_server_error_from_the_plugin_isnt_reported_as_no_answer(self, library):
         jellyfin = _FakeJellyfin()
