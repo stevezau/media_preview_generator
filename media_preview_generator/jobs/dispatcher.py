@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast, overload
 from loguru import logger
 
 from ..config import Config
-from ..job_kinds import JOB_KIND_PREVIEWS, ItemOutcome, KindHandlers, normalize_outcome, outcome_value
+from ..job_kinds import JOB_KIND_PREVIEWS, ItemOutcome, KindHandlers, normalize_outcome
 from ..nodes.executor import REQUEUE_NODE_NOT_STARTED, REQUEUE_NODE_UNAVAILABLE, NodeRequeue
 from ..processing.generator import CodecNotSupportedError, ProcessingResult
 from ..web.jobs import PRIORITY_NORMAL
@@ -582,7 +582,7 @@ class JobTracker:
             logger.warning("Could not save the per-server results of job {}: {}", self.job_id, exc)
 
     def _publish_file_result(
-        self, path: str, outcome: ProcessingResult, reason: str, worker_name: str, rows: list[dict]
+        self, path: str, outcome: ProcessingResult | str, reason: str, worker_name: str, rows: list[dict]
     ) -> None:
         """Save a checked file's per-server totals and its Files-panel row. Never raises.
 
@@ -690,7 +690,7 @@ class JobTracker:
                 )
             self._publish_file_result(
                 item.canonical_path,
-                cast(ProcessingResult, outcome_value(valid.outcome_key)),
+                valid.outcome_key,
                 valid.message,
                 label,
                 rows,

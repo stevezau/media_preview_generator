@@ -91,7 +91,7 @@ def test_terminal_check_outcome_never_uses_a_worker():
     assert tracker.outcome_counts == {"markers_published": 1, "markers_none": 0, "failed": 0}
     assert tracker.successful == 1
     args, kwargs = notify.call_args
-    assert args[0] == "/m/a.mkv" and args[1].value == "markers_published" and args[2] == "ok"
+    assert args[0] == "/m/a.mkv" and args[1] == "markers_published" and args[2] == "ok"
     assert args[3] == "Lookup" and kwargs["servers"] == [_row()]
     assert tracker.publishers_aggregate["s1"]["counts"] == {"markers_written": 1}
     dispatcher.shutdown()
@@ -219,7 +219,7 @@ def test_malformed_check_outcome_counts_as_failed_and_job_completes(bad):
     process.assert_not_called()
     assert tracker.outcome_counts == {"markers_published": 0, "markers_none": 0, "failed": 1}
     assert tracker.failed == 1 and tracker.successful == 0
-    assert notify.call_args.args[1].value == "failed"
+    assert notify.call_args.args[1] == "failed"
     dispatcher.shutdown()
 
 
@@ -314,7 +314,7 @@ def test_worker_outcome_with_unknown_key_counts_as_failed():
     assert w.failed == 1 and w.completed == 0
     delta = w.last_task_outcome_delta()
     assert delta["failed"] == 1 and delta.get("mystery", 0) == 0
-    assert notify.call_args.args[1].value == "failed"
+    assert notify.call_args.args[1] == "failed"
 
 
 @pytest.mark.parametrize("kind", ["intro_credits", "previews"])
@@ -667,7 +667,7 @@ def test_custom_item_cancel_and_fallback_failures_count_once_as_failed(
     assert w.failed == 1 and w.completed == 0
     assert w.last_task_outcome_delta()["failed"] == 1
     assert notify.call_count == 1
-    assert notify.call_args.args[1].value == "failed"
+    assert notify.call_args.args[1] == "failed"
     assert notify.call_args.args[2] == expected_message
     if cancel_requested:
         assert w.fallback_active is False

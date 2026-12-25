@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Optional, cast
 from loguru import logger
 
 from ..config import Config
-from ..job_kinds import CPU_ONLY_KINDS, ItemOutcome, normalize_outcome, outcome_value
+from ..job_kinds import CPU_ONLY_KINDS, ItemOutcome, normalize_outcome
 from ..markers.credits.textdet_helper import (
     CREDITS_KEPT_ON_CPU_PREFIX,
     CREDITS_ON_CPU_PREFIX,
@@ -672,7 +672,7 @@ class Worker:
                 except Exception as persist_exc:
                     logger.warning(
                         "Failed to persist {} result for {}: {}: {}",
-                        outcome.value if hasattr(outcome, "value") else outcome,
+                        outcome.value,
                         item.canonical_path,
                         type(persist_exc).__name__,
                         persist_exc,
@@ -1102,7 +1102,7 @@ class Worker:
             try:
                 _notify_file_result(
                     item.canonical_path,
-                    cast(ProcessingResult, outcome_value(outcome.outcome_key)),
+                    outcome.outcome_key,
                     outcome.message,
                     self.display_name,
                     servers=rows,

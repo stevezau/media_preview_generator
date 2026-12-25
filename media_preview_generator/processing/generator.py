@@ -553,12 +553,14 @@ def set_file_result_callback(callback, *, job_id: str | None = None) -> None:
 
 def _notify_file_result(
     file_path: str,
-    outcome: "ProcessingResult",
+    outcome: "ProcessingResult | str",
     reason: str = "",
     worker: str = "",
     servers: list[dict] | None = None,
 ) -> None:
     """Invoke the per-job file-result callback for the active scope.
+
+    ``outcome`` is a preview's :class:`ProcessingResult`, or another job kind's own outcome key.
 
     Looks up the callback for the thread's current ``failure_scope`` job.
     Scope-less calls (unit tests exercising ``_notify_file_result``
@@ -576,7 +578,8 @@ def _notify_file_result(
     dict shape Worker._capture_publishers builds — keys: server_id,
     server_name, server_type, status, message, adapter_name, frame_source.
     """
-    if outcome.value == ProcessingResult.FAILED.value and is_shutting_down():
+    key_of_outcome = outcome.value if isinstance(outcome, ProcessingResult) else outcome
+    if key_of_outcome == ProcessingResult.FAILED.value and is_shutting_down():
         # FFmpeg dies with the app on a stop; the file is redone when the job is revived on the next start.
         logger.info("Not recording {} as failed: the app is shutting down", file_path)
         return
@@ -585,7 +588,7 @@ def _notify_file_result(
         cb = _file_result_callbacks.get(key)
     if cb is not None:
         try:
-            cb(file_path, outcome.value, reason, worker, servers or [])
+            cb(file_path, key_of_outcome, reason, worker, servers or [])
         except Exception as exc:
             with _file_result_callback_lock:
                 first_of_the_job = key not in _file_result_warned_jobs
