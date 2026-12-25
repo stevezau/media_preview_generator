@@ -1,6 +1,7 @@
 """Intro & Credits job runner: file selection, the job thread, delegation from the preview runner and restarts."""
 
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -1175,18 +1176,12 @@ class TestRun:
         env.dispatcher.submit_items.assert_not_called()
         env.jm.merge_job_config.assert_called_once_with("j1", {}, remove=(reconcile.LISTING_CONFIG_KEY,))
 
-    def test_a_revived_check_servers_job_whose_listing_is_unusable_lists_again_and_says_so(self, env):
-        from loguru import logger
-
+    def test_a_revived_check_servers_job_whose_listing_is_unusable_lists_again_and_says_so(self, env, loguru_caplog):
         from media_preview_generator.markers import reconcile
 
         env.job.config = {"reconcile": True, "source": "reconcile", reconcile.LISTING_CONFIG_KEY: {"files": "?"}}
-        lines: list[str] = []
-        handler = logger.add(lambda m: lines.append(m), level="WARNING", format="{message}")
-        try:
-            self._run([_item("/m/b.mkv")])
-        finally:
-            logger.remove(handler)
+        self._run([_item("/m/b.mkv")])
+        lines = [r.getMessage() for r in loguru_caplog.records if r.levelno >= logging.WARNING]
         assert self.listing.called
         assert env.dispatcher.submit_items.call_args.kwargs["items"] == [_item("/m/b.mkv")]
         assert any("couldn't read the files" in line.lower() and "listing them again" in line for line in lines)

@@ -492,7 +492,7 @@ class TestStdlibLogging:
     def test_a_sink_that_hands_records_back_to_logging_writes_each_line_once(
         self, start, stdlib_logger, capfd, started_in, enqueue
     ):
-        # The tests' caplog bridge (tests/markers/conftest.py loguru_caplog) is such a sink: every loguru record goes
+        # The tests' caplog bridge (tests/conftest.py loguru_caplog) is such a sink: every loguru record goes
         # back into stdlib logging, where the root handler must not hand it to loguru again.
         from loguru import logger
 
