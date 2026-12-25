@@ -50,6 +50,8 @@ from .models import (
 )
 from .outcomes import is_kept_own
 
+# Every bump keeps a copy of the file first (``_backup_before_migrating``), and keeps every row and column a ``:dev``
+# user still needs: earlier versions are never folded away just because no release wrote them.
 SCHEMA_VERSION = 4
 # The lookup key of the version row that marks a file whose stored length was measured again.
 DURATION_REMEASURED = "duration-remeasured"
