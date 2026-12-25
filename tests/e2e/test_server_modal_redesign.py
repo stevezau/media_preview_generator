@@ -809,6 +809,39 @@ class TestEditModalShowsWhatIsTrue:
         expect(plan).to_contain_text("urgent")
         expect(plan).not_to_contain_text("skipme")
 
+    def test_fix_all_never_applies_a_check_that_only_offers_the_opposite_action(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(authed_page, _readiness_of(_row("a", actions={"disable": {"action": "uninstall_plugin"}})))
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+
+        row = authed_page.locator("#editReadinessBody .rd-row")
+        expect(row).to_contain_text("Disable (override)")
+        expect(row).not_to_contain_text("Apply recommended")
+        expect(authed_page.locator("#editReadinessFixControls")).to_be_hidden()
+
+    def test_the_fix_plan_reads_cancel_again_after_an_earlier_apply(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(authed_page, _readiness_of(_row("a")))
+        authed_page.route("**/health-check/apply", lambda route: _fulfill_json(route, {"ok": False, "error": "nope"}))
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+        cancel = authed_page.locator("#readinessFixPlanCancelBtn")
+
+        watch_modal_shown(authed_page, "readinessFixPlanModal")
+        authed_page.locator("#editReadinessFixAllBtn").click()
+        expect_modal_shown(authed_page, "readinessFixPlanModal")
+        authed_page.locator("#readinessFixPlanApplyBtn").click()
+        expect(cancel).to_have_text("Close")
+        cancel.click()
+        expect(authed_page.locator("#readinessFixPlanModal")).to_be_hidden()
+        authed_page.locator("#editReadinessFixAllBtn").click()
+
+        expect(cancel).to_have_text("Cancel")
+        expect(cancel).to_be_enabled()
+
     def test_a_dismissed_check_is_listed_under_its_own_heading(self, authed_page: Page, app_url: str) -> None:
         _mock_api(authed_page, [_server("emby")])
         _answer_readiness(authed_page, _readiness_of(_row("skipme", dismissed=True), _row("fine", ok=True)))
@@ -972,6 +1005,55 @@ class TestEditModalShowsWhatIsTrue:
 
         expect(authed_page.locator("#plexWebhookPublicUrl")).to_have_value("http://plex-b")
         expect(authed_page.locator("#plexWebhookStatusBadge")).to_have_text("Not registered")
+
+    def test_a_failed_webhook_registration_keeps_its_reason_after_the_status_reload(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("plex")])
+        authed_page.route(
+            "**/api/settings/plex_webhook/register",
+            lambda route: _fulfill_json(route, {"error": "Plex refused the address"}, status=502),
+        )
+        _open_edit(authed_page, app_url, "plex-1")
+        _tab(authed_page, "automation")
+        expect(authed_page.locator("#plexWebhookStatusBadge")).to_have_text("Not registered")
+
+        with authed_page.expect_response("**/api/settings/plex_webhook/status*"):
+            authed_page.locator("#plexWebhookRegisterBtn").click()
+        settle(authed_page)
+
+        expect(authed_page.locator("#plexWebhookError")).to_have_text("Plex refused the address")
+
+    def test_scan_all_now_counts_and_runs_only_the_schedules_that_are_on(self, authed_page: Page, app_url: str) -> None:
+        _mock_api(authed_page, [_server("plex")])
+        schedules = [
+            {
+                "id": schedule_id,
+                "name": schedule_id,
+                "enabled": enabled,
+                "server_id": "plex-1",
+                "config": {"job_type": "recently_added", "lookback_hours": 24},
+                "trigger_type": "interval",
+                "trigger_value": "60",
+            }
+            for schedule_id, enabled in (("on", True), ("off", False))
+        ]
+        authed_page.route("**/api/schedules", lambda route: _fulfill_json(route, {"schedules": schedules}))
+        ran: list[str] = []
+
+        def run(route: Route) -> None:
+            ran.append(route.request.url.split("/schedules/")[1])
+            _fulfill_json(route, {"success": True})
+
+        authed_page.route("**/api/schedules/*/run", run)
+        _open_edit(authed_page, app_url, "plex-1")
+        _tab(authed_page, "automation")
+        expect(authed_page.locator("#recentlyAddedStatusBadge")).to_have_text("1 schedule active")
+
+        authed_page.locator("#recentlyAddedScanNowBtn").click()
+
+        expect(authed_page.locator("#recentlyAddedScanResult")).to_contain_text("Started 1 scan.")
+        assert ran == ["on/run"]
 
 
 class TestAddFlow:
