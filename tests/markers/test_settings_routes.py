@@ -86,13 +86,11 @@ def test_settings_post_partial_markers_block_keeps_everything_it_doesnt_name(cli
     assert _post_markers(client, {"detect": {"recap": False}}) == {**STORED_GLOBAL, "detect": no_recap}
 
 
-@pytest.mark.parametrize("posted", ["high", "medium", "sometimes"])
-def test_a_posted_or_stored_publish_when_is_dropped_on_save(client, posted):
-    # The High/Medium choice was removed: an older client's value is ignored and an older settings.json's
-    # is dropped by the next save, with everything else kept.
-    stored = _post_markers(client, {"publish_when": posted}, stored={**STORED_GLOBAL, "publish_when": "high"})
-    assert stored == STORED_GLOBAL
-    assert "publish_when" not in client.get("/api/settings").get_json()["markers"]
+def test_the_retired_publish_when_and_respect_locks_are_dropped_on_save(client):
+    retired = {"publish_when": "high", "respect_locks": False}
+    stored = _post_markers(client, {**retired, "detect": {"recap": False}}, stored={**STORED_GLOBAL, **retired})
+    assert stored == {**STORED_GLOBAL, "detect": {**STORED_GLOBAL["detect"], "recap": False}}
+    assert not retired.keys() & client.get("/api/settings").get_json()["markers"].keys()
 
 
 def test_settings_post_partial_detect_keeps_the_other_types(client):
@@ -585,17 +583,6 @@ def test_settings_post_bad_credits_window_is_refused_and_nothing_is_saved(client
     assert resp.status_code == 400
     assert message in resp.get_json()["error"]
     assert get_settings_manager().get("markers") == STORED_GLOBAL
-
-
-def test_a_stored_markers_block_with_respect_locks_still_loads_and_saves_without_it(client):
-    import copy
-
-    get_settings_manager().set("markers", {**copy.deepcopy(STORED_GLOBAL), "respect_locks": False})
-    assert client.get("/api/settings").status_code == 200
-    resp = client.post("/api/settings", json={"markers": {"detect": {"recap": False}, "respect_locks": True}})
-    assert resp.status_code == 200
-    stored = get_settings_manager().get("markers")
-    assert "respect_locks" not in stored and stored["detect"]["recap"] is False
 
 
 def test_settings_post_partial_block_over_a_bad_stored_window_keeps_the_sources_beside_it(client):
