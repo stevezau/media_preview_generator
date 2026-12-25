@@ -179,9 +179,16 @@ class TestInfo:
             ],
         )
 
-        response = make_app().test_client().get("/v1/info", headers=HEADERS)
+        client = make_app().test_client()
 
-        body = response.get_json()
+        # FFmpeg's version and each GPU's Vulkan check are read in the background and left out until they are.
+        def complete_answer() -> dict | None:
+            body = client.get("/v1/info", headers=HEADERS).get_json()
+            worker = body["worker"]
+            return body if "ffmpeg" in worker and all("vulkan" in gpu for gpu in worker["gpus"]) else None
+
+        body = wait_for(complete_answer, what="the node's background checks")
+
         json.dumps(body)
         assert body["platform"]["python"] and body["platform"]["os"] and "arch" in body["platform"]
         worker = body["worker"]
