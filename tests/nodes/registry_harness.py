@@ -33,6 +33,16 @@ def _rescan_answer(*gpus):
     return {"ok": True, "worker": {"gpus": list(gpus), "gpu_error": None}}
 
 
+def check_now(registry: reg.NodeRegistry, node_id: str = "n1") -> reg.NodeView | None:
+    """``request_check``'s check, run here and now: it waits for one already running, then asks the node again."""
+    view = registry.view(node_id)
+    if view is None or not registry._nodes[node_id].record.get("enabled", True):
+        return view
+    registry._nodes[node_id].access_wanted = True
+    registry._run_check(node_id)
+    return registry.view(node_id)
+
+
 class FakeClient:
     """Answers ``info`` / ``rescan_gpus`` from scripted queues; an exception instance in a queue is raised."""
 

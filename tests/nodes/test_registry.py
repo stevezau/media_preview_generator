@@ -39,6 +39,7 @@ from tests.nodes.registry_harness import (
     _info,
     _record,
     _rescan_answer,
+    check_now,
 )
 
 from .node_http import direct_session, serve_app, stub_node_host
@@ -70,7 +71,7 @@ def _stub_settings(monkeypatch, servers: list[dict]) -> None:
 
 def _access_problem(h: Harness) -> None:
     """Pause the ready node's media access: three different files it couldn't see."""
-    h.registry.check_now("n1")
+    check_now(h.registry, "n1")
     for path in ("/data/a.mkv", "/data/b.mkv", "/data/c.mkv"):
         h.registry.report_not_visible("n1", path, "missing")
     assert h.registry.view("n1").state == reg.STATE_ACCESS_PROBLEM
@@ -78,7 +79,7 @@ def _access_problem(h: Harness) -> None:
 
 def _ready_with_gpu(h: Harness) -> None:
     h.client().default_info = _info(gpus=[GPU_OK])
-    h.registry.check_now("n1")
+    check_now(h.registry, "n1")
 
 
 def _gpu_lost(h: Harness) -> None:
@@ -97,7 +98,7 @@ class TestStates:
 
     def test_a_node_that_answers_with_the_apps_version_is_ready(self, h):
         h.client().default_info = _info(gpus=[GPU_OK])
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_READY and view.reason == ""
         assert (view.version, view.roles, view.cpu_cores, view.legacy) == (APP_VERSION, (ROLE_WORKER,), 8, False)
         assert view.gpus == ({"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok"},)
@@ -109,7 +110,7 @@ class TestStates:
     def test_three_failed_attempts_make_it_offline(self, h):
         client = h.client()
         client.infos = [NodeUnreachableError("x")] * 3
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert client.info_calls == 3
         assert view.state == reg.STATE_OFFLINE and view.reason.startswith("Nothing answered at this address.")
         assert "http://" not in view.reason
@@ -118,7 +119,7 @@ class TestStates:
     def test_a_node_that_takes_connections_but_never_answers_says_so(self, h):
         client = h.client()
         client.infos = [NodeTimeoutError("x")] * 3
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_OFFLINE
         assert view.reason.startswith("nuc accepts connections but doesn't answer.")
 
@@ -135,15 +136,15 @@ class TestStates:
         # It always read "didn't answer. Check that it is running": the card never told a node behind a private
         # certificate authority to set REQUESTS_CA_BUNDLE, though Add node did.
         h.client().default_info = NodeUnreachableError("http://nuc:9494 didn't answer", reason=reason)
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert (view.state, view.cause) == (reg.STATE_OFFLINE, reg.OFFLINE_UNREACHABLE)
         assert hint in view.reason, view.reason
 
     def test_a_name_that_stops_resolving_after_the_node_was_ready_says_it_may_be_stopped(self, h):
         # On a shared Docker network a stopped container's name stops resolving, which read as a typo in the name.
-        assert h.registry.check_now("n1").state == reg.STATE_READY
+        assert check_now(h.registry, "n1").state == reg.STATE_READY
         h.client().default_info = NodeUnreachableError("http://nuc:9494 can't be found", reason=UNREACHABLE_DNS)
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_OFFLINE
         assert view.reason.startswith("Can't find nuc.") and "may be stopped or renamed" in view.reason, view.reason
 
@@ -151,7 +152,7 @@ class TestStates:
         # The node's server never answers a TLS handshake: every attempt times out, which read "stuck: restart it".
         h.change(url="https://nuc:9494")
         h.client().default_info = NodeTimeoutError("https://nuc:9494 didn't answer in time", reason=UNREACHABLE_TIMEOUT)
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert (view.state, view.cause) == (reg.STATE_OFFLINE, reg.OFFLINE_UNREACHABLE)
         assert "use http://" in view.reason and "restart" not in view.reason, view.reason
 
@@ -160,7 +161,7 @@ class TestStates:
         # The check used to end at the exception and leave the node's state alone: a ready node stayed ready, and
         # kept getting work, whatever it answered now.
         client = h.client()
-        assert h.registry.check_now("n1").state == reg.STATE_READY
+        assert check_now(h.registry, "n1").state == reg.STATE_READY
         if where == "info":
             client.default_info = RecursionError("maximum recursion depth exceeded")
         else:
@@ -171,7 +172,7 @@ class TestStates:
 
             h.registry._legacy_ping = ping
 
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
 
         assert view.state == reg.STATE_OFFLINE and view.reason.startswith(
             "nuc answered in a way this app couldn't read"
@@ -181,7 +182,7 @@ class TestStates:
     def test_one_failed_attempt_is_not_offline(self, h):
         client = h.client()
         client.infos = [NodeUnreachableError("x")]
-        assert h.registry.check_now("n1").state == reg.STATE_READY
+        assert check_now(h.registry, "n1").state == reg.STATE_READY
         assert client.info_calls == 2
 
     def test_offline_checks_back_off_to_five_minutes(self, h):
@@ -189,18 +190,18 @@ class TestStates:
         client.default_info = NodeUnreachableError("down")
         delays = []
         for _ in range(5):
-            h.registry.check_now("n1")
+            check_now(h.registry, "n1")
             delays.append(h.registry._nodes["n1"].next_check - h.clock.now)
         assert delays == [30.0, 60.0, 120.0, 300.0, 300.0]
         client.default_info = _info()
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.registry._nodes["n1"].next_check - h.clock.now == reg.HEALTH_INTERVAL_S
 
     def test_an_offline_node_a_job_waits_for_is_checked_soon_not_after_its_back_off(self, h):
         """Back after a few misses, a node read "offline" for up to five minutes while its job kept waiting."""
         h.client().default_info = NodeUnreachableError("down")
         for _ in range(4):
-            h.registry.check_now("n1")
+            check_now(h.registry, "n1")
         assert h.registry._nodes["n1"].next_check - h.clock.now == 300.0
 
         h.registry.work_waiting(["n1", "gone"])
@@ -209,26 +210,26 @@ class TestStates:
 
     def test_a_job_waiting_never_delays_a_check_or_hurries_a_node_that_is_up(self, h):
         h.client().default_info = NodeUnreachableError("down")
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         h.registry._nodes["n1"].next_check = h.clock.now + 5.0
         h.registry.work_waiting(["n1"])
         assert h.registry._nodes["n1"].next_check - h.clock.now == 5.0
 
         h.client().default_info = _info()
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         h.registry.work_waiting(["n1"])
         assert h.registry._nodes["n1"].next_check - h.clock.now == reg.HEALTH_INTERVAL_S
 
     def test_a_refused_key_is_key_refused_after_one_attempt(self, h):
         client = h.client()
         client.default_info = NodeAuthError("no")
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_KEY_REFUSED and client.info_calls == 1
         assert h.registry.capacity("n1").reason == "key refused"
 
     def test_a_worker_on_another_version_needs_an_update(self, h):
         h.client().default_info = _info(version="9.9.8")
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_UPDATE_NEEDED
         assert "9.9.8" in view.reason and APP_VERSION in view.reason
         assert view.reason.endswith(f"Update the node to {APP_VERSION}.")
@@ -238,7 +239,7 @@ class TestStates:
     def test_a_worker_newer_than_this_app_says_to_update_this_app(self, h, version):
         # "Update the node to 9.9.9" sent the user to downgrade a node that was already ahead.
         h.client().default_info = _info(version=version)
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_UPDATE_NEEDED
         assert (
             view.reason == f"nuc runs version {version} and this app runs {APP_VERSION}. Update this app to {version}."
@@ -258,7 +259,7 @@ class TestStates:
     def test_a_dev_build_on_either_side_is_never_told_to_go_back(self, h, app_version, node_version, update):
         h.registry._app_version = lambda: app_version
         h.client().default_info = _info(version=node_version)
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_UPDATE_NEEDED
         assert view.reason.endswith(update), view.reason
 
@@ -269,7 +270,7 @@ class TestStates:
         info["node"]["build"] = "b" * 40
         h.client().default_info = info
 
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
 
         assert view.state == reg.STATE_UPDATE_NEEDED
         assert "bbbbbbb" in view.reason and "aaaaaaa" in view.reason
@@ -292,7 +293,7 @@ class TestStates:
         info["node"]["build"] = node_build
         h.client().default_info = info
 
-        assert h.registry.check_now("n1").state == reg.STATE_READY
+        assert check_now(h.registry, "n1").state == reg.STATE_READY
 
     def test_a_short_commit_of_another_build_needs_an_update(self, h):
         h.app_build = "abc1234" + "0" * 33
@@ -300,7 +301,7 @@ class TestStates:
         info["node"]["build"] = "abc1235"
         h.client().default_info = info
 
-        assert h.registry.check_now("n1").state == reg.STATE_UPDATE_NEEDED
+        assert check_now(h.registry, "n1").state == reg.STATE_UPDATE_NEEDED
 
     def test_a_plex_database_only_node_on_another_build_stays_ready(self, h):
         h.app_build = "a" * 40
@@ -308,11 +309,11 @@ class TestStates:
         info["node"]["build"] = "b" * 40
         h.client().default_info = info
 
-        assert h.registry.check_now("n1").state == reg.STATE_READY
+        assert check_now(h.registry, "n1").state == reg.STATE_READY
 
     def test_a_plex_database_only_node_needs_no_version_match(self, h):
         h.client().default_info = _info(version="1.0.0", roles=(ROLE_PLEX_DB,))
-        assert h.registry.check_now("n1").state == reg.STATE_READY
+        assert check_now(h.registry, "n1").state == reg.STATE_READY
         assert h.registry.capacity("n1") == reg.NodeCapacity(False, False, "node doesn't run workers")
 
     @pytest.mark.parametrize(
@@ -324,17 +325,17 @@ class TestStates:
         """Its package version is the app release it was built from (0.0.0.dev0 locally); the docs, the minimum and
         Servers -> Connection all speak of the Plex database role's version."""
         h.client().default_info = _info(roles=roles, agent={"version": "1.2.0"})
-        assert h.registry.check_now("n1").version == shown
+        assert check_now(h.registry, "n1").version == shown
 
     def test_a_plex_database_role_older_than_the_agent_minimum_needs_an_update(self, h):
         h.client().default_info = _info(roles=(ROLE_PLEX_DB,), agent={"version": "0.1.0"})
-        assert h.registry.check_now("n1").state == reg.STATE_UPDATE_NEEDED
+        assert check_now(h.registry, "n1").state == reg.STATE_UPDATE_NEEDED
 
     def test_a_reinstalled_node_with_a_new_id_stays_ready_and_its_new_id_is_recorded(self, h):
         # The saved key at the saved address is what makes it this node: a recreated container's new id is no refusal.
         h.change(node_uid="uid-original")
         h.client().default_info = _info(uid="uid-reinstalled")
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_READY and view.reason == ""
         assert h.registry.capacity("n1") == reg.NodeCapacity(True, True, "")
         assert h.uids == [("n1", "uid-reinstalled")]
@@ -342,14 +343,14 @@ class TestStates:
     def test_the_id_on_record_is_not_written_again(self, h):
         h.change(node_uid="uid-1")
         h.client().default_info = _info(uid="uid-1")
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.uids == []
 
     def test_a_worker_node_without_ffmpeg_is_not_ready_and_gets_no_work(self, h):
         info = _info()
         info["worker"]["ffmpeg"] = {"path": None, "version": None}
         h.client().default_info = info
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_NO_FFMPEG and "can't find FFmpeg" in view.reason
         # The node notices a repaired FFmpeg by itself.
         assert view.reason.endswith("(or put it on its PATH).")
@@ -360,7 +361,7 @@ class TestStates:
         info = _info()
         info["worker"]["ffmpeg"] = {"path": "/usr/bin/ffmpeg", "version": None}
         h.client().default_info = info
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_NO_FFMPEG and "/usr/bin/ffmpeg, but it doesn't run" in view.reason
         assert view.reason.endswith("Reinstall FFmpeg on that machine.")
         assert h.registry.capacity("n1") == reg.NodeCapacity(False, False, "FFmpeg missing on node")
@@ -369,7 +370,7 @@ class TestStates:
         info = _info()
         info["worker"]["ffmpeg"] = {"path": "/usr/bin/ffmpeg", "version": "7.1"}
         h.client().default_info = info
-        assert h.registry.check_now("n1").state == reg.STATE_READY
+        assert check_now(h.registry, "n1").state == reg.STATE_READY
 
     def test_a_worker_node_that_cant_use_its_temp_folder_gets_no_work(self, h):
         # Every start there would be refused, so a "ready" node would take each file and give it straight back.
@@ -383,7 +384,7 @@ class TestStates:
         }
         h.client().default_info = info
 
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
 
         assert view.state == reg.STATE_TEMP_PROBLEM and reg.STATE_TEMP_PROBLEM in NODE_CARD_KINDS
         assert view.reason.startswith("nuc's temp folder can't be used, so it gets no files: the node can't write")
@@ -418,7 +419,7 @@ class TestStates:
         }
         h.client().default_info = info
 
-        reason = h.registry.check_now("n1").reason
+        reason = check_now(h.registry, "n1").reason
 
         assert reason.endswith(advice) or f". {advice}" in reason, reason
         assert "NODE_TEMP_DIR" in reason
@@ -430,7 +431,7 @@ class TestStates:
         info["stopping"] = True
         h.client().default_info = info
 
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
 
         assert view.state == reg.STATE_OFFLINE
         assert view.reason == "nuc is restarting; it gets no files until it is back."
@@ -445,12 +446,12 @@ class TestStates:
         client.infos = [stopping, stopping, *not_answering, *not_answering]
         delays = []
         for _ in range(4):
-            h.registry.check_now("n1")
+            check_now(h.registry, "n1")
             delays.append(h.registry._nodes["n1"].next_check - h.clock.now)
         assert delays == [reg.RESTART_RECHECK_S] * 4
         assert h.registry._nodes["n1"].offline_streak == 0
 
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.registry.view("n1").state == reg.STATE_READY
         assert h.registry._nodes["n1"].next_check - h.clock.now == reg.HEALTH_INTERVAL_S
 
@@ -476,9 +477,9 @@ class TestStates:
         stopping["stopping"] = True
         client.infos = [stopping]
         client.default_info = not_answering()
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
 
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
 
         restarting = cause_after != reg.OFFLINE_RATE_LIMITED  # a wait has something else to fix: its own words
         assert view.state == reg.STATE_OFFLINE
@@ -487,7 +488,7 @@ class TestStates:
         assert (h.registry.capacity("n1").reason == "node restarting") is restarting
 
         h.clock.now += reg.RESTART_WINDOW_S
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert (view.state, view.cause) == (reg.STATE_OFFLINE, cause_after)
         assert "restarting" not in view.reason
 
@@ -508,7 +509,7 @@ class TestStates:
         monkeypatch.setattr(executor, "send_pending_deletes", lambda node_id, client: calls.append((node_id, client)))
         h.client().default_info = answer()
 
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
 
         assert calls == ([("n1", h.client())] if sent else [])
 
@@ -518,11 +519,11 @@ class TestStates:
         stopping["stopping"] = True
         client.infos = [stopping]
         client.default_info = NodeUnreachableError("stopped for good")
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         h.clock.now += reg.RESTART_WINDOW_S
         delays = []
         for _ in range(2):
-            h.registry.check_now("n1")
+            check_now(h.registry, "n1")
             delays.append(h.registry._nodes["n1"].next_check - h.clock.now)
         assert delays == [30.0, 60.0]
 
@@ -532,14 +533,14 @@ class TestStates:
         info["worker"]["temp"] = temp
         h.client().default_info = info
 
-        assert h.registry.check_now("n1").state == reg.STATE_READY
+        assert check_now(h.registry, "n1").state == reg.STATE_READY
 
     def test_a_node_on_another_node_protocol_needs_an_update_naming_both_versions(self, h):
         node = {"id": "uid-1", "name": "nuc", "version": "9.10.0", "protocols": [2], "roles": [ROLE_WORKER]}
         legacy_asked = []
         h.registry._legacy_ping = lambda url, key: legacy_asked.append(url) or ("connected", "1.2.0")
         h.client().default_info = NodeProtocolError("another protocol", node=node)
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_UPDATE_NEEDED
         assert "9.10.0" in view.reason and APP_VERSION in view.reason
         assert (view.version, view.legacy) == ("9.10.0", False)
@@ -547,12 +548,12 @@ class TestStates:
 
     def test_an_answer_without_a_node_block_is_tried_as_an_older_plex_helper(self, h):
         h.client().default_info = NodeProtocolError("doesn't know /v1/info")
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert (view.state, view.legacy) == (reg.STATE_READY, True)
 
     def test_a_turned_off_node_is_disabled_and_never_asked(self, h):
         h.change(enabled=False)
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_DISABLED and h.client().info_calls == 0
         assert h.registry.capacity("n1") == reg.NodeCapacity(False, False, "node turned off")
 
@@ -560,7 +561,7 @@ class TestStates:
 class TestLegacyHelper:
     def test_an_old_helper_that_answers_its_ping_is_a_ready_plex_database_node(self, h):
         h.client().default_info = NodeProtocolError("404")
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
         assert (view.state, view.legacy, view.roles, view.version) == (
             reg.STATE_READY,
             True,
@@ -582,12 +583,12 @@ class TestLegacyHelper:
     def test_what_the_ping_says_decides_the_state(self, h, ping, state):
         h.client().default_info = NodeProtocolError("404")
         h.legacy = ping
-        assert h.registry.check_now("n1").state == state
+        assert check_now(h.registry, "n1").state == state
 
 
 class TestAccessProblem:
     def _ready(self, h):
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.registry.view("n1").state == reg.STATE_READY
 
     def test_three_different_files_in_ten_minutes_is_an_access_problem(self, h):
@@ -737,9 +738,9 @@ class TestAccessProblem:
     def test_check_now_clears_it_only_when_the_quick_access_check_passes(self, h):
         _access_problem(h)
         h.quick = False
-        assert h.registry.check_now("n1").state == reg.STATE_ACCESS_PROBLEM
+        assert check_now(h.registry, "n1").state == reg.STATE_ACCESS_PROBLEM
         h.quick = True
-        assert h.registry.check_now("n1").state == reg.STATE_READY
+        assert check_now(h.registry, "n1").state == reg.STATE_READY
 
     def test_the_health_loop_clears_it_once_a_quick_access_check_passes_five_minutes_on(self, h):
         """Nothing cleared it but a check the user started: a node paused overnight stayed at 0 workers all day."""
@@ -796,7 +797,7 @@ class TestAccessProblem:
             return True
 
         h.registry._quick_access = paused_anew_meanwhile
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
 
         assert (view.state, view.reason) == (reg.STATE_ACCESS_PROBLEM, "a newer pause")
 
@@ -818,7 +819,7 @@ class TestAccessProblem:
         records: list = []
         sink = logger.add(lambda message: records.append(message.record), level="DEBUG")
         try:
-            view = h.registry.check_now("n1")
+            view = check_now(h.registry, "n1")
         finally:
             logger.remove(sink)
 
@@ -907,7 +908,7 @@ class TestGpuLost:
         failing["worker"]["gpu_error"] = "RuntimeError: GPU busy"
         h.client().default_info = failing
 
-        view = h.registry.check_now("n1")
+        view = check_now(h.registry, "n1")
 
         assert view.state == reg.STATE_GPU_LOST and "couldn't check its GPUs" in view.reason
         capacity = h.registry.capacity("n1")
@@ -916,7 +917,7 @@ class TestGpuLost:
         assert hardware.member_can_come_back({"node": "n1", "resource": "gpu", "device": "cuda:0"})
 
         h.client().default_info = _info(gpus=[GPU_OK])
-        assert h.registry.check_now("n1").state == reg.STATE_READY
+        assert check_now(h.registry, "n1").state == reg.STATE_READY
 
     def test_a_gpu_error_the_node_sends_is_logged_as_one_line(self, h):
         from loguru import logger
@@ -927,7 +928,7 @@ class TestGpuLost:
         lines: list[str] = []
         sink = logger.add(lambda m: lines.append(m.record["message"]), format="{message}")
         try:
-            h.registry.check_now("n1")
+            check_now(h.registry, "n1")
         finally:
             logger.remove(sink)
 
@@ -938,7 +939,7 @@ class TestGpuLost:
         failing = _info()
         failing["worker"]["gpu_error"] = "RuntimeError: GPU busy"
         h.client().default_info = failing
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         h.registry._nodes["n1"].next_check = h.clock.now + 10_000
         h.clock.now += reg.GPU_LOST_RECHECK_S
 
@@ -951,7 +952,7 @@ class TestGpuLost:
         failing = _info()
         failing["worker"]["gpu_error"] = "RuntimeError: GPU busy"
         h.client().default_info = failing
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         h.client().rescans = [{"worker": {"gpus": [], "gpu_error": "RuntimeError: GPU busy"}}]
 
         assert h.registry.rescan_gpus("n1").state == reg.STATE_GPU_LOST
@@ -961,7 +962,7 @@ class TestGpuLost:
         broken = _info()
         broken["worker"]["gpu_error"] = "Failed to initialize NVML: Driver/library version mismatch"
         h.client().default_info = broken
-        assert h.registry.check_now("n1").state == reg.STATE_GPU_LOST
+        assert check_now(h.registry, "n1").state == reg.STATE_GPU_LOST
 
     @staticmethod
     def _drop(h):
@@ -974,7 +975,7 @@ class TestGpuLost:
         self._drop(h)
         assert h.registry.checked_ready_since_unavailable("n1") is False
 
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
 
         assert h.registry.view("n1").state == reg.STATE_GPU_LOST
         assert h.registry.capacity("n1").cpu is True
@@ -993,7 +994,7 @@ class TestGpuLost:
         self._drop(h)
         assert pool._find_available_worker(kind="intro_credits") is None
 
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         pool.refresh_suspect_nodes()
 
         assert pool._find_available_worker(kind="intro_credits") is worker
@@ -1003,23 +1004,23 @@ class TestGpuLost:
         failing["worker"]["gpu_error"] = "RuntimeError: GPU busy"
         h.client().default_info = failing
 
-        assert h.registry.check_now("n1").state == reg.STATE_READY
+        assert check_now(h.registry, "n1").state == reg.STATE_READY
 
 
 class TestRevisionAndSettings:
     def test_revision_moves_on_state_changes_only(self, h):
         start = h.registry.revision
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         after_ready = h.registry.revision
         assert after_ready > start
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.registry.revision == after_ready
         h.client().default_info = NodeAuthError("no")
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.registry.revision > after_ready
 
     def test_a_rename_bumps_the_revision_but_keeps_the_state(self, h):
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         before = h.registry.revision
         h.change(name="renamed")
         assert h.registry.view("n1").name == "renamed"
@@ -1029,7 +1030,7 @@ class TestRevisionAndSettings:
     def test_a_renamed_nodes_reason_says_its_new_name_before_the_next_check(self, h):
         """The card said "tmp's temp folder can't be used" for a node renamed tmp-x until its next check."""
         h.client().default_info = NodeAuthError("no")
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.registry.view("n1").reason.startswith("nuc refused the key")
 
         h.change(name="nuc-x")
@@ -1037,7 +1038,7 @@ class TestRevisionAndSettings:
         assert h.registry.view("n1").reason.startswith("nuc-x refused the key")
 
     def test_a_renamed_nodes_lost_gpu_and_paused_workers_say_its_new_name(self, h):
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         live = h.registry._nodes["n1"]
         live.gpu_lost = "nuc lost its GPU cuda:0 (gone). Its CPU workers keep running."
         live.access_problem = "nuc couldn't see 3 different files in 10 minutes. Its workers are paused."
@@ -1053,7 +1054,7 @@ class TestRevisionAndSettings:
         ids=["url", "key", "mappings"],
     )
     def test_a_new_address_key_or_mappings_goes_back_to_connecting(self, h, fields):
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         old_client = h.client()
         h.change(**fields)
         assert h.registry.view("n1").state == reg.STATE_CONNECTING
@@ -1074,9 +1075,9 @@ class TestRevisionAndSettings:
         assert [m.to_json() for m in h.registry.mappings("n1")] == [{"app_prefix": "/data", "node_prefix": "/mnt"}]
 
     def test_details_keep_the_last_info_while_offline(self, h):
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         h.client().default_info = NodeUnreachableError("x")
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         details = h.registry.details("n1")
         assert details.view.state == reg.STATE_OFFLINE
         assert details.cpu["cores"] == 8 and details.platform["os"] == "Linux"
@@ -1091,7 +1092,7 @@ class TestLoop:
         assert h.registry._thread is None
 
     def test_report_unavailable_checks_now_without_the_loop(self, h):
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         client = h.client()
         client.default_info = NodeUnreachableError("gone")
         h.registry.report_unavailable("n1")
@@ -1105,7 +1106,7 @@ class TestLoop:
         assert wait_for(lambda: h.registry.view("n1").state == reg.STATE_OFFLINE)
 
     def test_only_a_check_begun_after_a_drop_vouches_for_the_node(self, h):
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.registry.checked_ready_since_unavailable("n1") is True
         client = h.client()
         started, release = threading.Event(), threading.Event()
@@ -1116,7 +1117,13 @@ class TestLoop:
             return _info()
 
         client.info = slow_info
-        checking = threading.Thread(target=h.registry.check_now, args=("n1",))
+        checking = threading.Thread(
+            target=check_now,
+            args=(
+                h.registry,
+                "n1",
+            ),
+        )
         checking.start()
         assert started.wait(5)
         h.registry._run_check = lambda *args, **kwargs: None  # keep the report's own check out of it
@@ -1130,7 +1137,7 @@ class TestLoop:
         assert h.registry._nodes["n1"].next_check == 0.0
         del h.registry._run_check
         client.info = lambda: _info()
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.registry.checked_ready_since_unavailable("n1") is True
 
     def test_the_refused_polls_of_a_busy_node_whose_key_changed_cost_one_check(self, h):
@@ -1169,9 +1176,9 @@ class TestLoop:
     def test_a_report_checks_the_node_now_unless_a_check_just_found_it_refusing_the_key(
         self, h, failure, state, since, checked
     ):
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         h.client().default_info = failure
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.registry.view("n1").state == state
         submitted: list = []
         h.registry._submit = lambda fn, *args: submitted.append(args)
@@ -1185,7 +1192,7 @@ class TestLoop:
         assert h.registry.checked_ready_since_unavailable("n1") is False
 
     def test_a_check_that_finds_the_key_refused_isnt_followed_by_another_for_the_reports_meanwhile(self, h):
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         client = h.client()
         started, release = threading.Event(), threading.Event()
 
@@ -1195,7 +1202,13 @@ class TestLoop:
             raise NodeAuthError("refused")
 
         client.info = refusing_info
-        checking = threading.Thread(target=h.registry.check_now, args=("n1",))
+        checking = threading.Thread(
+            target=check_now,
+            args=(
+                h.registry,
+                "n1",
+            ),
+        )
         checking.start()
         assert started.wait(5)
         h.registry._run_check = lambda *args, **kwargs: None  # keep the report's own check out of it
@@ -1207,12 +1220,12 @@ class TestLoop:
         assert h.registry._nodes["n1"].next_check == h.clock.now + reg.HEALTH_INTERVAL_S
 
     def test_a_check_begun_after_a_drop_that_finds_the_node_down_vouches_for_nothing(self, h):
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         h.registry._run_check = lambda *args, **kwargs: None
         h.registry.report_unavailable("n1")
         del h.registry._run_check
         h.client().infos = [NodeUnreachableError("x")] * 3
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.registry.checked_ready_since_unavailable("n1") is False
 
     def test_unknown_nodes_are_ignored_by_every_report(self, h):
@@ -1220,7 +1233,7 @@ class TestLoop:
         h.registry.report_not_visible("nope", "/x", "missing")
         h.registry.report_gpu_error("nope", "cuda:0")
         h.registry.record_access_result("nope", {}, tested_mappings=MAPPINGS)
-        assert h.registry.check_now("nope") is None
+        assert check_now(h.registry, "nope") is None
         assert h.registry.rescan_gpus("nope") is None
 
 
@@ -1271,7 +1284,7 @@ class TestRequestedChecks:
         assert h.registry.view("n1").state == reg.STATE_READY
 
     def test_one_asked_for_while_another_check_runs_still_clears_a_fixed_access_problem(self, h):
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         for path in ("/data/a.mkv", "/data/b.mkv", "/data/c.mkv"):
             h.registry.report_not_visible("n1", path, "missing")
         assert h.registry.view("n1").state == reg.STATE_ACCESS_PROBLEM
@@ -1514,7 +1527,7 @@ class TestNewPlexDatabaseNodeId:
         info = _info(uid=uid, roles=roles)
         info["plex_db"] = {"machine_identifier": machine_identifier}
         h.client().default_info = info
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
 
     @pytest.mark.parametrize(
         ("served", "machine_identifier", "recorded"),
@@ -1721,7 +1734,7 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
         client = h.client()
         client.infos = [NodeUnreachableError("down")] * reg.CHECK_ATTEMPTS
         client.default_info = self._answer("uid-2")
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.registry.view("n1").state == reg.STATE_OFFLINE
 
         hold = h.registry.plex_db_hold("n1")
@@ -1740,7 +1753,7 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
         # Each request for Plex database work started a check of a node that was down: 8 s checks back to back.
         client = h.client()
         client.default_info = NodeUnreachableError("down")
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         live = h.registry._nodes["n1"]
 
         for _ in range(3):
@@ -1752,18 +1765,18 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
     def test_a_node_heard_with_its_saved_id_that_goes_down_is_held_again(self, h):
         client = h.client()
         client.default_info = self._answer("uid-1")
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.registry.plex_db_hold("n1") is None
 
         client.infos = [NodeUnreachableError("down")] * reg.CHECK_ATTEMPTS
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
 
         assert h.registry.plex_db_hold("n1").waits
 
     @pytest.mark.parametrize("how", ["reported-unavailable", "another-address"])
     def test_a_node_heard_with_its_saved_id_is_held_again_when(self, h, how):
         h.client().default_info = self._answer("uid-1")
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.registry.plex_db_hold("n1") is None
 
         if how == "reported-unavailable":
@@ -1782,13 +1795,13 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
         client = h.client()
         if after == "node-down":
             client.default_info = self._answer("uid-1")
-            h.registry.check_now("n1")
+            check_now(h.registry, "n1")
             client.infos = [NodeUnreachableError("down")] * reg.CHECK_ATTEMPTS
-            h.registry.check_now("n1")
+            check_now(h.registry, "n1")
         client.default_info = NodeProtocolError("404")  # an older Plex helper doesn't know /v1/info
         h.legacy = ("connected", "1.2.0")
         if after == "node-down":
-            h.registry.check_now("n1")
+            check_now(h.registry, "n1")
 
         hold = h.registry.plex_db_hold("n1")
 
@@ -1799,7 +1812,7 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
         assert (view.state, view.reason, view.legacy) == (reg.STATE_UPDATE_NEEDED, reg.no_id_reason("nuc"), True)
         h.change(node_uid=None)  # its key typed again
         assert h.registry.plex_db_hold("n1") is None
-        assert h.registry.check_now("n1").state == reg.STATE_READY
+        assert check_now(h.registry, "n1").state == reg.STATE_READY
 
     @pytest.mark.parametrize("held", ["new-id", "no-id"])
     def test_a_held_node_is_checked_again_soon_so_the_saved_machines_return_lifts_the_hold(self, h, held):
@@ -1807,9 +1820,9 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
         # again") until the regular check, 30 s later: the hold returned before bringing that check forward.
         client = h.client()
         client.default_info = self._answer("uid-1")
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         client.default_info = self._answer("uid-2") if held == "new-id" else NodeProtocolError("404")
-        h.registry.check_now("n1")  # the check that held it was a moment ago
+        check_now(h.registry, "n1")  # the check that held it was a moment ago
 
         hold = h.registry.plex_db_hold("n1")  # a file's write asks
 
@@ -1831,7 +1844,7 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
     def test_a_new_id_isnt_taken_for_the_saved_one_while_it_is_being_settled(self, h):
         client = h.client()
         client.default_info = self._answer("uid-1")
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         seen = []
         confirmed = h.registry._new_uid_confirmed
 
@@ -1841,7 +1854,7 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
 
         h.registry._new_uid_confirmed = spy
         client.default_info = self._answer("uid-2")
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
 
         assert seen == [None]
 
@@ -1858,7 +1871,13 @@ class TestPlexDatabaseNodeNotHeardSinceStart:
             return self._answer("uid-1")
 
         client.info = slow_info
-        check = threading.Thread(target=h.registry.check_now, args=("n1",))
+        check = threading.Thread(
+            target=check_now,
+            args=(
+                h.registry,
+                "n1",
+            ),
+        )
         check.start()
         assert asked.wait(5)
         h.change(node_uid="uid-2")
@@ -1892,7 +1911,7 @@ def test_a_plex_database_node_from_before_the_id_check_needs_an_update(h, protoc
     info["agent"] = {"version": "1.2.0", "protocols": protocols, "capabilities": []}
     h.client().default_info = info
 
-    view = h.registry.check_now("n1")
+    view = check_now(h.registry, "n1")
 
     assert view.state == state
     if state == reg.STATE_UPDATE_NEEDED:
@@ -1902,7 +1921,7 @@ def test_a_plex_database_node_from_before_the_id_check_needs_an_update(h, protoc
 def test_a_node_asking_this_apps_address_to_wait_reads_offline_not_key_refused(h):
     h.client().default_info = NodeRateLimitedError("http://nuc:9494 asks this app to wait")
 
-    view = h.registry.check_now("n1")
+    view = check_now(h.registry, "n1")
 
     assert view.state == reg.STATE_OFFLINE
     assert "too many wrong keys came from this app's address" in view.reason
@@ -1926,17 +1945,17 @@ def _stopping_info():
 def test_an_offline_node_says_why_so_only_a_node_that_didnt_answer_is_sent_to_its_address(h, answer, cause):
     """Restarting, stuck and asking to wait all read "isn't answering" with a "Check the address" button."""
     h.client().default_info = answer()
-    assert h.registry.check_now("n1").cause == cause
+    assert check_now(h.registry, "n1").cause == cause
     h.client().default_info = _info()
-    assert (h.registry.check_now("n1").state, h.registry.view("n1").cause) == (reg.STATE_READY, "")
+    assert (check_now(h.registry, "n1").state, h.registry.view("n1").cause) == (reg.STATE_READY, "")
 
 
 def test_a_node_asking_to_wait_and_something_that_isnt_a_node_say_why_they_are_offline(h):
     h.client().default_info = NodeRateLimitedError("http://nuc:9494 asks this app to wait")
-    assert h.registry.check_now("n1").cause == reg.OFFLINE_RATE_LIMITED
+    assert check_now(h.registry, "n1").cause == reg.OFFLINE_RATE_LIMITED
     h.client().default_info = NodeProtocolError("not a node")
     h.legacy = ("unreachable", "")
-    assert h.registry.check_now("n1").cause == reg.OFFLINE_NOT_A_NODE
+    assert check_now(h.registry, "n1").cause == reg.OFFLINE_NOT_A_NODE
 
 
 @pytest.mark.parametrize(
@@ -1953,7 +1972,7 @@ def test_the_short_reason_a_node_gets_no_work_says_when_it_is_only_restarting_or
     """The wait banner and the Workers page's "0 now" chips said "node offline" for both, while Setup Health and the
     bell said "rst is restarting" / "rl asks this app to wait": down in one place, nothing to do in the next."""
     h.client().default_info = answer()
-    h.registry.check_now("n1")
+    check_now(h.registry, "n1")
     assert h.registry.capacity("n1") == reg.NodeCapacity(False, False, reason)
 
 
@@ -1975,14 +1994,14 @@ def test_the_workers_page_says_the_same_words_for_each_cause():
 def test_a_worker_node_ahead_of_this_app_says_the_app_needs_the_update(h, node_version, cause, reason):
     """Its reason and Setup Health said "Update this app", while its chips said "node needs an update"."""
     h.client().default_info = _info(version=node_version)
-    view = h.registry.check_now("n1")
+    view = check_now(h.registry, "n1")
     assert (view.state, view.cause) == (reg.STATE_UPDATE_NEEDED, cause)
     assert h.registry.capacity("n1") == reg.NodeCapacity(False, False, reason)
 
 
 def test_a_turned_off_node_keeps_no_cause_from_its_last_check(h):
     h.client().default_info = _info(version="9.9.10")
-    h.registry.check_now("n1")
+    check_now(h.registry, "n1")
     h.change(enabled=False)
     view = next(v for v in h.registry.views() if v.id == "n1")
     assert (view.state, view.cause) == (reg.STATE_DISABLED, "")
@@ -2002,14 +2021,14 @@ def test_an_offline_node_is_read_by_its_last_attempt_not_by_one_wait_among_them(
     attempts = [wait, refused] * reg.CHECK_ATTEMPTS
     h.client().infos = attempts[: reg.CHECK_ATTEMPTS - 1] + [wait if last == "wait" else refused]
 
-    assert h.registry.check_now("n1").cause == cause
+    assert check_now(h.registry, "n1").cause == cause
 
 
 def test_one_wait_then_an_answer_is_ready_not_offline(h):
     """Something sharing the address keeps it at the edge of the limit: a check held back once must not flap."""
     h.client().infos = [NodeRateLimitedError("http://nuc:9494 asks this app to wait")]
 
-    assert h.registry.check_now("n1").state == reg.STATE_READY
+    assert check_now(h.registry, "n1").state == reg.STATE_READY
 
 
 class TestTwinOfAPlexDatabaseNode:
@@ -2033,7 +2052,7 @@ class TestTwinOfAPlexDatabaseNode:
         info = _info(uid=uid, roles=(ROLE_PLEX_DB,))
         info["plex_db"] = {"machine_identifier": ""}
         h.client(node_id).default_info = info
-        h.registry.check_now(node_id)
+        check_now(h.registry, node_id)
 
     def test_its_plex_database_work_is_refused_with_a_plain_reason(self):
         h = self._harness()
@@ -2135,7 +2154,7 @@ class TestServersThatWriteThroughANode:
         info = _info(uid="uid-2", roles=(ROLE_PLEX_DB,))
         info["plex_db"] = {"machine_identifier": "plex-a"}
         h.client().default_info = info
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         assert h.uids == [("n1", "uid-2")] and _refusal(h.registry, "n1") == ""
 
 
@@ -2242,15 +2261,15 @@ def test_a_saved_address_urllib3_refuses_reads_offline_not_connecting_forever():
     registry = reg.NodeRegistry(
         nodes_provider=lambda: [record], revision_provider=lambda: 1, record_uid=lambda *a: None, attempt_gap_s=0.0
     )
-    view = registry.check_now("n1")
+    view = check_now(registry, "n1")
     assert view is not None and view.state == reg.STATE_OFFLINE
 
 
 def test_a_newly_typed_name_that_does_not_resolve_is_not_called_stopped(h):
-    assert h.registry.check_now("n1").state == reg.STATE_READY
+    assert check_now(h.registry, "n1").state == reg.STATE_READY
     h.change(url="http://nuc-typo:9494")
     h.client().default_info = NodeUnreachableError("http://nuc-typo:9494 can't be found", reason=UNREACHABLE_DNS)
-    view = h.registry.check_now("n1")
+    view = check_now(h.registry, "n1")
     assert view.state == reg.STATE_OFFLINE
     assert "may be stopped or renamed" not in view.reason
     assert "Check the name" in view.reason
