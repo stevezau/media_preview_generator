@@ -176,7 +176,6 @@ _ENV_MIGRATION_MAP = [
     ("THUMBNAIL_QUALITY", "thumbnail_quality", int),
     ("TONEMAP_ALGORITHM", "tonemap_algorithm", str),
     ("CPU_THREADS", "cpu_threads", int),
-    ("MEDIA_PATH", "media_path", str),
     ("TMP_FOLDER", "tmp_folder", str),
     ("LOG_LEVEL", "log_level", str),
 ]
@@ -586,7 +585,8 @@ def _migrate_schema(
         v26 -- Switches off Plex photo libraries: their Previews switch was saved on but did nothing, and an update
                must not start on thousands of videos.
         v27 -- Gives the Plex server the flat ``plex_token`` when Setup's sign-in saved the server without one.
-        v28 -- Drops ``output.width`` from every server: previews are always ``PREVIEW_WIDTH`` pixels wide.
+        v28 -- Deletes settings nothing reads (``output.width``, ``output.webhook_enabled``, ``media_path``,
+               top-level ``plex_name`` and ``ffmpeg_threads``).
 
     A step that raises :class:`_StepUnfinished` is run again on a later start.
     """
@@ -1065,8 +1065,6 @@ def _migrate_to_v7(sm, *, id_override: str | None = None) -> list:
     webhook_url = _text(sm.get("plex_webhook_public_url"))
     if webhook_url:
         entry["output"]["webhook_public_url"] = webhook_url
-    if sm.get("plex_webhook_enabled") is not None:
-        entry["output"]["webhook_enabled"] = bool(sm.get("plex_webhook_enabled"))
     sm.apply_changes(updates={"media_servers": [entry]}, deletes=webhook_keys)
     notes.append("v7: synthesised media_servers[0] from legacy plex_* settings")
     return notes
@@ -2203,29 +2201,49 @@ def _migrate_to_v27(sm) -> list[str]:
 
 
 def _migrate_to_v28(sm) -> list[str]:
-    """Drop every server's ``output.width``: previews are always ``PREVIEW_WIDTH`` pixels wide.
+    """Delete stored settings that nothing reads any more.
 
-    Returns a note only when a dropped value had named files and folders for another width.
+    Every server's ``output.width`` (previews are always ``PREVIEW_WIDTH`` pixels wide) and ``output.webhook_enabled``,
+    and the top-level ``media_path``, ``plex_name`` (the server's own ``name`` holds it) and ``ffmpeg_threads`` (each
+    GPU has its own in ``gpu_config``).
+
+    Returns:
+        A note for each change worth logging; only a dropped width that had named files and folders for another width
+        is one the user can see.
     """
+    notes: list[str] = []
+    _drop_unread_server_settings(sm, notes)
+    unread = [key for key in ("media_path", "plex_name", "ffmpeg_threads") if sm.get(key) is not None]
+    if unread:
+        sm.apply_changes(deletes=unread)
+        notes.append(f"v28: removed unused settings ({', '.join(unread)})")
+    return notes
+
+
+def _drop_unread_server_settings(sm, notes: list[str]) -> None:
+    """Drop ``output.width`` and ``output.webhook_enabled`` from every server."""
     servers = copy.deepcopy(sm.get("media_servers"))
     if not isinstance(servers, list):
-        return []
+        return
     found = False
     other_widths: set[str] = set()
     for server in servers:
         output = server.get("output") if isinstance(server, dict) else None
-        if not isinstance(output, dict) or "width" not in output:
+        if not isinstance(output, dict):
             continue
-        found = True
-        width = output.pop("width")
-        if width and str(width).strip() != str(PREVIEW_WIDTH):
-            other_widths.add(str(width))
+        if "webhook_enabled" in output:
+            del output["webhook_enabled"]
+            found = True
+        if "width" in output:
+            found = True
+            width = output.pop("width")
+            if width and str(width).strip() != str(PREVIEW_WIDTH):
+                other_widths.add(str(width))
     if not found:
-        return []
+        return
     sm.apply_changes(updates={"media_servers": servers})
-    if not other_widths:
-        return []
-    return [
-        f"v28: removed the preview width setting (was {', '.join(sorted(other_widths))}); previews are "
-        f"{PREVIEW_WIDTH} pixels wide"
-    ]
+    if other_widths:
+        notes.append(
+            f"v28: removed the preview width setting (was {', '.join(sorted(other_widths))}); previews are "
+            f"{PREVIEW_WIDTH} pixels wide"
+        )

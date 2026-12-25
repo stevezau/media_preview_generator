@@ -548,7 +548,7 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
         ffmpeg_threads = max(enabled_ffmpeg) if enabled_ffmpeg else 2
     else:
         gpu_threads = get_value("gpu_threads", 1, int)
-        ffmpeg_threads = get_value("ffmpeg_threads", 2, int)
+        ffmpeg_threads = 2
 
     cpu_threads = get_value("cpu_threads", 1, int)
     worker_groups = None

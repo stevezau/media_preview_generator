@@ -881,7 +881,7 @@ class TestLoadConfig:
             ({"cpu_threads": MAX_CPU_WORKERS + 1},
              f"CPU workers must be between 0 and {MAX_CPU_WORKERS} (it is {MAX_CPU_WORKERS + 1})."),
             ({"gpu_threads": 70}, f"GPU workers must be between 0 and {MAX_GPU_WORKERS} (it is 70)."),
-            ({"ffmpeg_threads": 50}, "FFmpeg threads must be between 0 and 32 (it is 50)."),
+            ({"gpu_config": [{"device": "cuda:0", "workers": 1, "ffmpeg_threads": 50}]}, "FFmpeg threads must be between 0 and 32 (it is 50)."),
             ({"plex_bif_frame_interval": 100}, "The preview interval must be between 1 and 60 seconds (it is 100)."),
             ({"sort_by": "bogus"},
              "The processing order must be one of default, newest, oldest, random (it is bogus)."),

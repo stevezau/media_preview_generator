@@ -497,7 +497,6 @@ def get_config():
                     "gpu_threads": settings.gpu_threads,
                     "cpu_threads": settings.cpu_threads,
                     "cpu_threads_max": MAX_CPU_THREADS,
-                    "ffmpeg_threads": settings.get("ffmpeg_threads", 2),
                 }
             )
 
@@ -513,7 +512,6 @@ def get_config():
             "gpu_threads": config.gpu_threads,
             "cpu_threads": config.cpu_threads,
             "cpu_threads_max": MAX_CPU_THREADS,
-            "ffmpeg_threads": config.ffmpeg_threads,
             "log_level": config.log_level,
         }
         if config.gpu_threads == 0 and config.cpu_threads == 0 and not node_worker_total(settings.get_all()):

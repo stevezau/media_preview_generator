@@ -1194,7 +1194,6 @@ class TestMigrateToV7:
         sm = self._upgrade_from_3_7_5(tmp_path)
 
         (plex,) = [s for s in sm.get("media_servers") if s["type"] == "plex"]
-        assert plex["output"]["webhook_enabled"] is True
         assert plex["output"]["webhook_public_url"] == "https://previews.example.com"
         assert sm.get("plex_webhook_enabled") is None and sm.get("plex_webhook_public_url") is None
 
@@ -4413,3 +4412,25 @@ class TestMigrateToV28:
 
         assert settings_manager.get("_schema_version") == CURRENT_SCHEMA_VERSION == 28
         assert settings_manager.get("media_servers")[0]["output"] == {}
+
+    def test_settings_nothing_reads_are_deleted(self, settings_manager):
+        from media_preview_generator.upgrade import _migrate_to_v28
+
+        entry = self._server("a", {"adapter": "plex_bundle", "webhook_enabled": True, "webhook_public_url": "http://x"})
+        settings_manager.apply_changes(
+            updates={
+                "media_servers": [entry],
+                "media_path": "/media",
+                "plex_name": "Attic",
+                "ffmpeg_threads": 8,
+                "webhook_enabled": False,
+            }
+        )
+
+        _migrate_to_v28(settings_manager)
+
+        saved = settings_manager.get_all()
+        assert [key for key in ("media_path", "plex_name", "ffmpeg_threads") if key in saved] == []
+        assert saved["webhook_enabled"] is False, "the switch the webhooks read stays"
+        assert saved["media_servers"][0]["output"] == {"adapter": "plex_bundle", "webhook_public_url": "http://x"}
+        assert _migrate_to_v28(settings_manager) == []

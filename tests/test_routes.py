@@ -8151,7 +8151,6 @@ class TestSettingsValueBounds:
             {"thumbnail_interval": 0},
             {"thumbnail_interval": 61},
             {"thumbnail_quality": 11},
-            {"ffmpeg_threads": 33},
             {"tonemap_algorithm": "bogus"},
             {"log_level": "LOUD"},
             {"log_level": 5},

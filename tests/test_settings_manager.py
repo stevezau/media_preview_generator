@@ -904,7 +904,6 @@ class TestSettingsManagerWebhookMigration:
         # Migrated onto plex-1 output
         plex = sm.get("media_servers")[0]
         assert plex["output"]["webhook_public_url"] == "http://legacy.example/api/webhooks/plex"
-        assert plex["output"]["webhook_enabled"] is True
 
     def test_migration_drops_keys_when_no_plex_server(self, tmp_path):
         from media_preview_generator.web.settings_manager import SettingsManager

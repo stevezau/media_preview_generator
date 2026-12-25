@@ -300,8 +300,6 @@ class SettingsManager:
                 output = plex_entry["output"] = {}
             if legacy_url and not output.get("webhook_public_url"):
                 output["webhook_public_url"] = legacy_url
-            if legacy_enabled is not None and "webhook_enabled" not in output:
-                output["webhook_enabled"] = bool(legacy_enabled)
             logger.info(
                 "Migrated legacy global plex_webhook_* keys onto Plex server {!r}",
                 plex_entry.get("name") or plex_entry.get("id"),
@@ -624,11 +622,6 @@ class SettingsManager:
         if val is not None:
             return bool(val)
         return True
-
-    @property
-    def media_path(self) -> str | None:
-        """Local media root path."""
-        return self.get("media_path")
 
     @property
     def thumbnail_interval(self) -> int:
