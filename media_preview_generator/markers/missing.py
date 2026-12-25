@@ -144,7 +144,11 @@ def _within(work: Callable[[threading.Event], None], timeout_s: float) -> None:
             logger.warning("Couldn't tell whether files are missing from disk: {}: {}", type(exc).__name__, exc)
 
     worker = threading.Thread(target=run, name="markers-missing-check", daemon=True)
-    worker.start()
+    try:
+        worker.start()
+    except RuntimeError as exc:  # no thread to be had (a process limit): the files stay unmarked
+        logger.warning("Couldn't tell whether files are missing from disk: {}", exc)
+        return
     worker.join(timeout_s)
     stop.set()
 

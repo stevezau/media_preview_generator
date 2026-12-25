@@ -874,12 +874,16 @@ def send_soon(canonical_path: str, file_id: int, registry: Any) -> None:
     settings = get_global_settings()
     if sharing_key(settings) is None:
         return
-    threading.Thread(
+    sender = threading.Thread(
         target=_send_soon,
         args=(canonical_path, file_id, registry, settings),
         name="theintrodb-share",
         daemon=True,
-    ).start()
+    )
+    try:
+        sender.start()
+    except RuntimeError as exc:  # no thread to be had (a process limit): the markers are saved all the same
+        logger.warning("Couldn't start sharing markers with TheIntroDB: {}", exc)
 
 
 def _identity_from_servers(store: MarkerStore, file_id: int, registry: Any) -> ServerIdentity | None:

@@ -336,6 +336,17 @@ class TestAJobFindsTheFileMissing:
             release.set()
         assert _marked(store, [library.deleted[0]]) == [False]
 
+    def test_no_thread_to_be_had_marks_nothing_and_does_not_raise(self, store, library, monkeypatch, loguru_caplog):
+        _delete_series(library)
+        rec = store.get_file(library.deleted[0])
+        no_thread = MagicMock(side_effect=RuntimeError("can't start new thread"))
+        monkeypatch.setattr(missing.threading.Thread, "start", no_thread)
+
+        assert missing.mark_if_missing(store, rec, library.configs) is False
+
+        assert _marked(store, [library.deleted[0]]) == [False]
+        assert "can't start new thread" in loguru_caplog.text
+
     def test_an_in_place_upgrade_gap_is_marked_then_cleared_when_the_file_lands_with_its_locks(
         self, store, library, monkeypatch
     ):
