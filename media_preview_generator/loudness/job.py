@@ -187,7 +187,7 @@ class LoudnessContext(PlexAudioContext):
             return
         key = (stream.part_hash, stream.index, stream.codec)
         if (measured.LEGACY_SERVER, *key) in self.measured_records():
-            if measured.record(cfg.id, *key, results_registry.LOUDNESS_VERSION, fingerprint=measured.NEVER_MATCHES):
+            if measured.record(cfg.id, *key, fingerprint=measured.NEVER_MATCHES):
                 self.note_measured(cfg, stream, measured.NEVER_MATCHES)
             return
         measured.forget(cfg.id, [key])
@@ -713,7 +713,6 @@ class _ServerRun:
                 stream.part_hash,
                 stream.index,
                 stream.codec,
-                results_registry.LOUDNESS_VERSION,
                 fingerprint=fingerprint,
             ):
                 self.ctx.note_measured(self.cfg, stream, fingerprint)

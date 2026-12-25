@@ -12,6 +12,7 @@ from media_preview_generator.loudness.plex_db import decode_extra_data
 from media_preview_generator.markers.publishers.base import Capability, PublishError
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.results_versions import registry
+from tests.loudness.conftest import record_at
 
 from .test_job import _item, _loudness_failures, _streams, ctx, health_store, media  # noqa: F401 - fixtures
 from .test_plex_db import FIELDS, db  # noqa: F401 - the fixture
@@ -106,7 +107,7 @@ def _recorded_older_under_two_items(ctx, db, media, monkeypatch) -> str:
         plex_db.write_stream(db, stream_id, FIELDS, deadline=1e12)
     _list_the_file_under_a_second_item(db)
     part_hash = calculate_plex_hash(media)
-    measured.record("plex1", part_hash, 1, "aac", 1, fingerprint=measured.fingerprint(FIELDS))
+    record_at(1, "plex1", part_hash, 1, "aac", fingerprint=measured.fingerprint(FIELDS))
     monkeypatch.setattr(registry, "LOUDNESS_VERSION", 2)
     ctx.redo_older = True
     return part_hash

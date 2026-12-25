@@ -6,6 +6,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -13,10 +14,11 @@ import pytest
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.worker import WorkerPool
-from media_preview_generator.loudness import job
+from media_preview_generator.loudness import job, measured
 from media_preview_generator.markers import job_runner as shared_runner
 from media_preview_generator.markers.publishers import plex_db as shared_db
 from media_preview_generator.output.plex_hash import calculate_plex_hash
+from media_preview_generator.results_versions import registry
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.servers.registry import ServerRegistry
 from media_preview_generator.web import jobs
@@ -25,6 +27,12 @@ from media_preview_generator.web.jobs import Job, JobManager
 from tests.markers.conftest import app, client  # noqa: F401 - fixtures
 
 from .test_plex_db import FIELDS, FIX, PLEX_ITEM_TRIGGERS
+
+
+def record_at(version: int, *args, **kwargs) -> bool:
+    """``measured.record`` as the release with that results version would store it."""
+    with patch.object(registry, "LOUDNESS_VERSION", version):
+        return measured.record(*args, **kwargs)
 
 
 @dataclass
