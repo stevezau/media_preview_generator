@@ -3858,3 +3858,73 @@ class TestSingularPathIsTheFirstOfThePlural:
 
         assert plex_server_under_test.resolve_item_to_remote_path("/library/metadata/7") == "/m/a.mkv"
         conn.fetchItem.assert_called_once_with(7)
+
+
+def _plex_holding(server, files_by_key, *, sections=("1",)):
+    """Answer the reverse lookup's ``file=`` query of each section with these items."""
+    conn = server._connect.return_value
+    conn.library.sections.return_value = [MagicMock(key=key, METADATA_TYPE="episode") for key in sections]
+    conn.fetchItems.return_value = [
+        MagicMock(ratingKey=key, media=[MagicMock(parts=[MagicMock(file=file)])]) for key, file in files_by_key
+    ]
+    return conn
+
+
+class TestPathLookupPicksTheRightFile:
+    OTHER = "/tv/Show B/Season 01/S01E01.mkv"
+    MINE = "/tv/Show A/Season 01/S01E01.mkv"
+
+    def test_the_exact_file_wins_over_an_earlier_one_with_the_same_folder_and_name(self, plex_server_under_test):
+        _plex_holding(plex_server_under_test, [("1", self.OTHER), ("2", self.MINE)])
+
+        assert plex_server_under_test._resolve_one_path(self.MINE) == "2"
+
+    def test_two_different_files_with_the_same_tail_resolve_to_nothing(self, plex_server_under_test):
+        _plex_holding(plex_server_under_test, [("1", self.OTHER), ("2", self.MINE)])
+
+        assert plex_server_under_test._resolve_one_path("/mnt/elsewhere/Season 01/S01E01.mkv") is None
+
+    def test_a_mapped_exact_file_wins_before_the_unmapped_tail(self, plex_server_under_test):
+        """The unmapped app path is tried first; the exact Plex path is one mapping away."""
+        _plex_holding(plex_server_under_test, [("1", self.OTHER), ("2", self.MINE)])
+        plex_server_under_test._config.path_mappings = [{"remote_prefix": "/tv", "local_prefix": "/data/tv"}]
+
+        assert plex_server_under_test.resolve_remote_path_to_item_id("/data/tv/Show A/Season 01/S01E01.mkv") == "2"
+
+    def test_a_folder_name_is_matched_whole(self, plex_server_under_test):
+        _plex_holding(plex_server_under_test, [("1", "/movies/Other Film/Film.mkv")])
+
+        assert plex_server_under_test._resolve_one_path("/data/Film/Film.mkv") is None
+
+    def test_one_file_held_by_two_items_still_resolves_by_its_tail(self, plex_server_under_test):
+        """A double episode: two items, one file."""
+        _plex_holding(plex_server_under_test, [("5", self.MINE), ("6", self.MINE)])
+
+        found = list(plex_server_under_test._items_at_path("/mnt/Season 01/S01E01.mkv"))
+
+        assert found == [("5", self.MINE), ("6", self.MINE)]
+
+    def test_a_tail_match_is_not_trusted_while_a_library_could_not_be_read(self, plex_server_under_test):
+        conn = _plex_holding(plex_server_under_test, [], sections=("1", "2"))
+        only = MagicMock(ratingKey="1", media=[MagicMock(parts=[MagicMock(file=self.OTHER)])])
+        conn.fetchItems.side_effect = [[only], RuntimeError("busy")]
+
+        assert plex_server_under_test._resolve_one_path(self.MINE) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "key"),
+    [
+        ("557676", "557676"),
+        (" /library/metadata/557676 ", "557676"),
+        (7, "7"),
+        ("", None),
+        (None, None),
+        ("abc", None),
+        ("/library/metadata/", None),
+    ],
+)
+def test_bare_rating_key(value, key):
+    from media_preview_generator.servers.rating_key import bare_rating_key
+
+    assert bare_rating_key(value) == key

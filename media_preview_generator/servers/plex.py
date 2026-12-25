@@ -14,7 +14,6 @@ import json
 import os
 import threading
 import time
-import unicodedata
 from collections.abc import Callable, Collection, Iterator
 from functools import partial
 from types import SimpleNamespace
@@ -44,6 +43,8 @@ from .base import (
     different_title,
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
+from .path_match import ends_in, folder_and_name, path_key
+from .rating_key import bare_rating_key
 
 if TYPE_CHECKING:
     import xml.etree.ElementTree as ET
@@ -116,11 +117,6 @@ _SQL_PREVIEW_FLAG = (
     " WHEN json_valid(mp.extra_data) THEN coalesce(json_extract(mp.extra_data, '$.\"mi:indexes\"') = 'sd', 0)"
     " ELSE instr(mp.extra_data, 'mi%3Aindexes=sd') > 0 END"
 )
-
-
-def _flag_key(path: str) -> str:
-    """A part's file path in the form used to compare Plex's paths with ours."""
-    return unicodedata.normalize("NFC", path.replace("\\", "/"))
 
 
 def _pref_bool(value: Any) -> bool | None:
@@ -1942,13 +1938,13 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import retry_plex_call
 
-        bare = str(item_id).rsplit("/", 1)[-1]
+        bare = bare_rating_key(item_id)
+        if bare is None:
+            logger.debug("Plex item id {!r} is not numeric", item_id)
+            return []
         try:
             plex = self._connect()
             item = retry_plex_call(plex.fetchItem, int(bare))
-        except (ValueError, TypeError) as exc:
-            logger.debug("Plex item id {!r} is not numeric: {}", item_id, exc)
-            return []
         except Exception as exc:
             logger.debug("Plex fetchItem({}) failed: {}", item_id, exc)
             return []
@@ -1977,32 +1973,32 @@ class PlexServer(MediaServer):
         Plex answers HTTP 500 and no path resolves. It is 1 for movies
         and 4 for episodes, derived from the section's ``METADATA_TYPE``.
 
-        Verifies via the trailing two path components (parent dir +
-        basename) so two unrelated files with the same basename don't
-        collide. Yields nothing when no match exists or the API call
-        fails; the dispatcher then routes the publisher to the
-        slow-backoff retry queue (the file may not yet be indexed).
-        A file in two libraries, or a multi-episode file, yields each item.
-        The base class :meth:`MediaServer.resolve_remote_path_to_item_id`
-        loops mapped candidates through this hook so callers can pass
-        canonical paths.
+        A file whose whole path equals ``server_view_path``, or a path-mapped
+        form of it, wins. Without one, a file in a folder of the same name
+        counts only when every such hit is one and the same file: two shows can
+        both hold ``Season 01/S01E01.mkv``, and guessing would pick another
+        show's item. Yields nothing when no match exists or the API call fails;
+        the dispatcher then routes the publisher to the slow-backoff retry queue
+        (the file may not yet be indexed). A file in two libraries, or a
+        multi-episode file, yields each item.
 
         ``library_ids`` (section keys) replaces the preview-library filter
         below: Intro & Credits passes the libraries that hold the file,
         which can have previews turned off.
         """
-        import os as _os
         import urllib.parse
 
+        from ..config.paths import expand_path_mapping_candidates
         from ..plex_client import _resolve_item_media_type, retry_plex_call
 
         if not server_view_path:
             return
 
-        basename = _os.path.basename(server_view_path)
+        basename = os.path.basename(server_view_path)
         if not basename:
             return
-        target_tail = "/".join(server_view_path.rstrip("/").split("/")[-2:]).replace("\\", "/")
+        same_file = {path_key(path) for path in expand_path_mapping_candidates(server_view_path, self.path_mappings)}
+        tail = folder_and_name(server_view_path)
 
         try:
             plex = self._connect()
@@ -2043,6 +2039,9 @@ class PlexServer(MediaServer):
                 return str(getattr(section, "title", "")).strip().lower() in selected_library_titles
             return True
 
+        found_exactly = False
+        same_tail: list[tuple[str, str]] = []
+        unread_section = False
         # Photo libraries last, as in ``ownership._library_matches``: a file also in a movie library is that movie first.
         for section in sorted(sections, key=lambda s: getattr(s, "METADATA_TYPE", "") == PHOTO_LIBRARY_KIND):
             if not _is_selected(section):
@@ -2064,19 +2063,26 @@ class PlexServer(MediaServer):
                     section_key,
                     exc,
                 )
+                unread_section = True
                 continue
             for item in items:
                 rating_key = getattr(item, "ratingKey", None)
-                files = (
+                if rating_key is None:
+                    continue
+                files = [
                     str(getattr(part, "file", None) or "").replace("\\", "/")
                     for media in getattr(item, "media", None) or []
                     for part in getattr(media, "parts", None) or []
-                )
-                match = next(
-                    (file for file in files if _os.path.basename(file) == basename and file.endswith(target_tail)), None
-                )
-                if rating_key is not None and match:
-                    yield str(rating_key), match
+                ]
+                exact = next((file for file in files if path_key(file) in same_file), None)
+                if exact:
+                    found_exactly = True
+                    yield str(rating_key), exact
+                    continue
+                same_tail += [(str(rating_key), file) for file in files if ends_in(file, tail)]
+        # A section that couldn't be read may hold the exact file, or a second one with the same tail.
+        if not found_exactly and not unread_section and len({path_key(file) for _key, file in same_tail}) == 1:
+            yield from dict(same_tail).items()
 
     def _trigger_path_refresh(self, server_view_path: str) -> None:
         """Trigger a partial Plex library scan for one server-view path.
@@ -2120,8 +2126,8 @@ class PlexServer(MediaServer):
                 self.name,
             )
             return False
-        bare_id = str(item_id).rsplit("/", 1)[-1]
-        if not bare_id.isdecimal():
+        bare_id = bare_rating_key(item_id)
+        if bare_id is None:
             raise ValueError("Plex preview notification requires a numeric item ID")
         plex = self._connect()
         targets = [bare_id]
@@ -2163,12 +2169,12 @@ class PlexServer(MediaServer):
         """
         from ..config.paths import expand_path_mapping_candidates
 
-        exact = {_flag_key(path) for path in expand_path_mapping_candidates(canonical_path, self.path_mappings)}
+        exact = {path_key(path) for path in expand_path_mapping_candidates(canonical_path, self.path_mappings)}
         tail = "/".join(canonical_path.replace("\\", "/").rstrip("/").split("/")[-2:])
 
         def flagged(video: Any) -> bool | None:
             parts = list(video.iter("Part"))
-            files = [_flag_key(str(part.get("file") or "")) for part in parts]
+            files = [path_key(str(part.get("file") or "")) for part in parts]
             mine = [part for part, file in zip(parts, files, strict=True) if file in exact]
             if not mine:
                 # Roots differ when no mapping is set up; folder + file name only counts when it picks one part,
@@ -2197,13 +2203,11 @@ class PlexServer(MediaServer):
         """
         from ..config.paths import expand_path_mapping_candidates
 
-        bare_id = str(item_id or "").rsplit("/", 1)[-1]
-        if not bare_id.isdecimal():
-            bare_id = ""
+        bare_id = bare_rating_key(item_id)
         _parts, flags = self._database_read()
         if flags is not None:
             for candidate in expand_path_mapping_candidates(canonical_path, self.path_mappings):
-                items = flags.get(_flag_key(candidate))
+                items = flags.get(path_key(candidate))
                 if items is None:
                     continue
                 if bare_id:
@@ -2241,7 +2245,7 @@ class PlexServer(MediaServer):
         _parts, flags = self._database_read()
         if flags is not None:
             for candidate in expand_path_mapping_candidates(canonical_path, self.path_mappings):
-                flagged = flags.get(_flag_key(candidate))
+                flagged = flags.get(path_key(candidate))
                 if flagged:
                     return sorted(int(item) for item in flagged)
         for candidate in expand_path_mapping_candidates(canonical_path, self.path_mappings):
@@ -2310,12 +2314,9 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import retry_plex_call
 
-        # Accept either bare ratingKey or full /library/metadata/<id>
-        # form. Strip any prefix segments so the f-string below can't double.
-        item_id_str = str(item_id or "").strip()
-        bare_id = item_id_str.rsplit("/", 1)[-1] if item_id_str else ""
-        if not bare_id:
-            logger.warning("Plex /tree called with empty item_id; cannot compute bundle hash")
+        bare_id = bare_rating_key(item_id)
+        if bare_id is None:
+            logger.warning("Plex /tree needs a numeric item id, got {!r}; cannot compute bundle hash", item_id)
             return []
         if quiet:
             from_database = self._parts_from_database(bare_id)
@@ -2430,7 +2431,7 @@ class PlexServer(MediaServer):
             if bundle_hash and file_path:
                 entry.append((str(bundle_hash), str(file_path), size if isinstance(size, int) else -1))
             if file_path:
-                items = flags.setdefault(_flag_key(str(file_path)), {})
+                items = flags.setdefault(path_key(str(file_path)), {})
                 items[str(item)] = items.get(str(item), True) and bool(flagged)
         logger.debug("[{}] Read {} part hashes from Plex's database in {:.2f} s", self.name, len(rows),
                      time.monotonic() - started)  # fmt: skip
@@ -2481,8 +2482,8 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import retry_plex_call
 
-        bare_id = str(item_id or "").strip().rsplit("/", 1)[-1]
-        if not bare_id:
+        bare_id = bare_rating_key(item_id)
+        if bare_id is None:
             return None
 
         def _first_node(key: str) -> ET.Element | None:
@@ -2898,7 +2899,9 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import retry_plex_call
 
-        bare_id = str(item_id or "").strip().rsplit("/", 1)[-1]
+        bare_id = bare_rating_key(item_id)
+        if bare_id is None:
+            return None
         try:
             root = retry_plex_call(self._connect().query, f"/library/metadata/{bare_id}?includeMarkers=1")
         except Exception as exc:
@@ -2945,7 +2948,9 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import retry_plex_call
 
-        bare_id = str(item_id or "").strip().rsplit("/", 1)[-1]
+        bare_id = bare_rating_key(item_id)
+        if bare_id is None:
+            return None
         try:
             root = retry_plex_call(self._connect().query, f"/library/metadata/{bare_id}")
         except Exception as exc:
@@ -2977,7 +2982,9 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import retry_plex_call
 
-        bare_id = str(item_id or "").strip().rsplit("/", 1)[-1]
+        bare_id = bare_rating_key(item_id)
+        if bare_id is None:
+            return None
         try:
             root = retry_plex_call(self._connect().query, f"/library/metadata/{bare_id}")
         except Exception as exc:
