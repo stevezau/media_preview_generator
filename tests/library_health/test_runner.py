@@ -20,22 +20,7 @@ from media_preview_generator.library_health.models import (
 from media_preview_generator.library_health.runner import REREAD_INTERVAL_S, HealthRunner
 from media_preview_generator.library_health.store import HealthStore
 from media_preview_generator.servers.base import ServerType
-
-
-def _cfg(server_id, server_type=ServerType.PLEX, enabled=True):
-    return SimpleNamespace(id=server_id, type=server_type, name=f"name-{server_id}", enabled=enabled)
-
-
-class FakeRegistry:
-    def __init__(self, entries):
-        self._cfgs = [cfg for cfg, _ in entries]
-        self._servers = {cfg.id: server for cfg, server in entries}
-
-    def configs(self):
-        return list(self._cfgs)
-
-    def get(self, server_id):
-        return self._servers.get(server_id)
+from tests.library_health.runner_helpers import FakeRegistry, _catch_up_result, _cfg
 
 
 def _result(server_id, marker="new"):
@@ -876,20 +861,6 @@ def test_failed_library_carries_the_waiting_count_too(store, monkeypatch, plex_s
 
     movies = store.load()[0].libraries[0].cells[Feature.PREVIEWS]
     assert (movies.state, movies.waiting) == (CellState.ERROR, 3)
-
-
-def _catch_up_result(server_id, *, previews=2, chapters=1, library_id="1", name="TV Shows"):
-    todo = [TodoFile(Feature.PREVIEWS, f"/tv/p{i}.mkv", f"p{i}", str(i), False, library_id) for i in range(previews)]
-    todo += [
-        TodoFile(Feature.CHAPTERS, f"/tv/c{i}.mkv", f"c{i}", str(100 + i), False, library_id) for i in range(chapters)
-    ]
-    cells = {
-        Feature.PREVIEWS: Cell(CellState.COUNTED, total=previews + 5, done=5),
-        Feature.CHAPTERS: Cell(CellState.COUNTED, total=chapters + 5, done=5),
-    }
-    return ServerResult(
-        server_id, f"name-{server_id}", "plex", [LibraryResult(library_id, name, "show", 9, cells)], todo
-    )
 
 
 def _catch_up_runner(store, monkeypatch, result, *, chapter_thumbnails=True, in_progress=False, server_type=None):

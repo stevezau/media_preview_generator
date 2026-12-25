@@ -9,8 +9,7 @@ from loguru import logger
 from media_preview_generator.library_health import runner as runner_module
 from media_preview_generator.library_health.models import Cell, CellState, CheckProgress, Feature
 from media_preview_generator.library_health.store import HealthStore
-
-from .test_runner import FakeRegistry, _catch_up_result, _cfg
+from tests.library_health.runner_helpers import FakeRegistry, _catch_up_result, _cfg
 
 
 @pytest.fixture

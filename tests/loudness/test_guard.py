@@ -1,5 +1,6 @@
 """Loudness operations refuse an unproven Plex identity, version or database."""
 
+# ruff: noqa: F811 - imported fixtures
 from __future__ import annotations
 
 import sqlite3
@@ -16,7 +17,11 @@ from media_preview_generator.loudness import guard
 from media_preview_generator.loudness.guard import create_loudness_db, loudness_capability
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, PublishError
 from media_preview_generator.servers.base import ServerType
-from tests.loudness.guard_fixtures import guarded_fixture  # noqa: F401
+from tests.loudness.guard_fixtures import (
+    _remote_loudness_db,
+    guarded_fixture,  # noqa: F401
+    served,  # noqa: F401 - fixtures
+)
 from tests.nodes.fake_answers import fake_answer
 
 
@@ -219,36 +224,6 @@ def test_other_server_types_are_refused(guarded):
     assert loudness_capability(server, cfg).state is Capability.MISCONFIGURED
 
 
-@pytest.fixture
-def served(guarded):
-    from xml.etree.ElementTree import SubElement
-
-    from media_preview_generator.loudness.plex_db import AudioStream
-    from media_preview_generator.markers.publishers.plex_db import encode_extra_data
-    from tests.loudness.plex_fixture import FIELDS
-
-    db, _, server = guarded
-    expected = AudioStream(
-        11, 1, "aac", encode_extra_data(FIELDS), 5000, "/media/film.mkv", 7, True, 3, 2, "hash", 123, 1, 1, 2
-    )
-    metadata = Element("MediaContainer")
-    part = SubElement(
-        SubElement(SubElement(metadata, "Video", ratingKey="7"), "Media", id="2"), "Part", id="3", file=expected.file
-    )
-    audio = SubElement(
-        part,
-        "Stream",
-        id="11",
-        index="1",
-        streamType="2",
-        canNormalizeLoudness="1",
-        **{key.removeprefix("ln:"): value for key, value in FIELDS.items()},
-    )
-    identity = server.query.return_value
-    server.query.side_effect = lambda path: identity if path == "/identity" else metadata
-    return db, server, expected, part, audio
-
-
 def test_readback_compares_exact_audio_identity_and_numeric_measurements(served):
     db, server, expected, _, audio = served
     audio.set("lra", "7.3000")
@@ -411,29 +386,6 @@ def test_a_node_identity_that_could_not_be_read_again_is_not_trusted_by_the_next
     for trust_recent in (False, True):
         with pytest.raises(PublishError):
             db._identity(trust_recent=trust_recent)
-
-
-class _NodeThatDoesNotAnswer:
-    """A ``requests.Session`` for a Plex database node that is down (restarting, updating, unplugged)."""
-
-    def post(self, *_args, **_kwargs):
-        import requests
-
-        raise requests.ConnectionError("connection refused")
-
-    get = post
-
-
-def _remote_loudness_db(*, capability_known: bool = False) -> guard.RemoteLoudnessDb:
-    from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
-
-    server = MagicMock()
-    server.query.return_value = Element("MediaContainer", machineIdentifier="plex-a", version="1.43.4.10903-e5521bd8c")
-    remote = RemotePlexDb("http://plex-host:9494", "k" * 32, session=_NodeThatDoesNotAnswer())
-    if capability_known:
-        # Mid-job: the node answered earlier, so the next request goes straight to the loudness route.
-        remote._client.capabilities = ["loudness_v1"]
-    return guard.RemoteLoudnessDb(server, remote)
 
 
 @pytest.mark.parametrize("capability_known", [False, True], ids=["first-request", "mid-job"])

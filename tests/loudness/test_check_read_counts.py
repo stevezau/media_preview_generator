@@ -27,9 +27,8 @@ from media_preview_generator.markers.publishers.plex_db import encode_extra_data
 from media_preview_generator.output import plex_hash
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.processing.types import ProcessableItem
+from tests.loudness.job_helpers import _cfg
 from tests.loudness.plex_fixture import FIELDS, FIX, PLEX_ITEM_TRIGGERS
-
-from .test_job import _cfg
 
 FILES = 10
 PLEX_DIR = "/data/kids"

@@ -8,12 +8,17 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.loudness import analyze, job, plex_db, silent, undecodable
-from tests.loudness.plex_fixture import FIELDS, FILE, SILENT
+from tests.loudness.job_helpers import (
+    FF,
+    MEASURED,
+    _needed,
+    _part_hash,
+    _run_with,
+    _streams,
+)
+from tests.loudness.plex_fixture import FILE, SILENT
 
-from .test_job import _streams, ctx, media  # noqa: F401 - fixtures
-from .test_undecodable import FF, _fixed_identity, _part_hash, _run_with  # noqa: F401 - fixtures
-
-MEASURED = {**FIELDS, "ln:loudness": "-21.75"}
+pytestmark = pytest.mark.usefixtures("fixed_identity")
 
 
 def test_a_recorded_stream_reads_back(tmp_path):
@@ -43,12 +48,7 @@ def _stored(db, stream_11, stream_12=MEASURED):
     plex_db.write_stream(db, 12, stream_12, deadline=1e12)
 
 
-def _needed(ctx, media):  # noqa: F811
-    cfg = job.owners(media, ctx.registry)[0]
-    return [s.index for s in job._lookup(ctx, cfg, media)[2]]
-
-
-def test_a_stream_stored_as_silent_is_measured_again_until_it_is_recorded(ctx, db, media):  # noqa: F811
+def test_a_stream_stored_as_silent_is_measured_again_until_it_is_recorded(ctx, db, media):
     _stored(db, SILENT)
     assert _needed(ctx, media) == [1]  # stream 2 holds a real measurement
 
@@ -58,7 +58,7 @@ def test_a_stream_stored_as_silent_is_measured_again_until_it_is_recorded(ctx, d
     assert _needed(ctx, media) == []
 
 
-def test_only_a_local_plex_database_measures_a_silent_stream_again(ctx, db, media):  # noqa: F811
+def test_only_a_local_plex_database_measures_a_silent_stream_again(ctx, db, media):
     _stored(db, SILENT)
     stream = job.read_streams(db, [FILE], deadline=1e12)[0][0]
     assert job._remeasure_silent(ctx, db, stream) is True
@@ -67,9 +67,9 @@ def test_only_a_local_plex_database_measures_a_silent_stream_again(ctx, db, medi
 
 @pytest.mark.parametrize("measured, recorded", [(MEASURED, False), (SILENT, True)])
 def test_a_silent_stream_measured_again_is_replaced_and_remembered_only_when_still_silent(
-    ctx,  # noqa: F811
+    ctx,
     db,
-    media,  # noqa: F811
+    media,
     measured,
     recorded,
 ):
@@ -85,7 +85,7 @@ def test_a_silent_stream_measured_again_is_replaced_and_remembered_only_when_sti
     assert _needed(ctx, media) == []  # replaced by a measurement, or remembered as silent
 
 
-def test_a_new_stream_measured_silent_is_remembered_so_it_isnt_measured_again(ctx, db, media):  # noqa: F811
+def test_a_new_stream_measured_silent_is_remembered_so_it_isnt_measured_again(ctx, db, media):
     plex_db.write_stream(db, 12, MEASURED, deadline=1e12)
     db.verify_streams = MagicMock()
 
@@ -97,7 +97,7 @@ def test_a_new_stream_measured_silent_is_remembered_so_it_isnt_measured_again(ct
     assert _needed(ctx, media) == []
 
 
-def test_a_stream_whose_format_changes_for_too_long_is_skipped_recorded_and_the_item_completes(ctx, db, media):  # noqa: F811
+def test_a_stream_whose_format_changes_for_too_long_is_skipped_recorded_and_the_item_completes(ctx, db, media):
     plex_db.write_stream(db, 12, MEASURED, deadline=1e12)
     db.verify_streams = MagicMock()
     refused = analyze.LoudnessTooManyDropped("measuring it would drop 3391 frames; not stored")
@@ -113,7 +113,7 @@ def test_a_stream_whose_format_changes_for_too_long_is_skipped_recorded_and_the_
     assert _needed(ctx, media) == []
 
 
-def test_a_silent_stream_whose_format_changes_for_too_long_keeps_its_value_and_isnt_measured_again(ctx, db, media):  # noqa: F811
+def test_a_silent_stream_whose_format_changes_for_too_long_keeps_its_value_and_isnt_measured_again(ctx, db, media):
     _stored(db, SILENT)
     db.verify_streams = MagicMock()
     refused = analyze.LoudnessTooManyDropped("measuring it would drop 3391 frames; not stored")
@@ -127,7 +127,7 @@ def test_a_silent_stream_whose_format_changes_for_too_long_keeps_its_value_and_i
     assert _needed(ctx, media) == []
 
 
-def test_a_silent_stream_whose_measurement_fails_is_measured_again_next_time(ctx, db, media):  # noqa: F811
+def test_a_silent_stream_whose_measurement_fails_is_measured_again_next_time(ctx, db, media):
     _stored(db, SILENT)
     db.verify_streams = MagicMock()
 

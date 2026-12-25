@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from media_preview_generator.markers.models import Marker, Source
+from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.store import DURATION_REMEASURE_VERSION, MarkerStore
 
 
@@ -33,3 +33,14 @@ def count_rows(store: MarkerStore, table: str) -> int:
     """How many rows a markers.db table holds."""
     with store._reading() as conn:
         return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+
+
+T = MarkerType
+
+INTRO = Marker(T.INTRO, 10_000, 40_000, ("chapters",))
+
+
+def _published(store, server_id, item_id, path, *, markers=(INTRO,), kept=None, files=None):
+    rec = store.upsert_file(FileIdentity(path, 1, 1), duration_ms=120_000, season_key=None, is_movie=False)
+    store.set_publish_state(rec.id, server_id, item_id=item_id, markers=list(markers), status="written")
+    store.set_item_publish_state(server_id, item_id, list(markers), "written", kept_types=kept, item_files=files)

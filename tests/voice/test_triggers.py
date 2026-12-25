@@ -16,7 +16,6 @@ from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.voice import job as voice_job
 from media_preview_generator.web import jobs
-from tests.test_scheduler import scheduler_manager, start_scheduler_manager  # noqa: F401 - fixtures
 
 A = "/media/movies/a.mkv"
 B = "/media/movies/b.mkv"
@@ -176,7 +175,7 @@ def test_preview_follow_up(world, config, queued):
     assert again == [] and len(_voice(world.manager)) == int(queued)
 
 
-def test_execute_scheduled_job_runs_the_voice_kind(scheduler_manager, monkeypatch):  # noqa: F811
+def test_execute_scheduled_job_runs_the_voice_kind(scheduler_manager, monkeypatch):
     from media_preview_generator.voice.job import VOICE_KIND
     from media_preview_generator.web.scheduler import execute_scheduled_job
 

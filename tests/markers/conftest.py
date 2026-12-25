@@ -30,6 +30,7 @@ from tests.markers.fakes import (
     editor_server,
     report_rows,
 )
+from tests.markers.publisher_contract_helpers import PlexItem
 from tests.plex_puts import record_pref_writes
 from tests.retry_slot_fakes import retry_slot_of
 from tests.sign_in import sign_in
@@ -497,3 +498,17 @@ def _no_text_detection_check(monkeypatch, request):
     from media_preview_generator.markers.credits.textdet_helper import TextDetState
 
     monkeypatch.setattr(pipeline, "text_detection_state", lambda: TextDetState.ABSENT)
+
+
+@pytest.fixture
+def plex_item(tmp_path, monkeypatch):
+    items = []
+
+    def make(**kwargs) -> PlexItem:
+        item = PlexItem(tmp_path, monkeypatch, **kwargs)
+        items.append(item)
+        return item
+
+    yield make
+    for item in items:
+        item.store.close()

@@ -14,6 +14,7 @@ from media_preview_generator.web.app import _requeue_interrupted_on_startup
 from media_preview_generator.web.routes import job_runner
 
 from .waiting import patch_job_runner_sleep
+from .webhook_client import source_payload
 
 pytest_plugins = ["tests.webhook_fixtures"]
 pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("previews_on_for_every_path")]
@@ -22,23 +23,10 @@ _HEADERS = {"X-Auth-Token": "test-token-12345678"}
 _SOURCES = ("radarr", "sonarr", "sportarr", "custom", "plex")
 
 
-def _payload(source: str, path: str = "/data/show/one.mkv", *, test: bool = False) -> dict:
-    if test:
-        return {"event": "test.ping"} if source == "plex" else {"eventType": "Test"}
-    if source == "radarr":
-        return {"eventType": "Download", "movie": {"title": "Movie"}, "movieFile": {"path": path}}
-    if source in ("sonarr", "sportarr"):
-        return {"eventType": "Download", "series": {"title": "Show"}, "episodeFile": {"path": path}}
-    if source == "plex":
-        return {
-            "event": "library.new",
-            "Metadata": {"ratingKey": "42", "type": "movie", "title": "Movie", "Media": [{"Part": [{"file": path}]}]},
-        }
-    return {"file_path": path}
-
-
 def _post(flow: SimpleNamespace, source: str, query: str = "", path: str = "/data/show/one.mkv", *, test: bool = False):
-    return flow.client.post(f"/api/webhooks/{source}{query}", json=_payload(source, path, test=test), headers=_HEADERS)
+    return flow.client.post(
+        f"/api/webhooks/{source}{query}", json=source_payload(source, path, test=test), headers=_HEADERS
+    )
 
 
 @pytest.mark.parametrize("source", _SOURCES)

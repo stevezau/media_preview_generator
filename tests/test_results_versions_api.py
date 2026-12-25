@@ -5,16 +5,12 @@ import pytest
 from media_preview_generator.results_versions import actions, registry, report, state
 from media_preview_generator.web.jobs import JobStatus, get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.helpers.results_versions import SINCE, _entry
 
-SINCE = "2026-12-07T10:00:00+00:00"
 FEATURE_KEYS = tuple(registry.FEATURES)
 
 
 SHARED_FLASK_APP = True
-
-
-def _entry(offer="pending", redone=None, since=SINCE):
-    return {"seen": [1], "since": since, "offer": offer, "redone": redone}
 
 
 def _seed(offers=None, **overrides):

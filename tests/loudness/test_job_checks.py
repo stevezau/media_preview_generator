@@ -1,6 +1,5 @@
 """What a loudness file run reads, reports and records around its writes (loudness.job)."""
 
-# ruff: noqa: F811 - imported fixtures
 from __future__ import annotations
 
 import sqlite3
@@ -13,9 +12,8 @@ from media_preview_generator.markers.publishers.base import Capability, PublishE
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.results_versions import registry
 from tests.loudness.conftest import record_at
+from tests.loudness.job_helpers import _item, _loudness_failures, _streams
 from tests.loudness.plex_fixture import FIELDS
-
-from .test_job import _item, _loudness_failures, _streams, ctx, health_store, media  # noqa: F401 - fixtures
 
 MEASURED = {**FIELDS, "ln:loudness": "-21.75"}
 

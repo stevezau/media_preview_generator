@@ -11,8 +11,7 @@ from media_preview_generator.results_versions import registry
 from media_preview_generator.voice import job, written
 from media_preview_generator.voice.plex_db import LocalVoiceDb
 from tests.voice.conftest import execute, make_blob, plex  # noqa: F401 - fixtures
-
-from .test_job import Env, _own_config_dir, env  # noqa: F401 - fixtures
+from tests.voice.job_env import Env, _own_config_dir, env  # noqa: F401 - fixtures
 
 
 def _list_the_file_under_a_second_item(env: Env) -> None:

@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import season
@@ -23,6 +24,7 @@ from tests.markers.pipeline_helpers import _ctx, _registry, _run
 from tests.markers.store_seeds import lock_marker
 
 TITLES = 21
+REST = 22
 ONLINE = ("introdb", "theintrodb", "skipdb")
 SIX = tuple(f"S01E{e:02d}" for e in range(1, 7))
 BY_TWO = ("introdb", "season_audio")
@@ -164,3 +166,43 @@ def _intro_decision(store, path):
 def _write(path, size):
     with open(path, "wb") as f:
         f.write(b"x" * size)
+
+
+def _episode_points(path: str) -> np.ndarray:
+    """Titles at 0-14 s, clips of another length in each episode, and the rest of the titles for 6 s."""
+    number = int(re.search(r"E(\d\d)", path).group(1))
+    body = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
+    Plant(TITLES, 0.0, 14.0).into(body, 0)
+    Plant(REST, 24.0 + number, 6.0).into(body, 0)
+    return body
+
+
+@pytest.fixture
+def show(tmp_path):
+    def make(season_no: int, episodes: int = 4) -> list[str]:
+        names = (f"S{season_no:02d}E{e:02d}" for e in range(1, episodes + 1))
+        return episode_files(tmp_path, "Show (2002)", *names)
+
+    return make
+
+
+def _publish(store, path, probe=None, **kwargs):
+    """One episode's whole run, and its intro as (start s, end s), None when none is published."""
+    publisher = ready_publisher()
+    _run(season_context(store, path, **kwargs), path, {"plex-1": publisher}, probe=probe, stage="process")
+    rec = store.get_file(path)
+    decision = store.get_decisions(rec.id)[MarkerType.INTRO]
+    if decision.status is not DecisionStatus.DECIDED:
+        return None, decision.reason
+    (marker,) = store.get_markers(rec.id)[MarkerType.INTRO]
+    return (round(marker.start_ms / 1000), round(marker.end_ms / 1000)), decision.reason
+
+
+def _fingerprint_seasons(store, *seasons: list[str]) -> None:
+    """Each season's first episode run, which fingerprints the whole season."""
+    for paths in seasons:
+        _publish(store, paths[0])
+
+
+def _at_the_start(*numbers: int) -> dict[int, tuple[float, float] | None]:
+    return {e: (0.0, 0.0) if e in numbers else None for e in range(1, 10)}

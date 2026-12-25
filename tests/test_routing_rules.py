@@ -20,7 +20,7 @@ from media_preview_generator.jobs.routing import (
 from media_preview_generator.jobs.worker import Worker, WorkerPool
 from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
-from tests.test_dv_routing_real_fields import DV5, HDR, REAL_ROWS
+from tests.helpers.dv_rows import DV5, HDR, REAL_ROWS
 
 HDR10_FIXTURE = Path(__file__).parent / "fixtures" / "media" / "hdr10_tiny.mkv"
 MEDIAINFO = "media_preview_generator.processing.generator.MediaInfo"

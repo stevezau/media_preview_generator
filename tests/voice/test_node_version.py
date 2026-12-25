@@ -6,7 +6,7 @@ import json
 
 from media_preview_generator.nodes.server.plex_db import AGENT_VERSION
 from media_preview_generator.voice.guard import VOICE_AGENT_VERSION
-from tests.voice.test_readiness import _cfg, _section
+from tests.voice.readiness_helpers import _cfg, _section
 
 
 def _version(text: str) -> tuple[int, ...]:

@@ -16,7 +16,7 @@ from media_preview_generator.web import webhooks as wh
 from media_preview_generator.web.app import _requeue_interrupted_on_startup
 from media_preview_generator.web.routes import job_runner
 
-from . import test_journey_webhook_delay as delay_tests
+from .webhook_client import source_payload
 
 pytest_plugins = ["tests.webhook_fixtures"]
 pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("previews_on_for_every_path")]
@@ -46,7 +46,7 @@ def _payload(provider: str, *, ignored: bool = False) -> dict:
             "ServerId": "jelly-1",
         }
     if provider in ("sonarr", "radarr"):
-        payload = delay_tests._payload(provider, _PATH)
+        payload = source_payload(provider, _PATH)
         if ignored:
             payload["eventType"] = "Test"
         return payload

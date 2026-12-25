@@ -1249,3 +1249,35 @@ def tls_error(handshake_message: str, *, verify_message: str | None = None):
         handshake = ssl.SSLCertVerificationError(1, handshake_message)
         handshake.verify_message = verify_message
     return requests.exceptions.SSLError(MaxRetryError(None, "/", reason=Urllib3SSLError(handshake)))
+
+
+@pytest.fixture
+def start_scheduler_manager(tmp_path, monkeypatch):
+    """Factory: build and start a ScheduleManager as the global singleton; stops it after the test.
+
+    A factory rather than an instance so a test can patch the clock or timezone first.
+    """
+    from media_preview_generator.web.scheduler import ScheduleManager
+
+    config_dir = str(tmp_path / "config")
+    os.makedirs(config_dir, exist_ok=True)
+    started: list = []
+
+    def _start():
+        manager = ScheduleManager(config_dir=config_dir, run_job_callback=None)
+        # Make this the global singleton so execute_scheduled_job uses it
+        monkeypatch.setattr("media_preview_generator.web.scheduler._schedule_manager", manager)
+        manager.start()
+        started.append(manager)
+        return manager
+
+    yield _start
+
+    for manager in started:
+        manager.stop()
+
+
+@pytest.fixture
+def scheduler_manager(start_scheduler_manager):
+    """Create and start a ScheduleManager, set as global singleton, clean up after."""
+    return start_scheduler_manager()

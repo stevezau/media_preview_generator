@@ -10,8 +10,8 @@ import pytest
 
 from media_preview_generator.markers.publishers import plex_chapters
 from media_preview_generator.output.plex_hash import SourceFileChangedError, get_source_fingerprint
-from tests.test_plex_chapters import MACHINE, VERSION, images, mutate, read, rows
-from tests.test_plex_chapters import backend as _backend_fixture
+from tests.helpers.plex_chapter_db import MACHINE, VERSION, images, mutate, read, rows
+from tests.helpers.plex_chapter_db import backend as _backend_fixture
 
 backend = _backend_fixture
 

@@ -3,37 +3,10 @@
 from __future__ import annotations
 
 import os
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
-
-
-def _runner_kwargs(tmp_path):
-    """Minimal kwargs to instantiate the runner — only the bits the SUT touches."""
-    config = SimpleNamespace(
-        ffmpeg_path="/usr/bin/ffmpeg",
-        plex_bif_frame_interval=10,
-        thumbnail_quality=4,
-        log_level="INFO",
-        ffmpeg_threads=1,
-    )
-    return dict(
-        video_file="/fake/source.mkv",
-        output_folder=str(tmp_path),
-        gpu=None,
-        gpu_device_path=None,
-        config=config,
-        progress_callback=None,
-        ffmpeg_threads_override=None,
-        cancel_check=None,
-        pause_check=None,
-        path_kind="sdr",
-        libplacebo_vf=None,
-        base_scale="scale=w=320:h=240:force_original_aspect_ratio=decrease",
-        fps_filter="fps=fps=0.1:round=up:start_time=0",
-        hdr10_zscale_chain="",
-    )
+from tests.helpers.ffmpeg_runs import _runner_kwargs
 
 
 def _run_with_stderr(tmp_path, written_per_poll: list[bytes]) -> tuple[int, list[str], int]:
