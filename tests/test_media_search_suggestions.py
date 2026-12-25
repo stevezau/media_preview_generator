@@ -151,12 +151,13 @@ class TestPlexSearchSuggestions:
         assert s.remote_paths == ("/data/TV/The Office/Season 02/The Office S02E01.mkv",)
         show.episode.assert_called_once_with(season=2, episode=1)
 
-    def test_a_failed_search_returns_no_suggestions(self):
+    def test_a_failed_search_raises_so_the_caller_can_say_the_server_failed(self):
         fake_plex = MagicMock()
         fake_plex.search.side_effect = RuntimeError("search failed")
 
         with patch.object(PlexServer, "_connect", return_value=fake_plex):
-            assert _plex().search_suggestions("The Office", limit=10) == []
+            with pytest.raises(RuntimeError, match="search failed"):
+                _plex().search_suggestions("The Office", limit=10)
 
     def test_one_show_whose_episode_cannot_be_read_does_not_lose_the_others(self):
         broken, healthy = MagicMock(), MagicMock()
