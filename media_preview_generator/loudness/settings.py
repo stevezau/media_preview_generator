@@ -131,11 +131,6 @@ def load_server_audio(cfg: ServerConfig, feature: AudioFeature) -> ServerAudioSe
     return ServerAudioSettings(enabled=block["enabled"], library_ids=tuple(ids) if ids is not None else None)
 
 
-def default_server_loudness() -> dict[str, Any]:
-    """The per-server block before the user turns loudness on."""
-    return default_block()
-
-
 def load_server_loudness(cfg: ServerConfig) -> ServerAudioSettings:
     """A server's loudness settings (``load_server_audio``)."""
     return load_server_audio(cfg, LOUDNESS)

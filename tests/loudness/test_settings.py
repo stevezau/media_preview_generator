@@ -9,7 +9,7 @@ from tests.loudness.server_configs import _cfg
 
 
 def test_off_by_default_and_for_a_missing_block():
-    assert ls.default_server_loudness() == {"enabled": False, "library_ids": None}
+    assert ls.default_block() == {"enabled": False, "library_ids": None}
     assert ls.load_server_loudness(_cfg({})).enabled is False
     assert ls.loudness_libraries(_cfg({})) == []
 
