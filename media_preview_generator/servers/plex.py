@@ -1674,12 +1674,15 @@ class PlexServer(MediaServer):
         an empty list here; :meth:`item_files` walks to its episodes. Any failure also gives an empty list, which the
         dispatcher routes into the slow-backoff retry queue.
         """
+        bare = bare_rating_key(item_id)
+        if bare is None:
+            logger.debug("Plex item id {!r} is not numeric", item_id)
+            return []
         try:
-            item = self._fetch_item(item_id)
+            item = self._fetch_item(bare)
         except Exception as exc:
             logger.debug("Plex fetchItem({}) failed: {}", item_id, exc)
             return []
-        bare = bare_rating_key(item_id)
         return [(bare, file) for file in _part_files(item)]
 
     def _resolve_one_path(self, server_view_path: str, *, library_ids: Collection[str] | None = None) -> str | None:

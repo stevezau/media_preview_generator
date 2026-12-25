@@ -98,6 +98,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from ..config import Config
+    from ..servers.jellyfin import JellyfinServer
     from ..servers.plex import PlexServer
     from ..servers.registry import ServerRegistry
 
@@ -722,7 +723,7 @@ def _jellyfin_plugin_cached_installed(server: MediaServer) -> bool:
     still needs registering, and the retry asks again. False only on a definite "not installed".
     ``JellyfinServer.plugin_installed`` asks once and keeps a definite answer.
     """
-    return server.plugin_installed() is not False
+    return cast("JellyfinServer", server).plugin_installed() is not False
 
 
 def _looks_up_item_id(server: MediaServer) -> bool:
