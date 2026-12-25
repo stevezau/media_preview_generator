@@ -153,11 +153,8 @@
                     showToast(enabled ? 'Server enabled' : 'Server disabled', '', 'success');
                     // Re-probe connection status — disabled servers shouldn't
                     // probe (we'd hit a server the user just paused).
-                    if (enabled) probeServerConnection(id);
-                    else {
-                        updateServerStatusPill(id, { ok: null, message: 'Disabled' });
-                        updateServerReadinessGlyph(id, null);
-                    }
+                    if (enabled) checkServer(id);
+                    else showServerDisabled(id);
                 } else {
                     target.checked = !enabled;  // revert on error
                     showFailure('update the server', reasonOf(r) || `HTTP ${r.status}`);
@@ -173,29 +170,26 @@
         // job's 30 s budget, and is cached 60 s — 5 s while it isn't
         // healthy. A load that finds a check already running for the
         // same server is served the last answer instead of queueing
-        // behind it. Connection runs
-        // first and returns its status; when the server is unreachable
-        // we SKIP the readiness probe (the endpoint would error out and
-        // paint a misleading "unknown" glyph when the real problem is
-        // the connection pill below).
+        // behind it.
         (async () => {
             for (const s of servers) {
-                if (!s.enabled) {
-                    updateServerStatusPill(s.id, { ok: null, message: 'Disabled' });
-                    updateServerReadinessGlyph(s.id, null);
-                    continue;
-                }
-                const connOk = await probeServerConnection(s.id);
-                if (connOk) {
-                    await probeServerReadiness(s.id);
-                } else {
-                    // Connection failed — hide the readiness glyph; the
-                    // connection pill already signals the underlying
-                    // problem, no need to double-warn.
-                    updateServerReadinessGlyph(s.id, { unknown: true });
-                }
+                if (s.enabled) await checkServer(s.id);
+                else showServerDisabled(s.id);
             }
         })();
+    }
+
+    function showServerDisabled(serverId) {
+        updateServerStatusPill(serverId, { ok: null, message: 'Disabled' });
+        updateServerReadinessGlyph(serverId, null);
+    }
+
+    // Connection first, then setup health. An unreachable server skips the health check: the connection pill
+    // already says what is wrong, and the check would only report that it couldn't run.
+    async function checkServer(serverId) {
+        updateServerReadinessGlyph(serverId, { checking: true });
+        if (await probeServerConnection(serverId)) await probeServerReadiness(serverId);
+        else updateServerReadinessGlyph(serverId, { unknown: true });
     }
 
     async function probeServerConnection(serverId) {
@@ -333,7 +327,14 @@
             note.textContent = text;
             note.className = `srv-health-note${tone ? ` ${tone}` : ''}`;
         };
-        if (info === null || info.unknown) {
+        // The summary strip reads the card's health: absent while a check is pending.
+        const card = glyph.closest('.srv-card');
+        if (card) {
+            if (info === null || info.checking) delete card.dataset.health;
+            else if (info.unknown) card.dataset.health = 'unknown';
+            else card.dataset.health = info.state === 'ok' ? 'ok' : 'attention';
+        }
+        if (info === null || info.unknown || info.checking) {
             glyph.className = 'server-readiness-glyph d-none';
             glyph.removeAttribute('data-state');
             setNote(info === null ? 'Not checked while disabled' : '', '');
@@ -567,14 +568,11 @@
         const el = document.getElementById('serverSummaryStatus');
         if (!el) return;
         const cards = $$('#serverList .srv-card').filter((c) => !c.classList.contains('off'));
-        const pending = cards.filter((c) => !c.dataset.conn).length;
-        const attention = cards.filter((c) => {
-            if (c.dataset.conn === 'bad') return true;
-            const g = c.querySelector('.server-readiness-glyph');
-            return !!g && (g.dataset.state === 'critical' || g.dataset.state === 'recommended');
-        }).length;
-        if (attention > 0) el.innerHTML = `<b class="srv-warn">${attention}</b> need${attention === 1 ? 's' : ''} attention`;
-        else if (pending > 0) el.textContent = 'Checking servers…';
+        const attention = cards.filter((c) => c.dataset.conn === 'bad' || c.dataset.health === 'attention').length;
+        if (!cards.length) el.textContent = 'All servers disabled';
+        else if (attention > 0) el.innerHTML = `<b class="srv-warn">${attention}</b> need${attention === 1 ? 's' : ''} attention`;
+        else if (cards.some((c) => !c.dataset.conn || !c.dataset.health)) el.textContent = 'Checking servers…';
+        else if (cards.some((c) => c.dataset.health === 'unknown')) el.textContent = "Couldn't check setup health";
         else el.innerHTML = '<b class="srv-ok">All</b> healthy';
     }
 
