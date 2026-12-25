@@ -12,6 +12,7 @@ from typing import Any
 from flask import current_app, jsonify, request
 from loguru import logger
 
+from ... import release_notes
 from ...logging_config import LEVEL_ORDER, get_app_log_path
 from ..auth import api_token_required, setup_or_auth_required
 from ..jobs import get_job_manager
@@ -794,17 +795,10 @@ def get_log_history() -> Any:
     )
 
 
-_GITHUB_RELEASES_URL = "https://api.github.com/repos/stevezau/media_preview_generator/releases"
 _RELEASES_CACHE: dict = {"result": None, "fetched_at": 0.0, "ttl": 0}
 _RELEASES_CACHE_TTL = 3600
 # Long enough that an unreachable GitHub costs one Dashboard load its 5 s timeout, short enough to recover soon.
 _RELEASES_FAILURE_TTL = 300
-# GitHub's largest page, and how many of the app's own releases are kept from it: plugin and node releases share the
-# list, so asking for only as many as are kept would return fewer.
-_RELEASES_PAGE_SIZE = 100
-_RELEASES_KEPT = 30
-# App releases are bare version tags; plugin and node releases have their own prefixes.
-_APP_TAG_RE = _re.compile(r"^v?\d+\.\d+\.\d+$")
 # gthread worker: concurrent dashboard loads race to fill the cache.
 _RELEASES_CACHE_LOCK = threading.Lock()
 _RELEASE_NOTES_BUNDLE = pathlib.Path(__file__).resolve().parents[2] / "release_notes.json"
@@ -883,23 +877,13 @@ def _fetch_github_releases() -> list[dict]:
 
     try:
         resp = req.get(
-            _GITHUB_RELEASES_URL,
+            release_notes.RELEASES_URL,
             headers={"User-Agent": "media-preview-generator"},
-            params={"per_page": _RELEASES_PAGE_SIZE},
+            params={"per_page": release_notes.PAGE_SIZE},
             timeout=5,
         )
         resp.raise_for_status()
-        entries = [
-            {
-                "version": rel["tag_name"].lstrip("v"),
-                "name": rel.get("name") or rel["tag_name"],
-                "date": rel.get("published_at") or "",
-                "body": rel.get("body") or "",
-                "url": rel.get("html_url") or "",
-            }
-            for rel in resp.json()
-            if not rel.get("draft") and _APP_TAG_RE.match(rel.get("tag_name") or "")
-        ][:_RELEASES_KEPT]
+        entries = release_notes.app_releases(resp.json())
     except Exception as e:
         logger.debug("Failed to fetch GitHub releases: {}", e)
         return stale
