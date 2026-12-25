@@ -18,7 +18,12 @@ import pytest
 import yaml
 
 from tests.integration import setup_servers
-from tests.integration.conftest import LIVE_TEST_TIMEOUT, pytest_collection_modifyitems, server_credentials
+from tests.integration.conftest import (
+    LIVE_TEST_TIMEOUT,
+    cleanup_outputs,
+    pytest_collection_modifyitems,
+    server_credentials,
+)
 
 pytestmark = pytest.mark.tooling
 
@@ -260,6 +265,18 @@ class TestLiveTestTimeout:
         pytest_collection_modifyitems([item])
 
         assert item.add_marker.call_count == added
+
+
+def test_cleanup_removes_previews_of_any_width_and_interval(tmp_path):
+    video = tmp_path / "Movie.mkv"
+    video.touch()
+    for name in ("Movie-320-5.bif", "Movie-320-5.bif.meta", "Movie-320-10.bif.meta", "Movie-480-10.bif"):
+        (tmp_path / name).touch()
+    (tmp_path / "Movie.trickplay" / "320 - 10x10").mkdir(parents=True)
+
+    cleanup_outputs(tmp_path)
+
+    assert list(tmp_path.iterdir()) == [video]
 
 
 @pytest.mark.parametrize("server", ["emby", "jellyfin", "plex"])
