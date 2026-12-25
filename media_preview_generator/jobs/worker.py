@@ -26,7 +26,7 @@ from ..nodes.executor import FileNotVisibleError, NodeRequeue, NodeUnavailableEr
 from ..processing.generator import (
     FALLBACK_IO_ERROR,
     FALLBACK_STALL,
-    GPU_LACKS_FORMAT,
+    GPU_LACKS_FORMAT_REASONS,
     CancellationError,
     CodecNotSupportedError,
     ProcessingResult,
@@ -60,6 +60,9 @@ _job_thread_ids_lock = threading.Lock()
 # Loguru ``extra`` key: a record bound with it stays out of a job's own log (the app log still has it) — a traceback,
 # say, that belongs in the log file but would bury the job's Logs panel. Honoured by both kinds' job logs.
 JOB_LOG_SKIP = "job_log_skip"
+
+# Why a GPU run stopped that isn't the GPU's doing: the disk or share under the file stalled or failed a read.
+_DISK_FALLBACKS = (FALLBACK_IO_ERROR, FALLBACK_STALL)
 
 
 def register_job_thread(job_id: str = "") -> None:
@@ -868,7 +871,8 @@ class Worker:
         self.decoding_on_cpu = True
         self.rerunning_on_cpu = True
         self.fallback_reason = reason
-        self._blame_gpu_for(reason)
+        if exc.kind not in _DISK_FALLBACKS:
+            self._blame_gpu_for(reason)
         note = self._no_other_gpu_note()
         if self.process_fn is None:
             after_reason = f". {gpu_fallback_advice(exc.kind)}{note}"
@@ -960,8 +964,7 @@ class Worker:
     def _hand_off_to_another_gpu(self, exc: CodecNotSupportedError, reason: str, display_name: str) -> bool:
         """Give the file back for a worker on another GPU, when this GPU couldn't run it and another runs its kind.
 
-        A disk that stalled or failed a read isn't the GPU's doing, so another GPU wouldn't help: the CPU rerun takes
-        it as before. Once every GPU that runs the kind has failed the file, the last one reruns it on its CPU.
+        After a disk fallback (``_DISK_FALLBACKS``) another GPU wouldn't help: the CPU rerun takes it. Once every GPU that runs the kind has failed the file, the last one reruns it on its CPU.
 
         Args:
             exc: Why the GPU run stopped.
@@ -971,7 +974,7 @@ class Worker:
         Returns:
             True when the file was given back; the caller then records no outcome for it.
         """
-        if self.other_gpu_runs is None or exc.kind in (FALLBACK_IO_ERROR, FALLBACK_STALL):
+        if self.other_gpu_runs is None or exc.kind in _DISK_FALLBACKS:
             return False
         if not self.other_gpu_runs({*self.gpus_refused, self.group_resource}):
             return False
@@ -1008,12 +1011,12 @@ class Worker:
     def _blame_gpu_for(self, reason: str) -> None:
         """Count this file's fallback against its GPU, unless the GPU only lacks the video's format, keeps credits on
         the CPU by design or is still waiting for its Vulkan check. None of these is a fault, and "GPU keeps failing"
-        would send the user to a driver that's fine.
+        would send the user to a driver that's fine. A disk fallback never gets here (``_DISK_FALLBACKS``).
 
         Args:
             reason: Why the file, or a step of it, ran on the CPU.
         """
-        if GPU_LACKS_FORMAT in reason:
+        if any(lacks in reason for lacks in GPU_LACKS_FORMAT_REASONS):
             self.gpu_lacked_format = True
         elif not reason.startswith((CREDITS_KEPT_ON_CPU_PREFIX, CREDITS_VULKAN_UNKNOWN)):
             self.gpu_blame_reason = reason

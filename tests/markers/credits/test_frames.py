@@ -1591,7 +1591,7 @@ class TestAFirstFrameTheGpuDecodedWrong:
         assert time.monotonic() - started < 5, "the rest of the window would be read in vain"
         assert type(excinfo.value) is GpuDecodeError
         assert excinfo.value.fallback_kind == "codec"
-        assert str(excinfo.value) == "the GPU decoded this file's video without its colors"
+        assert str(excinfo.value) == "the GPU decoded the video without its colors"
         assert calls == []
         _assert_gone(pid_file)
 

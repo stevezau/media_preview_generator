@@ -344,6 +344,10 @@ FALLBACK_SIGNAL = "signal"
 # A hand-off's reason holds this when the GPU only lacks the video's format (``gpu_lacks_the_format``): no driver fault,
 # so the worker doesn't count it towards "GPU keeps failing".
 GPU_LACKS_FORMAT = "this GPU has no decoder for"
+# The same for the formats a GPU decodes without an error but wrongly (``markers.credits.frames`` words them too).
+GPU_MISDECODES_GRAYSCALE = "the GPU decodes grayscale H.264 into the wrong colors"
+GPU_LOST_COLORS = "the GPU decoded the video without its colors"
+GPU_LACKS_FORMAT_REASONS = (GPU_LACKS_FORMAT, GPU_MISDECODES_GRAYSCALE, GPU_LOST_COLORS)
 
 
 class InputVideoStream(NamedTuple):
@@ -2346,7 +2350,7 @@ def generate_images(
             video_file,
         )
         raise CodecNotSupportedError(
-            f"GPU processing skipped (the GPU decodes grayscale H.264 into the wrong colors) for {video_file}",
+            f"GPU processing skipped ({GPU_MISDECODES_GRAYSCALE}) for {video_file}",
             kind=FALLBACK_CODEC,
         )
     # Only frames kept as CUDA or VAAPI surfaces need turning by the app: FFmpeg turns frames in memory itself (the
@@ -3157,7 +3161,7 @@ def generate_images(
         )
         _clean_output_images(output_folder)
         raise CodecNotSupportedError(
-            f"GPU processing failed (the GPU decoded the video without its colors) for {video_file}",
+            f"GPU processing failed ({GPU_LOST_COLORS}) for {video_file}",
             kind=FALLBACK_CODEC,
         )
 
