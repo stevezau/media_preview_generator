@@ -9,7 +9,6 @@ import json
 import shutil
 import socket
 import ssl
-import struct
 import subprocess
 import sys
 import threading
@@ -41,6 +40,7 @@ from media_preview_generator.nodes.client import (
     NodeVersionError,
     unreachable_advice,
 )
+from tests.nodes.broken_answers import broken_answer_server
 from tests.nodes.fake_answers import fake_answer
 from tests.nodes.slow_answers import answering_late, dripping_server, headers_dripping_server
 
@@ -69,38 +69,13 @@ class TestTimeouts:
         assert not isinstance(raised.value, NodeTimeoutError)
 
 
-def _node_that_drops_the_connection(*, reset: bool) -> tuple[str, threading.Thread]:
-    """A listener that reads one request and then closes the connection without answering: plainly (the client sees
-    RemoteDisconnected) or with an RST (ConnectionResetError)."""
-    server = socket.create_server(("127.0.0.1", 0))
-
-    def serve() -> None:
-        conn, _ = server.accept()
-        with conn:
-            received = b""
-            while b"\r\n\r\n" not in received:
-                chunk = conn.recv(65536)
-                if not chunk:
-                    break
-                received += chunk
-            if reset:
-                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-        server.close()
-
-    thread = threading.Thread(target=serve, daemon=True)
-    thread.start()
-    return f"http://127.0.0.1:{server.getsockname()[1]}", thread
-
-
 class TestAConnectionDroppedMidAnswer:
     """The request went out and the node may have acted on it, exactly as when its answer times out."""
 
-    @pytest.mark.parametrize("reset", [False, True], ids=["closed", "reset"])
-    def test_is_a_timeout(self, reset):
-        url, thread = _node_that_drops_the_connection(reset=reset)
-        with pytest.raises(NodeTimeoutError) as raised:
+    @pytest.mark.parametrize("then", ["close", "reset"], ids=["closed", "reset"])
+    def test_is_a_timeout(self, then):
+        with broken_answer_server(sends="nothing", then=then) as (url, _), pytest.raises(NodeTimeoutError) as raised:
             NodeClient(NodeAddress(url, "secret-key")).start_task({"op": "x"})
-        thread.join(timeout=5)
         assert "secret-key" not in str(raised.value)
 
     def test_a_connection_refused_is_still_not_a_timeout(self):
@@ -111,31 +86,9 @@ class TestAConnectionDroppedMidAnswer:
         assert not isinstance(raised.value, NodeTimeoutError)
 
 
-def _node_that_stops_partway(*, then: str) -> tuple[str, threading.Event]:
-    """A listener that answers one GET with a 10 MB tar's headers and its first 64 KB, then holds the connection open
-    sending nothing more (``then="stall"``) or resets it (``then="reset"``). Set the event to let it go."""
-    server = socket.create_server(("127.0.0.1", 0))
-    release = threading.Event()
-
-    def serve() -> None:
-        conn, _ = server.accept()
-        with conn:
-            received = b""
-            while b"\r\n\r\n" not in received:
-                chunk = conn.recv(65536)
-                if not chunk:
-                    break
-                received += chunk
-            head = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 10000000\r\n\r\n"
-            conn.sendall(head + b"\0" * 65536)
-            if then == "reset":
-                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-            else:
-                release.wait(10)
-        server.close()
-
-    threading.Thread(target=serve, daemon=True).start()
-    return f"http://127.0.0.1:{server.getsockname()[1]}", release
+# How far past its deadline a give-up may be measured. A busy CI runner has delayed the watchdog thread by about 1 s,
+# and the drips here run for 10 s or more, so a wide margin still tells "gave up" from "waited it out".
+SLACK_S = 2.0
 
 
 class TestAnAnswerThatStartsLate:
@@ -147,16 +100,14 @@ class TestAnAnswerThatStartsLate:
         monkeypatch.setattr(client_mod, "ARTIFACT_TIMEOUT_S", 0.2)
         monkeypatch.setattr(client_mod, "ARTIFACT_HEADERS_TIMEOUT_S", 3.0)
         with answering_late(wait_s=0.4, pieces=[b"tar bytes"]) as url:
-            assert bytes(_plain_client(url).fetch_artifact("t1")) == b"tar bytes"
+            assert bytes(_local(url).fetch_artifact("t1")) == b"tar bytes"
 
     def test_an_artifact_stalled_after_its_headers_is_still_given_up_on_at_the_between_bytes_wait(self, monkeypatch):
         monkeypatch.setattr(client_mod, "ARTIFACT_TIMEOUT_S", 0.2)
         monkeypatch.setattr(client_mod, "ARTIFACT_HEADERS_TIMEOUT_S", 5.0)
-        with answering_late(wait_s=0.0, pieces=[b"a", b"b"], gap_s=1.0) as url:
-            started = time.monotonic()
-            with pytest.raises(NodeTimeoutError):
-                _plain_client(url).fetch_artifact("t1")
-            assert time.monotonic() - started < 0.9
+        # Had the wait stayed the headers' 5 s, the second byte would arrive and the artifact be read whole.
+        with answering_late(wait_s=0.0, pieces=[b"a", b"b"], gap_s=1.0) as url, pytest.raises(NodeTimeoutError):
+            _local(url).fetch_artifact("t1")
 
     def test_a_slow_start_leaves_the_body_its_whole_time(self, monkeypatch):
         """The body's deadline counted from the request, so an answer that took 0.45 s to start had 0.3 s left."""
@@ -164,7 +115,7 @@ class TestAnAnswerThatStartsLate:
         monkeypatch.setattr(client_mod, "INFO_TIMEOUT_S", 0.5)
         body = json.dumps(NODE_INFO).encode()
         with answering_late(wait_s=0.45, pieces=[b" ", b" ", body[:5], body[5:]], gap_s=0.15) as url:
-            assert _plain_client(url).info()["node"]["id"] == "uid-1"
+            assert _local(url).info()["node"]["id"] == "uid-1"
 
 
 class TestAFramesDownloadThatStopsPartway:
@@ -179,12 +130,8 @@ class TestAFramesDownloadThatStopsPartway:
     )  # fmt: skip
     def test_says_whether_it_waited_out_the_read_timeout(self, monkeypatch, then, reason, words):
         monkeypatch.setattr(client_mod, "ARTIFACT_TIMEOUT_S", 0.5)  # only how long the wait is
-        url, release = _node_that_stops_partway(then=then)
-        try:
-            with pytest.raises(NodeTimeoutError) as raised:
-                _local(url).fetch_artifact("t1")
-        finally:
-            release.set()
+        with broken_answer_server(sends="part", then=then) as (url, _), pytest.raises(NodeTimeoutError) as raised:
+            _local(url).fetch_artifact("t1")
         assert (raised.value.reason, str(raised.value)) == (reason, f"{url} {words}")
 
     def test_waits_for_the_next_byte_no_longer_than_a_stalled_poll_is_given(self):
@@ -213,17 +160,12 @@ NODE_INFO = {
 }
 
 
-def _plain_client(url: str) -> NodeClient:
-    session = requests.Session()
-    session.trust_env = False  # no proxy from the environment between the test and its listener
-    return NodeClient(NodeAddress(url, "k" * 24), session=session)
-
-
 class TestAnAnswerSentSlowlyIsGivenUpOn:
     """requests' read timeout is the longest wait for the next byte, so an answer sent a byte a second was never
     timed out: a check that never ended (the node stayed "ready" and kept getting files), a poll that never saw its
-    job's cancel, Add node's Connect or the Log tab holding a web server thread. Each answer must now arrive whole
-    within the connect and read timeouts together, counted from the request on."""
+    job's cancel, Add node's Connect or the Log tab holding a web server thread. Each answer's body must now
+    arrive whole within the connect and read timeouts together (the artifact's within ARTIFACT_DEADLINE_S), counted
+    from when its headers arrive."""
 
     CONNECT_S, READ_S, ARTIFACT_S = 0.2, 0.4, 0.8
 
@@ -249,15 +191,15 @@ class TestAnAnswerSentSlowlyIsGivenUpOn:
         with dripping_server(json.dumps(NODE_INFO).encode(), drip_s=30, gap_s=0.05) as url:
             started = time.monotonic()
             with pytest.raises(NodeTimeoutError) as raised:
-                call(_plain_client(url))
+                call(_local(url))
             took = time.monotonic() - started
         assert raised.value.reason == client_mod.UNREACHABLE_TIMEOUT
         assert str(raised.value) == f"{url} didn't answer in time"
-        assert deadline_s <= took < deadline_s + 1.0
+        assert deadline_s <= took < deadline_s + SLACK_S
 
     def test_an_answer_sent_slowly_that_arrives_whole_in_time_is_read(self):
         with dripping_server(json.dumps(NODE_INFO).encode(), drip_s=0.2, gap_s=0.05) as url:
-            assert _plain_client(url).info()["node"]["id"] == "uid-1"
+            assert _local(url).info()["node"]["id"] == "uid-1"
 
     def test_a_ready_node_whose_answers_start_to_drip_reads_offline_as_stuck(self):
         record = {"id": "n1", "node_uid": None, "name": "nuc", "key": "k" * 24, "enabled": True,
@@ -266,7 +208,7 @@ class TestAnAnswerSentSlowlyIsGivenUpOn:
             registry = reg.NodeRegistry(
                 revision_provider=lambda: 1,
                 nodes_provider=lambda: [{**record, "url": url}],
-                client_factory=lambda rec: _plain_client(rec["url"]),
+                client_factory=lambda rec: _local(rec["url"]),
                 record_uid=lambda *_: None,
                 legacy_ping=lambda url, key: ("connected", "1.2.0"),
                 quick_access=lambda client, mappings: True,
@@ -305,9 +247,6 @@ class TestHeadersSentSlowlyAreGivenUpOn:
     The headers must now all arrive within the read timeout (the artifact's headers wait) from the request on."""
 
     CONNECT_S, READ_S, ARTIFACT_HEADERS_S = 0.4, 0.4, 0.6
-    # The headers drip for 10 s, so without the deadline the call takes 10 s. A busy CI runner has delayed the
-    # watchdog thread by about 1 s, so a wide margin still tells the two apart.
-    SLACK_S = 2.0
 
     @pytest.fixture(autouse=True)
     def short_timeouts(self, monkeypatch):
@@ -338,7 +277,7 @@ class TestHeadersSentSlowlyAreGivenUpOn:
             took = time.monotonic() - started
         assert raised.value.reason == client_mod.UNREACHABLE_TIMEOUT
         assert str(raised.value) == f"{url} didn't answer in time"
-        assert took < deadline_s + self.SLACK_S
+        assert took < deadline_s + SLACK_S
 
     def test_headers_dripped_over_https_time_out_by_the_deadline(self, tmp_path, monkeypatch):
         cert, key = _self_signed_certificate(tmp_path)
@@ -350,7 +289,7 @@ class TestHeadersSentSlowlyAreGivenUpOn:
             with pytest.raises(NodeTimeoutError):
                 NodeClient(NodeAddress(url, "k" * 24)).info()
             took = time.monotonic() - started
-        assert took < self.CONNECT_S + self.READ_S + self.SLACK_S
+        assert took < self.CONNECT_S + self.READ_S + SLACK_S
 
     def test_headers_sent_slowly_that_arrive_in_time_are_read(self):
         with headers_dripping_server(json.dumps(NODE_INFO).encode(), drip_s=0.1, gap_s=0.003) as url:
@@ -592,21 +531,14 @@ def serve():
 @pytest.fixture
 def self_signed_https(tmp_path):
     """A node behind https with a self-signed certificate: ``(url, certificate file)``."""
-    if shutil.which("openssl") is None:
-        pytest.skip("needs the openssl command")
-    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
-    subprocess.run(
-        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(cert),
-         "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
-        check=True, capture_output=True,
-    )  # fmt: skip
+    cert, key = _self_signed_certificate(tmp_path)
     handler = type("Handler", (_Answer,), {"status": 200, "body": b'{"ok": true}', "headers_out": {}, "seen": []})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(str(cert), str(key))
+    context.load_cert_chain(cert, key)
     server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"https://127.0.0.1:{server.server_port}", str(cert)
+    yield f"https://127.0.0.1:{server.server_port}", cert
     server.shutdown()
     server.server_close()
 
@@ -870,6 +802,12 @@ class TestWhyNothingAnswered:
         with pytest.raises(NodeUnreachableError) as raised:
             _client(error).info()
         assert type(error).__name__ not in str(raised.value)
+
+
+class TestUnreachableAdvice:
+    def test_a_stall_after_the_headers_over_https_does_not_say_use_http(self):
+        advice = unreachable_advice(UNREACHABLE_TIMEOUT, "https://nuc:9494", "It", connected=True, stalled=True)
+        assert "http://" not in advice and "partway" in advice
 
 
 class TestTheNodesOwnWords:
