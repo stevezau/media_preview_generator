@@ -1280,7 +1280,7 @@ document.addEventListener('DOMContentLoaded', function() {
         try {
             const response = await fetch('/api/setup/preview-file-path', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken() },
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ path: samplePathInput.value, path_mappings: setupCollectPathMappingRows(true) })
             });
             const result = await response.json();
@@ -1517,10 +1517,7 @@ document.addEventListener('DOMContentLoaded', function() {
             try {
                 const resp = await fetch('/api/setup/skip', {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : '',
-                    },
+                    headers: { 'Content-Type': 'application/json' },
                 });
                 const data = await resp.json();
                 if (data.success) {
@@ -1582,10 +1579,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
                 const tokenResponse = await fetch('/api/setup/set-token', {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : ''
-                    },
+                    headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ token: newToken, confirm_token: confirmToken })
                 });
 

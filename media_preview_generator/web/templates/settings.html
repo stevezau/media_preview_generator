@@ -26,6 +26,11 @@
         {{ settings_sidebar("settings") }}
 
         <div class="settings-content">
+        <div id="settingsLoadError" class="alert alert-danger d-none" role="alert">
+            Couldn't load settings: <span id="settingsLoadErrorReason"></span><br>
+            Nothing on this page is saved until they load.
+            <button type="button" class="btn btn-sm btn-outline-light ms-2" id="settingsLoadRetry">Retry</button>
+        </div>
         <div class="card section-card" id="section-workers">
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-cpu sec-ico" aria-hidden="true"></i>
@@ -39,15 +44,14 @@
         {% include '_worker_quiet_hours.html' %}
 
         <!-- Processing options -->
-        <div class="card section-card" id="section-processing">
+        <div class="card section-card" id="section-processing" data-settings-form>
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-speedometer2 sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Processing options</span><span class="sec-desc">How jobs run, how files are scanned and what thumbnails look like.</span></div>
             </div>
             <div class="card-body">
 
-                <!-- Job execution: global controls that apply to every job this app runs. The labels once lived under
-                     Automation → Triggers, so the stored keys keep their webhook_* names. -->
+                <!-- Job execution: global controls that apply to every job this app runs. -->
                 <h3 class="settings-subheading"><i class="bi bi-layers" aria-hidden="true"></i>Job execution</h3>
 
                 <div class="setting-row">
@@ -263,9 +267,9 @@
                             <button type="button" class="info-icon info-icon-more ms-1" tabindex="0"
                                     data-bs-toggle="tooltip" data-bs-placement="top"
                                     title="How HDR brightness is mapped to SDR."
-                                    data-explain-title="HDR Tone Mapping"
+                                    data-explain-title="HDR tone mapping"
                                     data-explain-template="tonemapHelpTpl"
-                                    aria-label="Explain HDR Tone Mapping">
+                                    aria-label="Explain HDR tone mapping">
                                 <i class="bi bi-info-circle"></i>
                             </button>
                         </label>
@@ -333,7 +337,6 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="frameReuseTtlMinutes" class="sr-title">Cache window
-
                         </label>
                         <div class="sr-hint">Minutes cached results are kept. Longer reuses more but uses more disk. Default 60.</div>
                     </div>
@@ -348,7 +351,6 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="frameReuseMaxDiskMb" class="sr-title">Max cache size
-
                         </label>
                         <div class="sr-hint">Oldest results go first when full. Default 2048 MB (2 GB).</div>
                     </div>
@@ -364,8 +366,8 @@
         </div>
 
         <!-- Intro & Credits: detection settings shared by every server (a file is detected once). Each server's
-             switch lives in Servers → Edit → Intro & Credits, its libraries in Servers → Edit → Libraries. -->
-        <div class="card section-card section-violet" id="section-markers">
+             switch lives in Servers → Edit → Processing, its libraries in Servers → Edit → Libraries. -->
+        <div class="card section-card section-violet" id="section-markers" data-settings-form>
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-skip-forward sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Intro &amp; Credits</span><span class="sec-desc">Shared by every server. Turn on per server in
@@ -526,9 +528,6 @@
                             <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Finds the theme tune a season&#39;s episodes share, so shows no database has still get intros. Used on its own unless another source disagrees." data-explain-title="Matching audio across a season" data-explain-template="infoSeasonAudioTpl"><i class="bi bi-info-circle"></i></button>
                             <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1 markers-source-unavailable" hidden>Not available</span>
                             <div class="markers-source-note">Matches a season's shared theme · CPU</div>
-<template id="infoSeasonAudioTpl">
-    <p>Finds intros by matching the theme tune across a season's episodes, even for shows no database has. Uses the CPU.</p>
-</template>
                             <div class="small text-warning-emphasis markers-source-reason" hidden></div>
                         </div>
                         <div class="markers-source-controls">
@@ -549,9 +548,6 @@
                             <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Reads the credit roll on screen near the end of the file. Used on its own for credits, and to correct a credits chapter&#39;s start." data-explain-title="On-screen credit text" data-explain-template="infoCreditTextTpl"><i class="bi bi-info-circle"></i></button>
                             <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1 markers-source-unavailable" hidden>Not available</span>
                             <div class="markers-source-note">Reads the end of the file · GPU or CPU</div>
-<template id="infoCreditTextTpl">
-    <p>Uses the GPU when that is faster, otherwise the CPU. Slower on 4K without a GPU.</p>
-</template>
                             <div class="small text-warning-emphasis markers-source-reason" hidden></div>
                         </div>
                         <div class="markers-source-controls">
@@ -651,10 +647,10 @@
                         <li>Credits with no end run to the end of the file. Online credits that overshoot the end by up to 5&nbsp;s are cut there.</li>
                         <li>When two sources agree against an intro chapter, season audio settles it. If it backs neither side, another intro chapter that a source agrees with is used, or else only the part they all share, if it is at least 20&nbsp;seconds and no server has its own marker.</li>
                         <li>When season audio finds an opening of 10 to 20 seconds at the very start of the file, the show&#39;s name on screen, IntroDB, TheIntroDB or the show&#39;s other episodes have to confirm it.</li>
-                        <li>A server&#39;s own marker can only move credits later, never lengthen them.</li>
+                        <li>A server&#39;s own marker can move the start of credits later. Credits a server marks again after a scene are added.</li>
                         <li>Your locks and adjustments always win, even over a type that&#39;s turned off or “Keep Plex&#39;s”.</li>
                         <li>A replaced file of the same length keeps the old marker only when nothing answers for that type, and not when a newer check read the new file and found nothing.</li>
-                        <li>After an app update, files are checked again at low priority. A marker already sent stays while one of its sources still agrees.</li>
+                        <li>An app update never redoes files on its own. When it improves results, the bell offers <strong>Redo them</strong> or <strong>Keep</strong>. A marker already sent that only the new rules would leave out stays until a new or changed answer disagrees with it.</li>
                     </ul>
                 </template>
 
@@ -700,7 +696,7 @@
         </div>
 
         <!-- Logging -->
-        <div class="card section-card" id="section-logging">
+        <div class="card section-card" id="section-logging" data-settings-form>
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-journal-text sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Logging</span><span class="sec-desc">What gets written, and how long it is kept.</span></div>
@@ -709,7 +705,6 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="logLevel" class="sr-title">Log level
-
                         </label>
                         <div class="sr-hint">INFO for daily use, DEBUG for bug reports. WARNING and above show only problems.</div>
                     </div>
@@ -721,19 +716,13 @@
                             <option value="ERROR">ERROR</option>
                             <option value="CRITICAL">CRITICAL</option>
                         </select>
-                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" onclick="applyLogLevel()">
-                            <i class="bi bi-arrow-repeat me-1"></i>Apply now
-                        </button>
                     </div>
                 </div>
 
-                <h3 class="settings-subheading"><i class="bi bi-file-earmark-text" aria-hidden="true"></i>System log file
-                    <span class="chip-note"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>Rotation and retention apply on next restart</span>
-                </h3>
+                <h3 class="settings-subheading"><i class="bi bi-file-earmark-text" aria-hidden="true"></i>System log file</h3>
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="logRotationSize" class="sr-title">Rotation size
-
                         </label>
                         <div class="sr-hint">The log file is compressed and a new one starts at this size (<code>/config/logs/app.log</code>).</div>
                     </div>
@@ -747,7 +736,6 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="logRetentionCount" class="sr-title">Retention
-
                         </label>
                         <div class="sr-hint">Rotated files to keep. Older ones are deleted. The <a href="/logs">Logs</a> page reads them.</div>
                     </div>
@@ -763,7 +751,6 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="jobHistoryDays" class="sr-title">Keep history for
-
                         </label>
                         <div class="sr-hint">Finished jobs and their logs in <code>/config/logs/jobs/</code> are deleted after this.</div>
                     </div>
@@ -946,6 +933,12 @@
 </div>
 
 <!-- ⓘ details: each opens in #globalInfoModal from the ⓘ whose data-explain-template names it. -->
+<template id="infoSeasonAudioTpl">
+    <p>Finds intros by matching the theme tune across a season's episodes, even for shows no database has. Uses the CPU.</p>
+</template>
+<template id="infoCreditTextTpl">
+    <p>Uses the GPU when that is faster, otherwise the CPU. Slower on 4K without a GPU.</p>
+</template>
 <template id="infoRequeueMaxAgeTpl">
     <p>Time the app was stopped doesn't count. A job that isn't restarted is marked failed, and you can run it again from the Dashboard.</p>
     <p>Choose between 5 minutes and 24 hours.</p>
@@ -1014,25 +1007,10 @@ document.addEventListener('DOMContentLoaded', function() {
         window.MPGShared.attachSteppersTo(document);
     }
 
-    // Fire all API calls concurrently to avoid a sequential waterfall.
-    // GPU rendering needs window._gpuConfig from settings, so we start
-    // the GPU status fetch in parallel but render after both resolve.
-    const gpuPromise = fetchGpuStatus();
-    Promise.all([
-        loadSettings().then(() => renderGpuFromFetch(gpuPromise)),
-        loadVersionInfo(),
-    ]);
-
-    // Auto-save: all stateful inputs/selects inside .settings-content
-    // kick the shared debounced save helper.
-    if (typeof window.bindAutoSave === 'function') {
-        window.bindAutoSave({
-            containerSelector: '.settings-content',
-            saveFn: saveAllSettings,
-            indicatorId: 'saveStatusIndicator',
-            skipSelectors: ['#workerGroupSettings input', '#workerGroupSettings select', '#section-worker-quiet-hours input'],
-        });
-    }
+    // The GPU check starts now but renders after the settings, which carry gpu_config.
+    loadSettingsForm(fetchGpuStatus());
+    loadVersionInfo();
+    document.getElementById('settingsLoadRetry').addEventListener('click', () => loadSettingsForm(fetchGpuStatus()));
 
     _wireMarkersSettings();
     loadMarkersUsage();
@@ -1052,7 +1030,7 @@ document.addEventListener('DOMContentLoaded', function() {
     // Tonemap algorithm description
     document.getElementById('tonemapAlgorithm').addEventListener('change', updateTonemapDescription);
 
-    // Job Execution live-value bindings (moved from Automation → Triggers).
+    // Job Execution live values.
     document.getElementById('webhookRetryDelay').addEventListener('input', function() {
         document.getElementById('retryDelayValue').textContent = this.value;
     });
@@ -1064,6 +1042,73 @@ document.addEventListener('DOMContentLoaded', function() {
         document.getElementById('requeueMaxAge').disabled = !this.checked;
     });
 });
+
+// Controls in .settings-content that saveAllSettings doesn't post: autosave must not save on them.
+const SETTINGS_NOT_AUTOSAVED = [
+    '#workerGroupSettings input', '#workerGroupSettings select', '#section-worker-quiet-hours input',
+    '#customAuthToken', '#customAuthTokenConfirm', '#newTokenValue',
+    '#configBackupKeep', '#configBackupMaxAgeDays', '#backupRestorePanel select',
+];
+
+// What the server holds, as this page would post it. Null until the settings have loaded.
+let _savedSettings = null;
+
+// Loads the stored settings, then turns autosave on. Until that works, the page shows its HTML defaults, which
+// must never be saved over the stored values.
+async function loadSettingsForm(gpuPromise) {
+    // The GPU check can fail before the settings answer; renderGpuFromFetch still sees the failure.
+    gpuPromise.catch(() => {});
+    const failure = await loadSettings();
+    _showSettingsLoadFailure(failure);
+    if (failure !== null) {
+        document.getElementById('gpuDetecting').classList.add('d-none');
+        return;
+    }
+    _savedSettings = _collectSettings();
+    _rememberNumberFields();
+    if (typeof window.bindAutoSave === 'function') {
+        window.bindAutoSave({
+            containerSelector: '.settings-content',
+            saveFn: saveAllSettings,
+            indicatorId: 'saveStatusIndicator',
+            skipSelectors: SETTINGS_NOT_AUTOSAVED,
+        });
+    }
+    await renderGpuFromFetch(gpuPromise);
+    _savedSettings = { ..._savedSettings, gpu_config: collectGpuConfig() };
+    _rememberNumberFields();
+}
+
+function _showSettingsLoadFailure(reason) {
+    const failed = reason !== null;
+    document.getElementById('settingsLoadError').classList.toggle('d-none', !failed);
+    if (failed) {
+        document.getElementById('settingsLoadErrorReason').textContent =
+            reason || "The app didn't answer. Check the Logs page.";
+    }
+    document.querySelectorAll('[data-settings-form]').forEach((card) => {
+        card.inert = failed;
+        card.classList.toggle('opacity-50', failed);
+    });
+}
+
+function _settingsNumberFields() {
+    return Array.from(document.querySelectorAll('.settings-content input[type="number"]'))
+        .filter((input) => !SETTINGS_NOT_AUTOSAVED.some((selector) => input.matches(selector)));
+}
+
+function _rememberNumberFields() {
+    _settingsNumberFields().forEach((input) => {
+        if (input.value !== '') input.dataset.savedValue = input.value;
+    });
+}
+
+// A cleared number field has nothing to save: put its saved value back.
+function _restoreBlankNumberFields() {
+    _settingsNumberFields().forEach((input) => {
+        if (input.value === '' && input.dataset.savedValue !== undefined) input.value = input.dataset.savedValue;
+    });
+}
 
 // Issue #238 — show or hide the slow-path notice based on the current value
 // in the Thumbnail Interval input. <10s shows the notice; ≥10s hides it.
@@ -1123,6 +1168,7 @@ function markDirty() {
     }
 }
 
+// Returns null once the form shows the stored settings, else why it couldn't.
 async function loadSettings() {
     try {
         const settings = await new SettingsManager().get();
@@ -1132,11 +1178,7 @@ async function loadSettings() {
         document.getElementById('scanWorkers').value = settings.scan_workers ?? 0;
         document.getElementById('thumbnailInterval').value = settings.thumbnail_interval || 10;
         // Issue #238 — keep the slow-path notice in sync with the loaded value.
-        // Defined inside DOMContentLoaded; reference it via window so the call
-        // site works regardless of script-load ordering.
-        if (typeof _refreshThumbnailIntervalNotice === 'function') {
-            _refreshThumbnailIntervalNotice();
-        }
+        _refreshThumbnailIntervalNotice();
         document.getElementById('thumbnailQuality').value = settings.thumbnail_quality || 4;
         document.getElementById('qualityValue').textContent = settings.thumbnail_quality || 4;
         document.getElementById('tonemapAlgorithm').value = settings.tonemap_algorithm || 'hable';
@@ -1154,10 +1196,7 @@ async function loadSettings() {
         document.getElementById('frameReuseTtlMinutes').value = fr.ttl_minutes ?? 60;
         document.getElementById('frameReuseMaxDiskMb').value = fr.max_cache_disk_mb ?? 2048;
 
-        // Job Execution — global retry / restart-recovery
-        // controls. Keys retain the original `webhook_*` names from when
-        // these lived in the webhook settings panel; the semantics are now
-        // global (all job types fall back to these defaults).
+        // Job Execution: the webhook_* keys apply to every job type, not only to webhooks.
         const incomingPriority = [1, 2, 3].includes(parseInt(settings.incoming_job_priority, 10))
             ? parseInt(settings.incoming_job_priority, 10)
             : 1;
@@ -1200,9 +1239,10 @@ async function loadSettings() {
         } catch (_) {
             /* hint is best-effort; don't block save on a render glitch */
         }
+        return null;
     } catch (error) {
         console.error('Failed to load settings:', error);
-        showFailure('load settings', error);
+        return (error && error.message) || '';
     }
 }
 
@@ -1450,7 +1490,7 @@ async function loadMarkersLocalSources() {
 }
 
 function fetchGpuStatus() {
-    return fetch('/api/system/status').then(r => r.json());
+    return apiGet('/api/system/status');
 }
 
 async function renderGpuFromFetch(gpuPromise) {
@@ -1483,8 +1523,7 @@ async function rescanGPUs() {
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
     try {
-        const response = await fetch('/api/system/rescan-gpus', { method: 'POST' });
-        const data = await response.json();
+        const data = await apiPost('/api/system/rescan-gpus');
         if (data.gpus && data.gpus.length > 0) {
             renderGpuConfigPanel(data.gpus, collectGpuConfig());
             renderGpuCheckUnfinished(data.gpu_check_unfinished);
@@ -1494,9 +1533,9 @@ async function rescanGPUs() {
             const msg = data.gpu_check_unfinished ? data.gpu_check_unfinished : failed > 0
                 ? `${ok} working, ${failed} failed`
                 : `Detected ${ok} GPU(s)`;
-            showToast('GPU Scan', msg, data.gpu_check_unfinished || failed > 0 ? 'warning' : 'success');
+            showToast('GPU rescan', msg, data.gpu_check_unfinished || failed > 0 ? 'warning' : 'success');
         } else {
-            showToast('GPU Scan', data.gpu_check_unfinished || 'No GPUs detected', 'warning');
+            showToast('GPU rescan', data.gpu_check_unfinished || 'No GPUs detected', 'warning');
         }
     } catch (error) {
         showFailure('rescan GPUs', error);
@@ -1544,8 +1583,8 @@ async function loadVersionInfo() {
     }
 }
 
-async function saveAllSettings() {
-    const settings = {
+function _collectSettings() {
+    return {
         gpu_config: collectGpuConfig(),
         scan_workers: parseInt(document.getElementById('scanWorkers').value) || 0,
         thumbnail_interval: parseInt(document.getElementById('thumbnailInterval').value),
@@ -1577,13 +1616,23 @@ async function saveAllSettings() {
         requeue_max_age_minutes: parseInt(document.getElementById('requeueMaxAge').value, 10) || 720,
         markers: _collectMarkersSettings(),
     };
+}
+
+async function saveAllSettings() {
+    if (!_savedSettings) return;
+    _restoreBlankNumberFields();
+    const settings = _collectSettings();
+    // Autosave fires whenever a field loses focus, and every post makes a config backup that rotates an older one out.
+    if (JSON.stringify(settings) === JSON.stringify(_savedSettings)) return;
 
     const result = await new SettingsManager().save(settings);
+    _savedSettings = settings;
+    _rememberNumberFields();
 
     if (result && result.warning) {
         // Surface non-fatal clamps/validation notes as a toast in addition
         // to the Saved indicator.
-        showToast('Warning', result.warning, 'warning');
+        showToast('Saved with a warning', result.warning, 'warning');
     }
 }
 
@@ -1651,10 +1700,7 @@ async function setCustomToken() {
     try {
         const response = await fetch('/api/token/set', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : '',
-            },
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ token: tok, confirm_token: conf }),
         });
         const data = await response.json();
@@ -1669,25 +1715,6 @@ async function setCustomToken() {
     } catch (error) {
         result.classList.add('text-danger');
         result.textContent = "Couldn't set the token: " + (error && error.message ? error.message : 'the app did not answer.');
-    }
-}
-
-async function applyLogLevel() {
-    const level = document.getElementById('logLevel').value;
-    try {
-        const response = await fetch('/api/settings/log-level', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ log_level: level })
-        });
-        const data = await response.json();
-        if (data.success) {
-            showToast('Log level updated', `Log level set to ${data.log_level}`, 'success');
-        } else {
-            showFailure('update the log level', data.error);
-        }
-    } catch (error) {
-        showFailure('update the log level', error);
     }
 }
 
