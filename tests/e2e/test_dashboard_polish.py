@@ -182,17 +182,20 @@ def test_hidden_occupied_group_remains_discoverable_and_keeps_paused_state(authe
         {
             "id": f"group-{index}",
             "name": "Archive work" if index == 7 else f"Idle group {index}",
-            "resource": "cpu",
-            "device": None,
-            "count": 1,
             "enabled": True,
-            "job_types": ["previews"],
+            "members": [{"id": "m1", "resource": "cpu", "device": None, "count": 1, "job_types": ["previews"]}],
             "availability": {"mode": "always", "windows": []},
         }
         for index in range(1, 8)
     ]
     state["capacity"]["groups"] = [
-        {"id": f"group-{index}", "available": 0 if index == 7 else 1, "busy": int(index == 7), "finishing": 0}
+        {
+            "id": f"group-{index}",
+            "available": int(index != 7),
+            "busy": int(index == 7),
+            "finishing": 0,
+            "members": [{"id": "m1", "resource": "cpu", "device": None, "state": "active", "busy": int(index == 7)}],
+        }
         for index in range(1, 8)
     ]
     worker = {
@@ -201,6 +204,7 @@ def test_hidden_occupied_group_remains_discoverable_and_keeps_paused_state(authe
         "worker_type": "CPU",
         "worker_name": "CPU Worker 1",
         "group_id": "group-7",
+        "member_id": "m1",
         "group_name": "Archive work",
         "status": "processing",
         "paused": True,
