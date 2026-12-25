@@ -1041,7 +1041,7 @@ written for that marker type. [Skip intro and credits](skip-intro-credits.md) ex
 ### Turning it on
 
 Detection settings are shared by every server and live in **Settings → Intro & Credits**. What each server receives is set
-per server, in **Servers → (server) → Edit → Processing → Intro & Credits → Send intro & credits markers to this server**. A
+per server, in **Servers → (server) → Edit → Processing → Intro & Credits → Send Intro & Credits markers to this server**. A
 server is off by default, even after you set up the shared settings.
 
 Once the switch is on, that server's **Libraries** tab gets an **Intro & Credits** column beside **Previews**. Switch on the
@@ -1672,7 +1672,7 @@ The first table covers what that check and Settings can report. The second cover
 | What you see | What it means and what to do |
 |---|---|
 | Green badges and no warning banner | Everything needed to write markers checks out. Turn the server switch on if you haven't. |
-| No status block, only the off switch ("Intro & Credits is off for this server") | Turn on "Send intro & credits markers to this server". |
+| No status block, only the off switch ("Intro & Credits is off for this server") | Turn on "Send Intro & Credits markers to this server". |
 | Plex: "Confirm the Plex database write to turn this on" | Writing needs a one-time confirmation per Plex server. Read the dialog and click "Enable for Plex". |
 | Plex: amber banner "Can't reach Plex to confirm Plex Pass, so markers wait until Plex answers" | Plex is probably restarting or updating. Affected files show **Waiting** and are retried. |
 | Plex: red **Not active** next to **Plex Pass** | Plex hides all markers without Plex Pass, even ones already in its database. Add Plex Pass to this Plex server. |

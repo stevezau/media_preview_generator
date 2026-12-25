@@ -122,7 +122,8 @@ def test_configuration_warning_accounts_for_global_quiet_hours(client):
         },
     )
     payload = client.get("/api/worker-groups").get_json()
-    assert any(w["code"] == "no_eligible_workers" and w["job_type"] == "previews" for w in payload["warnings"])
+    warning = next(w for w in payload["warnings"] if w["code"] == "no_eligible_workers" and w["job_type"] == "previews")
+    assert warning["message"].startswith("Previews has no compatible worker hours")
 
 
 @pytest.mark.parametrize(

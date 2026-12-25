@@ -1209,7 +1209,7 @@ class TestLanesAndNotChecked:
                     ),
                 ],
                 "Emby Den shows 1 intro marker of its own today and Emby Loft shows 1 intro marker of its own today, "
-                "drawn in grey on the timeline. Checking the film decides this app's markers. With “Keep Emby's markers” on, Emby "
+                "drawn in grey on the timeline. Checking the film decides this app's markers. With “Keep Emby's” on, Emby "
                 "Den keeps its own either way.",
             ),
         ],

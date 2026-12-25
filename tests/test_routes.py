@@ -7482,7 +7482,7 @@ class TestQueueDiscoveryContracts:
             ("previews", "recently_added", "Recently Added"),
             ("previews", "scheduled_recently_added", "Scheduled scan"),
             ("previews", "version_rerun", "App update"),
-            ("previews", "manual", "Video previews"),
+            ("previews", "manual", "Previews"),
             ("intro_credits", "manual", "Intro & Credits"),
             ("loudness", "manual", "Plex loudness"),
         ],

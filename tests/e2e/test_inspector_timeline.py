@@ -412,7 +412,7 @@ class TestNotChecked:
         expect(card.locator(".insp-card-heading")).to_have_text("Not checked yet")
         expect(card.locator(".insp-notchecked-text")).to_have_text(
             "Plex shows 2 credits markers of its own today, drawn in grey on the timeline. Checking the film decides "
-            "this app's markers. With “Keep Plex's markers” on, Plex keeps its own either way."
+            "this app's markers. With “Keep Plex's” on, Plex keeps its own either way."
         )
         expect(authed_page.locator("#inspEvidence")).to_have_count(0)
         expect(authed_page.locator("#inspServersPill")).to_have_text("Not checked yet")

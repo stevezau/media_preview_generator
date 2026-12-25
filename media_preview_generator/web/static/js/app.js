@@ -2928,7 +2928,7 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     progress.classList.toggle('worker-indeterminate', indeterminate);
     progress.style.animationPlayState = paused ? 'paused' : '';
     progressWrap.setAttribute('role', 'progressbar');
-    progressWrap.setAttribute('aria-label', isLoudnessWork ? 'Loudness analysis' : isVoiceWork ? 'Voice activity' : isChapterWork ? 'Chapter thumbnails' : 'Video previews');
+    progressWrap.setAttribute('aria-label', isLoudnessWork ? 'Loudness analysis' : isVoiceWork ? 'Voice activity' : isChapterWork ? 'Chapter thumbnails' : 'Previews');
     progressWrap.setAttribute('aria-valuemin', '0');
     progressWrap.setAttribute('aria-valuemax', '100');
     if (indeterminate) progressWrap.removeAttribute('aria-valuenow');
