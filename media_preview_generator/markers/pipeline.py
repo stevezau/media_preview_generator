@@ -4642,7 +4642,8 @@ def _unstored_lookup(source: Source, result: LookupResult | None) -> str:
     """What the job log says about an online lookup whose answer wasn't stored (the next run asks again)."""
     if result is None:
         return "lookup failed"
-    detail = _LIMITER_REFUSAL_WORDS.get(result.reason) or result.detail.removeprefix(f"{_ONLINE_LABELS[source]} ")
+    words = _LIMITER_REFUSAL_WORDS.get(result.reason) if result.reason else None
+    detail = words or result.detail.removeprefix(f"{_ONLINE_LABELS[source]} ")
     if result.status == "not_applicable":
         return f"not asked ({detail})" if detail else "not asked"
     return f"unavailable ({detail})" if detail else "unavailable"

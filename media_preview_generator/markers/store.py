@@ -3378,8 +3378,8 @@ class MarkerStore:
             ]
         own: dict[str, list[KeptOwnFile]] = {}
         for r in kept_own_rows:
-            kept_own = KeptOwnFile(MarkerType(r["type"]), r["canonical_path"], r["size"], r["mtime_ns"])
-            own.setdefault(r["item_id"], []).append(kept_own)
+            file = KeptOwnFile(MarkerType(r["type"]), r["canonical_path"], r["size"], r["mtime_ns"])
+            own.setdefault(r["item_id"], []).append(file)
         out = []
         for r in rows:
             markers = self._markers_from_json(r["markers_json"])
