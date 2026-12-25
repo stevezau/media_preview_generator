@@ -91,7 +91,7 @@ class TestGpuKeepsFailingNotification:
             def view(self, node_id):
                 assert node_id == "n1"
                 return reg.NodeView("n1", "Tower <box>", "http://n", True, reg.STATE_READY, "", "1", ("worker",),
-                                    (), 4, False, None)  # fmt: skip
+                                    (), 4, None)  # fmt: skip
 
         monkeypatch.setattr(reg, "_registry", _Registry())
         key = f"node:n1:{KEY}"

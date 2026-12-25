@@ -108,7 +108,6 @@ class FakeRegistry(NodeRegistry):
             roles=tuple(roles),
             gpus=tuple(gpus),
             cpu_cores=24,
-            legacy=False,
             last_seen=None,
             cause=cause,
         )

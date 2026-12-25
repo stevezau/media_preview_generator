@@ -29,7 +29,7 @@ class FakeRegistry(NodeRegistry):
     def view(self, node_id: str) -> NodeView | None:
         if node_id not in self.clients:
             return None
-        return NodeView(node_id, node_id, "http://n", True, "ready", "", "1", ("worker",), self.gpus, 8, False, None)
+        return NodeView(node_id, node_id, "http://n", True, "ready", "", "1", ("worker",), self.gpus, 8, None)
 
     def client(self, node_id: str):
         return self.clients[node_id]

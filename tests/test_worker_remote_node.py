@@ -247,7 +247,7 @@ class _Registry(NodeRegistry):
             return None
         state, seen = self.states[node_id]
         gpus = self.gpus.get(node_id, ())
-        return NodeView(node_id, node_id, "http://n", True, state, "", "1", ("worker",), gpus, 4, False, seen)
+        return NodeView(node_id, node_id, "http://n", True, state, "", "1", ("worker",), gpus, 4, seen)
 
     def checked_ready_since_unavailable(self, node_id: str) -> bool:
         state = self.states.get(node_id, (STATE_OFFLINE,))[0]

@@ -29,6 +29,7 @@ on:
       - "media_preview_generator/rating_key.py"
       - "media_preview_generator/setting_values.py"
       - "media_preview_generator/time_of_day.py"
+      - "media_preview_generator/plex_versions.py"
       - "media_preview_generator/utils.py"
       - "media_preview_generator/worker_groups.py"
       - "media_preview_generator/library_health/__init__.py"

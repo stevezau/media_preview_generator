@@ -2033,10 +2033,10 @@ class TestNoThreadToBeHad:
 @pytest.mark.parametrize(("saved", "expected"), [(0, 0), (1, 1), (6, 6)])
 def test_the_app_reads_the_saved_cpu_worker_count(monkeypatch, saved, expected):
     from media_preview_generator.web import settings_manager
+    from media_preview_generator.worker_groups import groups_from_legacy
 
-    monkeypatch.setattr(
-        settings_manager, "peek_settings_manager", lambda: SimpleNamespace(cpu_threads=saved, get=lambda _: None)
-    )
+    settings = SimpleNamespace(worker_groups=groups_from_legacy({"cpu_threads": saved}))
+    monkeypatch.setattr(settings_manager, "peek_settings_manager", lambda: settings)
     assert th._configured_cpu_workers() == expected
 
 
@@ -2045,7 +2045,7 @@ def test_a_saved_count_that_cant_be_read_means_one_cpu_helper(monkeypatch):
 
     class Broken:
         @property
-        def cpu_threads(self):
+        def worker_groups(self):
             raise OSError("settings.json unreadable")
 
     monkeypatch.setattr(settings_manager, "peek_settings_manager", Broken)

@@ -46,7 +46,7 @@ class FakeNodeRegistry(NodeRegistry):
             state, seen = STATE_READY, float(next(self._clock))
         else:
             state, seen = self.states.get(node_id, (STATE_READY, 0.0))
-        return NodeView(node_id, node_id.upper(), "http://n", True, state, "", "1", ("worker",), (), 4, False, seen)
+        return NodeView(node_id, node_id.upper(), "http://n", True, state, "", "1", ("worker",), (), 4, seen)
 
     def down(self, node_id: str) -> None:
         self.states[node_id] = (STATE_OFFLINE, self.states.get(node_id, (STATE_READY, 0.0))[1])
