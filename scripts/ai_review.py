@@ -191,7 +191,7 @@ def diff(base: str, head: str, *options: str, paths: tuple[str, ...] = ()) -> st
     """`git diff base...head`, with .gitattributes read from `base`.
 
     A pull request that adds `*.py -diff` would otherwise turn its own code into "Binary files differ" and a line
-    count of 0. `--attr-source` needs git 2.40; the runners and the Docker image have it.
+    count of 0. `--attr-source` needs git 2.40; the runners have it.
     """
     return git(f"--attr-source={base}", "diff", *options, f"{base}...{head}", *(("--", *paths) if paths else ()))
 

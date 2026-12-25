@@ -61,7 +61,7 @@ updates:
       - dependency-name: python
         versions: [">=3.13"]
 
-  # The Claude Code CLI that the issue bot installs from tools/issue-bot/package-lock.json.
+  # The Claude Code CLI that triage.yml and ai-review.yml install from tools/issue-bot/package-lock.json.
   # GitHub refuses Dependabot npm pull requests that change files under .github/, so it lives in tools/.
   - package-ecosystem: npm
     directory: /tools/issue-bot

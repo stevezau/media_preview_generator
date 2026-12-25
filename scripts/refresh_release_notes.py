@@ -13,9 +13,9 @@ Local invocation for offline dev:
 
 Authentication:
     Reads ``GITHUB_TOKEN`` from env when set (CI's built-in actions token
-    grants 5000 req/hr authenticated vs 60/hr anonymous, removing the
-    rate-limit hazard even for shared-IP runners). Falls back to anon
-    when unset — fine for one-off local runs.
+    is allowed 1,000 requests an hour per repository; anonymous callers
+    share 60 an hour per IP, which shared runners use up). Falls back to
+    anon when unset — fine for one-off local runs.
 
 Failure mode:
     Returns non-zero on HTTPError/URLError so CI can decide whether to
@@ -51,9 +51,6 @@ def fetch_releases() -> list[dict]:
     }
     token = (os.environ.get("GITHUB_TOKEN") or "").strip()
     if token:
-        # 5000 req/hr authenticated vs 60/hr anon — important when CI
-        # runners share an IP across an org (per-IP, not per-token, is
-        # what GitHub rate-limits anon callers on).
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
     # URL is built from the hardcoded REPO constant + LIMIT int — no

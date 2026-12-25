@@ -758,7 +758,7 @@ jobs:
         # Fetches GitHub Releases into media_preview_generator/release_notes.json
         # so the docker COPY picks it up. Powers the "What's new" popup
         # without a live api.github.com call on user dashboards.
-        # Uses ${{ secrets.GITHUB_TOKEN }} for the 5000/hr rate limit
+        # Uses ${{ secrets.GITHUB_TOKEN }}: 1,000 requests an hour per repository
         # (vs 60/hr anon — runners share an IP across the org).
         # Best-effort: a fetch failure does NOT fail the build; the
         # runtime falls back to a live GitHub fetch when the bundle is
