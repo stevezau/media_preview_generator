@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, cast
+from xml.etree import ElementTree
 
 from ..loudness.guard import TRUST_S, LoudnessPlexDb, RemoteNodeDb, flag, plex_identity
 from ..markers.publishers.base import Capability, CapabilityReport, PublishError
@@ -140,22 +141,43 @@ class GuardedVoiceDb(VoicePlexDb):
         _verify_parts(self.server, parts)
 
 
+def _ask_plex(server: Any, key: str) -> Any:
+    """Plex's answer to a metadata request.
+
+    Only what a call to Plex can really raise counts as no answer, so a mistake in this app reaches the job's error
+    handler. The exception's text stays out of the message: it can hold the token.
+
+    Raises:
+        PublishError: UNREACHABLE when Plex gave no usable answer.
+    """
+    # Imported here: the Plex database node imports this module and ships without plexapi.
+    from plexapi.exceptions import PlexApiException
+
+    try:
+        answer = server._connect().query(key)
+    except (OSError, PlexApiException, ElementTree.ParseError) as exc:  # requests' errors are OSErrors
+        raise _not_answered(type(exc).__name__) from exc
+    if answer is None:  # plexapi's answer to an empty body
+        raise _not_answered("empty answer")
+    return answer
+
+
+def _not_answered(why: str) -> PublishError:
+    return PublishError(
+        f"Couldn't confirm the voice activity in Plex: Plex didn't answer ({why}). It is checked again on the next job.",
+        state=Capability.UNREACHABLE,
+    )
+
+
 def _verify_parts(server: Any, parts: Sequence[VoicePart]) -> None:
     for part in parts:
-        try:
-            metadata = server._connect().query(f"/library/metadata/{part.metadata_item_id}")
-            shown = [
-                media.get("hasVoiceActivity") == "1"
-                for media in metadata.findall(".//Media")
-                for listed in media.findall("Part")
-                if listed.get("id") == str(part.part_id) and listed.get("file") == part.file
-            ]
-        except Exception as exc:
-            raise PublishError(
-                f"Couldn't confirm the voice activity in Plex: Plex didn't answer ({type(exc).__name__}). "
-                "It is checked again on the next job.",
-                state=Capability.UNREACHABLE,
-            ) from exc
+        metadata = _ask_plex(server, f"/library/metadata/{part.metadata_item_id}")
+        shown = [
+            media.get("hasVoiceActivity") == "1"
+            for media in metadata.findall(".//Media")
+            for listed in media.findall("Part")
+            if listed.get("id") == str(part.part_id) and listed.get("file") == part.file
+        ]
         if len(shown) != 1 or not shown[0]:
             raise PublishError(
                 f"Couldn't confirm the voice activity in Plex: Plex doesn't show it for {part.file} yet. "
