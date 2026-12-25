@@ -52,8 +52,6 @@ class TestUnraidAdvisory:
         kinds = [w["kind"] for w in health["warnings"]]
         assert "unraid_share" in kinds
         assert "network_fs" not in kinds, "Unraid user shares are local — not a network share"
-        # The old code set network_fs for every fuse mount; it must not now.
-        assert health["network_fs"] is None
         assert health["fs_advisory"] == "unraid_share"
 
     def test_the_unraid_message_names_the_actual_fix(self, tmp_path):
@@ -73,7 +71,6 @@ class TestUnraidAdvisory:
         ):
             health = probe_config_health(str(tmp_path))
         assert health["warnings"] == []
-        assert health["network_fs"] is None
         assert health["fs_advisory"] is None
 
 

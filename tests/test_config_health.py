@@ -41,7 +41,6 @@ _UNWRITABLE = {
     "hint": "On the host run `chown -R 1000:1000 <your config folder>` and restart.",
     "warnings": [],
     "read_only_mount": False,
-    "network_fs": None,
     "free_bytes": 1,
     "low_space": False,
     "process_user": "1000:1000",
@@ -96,7 +95,8 @@ class TestProbeConfigHealth:
             return_value=("nfs4", {"rw"}),
         ):
             health = probe_config_health(str(tmp_path))
-        assert health["network_fs"] == "nfs4"
+        assert health["fs_type"] == "nfs4"
+        assert health["fs_advisory"] == "network"
         assert any(w["kind"] == "network_fs" for w in health["warnings"])
 
     def test_readonly_mount_gives_ro_specific_hint(self, tmp_path):

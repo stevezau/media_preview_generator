@@ -16,9 +16,11 @@ Genuinely network-backed FUSE (sshfs, rclone, glusterfs, s3fs) keeps the
 original "network share" warning, because there the locking risk is real.
 """
 
+from unittest.mock import patch
+
 import pytest
 
-from media_preview_generator.web.config_health import _classify_fs
+from media_preview_generator.web.config_health import _classify_fs, _mount_for_path
 
 
 class TestNetworkFilesystems:
@@ -78,3 +80,28 @@ class TestLocalFilesystemsAreQuiet:
         # union than a network share, and a false alarm erodes trust in the
         # warnings that matter.
         assert _classify_fs("fuse.somethingelse") is None
+
+
+class TestMountLookup:
+    """Which mount holds the config folder, read from the kernel's mount table."""
+
+    def _lookup(self, path, table):
+        with patch("media_preview_generator.web.config_health._proc_mounts", return_value=table):
+            return _mount_for_path(path)
+
+    def test_longest_mount_point_wins(self):
+        table = [("/", "ext4", {"rw"}), ("/config", "zfs", {"rw"}), ("/config/plex", "nfs4", {"rw"})]
+        assert self._lookup("/config/plex/db", table) == ("nfs4", {"rw"})
+        assert self._lookup("/config/plexish", table) == ("zfs", {"rw"})
+
+    def test_the_later_of_two_mounts_on_one_point_wins(self):
+        # A systemd automount lists autofs first and the share that covers it second.
+        table = [("/", "ext4", {"rw"}), ("/config", "autofs", {"rw"}), ("/config", "nfs4", {"ro"})]
+        assert self._lookup("/config", table) == ("nfs4", {"ro"})
+
+    def test_only_the_config_folder_is_resolved(self):
+        # Resolving a mount point stats it, and a stat on a stalled network share blocks the web request.
+        table = [("/", "ext4", {"rw"}), ("/mnt/stalled", "nfs4", {"rw"}), ("/config", "zfs", {"rw"})]
+        with patch("media_preview_generator.web.config_health.os.path.realpath", side_effect=lambda p: p) as resolve:
+            assert self._lookup("/config", table) == ("zfs", {"rw"})
+        assert [c.args[0] for c in resolve.call_args_list] == ["/config"]

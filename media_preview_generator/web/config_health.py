@@ -148,16 +148,20 @@ def _mount_for_path(path: str) -> tuple[str, set[str]] | None:
     """Return ``(fstype, options)`` of the mount that contains ``path``.
 
     Picks the longest matching mountpoint (most specific) so a bind-mount
-    at ``/config`` wins over the root filesystem mounted at ``/``. Returns
-    ``None`` when no mount info is available.
+    at ``/config`` wins over the root filesystem mounted at ``/``; of two
+    mounts on one point the later one covers the earlier. Returns ``None``
+    when no mount info is available.
+
+    Only ``path`` is resolved. The kernel's mount points are already real
+    paths, and resolving one stats it, which blocks on a stalled network
+    share anywhere in the table.
     """
     real = os.path.realpath(path)
     best: tuple[int, str, set[str]] | None = None
     for mountpoint, fstype, options in _proc_mounts():
-        mp = os.path.realpath(mountpoint)
-        if real == mp or real.startswith(mp.rstrip("/") + "/"):
-            score = len(mp)
-            if best is None or score > best[0]:
+        if real == mountpoint or real.startswith(mountpoint.rstrip("/") + "/"):
+            score = len(mountpoint)
+            if best is None or score >= best[0]:
                 best = (score, fstype, options)
     if best is None:
         return None
@@ -187,9 +191,7 @@ def probe_config_health(config_dir: str) -> dict:
           :data:`DISMISSIBLE_WARNING_KINDS`.
         * diagnostics: ``process_user``, ``dir_owner``, ``dir_mode``,
           ``read_only_mount``, ``fs_type``, ``fs_advisory``, ``free_bytes``,
-          ``low_space``. ``network_fs`` is legacy: it is now set ONLY for
-          genuinely networked mounts (it used to be set for every FUSE mount,
-          which mislabelled Unraid and mergerfs as network shares).
+          ``low_space``.
     """
     process_user = f"{os.getuid()}:{os.getgid()}"
     result: dict = {
@@ -197,7 +199,6 @@ def probe_config_health(config_dir: str) -> dict:
         "writable": True,
         "status": "ok",
         "read_only_mount": False,
-        "network_fs": None,
         "fs_type": None,
         "fs_advisory": None,
         "free_bytes": None,
@@ -230,10 +231,6 @@ def probe_config_health(config_dir: str) -> dict:
         fstype, options = mount
         result["fs_type"] = fstype
         result["fs_advisory"] = _classify_fs(fstype)
-        # Retained for API compatibility: only set for genuinely networked
-        # mounts now, so it no longer mislabels Unraid/mergerfs as "network".
-        if result["fs_advisory"] == "network":
-            result["network_fs"] = fstype
         if "ro" in options:
             result["read_only_mount"] = True
 
