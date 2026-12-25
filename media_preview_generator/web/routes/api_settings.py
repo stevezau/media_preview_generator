@@ -41,6 +41,7 @@ from ._helpers import (
 )
 from ._paths import clean_absolute_path
 from ._request import json_object, json_str
+from .api_servers import ADDRESS_NEEDS_TOKEN, _origin
 
 _FULL_PATH_NEEDED = "Enter the full path, starting with /."
 _INVALID_PATH = f"Invalid path. {_FULL_PATH_NEEDED}"
@@ -255,6 +256,18 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
 
     media_servers[plex_index] = plex_entry
     return new_updates, media_servers
+
+
+def _saved_token_would_move(settings, updates: dict) -> bool:
+    """Whether ``updates`` points Plex at another scheme, host or port and leaves the saved token in place."""
+    url = str(updates.get("plex_url") or "").strip()
+    if not url or updates.get("plex_token") not in (None, "", "****"):
+        return False
+    servers = settings.get("media_servers") or []
+    plex = next((e for e in servers if isinstance(e, dict) and str(e.get("type") or "").lower() == "plex"), None)
+    if not plex or not plex.get("url") or not (plex.get("auth") or {}).get("token"):
+        return False
+    return _origin(url) != _origin(str(plex["url"]))
 
 
 # ============================================================================
@@ -977,6 +990,10 @@ def save_settings():
         # The secret field keeps its text after a save, so every later auto-save resends it: only a new value rotates.
         if updates.get("webhook_secret") == str(settings.get("webhook_secret") or "").strip():
             updates.pop("webhook_secret", None)
+
+        # The same rule as PUT /api/servers.
+        if _saved_token_would_move(settings, updates):
+            return jsonify({"error": ADDRESS_NEEDS_TOKEN}), 400
 
         # Route Plex-flavoured legacy fields into media_servers[0] instead of
         # writing them as top-level keys. Readers already prefer the

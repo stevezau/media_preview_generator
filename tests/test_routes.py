@@ -1871,6 +1871,22 @@ class TestSettingsAPI:
         assert response.status_code == 200, response.get_json()
         assert sm.get("media_servers")[0].get("server_identity") == ("old-id" if kept else None)
 
+    @pytest.mark.parametrize("token", [{}, {"plex_token": "****"}, {"plex_token": ""}])
+    @pytest.mark.parametrize("url", ["http://attacker:32400", "https://plex:32400", "http://plex:9999"])
+    def test_a_new_plex_address_needs_the_token_again(self, client, url, token):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        client.post(
+            "/api/settings", headers=_api_headers(), json={"plex_url": "http://plex:32400", "plex_token": "real-token"}
+        )
+
+        response = client.post("/api/settings", headers=_api_headers(), json={"plex_url": url, **token})
+
+        assert response.status_code == 400
+        assert "enter its token or sign in again" in response.get_json()["error"]
+        (plex,) = get_settings_manager().get("media_servers")
+        assert (plex["url"], plex["auth"]["token"]) == ("http://plex:32400", "real-token")
+
     def test_save_settings_preserves_webhook_secret_when_redacted(self, client):
         """POSTing webhook_secret='****' (the placeholder GET returns) must not poison the secret.
 

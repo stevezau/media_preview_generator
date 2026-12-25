@@ -50,6 +50,11 @@ VOICE_NO_LIBRARIES = "Choose at least one movie or TV library for voice activity
 VOICE_NO_CPU_GROUP = "Add a CPU worker group for voice activity with hours outside the Pause schedule first."
 VOICE_CHECK_FAILED = "Couldn't check voice activity. Check the Plex connection, then check Setup Health again."
 
+ADDRESS_NEEDS_TOKEN = (
+    "The server's address changed, so enter its token or sign in again. "
+    "A saved token is only sent to the address it was saved with."
+)
+
 _SECRET_AUTH_KEYS = ("token", "api_key", "password", "access_token")
 _REDACTED_PLACEHOLDER = "***REDACTED***"
 # The longest interval between thumbnails the Settings page accepts.
@@ -520,10 +525,7 @@ def _auth_block(data: dict, base: dict, url: str, *, is_update: bool) -> dict:
         if isinstance(posted, dict) and posted.get(key) and posted[key] != _REDACTED_PLACEHOLDER
     }
     if not sent:
-        raise _InvalidPayload(
-            "The server's address changed, so enter its token or sign in again. "
-            "A saved token is only sent to the address it was saved with."
-        )
+        raise _InvalidPayload(ADDRESS_NEEDS_TOKEN)
     return {key: value for key, value in auth.items() if key not in _SECRET_AUTH_KEYS or key in sent}
 
 
