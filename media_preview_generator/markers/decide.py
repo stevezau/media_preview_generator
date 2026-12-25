@@ -25,8 +25,9 @@ Comments here, in the other markers modules and in the tests cite these rules by
 8. Sources that copy each other count as one (:func:`_group`): IntroDB and TheIntroDB, an importer plugin's copy and the
    database it imports, season audio and the previous season's.
 9. An intro and a recap that overlap by more than 5 s are both left out, or only a chapter's recap where season audio
-   overruled the file's intro chapter (:func:`_apply_overlap_demotions`).
-10. A preview that overlaps the credits by more than 10 s is left out (:func:`_apply_overlap_demotions`).
+   overruled the file's intro chapter (:func:`_demote_overlapping_intro_and_recap`).
+10. A preview marker is only ever the user's own: detection never decides one, so nothing here checks it against the
+    credits.
 11. A type nothing decides has no marker, and the reason says why. ``Marker.decided_by`` names the sources that supplied
     an edge and those that agree with them.
 12. Online times from a release at the other speed of a PAL speed-up are read on this file's clock
@@ -123,8 +124,9 @@ MOVIE_CREDITS_MAX_FROM_END_MS = 900_000
 LATEST_INTRO_START_PERCENT = 35
 EARLIEST_CREDITS_PERCENT = 75
 EARLIEST_CHOSEN_CREDITS_PERCENT = 50
-# How far an intro may run into a recap, and a preview into the credits (rules 9 and 10). Conventions, not measured: the
-# distances at which two answers for the same edge still agree (rule 4).
+# How far an intro may run into a recap (rule 9), and a preview into the credits (``carry_over``, where a replaced file's
+# marker is checked against the other type's). Conventions, not measured: the distances at which two answers for the same
+# edge still agree (rule 4).
 INTRO_RECAP_MAX_OVERLAP_MS = 5_000
 INTRO_RECAP_OVERLAP_REASON = "intro and recap overlap"
 PREVIEW_CREDITS_MAX_OVERLAP_MS = 10_000
@@ -2616,11 +2618,10 @@ def _demote(decision: TypeDecision, reason: str) -> TypeDecision:
     return _no_evidence(decision.type, decision.markers[0] if decision.markers else None, reason)
 
 
-def _apply_overlap_demotions(out: dict[MarkerType, TypeDecision]) -> None:
-    """Cross-type overlap checks, run once every per-type decision is already made.
+def _demote_overlapping_intro_and_recap(out: dict[MarkerType, TypeDecision]) -> None:
+    """The cross-type overlap check (rule 9), run once every per-type decision is already made.
 
-    Both markers in a pair are read before either is possibly rewritten, so demoting one can
-    never change what the other pair-check sees.
+    Both markers are read before either is possibly rewritten.
     """
     intro_d, recap_d = out[MarkerType.INTRO], out[MarkerType.RECAP]
     if (
@@ -2639,16 +2640,6 @@ def _apply_overlap_demotions(out: dict[MarkerType, TypeDecision]) -> None:
             out[MarkerType.INTRO] = _demote(intro_d, INTRO_RECAP_OVERLAP_REASON)
         if not _is_locked(recap_d):
             out[MarkerType.RECAP] = _demote(recap_d, INTRO_RECAP_OVERLAP_REASON)
-
-    preview_d, credits_d = out[MarkerType.PREVIEW], out[MarkerType.CREDITS]
-    if (
-        preview_d.status is DecisionStatus.DECIDED
-        and credits_d.status is DecisionStatus.DECIDED
-        and _overlap_ms(preview_d, credits_d) > PREVIEW_CREDITS_MAX_OVERLAP_MS
-        and not _is_locked(preview_d)
-    ):
-        # Credits always keep -- only preview is ever demoted by this check.
-        out[MarkerType.PREVIEW] = _demote(preview_d, "preview overlaps credits")
 
 
 def _usable_lock(mtype: MarkerType, lock: object) -> bool:
@@ -2805,7 +2796,7 @@ def _decide_types(
 
     Contradictions are settled (:func:`_settle_a_contradiction`) once every type has its usual decision, an intro's only
     with ``settle_intro``, and only where the answer takes no other type's marker away
-    (:func:`_apply_overlap_demotions`).
+    (:func:`_demote_overlapping_intro_and_recap`).
     """
     out: dict[MarkerType, TypeDecision] = {}
     settled: dict[MarkerType, TypeDecision] = {}
@@ -2839,10 +2830,10 @@ def _decide_types(
                 if answer := _settle_a_contradiction(out[mtype], weighed, sections, type_ctx):
                     settled[mtype] = answer
 
-    _apply_overlap_demotions(out)
+    _demote_overlapping_intro_and_recap(out)
     for mtype, decision in settled.items():
         with_answer = {**out, mtype: decision}
-        _apply_overlap_demotions(with_answer)
+        _demote_overlapping_intro_and_recap(with_answer)
         if with_answer == {**out, mtype: decision}:
             out = with_answer
     for mtype, decision in out.items():

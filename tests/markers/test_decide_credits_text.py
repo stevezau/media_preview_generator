@@ -667,50 +667,6 @@ class TestEndWhenASceneFollows:
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "sources agree: skipdb, credits_text" + reason)
         assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == marker
 
-    def test_a_preview_after_the_credits_end_no_longer_overlaps(self):
-        preview = Candidate(T.PREVIEW, 5_950_000, 5_990_000, Source.CHAPTERS, 1.0, "Preview")
-        ended = credits([text(5_700_000, 5_900_000), skipdb(5_702_000), preview], types=(T.CREDITS, T.PREVIEW))
-        c, p = ended[T.CREDITS], ended[T.PREVIEW]
-        assert (c.status, c.markers[0].start_ms, c.markers[0].end_ms, c.markers[0].decided_by) == (
-            DecisionStatus.DECIDED,
-            5_702_000,
-            5_900_000,
-            ("skipdb", "credits_text"),
-        )
-        assert (p.status, p.markers[0].start_ms, p.markers[0].end_ms, p.markers[0].decided_by) == (
-            DecisionStatus.DECIDED,
-            5_950_000,
-            5_990_000,
-            ("chapters",),
-        )
-        open_ended = credits([text(5_700_000), skipdb(5_702_000), preview], types=(T.CREDITS, T.PREVIEW))
-        c, p = open_ended[T.CREDITS], open_ended[T.PREVIEW]
-        assert (c.status, c.markers[0].start_ms, c.markers[0].end_ms) == (DecisionStatus.DECIDED, 5_702_000, MOVIE_MS)
-        assert (p.status, p.reason, next(iter(p.markers), None)) == (
-            DecisionStatus.NO_EVIDENCE,
-            "preview overlaps credits",
-            None,
-        )
-        assert (p.proposed.start_ms, p.proposed.end_ms, p.proposed.decided_by) == (5_950_000, 5_990_000, ("chapters",))
-
-
-def test_a_preview_overlapping_text_decided_credits_is_left_undecided():
-    preview = Candidate(T.PREVIEW, 5_750_000, 5_800_000, Source.CHAPTERS, 1.0, "Preview")
-    out = credits([text(5_700_000), skipdb(5_702_000), preview], types=(T.CREDITS, T.PREVIEW))
-    c, p = out[T.CREDITS], out[T.PREVIEW]
-    assert (c.status, c.markers[0].start_ms, c.markers[0].end_ms, c.markers[0].decided_by) == (
-        DecisionStatus.DECIDED,
-        5_702_000,
-        MOVIE_MS,
-        ("skipdb", "credits_text"),
-    )
-    assert (p.status, p.reason, next(iter(p.markers), None)) == (
-        DecisionStatus.NO_EVIDENCE,
-        "preview overlaps credits",
-        None,
-    )
-    assert (p.proposed.start_ms, p.proposed.end_ms, p.proposed.decided_by) == (5_750_000, 5_800_000, ("chapters",))
-
 
 # Cells that collapse into others:
 # - Two credits text candidates are one independence group: rule 6's self-agreement check (test_decide) covers them.

@@ -1595,41 +1595,6 @@ class TestServerMarkersShortenTheDecidedEdge:
             by = ("chapters",) if start == chapter_start else ("chapters", "server_markers")
             assert (next(iter(d.markers), None), d.reason) == (Marker(T.CREDITS, start, MOVIE_DUR, by), reason)
 
-    # Review repro: a "Preview" chapter overlapping decided credits by more than 10 s is held back by rule 10.
-    PREVIEW_CHAPTER = Candidate(T.PREVIEW, 7_111_998, 7_500_000, S.CHAPTERS)
-    CREDITS_CHAPTER = credits(S.CHAPTERS, 7_177_449, 7_238_398)
-
-    @pytest.mark.parametrize(
-        ("preview", "server", "credits_marker"),
-        [
-            # the Jellyfin preview segment would pull the preview start past the credits end
-            (
-                PREVIEW_CHAPTER,
-                Candidate(T.PREVIEW, 7_387_142, None, S.SERVER_MARKERS, origin="jf-1"),
-                Marker(T.CREDITS, 7_177_449, 7_238_398, ("chapters",)),
-            ),
-            # Plex's own credits would pull the credits start to 5 s before a shorter preview ends
-            (
-                Candidate(T.PREVIEW, 7_111_998, 7_200_000, S.CHAPTERS),
-                credits(S.SERVER_MARKERS, 7_195_000, None, "plex-1"),
-                Marker(T.CREDITS, 7_195_000, 7_238_398, ("chapters", "server_markers")),
-            ),
-        ],
-        ids=["preview-clamp", "credits-clamp"],
-    )
-    def test_shortening_never_publishes_a_preview_the_overlap_check_held_back(self, preview, server, credits_marker):
-        x = ctx(is_movie=True, duration=7_500_000, types=(T.CREDITS, T.PREVIEW))
-        for order in _permutations([preview, self.CREDITS_CHAPTER, server]):
-            got = decide(order, x, {})
-            assert got[T.PREVIEW].status is DecisionStatus.NO_EVIDENCE
-            assert next(iter(got[T.PREVIEW].markers), None) is None
-            assert got[T.PREVIEW].proposed == Marker(T.PREVIEW, preview.start_ms, preview.end_ms, ("chapters",))
-            assert got[T.PREVIEW].reason == "preview overlaps credits"
-            assert (got[T.CREDITS].status, next(iter(got[T.CREDITS].markers), None)) == (
-                DecisionStatus.DECIDED,
-                credits_marker,
-            )
-
     def test_contradiction_guard_judges_the_edge_the_sources_decided(self):
         # TheIntroDB and SkipDB agree on 1239 s; Plex's 1257 s shortens it. Judged after shortening, the two
         # sources would be an agreeing pair outside the tolerance of their own result.
@@ -2264,14 +2229,6 @@ class TestCrossTypeOverlap:
             assert out[T.INTRO].markers == (Marker(T.INTRO, 10_526, 89_165, ("introdb", "season_audio")),)
             assert out[T.RECAP].reason == "intro and recap overlap"
 
-    def test_preview_overlapping_credits_demotes_preview_only(self):
-        cands = [credits(S.CHAPTERS, 1_200_000, None), Candidate(T.PREVIEW, 1_190_000, 1_215_000, S.CHAPTERS)]
-        out = decide(cands, ctx(types=(T.PREVIEW, T.CREDITS)), {})
-        assert out[T.CREDITS].status is DecisionStatus.DECIDED
-        assert out[T.PREVIEW].status is DecisionStatus.NO_EVIDENCE
-        assert "preview overlaps credits" in out[T.PREVIEW].reason
-        assert out[T.PREVIEW].proposed == Marker(T.PREVIEW, 1_190_000, 1_215_000, ("chapters",))
-
     def test_locked_marker_is_never_demoted_by_overlap(self):
         locked = {T.INTRO: (Marker(T.INTRO, 0, 40_000, ("user",), locked=True),)}
         cands = [Candidate(T.RECAP, 30_000, 70_000, S.CHAPTERS)]
@@ -2296,24 +2253,6 @@ class TestCrossTypeOverlap:
         assert out[T.RECAP].status is DecisionStatus.DECIDED and out[T.RECAP].markers[0].locked is True
         assert out[T.INTRO].status is DecisionStatus.NO_EVIDENCE
         assert out[T.INTRO].proposed == Marker(T.INTRO, 0, 40_000, ("chapters",))
-
-    def test_locked_preview_overlapping_credits_is_never_demoted(self):
-        locked = {T.PREVIEW: (Marker(T.PREVIEW, 1_190_000, 1_215_000, ("user",), locked=True),)}
-        cands = [credits(S.CHAPTERS, 1_200_000, None)]
-        out = decide(cands, ctx(types=(T.PREVIEW, T.CREDITS)), locked)
-        assert out[T.PREVIEW].status is DecisionStatus.DECIDED and out[T.PREVIEW].markers[0].locked is True
-        assert out[T.CREDITS].status is DecisionStatus.DECIDED  # credits always keep anyway
-
-    @pytest.mark.parametrize(
-        ("preview_end", "expected"), [(1_210_000, DecisionStatus.DECIDED), (1_210_001, DecisionStatus.NO_EVIDENCE)]
-    )
-    def test_preview_credits_overlap_boundary_is_10s(self, preview_end, expected):
-        cands = [credits(S.CHAPTERS, 1_200_000, None), Candidate(T.PREVIEW, 1_190_000, preview_end, S.CHAPTERS)]
-        out = decide(cands, ctx(types=(T.PREVIEW, T.CREDITS)), {})
-        assert out[T.PREVIEW].status is expected
-        assert out[T.CREDITS].status is DecisionStatus.DECIDED
-        if expected is DecisionStatus.NO_EVIDENCE:
-            assert out[T.PREVIEW].proposed == Marker(T.PREVIEW, 1_190_000, preview_end, ("chapters",))
 
 
 class TestAgreementSearch:
@@ -3312,9 +3251,6 @@ def _ref_demoted(decisions):
         for t in (T.RECAP,) if recap_goes_alone else (T.INTRO, T.RECAP):
             if not decided[t].locked:
                 out[t] = demote(out[t], "intro and recap overlap")
-    if T.PREVIEW in decided and T.CREDITS in decided and _ref_overlap(decided[T.PREVIEW], decided[T.CREDITS]) > 10_000:
-        if not decided[T.PREVIEW].locked:
-            out[T.PREVIEW] = demote(out[T.PREVIEW], "preview overlaps credits")
     return out
 
 
@@ -3368,7 +3304,6 @@ _EVERY_REASON = (
     _REF_HIGH_WHY,
     "shortened to the server's own marker",
     "intro and recap overlap",
-    "preview overlaps credits",
     _REF_LONG_INTRO_CHAPTER,
     _REF_AUDIO_WITH_SERVER,
     _REF_TEXT_WAITS,
@@ -3897,9 +3832,9 @@ class TestProperties:
                 if mtype is T.INTRO and _ref_short_opening(cands, x) is not None:
                     continue  # a short opening is tried last, so what Medium alone decides comes before it
                 if high[mtype].status is DecisionStatus.DECIDED:
-                    # Only a decision Medium adds of the other type in the pair can take it back (rules 9-10).
+                    # Only an intro or recap decision Medium adds can take the other of the two back (rule 9).
                     assert medium[mtype].status is DecisionStatus.NO_EVIDENCE, (cands, x)
-                    assert medium[mtype].reason in ("intro and recap overlap", "preview overlaps credits")
+                    assert medium[mtype].reason == "intro and recap overlap"
                 elif medium[mtype].status is DecisionStatus.DECIDED:
                     assert medium[mtype].reason.startswith(
                         ("single source (", SHARED_PART_REASON, LATEST_START_REASON)
@@ -6157,19 +6092,6 @@ class TestAgreeingSourcesContradictAChapter:
         out = decide([*intros, recap], x, {})
         assert out[T.RECAP].markers == (Marker(T.RECAP, 30_000, 53_000, ("chapters",)),)
         assert out[T.INTRO].status is DecisionStatus.NO_EVIDENCE
-
-    def test_credits_settled_here_never_take_a_decided_preview_away(self):
-        cands = [
-            credits(S.CHAPTERS, 1_290_000, DUR),
-            credits(S.INTRODB, 1_240_000),
-            credits(S.SKIPDB, 1_240_000),
-        ]
-        preview = Candidate(T.PREVIEW, 1_295_000, DUR, S.CHAPTERS)
-        x = replace(ctx("medium"), enabled_types=frozenset(T))
-        assert decide(cands, x, {})[T.CREDITS].status is DecisionStatus.DECIDED
-        out = decide([*cands, preview], x, {})
-        assert out[T.PREVIEW].status is DecisionStatus.DECIDED
-        assert out[T.CREDITS].status is DecisionStatus.NO_EVIDENCE
 
     @pytest.mark.parametrize(("gap", "joined"), [(0, True), (1_000, True), (1_001, False)])
     def test_credits_chapters_that_touch_are_one_roll(self, gap, joined):
