@@ -28,7 +28,7 @@
             </p>
         </div>
         <div class="page-actions">
-            <button type="button" class="btn btn-outline-secondary d-none" id="nodesCheckNow" disabled data-bs-toggle="tooltip" data-bs-placement="bottom" title="Checks every node now. Nodes are also checked every 30 seconds.">
+            <button type="button" class="btn btn-outline-secondary d-none" id="nodesCheckNow" disabled data-bs-toggle="tooltip" data-bs-placement="bottom" title="Checks every node now. Nodes are also checked every 30 seconds, less often while offline (up to 5 minutes).">
                 <i class="bi bi-arrow-repeat me-1"></i>Check now
             </button>
             <button type="button" class="btn btn-primary" id="nodesAddBtn">
@@ -78,12 +78,12 @@
                         </div>
                         <div class="sm-fld">
                             <label class="sm-lab" for="addNodeKey">Key
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The NODE_KEY you set, or the key the node prints on first start. On Windows the installer prints it. This app does not write the key to its logs."><i class="bi bi-info-circle"></i></button>
+                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The NODE_KEY you set, or the key the node prints on first start. On Windows and macOS the installer prints it. This app does not write the key to its logs."><i class="bi bi-info-circle"></i></button>
                             </label>
                             <input type="password" class="form-control" id="addNodeKey" autocomplete="new-password">
                         </div>
                     </div>
-                    <div class="sm-hint">The node prints its key in its log on first start. On Windows, node.json holds it.</div>
+                    <div class="sm-hint">The node prints its key in its log on first start. On Windows and macOS, node.json holds it.</div>
                     <div class="sm-warnline bad d-none" id="addNodeError" role="alert"></div>
                     <div class="sm-card d-none" id="addNodeProbe" role="status"></div>
                 </section>
@@ -261,13 +261,15 @@
 
 <template id="infoNodesWhatTpl">
     <p>A <strong>worker node</strong> lends its GPU or CPU: this app hands it one heavy step of a file (frames, loudness, voice activity, or Intro &amp; Credits detection) and gets the result back. It gets no server token and writes nothing outside its own temp folder.</p>
-    <p>A <strong>Plex database node</strong> runs where Plex runs (also on Windows) and opens Plex's database for Intro &amp; Credits, chapter thumbnails, loudness, voice activity and Library Health counts.</p>
+    <p>A <strong>Plex database node</strong> runs where Plex runs (also on Windows and macOS) and opens Plex's database for Intro &amp; Credits, chapter thumbnails, loudness, voice activity and Library Health counts.</p>
     <p>One machine can be both.</p>
 </template>
 <template id="infoNodeTestAccessTpl">
     <p>Test access takes 3 real files from each library and asks the node whether it sees each one at the mapped path with the same size and modified time.</p>
     <p>A wrong mapping shows up here with the exact path tried, not later as a failed file.</p>
 </template>
+{% endblock %}
 
+{% block scripts %}
 <script src="{{ url_for('static', filename='js/nodes.js') }}"></script>
 {% endblock %}

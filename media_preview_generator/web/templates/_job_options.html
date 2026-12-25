@@ -10,7 +10,8 @@
         <option value="2"{% if not schedule_priority %} selected{% endif %}>Normal</option>
         <option value="3">Low</option>
     </select>
-    {% if schedule_priority %}<div class="ov-hint">Default: previews use the priority from Settings. Intro &amp; Credits, loudness and voice activity run Low.</div>{% endif %}
+    {# schedules.js writes the hint: the schedule list shows the same words on its Default badge. #}
+    {% if schedule_priority %}<div class="ov-hint" id="schedulePriorityDefaultHint"></div>{% endif %}
 </div>
 <div class="ov-fld" id="{{ prefix }}SortByGroup">
     <label for="{{ prefix }}SortBy" class="ov-lbl">Processing order

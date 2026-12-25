@@ -14,22 +14,27 @@
 // POST /api/markers/item/redetect. A job on the /jobs socket that works on the open file shows as a live banner, and
 // the file is read again when it ends.
 //
-// Every piece of text goes in through textContent. Depends on app.js globals: showToast,
-// _initBootstrapTooltips, _disposeBootstrapTooltips; window.bootstrap; window.io.
+// Every piece of text goes in through textContent. base.html loads app.js (the shared helpers and job kinds),
+// Bootstrap and Socket.IO before this file.
 // =========================================================================
 (function () {
     'use strict';
 
     const END_OF_FILE_MS = 2000;
+    // markers.decide's INTRO_END_TOLERANCE_MS and CREDITS_START_TOLERANCE_MS.
+    const INTRO_END_TOLERANCE_MS = 5000;
+    const CREDITS_START_TOLERANCE_MS = 10000;
     const TYPES = ['intro', 'credits', 'recap', 'preview'];
     const START_TYPES = ['intro', 'recap'];
     const TO_END_TYPES = ['credits', 'preview'];
     const TYPE_LABELS = { intro: 'Intro', credits: 'Credits', recap: 'Recap', preview: 'Preview' };
     const TYPE_WORDS = { intro: 'intro', credits: 'credits', recap: 'recap', preview: 'preview' };
     const TYPE_PLURALS = { intro: 'intros', credits: 'credits', recap: 'recaps', preview: 'previews' };
+    const TYPE_NOUNS = { intro: 'an intro', credits: 'credits', recap: 'a recap', preview: 'a preview' };
     const VENDOR_TILES = { plex: 'P', jellyfin: 'J', emby: 'E' };
     const VENDOR_NAMES = { plex: 'Plex', jellyfin: 'Jellyfin', emby: 'Emby' };
-    // Each source's name and what it is, in the words of the "How it was decided" card.
+    // Each source's name and what it is, in the words of the "How it was decided" card. The third entry is how a
+    // sentence names it, where lower-casing the name after "the" wouldn't read.
     const SOURCES = {
         season_audio: ['Season audio', 'The theme music heard across the season'],
         season_audio_previous: ['Previous season audio', 'The theme music of the season before'],
@@ -40,16 +45,19 @@
         skipdb: ['SkipDB', 'Online database of intros and credits'],
         server_markers: ['Server markers', 'Markers a server made itself'],
         server_markers_imported: ['Imported markers', 'Markers a server plugin copied from an online database'],
-        user: ['Your times', 'Times you set by hand'],
+        user: ['Your times', 'Times you set by hand', 'your times'],
+        // Not a source that answers: a marker kept from the file this one replaced (markers.carry_over).
+        carried_over: ['Replaced file', 'Markers kept from the file this one replaced', 'the file it replaced'],
     };
     const SOURCE_ORDER = ['season_audio', 'season_audio_previous', 'chapters', 'credits_text', 'theintrodb', 'introdb',
         'skipdb', 'server_markers', 'server_markers_imported', 'user'];
     const SEARCH_DEBOUNCE_MS = 300;
+    // Job events close together (one job ending as another starts) read the file once, not once each.
+    const RELOAD_AFTER_JOB_MS = 500;
     const STATUS_BATCH = 5;
     const EXACT_COUNT = 7;
     const ADJUST_COUNT = 8;
     const ADJUST_BEFORE = 3;
-    const MARKERS_JOB = 'intro_credits';
     const ADD_HEAD_MS = 30000;
     const ADD_TAIL_MS = 60000;
     // A new credits section starts this long after the last one ends and runs this long. MAX_CREDITS_SECTIONS is the
@@ -111,8 +119,10 @@
         season: null,
         seasonError: '',
         seasonSeq: 0,
-        publishing: false,
-        busy: '',
+        // The action in flight on the open file, and the season publish: an object of its own for each, so a finished
+        // one clears only itself (the same file can be left and opened again meanwhile).
+        publishing: null,
+        busy: null,
         job: null,
     };
     const exactCache = new Map();
@@ -147,11 +157,10 @@
         return i;
     }
 
-    function button(text, className, onClick, tip) {
+    function button(text, className, onClick) {
         const b = el('button', className || 'btn insp-btn', text);
         b.type = 'button';
         if (onClick) b.addEventListener('click', onClick);
-        if (tip) b.dataset.tip = tip;
         return b;
     }
 
@@ -307,6 +316,38 @@
         if (typeof window._disposeBootstrapTooltips === 'function') window._disposeBootstrapTooltips(root);
     }
 
+    // ------------------------------------------------------------------ focus
+
+    const FOCUSABLE = 'a[href], button, input, select, [tabindex]';
+    // The parts of the page that name what a control without an id belongs to.
+    const FOCUS_PARTS = '[data-index], [data-show], [data-path], [data-edge], [data-section], [data-adjust], [data-suggest], [data-add], [data-jump], [data-server-id], [data-source], [data-tile]';
+
+    // What a control is, whichever redraw made it: its id, else its tag and name within the nearest such part. A
+    // control that is such a part itself (a result row) is named by that alone, since its words change.
+    function focusKey(node) {
+        if (node.id) return node.id;
+        const part = node.closest(FOCUS_PARTS);
+        const name = node.getAttribute('aria-label') || (part === node ? '' : node.textContent);
+        return JSON.stringify([part ? Object.assign({}, part.dataset) : null, node.tagName, name]);
+    }
+
+    // Runs a redraw that replaces what is inside ``root`` and puts the focus back on the same control.
+    function keepingFocus(root, redraw) {
+        const held = document.activeElement;
+        if (!held || held === root || !root.contains(held)) {
+            redraw();
+            return;
+        }
+        const key = focusKey(held);
+        const same = function () {
+            return Array.from(root.querySelectorAll(FOCUSABLE)).filter(function (n) { return focusKey(n) === key; });
+        };
+        const at = same().indexOf(held);
+        redraw();
+        const again = same()[at];
+        if (again) again.focus({ preventScroll: true });
+    }
+
     // ----------------------------------------------------------------- search
 
     async function loadServers() {
@@ -359,7 +400,7 @@
         try {
             res = await getJson('/api/media/search?' + params.toString());
         } catch (e) {
-            if (seq === state.searchSeq) showMessage(`Search failed: ${e.message}`, 'text-danger');
+            if (seq === state.searchSeq) showMessage(`Couldn't search: ${e.message}`, 'text-danger');
             return;
         }
         if (seq !== state.searchSeq) return;
@@ -370,6 +411,9 @@
         state.results = (res.data.results || []).filter(function (r) { return (r.paths || []).length; });
         state.statuses = {};
         state.openShow = -1;
+        // Seasons are kept by result row, so they belong to the results they were read for.
+        state.showSeasons = {};
+        state.showSeason = {};
         renderResults();
         fetchStatuses(seq);
     }
@@ -444,6 +488,10 @@
     }
 
     function renderResults() {
+        keepingFocus(resultsBox(), drawResults);
+    }
+
+    function drawResults() {
         const box = resultsBox();
         untooltip(box);
         box.hidden = false;
@@ -517,17 +565,22 @@
     }
 
     async function loadShow(index) {
-        const r = state.results[index];
+        const results = state.results;
+        const seq = state.searchSeq;
         state.showSeasons[index] = { loading: true };
+        let answer;
         try {
-            const data = await sendJson('POST', '/api/inspector/show', { paths: r.paths.slice(0, 10) });
-            state.showSeasons[index] = { seasons: data.seasons || [] };
-            const first = (data.seasons || [])[0];
-            state.showSeason[index] = first ? first.season : null;
+            const data = await sendJson('POST', '/api/inspector/show', { paths: results[index].paths.slice(0, 10) });
+            answer = { seasons: data.seasons || [] };
         } catch (e) {
-            state.showSeasons[index] = { error: e.message };
+            answer = { error: e.message };
         }
-        if (state.openShow === index) renderResults();
+        // Another search's results have replaced the row this was read for.
+        if (state.results !== results) return;
+        state.showSeasons[index] = answer;
+        const first = (answer.seasons || [])[0];
+        state.showSeason[index] = first ? first.season : null;
+        if (seq === state.searchSeq && state.openShow === index) renderResults();
     }
 
     function renderShowPanel(r, index) {
@@ -582,9 +635,8 @@
 
     function setUrl(params, replace) {
         const url = window.location.pathname + (params ? '?' + params.toString() : '');
-        const data = { path: state.path, bif: state.bifOnly, title: state.titleHint };
-        if (replace) window.history.replaceState(data, '', url);
-        else window.history.pushState(data, '', url);
+        if (replace) window.history.replaceState(null, '', url);
+        else window.history.pushState(null, '', url);
     }
 
     function fold(folded) {
@@ -667,7 +719,10 @@
         state.season = null;
         state.seasonError = '';
         state.job = null;
+        state.busy = null;
+        state.publishing = null;
         timeline = null;
+        dropWaitingFrames();
         exactCache.clear();
         exactDone.clear();
     }
@@ -836,6 +891,12 @@
         return spans(type).slice().sort(function (a, b) { return Math.abs(a.start_ms - start) - Math.abs(b.start_ms - start); })[0] || null;
     }
 
+    // The key of the decided span a marker this app sent belongs to; its type when nothing is decided for it.
+    function decidedKey(marker) {
+        const near = spanNear(marker.type, marker.start_ms);
+        return near ? spanKey(marker.type, spans(marker.type).indexOf(near)) : marker.type;
+    }
+
     function decidedTypes() {
         return TYPES.filter(function (t) { return decided(t); });
     }
@@ -916,6 +977,10 @@
     // ------------------------------------------------------------------ render
 
     function render() {
+        keepingFocus($('inspFile'), drawFile);
+    }
+
+    function drawFile() {
         const root = $('inspFile');
         if (timeline) timeline.keepScroll();
         untooltip(root);
@@ -1033,30 +1098,8 @@
         return chips;
     }
 
-    async function copyPath(path) {
-        let copied = false;
-        try {
-            if (navigator.clipboard && window.isSecureContext) {
-                await navigator.clipboard.writeText(path);
-                copied = true;
-            }
-        } catch (e) {
-            copied = false;
-        }
-        if (!copied) {
-            // Plain http on a LAN has no clipboard API: a selected text area and the copy command still work there.
-            const area = el('textarea');
-            area.value = path;
-            area.setAttribute('readonly', '');
-            area.style.position = 'fixed';
-            area.style.opacity = '0';
-            document.body.appendChild(area);
-            area.select();
-            try { copied = document.execCommand('copy'); } catch (e) { copied = false; }
-            area.remove();
-        }
-        if (copied) toast('File path', 'Copied to the clipboard.', 'success');
-        else showFailure('copy the file path', 'Select the path and copy it by hand.');
+    function copyPath(path) {
+        copyToClipboard(path, 'Copied to the clipboard.', 'Select the path and copy it by hand.');
     }
 
     function actionButton(iconName, text, className, handler, tip, id) {
@@ -1158,7 +1201,7 @@
             ? 'Send this app\'s Intro & Credits markers for this file to its servers, replacing the ones they detected themselves? The file is read again as a job. You can switch back from this menu.'
             : 'Go back to each server\'s setting for this file? Markers already sent stay until the next job.';
         return confirmReset(text, on ? 'Use this app\'s markers' : 'Keep the server\'s markers', function () {
-            return runReset('use-ours', '/api/markers/item/use-ours', { path: state.path, on: on }, 'change which markers this file uses', function () {
+            return runReset('/api/markers/item/use-ours', { path: state.path, on: on }, 'change which markers this file uses', function () {
                 toast('Intro & Credits', on ? 'Pending. This page updates when the job finishes.' : 'Each server\'s own setting applies to this file again.', 'success');
             });
         });
@@ -1168,7 +1211,7 @@
         const name = server.server_name;
         const text = `Delete ${name}'s own Intro & Credits markers for this file? Markers this app sent stay. The file is read again as a job. ${name} may detect its own again the next time it analyses the file.`;
         return confirmReset(text, 'Remove markers', function () {
-            return runReset('remove-markers', '/api/markers/item/remove-server-markers', { path: state.path, server_id: server.server_id }, `remove ${name}'s markers`, function (data) {
+            return runReset('/api/markers/item/remove-server-markers', { path: state.path, server_id: server.server_id }, `remove ${name}'s markers`, function (data) {
                 (data.results || []).forEach(function (r) { toast(r.server_name, r.message, r.removed && r.removed.length ? 'success' : 'warning'); });
             });
         });
@@ -1177,7 +1220,7 @@
     function askForget() {
         const text = 'Clear everything this app found for this file, including markers you adjusted or locked? Servers keep their current markers until the file is read again, which starts now as a job.';
         return confirmReset(text, 'Clear', function () {
-            return runReset('forget', '/api/markers/item/forget', { path: state.path }, 'clear what this app found', function () {
+            return runReset('/api/markers/item/forget', { path: state.path }, 'clear what this app found', function () {
                 toast('Intro & Credits', 'Pending. This page updates when the job finishes.', 'success');
             });
         });
@@ -1187,7 +1230,7 @@
         const names = existingPreviews().map(function (p) { return p.server_name; });
         const text = `Delete this file's preview on ${joinWith(names, 'and')}? Only previews made by this app are removed. Nothing is made again until the next job.`;
         return confirmReset(text, 'Delete preview', function () {
-            return runReset('delete-preview', '/api/inspector/delete-preview', { path: state.path }, 'delete the preview', function (data) {
+            return runReset('/api/inspector/delete-preview', { path: state.path }, 'delete the preview', function (data) {
                 (data.results || []).forEach(function (r) { toast(r.server_name, r.message, r.status === 'failed' ? 'danger' : (r.status === 'deleted' ? 'success' : 'warning')); });
             });
         });
@@ -1200,9 +1243,10 @@
     }
 
     // The redetect() pattern: busy while the request runs, a job banner from its job_id, then the file is read again.
-    async function runReset(kind, url, body, failure, onDone) {
+    async function runReset(url, body, failure, onDone) {
         const path = state.path;
-        state.busy = kind;
+        const action = {};
+        state.busy = action;
         render();
         let jobId = null;
         try {
@@ -1212,11 +1256,11 @@
         } catch (e) {
             showFailure(failure, e);
         }
-        state.busy = '';
+        if (state.busy === action) state.busy = null;
         if (state.path !== path) return;
         await loadFile();
         if (jobId && state.path === path && !state.job) {
-            state.job = { id: jobId, kind: MARKERS_JOB, status: 'pending', name: 'Intro & Credits', percent: 0 };
+            state.job = { id: jobId, kind: JOB_KIND_INTRO_CREDITS, status: 'pending', name: 'Intro & Credits', percent: 0 };
             render();
         }
     }
@@ -1707,7 +1751,7 @@
                 text: text,
                 aria: m.ours ? `${name}: ${text}` : text,
                 cls: m.ours ? `is-tint is-${tone(m.type)}` : 'is-own',
-                key: m.ours ? m.type : `own-${s.server_id}-${i}`,
+                key: m.ours ? decidedKey(m) : `own-${s.server_id}-${i}`,
             };
         });
         return lane;
@@ -1902,7 +1946,11 @@
         const bar = el('button', 'insp-ov-bar');
         bar.type = 'button';
         bar.id = 'inspOverview';
-        bar.setAttribute('aria-label', `Jump to this point in the ${state.bifOnly ? 'preview' : fileWord()}`);
+        // A mouse and touch shortcut: the strip, its step buttons and the Jump to chips do the same from the keyboard.
+        // It never takes the focus, since Enter on a focused button clicks it at position 0.
+        bar.tabIndex = -1;
+        bar.setAttribute('aria-hidden', 'true');
+        bar.addEventListener('mousedown', function (e) { e.preventDefault(); });
         const thumbs = el('span', 'insp-ov-thumbs');
         bar.appendChild(thumbs);
         if (!numbered && isChecked()) {
@@ -2558,7 +2606,7 @@
         return dots;
     }
 
-    function seasonSummary(episodes, list, counts) {
+    function seasonSummary(episodes, list) {
         const node = el('div', 'insp-season-sub');
         node.id = 'inspSeasonSub';
         const has = function (t) { return episodes.filter(function (e) { return e[t] && e[t].status === 'decided'; }).length; };
@@ -2602,7 +2650,7 @@
         const total = counts.total_episodes || counts.episodes || 0;
         const title = el('div', 'insp-season-title', `${payload.season || ''} · ${total > MAX_GROUP_EPISODES
             ? `${total} episodes (showing the ${MAX_GROUP_EPISODES} nearest)` : `${total} episode${total === 1 ? '' : 's'}`}`);
-        titles.append(title, seasonSummary(episodes, list, counts));
+        titles.append(title, seasonSummary(episodes, list));
         const acts = el('div', 'insp-season-acts');
         const legend = el('div', 'insp-legend');
         ['intro', 'credits'].forEach(function (t) {
@@ -2614,7 +2662,7 @@
         const publish = button(state.publishing ? 'Publishing…' : `Publish ${counts.ready || 0} to ${on} server${on === 1 ? '' : 's'}`,
             'btn insp-btn is-strong', publishSeason);
         publish.id = 'inspPublishSeason';
-        publish.disabled = state.publishing || !counts.ready || !on;
+        publish.disabled = !!state.publishing || !counts.ready || !on;
         acts.appendChild(withInfo(publish, TIPS.publish));
         head.append(titles, acts);
         card.appendChild(head);
@@ -2643,18 +2691,19 @@
 
     async function publishSeason() {
         const path = state.path;
-        state.publishing = true;
+        const action = {};
+        state.publishing = action;
         render();
         try {
             const data = await sendJson('POST', '/api/markers/season/publish', { path: path });
             toast('Publish season', 'Pending on the Dashboard.', 'success');
             if (state.path === path) {
-                state.job = { id: data.job_id, kind: MARKERS_JOB, status: 'pending', name: 'Publish season', percent: 0 };
+                state.job = { id: data.job_id, kind: JOB_KIND_INTRO_CREDITS, status: 'pending', name: 'Publish season', percent: 0 };
             }
         } catch (e) {
             showFailure('publish the season', e);
         }
-        state.publishing = false;
+        if (state.publishing === action) state.publishing = null;
         if (state.path === path) render();
     }
 
@@ -2671,27 +2720,53 @@
     let framesRunning = 0;
     const framesWaiting = [];
 
-    function limited(task) {
-        return new Promise(function (resolve, reject) {
-            const run = function () {
-                framesRunning++;
-                task().then(resolve, reject).finally(function () {
-                    framesRunning--;
-                    const next = framesWaiting.shift();
-                    if (next) next();
-                });
-            };
-            if (framesRunning < FRAME_FETCHES) run();
-            else framesWaiting.push(run);
+    // Whether a strip on the page still shows these frames. Every redraw makes new rows, so they are matched by what
+    // they ask for, not by the row that asked first.
+    function framesWanted(key) {
+        return Array.from(document.querySelectorAll('.insp-frames')).some(function (row) { return row.dataset.key === key; });
+    }
+
+    // Forgets a read that never ran, so that its frames are asked for afresh the next time.
+    function dropFrames(read) {
+        exactCache.delete(read.key);
+        read.reject(new Error('Frames no longer shown'));
+    }
+
+    function dropWaitingFrames() {
+        framesWaiting.splice(0).forEach(dropFrames);
+    }
+
+    function runFrames(read) {
+        framesRunning++;
+        read.task().then(read.resolve, read.reject).finally(function () {
+            framesRunning--;
+            // Nudging an edge queues a strip per step: only the ones still on the page are worth decoding.
+            while (framesWaiting.length) {
+                const next = framesWaiting.shift();
+                if (framesWanted(next.key)) {
+                    runFrames(next);
+                    return;
+                }
+                dropFrames(next);
+            }
         });
     }
 
-    async function fetchFrames(url) {
+    function limited(key, task) {
+        return new Promise(function (resolve, reject) {
+            const read = { key: key, task: task, resolve: resolve, reject: reject };
+            if (framesRunning < FRAME_FETCHES) runFrames(read);
+            else framesWaiting.push(read);
+        });
+    }
+
+    async function fetchFrames(key, url) {
         for (let attempt = 1; ; attempt++) {
             const res = await getJson(url);
             if (res.ok) return res.data.frames || [];
             if (res.status !== 503 || attempt >= FRAME_RETRIES) throw new Error((res.data && res.data.error) || `HTTP ${res.status}`);
             await new Promise(function (r) { setTimeout(r, 700 * attempt); });
+            if (!framesWanted(key)) throw new Error('Frames no longer shown');
         }
     }
 
@@ -2699,8 +2774,11 @@
         const key = exactKey(start, count);
         if (!exactCache.has(key)) {
             const params = new URLSearchParams({ path: state.path, start_ms: String(start), count: String(count), width: '320' });
-            const promise = limited(function () { return fetchFrames('/api/inspector/frames?' + params.toString()); });
-            promise.then(function (frames) { exactDone.set(key, frames); }, function () { exactCache.delete(key); });
+            const promise = limited(key, function () { return fetchFrames(key, '/api/inspector/frames?' + params.toString()); });
+            promise.then(function (frames) { exactDone.set(key, frames); }, function () {
+                // A dropped read is already gone, and a newer one may stand in its place.
+                if (exactCache.get(key) === promise) exactCache.delete(key);
+            });
             exactCache.set(key, promise);
         }
         return exactCache.get(key);
@@ -2767,6 +2845,7 @@
             row.replaceChildren.apply(row, nodes);
         };
         const key = exactKey(start, count);
+        row.dataset.key = key;
         if (exactDone.has(key)) {
             draw(exactDone.get(key), false);
             return row;
@@ -2778,6 +2857,8 @@
             if (!row.isConnected) return;
             draw(frames, false);
         }).catch(function (e) {
+            // A read is dropped only once no row shows it.
+            if (!row.isConnected) return;
             row.replaceChildren(el('div', 'insp-frames-error', `Couldn't read frames here: ${e.message}`));
         });
         return row;
@@ -2893,7 +2974,8 @@
             }
             if (ms !== value) onSet(ms);
         };
-        input.addEventListener('change', apply);
+        // Tab fires ``change`` before the next control has the focus, so the redraw runs in the task after it.
+        input.addEventListener('change', function () { setTimeout(apply, 0); });
         input.addEventListener('keydown', function (e) {
             if (e.key === 'Enter') {
                 e.preventDefault();
@@ -3082,7 +3164,7 @@
         const text = el('div');
         const title = el('div', 'insp-adjust-note-title');
         title.append(dot(tone(type)), `${TYPE_LABELS[type]} · not found`);
-        text.append(title, el('div', 'insp-small', `No ${TYPE_WORDS[type]} was found. Add one and move its edges to where it is.`));
+        text.append(title, el('div', 'insp-small', `No ${TYPE_WORDS[type]} ${type === 'credits' ? 'were' : 'was'} found. Add one and move its edges to where it is.`));
         const b = button(`Add ${TYPE_WORDS[type]}`, 'btn insp-btn', function () {
             const dur = duration();
             // Round starting times, never something a source would answer, so they can't be read as a finding
@@ -3251,6 +3333,14 @@
         return (SOURCES[row.source] || [row.source])[0];
     }
 
+    // Whether a source's answer agrees with a decided span, judged on the edge the decision judges it on: the end of
+    // an intro or recap, the start of credits or a preview, with markers.decide's tolerance for each (change both).
+    function agreement(row, m, dur) {
+        const byEnd = START_TYPES.indexOf(row.type) !== -1;
+        const gap = Math.abs(byEnd ? segmentEnd(row, dur) - segmentEnd(m, dur) : row.start_ms - m.start_ms);
+        return { agrees: gap <= (byEnd ? INTRO_END_TOLERANCE_MS : CREDITS_START_TOLERANCE_MS), gap: gap };
+    }
+
     // What the decision did with a candidate, in the words of the "How it was decided" card.
     function suggestionStatus(row, dur) {
         if (/earlier file/i.test(row.detail || '')) return 'Not used';
@@ -3263,9 +3353,8 @@
             if (start && end) return 'Used for the credits start and end';
             return start ? 'Used for the credits start' : end ? 'Used for the credits end' : 'Used';
         }
-        const gap = Math.abs(row.start_ms - m.start_ms);
-        const agrees = gap <= (START_TYPES.indexOf(row.type) !== -1 ? 5000 : 10000);
-        return agrees ? 'Used' : `Not used: ${Math.round(gap / 1000)} s from the decision`;
+        const match = agreement(row, m, dur);
+        return match.agrees ? 'Agrees with the decision' : `Not used: ${Math.round(match.gap / 1000)} s from the decision`;
     }
 
     // The stored evidence of one marker type that carries times, in the order of the "How it was decided" card.
@@ -3292,18 +3381,18 @@
         });
     }
 
-    // Puts a candidate's times in one span through the same path as typing them. A start-only candidate keeps the end.
+    // Puts a candidate's times in one span through the same path as typing them. A candidate with no end runs to the
+    // end of the file.
     function pickSuggestion(type, index, cand) {
         const dur = duration();
         const m = state.adjust.model[type];
         const span = m.sections ? m.sections[index] : m;
         state.adjust.suggest = null;
         if (m.sections) m.sel = index;
-        if (cand.end !== null) {
-            const lastSpan = !m.sections || index === m.sections.length - 1;
-            span.toEnd = TO_END_TYPES.indexOf(type) !== -1 && lastSpan && cand.end >= dur - END_OF_FILE_MS;
-            if (!span.toEnd) setEdge(type, 'end', cand.end, span);
-        }
+        const end = cand.end === null ? dur : cand.end;
+        const lastSpan = !m.sections || index === m.sections.length - 1;
+        span.toEnd = TO_END_TYPES.indexOf(type) !== -1 && lastSpan && end >= dur - END_OF_FILE_MS;
+        if (!span.toEnd) setEdge(type, 'end', end, span);
         setEdge(type, 'start', cand.start, span);
         if (!span.toEnd && span.end <= span.start) setEdge(type, 'end', dur, span);
     }
@@ -3326,8 +3415,6 @@
         const toggle = button(`Suggestions (${found.length})`, 'btn insp-btn btn-sm insp-sugg-btn', function () {
             state.adjust.suggest = open ? null : key;
             render();
-            const again = document.querySelector(`[data-suggest="${key}"] .insp-sugg-btn`);
-            if (again) again.focus();
         });
         toggle.setAttribute('aria-expanded', String(open));
         wrap.dataset.suggest = key;
@@ -3385,19 +3472,19 @@
             return { icon: 'used', text: extra.concat([`Used for the ${TYPE_WORDS[row.type]}`]).join(' · ') };
         }
         if (m) {
-            const gap = Math.abs(row.start_ms - m.start_ms);
-            const agrees = gap <= (START_TYPES.indexOf(row.type) !== -1 ? 5000 : 10000);
+            const match = agreement(row, m, dur);
+            const agrees = match.agrees;
             // "the season audio", "the chapters", but "SkipDB" for a database and "your times" for the user's own.
             const who = (m.decided_by || []).map(function (s) {
-                const name = (SOURCES[s] || [s])[0];
-                if (s === 'user') return 'your times';
-                return /DB$/.test(name) ? name : `the ${name.toLowerCase()}`;
+                const info = SOURCES[s] || [s];
+                if (info[2]) return info[2];
+                return /DB$/.test(info[0]) ? info[0] : `the ${info[0].toLowerCase()}`;
             });
             return {
                 icon: agrees ? 'used' : 'warn',
                 text: extra.concat([agrees
                     ? `Agrees with ${joinWith(who, 'and') || 'the decision'}, so ${who.length === 1 ? 'that answer is' : 'those answers are'} kept`
-                    : `${Math.round(gap / 1000)} s from the decision, so not used`]).join(' · '),
+                    : `${Math.round(match.gap / 1000)} s from the decision, so not used`]).join(' · '),
             };
         }
         return { icon: 'none', text: extra.concat(['Not used']).join(' · ') };
@@ -3471,7 +3558,7 @@
             case 'overlaps': return `Not sent: it overlaps the ${TYPE_WORDS[detail] || detail}, and TheIntroDB takes no overlapping sections.`;
             case 'out_of_range':
                 if (detail === 'start') return `Not sent: TheIntroDB reads ${word} that start at 0:00 as none.`;
-                return `Not sent: TheIntroDB takes ${article} ${word} of 5 s to ${SHARE_MAX[type] || '30 min'}.`;
+                return `Not sent: TheIntroDB takes ${TYPE_NOUNS[type] || word} of 5 s to ${SHARE_MAX[type] || '30 min'}.`;
             case 'several_spans': return 'Not sent: this app sends one section of each type.';
             default: return '';
         }
@@ -3831,7 +3918,8 @@
     // Both answer after an await: the job banner is only set when the file it was asked for is still the one open.
     async function regenerate() {
         const path = state.path;
-        state.busy = 'regenerate';
+        const action = {};
+        state.busy = action;
         render();
         try {
             const job = await sendJson('POST', '/api/jobs/manual', { file_paths: [path], force_regenerate: true, priority: 1 });
@@ -3842,24 +3930,25 @@
         } catch (e) {
             showFailure('regenerate the preview', e);
         }
-        state.busy = '';
+        if (state.busy === action) state.busy = null;
         render();
     }
 
     async function redetect() {
         const path = state.path;
-        state.busy = 'redetect';
+        const action = {};
+        state.busy = action;
         render();
         try {
             const data = await sendJson('POST', '/api/markers/item/redetect', { path: path });
             if (state.path === path) {
-                state.job = { id: data.job_id, kind: MARKERS_JOB, status: 'pending', name: 'Intro & Credits', percent: 0 };
+                state.job = { id: data.job_id, kind: JOB_KIND_INTRO_CREDITS, status: 'pending', name: 'Intro & Credits', percent: 0 };
             }
             toast('Intro & Credits', 'Pending. This page updates when the job finishes.', 'success');
         } catch (e) {
             showFailure('check Intro & Credits', e);
         }
-        state.busy = '';
+        if (state.busy === action) state.busy = null;
         render();
     }
 
@@ -3889,12 +3978,11 @@
                 compactJobRefreshes.add(key);
                 if (compactJobRefreshes.size > 256) compactJobRefreshes.delete(compactJobRefreshes.values().next().value);
                 clearTimeout(reloadTimer);
-                reloadTimer = setTimeout(function () { if (!state.adjust) loadFile(); }, 200);
+                reloadTimer = setTimeout(function () { if (!state.adjust) loadFile(); }, RELOAD_AFTER_JOB_MS);
             }
             return;
         }
         if (ended) {
-            const kind = job.kind || (state.job && state.job.kind);
             state.job = null;
             renderJobBanner();
             clearTimeout(reloadTimer);
@@ -3903,7 +3991,7 @@
                 if (state.adjust) return;
                 loadFile();
                 if (state.scope === 'season') loadSeason();
-            }, kind === MARKERS_JOB ? 500 : 800);
+            }, RELOAD_AFTER_JOB_MS);
             return;
         }
         state.job = {
@@ -3952,6 +4040,24 @@
             jobsSocket.on(name, function (job) { onJobEvent(job, true); });
         });
         jobsSocket.on('job_progress', onJobProgress);
+        // The Socket.IO manager reports a connection that dropped and came back; the first one isn't a "reconnect".
+        jobsSocket.io?.on('reconnect', catchUp);
+    }
+
+    // A job that ended while the socket was down sent its event to nobody, so the file is read again.
+    async function catchUp() {
+        const path = state.path;
+        if (!path) return;
+        if (!state.adjust) {
+            loadFile();
+            if (state.scope === 'season') loadSeason();
+            return;
+        }
+        // An edit is open: only the job banner is brought up to date.
+        const res = await getJson('/api/inspector/file?path=' + encodeURIComponent(path)).catch(function () { return { ok: false }; });
+        if (!res.ok || state.path !== path) return;
+        state.job = res.data.job || null;
+        renderJobBanner();
     }
 
     // -------------------------------------------------------------------- init
@@ -3962,7 +4068,6 @@
         const bif = (params.get('bif') || '').trim();
         if (path.startsWith('/')) {
             openFile(path, { replace: replace, fromHistory: !replace, scope: params.get('view') === 'season' ? 'season' : 'episode' });
-            if (replace && !params.get('path')) setUrl(new URLSearchParams({ path: path }), true);
             return true;
         }
         if (bif) {
@@ -4037,8 +4142,6 @@
         loadServers();
         openFromUrl(true);
     }
-
-    window.inspector = { openFile: openFile, state: state };
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();
