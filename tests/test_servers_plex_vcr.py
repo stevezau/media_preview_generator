@@ -35,8 +35,15 @@ import os
 import pytest
 
 from media_preview_generator.servers import PlexServer, ServerConfig, ServerType
+from tests.helpers import cassettes
 
-pytestmark = [pytest.mark.vcr, pytest.mark.real_plex_server]
+fatal_cassette_miss = cassettes.fatal_cassette_miss
+every_recorded_request_sent = cassettes.every_recorded_request_sent
+pytestmark = [
+    cassettes.VCR_MATCHING_BODIES,
+    pytest.mark.usefixtures("every_recorded_request_sent"),
+    pytest.mark.real_plex_server,
+]
 
 # A basename that's deliberately synthetic and identifying as a sentinel
 # so a future maintainer knows the cassette is intentionally a MISS.

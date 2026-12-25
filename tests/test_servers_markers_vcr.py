@@ -12,8 +12,11 @@ import os
 import pytest
 
 from media_preview_generator.servers import JellyfinServer, Library, PlexServer, ServerConfig, ServerType
+from tests.helpers import cassettes
 
-pytestmark = [pytest.mark.vcr]
+fatal_cassette_miss = cassettes.fatal_cassette_miss
+every_recorded_request_sent = cassettes.every_recorded_request_sent
+pytestmark = [cassettes.VCR_MATCHING_BODIES, pytest.mark.usefixtures("every_recorded_request_sent")]
 
 SYNTH_E01 = "/media/synth-chapters/Synth Chapters (2021)/Season 01/Synth Chapters (2021) - S01E01.webm"
 TICKS = 10_000

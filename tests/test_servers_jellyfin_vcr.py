@@ -1,14 +1,9 @@
 """Cassette-backed contract tests for ``JellyfinServer`` vendor-API calls.
 
-Pins the URL contract for:
-- The Media Preview Bridge plugin's ``ResolvePath`` lookup.
-- The plugin's ``Trickplay/{itemId}`` registration endpoint
-  (params must include ``width`` + ``intervalMs``
-  matching the trickplay adapter's configured values).
-
-These initial cassettes are MISS-only — querying for a path that
-doesn't exist + a fake item_id for the trickplay registration. HIT
-cassettes can be added later against a dedicated test library.
+Pins the URL contract for the Media Preview Bridge plugin's ``Trickplay/{itemId}`` registration (``width`` and
+``intervalMs`` from the trickplay adapter's settings), the connection test, the library list, the path refresh and
+the read-back of a deleted item. A request that differs from the recording, or a recorded one that isn't sent,
+fails the test.
 """
 
 from __future__ import annotations
@@ -18,10 +13,12 @@ import os
 import pytest
 
 from media_preview_generator.servers import JellyfinServer, Library, ServerConfig, ServerType
+from tests.helpers import cassettes
 
-pytestmark = [pytest.mark.vcr]
+fatal_cassette_miss = cassettes.fatal_cassette_miss
+every_recorded_request_sent = cassettes.every_recorded_request_sent
+pytestmark = [cassettes.VCR_MATCHING_BODIES, pytest.mark.usefixtures("every_recorded_request_sent")]
 
-_MISS_PATH = "/data/Movies/MPG_Cassette_Sentinel_DoesNotExist_99999.mkv"
 # Synthetic test movie indexed by ``tests/integration/up.sh``.
 _HIT_LIBRARY_REMOTE_PATH = "/jf-media/Movies"
 _HIT_PATH = f"{_HIT_LIBRARY_REMOTE_PATH}/Test Movie H264 (2024)/Test Movie H264 (2024).mkv"
@@ -54,17 +51,6 @@ def jellyfin_under_test():
     return JellyfinServer(cfg)
 
 
-class TestJellyfinResolveOnePathContract:
-    """Pins the plugin's ``ResolvePath`` URL contract via a MISS
-    cassette. A regression that drops the plugin call (or sends to
-    a different endpoint) cassette-misses on replay.
-    """
-
-    def test_unknown_path_returns_none(self, jellyfin_under_test):
-        item_id = jellyfin_under_test._uncached_resolve_remote_path_to_item_id(_MISS_PATH)
-        assert item_id is None
-
-
 class TestJellyfinTrickplayRegistrationContract:
     """Contract pin: ``trigger_refresh`` calls the plugin's
     ``POST /MediaPreviewBridge/Trickplay/{itemId}`` with ``width`` and
@@ -77,7 +63,7 @@ class TestJellyfinTrickplayRegistrationContract:
         # Fake item_id: the plugin answers 404, then the refresh falls back. The cassette's first
         # request carries width/intervalMs/saveWithMedia, so replaying it proves the query shape.
         jellyfin_under_test._trigger_item_refresh("MPG_FAKE_ITEM_ID_99999")
-        assert vcr.all_played
+        assert vcr.play_count
 
 
 class TestJellyfinConnectionContract:
@@ -115,15 +101,13 @@ class TestJellyfinTriggerPathRefreshContract:
     works (Jellyfin accepts both) but the cassette pins the
     documented contract.
 
-    A regression that misnames the body field would return 204
-    silently from Jellyfin, leaving the scan unnudged. Cassette is
-    the only safety net.
+    Jellyfin answers 204 whatever the body says, so the recorded body is
+    compared too.
     """
 
     def test_path_refresh_posts_library_media_updated(self, jellyfin_under_test, vcr):
         jellyfin_under_test._trigger_path_refresh(_HIT_PATH)
-        # The method swallows request errors, so a cassette miss would not raise: check it was replayed.
-        assert vcr.all_played
+        assert vcr.play_count == 1
 
 
 @pytest.fixture

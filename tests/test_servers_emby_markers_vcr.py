@@ -14,8 +14,11 @@ import pytest
 from media_preview_generator.markers.sources.server_markers import read_server_markers
 from media_preview_generator.servers import EmbyServer, Library, ServerConfig, ServerType
 from media_preview_generator.servers import emby as emby_module
+from tests.helpers import cassettes
 
-pytestmark = [pytest.mark.vcr]
+# Not every_recorded_request_sent: the store round trip's cassette holds one request the client no longer makes.
+fatal_cassette_miss = cassettes.fatal_cassette_miss
+pytestmark = [cassettes.VCR_MATCHING_BODIES, pytest.mark.usefixtures("fatal_cassette_miss")]
 
 
 @pytest.fixture(autouse=True)
@@ -213,7 +216,7 @@ class TestEmbyWithoutTheBridgeContract:
         # what matters here is that they don't vanish from the evidence because the store answers 404.
         emby = _emby_without_bridge()
         item_id = emby._uncached_resolve_remote_path_to_item_id(SYNTH_E02)
-        found = read_server_markers(emby, emby.config, item_id)
+        found = read_server_markers(emby, emby._config, item_id)
         assert found is not None
         assert [(c.type.value, c.start_ms, c.end_ms) for c in found] == [
             ("intro", 17_000, 47_000),
