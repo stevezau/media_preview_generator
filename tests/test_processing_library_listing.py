@@ -133,13 +133,13 @@ class TestFullScan:
 def test_a_recently_added_scan_goes_on_after_a_library_that_cant_be_listed(server_type, monkeypatch):
     rows = {"shows": [{"Id": "e", "Name": "episode-1", "Path": "/m/e.mkv", "DateCreated": "2999-01-01T00:00:00Z"}]}
 
-    def query_items(params: dict) -> list[dict]:
+    def iter_items(params: dict) -> list[dict]:
         if params["ParentId"] == "films":
             raise requests.ReadTimeout("too slow")
         return rows[params["ParentId"]]
 
     fake = MagicMock()
-    fake.query_items.side_effect = query_items
+    fake.iter_items.side_effect = iter_items
     fake.media_item_versions.side_effect = lambda raw: [(raw["Id"], raw["Path"])]
     processor = get_processor_for(server_type)
     monkeypatch.setattr(processor, "_make_client", lambda _config: fake)

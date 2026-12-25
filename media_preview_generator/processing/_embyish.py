@@ -26,9 +26,6 @@ from ..servers.base import ServerConfig, different_title
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .types import ProcessableItem
 
-# Items asked for per request. Smaller than the full scan's page because these requests get the client's default timeout.
-_RECENT_PAGE_SIZE = 500
-
 
 class _EmbyishProcessor(_MediaServerProcessor):
     """Adds the shared Emby/Jellyfin recently-added scan to the base."""
@@ -57,7 +54,6 @@ class _EmbyishProcessor(_MediaServerProcessor):
             "Fields": "Path,DateCreated,MediaSourceCount,OriginalTitle",
             "SortBy": "DateCreated",
             "SortOrder": "Descending",
-            "Limit": _RECENT_PAGE_SIZE,
             **_NO_BOXSET_COLLAPSE,
         }
         wanted = previews_library_ids(server_config, library_ids)
@@ -112,33 +108,30 @@ class _EmbyishProcessor(_MediaServerProcessor):
 
 
 def _rows_added_since(client: EmbyApiClient, params: dict[str, Any], cutoff: datetime) -> Iterator[dict[str, Any]]:
-    """Yield the ``/Items`` rows added after ``cutoff``, a page at a time.
+    """Yield the ``/Items`` rows added after ``cutoff``; no page after the first older row is asked for.
 
     Args:
         client: The server to ask.
-        params: The query, sorted newest first; its ``Limit`` is the page size.
+        params: The query, sorted newest first.
         cutoff: The oldest added date wanted.
+
+    Raises:
+        Exception: A page couldn't be read.
     """
-    start_index = 0
-    while True:
-        rows = client.query_items({**params, "StartIndex": start_index})
-        for raw in rows:
-            if not isinstance(raw, dict):
-                continue
-            added_at = parse_added_at(raw.get("DateCreated"), naive_is_utc=True)
-            if added_at is None:
-                logger.debug(
-                    "Recently added scan left out {!r}: its added date {!r} can't be read.",
-                    raw.get("Name") or raw.get("Path"),
-                    raw.get("DateCreated"),
-                )
-                continue
-            if added_at < cutoff:
-                return
-            yield raw
-        if len(rows) < params["Limit"]:
+    for raw in client.iter_items(params):
+        if not isinstance(raw, dict):
+            continue
+        added_at = parse_added_at(raw.get("DateCreated"), naive_is_utc=True)
+        if added_at is None:
+            logger.debug(
+                "Recently added scan left out {!r}: its added date {!r} can't be read.",
+                raw.get("Name") or raw.get("Path"),
+                raw.get("DateCreated"),
+            )
+            continue
+        if added_at < cutoff:
             return
-        start_index += len(rows)
+        yield raw
 
 
 def _within_lookback(created_iso: str, cutoff: datetime) -> bool:

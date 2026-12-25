@@ -216,7 +216,7 @@ class TestEmbyishRecentlyAdded:
         with patch("media_preview_generator.processing.emby.EmbyServer") as klass:
             instance = MagicMock()
             klass.return_value = instance
-            instance.query_items.return_value = [
+            instance.iter_items.return_value = [
                 {"Id": "i1", "Name": "Recent", "Path": "/r/recent.mkv", "DateCreated": recent_iso},
                 {"Id": "i2", "Name": "Old", "Path": "/r/old.mkv", "DateCreated": old_iso},
             ]
@@ -232,7 +232,7 @@ class TestEmbyishRecentlyAdded:
         assert items[0].canonical_path == "/l/recent.mkv"
         assert items[0].title == "Recent"
         assert items[0].item_id_by_server == {"srv-x": "i1"}
-        assert instance.query_items.call_args.args[0]["CollapseBoxSetItems"] == "false"
+        assert instance.iter_items.call_args.args[0]["CollapseBoxSetItems"] == "false"
 
     def test_scan_recently_added_fans_out_multi_version(self):
         """A recently-added multi-version item must yield one ProcessableItem
@@ -251,7 +251,7 @@ class TestEmbyishRecentlyAdded:
         with patch("media_preview_generator.processing.emby.EmbyServer") as klass:
             instance = MagicMock()
             klass.return_value = instance
-            instance.query_items.return_value = [
+            instance.iter_items.return_value = [
                 {
                     "Id": "item1",
                     "Name": "Multi",
@@ -286,7 +286,7 @@ class TestEmbyishRecentlyAdded:
         with patch("media_preview_generator.processing.emby.EmbyServer") as klass:
             instance = MagicMock()
             klass.return_value = instance
-            instance.query_items.return_value = [
+            instance.iter_items.return_value = [
                 {"Id": i, "Type": kind, "Name": name, "OriginalTitle": original, "Path": f"/r/{i}.mkv",
                  "DateCreated": recent_iso}
                 for i, kind, name, original in rows
@@ -296,7 +296,7 @@ class TestEmbyishRecentlyAdded:
             items = list(proc.scan_recently_added(cfg, lookback_hours=24))
 
         assert [i.original_title for i in items] == ["PREZIDENTKA", None, None]
-        assert "OriginalTitle" in instance.query_items.call_args.args[0]["Fields"]
+        assert "OriginalTitle" in instance.iter_items.call_args.args[0]["Fields"]
 
 
 class TestPlexProcessorRecentlyAdded:
@@ -565,10 +565,10 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
         server_type = ServerType.EMBY if processor is EmbyProcessor else ServerType.JELLYFIN
         cfg = replace(_config("srv-x", server_type), libraries=libraries)
         with patch(client_path) as klass:
-            klass.return_value.query_items.return_value = []
+            klass.return_value.iter_items.return_value = []
             list(processor().scan_recently_added(cfg, lookback_hours=24, library_ids=library_ids))
 
-        queried = [c.args[0].get("ParentId") for c in klass.return_value.query_items.call_args_list]
+        queried = [c.args[0].get("ParentId") for c in klass.return_value.iter_items.call_args_list]
         assert queried == parent_ids
 
     def test_embyish_yields_recent_items_from_every_library(self):
@@ -583,7 +583,7 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
         }
         with patch("media_preview_generator.processing.emby.EmbyServer") as klass:
             client = klass.return_value
-            client.query_items.side_effect = lambda params: rows[params["ParentId"]]
+            client.iter_items.side_effect = lambda params: rows[params["ParentId"]]
             client.media_item_versions.side_effect = lambda raw: [(raw["Id"], raw["Path"])]
             items = list(EmbyProcessor().scan_recently_added(cfg, lookback_hours=24))
 
@@ -597,4 +597,4 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
             items = list(EmbyProcessor().scan_recently_added(cfg, lookback_hours=24, library_ids=["1"]))
 
         assert items == []
-        klass.return_value.query_items.assert_not_called()
+        klass.return_value.iter_items.assert_not_called()

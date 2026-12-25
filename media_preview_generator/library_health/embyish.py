@@ -8,7 +8,6 @@ previews as ``.bif`` files next to the video, so those are looked for on disk, o
 from __future__ import annotations
 
 import os
-import time
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -20,13 +19,7 @@ from loguru import logger
 from ..config import resolve_frame_interval
 from ..config.paths import path_to_canonical_local
 from ..output.emby_sidecar import EmbyBifAdapter
-from ..servers._embyish import (
-    _LIST_ITEMS_MAX_ATTEMPTS,
-    _LIST_ITEMS_PAGE_SIZE,
-    _LIST_ITEMS_RETRY_BASE_WAIT_S,
-    _LIST_ITEMS_TIMEOUT_S,
-    _NO_BOXSET_COLLAPSE,
-)
+from ..servers._embyish import _NO_BOXSET_COLLAPSE
 from ..servers.base import MediaServer, ServerConfig, ServerType
 from .disk import UNANSWERED_LIMIT, DiskLook, unseen_previews
 from .markers_db import path_key
@@ -40,7 +33,6 @@ _CANCEL_EVERY = 50
 _DEFAULT_WIDTH = 320
 _EMBY_FIELDS = "Path,Chapters"
 _JELLYFIN_FIELDS = "Path,Trickplay,MediaSources"
-_BACKOFF_SLICE_S = 0.5
 _SEGMENT_FEATURES = {"Intro": Feature.INTRO, "Outro": Feature.CREDITS}
 _CHAPTER_FEATURES = {"IntroStart": Feature.INTRO, "CreditsStart": Feature.CREDITS}
 
@@ -129,46 +121,6 @@ def _title(raw: dict[str, Any]) -> str:
     return name
 
 
-def _wait(seconds: float, cancel_check: Callable[[], bool]) -> None:
-    """Sleep ``seconds`` in short slices so a cancel is noticed within about half a second.
-
-    Raises:
-        CheckCancelled: ``cancel_check`` returned True.
-    """
-    remaining = seconds
-    while remaining > 0:
-        if cancel_check():
-            raise CheckCancelled()
-        step = min(_BACKOFF_SLICE_S, remaining)
-        time.sleep(step)
-        remaining -= step
-
-
-def _fetch_page(
-    request: Callable[..., Any], params: dict[str, Any], cancel_check: Callable[[], bool]
-) -> dict[str, Any]:
-    """One ``/Items`` page, with the app's usual long timeout and retries with backoff.
-
-    Raises:
-        CheckCancelled: ``cancel_check`` returned True between attempts or during the backoff.
-        Exception: The last error once every attempt has failed.
-    """
-    for attempt in range(1, _LIST_ITEMS_MAX_ATTEMPTS + 1):
-        if cancel_check():
-            raise CheckCancelled()
-        try:
-            response = request("GET", "/Items", params=params, timeout=_LIST_ITEMS_TIMEOUT_S)
-            response.raise_for_status()
-            return cast(dict[str, Any], response.json())
-        except Exception as exc:  # noqa: BLE001 - any failure is worth another try; the last one is re-raised
-            if attempt >= _LIST_ITEMS_MAX_ATTEMPTS:
-                raise
-            wait = _LIST_ITEMS_RETRY_BASE_WAIT_S * (2 ** (attempt - 1))
-            logger.info("Library Health: /Items page failed ({}), retrying in {:.1f}s", type(exc).__name__, wait)
-            _wait(wait, cancel_check)
-    raise AssertionError("unreachable")
-
-
 def _version_paths(raw: dict[str, Any], is_jellyfin: bool) -> list[tuple[str, str]]:
     """``(item id, path)`` per file of a listed row.
 
@@ -197,33 +149,30 @@ def _has_trickplay(item: _Item) -> bool:
 def _list_items(
     cfg: ServerConfig, server: MediaServer, library_id: str, cancel_check: Callable[[], bool]
 ) -> list[_Item]:
-    """Every movie/episode of a library, paged the same way as the app's own listing."""
+    """Every movie/episode of a library, paged and retried by the client's ``iter_items``.
+
+    Raises:
+        CheckCancelled: ``cancel_check`` returned True.
+        Exception: A page couldn't be read.
+    """
     is_excluded = excluded(cfg)
-    fields = _EMBY_FIELDS if cfg.type == ServerType.EMBY else _JELLYFIN_FIELDS
-    request = cast(Any, server)._request
+    params = {
+        "ParentId": library_id,
+        "IncludeItemTypes": "Movie,Episode",
+        "Recursive": "true",
+        "Fields": _EMBY_FIELDS if cfg.type == ServerType.EMBY else _JELLYFIN_FIELDS,
+        **_NO_BOXSET_COLLAPSE,
+    }
     items: list[_Item] = []
-    start_index = 0
-    while True:
-        params = {
-            "ParentId": library_id,
-            "IncludeItemTypes": "Movie,Episode",
-            "Recursive": "true",
-            "Fields": fields,
-            "Limit": _LIST_ITEMS_PAGE_SIZE,
-            "StartIndex": start_index,
-            **_NO_BOXSET_COLLAPSE,
-        }
-        payload = _fetch_page(request, params, cancel_check)
-        raw_items = payload.get("Items") or []
-        for raw in raw_items:
-            for item_id, source_path in _version_paths(raw, cfg.type == ServerType.JELLYFIN):
-                path = path_to_canonical_local(source_path, cfg.path_mappings)
-                if not is_excluded(path):
-                    items.append(_Item(item_id, path, _title(raw), raw))
-        start_index += len(raw_items)
-        total = payload.get("TotalRecordCount")
-        if len(raw_items) < _LIST_ITEMS_PAGE_SIZE or (total is not None and start_index >= total):
-            return items
+    for raw in cast(Any, server).iter_items(params, cancel_check=cancel_check):
+        for item_id, source_path in _version_paths(raw, cfg.type == ServerType.JELLYFIN):
+            path = path_to_canonical_local(source_path, cfg.path_mappings)
+            if not is_excluded(path):
+                items.append(_Item(item_id, path, _title(raw), raw))
+    # A cancelled listing just ends, so what it gave is not the whole library.
+    if cancel_check():
+        raise CheckCancelled()
+    return items
 
 
 def _read_segments(
