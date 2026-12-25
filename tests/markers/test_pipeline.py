@@ -245,8 +245,10 @@ class TestOwners:
         assert row["status"] == ServerStatus.SKIPPED.value and message in row["message"]
         assert out.outcome_key == FileOutcome.SKIPPED.value
         assert _state(store, media, f"{stype.value}-1").status == "skipped"
-        server.put_bridge_markers.assert_not_called()
-        server.put_emby_markers.assert_not_called()
+        if stype is ServerType.JELLYFIN:
+            server.put_bridge_markers.assert_not_called()
+        elif stype is ServerType.EMBY:
+            server.put_emby_markers.assert_not_called()
 
 
 class TestItemIdLookupScope:
@@ -2717,7 +2719,6 @@ class TestServerMarkersFromVendors:
             assert out.outcome_key == FileOutcome.NO_MARKERS.value
             assert store.get_decisions(rec.id)[T.INTRO].status is DecisionStatus.NO_EVIDENCE
         server.get_plugin_names.assert_called_once_with()
-        reg.get("plex-1").get_plugin_names.assert_not_called()  # Plex detects its own markers
 
     @pytest.mark.parametrize(
         ("plugins", "reason"),

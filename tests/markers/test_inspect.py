@@ -1613,12 +1613,15 @@ def test_plex_row_carries_the_items_version_count(store, factory, stype, known_i
     sid = stype.value
     registry = _registry(server_config(sid, stype))
     server = registry.get(sid)
-    server.get_version_count.return_value = versions
+    if stype is ServerType.PLEX:
+        server.get_version_count.return_value = versions
     if not known_item:
         server.resolve_remote_path_to_item_id.return_value = None
     row = _row(inspect.item_payload(PATH, registry=registry, store=store), sid)
     assert row["version_count"] == count
-    if stype is ServerType.PLEX and known_item:
+    if stype is not ServerType.PLEX:
+        return  # only Plex's class can be asked for versions or parts
+    if known_item:
         server.get_version_count.assert_called_once_with(f"item-{sid}")
     else:
         server.get_version_count.assert_not_called()
@@ -1674,9 +1677,7 @@ def test_only_plex_waits_for_its_versions_to_agree(store, factory, stype, waits)
     _published(store, rec, sid, "rk-1", [INTRO], basis_for=[INTRO, CREDITS], status="waiting", message="Waiting")
     registry = _registry(server_config(sid, stype))
     registry.get(sid).resolve_remote_path_to_item_id.return_value = "rk-1"
-    registry.get(sid).get_markers.return_value = _plex_rows(INTRO)
-    registry.get(sid).get_chapter_markers.return_value = _emby_rows(INTRO)
-    registry.get(sid).get_media_segments.return_value = _jf_rows(INTRO)
+    _shows(registry, sid, stype, INTRO)
     row = _row(inspect.item_payload(PATH, registry=registry, store=store), sid)
     assert (row["plan"], row["plan_reason"]) == (
         ("waiting", "versions don't agree yet") if waits else ("will_replace", "")
@@ -1905,15 +1906,18 @@ def test_the_servers_length_is_read_only_to_draw_an_unchecked_files_markers(stor
         _known_file(store)
         _shows(registry, sid, stype, PLEX_OWN_INTRO)
     elif case == "server-unreadable":
-        server.get_markers.return_value = None
-        server.get_media_segments.return_value = None
-        server.get_chapter_markers.return_value = None
+        reader = {ServerType.PLEX: "get_markers", ServerType.JELLYFIN: "get_media_segments"}.get(
+            stype, "get_chapter_markers"
+        )
+        getattr(server, reader).return_value = None
 
     row = _row(inspect.item_payload(PATH, registry=registry, store=store), sid)
 
     assert row["duration_ms"] is None
-    server.get_part_durations.assert_not_called()
-    server.get_runtime_ms.assert_not_called()
+    if stype is ServerType.PLEX:
+        server.get_part_durations.assert_not_called()
+    else:
+        server.get_runtime_ms.assert_not_called()
 
 
 def test_unchecked_plex_file_flags_markers_made_for_an_earlier_file(store, factory):
