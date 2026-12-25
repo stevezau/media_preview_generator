@@ -1,13 +1,10 @@
 """The versions of the detectors and readers whose stored answers carry one, for deciding whether an answer is older.
 
-Every detector and reader stores its version with each answer (``evidence_versions``), and a file's run asks again an
-answer from another version (``pipeline._detector_pending``, ``_stale_evidence``, ``_server_markers_due``). Files are
-refreshed by their next manual or scheduled run.
-
-A detector that reads the file itself and checks what other sources decided (credit text moves a credits chapter's
-start and wins an online start, season audio checks an intro chapter and a lone online answer) marks its version
-``checks_others``: its older answer matters for an unlocked decided type whatever decided it. The decision rules have a
-version too (``decide.DECIDE_RULES_VERSION``).
+Every detector and reader stores its version with each answer (``evidence_versions``). A file's next run asks the
+chapters, the servers' markers and the online sources again where the answer is from another version
+(``pipeline._stale_evidence``, ``_server_markers_due``). The detectors that read the file itself (credit text and season
+audio) are not asked again for new code: the pipeline holds their older answers until the user redoes them
+(``pipeline._answer_counts_as_current``). The decision rules have a version too (``decide.DECIDE_RULES_VERSION``).
 """
 
 from __future__ import annotations
@@ -17,7 +14,6 @@ import sqlite3
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 from loguru import logger
 
@@ -25,17 +21,11 @@ from .audio.season import SEASON_AUDIO_ANSWER_VERSION
 from .credits.detector import _WINDOW_VERSION_STEP, CREDITS_TEXT_VERSION
 from .models import SERVER_SOURCES, MarkerType, Source
 from .pipeline import PARSER_VERSIONS
+from .settings import GlobalMarkersSettings, get_global_settings
 from .sources.chapters import CHAPTER_RULES_VERSION
 from .sources.server_markers import READER_VERSION
 
-if TYPE_CHECKING:
-    from .settings import GlobalMarkersSettings
-
 _EVERY_TYPE = frozenset(MarkerType)
-
-# The answers of the detectors that read the file itself, which a new version of the code doesn't ask again on its own:
-# an upgrade holds them until the user redoes them (``PipelineContext.redo_older``).
-EXPENSIVE_KEYS = frozenset({"credits_text", "season_audio"})
 
 
 @dataclass(frozen=True)
@@ -43,14 +33,13 @@ class AnswerVersion:
     """A detector or reader that stores its version with every answer.
 
     Attributes:
-        key: Its name in ``version_reruns``.
+        key: The detector's or reader's name.
         sources: The sources its answers are stored under, which a decided marker names when it rests on one.
         types: The marker types it answers.
         version: Its version now.
         version_step: A stored version is compared modulo this; 0 compares it whole.
-        asked: Whether a run asks it with these settings.
-        checks_others: Its answer checks decisions other sources made, so its older answer lists a file whatever
-            decided the type (credit text and season audio).
+        asked: For a detector that reads the file itself, whether a run asks it with these settings; None for the
+            readers, whose older answers the next run asks again without being told.
     """
 
     key: str
@@ -59,7 +48,6 @@ class AnswerVersion:
     version: int
     version_step: int = 0
     asked: Callable[[GlobalMarkersSettings], bool] | None = None
-    checks_others: bool = False
 
 
 def answer_versions() -> tuple[AnswerVersion, ...]:
@@ -79,14 +67,13 @@ def answer_versions() -> tuple[AnswerVersion, ...]:
             CREDITS_TEXT_VERSION,
             _WINDOW_VERSION_STEP,
             asked=lambda settings: settings.detect_credits and settings.source_enabled(Source.CREDITS_TEXT.value),
-            checks_others=True,
         ),
         AnswerVersion(
             "season_audio",
             frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}),
             frozenset({MarkerType.INTRO}),
             SEASON_AUDIO_ANSWER_VERSION,
-            checks_others=True,
+            asked=lambda settings: settings.detect_intro and settings.source_enabled(Source.SEASON_AUDIO.value),
         ),
         AnswerVersion("server_markers", SERVER_SOURCES, _EVERY_TYPE, READER_VERSION),
         AnswerVersion("chapters", frozenset({Source.CHAPTERS}), _EVERY_TYPE, CHAPTER_RULES_VERSION),
@@ -101,8 +88,8 @@ def count_files_with_older_answers(db_path: str) -> int | None:
     """Count the files whose credit text or season audio answer an earlier version of the code made.
 
     Counts what a ``redo_older`` job would read again: files still on disk with a stored answer older than the current
-    version, whose marker type for that answer is not locked. A larger window part of a credit text version alone is
-    not older (the user's setting, not the code).
+    version, from a detector the saved settings still ask, whose marker type for that answer is not locked. A larger
+    window part of a credit text version alone is not older (the user's setting, not the code).
 
     Args:
         db_path: Path to markers.db. It is opened read-only.
@@ -112,8 +99,15 @@ def count_files_with_older_answers(db_path: str) -> int | None:
     """
     if not os.path.isfile(db_path):
         return None
-    answers = [answer for answer in answer_versions() if answer.key in EXPENSIVE_KEYS]
-    by_source = {source.value: answer for answer in answers for source in answer.sources}
+    settings = get_global_settings()
+    by_source = {
+        source.value: answer
+        for answer in answer_versions()
+        if answer.asked is not None and answer.asked(settings)
+        for source in answer.sources
+    }
+    if not by_source:
+        return 0
     marks = ",".join("?" for _ in by_source)
     try:
         conn = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(db_path))}?mode=ro", uri=True, timeout=5)
