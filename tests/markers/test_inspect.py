@@ -198,22 +198,16 @@ _LOCK_DOMAIN = {
 
 
 @pytest.mark.parametrize(
-    ("report", "expect_hint"),
+    ("report", "added"),
     [
         (
-            CapabilityReport(
-                Capability.NEEDS_LOCAL_DB, "Plex is running, but not with the database file", _LOCK_DOMAIN
-            ),
-            True,
-        ),
-        (
-            # The Plex publisher's own lock-domain message already says to mount the same host path: no second hint.
+            # Plex has another file open: a local disk at the wrong path.
             CapabilityReport(
                 Capability.NEEDS_LOCAL_DB,
                 f"Plex is running, but not with the database file this app sees at /plex/db. {SAME_HOST_PATH_ADVICE}",
                 _LOCK_DOMAIN,
             ),
-            False,
+            {"network_filesystem": False},
         ),
         (
             CapabilityReport(
@@ -221,7 +215,15 @@ _LOCK_DOMAIN = {
                 "Plex's database is on a network share (nfs4).",
                 {"db_path": "/plex/db", "fs_type": "nfs4", "plex_pass": True, "plex_version": "1.43.0"},
             ),
-            False,
+            {"network_filesystem": True},
+        ),
+        (
+            CapabilityReport(
+                Capability.NEEDS_LOCAL_DB,
+                "Plex's database is on a filesystem this app doesn't recognise as a local disk (fuse.foo).",
+                {"db_path": "/plex/db", "fs_type": "fuse.foo", "plex_pass": True, "plex_version": "1.43.0"},
+            ),
+            {"network_filesystem": False},
         ),
         (
             CapabilityReport(
@@ -229,22 +231,18 @@ _LOCK_DOMAIN = {
                 "No Plex Pass",
                 {"db_path": "/plex/db", "plex_pass": False, "plex_version": "1.43.0"},
             ),
-            False,
+            {},
         ),
     ],
+    ids=["wrong-path", "network-share", "unrecognised-disk", "no-pass"],
 )
-def test_plex_capability_states_and_the_same_host_path_hint(factory, report, expect_hint):
+def test_plex_capability_says_whether_the_database_is_on_a_network_share(factory, report, added):
     factory.reports[ServerType.PLEX] = report
     cfg = server_config("plex", ServerType.PLEX, markers=_plex_markers(enabled=False))
     capability = inspect.server_status_payload(MagicMock(), cfg)["capability"]
     assert capability["state"] == report.state.value
     assert capability["message"] == report.message
-    expected = dict(report.details)
-    if expect_hint:
-        expected["hint"] = inspect.PLEX_SAME_HOST_PATH_HINT
-    assert capability["details"] == expected
-    assert "identical host path" in inspect.PLEX_SAME_HOST_PATH_HINT
-    assert "/mnt/user" in inspect.PLEX_SAME_HOST_PATH_HINT and "/mnt/cache" in inspect.PLEX_SAME_HOST_PATH_HINT
+    assert capability["details"] == {**report.details, **added}
 
 
 @pytest.mark.parametrize(
@@ -285,7 +283,8 @@ def test_ready_plex_whose_plex_pass_couldnt_be_checked_warns(factory, stype, sta
     cfg = server_config("srv", stype)
     capability = inspect.server_status_payload(MagicMock(), cfg)["capability"]
     assert (capability["state"], capability["warning"]) == (state.value, warning)
-    assert capability["details"] == details
+    added = {"network_filesystem": False} if state is Capability.NEEDS_LOCAL_DB else {}
+    assert capability["details"] == {**details, **added}
     assert "Plex Pass" in inspect.PLEX_PASS_UNCHECKED_WARNING
 
 

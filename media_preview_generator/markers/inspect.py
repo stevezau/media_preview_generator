@@ -23,13 +23,13 @@ from . import share
 from .audio.season import season_group, season_size, season_videos
 from .decide import CHAPTER_OVER_STORY_DETAIL, EOF_CLAMP_MS, DecisionStatus, shortened_by
 from .external_ids import ids_from_path, season_label, show_folder
+from .fs import is_network_filesystem
 from .models import SERVER_SOURCES, Marker, MarkerType, Source
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
 from .ownership import allowed_matches, owning_servers
 from .publishers.base import Capability, versions_agree
 from .publishers.emby import credits_note, native_credits_supported
 from .publishers.factory import publisher_for
-from .publishers.plex_db import SAME_HOST_PATH_ADVICE
 from .settings import ServerMarkersSettings, get_global_settings, is_sports_library, load_server
 from .sources.server_markers import SAME_CUT_MS, read_server_markers
 from .store import DecisionRow, EvidenceRow, FileRecord, MarkerStore, PublishStateRow
@@ -43,10 +43,6 @@ CAN_SHOW: dict[ServerType, tuple[str, ...]] = {
     ServerType.JELLYFIN: ("intro", "credits", "recap", "preview"),
     ServerType.EMBY: ("intro", "credits"),
 }
-PLEX_SAME_HOST_PATH_HINT = (
-    "Map Plex's config folder into both containers from the identical host path "
-    "(on unRAID, don't mix /mnt/user and /mnt/cache)."
-)
 # A ready Plex whose Plex Pass check didn't answer: jobs wait (and retry) instead of writing.
 PLEX_PASS_UNCHECKED_WARNING = "Can't reach Plex to confirm Plex Pass, so markers wait until Plex answers"
 VERSIONS_DISAGREE_REASON = "versions don't agree yet"
@@ -324,9 +320,9 @@ def _checked_as_if_on(server: Any, config: ServerConfig, settings: ServerMarkers
     if config.type is ServerType.PLEX:
         if "plex_version" not in details:
             details.update(_plex_status(server))
-        needs_same_path = report.state is Capability.NEEDS_LOCAL_DB and details.get("lock_holder") is False
-        if needs_same_path and SAME_HOST_PATH_ADVICE not in report.message:
-            details["hint"] = PLEX_SAME_HOST_PATH_HINT
+        if report.state is Capability.NEEDS_LOCAL_DB:
+            # Tells the tab a network share from a disk this app doesn't recognise as local.
+            details["network_filesystem"] = is_network_filesystem(details.get("fs_type"))
         if report.ready and details.get("plex_pass") is None:
             warning = PLEX_PASS_UNCHECKED_WARNING
     # Not asked of an Emby that can't be reached or rejects the credentials: the read would only fail, and slowly.
