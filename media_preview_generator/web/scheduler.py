@@ -27,7 +27,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
-from ..quiet_hours import DAYS
+from ..clock_times import parse_hhmm
 from ..sqlite_maintenance import set_aside_if_corrupt
 from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs, parse_time
 
@@ -49,17 +49,7 @@ def _parse_hhmm(value: str | None, *, field: str = "time") -> tuple[int, int] | 
     raw = str(value).strip()
     if not raw:
         return None
-    parts = raw.split(":")
-    if len(parts) != 2:
-        raise ValueError(f"{field} must be HH:MM, got {value!r}")
-    try:
-        hour = int(parts[0])
-        minute = int(parts[1])
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field} must be HH:MM, got {value!r}") from exc
-    if not (0 <= hour < 24 and 0 <= minute < 60):
-        raise ValueError(f"{field} out of range, got {value!r}")
-    return hour, minute
+    return parse_hhmm(raw, field=field)
 
 
 # Quiet-hours job ids. The per-minute recheck is the only live job; the other
@@ -72,9 +62,6 @@ _QUIET_HOURS_RECHECK = "__qh_recheck"
 _LIBRARY_HEALTH_NIGHTLY = "__library_health_nightly"
 _MARKERS_CHECK_SERVERS_DAILY = "__markers_check_servers_daily"
 _PLEX_HELD_REREADS = "__plex_held_rereads"
-
-# The name the Pause schedule routes import.
-_QUIET_HOURS_DAYS = DAYS
 
 
 def _saved_stop_hm(schedule: dict) -> tuple[int, int] | None:

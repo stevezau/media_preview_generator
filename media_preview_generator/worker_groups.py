@@ -18,6 +18,7 @@ from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .clock_times import parse_hhmm
 from .job_kinds import CPU_ONLY_KINDS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE, JOB_KINDS
 
 MAX_CPU_WORKERS = 64
@@ -27,7 +28,6 @@ LEGACY_MEMBER_ID = "m1"
 WEEK_MINUTES = 7 * 24 * 60
 _ALL_WEEK = (1 << WEEK_MINUTES) - 1
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
-_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
 # What each of ``CPU_ONLY_KINDS`` is called when a GPU device is refused it; the first one found is the one named.
 _CPU_ONLY_WHY = {
     JOB_KIND_LOUDNESS: "loudness analysis on Plex",
@@ -406,8 +406,13 @@ def _clean_availability(raw: dict, name: str) -> dict:
         if not isinstance(days, list) or not days or any(type(d) is not int or not 0 <= d <= 6 for d in days):
             raise ValueError(f"{name}: select valid start days for each window")
         start, end = window.get("start"), window.get("end")
-        if any(not isinstance(t, str) or not _TIME.fullmatch(t) for t in (start, end)) or start == end:
-            raise ValueError(f"{name}: use different start and end times in HH:MM format")
+        times_error = f"{name}: use different start and end times in HH:MM format"
+        try:
+            parsed = [parse_hhmm(t, padded=True) for t in (start, end)]
+        except ValueError:
+            raise ValueError(times_error) from None
+        if parsed[0] == parsed[1]:
+            raise ValueError(times_error)
         clean_windows.append({"days": sorted(set(days)), "start": start, "end": end})
     return {"mode": availability["mode"], "windows": clean_windows}
 

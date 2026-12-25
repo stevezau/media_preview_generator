@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .clock_times import parse_hhmm
 from .worker_groups import group_weekly_mask
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -9,11 +10,10 @@ DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 def _time(value: object) -> str | None:
     try:
-        hour, minute = str(value).split(":")
-        h, m = int(hour), int(minute)
-        return f"{h:02d}:{m:02d}" if 0 <= h < 24 and 0 <= m < 60 else None
-    except (ValueError, TypeError):
+        hour, minute = parse_hhmm(value)
+    except ValueError:
         return None
+    return f"{hour:02d}:{minute:02d}"
 
 
 def migrate_quiet_hours(raw: dict | None) -> dict:

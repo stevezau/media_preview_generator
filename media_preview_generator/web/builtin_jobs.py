@@ -9,9 +9,10 @@ Every field falls back to its default when missing or invalid, so older settings
 migration. Times are ``HH:MM`` in the same timezone the scheduler's other daily crons use.
 """
 
-import re
 from copy import deepcopy
 from typing import Any
+
+from ..clock_times import parse_hhmm
 
 LIBRARY_HEALTH_ID = "library_health"
 CHECK_SERVERS_ID = "check_servers"
@@ -20,9 +21,6 @@ DEFAULT_BUILTIN_JOBS: dict[str, dict[str, Any]] = {
     LIBRARY_HEALTH_ID: {"enabled": True, "time": "03:00", "catch_up": True},
     CHECK_SERVERS_ID: {"enabled": True, "time": "04:30"},
 }
-
-# [0-9], not \d: \d also matches other scripts' digits, which the edit dialog's time field can't show.
-_TIME_RE = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
 
 
 def parse_time(value: str) -> tuple[int, int]:
@@ -37,10 +35,10 @@ def parse_time(value: str) -> tuple[int, int]:
     Raises:
         ValueError: ``value`` is not ``HH:MM``.
     """
-    match = _TIME_RE.fullmatch(value) if isinstance(value, str) else None
-    if match is None:
-        raise ValueError("time must be HH:MM, for example 03:00")
-    return int(match.group(1)), int(match.group(2))
+    try:
+        return parse_hhmm(value, padded=True)
+    except ValueError:
+        raise ValueError("time must be HH:MM, for example 03:00") from None
 
 
 def _valid_field(default: Any, value: Any) -> bool:
