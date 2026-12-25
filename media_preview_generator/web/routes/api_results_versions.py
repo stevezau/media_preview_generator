@@ -11,6 +11,7 @@ from ...results_versions.registry import FEATURES
 from ...results_versions.report import build_reports
 from ..auth import api_token_required
 from . import api
+from ._helpers import require_writable_config
 
 _ROW_KEYS = ("key", "label", "count", "since", "line", "offer", "show", "enabled")
 
@@ -29,6 +30,7 @@ def get_results_versions():
 
 @api.route("/results-versions/<feature>/redo", methods=["POST"])
 @api_token_required
+@require_writable_config
 def redo_results_version(feature: str):
     """Start a job that redoes only a feature's older results, or return the one already running.
 

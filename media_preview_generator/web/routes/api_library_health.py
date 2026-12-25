@@ -12,7 +12,7 @@ from ..auth import api_token_required
 from ..builtin_jobs import LIBRARY_HEALTH_ID, load_builtin_jobs
 from ..scheduler import _LIBRARY_HEALTH_NIGHTLY, job_next_run
 from . import api
-from ._helpers import SERVER_NOT_FOUND
+from ._helpers import SERVER_NOT_FOUND, log_failure, require_writable_config
 from ._request import int_arg, json_object
 
 # Above this many files the page runs a library job instead of a path job.
@@ -38,7 +38,8 @@ def _configured_server_count() -> int | None:
     try:
         raw_servers = get_settings_manager().get("media_servers") or []
         return sum(1 for server in raw_servers if server.get("enabled", True))
-    except Exception:
+    except Exception as exc:
+        log_failure("WARNING", "Couldn't count the saved media servers", exc)
         return None
 
 
@@ -141,6 +142,7 @@ def start_plex_reread():
 
 @api.route("/library-health/chapters-job", methods=["POST"])
 @api_token_required
+@require_writable_config
 def start_chapters_job():
     """Start preview jobs that make the chapter thumbnails a library still needs.
 
