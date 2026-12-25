@@ -700,6 +700,63 @@ class TestPlexTab:
 
 
 @pytest.mark.e2e
+class TestOverlappingStatusChecks:
+    @staticmethod
+    def _hold_status(page: Page, server: dict) -> list[Route]:
+        """Every status request from now on waits to be answered, "Check again"'s ``?refresh=1`` too."""
+        held: list[Route] = []
+        page.route(re.compile(rf"/api/markers/servers/{server['id']}/status"), lambda route: held.append(route))
+        return held
+
+    def test_an_older_answer_that_arrives_last_changes_nothing(self, authed_page: Page, app_url: str) -> None:
+        page = authed_page
+        server = _plex_server()
+        _mock_server_page(page, server, _status(server, "ready", "", _plex_ready_details()))
+        held = self._hold_status(page, server)
+        _open_tab(page, app_url, server)
+        wait_until(page, lambda: len(held) == 1)
+        page.locator("#editServerCancel").click()
+        expect(page.locator("#editServerModal")).to_be_hidden()
+        watch_modal_shown(page, "editServerModal")
+        page.locator(f".edit-server-btn[data-id='{server['id']}']").click()
+        expect_modal_shown(page, "editServerModal")
+        _switch_tab(page, "markers")
+        wait_until(page, lambda: len(held) == 2)
+
+        _fulfill_json(held[1], _status(server, "ready", "", _plex_ready_details()))
+        block = page.locator("#markersStatusBlock")
+        expect(block).not_to_contain_text("Checking")
+        shown = block.inner_text()
+        with page.expect_response(lambda r: r.status == 500):
+            _fulfill_json(held[0], {"error": "No"}, status=500)
+        settle(page)
+
+        expect(block).to_have_text(shown, use_inner_text=True)
+
+    def test_check_again_is_gone_while_its_check_runs(self, authed_page: Page, app_url: str) -> None:
+        page = authed_page
+        server = _plex_server()
+        server["markers"]["plex"]["agent"] = {"enabled": True, "node_id": "n-pc"}
+        details = {**_plex_ready_details(), "agent": {"state": "unreachable"}}
+        _mock_server_page(page, server, _status(server, "ready", "", details))
+        node = {"id": "n-pc", "name": "gaming-pc", "state": "ready", "roles": ["plex_db"]}
+        page.route("**/api/nodes", lambda route: _fulfill_json(route, {"nodes": [node]}))
+        # The database choice and its check are on the Connection tab.
+        _open_tab(page, app_url, server, tab="general")
+        button = page.locator("#markersAgentCheckBtn")
+        expect(button).to_be_visible()
+        held = self._hold_status(page, server)
+
+        button.click()
+
+        wait_until(page, lambda: len(held) == 1)
+        expect(button).to_have_count(0)
+        expect(page.locator("#markersAgentState")).to_contain_text("Checking")
+        _fulfill_json(held[0], _status(server, "ready", "", details))
+        expect(button).to_be_visible()
+
+
+@pytest.mark.e2e
 class TestJellyfinTab:
     def test_needs_plugin_install_button_posts_to_existing_route(self, authed_page: Page, app_url: str) -> None:
         server = _vendor_server("jellyfin", "jf-1")
