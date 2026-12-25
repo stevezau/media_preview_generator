@@ -22,6 +22,7 @@ from media_preview_generator.utils import (
     format_display_title,
     get_config_dir,
     is_docker_environment,
+    is_inside,
     is_windows,
     niced,
     parse_bool,
@@ -166,6 +167,31 @@ class TestFormatDisplayTitle:
         assert "..." in result
         # Should not exceed max
         assert len(result) <= 30
+
+
+class TestIsInside:
+    @pytest.mark.parametrize(
+        ("path", "folder", "inside"),
+        [
+            ("/plex", "/plex", True),
+            ("/plex/a/b", "/plex", True),
+            ("/plex", "/", True),
+            ("/plex2/a", "/plex", False),
+            ("/other", "/plex", False),
+            ("plex/a", "/plex", False),
+        ],
+        ids=["itself", "below", "under-root", "same-prefix", "elsewhere", "relative"],
+    )
+    def test_whether_a_path_is_in_a_folder(self, path, folder, inside):
+        assert is_inside(path, folder) is inside
+
+    def test_neither_path_has_to_exist_or_be_resolved(self, tmp_path):
+        """The node compares a mapped path with a row's folder that isn't there."""
+        (tmp_path / "real").mkdir()
+        (tmp_path / "link").symlink_to(tmp_path / "real")
+
+        assert is_inside(str(tmp_path / "link" / "missing"), str(tmp_path / "link")) is True
+        assert is_inside(str(tmp_path / "link" / "missing"), str(tmp_path / "real")) is False
 
 
 class TestSanitizePath:

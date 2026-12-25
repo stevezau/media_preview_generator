@@ -427,6 +427,18 @@ def debug_logging_hint() -> str:
     return "enable Debug logging (Settings → Logging)"
 
 
+def is_inside(path: str, folder: str) -> bool:
+    """Whether ``path`` is ``folder`` or below it, comparing the names as given.
+
+    Nothing is resolved: a caller that must follow links passes both through ``os.path.realpath`` first.
+    """
+    path, folder = os.path.normcase(path), os.path.normcase(folder)
+    try:
+        return os.path.commonpath([path, folder]) == folder
+    except ValueError:  # one is relative, or (Windows) they are on different drives
+        return False
+
+
 def sanitize_path(path: str) -> str:
     """Sanitize file path for cross-platform compatibility.
 

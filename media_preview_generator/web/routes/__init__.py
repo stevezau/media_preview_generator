@@ -52,7 +52,6 @@ if reset_routes_enabled():
 from ._helpers import (  # noqa: E402, F401
     MEDIA_ROOT,
     PLEX_DATA_ROOT,
-    _is_within_base,
     _param_to_bool,
     _safe_resolve_within,
     clear_gpu_cache,

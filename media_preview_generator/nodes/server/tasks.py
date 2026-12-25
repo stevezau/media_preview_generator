@@ -25,7 +25,7 @@ from typing import Any
 
 from loguru import logger
 
-from ...utils import FFMPEG_LOG_PREFIX, cause_chain, node_temp_root
+from ...utils import FFMPEG_LOG_PREFIX, cause_chain, is_inside, node_temp_root
 from ..protocol import (
     CLIENT_TASK_ID_FIELD,
     CLIENT_TASK_ID_PATTERN,
@@ -144,8 +144,7 @@ def probe_temp_folder(temp_root: str) -> str | None:
 
 
 def _inside(path: str, folder: str) -> bool:
-    real, root = os.path.realpath(path), os.path.realpath(folder)
-    return os.path.commonpath([real, root]) == root
+    return is_inside(os.path.realpath(path), os.path.realpath(folder))
 
 
 def blames_temp_folder(temp_root: str, code: int | None, written: str | None) -> bool:
