@@ -400,11 +400,12 @@
         const vendor = (server.type || '').toLowerCase();
         const enabledLibs = (server.libraries || []).filter((l) => l.enabled).length;
         const chip = (cls, icon, label, on) => `<span class="srv-fchip ${cls}${on ? '' : ' off'}"><i class="bi ${icon}"></i>${label} <span class="srv-fchip-st">${on ? 'on' : 'off'}</span></span>`;
-        let html = chip('pv', 'bi-images', 'Previews', enabledLibs > 0)
-            + chip('mk', 'bi-skip-forward-fill', 'Intro &amp; Credits', !!(server.markers && server.markers.enabled));
+        // The icons are the job types' own (JOB_KINDS in app.js).
+        let html = chip('pv', JOB_KINDS.previews.icon, 'Previews', enabledLibs > 0)
+            + chip('mk', JOB_KINDS.intro_credits.icon, 'Intro &amp; Credits', !!(server.markers && server.markers.enabled));
         if (vendor === 'plex') {
-            html += chip('ld', 'bi-volume-up', 'Loudness', !!(server.loudness && server.loudness.enabled))
-                + chip('vo', 'bi-chat-quote', 'Voice activity', !!(server.voice && server.voice.enabled))
+            html += chip('ld', JOB_KINDS.loudness.icon, 'Loudness', !!(server.loudness && server.loudness.enabled))
+                + chip('vo', JOB_KINDS.voice.icon, 'Voice activity', !!(server.voice && server.voice.enabled))
                 + chip('ch', 'bi-card-image', 'Chapter thumbnails', !!(server.output && server.output.chapter_thumbnails));
         }
         return `<span class="srv-k">Sends</span>${html}`;
@@ -1902,18 +1903,9 @@
         updateEditBadges();
     }
 
-    // The stacked (phone) layout hides the table header, so each cell carries its own label with the same ⓘ the
-    // header has. Hidden on desktop, where the header shows.
-    function cellLabel(text, tip, explain) {
-        const more = explain
-            ? ` data-explain-title="${escapeHtml(explain.title)}" data-explain-template="${escapeHtml(explain.template)}" aria-label="Explain ${escapeHtml(explain.title)}"`
-            : '';
-        return `<span class="sm-cell-lab">${escapeHtml(text)}<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${escapeHtml(tip)}"${more}><i class="bi bi-info-circle"></i></button></span>`;
-    }
-
     // The row editors themselves are in path_rows.js, shared with the setup wizard.
     function editRowOptions() {
-        return { cellLabel, onRemove: () => { setEditDirty(true); updateEditBadges(); } };
+        return { stackedLabels: true, onRemove: () => { setEditDirty(true); updateEditBadges(); } };
     }
 
     function renderEditPathMappings(mappings) {

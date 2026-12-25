@@ -27,7 +27,7 @@ HELPERS = {
     ("library_health.js", "tip"): 0,
     ("markers_server_tab.js", "infoIcon"): 0,
     ("nodes.js", "infoIcon"): 0,
-    ("servers.js", "cellLabel"): 1,
+    ("path_rows.js", "cellLabel"): 1,
     ("worker_groups.js", "infoIcon"): 1,
 }
 # Objects whose values are handed to those helpers.

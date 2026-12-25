@@ -7,13 +7,22 @@
 //
 // and the same three for exclude paths (renderExcludes, addExclude, readExcludes). options, all optional:
 //   onRemove()                        called after a row's Remove button took it out
-//   cellLabel(label, tip, explain)    markup for a column label inside the cell, for a table that stacks on phones
+//   stackedLabels                     each cell carries its column's label, for a table that stacks on phones
 (function () {
     'use strict';
 
     const SERVER_PATH = 'Path on the server';
     const APP_PATH = 'Path in this app';
     const APPS_PATH = 'Path on Apps (Sonarr, Radarr, Webhooks)';
+
+    // The stacked (phone) layout hides the table header, so each cell carries its own label with the same ⓘ the
+    // header has. Hidden on desktop, where the header shows.
+    function cellLabel(text, tip, explain) {
+        const more = explain
+            ? ` data-explain-title="${escapeHtml(explain.title)}" data-explain-template="${escapeHtml(explain.template)}" aria-label="Explain ${escapeHtml(explain.title)}"`
+            : '';
+        return `<span class="sm-cell-lab">${escapeHtml(text)}<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${escapeHtml(tip)}"${more}><i class="bi bi-info-circle"></i></button></span>`;
+    }
 
     function newRow(tbody, className, html, options) {
         const tr = document.createElement('tr');
@@ -66,14 +75,14 @@
 
     function addMapping(tbody, row, options = {}) {
         row = row || {};
-        const label = options.cellLabel || (() => '');
+        const label = (html) => (options.stackedLabels ? html : '');
         const aliases = Array.isArray(row.webhook_prefixes) ? row.webhook_prefixes.join('; ') : (row.webhook_prefixes || '');
         const localValue = row.local_prefix || '';
         const tr = newRow(tbody, 'pm-row', `
-            <td data-l="${SERVER_PATH}">${label(SERVER_PATH, 'The path your server shows for the file.')}<input type="text" class="form-control form-control-sm pm-remote" aria-label="${SERVER_PATH}" value="${escapeHtml(row.remote_prefix || row.plex_prefix || '')}" placeholder="/data/movies">
+            <td data-l="${SERVER_PATH}">${label(cellLabel(SERVER_PATH, 'The path your server shows for the file.'))}<input type="text" class="form-control form-control-sm pm-remote" aria-label="${SERVER_PATH}" value="${escapeHtml(row.remote_prefix || row.plex_prefix || '')}" placeholder="/data/movies">
                 <div class="small text-warning pm-half d-none">Fill in both paths, or this row maps nothing.</div></td>
             <td data-l="${APP_PATH}">
-                ${label(APP_PATH, "The path to the same file inside this app's container (your volume mount).")}
+                ${label(cellLabel(APP_PATH, "The path to the same file inside this app's container (your volume mount)."))}
                 <div class="input-group input-group-sm has-validation sm-vf">
                     <input type="text" class="form-control form-control-sm pm-local" aria-label="${APP_PATH}" value="${escapeHtml(localValue)}" placeholder="/mnt/movies">
                     <button type="button" class="btn btn-outline-secondary pm-browse" title="Browse folders" aria-label="Browse folders">
@@ -83,7 +92,7 @@
                     <div class="valid-feedback small">Path exists</div>
                 </div>
             </td>
-            <td data-l="${APPS_PATH}">${label(APPS_PATH, 'For Sonarr, Radarr or Tdarr webhooks that send a different path than your server reports.', { title: 'Webhook path mapping', template: 'infoWebhookPathTpl' })}<input type="text" class="form-control form-control-sm pm-webhook" aria-label="${APPS_PATH}" value="${escapeHtml(aliases)}" placeholder="Leave blank if same as server"></td>
+            <td data-l="${APPS_PATH}">${label(cellLabel(APPS_PATH, 'For Sonarr, Radarr or Tdarr webhooks that send a different path than your server reports.', { title: 'Webhook path mapping', template: 'infoWebhookPathTpl' }))}<input type="text" class="form-control form-control-sm pm-webhook" aria-label="${APPS_PATH}" value="${escapeHtml(aliases)}" placeholder="Leave blank if same as server"></td>
             ${removeCell('pm-remove', 'Remove mapping')}
         `, options);
         const localInput = tr.querySelector('.pm-local');
@@ -97,12 +106,12 @@
 
     function addExclude(tbody, row, options = {}) {
         row = row || {};
-        const label = options.cellLabel || (() => '');
+        const label = (html) => (options.stackedLabels ? html : '');
         const type = row.type === 'regex' ? 'regex' : 'path';
         return newRow(tbody, 'ep-row', `
             <td data-l="Path or pattern"><input type="text" class="form-control form-control-sm ep-value" aria-label="Path or pattern" value="${escapeHtml(row.value || '')}" placeholder="/data/Trailers/"></td>
             <td data-l="Match type">
-                ${label('Match type', 'A path prefix skips everything under a folder. A regex matches the full file path.', { title: 'Exclude paths', template: 'infoExcludeTypeTpl' })}
+                ${label(cellLabel('Match type', 'A path prefix skips everything under a folder. A regex matches the full file path.', { title: 'Exclude paths', template: 'infoExcludeTypeTpl' }))}
                 <select class="form-select form-select-sm ep-type" aria-label="Match type">
                     <option value="path" ${type === 'path' ? 'selected' : ''}>Path prefix</option>
                     <option value="regex" ${type === 'regex' ? 'selected' : ''}>Regex</option>
