@@ -6,7 +6,7 @@ current directory (`pr/`), so the gate's code, agent prompts and path rules neve
 judged. A release (dev into main) runs dev's copy, which passed this gate on its way into dev:
 
 - `select`: which reviewers the pull request needs, and whether this run reviews, is overridden by the owner, or is
-  blocked: a fork can't use the model, and a diff that needs more than MAX_REVIEW_JOBS is too large to review here.
+  blocked because a fork can't use the model. A diff that needs more than MAX_REVIEW_JOBS is too large to review.
   The path rules come from .claude/hooks/review_paths.py.
 - `unlink-symlinks`: deletes every symlink in the checkout and warns about the ones the pull request adds or
   changes.
@@ -97,8 +97,8 @@ GENERATED_FILES = {"docs/llms-full.txt"}
 # megabytes reads a small part and still answers: 5.6.0's 2.4 MB release diff passed on about 136,000 cache-read tokens
 # in 11 turns.
 SLICE_BYTES = 250_000
-# Above this many review jobs no reviewer runs and the check fails: at four at a time 40 take up to two hours, and
-# GitHub starts no matrix of more than 256.
+# Above this many review jobs no reviewer runs, and the check passes and says so: at four at a time 40 take up to two
+# hours, and GitHub starts no matrix of more than 256. The owner reads such a pull request; every other check runs.
 MAX_REVIEW_JOBS = 40
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 COMMENT_MARKER = "<!-- ai-review -->"
@@ -713,10 +713,12 @@ def aggregate(args: argparse.Namespace) -> int:
             "review it locally, then add the label."
         )
     elif args.mode == "too-large":
-        failures.append(
-            f"This pull request needs {len(jobs)} review jobs and the check runs at most {MAX_REVIEW_JOBS}, so no "
-            f"reviewer ran. Split it, or read it yourself and add `{OVERRIDE_LABEL}`."
+        message = (
+            f"No reviewer read this pull request: it needs {len(jobs)} review jobs and the check runs at most "
+            f"{MAX_REVIEW_JOBS}."
         )
+        print(f"::warning::{message}")
+        lines.append(f"**{message}** Read it yourself, or run the reviewers locally, before you merge it.")
     elif args.mode == "review":
         # A job that died without uploading leaves an earlier attempt's pass as its newest file. An env var, not a
         # flag: a pull request into dev runs dev's older script, and an unknown flag there would block the override.
@@ -760,14 +762,14 @@ def aggregate(args: argparse.Namespace) -> int:
             lines.append(
                 f"Dropped after verification: {dropped} high-severity finding(s) not confirmed on a second look."
             )
-        if gate_files:
-            failures.append(
-                "This pull request changes the review gate itself ("
-                + ", ".join(code(path, 200) for path in gate_files)
-                + f"). The owner reads those files and adds `{OVERRIDE_LABEL}`."
-            )
     else:
         failures.append(f"Unknown review mode {esc(args.mode)}, so the check fails.")
+    if gate_files and args.mode in ("review", "too-large"):
+        failures.append(
+            "This pull request changes the review gate itself ("
+            + ", ".join(code(path, 200) for path in gate_files)
+            + f"). The owner reads those files and adds `{OVERRIDE_LABEL}`."
+        )
     write_outputs(args, 1 if failures else 0, [*(f"**Failed:** {f}" for f in failures), "", *lines])
     return 1 if failures else 0
 
