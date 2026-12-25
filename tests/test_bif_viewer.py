@@ -1208,6 +1208,18 @@ class TestJellyfinOffMediaViewer:
         assert rows[0]["preview_path"] == str(sheet_dir)
         assert rows[0]["preview_exists"] is True
 
+    def test_resolve_previews_off_media_uses_the_trickplay_folder_the_server_reports(self, tmp_path):
+        from media_preview_generator.servers.base import MediaItem
+        from media_preview_generator.web.routes.api_bif import _resolve_previews_for_item
+
+        guid = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+        cfg = self._cfg({"save_with_media": False, "jellyfin_config_folder": str(tmp_path), "width": 320})
+        item = MediaItem(id=guid, library_id="lib", title="Foo (2024)", remote_path="/media/Foo (2024).mkv")
+
+        rows = _resolve_previews_for_item(item, cfg, MagicMock(offmedia_trickplay_root="moved/trickplay"))
+
+        assert rows[0]["preview_path"] == str(tmp_path / "moved" / "trickplay" / "a1" / guid / "320 - 10x10")
+
     def test_resolve_previews_media_adjacent_unchanged(self, tmp_path):
         from media_preview_generator.servers.base import MediaItem
         from media_preview_generator.web.routes.api_bif import _resolve_previews_for_item

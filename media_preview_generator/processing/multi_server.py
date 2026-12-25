@@ -44,7 +44,7 @@ import requests
 from loguru import logger
 
 from ..bif_reader import read_bif_metadata, unpack_bif_to_jpegs
-from ..config import resolve_frame_interval
+from ..config import resolve_frame_interval, resolve_preview_width
 from ..config.paths import expand_path_mapping_candidates
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
@@ -229,11 +229,7 @@ def _emby_sidecar_sizes(registry: ServerRegistry) -> frozenset[tuple[int, int]]:
     for cfg in registry.configs():
         if _adapter_name(cfg) != "emby_sidecar":
             continue
-        output = cfg.output or {}
-        try:
-            sizes.add((int(output.get("width") or 320), resolve_frame_interval(output)))
-        except (TypeError, ValueError):
-            logger.debug("Emby server {!r} has an unreadable preview width {!r}", cfg.name, output.get("width"))
+        sizes.add((resolve_preview_width(cfg.output), resolve_frame_interval(cfg.output)))
     return frozenset(sizes)
 
 
@@ -253,7 +249,7 @@ def _adapter_for_server(
     """
     output = server_config.output or {}
     adapter_name = _adapter_name(server_config)
-    width = int(output.get("width") or 320)
+    width = resolve_preview_width(output)
     frame_interval = resolve_frame_interval(output)
 
     if adapter_name == "plex_bundle":

@@ -16,7 +16,7 @@ from typing import Any, cast
 
 from loguru import logger
 
-from ..config import resolve_frame_interval
+from ..config import resolve_frame_interval, resolve_preview_width
 from ..config.paths import path_to_canonical_local
 from ..output.emby_sidecar import EmbyBifAdapter
 from ..servers._embyish import _NO_BOXSET_COLLAPSE
@@ -30,7 +30,6 @@ ACCESS_API = "Reads the server's library over its web API"
 
 _SEGMENT_THREADS = 4
 _CANCEL_EVERY = 50
-_DEFAULT_WIDTH = 320
 _EMBY_FIELDS = "Path,Chapters"
 _JELLYFIN_FIELDS = "Path,Trickplay,MediaSources"
 _SEGMENT_FEATURES = {"Intro": Feature.INTRO, "Outro": Feature.CREDITS}
@@ -232,7 +231,7 @@ def _check_sidecars(
     progress: Callable[[str, int, int], None],
 ) -> None:
     """Set ``previews_ok`` by listing each media folder once; one thread, as network shares slow down with more."""
-    width = int((cfg.output or {}).get("width") or _DEFAULT_WIDTH)
+    width = resolve_preview_width(cfg.output)
     interval = resolve_frame_interval(cfg.output)
     by_folder: dict[str, list[tuple[_Item, str]]] = defaultdict(list)
     for item in items:

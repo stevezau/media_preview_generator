@@ -31,7 +31,7 @@ from typing import Any
 import requests
 from loguru import logger
 
-from ..config import resolve_frame_interval
+from ..config import resolve_frame_interval, resolve_preview_width
 from ..utils import redact_secrets
 from ._embyish import NO_ANSWER_ERRORS
 from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting, library_options
@@ -1196,7 +1196,7 @@ class JellyfinServer(EmbyishHealthClient):
 
         output = self._config.output or {}
         return {
-            "width": int(output.get("width") or 320),
+            "width": resolve_preview_width(output),
             "tile_w": _TILE_W,
             "tile_h": _TILE_H,
             "interval_ms": resolve_frame_interval(output) * 1000,

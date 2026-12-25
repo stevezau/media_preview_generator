@@ -48,6 +48,8 @@ _JELLYFIN_FFMPEG_PATH = "/usr/lib/jellyfin-ffmpeg/ffmpeg"
 
 # Seconds between frames when none is saved: the interval most BIF files use (Emby's ``<name>-320-10.bif``).
 DEFAULT_FRAME_INTERVAL = 10
+# Thumbnail width in pixels when a server saves none: Emby's default, the 320 in the same file name.
+DEFAULT_PREVIEW_WIDTH = 320
 
 
 def _resolve_ffmpeg_path() -> str | None:
@@ -273,6 +275,23 @@ def resolve_frame_interval(server_output: dict | None) -> int:
         )
         return DEFAULT_FRAME_INTERVAL
     return interval if interval > 0 else DEFAULT_FRAME_INTERVAL
+
+
+def resolve_preview_width(server_output: dict | None) -> int:
+    """Resolve a server entry's thumbnail width in pixels.
+
+    The writer and every reader of a preview use this, since the width is part of its path.
+
+    Args:
+        server_output: The server's ``output`` settings.
+
+    Returns:
+        The saved ``width`` (a number or a numeric string), else 320 when it is missing, zero or unreadable.
+    """
+    try:
+        return int((server_output or {}).get("width") or DEFAULT_PREVIEW_WIDTH)
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_PREVIEW_WIDTH
 
 
 def show_docker_help():

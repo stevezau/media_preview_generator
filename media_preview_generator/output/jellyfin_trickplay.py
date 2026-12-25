@@ -63,6 +63,7 @@ from pathlib import Path, PureWindowsPath
 from loguru import logger
 from PIL import Image
 
+from ..config import DEFAULT_PREVIEW_WIDTH
 from ..servers.base import MediaServer
 from .base import BifBundle, OutputAdapter, is_stale_write, log_write_denied
 
@@ -201,7 +202,7 @@ class JellyfinTrickplayAdapter(OutputAdapter):
     def __init__(
         self,
         *,
-        width: int = 320,
+        width: int = DEFAULT_PREVIEW_WIDTH,
         frame_interval: int = 10,
         jpeg_quality: int = 90,
         save_with_media: bool = True,
@@ -247,11 +248,25 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         the former into the not-in-library retry queue), or when the server
         reports a trickplay root outside its config folder.
         """
+        return [self.current_sheet_dir(bundle.canonical_path, server, item_id) / "0.jpg"]
+
+    def current_sheet_dir(self, canonical_path: str, server: MediaServer | None, item_id: str | None) -> Path:
+        """The sheet folder this adapter publishes to for one file, on this server.
+
+        Whatever looks for or removes a preview asks here, so it uses the same folder as the publish.
+
+        Args:
+            canonical_path: The video's local path (media-adjacent layout).
+            server: The live server; off-media, its plugin says which trickplay folder it uses.
+            item_id: The item's GUID (off-media layout).
+
+        Raises:
+            ValueError: As :meth:`offmedia_sheet_dir`.
+        """
         if self._save_with_media:
-            del server, item_id  # media-adjacent layout derives from canonical_path
-            return [self.sheet_dir(bundle.canonical_path, width=self._width) / "0.jpg"]
+            return self.sheet_dir(canonical_path, width=self._width)
         trickplay_root = self._resolve_trickplay_root(server)
-        return [self.offmedia_sheet_dir(item_id, trickplay_root=trickplay_root, width=self._width) / "0.jpg"]
+        return self.offmedia_sheet_dir(item_id, trickplay_root=trickplay_root, width=self._width)
 
     def _resolve_trickplay_root(self, server: MediaServer | None) -> str:
         """Prefer the server's plugin-reported trickplay root over the default.

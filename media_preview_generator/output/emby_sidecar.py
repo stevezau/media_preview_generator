@@ -21,6 +21,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from ..config import DEFAULT_PREVIEW_WIDTH
 from ..servers.base import MediaServer
 from .base import BifBundle, OutputAdapter, failed_writing, is_stale_write, log_write_denied
 from .journal import META_TEMP_SUFFIX, _meta_path_for
@@ -62,7 +63,7 @@ class EmbyBifAdapter(OutputAdapter):
     def __init__(
         self,
         *,
-        width: int = 320,
+        width: int = DEFAULT_PREVIEW_WIDTH,
         frame_interval: int = 10,
         keep_sizes: frozenset[tuple[int, int]] = frozenset(),
     ) -> None:

@@ -26,7 +26,7 @@ from typing import Any
 from loguru import logger
 
 from ..bif_reader import read_bif_metadata
-from ..config import resolve_frame_interval
+from ..config import resolve_frame_interval, resolve_preview_width
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
 from .base import PERMISSION_ERRNOS
@@ -127,7 +127,7 @@ def _delete_plex(cfg: ServerConfig, row: dict, fallback_folder: str) -> dict:
 def _delete_emby(cfg: ServerConfig, canonical_path: str) -> dict:
     output = cfg.output or {}
     sidecar = EmbyBifAdapter.sidecar_path(
-        canonical_path, width=int(output.get("width") or 320), frame_interval=resolve_frame_interval(output)
+        canonical_path, width=resolve_preview_width(output), frame_interval=resolve_frame_interval(output)
     )
     if not os.path.lexists(sidecar):
         return _nothing_to_delete(cfg)
@@ -139,14 +139,16 @@ def _delete_emby(cfg: ServerConfig, canonical_path: str) -> dict:
     return _result(cfg, DELETED, f"Deleted the preview on {cfg.name}.")
 
 
-def _jellyfin_sheet_dir(cfg: ServerConfig, canonical_path: str, row: dict) -> tuple[Path, Path, str] | None:
+def _jellyfin_sheet_dir(
+    cfg: ServerConfig, server: Any, canonical_path: str, row: dict
+) -> tuple[Path, Path, str] | None:
     """The sheet folder to delete, the folder it must stay inside, and which mount holds it; None without a preview.
 
     Raises:
         ValueError: The off-media path can't be built (no config folder or item GUID).
     """
     output = cfg.output or {}
-    width = int(output.get("width") or 320)
+    width = resolve_preview_width(output)
     if bool(output.get("save_with_media", True)):
         sheet = JellyfinTrickplayAdapter.sheet_dir(canonical_path, width=width)
         return sheet, Path(canonical_path).parent, _MEDIA_FOLDER
@@ -156,12 +158,12 @@ def _jellyfin_sheet_dir(cfg: ServerConfig, canonical_path: str, row: dict) -> tu
     # The GUID is the folder above the sheet folder; the path built from it must be the one the lookup gave.
     guid = normalize_item_guid(Path(row["path"]).parent.name)
     adapter = JellyfinTrickplayAdapter(width=width, save_with_media=False, jellyfin_config_folder=folder)
-    return adapter.offmedia_sheet_dir(guid, width=width), Path(folder), _JELLYFIN_FOLDER
+    return adapter.current_sheet_dir(canonical_path, server, guid), Path(folder), _JELLYFIN_FOLDER
 
 
-def _delete_jellyfin(cfg: ServerConfig, canonical_path: str, row: dict) -> tuple[dict, str]:
+def _delete_jellyfin(cfg: ServerConfig, server: Any, canonical_path: str, row: dict) -> tuple[dict, str]:
     try:
-        found = _jellyfin_sheet_dir(cfg, canonical_path, row)
+        found = _jellyfin_sheet_dir(cfg, server, canonical_path, row)
     except ValueError:
         found = None
     if found is None:
@@ -221,7 +223,7 @@ def delete_file_previews(
         canonical_path, owners, plex_config_folder=plex_config_folder, with_facts=False, exact_only=True
     )
     results: list[dict] = []
-    for (cfg, _server, _matches), row in zip(owners, looked_up, strict=True):
+    for (cfg, server, _matches), row in zip(owners, looked_up, strict=True):
         mount = _MEDIA_FOLDER
         try:
             if row.get("error"):
@@ -232,7 +234,7 @@ def delete_file_previews(
             elif cfg.type is ServerType.EMBY:
                 results.append(_delete_emby(cfg, canonical_path))
             elif cfg.type is ServerType.JELLYFIN:
-                result, mount = _delete_jellyfin(cfg, canonical_path, row)
+                result, mount = _delete_jellyfin(cfg, server, canonical_path, row)
                 results.append(result)
             else:
                 results.append(_nothing_to_delete(cfg))

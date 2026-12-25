@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 from flask import jsonify, request
 from loguru import logger
 
-from ...config import resolve_frame_interval
+from ...config import resolve_frame_interval, resolve_preview_width
 from ...markers.settings import chosen_node_error, mask_server
 from ...servers import (
     ServerConfig,
@@ -2084,14 +2084,17 @@ def get_output_status(server_id: str):
         frame_dir=_Path("."),  # unused — only canonical_path is read
         bif_path=None,
         frame_interval=resolve_frame_interval(cfg.output),
-        width=int((cfg.output or {}).get("width") or 320),
+        width=resolve_preview_width(cfg.output),
         height=180,
         frame_count=0,
     )
     item_id = request.args.get("item_id") or None
 
     try:
-        paths = adapter.compute_output_paths(bundle, server=None, item_id=item_id)
+        # A Jellyfin's plugin says which folder its off-media trickplay is in. The other adapters are not handed the
+        # server: with one, Plex's would look the item up.
+        server = _instantiate_for_probe(cfg) if cfg.type is ServerType.JELLYFIN else None
+        paths = adapter.compute_output_paths(bundle, server=server, item_id=item_id)
     except ValueError as exc:
         # The adapter can't work out a path: no item_id where it needs one, a bad one, or no config folder.
         return jsonify(

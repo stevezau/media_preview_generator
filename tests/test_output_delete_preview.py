@@ -347,6 +347,20 @@ def test_jellyfin_off_media_sheet_folder_with_meta_is_deleted_and_guid_folder_go
     assert sheet.parent.parent.is_dir()
 
 
+def test_jellyfin_off_media_delete_uses_the_trickplay_folder_the_server_reports(tmp_path, video):
+    config, owner = _offmedia(tmp_path, video)
+    owner[1].offmedia_trickplay_root = "moved/trickplay"
+    sheet = JellyfinTrickplayAdapter(
+        width=320, save_with_media=False, jellyfin_config_folder=str(config)
+    ).offmedia_sheet_dir(GUID, trickplay_root="moved/trickplay", width=320)
+    _sheet(sheet)
+
+    rows = _run(video, [owner])
+
+    assert [r["status"] for r in rows] == ["deleted"]
+    assert not sheet.exists()
+
+
 def test_jellyfin_off_media_without_a_guid_says_none(tmp_path, video):
     _config, owner = _offmedia(tmp_path, video, with_guid=False)
 
