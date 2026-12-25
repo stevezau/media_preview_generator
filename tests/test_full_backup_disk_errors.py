@@ -10,14 +10,14 @@ import pytest
 
 from media_preview_generator.markers.store import RESTORE_PENDING_SUFFIX, MarkerStore
 from media_preview_generator.web.routes import api_settings
+from tests.sign_in import sign_in
 
 
 @pytest.fixture
 def signed_in(flask_app):
     flask_app.config["WTF_CSRF_ENABLED"] = False
     client = flask_app.test_client()
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     return client
 
 

@@ -613,9 +613,8 @@ The web interface signs in with an access token. It comes from one of three plac
 A media server token, API key or password inside an error shows as `****` in the app log (tracebacks included), in a job's
 error and log, and in the Files panel.
 
-If a button says the page's security token is out of date, reload the page. **Sign out** signs out this browser only. Other
-browsers stay signed in, even after you change the token. To sign every browser out, delete `flask_secret.key` from the
-config folder (or change `FLASK_SECRET_KEY`, if you set it) and restart the container.
+If a button says the page's security token is out of date, reload the page. **Sign out** signs out this browser only.
+Changing the access token signs out every browser.
 
 Scripts send the token in a header on every request. Signing in once with `POST /api/auth/login` and reusing the cookie
 doesn't work for changes:
@@ -1829,7 +1828,8 @@ also set `LOG_LEVEL=DEBUG` as an environment variable (it is read once, on first
   when it starts.
 
 The zip holds the tokens this app uses to reach your servers, your access token and your webhook secret. Store it where only
-you can read it. After a restore, scripts and webhooks need the access token from the backup, unless `WEB_AUTH_TOKEN` is set.
+you can read it. After a restore, you, your scripts and your webhooks need the access token from the backup, unless `WEB_AUTH_TOKEN`
+is set.
 
 To restore on a new install, finish the setup wizard first, then restore over it.
 

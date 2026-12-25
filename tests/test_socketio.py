@@ -14,6 +14,7 @@ import pytest
 
 from media_preview_generator.web.app import create_app, socketio
 from media_preview_generator.web.settings_manager import reset_settings_manager
+from tests.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -73,8 +74,7 @@ def authed_socketio_client(app):
     """
     flask_test_client = app.test_client()
     # Authenticate via session
-    with flask_test_client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(flask_test_client)
 
     sio_client = socketio.test_client(
         app,

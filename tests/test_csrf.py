@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.sign_in import sign_in
+
 API_TOKEN = "csrf-test-token-123"
 WEBHOOK_SECRET = "csrf-webhook-secret-456"
 REFUSED = "security token"
@@ -66,8 +68,7 @@ def app(shared_flask_app):
 @pytest.fixture
 def signed_in(app):
     client = app.test_client()
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     return client
 
 
@@ -107,8 +108,7 @@ class TestSignedInBrowserSession:
 
     def test_token_from_another_session_is_refused(self, app, signed_in):
         other = app.test_client()
-        with other.session_transaction() as sess:
-            sess["authenticated"] = True
+        sign_in(other)
 
         resp = signed_in.post("/api/processing/pause", headers={"X-CSRFToken": _page_token(other)})
 
@@ -247,7 +247,7 @@ class TestSignInStartsAFreshSession:
 
         assert stale.status_code == 400
         with client.session_transaction() as sess:
-            assert sess.get("authenticated") is True
+            assert sess.get("authenticated")
 
     def test_a_failed_sign_in_keeps_the_pages_token(self, app):
         # Nothing was signed in, so the form on the page stays usable for the next try.
@@ -337,7 +337,7 @@ class TestLogout:
         # The confirm page, with a fresh token, rather than a JSON error in the browser.
         assert resp.status_code == 302 and resp.headers["Location"].endswith("/logout")
         with signed_in.session_transaction() as sess:
-            assert sess.get("authenticated") is True
+            assert sess.get("authenticated")
 
     def test_a_get_only_asks(self, signed_in):
         resp = signed_in.get("/logout")
@@ -346,7 +346,7 @@ class TestLogout:
         assert "Sign out?" in resp.get_data(as_text=True)
         assert "You'll need your access token to sign in again." in resp.get_data(as_text=True)
         with signed_in.session_transaction() as sess:
-            assert sess.get("authenticated") is True
+            assert sess.get("authenticated")
 
 
 class TestLoginForm:
@@ -357,7 +357,7 @@ class TestLoginForm:
 
         assert resp.status_code == 302
         with client.session_transaction() as sess:
-            assert sess.get("authenticated") is True
+            assert sess.get("authenticated")
 
     def test_without_the_form_token_shows_the_page_expired_and_stays_signed_out(self, app):
         client = app.test_client()
@@ -419,8 +419,7 @@ class TestExternalAuth:
         monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", "https://auth.example.com/logout")
         client = external_app.test_client()
 
-        with client.session_transaction() as sess:
-            sess["authenticated"] = True
+        sign_in(client)
 
         resp = client.post("/logout", data={"csrf_token": _page_token(client)})
 

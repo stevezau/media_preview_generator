@@ -21,6 +21,7 @@ from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.conftest import tls_error
+from tests.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -75,8 +76,7 @@ def client(app):
 @pytest.fixture()
 def authed_client(client):
     """Flask test client with an authenticated session."""
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
+    sign_in(client)
     return client
 
 
@@ -320,7 +320,7 @@ class TestLoginLogout:
         # Session must be marked authenticated — bug class: redirect happens
         # but session never updates and the next request bounces back to /login.
         with client.session_transaction() as sess:
-            assert sess.get("authenticated") is True
+            assert sess.get("authenticated")
 
     def test_login_post_invalid_token(self, client):
         resp = client.post("/login", data={"token": "wrong"})
@@ -3812,8 +3812,7 @@ class TestPageRoutesAdditional:
             flask_app = create_app(config_dir=config_dir)
             flask_app.config["TESTING"] = True
             test_client = flask_app.test_client()
-            with test_client.session_transaction() as sess:
-                sess["authenticated"] = True
+            sign_in(test_client)
 
             resp = test_client.get("/", follow_redirects=False)
             # Setup not complete + authed -> index should 302 to /setup. A

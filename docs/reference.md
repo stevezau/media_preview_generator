@@ -1128,9 +1128,7 @@ a stale one, is refused with `400`:
 - A browser request marked as coming from another origin (`Sec-Fetch-Site` is anything but `same-origin` or `none`) is
   refused even with a valid token. Requests without the header (scripts) rely on the token alone.
 - A browser session lasts up to 7 days after its last visit. Signing in starts a new session.
-- **Sign out** (`POST /logout`) and changing the access token end this browser's session. Other browsers stay signed in.
-  To sign every browser out, delete `flask_secret.key` from the config folder (or change `FLASK_SECRET_KEY`) and restart
-  the container. Each browser then signs in again with the current token.
+- **Sign out** (`POST /logout`) ends this browser's session. Changing the access token ends every browser's session.
 
 ### Setup & settings endpoints
 

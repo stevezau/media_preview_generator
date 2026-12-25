@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.markers.conftest import api_headers as _api_headers
+from tests.sign_in import sign_in
 
 SHARED_FLASK_APP = "signed_in"
 
@@ -198,8 +199,7 @@ def test_intro_credits_routes_need_a_csrf_token_only_from_a_browser_session(app,
     client = app.test_client()
     headers = _api_headers()
     if auth == "session":
-        with client.session_transaction() as sess:
-            sess["authenticated"] = True
+        sign_in(client)
         headers = {"Content-Type": "application/json"}
     resp = client.post(url, json={"libraries": []}, headers=headers)
     body = resp.get_data(as_text=True)
