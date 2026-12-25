@@ -210,7 +210,6 @@ _VIDEO_EXTS: frozenset[str] = VIDEO_EXTENSIONS | {".m2ts", ".mpg", ".mpeg"}
 
 # Library kinds that hold movies: Plex's section METADATA_TYPE and Emby/Jellyfin's CollectionType.
 MOVIE_LIBRARY_KINDS: frozenset[str] = frozenset({"movie", "movies"})
-_MOVIE_LIBRARY_KINDS = MOVIE_LIBRARY_KINDS
 
 
 def _adapter_name(server_config: ServerConfig) -> str:
@@ -536,7 +535,7 @@ def _safe_remove(path: Path) -> bool:
         return True
     except FileNotFoundError:
         return True
-    except (OSError, PermissionError) as exc:
+    except OSError as exc:
         logger.warning(
             "Cleanup: could not remove {} ({}: {}). Leaving it in place.",
             path,
@@ -1021,7 +1020,7 @@ def _in_movie_library(canonical_path: str, configs: list[ServerConfig]) -> bool:
     kinds = {
         kind_by_library.get((m.server_id, m.library_id), "") for m in find_library_matches(canonical_path, configs)
     }
-    return bool(kinds) and kinds <= _MOVIE_LIBRARY_KINDS
+    return bool(kinds) and kinds <= MOVIE_LIBRARY_KINDS
 
 
 def _air_date(file_name: str) -> tuple[str, str, str] | None:
