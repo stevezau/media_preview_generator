@@ -17,6 +17,7 @@ from playwright.sync_api import Page, expect
 from ._helpers import drive_wizard_to
 from ._mocks import (
     WizardMocks,
+    mock_settings_get,
     mock_system_rescan_gpus,
     mock_wizard,
 )
@@ -27,6 +28,18 @@ def _open_step4(page: Page, app_url: str, *, gpus: list[dict] | None = None) -> 
     drive_wizard_to(page, app_url, 4)
     expect(page.locator("#gpuDetecting")).to_be_hidden()
     return mocks
+
+
+@pytest.mark.e2e
+def test_step_4_shows_the_saved_thumbnail_options(wizard_page: Page, app_url_wizard: str) -> None:
+    mock_wizard(wizard_page)
+    mock_settings_get(wizard_page, settings={"thumbnail_interval": 2, "thumbnail_quality": 6, "gpu_config": []})
+
+    drive_wizard_to(wizard_page, app_url_wizard, 4)
+
+    expect(wizard_page.locator("#thumbnailInterval")).to_have_value("2")
+    expect(wizard_page.locator("#thumbnailQuality")).to_have_value("6")
+    expect(wizard_page.locator("#qualityValue")).to_have_text("6")
 
 
 @pytest.mark.e2e

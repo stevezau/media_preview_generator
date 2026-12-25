@@ -13,11 +13,12 @@ Regressions covered (force-token-change pass, commit 96a92e5):
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 
 from ._helpers import drive_wizard_to
 from ._mocks import (
     WizardMocks,
+    _fulfill_json,
     capture_setup_set_token,
     mock_wizard,
 )
@@ -64,6 +65,27 @@ class TestStep5TokenEnforcement:
         page.locator("#confirmToken").fill("validtoken1")
         page.locator("#finishSetup").click()
         expect(page.locator("#tokenError")).to_contain_text("different from the current")
+
+    def test_finishing_again_after_a_failure_does_not_set_the_token_twice(
+        self, step5_page: tuple[Page, WizardMocks]
+    ) -> None:
+        page, mocks = step5_page
+        finishes: list[bool] = []
+
+        def fail(route: Route) -> None:
+            finishes.append(True)
+            _fulfill_json(route, {"error": "boom"}, status=500)
+
+        page.route("**/api/setup/complete", fail)
+        page.locator("#newToken").fill("brand-new-token-1")
+        page.locator("#confirmToken").fill("brand-new-token-1")
+        page.locator("#finishSetup").click()
+        expect(page.locator("#tokenError")).to_contain_text("boom")
+
+        with page.expect_response("**/api/setup/complete"):
+            page.locator("#finishSetup").click()
+
+        assert (len(mocks.tokens), len(finishes)) == (1, 2)
 
     def test_valid_token_posts_and_redirects(self, step5_page: tuple[Page, WizardMocks]) -> None:
         page, mocks = step5_page

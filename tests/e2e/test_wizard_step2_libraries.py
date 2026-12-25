@@ -14,9 +14,10 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import drive_wizard_to
+from ._helpers import drive_wizard_to, expect_wizard_step, settle, wait_until
 from ._mocks import (
     _fulfill_json,
+    capture_settings_save,
     mock_plex_libraries,
     mock_servers_list,
     mock_wizard,
@@ -132,3 +133,120 @@ class TestLibraryPicker:
         assert calls == ["save", "/servers/plex-1/refresh-libraries"]
         assert [set(pick) for pick in picks] == [{"id", "name", "type"}]
         assert all(picks[0].values())
+
+
+def _sign_in_with_two_servers(page: Page, app_url: str) -> None:
+    """Sign in on step 1 against a mocked plex.tv that approves at once and lists two servers, then open step 2."""
+    servers = [
+        {
+            "name": name,
+            "machine_id": machine_id,
+            "host": host,
+            "port": 32400,
+            "ssl": False,
+            "local": True,
+            "uri": f"http://{host}:32400",
+            "owned": True,
+        }
+        for name, machine_id, host in (("Attic", "aaa", "attic.lan"), ("Loft", "bbb", "loft.lan"))
+    ]
+    page.route(
+        "**/api/plex/auth/pin**",
+        lambda route: _fulfill_json(
+            route,
+            {"id": 1, "code": "x", "auth_url": "about:blank", "authenticated": True, "auth_token": "signed-in-token"},
+        ),
+    )
+    page.route("**/api/plex/servers", lambda route: _fulfill_json(route, {"servers": servers}))
+    page.goto(f"{app_url}/setup")
+    page.evaluate("() => { window.open = () => ({closed: false, location: {}, close() {}}); }")
+    page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
+    page.locator("#plexSignInBtn").click()
+    expect(page.locator("#step1Next")).to_be_enabled(timeout=10000)
+    page.locator("#step1Next").click()
+    expect(page.locator("#serverSelect")).to_be_visible()
+
+
+@pytest.mark.e2e
+class TestPickingTheServerOnStep2:
+    def test_another_server_clears_the_picks_and_next_saves_what_is_on_screen(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mock_wizard(wizard_page)
+        saved = capture_settings_save(wizard_page)
+        _sign_in_with_two_servers(wizard_page, app_url_wizard)
+        select = wizard_page.locator("#serverSelect")
+        card = wizard_page.locator(".library-card").first
+
+        select.select_option(index=1)
+        expect(wizard_page.locator("#serverUrlInput")).to_have_value("http://attic.lan:32400")
+        card.click()
+        select.select_option(index=2)
+        expect(wizard_page.locator("#serverUrlInput")).to_have_value("http://loft.lan:32400")
+        expect(card.locator("input")).not_to_be_checked()
+        assert saved == []
+        card.click()
+        wizard_page.locator("#step2Next").click()
+
+        expect_wizard_step(wizard_page, 3)
+        assert saved[0] == {
+            "plex_url": "http://loft.lan:32400",
+            "plex_name": "Loft",
+            "plex_verify_ssl": True,
+            "plex_token": "signed-in-token",
+            "selected_libraries": [{"id": "1", "name": "Movies", "type": "movie"}],
+        }
+
+    def test_a_late_library_list_for_the_server_picked_before_is_dropped(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mock_wizard(wizard_page)
+        asked: list[Route] = []
+        wizard_page.route("**/api/plex/libraries", lambda route: asked.append(route))
+        _sign_in_with_two_servers(wizard_page, app_url_wizard)
+
+        wizard_page.locator("#serverSelect").select_option(index=1)
+        wait_until(wizard_page, lambda: len(asked) == 1)
+        wizard_page.locator("#serverSelect").select_option(index=2)
+        wait_until(wizard_page, lambda: len(asked) == 2)
+        _fulfill_json(asked[1], {"libraries": [{"id": "1", "name": "New", "type": "movie"}]})
+        expect(wizard_page.locator(".library-card")).to_contain_text("New")
+        with wizard_page.expect_response("**/api/plex/libraries"):
+            _fulfill_json(asked[0], {"libraries": [{"id": "1", "name": "Old", "type": "movie"}]})
+        settle(wizard_page)
+
+        expect(wizard_page.locator(".library-card")).to_have_count(1)
+        expect(wizard_page.locator(".library-card")).to_contain_text("New")
+
+    def test_a_refused_save_keeps_step_2_and_the_certificate_choice(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mock_wizard(wizard_page)
+        saved: list[dict] = []
+
+        def settings(route: Route) -> None:
+            if route.request.method == "POST":
+                saved.append(route.request.post_data_json)
+                _fulfill_json(route, {"error": "read-only"}, status=500)
+            else:
+                route.fallback()
+
+        wizard_page.route("**/api/settings", settings)
+        wizard_page.goto(f"{app_url_wizard}/setup")
+        wizard_page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
+        wizard_page.evaluate("document.getElementById('manualConnectDetails').open = true")
+        wizard_page.locator("#manualPlexUrl").fill("https://plex.local:32400")
+        wizard_page.locator("#manualPlexToken").fill("tok")
+        wizard_page.locator("#manualPlexVerifySsl").uncheck()
+        wizard_page.locator("#manualPlexTestBtn").click()
+        wizard_page.locator("#step1Next").click()
+        expect(wizard_page.locator("#setupPlexVerifySsl")).not_to_be_checked()
+        wizard_page.locator(".library-card").first.click()
+        assert saved == []
+
+        wizard_page.locator("#step2Next").click()
+
+        expect(wizard_page.locator(".toast").filter(has_text="Couldn't save the server and libraries")).to_be_visible()
+        expect_wizard_step(wizard_page, 2)
+        expect(wizard_page.locator("#step2Next")).to_be_enabled()
+        assert saved[0]["plex_verify_ssl"] is False
