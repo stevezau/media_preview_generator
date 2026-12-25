@@ -392,10 +392,9 @@ class VersionNotHereError(LookupError):
 
 
 def _same_item(version_id: str, item_id: str) -> bool:
-    # Emby names a version's media source "mediasource_<item id>"; Jellyfin's primary source id is the item's id,
-    # sometimes written with dashes.
+    # Jellyfin's primary source id is the item's id, sometimes written with dashes.
     def plain(value: str) -> str:
-        return str(value).removeprefix("mediasource_").replace("-", "").lower()
+        return str(value).replace("-", "").lower()
 
     return plain(version_id) == plain(item_id)
 

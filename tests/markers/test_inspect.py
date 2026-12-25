@@ -578,12 +578,12 @@ def _version_file(media, name, *, mapped=True):
 
 # Version ids as each server reports them for a two-version item (V1, V2), and the item ids a search row carries.
 # Plex: every version shares the item's rating key. Jellyfin: a merged item's id is its primary version's source id.
-# Emby: each version is its own item, and its media sources (named "mediasource_<item id>") list the other version too.
+# Emby: each version is its own item, and its media sources list the other version too.
 JF_V1, JF_V2 = "0123456789abcdef0123456789abcde1", "0123456789abcdef0123456789abcde2"
 _VERSION_IDS = {
     ServerType.PLEX: ("42", "42"),
     ServerType.JELLYFIN: (JF_V1, JF_V2),
-    ServerType.EMBY: ("mediasource_53", "mediasource_55"),
+    ServerType.EMBY: ("53", "55"),
 }
 
 
