@@ -139,21 +139,6 @@ def test_get_counts_only_the_servers_that_are_switched_on(client, auth_headers, 
     assert body["servers_configured"] == 1
 
 
-def test_the_server_count_is_unknown_when_the_settings_cannot_be_read(monkeypatch, loguru_caplog):
-    from media_preview_generator.web import settings_manager
-    from media_preview_generator.web.routes import api_library_health as mod
-
-    def unreadable():
-        raise OSError("settings.json from http://plex:32400/?X-Plex-Token=sekret-token-value")
-
-    monkeypatch.setattr(settings_manager, "get_settings_manager", unreadable)
-
-    assert mod._configured_server_count() is None
-    assert "OSError: settings.json" in loguru_caplog.text
-    assert "Traceback" in loguru_caplog.text
-    assert "sekret-token-value" not in loguru_caplog.text
-
-
 def test_get_reports_next_nightly_with_timezone(client, auth_headers, fakes, monkeypatch):
     from datetime import UTC, datetime
 

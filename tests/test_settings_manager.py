@@ -1002,6 +1002,18 @@ class TestHandWrittenWorkerGroups:
         assert on_disk["worker_groups"] == groups
         assert json.loads((tmp_path / "settings.json").read_text())["worker_groups"] == []
 
+    def test_a_switched_off_group_keeps_its_settings_through_a_save_and_a_restart(self, tmp_path, loguru_caplog):
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        bad = _group("bad", count="2")
+        sm, _ = self._load(tmp_path, loguru_caplog, [_group("good"), bad])
+        sm.set("unrelated", True)
+        restarted = SettingsManager(config_dir=str(tmp_path))
+
+        (record,) = restarted.get("worker_groups_switched_off")
+        assert record["group"] == bad
+        assert "worker count" in record["reason"]
+
     def test_a_valid_list_is_left_as_it_is_and_says_nothing(self, tmp_path, loguru_caplog):
         sm, warnings = self._load(tmp_path, loguru_caplog, [_group("good")])
 

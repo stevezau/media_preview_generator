@@ -3200,19 +3200,19 @@ class TestMigrateToV19:
         # The flag is exactly "paused and no workers": one restored from an older settings.json.bak next to a pause
         # that isn't (or no pause at all) would resume the user's own pause on the next save.
         from media_preview_generator.upgrade import _migrate_to_v19
-        from media_preview_generator.web.settings_manager import _AUTO_PAUSED_KEY
+        from media_preview_generator.web.settings_manager import AUTO_PAUSED_KEY
 
-        settings_manager.apply_changes(updates={**updates, _AUTO_PAUSED_KEY: True})
+        settings_manager.apply_changes(updates={**updates, AUTO_PAUSED_KEY: True})
 
         notes = _migrate_to_v19(settings_manager)
 
-        assert settings_manager.get(_AUTO_PAUSED_KEY) is None, reason
+        assert settings_manager.get(AUTO_PAUSED_KEY) is None, reason
         assert settings_manager.processing_paused is updates["processing_paused"]
         assert notes == ["v19: removed a no-workers auto-pause flag the settings no longer match"]
 
     def test_the_schema_step_runs_once(self, settings_manager):
         from media_preview_generator.upgrade import _migrate_schema
-        from media_preview_generator.web.settings_manager import _AUTO_PAUSED_KEY
+        from media_preview_generator.web.settings_manager import AUTO_PAUSED_KEY
 
         settings_manager.apply_changes(
             updates={
@@ -3230,7 +3230,7 @@ class TestMigrateToV19:
         # An ambiguous pause stays manual through the full upgrade chain.
         settings_manager.processing_paused = True
         _migrate_schema(settings_manager)
-        assert settings_manager.get(_AUTO_PAUSED_KEY) is None
+        assert settings_manager.get(AUTO_PAUSED_KEY) is None
 
 
 class TestMigrateToV23:
@@ -4157,6 +4157,48 @@ class TestInterruptedUpgrade:
         assert notice["backup"] in body and notice["earlier_backup"] in body
 
 
+class TestV26SignedInPlexToken:
+    """A Plex server that Setup's sign-in saved without its token gets the flat ``plex_token``."""
+
+    @staticmethod
+    def _plex(**extra):
+        return {"id": "p", "type": "plex", "url": "http://p:32400", "auth": {}, **extra}
+
+    def _run(self, settings_manager, servers, **flat):
+        from media_preview_generator.upgrade import _migrate_to_v26
+
+        settings_manager.apply_changes(updates={"media_servers": servers, **flat})
+        _migrate_to_v26(settings_manager)
+        return settings_manager.get("media_servers")
+
+    @pytest.mark.parametrize("flat_url", [{}, {"plex_url": "http://p:32400/"}], ids=["no-address", "same-address"])
+    def test_the_entry_gets_the_token(self, settings_manager, flat_url):
+        (server,) = self._run(settings_manager, [self._plex()], plex_token="abc", **flat_url)
+
+        assert server["auth"] == {"method": "token", "token": "abc"}
+
+    @pytest.mark.parametrize(
+        ("entry", "flat"),
+        [
+            ({"auth": {"token": "own"}}, {"plex_token": "abc"}),
+            ({}, {"plex_token": "abc", "plex_url": "http://other:32400"}),
+            ({"url": ""}, {"plex_token": "abc"}),
+            ({"type": "emby"}, {"plex_token": "abc"}),
+            ({}, {}),
+        ],
+        ids=["has-a-token", "another-address", "no-url", "not-plex", "no-flat-token"],
+    )
+    def test_nothing_is_copied(self, settings_manager, entry, flat):
+        before = self._plex(**entry)
+
+        (server,) = self._run(settings_manager, [dict(before)], **flat)
+
+        assert server == before
+
+    def test_no_entry_is_created(self, settings_manager):
+        assert self._run(settings_manager, [], plex_token="abc") == []
+
+
 class TestWrongTypedSettings:
     """A settings.json edited by hand must not stop the app from starting."""
 
@@ -4187,6 +4229,10 @@ class TestWrongTypedSettings:
                 {**_PLEX, "markers": {"plex": {"agent": {"url": "http://h:9", "token": "k", "enabled": True}}}}
             ]},
             {"_unfinished_steps": "x", "_v14_retry_attempts": "x", "_upgrade_in_progress": 3},
+            {"_schema_version": 20, "worker_groups": "x", "gpu_config": 3},
+            {"_schema_version": 20, "worker_groups": [
+                {"id": "g", "name": "G", "members": [{"id": "m1", "resource": "cpu", "count": 1, "job_types": ["x"]}]}
+            ]},
         ],
     )  # fmt: skip
     def test_the_whole_upgrade_finishes(self, tmp_path, bad):

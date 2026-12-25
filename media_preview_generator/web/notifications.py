@@ -33,6 +33,7 @@ MEDIA_MOUNT_UNHEALTHY_ID = "media_mount_unhealthy"
 LIBRARY_HEALTH_NOT_SHOWING_ID = "library_health_not_showing"
 LIBRARY_HEALTH_CHECK_FAILED_ID = "library_health_check_failed"
 RESULTS_VERSIONS_ID = "results_versions"
+WORKER_GROUPS_SWITCHED_OFF_ID = "worker_groups_switched_off"
 
 CREDITS_ON_CPU_ID_PREFIX = "credits_on_cpu_"
 # ``node:<node id>:<kind>``, one per node in an alert state; the kind is a key of ``_NODE_CARD_TEXT``.
@@ -47,6 +48,7 @@ _FIXED_CARD_IDS: dict[str, bool] = {
     VULKAN_SOFTWARE_FALLBACK_ID: False,
     TIMEZONE_MISCONFIGURED_ID: False,
     SCHEMA_MIGRATION_ID: False,
+    WORKER_GROUPS_SWITCHED_OFF_ID: False,
     LIBRARY_HEALTH_NOT_SHOWING_ID: False,
     MEDIA_MOUNT_UNHEALTHY_ID: True,
     LIBRARY_HEALTH_CHECK_FAILED_ID: True,
@@ -117,10 +119,10 @@ def reset_session() -> None:
 def _vulkan_failures() -> list[tuple[dict[str, Any], Any]]:
     """The detected GPUs that can't use Vulkan, each with its check; empty when none is known to fail."""
     from ..gpu.vulkan_check import get_vulkan_checks
-    from .routes._helpers import _ensure_gpu_cache
+    from .routes._helpers import ensure_gpu_cache
 
     try:
-        gpus = list(_ensure_gpu_cache())
+        gpus = list(ensure_gpu_cache())
         checks = get_vulkan_checks(gpus)
     except Exception as exc:  # the card still shows, with the general text
         logger.debug("Couldn't check why Vulkan is unavailable for the notification: {}", exc)
@@ -341,6 +343,52 @@ def dismiss_schema_migration_notice() -> None:
     sm = get_settings_manager()
     if sm.get("_pending_migration_notice") is not None:
         sm.set("_pending_migration_notice", None)
+
+
+def _unread_switched_off_worker_groups() -> list[dict]:
+    """The records of worker groups switched off at load that the user hasn't dismissed."""
+    from .settings_manager import get_settings_manager
+
+    records = get_settings_manager().get("worker_groups_switched_off")
+    records = records if isinstance(records, list) else []
+    return [record for record in records if isinstance(record, dict) and not record.get("dismissed")]
+
+
+def _build_switched_off_worker_groups_notification() -> dict[str, Any] | None:
+    """The card naming each worker group this app can't use (``SettingsManager._repair_hand_written_worker_groups``)."""
+    from markupsafe import escape
+
+    from ..worker_groups import WORKERS_URL
+
+    records = _unread_switched_off_worker_groups()
+    if not records:
+        return None
+    items = []
+    for record in records:
+        group = record.get("group")
+        name = (group.get("name") or group.get("id")) if isinstance(group, dict) else None
+        items.append(f"<li>{escape(name or 'Worker groups')}: {escape(record.get('reason') or '')}</li>")
+    return {
+        "id": WORKER_GROUPS_SWITCHED_OFF_ID,
+        "severity": "warning",
+        "title": "Worker groups switched off",
+        "body_html": "<p class='mb-1'>This app can't use these worker groups from settings.json, so they are "
+        f"switched off:</p><ul class='small mb-1'>{''.join(items)}</ul>"
+        "<p class='small mb-0'>Their settings are kept in settings.json. Add them again under Settings → Workers.</p>",
+        "dismissable": True,
+        "source": "worker_groups",
+        "action": {"href": WORKERS_URL, "label": "Open Workers"},
+    }
+
+
+def dismiss_switched_off_worker_groups() -> None:
+    """Mark the switched-off groups as read: the card goes, their settings stay, and a new one shows again."""
+    from .settings_manager import get_settings_manager
+
+    sm = get_settings_manager()
+    records = sm.get("worker_groups_switched_off")
+    if isinstance(records, list):
+        sm.set("worker_groups_switched_off", [{**r, "dismissed": True} for r in records if isinstance(r, dict)])
 
 
 def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
@@ -796,6 +844,7 @@ _SOURCES: tuple[tuple[str, Callable[[], list[Any]]], ...] = (
     ("Vulkan", lambda: [_build_vulkan_software_fallback_notification()]),
     ("the timezone", lambda: [_build_timezone_misconfigured_notification()]),
     ("the settings upgrade", lambda: [_build_schema_migration_notification()]),
+    ("the worker groups", lambda: [_build_switched_off_worker_groups_notification()]),
     ("the media folders", lambda: [_build_unhealthy_media_mounts_notification()]),
     ("previews that Plex isn't showing", lambda: [_build_library_health_not_showing_notification()]),
     ("the last Library Health check", lambda: [_build_library_health_check_failed_notification()]),

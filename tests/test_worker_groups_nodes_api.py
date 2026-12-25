@@ -20,8 +20,8 @@ registry = shapes.registry
 
 @pytest.fixture
 def client(two_cpu_worker_app, monkeypatch):
-    monkeypatch.setattr("media_preview_generator.web.routes._helpers._ensure_gpu_cache", lambda: [LOCAL_GPU])
-    monkeypatch.setattr("media_preview_generator.web.routes.api_jobs._ensure_gpu_cache", lambda: [LOCAL_GPU])
+    monkeypatch.setattr("media_preview_generator.web.routes._helpers.ensure_gpu_cache", lambda: [LOCAL_GPU])
+    monkeypatch.setattr("media_preview_generator.web.routes.api_jobs.ensure_gpu_cache", lambda: [LOCAL_GPU])
     with two_cpu_worker_app.app_context():
         get_settings_manager().set("nodes", [{"id": "tower", "name": "tower"}])
     client = two_cpu_worker_app.test_client()

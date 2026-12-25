@@ -529,7 +529,7 @@ class TestRun:
             order.append(("gpus read", detected))
             return env.gpus
 
-        monkeypatch.setattr(_helpers, "_ensure_gpu_cache", ensure_gpu_cache)
+        monkeypatch.setattr(_helpers, "ensure_gpu_cache", ensure_gpu_cache)
         monkeypatch.setattr(preview_runner, "_build_selected_gpus", build_selected_gpus)
         env.sm.locked.return_value.__enter__.side_effect = lambda *a: order.append("lock")
         env.sm.locked.return_value.__exit__.side_effect = lambda *a: order.append("unlock")

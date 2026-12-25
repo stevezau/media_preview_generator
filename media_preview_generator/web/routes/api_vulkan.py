@@ -21,7 +21,7 @@ from ...gpu.vulkan_check import diagnose_nvidia_environment, get_vulkan_checks, 
 from ...gpu.vulkan_probe import NVIDIA_GRAPHICS_FILES_DOCS, NVIDIA_WSL2_DOCS
 from ..auth import setup_or_auth_required
 from . import api
-from ._helpers import _ensure_gpu_cache
+from ._helpers import ensure_gpu_cache
 
 
 def _vendor_display_name(gpus: list, vendor: str) -> str:
@@ -372,7 +372,7 @@ def _get_vulkan_info() -> dict:
         return result
 
     try:
-        gpus = list(_ensure_gpu_cache())
+        gpus = list(ensure_gpu_cache())
     except Exception as exc:
         logger.warning(
             "Dolby Vision warning: could not list detected GPUs while building the diagnostic message "
@@ -587,7 +587,7 @@ def get_vulkan_debug():
     env_overrides = get_vulkan_env_overrides()
     debug_buffer = get_vulkan_debug_buffer()
 
-    gpus = list(_ensure_gpu_cache())
+    gpus = list(ensure_gpu_cache())
 
     gpu_lines = [
         f"  - type={g.get('type', '?')} name={g.get('name', '?')} device={g.get('device', '?')}" for g in gpus

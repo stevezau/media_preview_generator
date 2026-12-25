@@ -327,7 +327,7 @@ def test_idle_rows_are_named_and_numbered_like_the_live_pool(client):
         dispatcher.shutdown()
         reset_dispatcher()
 
-    with patch.object(api_jobs, "_ensure_gpu_cache", return_value=[]):
+    with patch.object(api_jobs, "ensure_gpu_cache", return_value=[]):
         idle = [row["worker_name"] for row in api_jobs._build_idle_workers_from_config()]
 
     assert idle == live == ["CPU Worker 1", "CPU Worker 2", "CPU Worker 3"]

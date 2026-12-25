@@ -21,7 +21,7 @@ from ..utils import atomic_write_bytes, get_config_dir
 from .state_files import check_shape, newest_readable_backup, read_state_file
 
 # Present (True) only while processing is paused because a settings save left no workers.
-_AUTO_PAUSED_KEY = "processing_auto_paused"
+AUTO_PAUSED_KEY = "processing_auto_paused"
 
 # Who can pause all processing (``processing_pause_reasons``), by the name the app shows for it.
 _PAUSE_NAMES = {"manual": "Pause all", "quiet_hours": "Pause schedule"}
@@ -219,7 +219,10 @@ class SettingsManager:
             logger.warning("These node fixes hold until the app restarts; the next settings save stores them.")
 
     def _repair_hand_written_worker_groups(self) -> None:
-        """Leave out worker groups written into settings.json by hand that this app can't use.
+        """Switch off worker groups written into settings.json by hand that this app can't use.
+
+        Each one moves to ``worker_groups_switched_off`` as it was written, with what is wrong; the bell shows a card
+        about it (``notifications``). An upgrade runs on the groups that are left.
 
         Every read of the groups validates the whole list, so one bad field made Settings and every job fail, with no
         page left to repair it on. Groups are added one at a time and each one the list still validates with is kept.
@@ -233,11 +236,20 @@ class SettingsManager:
         from ..worker_groups import groups_from_legacy, validate_worker_groups
 
         saved = self._settings["worker_groups"]
+        earlier = self._settings.get("worker_groups_switched_off")
+        switched_off: list[Any] = list(earlier) if isinstance(earlier, list) else []
+
+        def _switch_off(group: Any, reason: str) -> None:
+            if not any(isinstance(record, dict) and record.get("group") == group for record in switched_off):
+                switched_off.append({"group": group, "reason": reason})
+            self._settings["worker_groups_switched_off"] = switched_off
+
         if not isinstance(saved, list):
             logger.warning(
                 "The worker groups in settings.json aren't a list, so the old worker counts are used. Check them under "
                 "Settings → Workers."
             )
+            _switch_off(saved, "Worker groups must be a list")
             self._settings["worker_groups"] = groups_from_legacy(copy.deepcopy(self._settings))
             return
         usable: list[Any] = []
@@ -247,10 +259,11 @@ class SettingsManager:
             except ValueError as exc:
                 name = (group.get("name") or group.get("id")) if isinstance(group, dict) else group
                 logger.warning(
-                    "Left out the worker group {!r} in settings.json: {}. Add it again under Settings → Workers.",
+                    "Switched off the worker group {!r} in settings.json: {}. Add it again under Settings → Workers.",
                     name,
                     exc,
                 )
+                _switch_off(group, str(exc))
             else:
                 usable.append(group)
         self._settings["worker_groups"] = usable
@@ -714,12 +727,12 @@ class SettingsManager:
             if (
                 self.get("processing_pause_reasons") == new_reasons
                 and self.get("processing_paused") == bool(reasons)
-                and _AUTO_PAUSED_KEY not in self.get_all()
+                and AUTO_PAUSED_KEY not in self.get_all()
             ):
                 return False
             self.apply_changes(
                 updates={"processing_pause_reasons": new_reasons, "processing_paused": bool(reasons)},
-                deletes=[_AUTO_PAUSED_KEY],
+                deletes=[AUTO_PAUSED_KEY],
             )
             changed = previous != bool(reasons)
             if changed or reasons:
@@ -732,7 +745,7 @@ class SettingsManager:
     @property
     def processing_auto_paused(self) -> bool:
         """True while the pause is the one a settings save made because no workers were configured."""
-        return bool(self.get(_AUTO_PAUSED_KEY, False))
+        return bool(self.get(AUTO_PAUSED_KEY, False))
 
     @property
     def dismissed_notifications(self) -> list[str]:

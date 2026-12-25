@@ -889,6 +889,7 @@ class TestScheduleRunNow:
             config={
                 "job_type": "full_library",
                 "schedule_scope": '{"config":{"job_type":"full_library"},"libraries":["123"],"priority":null,"server_id":null}',
+                "follow_up_kinds": [],
             },
             parent_schedule_id=schedule["id"],
         )
@@ -1292,6 +1293,19 @@ class TestExecuteScheduledJobDispatch:
         assert "priority" not in kwargs, (
             f"unpinned full_library schedules must not forward a priority at all; kwargs={kwargs!r}"
         )
+
+    @pytest.mark.parametrize("kinds", [["previews"], ["previews", "loudness", "voice"]])
+    def test_a_full_library_previews_job_adds_no_job_types_of_its_own(self, scheduler_manager, kinds):
+        """The schedule creates every ticked job type itself, so its previews job must queue no follow-ups."""
+        from media_preview_generator.web.scheduler import execute_scheduled_job
+
+        mock_callback = MagicMock()
+        scheduler_manager.set_run_job_callback(mock_callback)
+
+        with patch("media_preview_generator.web.scheduler._start_scheduled_audio_job", return_value=True):
+            execute_scheduled_job("s1", library_ids_or_id=["123"], library_name="Movies", config={"job_kinds": kinds})
+
+        assert mock_callback.call_args.kwargs["config"]["follow_up_kinds"] == []
 
     def test_dispatches_full_library_with_an_explicit_pin(self, scheduler_manager):
         """A pinned full-library schedule still forwards its priority."""
@@ -1744,6 +1758,7 @@ class TestExecuteScheduledIntroCreditsJob:
                 config={
                     "job_type": "full_library",
                     "schedule_scope": '{"config":{"job_type":"full_library"},"libraries":[],"priority":null,"server_id":null}',
+                    "follow_up_kinds": [],
                 },
                 parent_schedule_id=schedule["id"],
             )

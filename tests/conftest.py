@@ -912,7 +912,7 @@ def _neutralize_real_world_calls(request, monkeypatch):
 
     With the sync shim below, ``POST /api/jobs`` route handlers run
     ``run_job`` inline. That path calls ``plex_server(url, token, ...)`` and
-    ``_ensure_gpu_cache()`` *before* the mocked ``run_processing``. On a
+    ``ensure_gpu_cache()`` *before* the mocked ``run_processing``. On a
     developer box with ``PLEX_URL`` set this would connect to the user's
     real Plex library (we observed ``Retrieved 9949 media files from
     library 'Movies'`` in a 34 s test run). On CI it would hang on the
@@ -944,11 +944,11 @@ def _neutralize_real_world_calls(request, monkeypatch):
 
     if request.node.get_closest_marker("real_gpu_detection") is None:
         # Replace ``detect_all_gpus`` at its source so every lazy import
-        # site (``_ensure_gpu_cache``, ``gpu_detection_extended`` tests)
+        # site (``ensure_gpu_cache``, ``gpu_detection_extended`` tests)
         # picks up the stub. Patching the cache isn't enough: module-
         # scoped reset fixtures (e.g. ``test_routes.py::_reset_singletons``
         # → ``clear_gpu_cache``) wipe the cache before our value can be
-        # read, which sends ``_ensure_gpu_cache`` back to the real ffmpeg
+        # read, which sends ``ensure_gpu_cache`` back to the real ffmpeg
         # subprocess probes.
         monkeypatch.setattr(detect, "detect_all_gpus", lambda *a, **kw: [])
 

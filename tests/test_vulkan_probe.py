@@ -275,7 +275,7 @@ class TestUnfinishedCheck:
 
         monkeypatch.setattr(vc, "get_vulkan_checks", real_get_vulkan_checks)
         for module in (_helpers, api_vulkan):
-            monkeypatch.setattr(module, "_ensure_gpu_cache", lambda: [INTEL])
+            monkeypatch.setattr(module, "ensure_gpu_cache", lambda: [INTEL])
         ffmpeg.init = "timeout"
         assert notifications._build_vulkan_software_fallback_notification() is None
         # An answer: the same GPU does get its card.
@@ -298,7 +298,7 @@ def test_the_diagnostic_bundle_says_the_check_did_not_finish(ffmpeg):
     ffmpeg.hwaccels = "timeout"
     from flask import Flask
 
-    with Flask(__name__).app_context(), patch.object(api_vulkan, "_ensure_gpu_cache", return_value=[INTEL]):
+    with Flask(__name__).app_context(), patch.object(api_vulkan, "ensure_gpu_cache", return_value=[INTEL]):
         body = api_vulkan.get_vulkan_debug.__wrapped__()[0]
     assert "finished:    no (FFmpeg didn't answer within 30 seconds)" in body
     assert "(empty: the check didn't finish, so there is nothing to show)" in body

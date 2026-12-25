@@ -8122,7 +8122,7 @@ class TestIdleWorkerRowsPerMember:
 
         _save_groups(("off", [shapes.member("g1", "gpu", "cuda:0", 2), shapes.member("c1", count=1)]))
         gpus = [{"device": "cuda:0", "name": "RTX", "type": "nvidia", "status": "ok"}]
-        with patch("media_preview_generator.web.routes.api_jobs._ensure_gpu_cache", return_value=gpus):
+        with patch("media_preview_generator.web.routes.api_jobs.ensure_gpu_cache", return_value=gpus):
             rows = _build_idle_workers_from_config()
         keys = [(r["group_id"], r["member_id"], r["worker_type"], r["worker_name"], r["slot_number"]) for r in rows]
         assert keys == [
@@ -8136,7 +8136,7 @@ class TestIdleWorkerRowsPerMember:
         from media_preview_generator.web.routes.api_jobs import _build_idle_workers_from_config
 
         _save_groups(("off", [shapes.member("g1", "gpu", "cuda:1", 2), shapes.member("c1", count=1)]))
-        with patch("media_preview_generator.web.routes.api_jobs._ensure_gpu_cache", return_value=[]):
+        with patch("media_preview_generator.web.routes.api_jobs.ensure_gpu_cache", return_value=[]):
             rows = _build_idle_workers_from_config()
         assert [(r["member_id"], r["worker_type"]) for r in rows] == [("c1", "CPU")]
 

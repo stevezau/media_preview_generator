@@ -881,7 +881,7 @@ class TestGpuDetection:
         _helpers.clear_gpu_cache()
         results: list = []
         try:
-            threads = [threading.Thread(target=lambda: results.append(_helpers._ensure_gpu_cache())) for _ in range(2)]
+            threads = [threading.Thread(target=lambda: results.append(_helpers.ensure_gpu_cache())) for _ in range(2)]
             for t in threads:
                 t.start()
             for t in threads:
@@ -897,7 +897,7 @@ class TestGpuDetection:
 class TestGpuListSurvivesARescan:
     """A "Rescan GPUs" clearing the cache right after a route's warm-up must not blank that route's GPU list.
 
-    Each route warms the cache with ``_ensure_gpu_cache()`` and must use the list it returns: reading the cache
+    Each route warms the cache with ``ensure_gpu_cache()`` and must use the list it returns: reading the cache
     again afterwards finds it empty while the re-scan runs.
     """
 
@@ -921,11 +921,11 @@ class TestGpuListSurvivesARescan:
         from media_preview_generator.web.routes import _helpers
 
         def warm_up_then_rescan_clears() -> list[dict]:
-            gpus = _helpers._ensure_gpu_cache()
+            gpus = _helpers.ensure_gpu_cache()
             _helpers.clear_gpu_cache()
             return gpus
 
-        return patch(f"media_preview_generator.web.routes.{route_module}._ensure_gpu_cache", warm_up_then_rescan_clears)
+        return patch(f"media_preview_generator.web.routes.{route_module}.ensure_gpu_cache", warm_up_then_rescan_clears)
 
     def test_rescan_response_lists_the_gpus_it_detected(self, app):
         with self._rescan_lands_after_the_warm_up("api_system"):
@@ -1008,7 +1008,7 @@ def test_a_gpu_found_while_the_pool_is_being_fitted_keeps_its_workers(app, monke
     pool = _live_pool(app, cpu=1)
     found = [{"type": "NVIDIA", "device": GPU_DEVICE, "name": "Fake GPU"}]
     lists = [[], found]
-    monkeypatch.setattr(_helpers, "_ensure_gpu_cache", lambda: lists.pop(0) if len(lists) > 1 else lists[0])
+    monkeypatch.setattr(_helpers, "ensure_gpu_cache", lambda: lists.pop(0) if len(lists) > 1 else lists[0])
     with app.app_context():
         settings = get_settings_manager()
         settings.update({"worker_groups": _groups(1, 2), "gpu_config": _gpu_config(2)})
@@ -1049,7 +1049,7 @@ def test_a_gpu_found_by_a_late_check_gets_its_workers_in_the_running_pool(app, m
     _helpers.clear_gpu_cache()
     try:
         monkeypatch.setattr("media_preview_generator.gpu.detect.detect_all_gpus", silent)
-        assert _helpers._ensure_gpu_cache() == []
+        assert _helpers.ensure_gpu_cache() == []
         assert _gpu_workers(pool) == []
 
         monkeypatch.setattr(

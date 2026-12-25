@@ -203,7 +203,7 @@ def hardware(monkeypatch):
     """Detected GPUs for the payload; the test changes ``devices`` to move hardware in and out."""
     devices = ["cuda:0"]
     monkeypatch.setattr(
-        "media_preview_generator.web.routes._helpers._ensure_gpu_cache",
+        "media_preview_generator.web.routes._helpers.ensure_gpu_cache",
         lambda: [{"device": d, "name": f"GPU {d}", "type": "nvidia", "status": "ok"} for d in devices],
     )
     return devices

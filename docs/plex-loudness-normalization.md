@@ -22,7 +22,7 @@ Playback still needs Plex Pass for the player account, or membership of a Plex H
 
 ## Running it
 
-Files in enabled libraries get a loudness job from webhooks, scheduled preview scans and the Recently added scan. It starts as soon as a loudness worker is free, without waiting for the file's previews or Intro & Credits. Chapter thumbnails stay part of the Previews job.
+Files in enabled libraries get a loudness job from webhooks, and from scheduled scans and the Recently added scan when **Plex loudness** is ticked on the schedule. It starts as soon as a loudness worker is free, without waiting for the file's previews or Intro & Credits. Chapter thumbnails stay part of the Previews job.
 
 - For a backfill, choose **Start new job** on the Dashboard, then **Plex loudness**, for chosen libraries or all of them.
 - For specific files or folders, choose **Process a file or folder**, select **Plex loudness**, and pick or paste the targets.

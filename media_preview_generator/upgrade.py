@@ -585,7 +585,8 @@ def _migrate_schema(
                its own. Intro & Credits is offered a redo only when the markers store holds credit text or season
                audio answers an earlier version made.
         v26 -- Switches off Plex photo libraries: their Previews switch was saved on but did nothing, and an update
-               must not start on thousands of videos.
+               must not start on thousands of videos. Gives the Plex server the flat ``plex_token`` when Setup's
+               sign-in saved the server without one.
 
     A step that raises :class:`_StepUnfinished` is run again on a later start.
     """
@@ -1745,14 +1746,14 @@ def _migrate_to_v19(sm) -> list:
     Returns:
         A note when the flag was removed.
     """
-    from .web.settings_manager import _AUTO_PAUSED_KEY
+    from .web.settings_manager import AUTO_PAUSED_KEY
 
-    if sm.get(_AUTO_PAUSED_KEY) is not True:
+    if sm.get(AUTO_PAUSED_KEY) is not True:
         return []
     has_workers, _warning = validate_processing_thread_totals(sm.get_all())
     if sm.processing_paused and not has_workers:
         return []
-    sm.apply_changes(deletes=[_AUTO_PAUSED_KEY])
+    sm.apply_changes(deletes=[AUTO_PAUSED_KEY])
     return ["v19: removed a no-workers auto-pause flag the settings no longer match"]
 
 
@@ -1780,9 +1781,9 @@ def _migrate_to_v20(sm) -> list:
 def _detect_gpus_for_upgrade(lost: str) -> list[dict] | None:
     """The app's detected GPUs; None, with ``lost`` as a warning, when the check doesn't finish twice."""
     try:
-        from .web.routes._helpers import _ensure_gpu_cache, gpu_check_problem, rescan_gpu_cache
+        from .web.routes._helpers import ensure_gpu_cache, gpu_check_problem, rescan_gpu_cache
 
-        gpus = _ensure_gpu_cache()
+        gpus = ensure_gpu_cache()
         if gpu_check_problem():  # the first try has often read a slow disk by now
             gpus = rescan_gpu_cache()
         problem = gpu_check_problem()
@@ -1858,9 +1859,12 @@ def _migrate_to_v22(sm) -> list[str]:
     from .worker_groups import validate_worker_groups
 
     stored = sm.get_all()
-    if "worker_groups" not in stored:
+    saved = stored.get("worker_groups")
+    # Member lists already (v21 just wrote them): validating its own output again would refuse a device whose only job
+    # types this version doesn't know.
+    if saved is None or all(isinstance(group, dict) and "members" in group for group in saved):
         return []
-    groups = validate_worker_groups(stored["worker_groups"])
+    groups = validate_worker_groups(saved)
     if groups == stored["worker_groups"]:
         return []
     sm.apply_changes(updates={"worker_groups": groups, "worker_groups_revision": sm.worker_groups_revision + 1})
@@ -2135,15 +2139,44 @@ def _migrate_to_v25(sm) -> list[str]:
     return []
 
 
+def _copy_signed_in_plex_token(sm, servers: list) -> bool:
+    """Give the Plex server in ``servers`` the flat ``plex_token`` when it was saved with no token.
+
+    "Sign in with Plex" in Setup saved the server without the token it had just signed in with. Only the first Plex
+    entry (the one the flat keys stand for) can get it, never a new entry, and not one at another address than a flat
+    ``plex_url`` names. Setup saves no flat address, so none means the token is this server's.
+
+    Returns:
+        True when the token was copied into ``servers``.
+    """
+    token = sm.get("plex_token")
+    entry = next(
+        (s for s in servers if isinstance(s, dict) and str(s.get("type") or "").strip().lower() == "plex"), None
+    )
+    if not token or not isinstance(token, str) or entry is None:
+        return False
+    auth = entry.get("auth") or {}
+    url = _text(entry.get("url")).strip().rstrip("/")
+    flat_url = _text(sm.get("plex_url")).strip().rstrip("/")
+    if not isinstance(auth, dict) or auth.get("token") or not url or (flat_url and flat_url != url):
+        return False
+    entry["auth"] = {**auth, "method": "token", "token": token}
+    logger.info("Saved the Plex sign-in token on the Plex server, which had none.")
+    return True
+
+
 def _migrate_to_v26(sm) -> list[str]:
     """Switch off Plex photo libraries, whose Previews switch did nothing until now.
 
     Plex servers were saved with them on, so leaving them on would start previews for every video in them.
-    A library with no ``enabled`` value counts as on.
+    A library with no ``enabled`` value counts as on. Also repairs a Plex server saved without its sign-in token
+    (:func:`_copy_signed_in_plex_token`).
     """
     servers = copy.deepcopy(sm.get("media_servers"))
     if not isinstance(servers, list):
         return []
+    if _copy_signed_in_plex_token(sm, servers):
+        sm.apply_changes(updates={"media_servers": servers})
     switched = 0
     for server in servers:
         if not isinstance(server, dict) or str(server.get("type") or "").strip().lower() != "plex":

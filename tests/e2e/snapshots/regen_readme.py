@@ -314,7 +314,7 @@ def _fake_worker_statuses() -> list[dict]:
     """Worker rows for the dashboard's "WORKERS" panel — the first three busy, the rest idle.
 
     ``GET /api/jobs/workers`` is a real API call, but unstubbed it's built
-    server-side from ``_ensure_gpu_cache()`` — the SAME real hardware
+    server-side from ``ensure_gpu_cache()`` — the SAME real hardware
     detection ``/api/system/status`` hits (see ``handle_system_status``
     above), except this path runs in-process on the capture host and can't
     be reached with a Playwright route stub targeting a different endpoint.
