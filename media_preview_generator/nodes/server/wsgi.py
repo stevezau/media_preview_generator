@@ -23,6 +23,7 @@ import socket
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from types import FrameType
 from typing import Any
 
@@ -384,12 +385,26 @@ def create_node_server(app: Any, *, host: str, port: int, threads: int, ident: s
     return server
 
 
+def listen_address(environ: Mapping[str, str]) -> tuple[str, str]:
+    """Where the node listens, by its settings (``healthcheck`` asks there).
+
+    Args:
+        environ: The environment, its ``FILE__`` values already read.
+
+    Returns:
+        The host, and the port as it was written (:func:`_port` checks it). ``AGENT_PORT`` is the Plex marker agent's
+        name for the port, still read when ``NODE_PORT`` isn't set.
+    """
+    host = environ.get("NODE_HOST", "").strip() or DEFAULT_HOST
+    port = environ.get("NODE_PORT", "").strip() or environ.get("AGENT_PORT", "").strip() or str(DEFAULT_PORT)
+    return host, port
+
+
 def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Media Preview Generator node")
-    parser.add_argument("--host", default=os.environ.get("NODE_HOST", "").strip() or DEFAULT_HOST)
-    # AGENT_PORT: the Plex marker agent's name for it, still read when NODE_PORT isn't set. Checked in _serve, once
-    # logging is up: a bad NODE_PORT is one logged line, not argparse's usage or a traceback.
-    port = os.environ.get("NODE_PORT", "").strip() or os.environ.get("AGENT_PORT", "").strip() or str(DEFAULT_PORT)
+    host, port = listen_address(os.environ)
+    parser.add_argument("--host", default=host)
+    # Checked in _serve, once logging is up: a bad NODE_PORT is one logged line, not argparse's usage or a traceback.
     parser.add_argument("--port", default=port)
     parser.add_argument("--threads", type=int, default=DEFAULT_THREADS, help="requests served at once")
     return parser.parse_args(argv)
@@ -412,7 +427,7 @@ def _port(value: str) -> int | None:
     return port if 1 <= port <= 65535 else None
 
 
-def _host_port(host: str, port: int) -> str:
+def host_port(host: str, port: int | str) -> str:
     """``host:port`` as a URL writes it: an IPv6 address in brackets (``[::]:9494``, not ``:::9494``)."""
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
@@ -476,7 +491,7 @@ def _serve(argv: list[str] | None) -> int:
     try:
         server = create_node_server(app, host=args.host, port=args.port, threads=args.threads)
     except OSError as exc:
-        logger.error("The node couldn't listen on {}: {}", _host_port(args.host, args.port), exc)
+        logger.error("The node couldn't listen on {}: {}", host_port(args.host, args.port), exc)
         state.close()
         return 1
     # waitress's loop runs in a thread of its own and the main thread waits for SIGTERM/SIGINT, so the stop below can
@@ -495,7 +510,7 @@ def _serve(argv: list[str] | None) -> int:
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
-    logger.info("Listening on http://{} ({} threads)", _host_port(args.host, args.port), args.threads)
+    logger.info("Listening on http://{} ({} threads)", host_port(args.host, args.port), args.threads)
     serving = threading.Thread(target=serve, name="node-server", daemon=True)
     serving.start()
     while not stopping and serving.is_alive():
