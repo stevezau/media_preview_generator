@@ -340,7 +340,6 @@
 .sm-qc-foot .btn { margin-left: 6px; }
 .sm-qc-start { display: inline-flex; align-items: center; gap: 6px; }
 .sm-qc-start .btn { white-space: nowrap; }
-.sm-qc-edit { padding: 12px; border-radius: var(--radius-ctl); background: var(--bs-body-bg); border: 1px solid var(--line); }
 
 /* Result step. */
 .sm-res { display: grid; gap: 14px; padding: 0; border: 0; background: none; }

@@ -167,7 +167,6 @@ html:has(.settings-page) { scroll-padding-top: 7.25rem; }
 .sr-title { display: inline-flex; align-items: center; gap: 0.375rem; font-size: 0.9375rem; font-weight: 600; color: var(--bs-body-color); margin: 0; }
 .sr-title small { color: var(--faint); }
 .sr-hint { max-width: 80ch; margin-top: 0.125rem; font-size: 0.8125rem; font-weight: 400; color: var(--muted); }
-.faint-note { color: var(--faint); }
 .sr-control { display: flex; align-items: center; justify-content: flex-end; gap: 0.625rem; min-width: 0; }
 .sr-control > .form-select, .sr-control > .form-control { width: 100%; max-width: 320px; }
 .sr-control .input-group { width: auto; max-width: 200px; flex-wrap: nowrap; }
@@ -211,7 +210,6 @@ html:has(.settings-page) { scroll-padding-top: 7.25rem; }
 .settings-page .info-icon:hover, .settings-page .info-icon:focus-visible { color: var(--bs-body-color); box-shadow: none; }
 .settings-page .info-icon:focus-visible { outline: 2px solid var(--accent); border-radius: 50%; }
 
-.chip-note { display: inline-flex; align-items: center; gap: 0.375rem; padding: 2px 8px; border-radius: 99px; background: var(--warn-soft); color: var(--warn); font-size: 0.75rem; font-weight: 600; line-height: 1.4; letter-spacing: normal; text-transform: none; }
 .hint-line { display: flex; gap: 0.5rem; align-items: flex-start; margin: 0.5rem 0; padding: 0.5rem 0.75rem; border-radius: var(--radius-ctl); background: var(--inset); color: var(--muted); font-size: 0.8125rem; }
 .hint-line > .bi, .hint-line > .spinner-border { margin-top: 0.1875rem; color: var(--faint); flex: none; }
 .hint-line.hint-bad { background: var(--bad-soft); color: var(--bs-body-color); }
