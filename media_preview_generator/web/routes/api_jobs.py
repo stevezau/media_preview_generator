@@ -23,6 +23,7 @@ from ..auth import (
     start_signed_in_session,
     validate_token,
 )
+from ..job_scope import resolve_job_server, set_library_scope
 from ..job_start import failed_unless_started
 from ..jobs import (
     PRIORITY_NORMAL,
@@ -89,82 +90,6 @@ def _requested_server(server_id: str | None) -> tuple[str | None, str | None, st
     if not labels:
         refuse(SERVER_NOT_FOUND)
     return labels["server_id"], labels["server_name"], labels["server_type"]
-
-
-def _infer_server_from_library_id(library_id: str) -> tuple[str | None, str | None, str | None]:
-    """Find the configured media server that owns ``library_id``.
-
-    Returns (server_id, server_name, server_type) or (None, None, None)
-    when the id matches no configured library OR when two or more
-    enabled servers share the same library id (Plex assigns library
-    ids sequentially per-server starting at "1", so multi-Plex installs
-    almost always have id collisions, and picking the first match would
-    scan the wrong server).
-
-    Used to attribute a job to its server when the caller sends only
-    library ids, so it must refuse rather than guess when it can't
-    disambiguate.
-
-    Disabled servers don't compete for the id — they're off-air and
-    can't satisfy a job either way.
-    """
-    if not library_id:
-        return None, None, None
-    needle = str(library_id)
-    try:
-        from ..settings_manager import get_settings_manager
-
-        raw = get_settings_manager().get("media_servers") or []
-    except Exception:
-        return None, None, None
-    if not isinstance(raw, list):
-        return None, None, None
-    matches: list[dict] = []
-    for entry in raw:
-        if not isinstance(entry, dict) or not entry.get("enabled", True):
-            continue
-        for lib in entry.get("libraries") or []:
-            if isinstance(lib, dict) and str(lib.get("id") or "") == needle:
-                matches.append(entry)
-                break  # one library match per server is enough
-    if len(matches) != 1:
-        # Zero matches → unknown id. Multiple → ambiguous (multi-Plex
-        # id collision); refuse to guess so the caller / UI is forced
-        # to pass server_id explicitly.
-        return None, None, None
-    entry = matches[0]
-    return (
-        entry.get("id"),
-        entry.get("name") or entry.get("id"),
-        (entry.get("type") or "").lower() or None,
-    )
-
-
-def _infer_server_from_library_ids(
-    library_ids: list[str],
-) -> tuple[str | None, str | None, str | None]:
-    """Infer a single-server scope from a list of selected library ids.
-
-    If every ``library_id`` in the list maps to the same configured
-    server, return that server's attribution tuple so the caller can
-    pin the dispatch. Returns ``(None, None, None)`` when the list is
-    empty, when any id is unknown, or when the ids span multiple
-    servers (mixed selection → unpinned peer-equal dispatch is the
-    correct fall-back behaviour).
-
-    Without this, picking several libraries of one Plex server would leave ``server_id`` unset, and the
-    multi-server dispatcher would publish every file to Emby and Jellyfin too.
-    """
-    if not library_ids:
-        return None, None, None
-    first = _infer_server_from_library_id(library_ids[0])
-    if not first[0]:
-        return None, None, None
-    for lid in library_ids[1:]:
-        sid, _, _ = _infer_server_from_library_id(lid)
-        if sid != first[0]:
-            return None, None, None
-    return first
 
 
 @api.route("/auth/status")
@@ -927,13 +852,10 @@ def _create_scan_job(
     server's own libraries.
     """
     priority = read_priority(data, PRIORITY_NORMAL)
-    server_id, server_name, server_type = _requested_server(requested_server_id)
-
-    # With no server_id but libraries from a single server, infer it so the Jobs row gets a server chip and
-    # publishing is scoped to that server (otherwise the multi-server fan-out also publishes to Emby/Jellyfin
-    # servers owning the same files). Library ids spanning several servers stay unpinned.
-    if not server_id and library_ids:
-        server_id, server_name, server_type = _infer_server_from_library_ids(library_ids)
+    if requested_server_id:
+        server_id, server_name, server_type = _requested_server(requested_server_id)
+    else:
+        server_id, server_name, server_type = resolve_job_server(None, library_ids)
 
     # Job.library_id is a display field — keep it for the single-library case
     # so the existing UI shows the ID, otherwise leave it None and let
@@ -960,16 +882,9 @@ def _create_scan_job(
     dropped = sorted(str(k) for k in raw_config if k not in _ALLOWED_OVERRIDES)
     if dropped:
         logger.warning("New job: ignored config key(s) a job can't set: {!r}", dropped)
-    if picks:
-        config_overrides["libraries"] = picks
-    elif library_ids:
-        config_overrides["selected_library_ids"] = library_ids
-    elif library_names:
-        config_overrides["selected_libraries"] = library_names
-    else:
-        for key in ("selected_libraries", "selected_library_ids"):
-            _text_list(config_overrides, key)
-        config_overrides.setdefault("selected_libraries", [])
+    for key in ("selected_libraries", "selected_library_ids"):
+        _text_list(config_overrides, key)
+    set_library_scope(config_overrides, picks=picks, library_ids=library_ids, library_names=library_names)
     if server_id:
         # Pin the dispatcher to this server only — handled in job_runner.
         config_overrides["server_id"] = server_id

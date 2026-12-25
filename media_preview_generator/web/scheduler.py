@@ -549,9 +549,9 @@ def _pin_server_for_libraries(
     """
     if server_id or not library_ids:
         return server_id
-    from .routes.api_jobs import _infer_server_from_library_ids
+    from .job_scope import infer_server_from_library_ids
 
-    inferred = _infer_server_from_library_ids(library_ids)[0]
+    inferred = infer_server_from_library_ids(library_ids)[0]
     if not inferred:
         logger.warning(
             "Schedule {}: libraries {} don't belong to exactly one enabled media server, so its {} job wasn't started. "
@@ -1196,9 +1196,9 @@ def _start_scheduled_previews_job(
     # still matches it.
     pinned_server_id = server_id
     if not pinned_server_id and library_ids and "libraries" not in cfg:
-        from .routes.api_jobs import _infer_server_from_library_ids
+        from .job_scope import infer_server_from_library_ids
 
-        pinned_server_id = _infer_server_from_library_ids(library_ids)[0]
+        pinned_server_id = infer_server_from_library_ids(library_ids)[0]
     if pinned_server_id:
         kwargs["server_id"] = pinned_server_id
 

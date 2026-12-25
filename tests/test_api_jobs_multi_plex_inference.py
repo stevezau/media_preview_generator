@@ -1,7 +1,7 @@
 """Regression: when two Plex servers in ``media_servers`` share the
 same library id (Plex assigns ids sequentially per-server starting at
 ``"1"`` — so collisions are the rule, not the exception), the inference
-function ``_infer_server_from_library_id`` must NOT silently pick the
+function ``infer_server_from_library_id`` must NOT silently pick the
 first server. It returned the first match pre-fix, which caused issue
 #244: the user pinned a scan to the 4K Plex's "4k Movies" (id=1) in the
 UI, the UI omitted ``server_id``, the backend's inference matched the
@@ -10,7 +10,7 @@ the wrong server.
 
 Two fix surfaces work together:
 
-1. **Inference (this test file).** ``_infer_server_from_library_id``
+1. **Inference (this test file).** ``infer_server_from_library_id``
    must return ``(None, None, None)`` when two or more enabled servers
    share the same library id — "ambiguous, refuse to guess" is the
    safe failure mode.
@@ -91,10 +91,10 @@ class TestInferServerFromLibraryIdAmbiguity:
         """Two Plex servers both have library id="1". Inference must
         return (None, None, None) — picking the first silently mis-
         routes the user's scan (issue #244)."""
-        from media_preview_generator.web.routes.api_jobs import _infer_server_from_library_id
+        from media_preview_generator.web.job_scope import infer_server_from_library_id
 
         with app.app_context():
-            sid, sname, stype = _infer_server_from_library_id("1")
+            sid, sname, stype = infer_server_from_library_id("1")
 
         assert sid is None, (
             f"ambiguous id must yield None, got server_id={sid!r}. First-match-wins is the regression from #244."
@@ -105,7 +105,7 @@ class TestInferServerFromLibraryIdAmbiguity:
     def test_unambiguous_library_id_still_resolves(self, app):
         """Control: single server, single library id — inference must
         still work for the canonical single-server case."""
-        from media_preview_generator.web.routes.api_jobs import _infer_server_from_library_id
+        from media_preview_generator.web.job_scope import infer_server_from_library_id
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().set(
@@ -122,7 +122,7 @@ class TestInferServerFromLibraryIdAmbiguity:
         )
 
         with app.app_context():
-            sid, _, _ = _infer_server_from_library_id("1")
+            sid, _, _ = infer_server_from_library_id("1")
 
         assert sid == "plex-only"
 
@@ -131,7 +131,7 @@ class TestInferServerFromLibraryIdAmbiguity:
         the inference makes no vendor distinction. A future "smart"
         change that adds type-based filtering inside the inference
         would regress this case without a test pinning it."""
-        from media_preview_generator.web.routes.api_jobs import _infer_server_from_library_id
+        from media_preview_generator.web.job_scope import infer_server_from_library_id
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().set(
@@ -153,7 +153,7 @@ class TestInferServerFromLibraryIdAmbiguity:
         )
 
         with app.app_context():
-            sid, _, _ = _infer_server_from_library_id("1")
+            sid, _, _ = infer_server_from_library_id("1")
 
         assert sid is None, "cross-vendor id collision must also refuse to guess"
 
@@ -161,7 +161,7 @@ class TestInferServerFromLibraryIdAmbiguity:
         """If only one of the matching servers is enabled, the
         inference can confidently pick that one. The disabled server
         is off-air and doesn't compete for the library id."""
-        from media_preview_generator.web.routes.api_jobs import _infer_server_from_library_id
+        from media_preview_generator.web.job_scope import infer_server_from_library_id
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().set(
@@ -183,7 +183,7 @@ class TestInferServerFromLibraryIdAmbiguity:
         )
 
         with app.app_context():
-            sid, _, _ = _infer_server_from_library_id("1")
+            sid, _, _ = infer_server_from_library_id("1")
 
         assert sid == "plex-b", "the only enabled match must win"
 
