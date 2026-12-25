@@ -674,7 +674,10 @@ document.addEventListener('DOMContentLoaded', function() {
             } else {
                 settingsManager.get().then(settings => {
                     if (sequence !== navigationSequence) return;
-                    document.getElementById('wizardPlexConfigFolder').value = settings.plex_config_folder || '/plex';
+                    const folderInput = document.getElementById('wizardPlexConfigFolder');
+                    folderInput.value = settings.plex_config_folder || '/plex';
+                    // Checked only now, so the answer is about the saved folder and not the placeholder.
+                    window.MPGShared.validateLocalPathInput(folderInput);
                     setupRenderPathMappingRows(settings.path_mappings || setupLegacyToPathMappings(settings));
                     setupRenderExcludePathRows(settings.exclude_paths || []);
                     document.getElementById('step3Next').disabled = false;
@@ -682,14 +685,6 @@ document.addEventListener('DOMContentLoaded', function() {
                     if (sequence !== navigationSequence) return;
                     showSetupResumeMessage("Couldn't load the saved Plex paths. Go back and try again before continuing.", true);
                 });
-            }
-            // Re-run validation against the prefilled Plex config folder so
-            // the user sees green/red feedback the moment they land on this
-            // step — without having to edit the value to nudge the input
-            // event.
-            const plexCfg = document.getElementById('wizardPlexConfigFolder');
-            if (plexCfg && plexCfg.value && window.MPGShared) {
-                window.MPGShared.validateLocalPathInput(plexCfg);
             }
         } else if (step === 4) {
             loadGpuInfo();
@@ -1369,7 +1364,6 @@ document.addEventListener('DOMContentLoaded', function() {
     const plexCfgInput = document.getElementById('wizardPlexConfigFolder');
     if (plexCfgInput && window.MPGShared) {
         plexCfgInput.addEventListener('input', window.MPGShared.debouncedValidatePath(plexCfgInput));
-        if (plexCfgInput.value) window.MPGShared.validateLocalPathInput(plexCfgInput);
     }
     const plexCfgBrowseBtn = document.getElementById('wizardPlexConfigFolderBrowseBtn');
     if (plexCfgBrowseBtn) {
