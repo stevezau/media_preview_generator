@@ -7,6 +7,7 @@ tools:
   - Grep
   - Glob
   - Bash(git diff *)
+  - Bash(gh pr diff *)
   - Bash(python scripts/check_prose.py*)
   - Bash(python scripts/generate_llms_full.py --check*)
 ---
@@ -16,6 +17,7 @@ tools:
 **Goal:** every word a user reads in the diff is accurate, needed, and follows `.claude/rules/writing.md`.
 
 **Input:** the base branch (`origin/dev`). Review `git diff <base>...HEAD`.
+Given a pull request number, review `gh pr diff <n>` instead.
 
 ## Check
 

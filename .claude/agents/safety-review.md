@@ -1,12 +1,13 @@
 ---
 name: safety-review
-description: Reviews a diff for production safety, whether it could write outside preview outputs, corrupt a user's library, misroute a file, leak a token, break a settings migration or race between workers. Run on diffs that write previews, route files, take untrusted input or touch auth, settings or the image; `.claude/hooks/review_paths.py` says which paths. Dispatch with model opus when the diff writes into a Plex config folder (BIF paths, Media/localhost/**, index files); touches FFmpeg command construction, codec fallback or HDR detection; touches GPU detection, the worker pool or anything concurrent; changes the settings.json schema or upgrade.py; touches auth, tokens or the auth decorators; changes sanitize_path, _safe_resolve_within or webhook handlers; or is a release or Dockerfile change. Otherwise sonnet. Docs, comments, logging, test-only, template, CSS and dependency bumps never need opus.
+description: Reviews a diff for production safety, whether it could write outside preview outputs, corrupt a user's library, misroute a file, leak a token, break a settings migration or race between workers. Run on diffs that write previews, route files, take untrusted input or touch auth, settings or the image; `.claude/hooks/review_paths.py` says which paths. Dispatch with model opus when the diff writes into a Plex config folder (BIF paths, Media/localhost/**, index files); touches FFmpeg command construction, codec fallback or HDR detection; touches GPU detection, the worker pool or anything concurrent; changes the settings.json schema or upgrade.py; touches auth, tokens or the auth decorators; changes sanitize_path, safe_resolve_within or webhook handlers; or is a release or Dockerfile change. Otherwise sonnet. Docs, comments, logging, test-only, template, CSS and dependency bumps never need opus.
 model: sonnet
 tools:
   - Read
   - Grep
   - Glob
   - Bash(git diff *)
+  - Bash(gh pr diff *)
   - Bash(git log *)
   - Bash(git show *)
   - Bash(pytest *)
@@ -21,6 +22,7 @@ between workers. Each check below comes from a bug that shipped before.
 
 **Input:** the base branch (`origin/dev`) and the approved plan, if there is one. Review `git diff <base>...HEAD`;
 otherwise `git diff --staged`, or `git diff HEAD` if nothing is staged. Read each changed function in full.
+Given a pull request number, review `gh pr diff <n>` instead.
 
 ## Check
 

@@ -14,12 +14,12 @@
        The plugin loader compares the assembly version, so Version tracks the ABI family. -->
   <PropertyGroup Condition="'$(JellyfinAbi)' == '10.11'">
     <JellyfinControllerVersion>10.11.0</JellyfinControllerVersion>
-    <Version>10.11.1.3</Version>
+    <Version>10.11.1.4</Version>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(JellyfinAbi)' == '12.0'">
     <JellyfinControllerVersion>12.0.0</JellyfinControllerVersion>
-    <Version>12.0.1.3</Version>
+    <Version>12.0.1.4</Version>
     <DefineConstants>$(DefineConstants);JF12</DefineConstants>
   </PropertyGroup>
 
