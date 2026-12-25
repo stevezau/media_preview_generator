@@ -321,17 +321,16 @@ def register(
     except Exception as exc:
         raise _webhook_error(account, exc, "read the existing Plex webhooks") from exc
 
-    # This server's every-server entries keep their address and take the new token.
+    # Every-server entries people added keep their address and take the new token. The one at the saved address is the
+    # app's own, so the new address replaces it.
     theirs = {base_url(other) for other in keep}
-    incoming = [
-        u
-        for u in incoming_entries(current, [target_base, previous])
-        if base_url(u) != target_base and base_url(u) not in theirs
-    ]
+    saved = base_url(previous)
+    every_server = [u for u in incoming_entries(current, [target_base, previous]) if base_url(u) not in theirs]
+    incoming = [u for u in every_server if base_url(u) not in {target_base, saved}]
     wanted = list(dict.fromkeys([target_with_auth, *(_with_token(u, auth_token) for u in incoming)]))
     # Stale: the same base URL with another (or no) token, for example after a secret change, and this server's
     # entries at its earlier address or a legacy path. All of them would fire next to the new one.
-    replaced = {*app_webhooks(current, [target_base, previous], keep=keep), *incoming}
+    replaced = {*app_webhooks(current, [target_base, previous], keep=keep), *every_server}
     stale = [u for u in current if u not in wanted and (base_url(u) == target_base or u in replaced)]
     if not stale and all(u in current for u in wanted):
         logger.debug("Plex webhook already registered: {}", target_base)
