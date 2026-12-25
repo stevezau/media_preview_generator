@@ -5,7 +5,6 @@ from urllib.parse import urlencode
 from flask import redirect, render_template, request, session, url_for
 from loguru import logger
 
-from ...config import MAX_CPU_THREADS
 from ...jobs import routing
 from ..auth import (
     is_authenticated,
@@ -92,7 +91,7 @@ def logout():
 @login_required
 def settings():
     """Settings page; its Routing rules section lists each rule in ``jobs.routing.RULES``."""
-    return render_template("settings.html", max_cpu_threads=MAX_CPU_THREADS, routing_rules=routing.RULES)
+    return render_template("settings.html", routing_rules=routing.RULES)
 
 
 @main.route("/logs")
@@ -219,4 +218,4 @@ def setup_wizard():
     if settings.is_setup_complete() and is_authenticated() and not request.args.get("rerun"):
         return redirect(url_for("main.index"))
 
-    return render_template("setup.html", max_cpu_threads=MAX_CPU_THREADS)
+    return render_template("setup.html")
