@@ -86,7 +86,7 @@ def limit_failed_sign_ins(per_client: str) -> Callable[[Callable], Callable]:
 
 
 # GPU detection cache (GPUs don't change at runtime).
-# Detection runs once on first access; call clear_gpu_cache() to force re-scan.
+# Detection runs once on first access; call rescan_gpu_cache() to force a re-scan.
 _gpu_cache: dict = {"result": None}
 _gpu_cache_lock = threading.Lock()
 # Held for a whole detection run so concurrent callers share one run instead of probing the same GPUs twice.
