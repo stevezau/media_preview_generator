@@ -6,6 +6,7 @@ import pytest
 import requests
 from loguru import logger
 
+from media_preview_generator import plex_client
 from media_preview_generator.servers import jellyfin_auth
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.connection_messages import (
@@ -84,3 +85,15 @@ def test_quick_connect_returns_no_password(answer):
 
     assert "hunter2" not in repr(result)
     assert "admin:hun" not in repr(result)
+
+
+@pytest.mark.real_plex_server
+def test_a_failed_plex_connection_raises_without_the_saved_password():
+    config = MagicMock(plex_url="http://admin:hunter2@plex:32400", plex_token="t", plex_verify_ssl=True)
+    config.plex_timeout = 5
+    with patch("plexapi.server.PlexServer", side_effect=requests.ConnectionError(f"refused for {URL}")):
+        with pytest.raises(ConnectionError) as raised:
+            plex_client.plex_server(config)
+
+    assert "hunter2" not in str(raised.value)
+    assert "plex:32400" in str(raised.value)
