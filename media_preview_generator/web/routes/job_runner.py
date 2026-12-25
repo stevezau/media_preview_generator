@@ -26,6 +26,7 @@ from ...results_versions.registry import REDO_MARKER, redo_scope
 from ...results_versions.state import read_state
 from ...scan_filters import FILTER_CONFIG_KEYS
 from ...shutdown import is_shutting_down
+from ...utils import parse_utc
 from ..job_gate import format_wait_message, release_slot
 from ..jobs import (
     JobLogSink,
@@ -963,13 +964,9 @@ def _preview_retry_deadline(config: dict, now: datetime) -> datetime:
     Returns:
         The retry deadline as an aware UTC datetime.
     """
-    raw = config.get("scheduled_at")
-    try:
-        due = datetime.fromisoformat(raw) if raw else None
-    except (TypeError, ValueError):
-        due = None
+    due = parse_utc(config.get("scheduled_at"))
     if due is not None:
-        return due.replace(tzinfo=UTC) if due.tzinfo is None else due.astimezone(UTC)
+        return due
     return now + timedelta(seconds=max(1, int(config.get("retry_delay", 30))))
 
 
@@ -2397,11 +2394,8 @@ def _previews_since_epoch() -> float | None:
     entry = read_state().get("previews")
     if entry is None:
         return None
-    try:
-        since = datetime.fromisoformat(entry.since)
-    except ValueError:
-        return None
-    return (since if since.tzinfo else since.replace(tzinfo=UTC)).timestamp()
+    since = parse_utc(entry.since)
+    return None if since is None else since.timestamp()
 
 
 def _recently_added_since(job, lookback_hours) -> datetime | None:
@@ -2421,12 +2415,7 @@ def _recently_added_since(job, lookback_hours) -> datetime | None:
         hours = float(lookback_hours)
     except (TypeError, ValueError):
         return None
-    try:
-        created = datetime.fromisoformat(str(job.created_at).replace("Z", "+00:00"))
-        if created.tzinfo is None:
-            created = created.replace(tzinfo=UTC)
-    except (AttributeError, TypeError, ValueError):
-        created = datetime.now(UTC)
+    created = parse_utc(job.created_at) or datetime.now(UTC)
     return created - timedelta(hours=hours)
 
 

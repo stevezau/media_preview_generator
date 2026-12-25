@@ -23,7 +23,7 @@ from loguru import logger
 
 from ..processing.retry_queue import retry_policy
 from ..shutdown import is_shutting_down
-from ..utils import sanitize_path
+from ..utils import parse_utc, sanitize_path
 from .auth import api_token_required, tokens_match, validate_token
 from .job_start import fail_unstarted_job
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
@@ -1180,9 +1180,9 @@ def ensure_pending_webhook(job_id: str) -> bool:
                 )
             return True
         try:
-            deadline = datetime.fromisoformat(job.config["webhook_fire_at"])
-            if deadline.tzinfo is None:
-                deadline = deadline.replace(tzinfo=UTC)
+            deadline = parse_utc(job.config["webhook_fire_at"])
+            if deadline is None:
+                raise ValueError("unreadable webhook_fire_at")
             fire_at = deadline.timestamp()
             opened_at = float(job.config.get("webhook_batch_opened_at", fire_at))
             max_wait = float(job.config.get("webhook_batch_max_wait", _WEBHOOK_BATCH_MAX_WAIT_SECONDS))

@@ -31,6 +31,7 @@ from ..job_kinds import (
 )
 from ..nodes.protocol import APP_INSTANCE_HEADER
 from ..shutdown import on_shutdown
+from ..utils import parse_utc
 from .auth import log_token_on_startup, validate_proxy_auth_config
 from .jobs import Job, JobStatus, get_job_manager
 from .scheduler import get_schedule_manager
@@ -282,13 +283,7 @@ _MAX_CHAIN_AGE_FOR_RESUME = timedelta(hours=24)
 
 def _chain_started_at(chain: Job, default: datetime) -> datetime:
     """When a retry chain began, or ``default`` when its saved time is missing or unreadable."""
-    try:
-        started = datetime.fromisoformat(
-            (chain.config.get("retry_started_at") or chain.created_at).replace("Z", "+00:00")
-        )
-    except (ValueError, AttributeError):
-        return default
-    return started if started.tzinfo else started.replace(tzinfo=UTC)
+    return parse_utc(chain.config.get("retry_started_at") or chain.created_at) or default
 
 
 def _resume_interrupted_retry_chains_on_startup() -> None:

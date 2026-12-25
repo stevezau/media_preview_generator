@@ -28,7 +28,7 @@ from loguru import logger
 from ..job_kinds import JOB_KIND_PREVIEWS, JOB_KIND_VOICE, LEDGER_KINDS, parse_job_kind
 from ..shutdown import is_shutting_down
 from ..sqlite_maintenance import ensure_incremental_autovacuum, reclaim_space
-from ..utils import redact_secrets
+from ..utils import parse_utc, redact_secrets
 from .job_gate import format_wait_message
 
 # This module's clock, so a test can freeze it without freezing every other thread's.
@@ -170,7 +170,7 @@ def chain_waiting_progress(job: "Job") -> dict | None:
     label = f"Waiting for {attempt}"
     eta = job.progress.retry_eta
     if eta:
-        due = _parse_utc(eta)
+        due = parse_utc(eta)
         remaining = int((due - datetime.now(UTC)).total_seconds()) if due else 0
         if remaining > 0:
             label += f" · starts in {_short_duration(remaining)}"
@@ -207,17 +207,6 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _parse_utc(raw: object) -> datetime | None:
-    """An ISO-8601 time from a job's config as UTC, or None when it is missing or can't be read."""
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        when = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return when if when.tzinfo is not None else when.replace(tzinfo=UTC)
-
-
 def _due_time(config: dict | None) -> datetime | None:
     """The moment a job that hasn't started could first run: its due time (``retry_not_before`` of an Intro & Credits
     job queued to wait, ``scheduled_at`` of a preview retry).
@@ -226,7 +215,7 @@ def _due_time(config: dict | None) -> datetime | None:
         That time (UTC), or None when the job has none that can be read.
     """
     cfg = config or {}
-    times = [when for key in ("retry_not_before", "scheduled_at") if (when := _parse_utc(cfg.get(key)))]
+    times = [when for key in ("retry_not_before", "scheduled_at") if (when := parse_utc(cfg.get(key)))]
     return max(times, default=None)
 
 
@@ -1408,7 +1397,7 @@ class JobManager:
         """When the previous run last wrote its liveness file, or None if it is missing or unreadable."""
         try:
             with open(self._liveness_path(), encoding="utf-8") as fh:
-                return _parse_utc(fh.read().strip())
+                return parse_utc(fh.read().strip())
         except (OSError, ValueError):
             return None
 
@@ -1434,7 +1423,7 @@ class JobManager:
         """Remember the newest creation, start, heartbeat or finish a saved job shows."""
         config = job.config or {}
         for raw in (job.created_at, job.started_at, config.get(LAST_ACTIVE_AT), job.completed_at):
-            when = _parse_utc(raw)
+            when = parse_utc(raw)
             if when is not None and (self._newest_saved_activity is None or when > self._newest_saved_activity):
                 self._newest_saved_activity = when
 
@@ -1479,7 +1468,7 @@ class JobManager:
             job = self._jobs.get(job_id)
             if job is None or job.status != JobStatus.RUNNING:
                 continue
-            last = _parse_utc(job.config.get(LAST_ACTIVE_AT))
+            last = parse_utc(job.config.get(LAST_ACTIVE_AT))
             if last is not None and 0 <= (now - last).total_seconds() < ACTIVITY_HEARTBEAT_S:
                 continue
             job.config[LAST_ACTIVE_AT] = now.isoformat()
@@ -1650,29 +1639,26 @@ class JobManager:
             # Check age — skip stale jobs.  Use started_at (when
             # available) so long-running jobs aren't wrongly considered
             # "too old" based on their creation timestamp.
-            try:
-                ref_str = job.started_at or job.created_at
-                ref_time = datetime.fromisoformat(ref_str.replace("Z", "+00:00"))
-                if ref_time.tzinfo is None:
-                    ref_time = ref_time.replace(tzinfo=UTC)
-                if not job.started_at:
-                    # A job that never started is only as old as the moment it could first run: its due time (a
-                    # TheIntroDB recheck waits for the next UTC day) or its preview job's end (a follow-up waits for
-                    # that first).
-                    ref_time = max(ref_time, _due_time(job.config) or ref_time, self._followed_job_end(job) or ref_time)
-                # A job waiting for a gate slot is as old as the last time it was seen waiting (the runners refresh it
-                # while they wait), so a job queued behind a long scan is aged by the downtime only.
-                ref_time = max(ref_time, _parse_utc((job.config or {}).get(SLOT_WAIT_SINCE)) or ref_time)
-                activity = _parse_utc((job.config or {}).get(LAST_ACTIVE_AT))
-                if activity is not None and activity <= _now():
-                    ref_time = max(ref_time, activity)
-                held = processing_paused or bool(job_pause_reasons(job))
-                if ref_time < cutoff and not held and not (job.config or {}).get("resource_wait"):
-                    logger.debug("Skipping revive of job {}: too old (ref={})", job.id[:8], ref_str)
-                    not_revived.append(job)
-                    continue
-            except (ValueError, AttributeError):
+            ref_str = job.started_at or job.created_at
+            ref_time = parse_utc(ref_str)
+            if ref_time is None:
                 # Can't parse date — skip to be safe
+                not_revived.append(job)
+                continue
+            if not job.started_at:
+                # A job that never started is only as old as the moment it could first run: its due time (a
+                # TheIntroDB recheck waits for the next UTC day) or its preview job's end (a follow-up waits for
+                # that first).
+                ref_time = max(ref_time, _due_time(job.config) or ref_time, self._followed_job_end(job) or ref_time)
+            # A job waiting for a gate slot is as old as the last time it was seen waiting (the runners refresh it
+            # while they wait), so a job queued behind a long scan is aged by the downtime only.
+            ref_time = max(ref_time, parse_utc((job.config or {}).get(SLOT_WAIT_SINCE)) or ref_time)
+            activity = parse_utc((job.config or {}).get(LAST_ACTIVE_AT))
+            if activity is not None and activity <= _now():
+                ref_time = max(ref_time, activity)
+            held = processing_paused or bool(job_pause_reasons(job))
+            if ref_time < cutoff and not held and not (job.config or {}).get("resource_wait"):
+                logger.debug("Skipping revive of job {}: too old (ref={})", job.id[:8], ref_str)
                 not_revived.append(job)
                 continue
 
@@ -1701,7 +1687,7 @@ class JobManager:
         """When the preview job a follow-up belongs to (``follows_job_id``) finished, or None when it hasn't or is gone."""
         followed_id = (job.config or {}).get("follows_job_id")
         followed = self._jobs.get(followed_id) if isinstance(followed_id, str) else None
-        return _parse_utc(followed.completed_at) if followed is not None else None
+        return parse_utc(followed.completed_at) if followed is not None else None
 
     def _revive_interrupted(self, job: Job) -> None:
         """Restore one interrupted job to PENDING in place (same ID, same ``created_at``); the caller persists it."""
@@ -1740,7 +1726,7 @@ class JobManager:
         if job is None:
             return
         now = _now()
-        last = _parse_utc((job.config or {}).get(SLOT_WAIT_SINCE))
+        last = parse_utc((job.config or {}).get(SLOT_WAIT_SINCE))
         if last is not None and 0 <= (now - last).total_seconds() < SLOT_WAIT_HEARTBEAT_S:
             return
         self.merge_job_config(job_id, {SLOT_WAIT_SINCE: now.isoformat()})

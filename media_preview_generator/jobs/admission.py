@@ -7,21 +7,15 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from ..job_kinds import JOB_KIND_PREVIEWS
+from ..utils import parse_utc
 
 if TYPE_CHECKING:
     from ..web.jobs import Job, JobManager
 
 
 def _future(raw: object) -> bool:
-    try:
-        due = datetime.fromisoformat(raw) if isinstance(raw, str) else None
-    except ValueError:
-        return False
-    if due is None:
-        return False
-    if due.tzinfo is None:
-        due = due.replace(tzinfo=UTC)
-    return due > datetime.now(UTC)
+    due = parse_utc(raw)
+    return due is not None and due > datetime.now(UTC)
 
 
 def _policy(manager: JobManager, job_id: str, preflight_complete: bool) -> tuple[int, bool] | None:

@@ -9,7 +9,6 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Sequence
-from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, TypedDict
 
@@ -30,7 +29,7 @@ from ..results_versions.registry import REDO_MARKER
 from ..scan_filters import ScanFilters, pick_filter_config
 from ..servers.base import ServerConfig
 from ..shutdown import is_shutting_down
-from ..utils import redact_secrets, redacted_traceback
+from ..utils import parse_utc, redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import (
     PAUSED_BY_SCHEDULE,
@@ -635,10 +634,7 @@ def wait_for_retry_time(
         False if the job was cancelled while waiting.
     """
     raw = cfg.get("retry_not_before")
-    try:
-        due = datetime.fromisoformat(raw) if raw else None
-    except (TypeError, ValueError):
-        due = None
+    due = parse_utc(raw)
     if due is None or _utcnow() >= due:
         return True
     get_job_gate().defer_preflight(job_id)
