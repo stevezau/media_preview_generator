@@ -12,13 +12,14 @@ import time
 from collections.abc import Callable
 from typing import NoReturn
 
-from flask import Response, abort, current_app, g, jsonify, make_response, request
+from flask import Response, abort, current_app, g, jsonify, make_response, render_template, request
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from loguru import logger
 
 from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError, no_answer_wait_s
 from ...utils import redact_secrets, redacted_traceback
+from ..auth import held_back_response, note_wrong_token, token_wait_s
 from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_LABELS
 
 # One wording per failure, reused by every route that can hit it.
@@ -46,24 +47,15 @@ limiter = Limiter(
     storage_uri=os.environ.get("RATELIMIT_STORAGE_URL", "memory://"),
 )
 
-# Wrong tokens a minute from one network connection address, over both sign-in routes. A client is stopped by its own
-# limit first (5 on the page, 10 on the API), so this is four of them: one can't lock out the rest behind their proxy.
-_FAILED_SIGN_INS_PER_PEER = "60 per minute"
-
-
-def _connection_peer() -> str:
-    """The address that opened the connection. A client can't change it, as it can the ``X-Forwarded-For`` header."""
-    before_proxy_headers = request.environ.get("werkzeug.proxy_fix.orig") or {}
-    return before_proxy_headers.get("REMOTE_ADDR") or get_remote_address()
-
 
 def _sign_in_failed(_response: Response) -> bool:
     return bool(g.get("sign_in_failed"))
 
 
 def note_failed_sign_in() -> None:
-    """Count this request against the limits of :func:`limit_failed_sign_ins`."""
+    """Count this request's wrong token, for :func:`limit_failed_sign_ins` and for every other way in."""
     g.sign_in_failed = True
+    note_wrong_token()
 
 
 def limit_failed_sign_ins(per_client: str) -> Callable[[Callable], Callable]:
@@ -76,14 +68,20 @@ def limit_failed_sign_ins(per_client: str) -> Callable[[Callable], Callable]:
         A decorator for the route, which reports each wrong token with :func:`note_failed_sign_in`.
     """
     client_limit = limiter.limit(per_client, methods=["POST"], deduct_when=_sign_in_failed)
-    peer_limit = limiter.shared_limit(
-        _FAILED_SIGN_INS_PER_PEER,
-        scope="failed-sign-ins",
-        key_func=_connection_peer,
-        methods=["POST"],
-        deduct_when=_sign_in_failed,
-    )
-    return lambda view: client_limit(peer_limit(view))
+
+    def decorate(view: Callable) -> Callable:
+        @functools.wraps(view)
+        def guarded(*args, **kwargs):
+            wait_s = token_wait_s() if request.method == "POST" else 0
+            if not wait_s:
+                return view(*args, **kwargs)
+            if request.endpoint == "main.login":
+                return render_template("login.html", rate_limited=True), 429, {"Retry-After": str(wait_s)}
+            return held_back_response(wait_s)
+
+        return client_limit(guarded)
+
+    return decorate
 
 
 # GPU detection cache (GPUs don't change at runtime).

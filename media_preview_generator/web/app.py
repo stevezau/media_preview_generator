@@ -622,7 +622,7 @@ def _install_csrf_protection(app: Flask) -> None:
     Args:
         app: The app.
     """
-    from .auth import _check_token_headers, is_authenticated, is_cross_site_request
+    from .auth import _check_token_headers, is_authenticated, is_cross_site_request, token_refusal
 
     @app.before_request
     def _require_csrf_for_browser_requests():
@@ -654,7 +654,7 @@ def _install_csrf_protection(app: Flask) -> None:
         ).startswith("Bearer ")
         if sent_api_token:
             # A script with a wrong token: the same answer the route's own auth check gives.
-            return jsonify({"error": "Authentication required"}), 401
+            return token_refusal()
         if request.endpoint == "main.login":
             return render_template("login.html", page_expired=True), 400
         if request.endpoint == "main.logout":

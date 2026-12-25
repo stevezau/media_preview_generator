@@ -629,9 +629,9 @@ curl -H "X-Auth-Token: YOUR_TOKEN" http://localhost:8080/api/jobs
 ```
 
 With a proxy that has its own sign-in, set `AUTH_METHOD=proxy` so people who come through the proxy skip the token page. See
-[Reverse proxy sign-in](reference.md#reverse-proxy-sign-in-auth_methodproxy). Sign-in attempts and API calls are rate limited.
-[Authentication](reference.md#authentication) and [Rate limiting](reference.md#rate-limiting) in the reference have the
-details.
+[Reverse proxy sign-in](reference.md#reverse-proxy-sign-in-auth_methodproxy). Too many wrong access tokens from one
+address make it wait a few seconds. [Authentication](reference.md#authentication) and
+[Rate limiting](reference.md#rate-limiting) in the reference have the details.
 
 ---
 ## Nodes<a id="remote-nodes"></a>

@@ -24,7 +24,14 @@ from loguru import logger
 from ..processing.retry_queue import retry_policy
 from ..shutdown import is_shutting_down
 from ..utils import sanitize_path
-from .auth import api_token_required, tokens_match, validate_token
+from .auth import (
+    api_token_required,
+    held_back_response,
+    note_wrong_token,
+    token_wait_s,
+    tokens_match,
+    validate_token,
+)
 from .job_start import fail_unstarted_job
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
 from .settings_manager import ServerLabels, get_settings_manager, saved_server_labels
@@ -206,6 +213,11 @@ def _authenticate_webhook(f):
             record_server_contact(kwargs.get("server_id"), "rejected", "no webhook secret was sent")
             return jsonify({"error": "Authentication required"}), 401
 
+        wait_s = token_wait_s()
+        if wait_s:
+            record_server_contact(kwargs.get("server_id"), "rejected", "too many wrong webhook secrets, try again")
+            return held_back_response(wait_s)
+
         settings = get_settings_manager()
         webhook_secret = settings.get("webhook_secret", "")
 
@@ -219,6 +231,7 @@ def _authenticate_webhook(f):
             if validate_token(token):
                 return f(*args, **kwargs)
 
+        note_wrong_token()
         logger.warning(
             "Webhook from {} rejected: token did not match (URL={}, supplied via {}). "
             "Other webhooks with the correct secret are still being accepted. "

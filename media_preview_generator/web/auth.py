@@ -10,10 +10,11 @@ import threading
 from functools import wraps
 from typing import Any, NamedTuple
 
-from flask import jsonify, redirect, request, session, url_for
+from flask import Response, current_app, jsonify, redirect, request, session, url_for
 from loguru import logger
 
 from ..utils import atomic_json_save, backup_file
+from ..wrong_key_limit import WrongKeyLimit
 
 # Default config directory
 CONFIG_DIR = os.environ.get("CONFIG_DIR", "/config")
@@ -31,6 +32,17 @@ MIN_TOKEN_LENGTH = 8
 DEFAULT_PROXY_SECRET_HEADER = "X-MPG-Proxy-Secret"
 DEFAULT_PROXY_USER_HEADER = "Remote-User"
 MIN_PROXY_SECRET_LENGTH = 32
+
+# Wrong access tokens and webhook secrets are counted by client address. ProxyFix takes that from X-Forwarded-For,
+# which the client writes itself when the port is reached directly, so the address that opened the connection has a
+# looser count too: 60 a minute, so one client can't hold back everyone else behind the same proxy.
+WRONG_TOKENS_EXTENSION = "mpg_wrong_tokens"
+_PEER_BURST = 60
+_PEER_REFILL_S = 1.0
+_HELD_BACK = (
+    "Too many wrong access tokens or webhook secrets came from {}, so this app asks everything there to wait, even "
+    "with the right one. Something there has an old one: give it the right one, or stop it."
+)
 
 
 class ProxyAuthConfigError(RuntimeError):
@@ -499,13 +511,78 @@ def login_required(f):
     return decorated_function
 
 
+def _connection_peer() -> str:
+    """The address that opened the connection. A client can't change it, as it can the ``X-Forwarded-For`` header."""
+    before_proxy_headers = request.environ.get("werkzeug.proxy_fix.orig") or {}
+    return before_proxy_headers.get("REMOTE_ADDR") or request.remote_addr or ""
+
+
+def _wrong_token_limits() -> tuple[tuple[WrongKeyLimit, str], ...]:
+    """This app's two counts of wrong tokens, each with the address this request is counted by."""
+    by_client, by_peer = current_app.extensions.setdefault(
+        WRONG_TOKENS_EXTENSION,
+        (
+            WrongKeyLimit(held_back=_HELD_BACK),
+            WrongKeyLimit(held_back=_HELD_BACK, burst=_PEER_BURST, refill_s=_PEER_REFILL_S),
+        ),
+    )
+    return (by_client, request.remote_addr or ""), (by_peer, _connection_peer())
+
+
+def token_wait_s() -> int:
+    """Whole seconds before a token from this request's address is compared again; 0 when it is compared now.
+
+    A signed-in browser is never held back.
+    """
+    if is_authenticated():
+        return 0
+    return max(limit.blocked_for(address) for limit, address in _wrong_token_limits())
+
+
+def note_wrong_token() -> None:
+    """Count one refused access token or webhook secret. Call once for a request refused as a whole."""
+    if is_authenticated():
+        return
+    for limit, address in _wrong_token_limits():
+        limit.note_wrong(address)
+
+
+def held_back_response(wait_s: int) -> tuple[Response, int, dict[str, str]]:
+    """The 429 for a request from an address that has to wait ``wait_s`` seconds."""
+    message = f"Too many wrong access tokens came from this address. Try again in {wait_s} seconds."
+    return jsonify({"error": message}), 429, {"Retry-After": str(wait_s)}
+
+
+def _sent_token_header() -> bool:
+    auth_header = request.headers.get("Authorization", "")
+    bearer = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
+    return bool(bearer or request.headers.get("X-Auth-Token", "").strip())
+
+
+def token_refusal() -> tuple[Response, int] | tuple[Response, int, dict[str, str]]:
+    """The answer to a request that isn't signed in and whose token header, if it has one, wasn't accepted.
+
+    401, and a wrong token counts against its address; 429 while that address has to wait.
+    """
+    if _sent_token_header():
+        wait_s = token_wait_s()
+        if wait_s:
+            return held_back_response(wait_s)
+        note_wrong_token()
+    return jsonify({"error": "Authentication required"}), 401
+
+
 def _check_token_headers() -> bool:
     """Validate Authorization Bearer or X-Auth-Token headers against the app token.
 
     Returns:
-        True if a valid token was found in the request headers.
+        True if a valid token was found in the request headers. Always False while the address has to wait
+        (:func:`token_wait_s`), so the answer can't tell a right token from a wrong one.
 
     """
+    if token_wait_s():
+        return False
+
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
         token = auth_header[7:].strip()
@@ -533,7 +610,7 @@ def api_token_required(f):
         if _check_token_headers():
             return f(*args, **kwargs)
 
-        return jsonify({"error": "Authentication required"}), 401
+        return token_refusal()
 
     return decorated_function
 
@@ -561,7 +638,7 @@ def setup_or_auth_required(f):
         if _check_token_headers():
             return f(*args, **kwargs)
 
-        return jsonify({"error": "Authentication required"}), 401
+        return token_refusal()
 
     return decorated_function
 

@@ -26,6 +26,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from media_preview_generator import wrong_key_limit
 from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.publishers import plex_db, plex_remote
 from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError, Shown
@@ -242,12 +243,10 @@ class TestTheGuards:
         assert "/v1/ping" in {rule.rule for rule in app.url_map.iter_rules()}
 
     def test_an_address_that_sent_too_many_wrong_keys_is_asked_to_wait_even_with_the_right_one(self, agent):
-        from media_preview_generator.nodes.server import identity
-
         wrong = {"Authorization": "Bearer nope", plex_remote.PROTOCOL_HEADER: "1"}
         right = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: "1"}
         guesser = {"REMOTE_ADDR": "10.0.0.66"}
-        for _ in range(identity.WRONG_KEY_BURST):
+        for _ in range(wrong_key_limit.WRONG_KEY_BURST):
             assert agent.get("/v1/ping", headers=wrong, environ_base=guesser).status_code == 401
         waited = agent.get("/v1/ping", headers=right, environ_base=guesser)
         assert waited.status_code == 429 and waited.headers["Retry-After"].isdigit()

@@ -14,7 +14,7 @@ from datetime import datetime
 import pytest
 
 import media_preview_generator.nodes.server as server_package
-from media_preview_generator import __version__
+from media_preview_generator import __version__, wrong_key_limit
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.server import app as node_app
 
@@ -127,12 +127,10 @@ class TestAuth:
         assert make_app().test_client().delete("/v1/tasks/x").status_code == 401
 
     def test_an_address_that_sent_too_many_wrong_keys_is_asked_to_wait_even_with_the_right_one(self, make_app):
-        from media_preview_generator.nodes.server import identity
-
         client = make_app().test_client()
         guesser, app_address = {"REMOTE_ADDR": "10.0.0.66"}, {"REMOTE_ADDR": "10.0.0.5"}
         wrong = {"Authorization": "Bearer wrong", protocol.PROTOCOL_HEADER: "1"}
-        for _ in range(identity.WRONG_KEY_BURST):
+        for _ in range(wrong_key_limit.WRONG_KEY_BURST):
             assert client.get("/v1/info", headers=wrong, environ_base=guesser).status_code == 401
 
         # Its key isn't compared any more, so the right one can't be told from a wrong one; but an app with the right
@@ -141,7 +139,7 @@ class TestAuth:
             response = client.get("/v1/info", headers=headers, environ_base=guesser)
             assert response.status_code == 429
             assert response.get_json()["error"] == {"kind": protocol.KIND_RATE_LIMITED}
-            assert 1 <= int(response.headers["Retry-After"]) <= identity.WRONG_KEY_REFILL_S + 1
+            assert 1 <= int(response.headers["Retry-After"]) <= wrong_key_limit.WRONG_KEY_REFILL_S + 1
         # ...while the app, at another address, is answered as always.
         assert client.get("/v1/info", headers=HEADERS, environ_base=app_address).status_code == 200
 

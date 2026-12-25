@@ -2288,6 +2288,10 @@ Only these endpoints are limited, per client address:
 
 Dashboard polling endpoints have no limit. A request over the limit gets `429`.
 
+Wrong access tokens and webhook secrets are also counted together, whether they arrive at sign-in, in a header or at a
+webhook. After 20 from one address, that address gets `429` with `Retry-After` for a few seconds, even with the right
+token. It can then try one every 3 seconds. Signed-in browsers are never held back.
+
 ---
 
 [Back to Docs](README.md) | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)

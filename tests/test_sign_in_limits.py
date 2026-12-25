@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from media_preview_generator.web import auth
+
 SHARED_FLASK_APP = "signed_in"
 TOKEN = "test-token-12345678"
 
@@ -42,8 +44,9 @@ def test_a_client_over_its_limit_leaves_the_others_alone(client, route):
     assert _attempt(client, route, TOKEN, "203.0.113.2") == signed_in
 
 
-def test_a_new_forwarded_address_per_guess_still_runs_out(client):
+def test_a_new_forwarded_address_per_guess_still_runs_out(client, monkeypatch):
     """The header is the client's to write, so 60 wrong tokens on one connection address end it on both routes."""
+    monkeypatch.setattr(auth, "_PEER_REFILL_S", 3600.0)  # no refill while the test runs
     for attempt in range(60):
         route = "page" if attempt % 2 else "api"
         assert _attempt(client, route, "wrong", f"203.0.113.{attempt}") == ROUTES[route][3], attempt
@@ -59,3 +62,69 @@ def test_another_connection_address_has_its_own_allowance(client):
     response = client.post(url, json={"token": TOKEN}, environ_base={"REMOTE_ADDR": "192.0.2.7"})
 
     assert response.status_code == 200
+
+
+def _api_get(client, token: str, header: str = "X-Auth-Token"):
+    value = f"Bearer {token}" if header == "Authorization" else token
+    return client.get("/api/jobs", headers={header: value})
+
+
+def _webhook(client, token: str, how: str = "header"):
+    kwargs = {"headers": {"X-Auth-Token": token}} if how == "header" else {"query_string": {"token": token}}
+    return client.post("/api/webhooks/radarr", json={"eventType": "Test"}, **kwargs)
+
+
+GUESSES = {
+    "bearer": lambda client, token: _api_get(client, token, "Authorization"),
+    "x-auth-token": _api_get,
+    "refused-csrf": lambda client, token: client.post("/api/jobs/clear", headers={"X-Auth-Token": token}),
+    "webhook-header": _webhook,
+    "webhook-query": lambda client, token: _webhook(client, token, "query"),
+}
+
+
+@pytest.mark.parametrize("way", GUESSES)
+def test_wrong_tokens_in_requests_hold_the_address_back(client, way):
+    guess = GUESSES[way]
+
+    assert [guess(client, "wrong-token-value").status_code for _ in range(20)] == [401] * 20
+    held = guess(client, TOKEN)
+
+    assert held.status_code == 429, "the right token must not show through"
+    assert 1 <= int(held.headers["Retry-After"]) <= 3
+
+
+def test_wrong_tokens_of_every_kind_share_one_count(client):
+    for way in list(GUESSES) * 4:
+        assert GUESSES[way](client, "wrong-token-value").status_code == 401, way
+
+    assert _attempt(client, "api", TOKEN) == 429
+    assert _attempt(client, "page", TOKEN) == 429
+    assert _api_get(client, TOKEN).status_code == 429
+
+
+def test_requests_without_a_token_and_with_a_right_one_are_not_counted(client):
+    for _ in range(30):
+        assert client.get("/api/jobs").status_code == 401
+        assert _api_get(client, TOKEN).status_code == 200
+
+
+def test_a_right_webhook_secret_is_not_counted(client):
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().set("webhook_secret", "the-webhook-secret-123")
+
+    # Sent in X-Auth-Token, so the CSRF check first compares it with the access token.
+    assert {_webhook(client, "the-webhook-secret-123").status_code for _ in range(30)} == {200}
+    assert _api_get(client, TOKEN).status_code == 200
+
+
+def test_a_signed_in_browser_is_never_held_back(client, shared_flask_app):
+    assert _attempt(client, "api", TOKEN) == 200
+    stranger = shared_flask_app.test_client()
+    for _ in range(20):
+        _api_get(stranger, "wrong-token-value")
+    assert _api_get(stranger, TOKEN).status_code == 429
+
+    assert _api_get(client, "wrong-token-value").status_code == 200
+    assert client.get("/api/jobs").status_code == 200

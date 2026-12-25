@@ -12,6 +12,7 @@ import textwrap
 import pytest
 from loguru import logger
 
+from media_preview_generator import wrong_key_limit
 from media_preview_generator.nodes.server import identity, nodelog
 
 pytestmark = pytest.mark.usefixtures("clean_node_env")
@@ -363,8 +364,8 @@ class TestCallerKey:
         ids=["ipv4", "ipv6", "ipv6-long-form", "ula", "link-local", "ipv4-mapped", "loopback", "empty", "not-ip"],
     )
     def test_each_address_is_a_caller_and_an_ipv6_ones_64_is_counted_too(self, address, key, network):
-        assert identity.caller_key(address) == key
-        assert identity.caller_network(address) == network
+        assert wrong_key_limit.caller_key(address) == key
+        assert wrong_key_limit.caller_network(address) == network
 
 
 class TestWrongKeyLimit:
@@ -425,7 +426,7 @@ class TestWrongKeyLimit:
         lines: list[str] = []
         sink = identity.logger.add(lambda message: lines.append(str(message)), level="WARNING")
         try:
-            for n in range(3 * identity.WRONG_KEY_NETWORK_FACTOR):
+            for n in range(3 * wrong_key_limit.WRONG_KEY_NETWORK_FACTOR):
                 assert limit.blocked_for("2001:db8:1:2:ffff::9") == 0
                 limit.note_wrong(f"2001:db8:1:2::{n + 1:x}")
         finally:
@@ -439,7 +440,7 @@ class TestWrongKeyLimit:
         assert limit.blocked_for("10.0.0.4") == 0
 
     def test_wrong_keys_from_other_addresses_never_free_one_held_back(self, monkeypatch):
-        monkeypatch.setattr(identity, "WRONG_KEY_ADDRESSES_MAX", 10)
+        monkeypatch.setattr(wrong_key_limit, "WRONG_KEY_ADDRESSES_MAX", 10)
         limit, now = self._limit()
         for _ in range(3):
             limit.note_wrong("10.0.0.66")
@@ -453,7 +454,7 @@ class TestWrongKeyLimit:
         assert "10.0.0.67" not in limit._owed and len(limit._owed) <= 10
 
     def test_it_remembers_a_bounded_number_of_addresses(self, monkeypatch):
-        monkeypatch.setattr(identity, "WRONG_KEY_ADDRESSES_MAX", 10)
+        monkeypatch.setattr(wrong_key_limit, "WRONG_KEY_ADDRESSES_MAX", 10)
         limit, _now = self._limit()
         for n in range(50):
             limit.note_wrong(f"10.0.1.{n}")

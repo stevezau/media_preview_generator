@@ -29,6 +29,7 @@ from typing import Any
 from loguru import logger
 
 from ...worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
+from ...wrong_key_limit import caller_key, caller_network
 from .app import (
     CONTAINER_SETTINGS,
     EXTENSION,
@@ -38,7 +39,6 @@ from .app import (
     create_node_app,
     env_from_files,
 )
-from .identity import caller_key, caller_network
 
 # Every interface: the app on another machine is the whole point.
 DEFAULT_HOST = "0.0.0.0"  # nosec B104
@@ -60,7 +60,7 @@ USE_POLL = hasattr(select, "poll") and sys.platform != "darwin"
 # so this needn't be more; it leaves room for six such machines (three on Windows) before the node is full (waitress has
 # no per-address limit of its own).
 CONNECTIONS_PER_ADDRESS = MAX_CPU_WORKERS + MAX_GPU_WORKERS + 32
-# Connections one IPv6 /64 may hold at once (``identity.caller_network``): a machine there can take a new address for
+# Connections one IPv6 /64 may hold at once (``wrong_key_limit.caller_network``): a machine there can take a new address for
 # every connection, and every other machine of its network shares the /64. Half of Windows' smaller limit.
 CONNECTIONS_PER_NETWORK = SELECT_CONNECTION_LIMIT // 2
 # A request (headers and body) must arrive whole within this long of its first byte. CHANNEL_TIMEOUT_S only closes a

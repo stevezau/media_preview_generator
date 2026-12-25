@@ -10,7 +10,7 @@ import time
 import pytest
 import requests
 
-from media_preview_generator import __version__
+from media_preview_generator import __version__, wrong_key_limit
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.client import (
     NodeAddress,
@@ -181,10 +181,9 @@ class TestRoundTrip:
 
     def test_the_right_key_from_an_address_a_stale_client_shares_is_a_wait_not_a_refused_key(self, node):
         from media_preview_generator.nodes.client import NodeRateLimitedError, NodeUnreachableError
-        from media_preview_generator.nodes.server import identity
 
         stale = _client(node[0], "an-old-key")
-        for _ in range(identity.WRONG_KEY_BURST):
+        for _ in range(wrong_key_limit.WRONG_KEY_BURST):
             with pytest.raises(NodeAuthError):
                 stale.info()
 

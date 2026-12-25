@@ -2019,9 +2019,9 @@ curl -H "X-Auth-Token: YOUR_TOKEN" http://localhost:8080/api/jobs
 ```
 
 With a proxy that has its own sign-in, set `AUTH_METHOD=proxy` so people who come through the proxy skip the token page. See
-[Reverse proxy sign-in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy). Sign-in attempts and API calls are rate limited.
-[Authentication](https://mediapreviewgenerator.dev/reference/#authentication) and [Rate limiting](https://mediapreviewgenerator.dev/reference/#rate-limiting) in the reference have the
-details.
+[Reverse proxy sign-in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy). Too many wrong access tokens from one
+address make it wait a few seconds. [Authentication](https://mediapreviewgenerator.dev/reference/#authentication) and
+[Rate limiting](https://mediapreviewgenerator.dev/reference/#rate-limiting) in the reference have the details.
 
 ---
 ## Nodes
@@ -5999,6 +5999,10 @@ Only these endpoints are limited, per client address:
 | `GET /api/bif/search`, `GET /api/bif/servers/{id}/search` | 10 per minute |
 
 Dashboard polling endpoints have no limit. A request over the limit gets `429`.
+
+Wrong access tokens and webhook secrets are also counted together, whether they arrive at sign-in, in a header or at a
+webhook. After 20 from one address, that address gets `429` with `Retry-After` for a few seconds, even with the right
+token. It can then try one every 3 seconds. Signed-in browsers are never held back.
 
 ---
 
