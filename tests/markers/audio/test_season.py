@@ -56,24 +56,6 @@ from tests.markers.pipeline_helpers import _clients, _ctx, _item, _registry, _ru
 from tests.nodes.executor_fakes import NODE_ID, NODE_NAME, identity_registry
 
 
-@pytest.fixture
-def show(tmp_path):
-    root = tmp_path / "media" / "tv" / "Show (2020) {tvdb-1}"
-
-    def make(season_no: int, episodes: int) -> list[str]:
-        folder = root / f"Season {season_no:02d}"
-        folder.mkdir(parents=True, exist_ok=True)
-        paths = []
-        for e in range(1, episodes + 1):
-            p = folder / f"Show (2020) - S{season_no:02d}E{e:02d}.mkv"
-            if not p.exists():  # adding an episode later must not touch the ones already there
-                p.write_bytes(b"x" * (100 + e))
-            paths.append(str(p))
-        return paths
-
-    return make
-
-
 def _season_ctx(store, path, raw=SEASON_RAW, clients=None, redo_older=False):
     return _ctx(
         store,

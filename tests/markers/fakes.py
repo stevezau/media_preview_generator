@@ -7,8 +7,10 @@ import time
 from dataclasses import dataclass, field
 from unittest.mock import MagicMock
 
+from media_preview_generator.markers import job_runner
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, Shown
 from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.servers.emby import NOTHING_STORED, EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
@@ -257,3 +259,55 @@ def save_markers(client, episode, markers, **extra):
     return client.post(
         "/api/markers/item/markers", headers=api_headers(), json={"path": episode, "markers": markers, **extra}
     )
+
+
+CREDIT_TEXT_START_S = 1_290.25  # where the ``find`` fixture's fake detector says credits start
+
+
+def job_item(path="/m/a.mkv"):
+    return ProcessableItem(canonical_path=path, server_id="")
+
+
+def server_row(status, message, sid="jf-1", **extra):
+    return {"server_id": sid, "status": status, "message": message, **extra}
+
+
+def server_entry(sid, stype, *, markers=None, enabled=True, libraries=None, path_mappings=None, exclude_paths=None):
+    return {
+        "id": sid,
+        "type": stype,
+        "name": sid.upper(),
+        "enabled": enabled,
+        "markers": markers if markers is not None else {"enabled": True},
+        "libraries": libraries
+        if libraries is not None
+        else [{"id": "1", "name": "TV Shows", "remote_paths": ["/media/tv"], "enabled": True}],
+        "path_mappings": path_mappings or [],
+        "exclude_paths": exclude_paths or [],
+    }
+
+
+def while_files_run(env, monkeypatch, report):
+    """Call ``report(record)`` while the job waits for its files; ``record`` is the file-result callback the job
+    registered."""
+    set_cb = MagicMock()
+    monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
+
+    def during_wait(timeout=None):
+        report(set_cb.call_args_list[0].args[0])
+        return True
+
+    env.tracker.wait.side_effect = during_wait
+
+
+def report_rows(env, monkeypatch, results):
+    """Report each ``(path, outcome, server rows)`` of ``results`` while the job waits for its files."""
+
+    def report(record):
+        for path, outcome, rows in results:
+            record(path, outcome, "", "Lookup", servers=rows)
+
+    while_files_run(env, monkeypatch, report)
+
+
+NOT_IN_LIBRARY_ROW = server_row("markers_waiting", "Not in this server's library yet", reason_code="not_in_library")

@@ -22,13 +22,13 @@ from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
-from tests.markers.fakes import ready_publisher, server_config
+from tests.markers.fakes import CREDIT_TEXT_START_S, ready_publisher, server_config
 from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _probe, _registry, _run
 from tests.markers.pipeline_helpers import _rows as _rows_by_server
 
 media = pipeline_helpers.media
 T = MarkerType
-START_S = 1_290.25
+START_S = CREDIT_TEXT_START_S
 
 
 def settings(credits_window=None, **sources):
@@ -39,28 +39,6 @@ def settings(credits_window=None, **sources):
     if credits_window is not None:
         block["credits_window"] = credits_window
     return block
-
-
-@pytest.fixture
-def find(monkeypatch):
-    """The detector's decode + rule J, answering START_S with no end; tests change ``find.answer`` (a start, a
-    ``(start, end)`` pair, None or an exception)."""
-    calls: list[dict] = []
-
-    def fake(path, **kwargs):
-        calls.append({"path": path, **kwargs})
-        if isinstance(fake.answer, BaseException):
-            raise fake.answer
-        if isinstance(fake.answer, detector.CreditsTextResult):
-            return fake.answer
-        start, end = fake.answer if isinstance(fake.answer, tuple) else (fake.answer, None)
-        return detector.CreditsTextResult(start, end, (), (), ())
-
-    fake.answer = START_S
-    fake.calls = calls
-    monkeypatch.setattr(detector, "find_credits", fake)
-    monkeypatch.setattr(detector, "get_textdet_pool", MagicMock)
-    return fake
 
 
 def ctx_for(store, media, *, force=False, redo_older=False, clients=None, credits_window=None, **sources):

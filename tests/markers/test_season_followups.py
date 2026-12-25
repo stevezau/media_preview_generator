@@ -16,8 +16,6 @@ from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web.jobs import JobManager, JobStatus
-from tests.markers import test_job_runner, test_job_runner_real, test_triggers
-from tests.markers.audio import test_season
 from tests.markers.audio.test_season import (
     SEASON_RAW,
     Audio,
@@ -27,14 +25,10 @@ from tests.markers.audio.test_season import (
     _season_ctx,
     _write,
 )
-from tests.markers.fakes import ready_publisher, wait_for
+from tests.markers.fakes import job_item, ready_publisher, server_entry, wait_for
 from tests.markers.pipeline_helpers import _run
 
 # Fixtures shared with the runner, trigger and detector tests.
-env, _item = test_job_runner.env, test_job_runner._item
-engine = test_job_runner_real.engine
-settings, _server = test_triggers.settings, test_triggers._server
-show = test_season.show
 
 SHOW = "/media/tv/Show (2020) {tvdb-1}"
 S1, S2 = f"{SHOW}/Season 01", f"{SHOW}/Season 02"
@@ -67,7 +61,7 @@ class TestExplicitSeasonRefresh:
 class TestFollowUpConfigIsReadWhenItsFilesAreListed:
     def test_a_webhook_job_lists_the_episodes_that_joined_it_and_is_sealed(self, env):
         env.job.config = {"file_paths": [ep(S1, 1), ep(S1, 2)], job_runner.WEBHOOK_FILES: True, "source": "plex"}
-        with patch.object(job_runner, "build_items", return_value=([_item(ep(S1, 1))], [], {})) as build:
+        with patch.object(job_runner, "build_items", return_value=([job_item(ep(S1, 1))], [], {})) as build:
             job_runner.run_intro_credits_job("j1")
         listed = build.call_args.args[0]
         assert listed["file_paths"] == [ep(S1, 1), ep(S1, 2)] and listed[job_runner.FILES_SEALED] is True
@@ -76,7 +70,7 @@ class TestFollowUpConfigIsReadWhenItsFilesAreListed:
         env.jm.update_job_config.assert_not_called()
 
     def test_jobs_that_are_not_webhook_jobs_are_not_sealed(self, env):
-        with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         env.jm.update_job_config.assert_not_called()
         env.jm.merge_job_config.assert_not_called()
@@ -90,7 +84,7 @@ class TestFollowUpConfigIsReadWhenItsFilesAreListed:
             return env.registry
 
         monkeypatch.setattr(job_runner, "_build_multi_server_registry", registry)
-        with patch.object(job_runner, "build_items", return_value=([_item(ep(S1, 1))], [], {})) as build:
+        with patch.object(job_runner, "build_items", return_value=([job_item(ep(S1, 1))], [], {})) as build:
             with job_runner.FOLLOW_UP_LOCK:  # a webhook is joining an episode
                 thread = threading.Thread(target=job_runner.run_intro_credits_job, args=("j1",))
                 thread.start()
@@ -141,7 +135,7 @@ class TestWebhookSeasonGrouping:
     @pytest.fixture
     def jm(self, settings, queue):
         settings["media_servers"] = [
-            _server(
+            server_entry(
                 "jf-1",
                 "jellyfin",
                 path_mappings=[{"remote_prefix": "/jf", "local_prefix": "/media", "webhook_prefixes": ["/data"]}],
@@ -318,7 +312,7 @@ class TestJobsStartWhileTheirCallerHoldsTheFollowUpLock:
 
     @pytest.fixture
     def real_start(self, settings, real_jm, monkeypatch):
-        settings["media_servers"] = [_server("jf-1", "jellyfin")]
+        settings["media_servers"] = [server_entry("jf-1", "jellyfin")]
         ran = []
         monkeypatch.setattr(job_runner, "run_intro_credits_job", ran.append)
         return SimpleNamespace(jm=real_jm, ran=ran)

@@ -17,13 +17,11 @@ import pytest
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.pipeline import SEASON_CACHE_TTL_S
 from media_preview_generator.markers.season_cache import SeasonCache
-from tests.markers.audio import test_season
 from tests.markers.audio.helpers import INTRO, N_POINTS, Audio, noise
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _run
 from tests.markers.test_season_followups import _season_ctx
 
-show = test_season.show
 EPISODES = 10
 
 # Per checked file, on a steady season of EPISODES episodes, with the season already read by an earlier episode (warm)

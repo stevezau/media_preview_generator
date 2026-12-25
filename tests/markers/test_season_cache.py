@@ -19,13 +19,10 @@ from media_preview_generator.markers.pipeline import SEASON_CACHE_TTL_S
 from media_preview_generator.markers.probe import Chapter, MediaProbe, ProbeStalledError
 from media_preview_generator.markers.season_cache import SeasonCache
 from media_preview_generator.markers.store import MarkerStore
-from tests.markers.audio import test_season
 from tests.markers.audio.helpers import Audio
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _run
 from tests.markers.test_season_followups import _season_ctx
-
-show = test_season.show
 
 
 def _settled(folder, *, changed_s_ago: float = 3600.0) -> None:

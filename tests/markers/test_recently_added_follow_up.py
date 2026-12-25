@@ -13,11 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.markers import job_runner, triggers
-from tests.markers import test_job_runner
-from tests.markers.test_job_runner import NOT_IN_LIBRARY_ROW, _row
-from tests.markers.test_job_runner import _item as _job_item
-
-env = test_job_runner.env
+from tests.markers.fakes import NOT_IN_LIBRARY_ROW, job_item, server_row
 
 
 @pytest.fixture
@@ -41,7 +37,7 @@ def run(env, monkeypatch):
     def go(source, outcome, rows):
         env.job.config = {"libraries": [], "file_paths": ["/data/tv/a.mkv"], "source": source}
         results.append((outcome, rows))
-        with patch.object(job_runner, "build_items", return_value=([_job_item("/m/a.mkv")], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item("/m/a.mkv")], [], {})):
             job_runner.run_intro_credits_job("j1")
         return create
 
@@ -53,7 +49,7 @@ def run(env, monkeypatch):
     ("outcome", "rows", "retry_attempt", "verify"),
     [
         ("skipped_file_not_found", [], 1, None),
-        ("markers_published", [_row("markers_written", "2 marker(s)", verify_later=True)], None, True),
+        ("markers_published", [server_row("markers_written", "2 marker(s)", verify_later=True)], None, True),
     ],
     ids=["missing-from-disk", "replaced"],
 )

@@ -12,7 +12,6 @@ from unittest.mock import MagicMock, PropertyMock, call, patch
 import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS
-from media_preview_generator.jobs import group_runtime
 from media_preview_generator.markers import job_runner
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
@@ -24,8 +23,15 @@ from media_preview_generator.scan_filters import ScanFilters
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.web.routes import _helpers
 from media_preview_generator.web.routes import job_runner as preview_runner
-from tests.markers.fakes import FakeRegistry, server_config
-from tests.retry_slot_fakes import retry_slot_of
+from tests.markers.fakes import (
+    NOT_IN_LIBRARY_ROW,
+    FakeRegistry,
+    job_item,
+    report_rows,
+    server_config,
+    server_row,
+    while_files_run,
+)
 
 
 def _fake_listing(paths=lambda cfg: [], failures=()):
@@ -356,85 +362,11 @@ class TestBuildItems:
         assert items == [first]
 
 
-def _item(path="/m/a.mkv"):
-    return ProcessableItem(canonical_path=path, server_id="")
-
-
-@pytest.fixture
-def env(monkeypatch):
-    # These unit cases exercise marker lifecycle after capacity admission. Real
-    # group waiting/parking is covered by the dedicated dispatcher lifecycle tests.
-    monkeypatch.setattr(job_runner, "wait_for_capacity", MagicMock(return_value=True))
-    monkeypatch.setattr(job_runner, "runtime_capacity", lambda kind: {"open": 1})
-    monkeypatch.setattr(group_runtime, "refresh_worker_groups", MagicMock(return_value=False))
-    jm = MagicMock()
-    jm.retry_slot = retry_slot_of(jm)
-    job = MagicMock(id="j1", kind=JOB_KIND_INTRO_CREDITS, priority=3, paused=False, config={"libraries": []})
-    jm.get_job.return_value = job
-    jm.is_cancellation_requested.return_value = False
-    jm.is_pause_requested.return_value = False
-    jm.get_file_results.return_value = []
-    jm.get_running_jobs.return_value = []
-    monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
-    sm = MagicMock(processing_paused=False)
-    sm.get.return_value = "INFO"
-    monkeypatch.setattr(job_runner, "get_settings_manager", lambda: sm)
-    gate = MagicMock()
-    gate.acquire.return_value = True
-    monkeypatch.setattr(job_runner, "get_job_gate", lambda: gate)
-    config = MagicMock(ffmpeg_path="/usr/bin/ffmpeg")
-    monkeypatch.setattr(job_runner, "load_config", lambda: config)
-    registry = MagicMock()
-    monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
-    gpus = [("nvidia", "/dev/nvidia0", {"workers": 1})]
-    for module in (job_runner, preview_runner):
-        monkeypatch.setattr(module, "_build_selected_gpus", lambda settings, **kw: gpus)
-    ctx = MagicMock()
-    ctx.take_missing.return_value = 0
-    monkeypatch.setattr(job_runner, "build_context", MagicMock(return_value=ctx))
-    # The real checks start ffmpeg and the text detection helper.
-    monkeypatch.setattr(job_runner, "run_detector_checks", MagicMock())
-    handlers = MagicMock()
-    kind_handlers = MagicMock(return_value=handlers)
-    monkeypatch.setattr(job_runner, "kind_handlers", kind_handlers)
-    dispatcher = MagicMock()
-    tracker = MagicMock(priority=3)
-    tracker.done_event = threading.Event()  # a MagicMock's is_set() is truthy and would fake "job finished"
-    tracker.wait.return_value = True
-    tracker.get_result.return_value = {
-        "completed": 1,
-        "failed": 0,
-        "total": 1,
-        "cancelled": False,
-        "outcome": {"markers_published": 1},
-    }
-    dispatcher.submit_items.return_value = tracker
-    get_dispatcher = MagicMock(return_value=dispatcher)
-    monkeypatch.setattr(job_runner, "get_or_create_dispatcher", get_dispatcher)
-    monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=MagicMock(side_effect=AssertionError("slept"))))
-    return SimpleNamespace(
-        jm=jm,
-        job=job,
-        sm=sm,
-        gate=gate,
-        config=config,
-        registry=registry,
-        gpus=gpus,
-        ctx=ctx,
-        handlers=handlers,
-        kind_handlers=kind_handlers,
-        dispatcher=dispatcher,
-        tracker=tracker,
-        get_dispatcher=get_dispatcher,
-        build_context=job_runner.build_context,
-    )
-
-
 class TestRun:
     def _run(self, items=None, warnings=None):
         from media_preview_generator.markers import reconcile
 
-        items = [_item()] if items is None else items
+        items = [job_item()] if items is None else items
         listing = reconcile.CheckServersListing(list(items), list(warnings or []))
         with (
             patch.object(job_runner, "build_items", return_value=(items, warnings or [], {})) as build,
@@ -444,7 +376,7 @@ class TestRun:
         return build
 
     def test_submits_items_with_kind_handlers_and_job_priority_then_completes(self, env):
-        items = [_item("/m/a.mkv"), _item("/m/b.mkv")]
+        items = [job_item("/m/a.mkv"), job_item("/m/b.mkv")]
         build = self._run(items, ["Couldn't list X"])
 
         assert build.call_args.args == (env.job.config,)
@@ -772,7 +704,7 @@ class TestRun:
     )
     def test_completion_is_red_when_every_file_failed_and_amber_when_some_did(self, env, outcome, warnings, expected):
         env.tracker.get_result.return_value = {**env.tracker.get_result.return_value, "outcome": outcome}
-        self._run([_item("/m/a.mkv"), _item("/m/b.mkv"), _item("/m/c.mkv")], warnings)
+        self._run([job_item("/m/a.mkv"), job_item("/m/b.mkv"), job_item("/m/c.mkv")], warnings)
         env.jm.complete_job.assert_called_once_with("j1", **expected)
         env.jm.set_job_outcome.assert_called_once_with("j1", outcome)
 
@@ -1117,7 +1049,7 @@ class TestRun:
         from media_preview_generator.markers import reconcile
 
         env.job.config = {"reconcile": True, "source": "reconcile"}
-        self._run([_item("/m/a.mkv"), _item("/m/b.mkv")], ["Couldn't check X"])
+        self._run([job_item("/m/a.mkv"), job_item("/m/b.mkv")], ["Couldn't check X"])
         # Kept whole while the job runs, so a revived run checks these files without reading every server back again.
         # Taken off again once the job has ended (only a revive needs it).
         order = [c for c in env.jm.mock_calls if c[0] in ("merge_job_config", "complete_job")]
@@ -1143,7 +1075,7 @@ class TestRun:
         from media_preview_generator.markers import reconcile
 
         stored = reconcile.CheckServersListing(
-            [_item("/m/a.mkv"), _item("/m/b.mkv")], ["Couldn't check X"], {"/m/a.mkv": frozenset({("jf-1", "x")})}
+            [job_item("/m/a.mkv"), job_item("/m/b.mkv")], ["Couldn't check X"], {"/m/a.mkv": frozenset({("jf-1", "x")})}
         ).to_config()
         env.job.config = {"reconcile": True, "source": "reconcile", reconcile.LISTING_CONFIG_KEY: stored}
         with (
@@ -1165,7 +1097,7 @@ class TestRun:
     def test_a_revived_check_servers_job_that_ends_before_its_listing_is_read_drops_it(self, env, monkeypatch, ends):
         from media_preview_generator.markers import reconcile
 
-        stored = reconcile.CheckServersListing([_item("/m/a.mkv")], []).to_config()
+        stored = reconcile.CheckServersListing([job_item("/m/a.mkv")], []).to_config()
         env.job.config = {"reconcile": True, "source": "reconcile", reconcile.LISTING_CONFIG_KEY: stored}
         if ends == "cancelled-waiting-for-a-slot":
             env.gate.acquire.return_value = False
@@ -1184,11 +1116,11 @@ class TestRun:
         lines: list[str] = []
         handler = logger.add(lambda m: lines.append(m), level="WARNING", format="{message}")
         try:
-            self._run([_item("/m/b.mkv")])
+            self._run([job_item("/m/b.mkv")])
         finally:
             logger.remove(handler)
         assert self.listing.called
-        assert env.dispatcher.submit_items.call_args.kwargs["items"] == [_item("/m/b.mkv")]
+        assert env.dispatcher.submit_items.call_args.kwargs["items"] == [job_item("/m/b.mkv")]
         assert any("couldn't read the files" in line.lower() and "listing them again" in line for line in lines)
         # The new listing replaces it, and goes when the job ends.
         empty = {"drifted": {}, "rechecks": {}, "retries": {}, "listed_at": None}
@@ -1308,7 +1240,7 @@ class TestRun:
     def test_cancel_during_enumeration_cancels_without_submitting(self, env):
         def build(cfg, **kwargs):
             env.jm.is_cancellation_requested.return_value = True
-            return [_item()], [], {}
+            return [job_item()], [], {}
 
         with patch.object(job_runner, "build_items", side_effect=build):
             job_runner.run_intro_credits_job("j1")
@@ -1498,7 +1430,7 @@ class TestRestart:
             if servers is not None:
                 row["servers"] = servers
             env.jm.get_file_results.return_value.append(row)
-            return _item(str(path))
+            return job_item(str(path))
 
         env.jm.get_file_results.return_value = []
         env.ctx.store.get_file.side_effect = records.get
@@ -1521,7 +1453,7 @@ class TestRestart:
         replaced = finished("c.mkv", "markers_published", analysed="replaced")
         store_reset = finished("d.mkv", "markers_up_to_date", analysed=None)
         env.jm.get_file_results.return_value.append({"file": "", "outcome": "truncated:markers_up_to_date"})
-        new = _item(str(tmp_path / "e.mkv"))
+        new = job_item(str(tmp_path / "e.mkv"))
         items = [done, failed, replaced, store_reset, new]
         with patch.object(job_runner, "build_items", return_value=(items, [], {})):
             job_runner.run_intro_credits_job("j1")
@@ -1558,7 +1490,7 @@ class TestRestart:
             }
             store.save_decisions(rec.id, decisions, settings_fingerprint="fp")
             env.jm.get_file_results.return_value.append({"file": str(path), "outcome": outcome})
-            return _item(str(path))
+            return job_item(str(path))
 
         yield make
         store.close()
@@ -1587,7 +1519,7 @@ class TestRestart:
 
     def test_a_job_with_nothing_carried_reads_no_sources_from_the_store(self, env, finished, tmp_path):
         with (
-            patch.object(job_runner, "build_items", return_value=([_item(str(tmp_path / "new.mkv"))], [], {})),
+            patch.object(job_runner, "build_items", return_value=([job_item(str(tmp_path / "new.mkv"))], [], {})),
             patch.object(job_runner, "stored_groups") as stored,
         ):
             job_runner.run_intro_credits_job("j1")
@@ -1645,9 +1577,9 @@ class TestRestart:
             env.jm.get_file_results.side_effect = results
         else:
             env.jm.get_file_results.return_value = results
-        with patch.object(job_runner, "build_items", return_value=([_item("/m/a.mkv")], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item("/m/a.mkv")], [], {})):
             job_runner.run_intro_credits_job("j1")
-        assert env.dispatcher.submit_items.call_args.kwargs["items"] == [_item("/m/a.mkv")]
+        assert env.dispatcher.submit_items.call_args.kwargs["items"] == [job_item("/m/a.mkv")]
 
     @pytest.mark.parametrize("by_schedule", [False, True], ids=["paused-by-hand", "paused-by-stop-time"])
     def test_job_paused_before_the_restart_stays_paused_without_a_slot_until_resumed(
@@ -1670,7 +1602,7 @@ class TestRestart:
                 state["paused"] = False
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
-        with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         assert order[:2] == ["pause", "start"]
         # A stop-time pause is held as one, so the schedule's next start still resumes it; a pause by hand isn't.
@@ -1799,21 +1731,16 @@ class TestRestart:
         assert after.get_job(ic.id).kind == JOB_KIND_INTRO_CREDITS
 
 
-def _row(status, message, sid="jf-1", **extra):
-    return {"server_id": sid, "status": status, "message": message, **extra}
-
-
-NOT_IN_LIBRARY_ROW = _row("markers_waiting", "Not in this server's library yet", reason_code="not_in_library")
-PLEX_PASS_UNKNOWN_ROW = _row(
+PLEX_PASS_UNKNOWN_ROW = server_row(
     "markers_waiting", "Can't reach Plex to confirm Plex Pass", sid="plex-1", reason_code="plex_pass_unknown"
 )
-FILE_BUSY_ROW = _row(
+FILE_BUSY_ROW = server_row(
     "markers_waiting",
     "Another Intro & Credits job is running this file; this job tries again in a few minutes",
     sid="plex-1",
     reason_code="file_busy",
 )
-PLEX_DB_BUSY_ROW = _row(
+PLEX_DB_BUSY_ROW = server_row(
     "failed",
     "Plex's database was busy (held by another program) for 121 s; trying again on the next job",
     sid="plex-1",
@@ -1826,12 +1753,12 @@ PLEX_DB_BUSY_ROW = _row(
     [
         (NOT_IN_LIBRARY_ROW, "not_in_library"),
         (PLEX_PASS_UNKNOWN_ROW, "plex_pass_unknown"),
-        (_row("markers_waiting", "Plugin not installed", reason_code="plugin_missing"), None),
+        (server_row("markers_waiting", "Plugin not installed", reason_code="plugin_missing"), None),
         (PLEX_DB_BUSY_ROW, "plex_db_busy"),
-        (_row("failed", "boom", sid="plex-1"), None),  # any other failure waits for the next run, as before
-        (_row("failed", "x", sid="plex-1", reason_code="not_in_library"), None),
-        (_row("markers_waiting", "x", sid="plex-1", reason_code="plex_db_busy"), None),
-        (_row("markers_written", "x", sid="plex-1", reason_code="plex_db_busy"), None),
+        (server_row("failed", "boom", sid="plex-1"), None),  # any other failure waits for the next run, as before
+        (server_row("failed", "x", sid="plex-1", reason_code="not_in_library"), None),
+        (server_row("markers_waiting", "x", sid="plex-1", reason_code="plex_db_busy"), None),
+        (server_row("markers_written", "x", sid="plex-1", reason_code="plex_db_busy"), None),
         ("not a row", None),
     ],
     ids=[
@@ -1850,46 +1777,6 @@ def test_retry_reason_matrix(row, reason):
     assert job_runner.retry_reason(row) == reason
 
 
-def _while_files_run(env, monkeypatch, report):
-    """Call ``report(record)`` while the job waits for its files; ``record`` is the file-result callback the job
-    registered."""
-    set_cb = MagicMock()
-    monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
-
-    def during_wait(timeout=None):
-        report(set_cb.call_args_list[0].args[0])
-        return True
-
-    env.tracker.wait.side_effect = during_wait
-
-
-def _report_rows(env, monkeypatch, results):
-    """Report each ``(path, outcome, server rows)`` of ``results`` while the job waits for its files."""
-
-    def report(record):
-        for path, outcome, rows in results:
-            record(path, outcome, "", "Lookup", servers=rows)
-
-    _while_files_run(env, monkeypatch, report)
-
-
-@pytest.fixture
-def follow_ups(env, monkeypatch):
-    """A job that can queue retry and verify jobs: the retry settings, the mocked create and start, and the file
-    results (``(path, outcome, server rows)``) the pipeline reports while the job runs."""
-    from media_preview_generator.markers import triggers
-
-    settings = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
-    env.sm.get.side_effect = lambda key, default=None: settings.get(key, default)
-    create = MagicMock(return_value=MagicMock(id="retry-1", config={}))
-    monkeypatch.setattr(triggers, "create_intro_credits_job", create)
-    start = MagicMock()
-    monkeypatch.setattr(job_runner, "start_intro_credits_job_async", start)
-    results: list[tuple] = []
-    _report_rows(env, monkeypatch, results)
-    return SimpleNamespace(settings=settings, create=create, start=start, results=results)
-
-
 class TestLibraryRetry:
     """Files a server hasn't indexed yet get a delayed retry job."""
 
@@ -1902,7 +1789,7 @@ class TestLibraryRetry:
     def _run(self, paths=("/m/a.mkv", "/m/b.mkv"), listing=None):
         from media_preview_generator.markers import reconcile
 
-        items = [_item(p) for p in paths]
+        items = [job_item(p) for p in paths]
         listing = listing or reconcile.CheckServersListing(items, [])
         with (
             patch.object(job_runner, "build_items", return_value=(items, [], {})),
@@ -1929,7 +1816,7 @@ class TestLibraryRetry:
             env.job.library_name = "Retry: Rick and Morty S01 · 2 files"
         retry_env.results += [
             ("/m/b.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]),
-            ("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW, _row("markers_waiting", "x", sid="plex-1")]),
+            ("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW, server_row("markers_waiting", "x", sid="plex-1")]),
         ]
         self._run()
         retry_env.create.assert_called_once_with(
@@ -2009,9 +1896,9 @@ class TestLibraryRetry:
     @pytest.mark.parametrize(
         ("outcome", "other_row"),
         [
-            ("markers_waiting", _row("markers_written", "2 marker(s)", sid="plex-1")),
-            ("markers_none", _row("markers_none", "No markers found", sid="plex-1")),
-            ("failed", _row("failed", "boom", sid="plex-1")),
+            ("markers_waiting", server_row("markers_written", "2 marker(s)", sid="plex-1")),
+            ("markers_none", server_row("markers_none", "No markers found", sid="plex-1")),
+            ("failed", server_row("failed", "boom", sid="plex-1")),
         ],
         ids=["waiting", "none", "failed"],
     )
@@ -2028,12 +1915,12 @@ class TestLibraryRetry:
     @pytest.mark.parametrize(
         "rows",
         [
-            [_row("markers_waiting", "Waiting for this item's other versions to agree on: intro")],
-            [_row("markers_written", "Not in this server's library yet", reason_code="not_in_library")],
-            [_row("markers_waiting", "Not in this server's library yet")],  # the code decides, not the wording
-            [_row("markers_waiting", "Plugin not installed", reason_code="plugin_missing")],
+            [server_row("markers_waiting", "Waiting for this item's other versions to agree on: intro")],
+            [server_row("markers_written", "Not in this server's library yet", reason_code="not_in_library")],
+            [server_row("markers_waiting", "Not in this server's library yet")],  # the code decides, not the wording
+            [server_row("markers_waiting", "Plugin not installed", reason_code="plugin_missing")],
             [
-                _row(
+                server_row(
                     "failed",
                     "Plex's database was busy (held by another program) for 121 s; trying again on the next job",
                 )
@@ -2087,7 +1974,7 @@ class TestLibraryRetry:
         retry_env.results += [
             ("/m/b.mkv", "skipped_file_not_found", []),
             ("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]),
-            ("/m/c.mkv", "markers_published", [_row("markers_written", "2 marker(s)")]),
+            ("/m/c.mkv", "markers_published", [server_row("markers_written", "2 marker(s)")]),
         ]
         self._run(["/m/a.mkv", "/m/b.mkv", "/m/c.mkv"])
         retry_env.create.assert_called_once()
@@ -2187,7 +2074,7 @@ class TestLibraryRetry:
             (
                 "/m/a.mkv",
                 "markers_waiting",
-                [_row("markers_waiting", "Jellyfin hasn't scanned it", reason_code="not_in_library")],
+                [server_row("markers_waiting", "Jellyfin hasn't scanned it", reason_code="not_in_library")],
             )
         )
         self._run(["/m/a.mkv"])
@@ -2234,7 +2121,7 @@ class TestLibraryRetry:
         env.job.config = {"reconcile": True, "source": "reconcile"}
         env.job.library_name = reconcile.RECONCILE_JOB_NAME
         retry_env.results.append(("/m/a.mkv", "failed", [PLEX_DB_BUSY_ROW, NOT_IN_LIBRARY_ROW]))
-        listing = MagicMock(spec=reconcile.CheckServersListing, items=[_item("/m/a.mkv")], warnings=[])
+        listing = MagicMock(spec=reconcile.CheckServersListing, items=[job_item("/m/a.mkv")], warnings=[])
         listing.confirmed_gone_items.return_value = set()
         self._run(listing=listing)
         kwargs = retry_env.create.call_args.kwargs
@@ -2250,7 +2137,7 @@ class TestLibraryRetry:
         env.job.config = {"reconcile": True, "source": "reconcile"}
         env.job.library_name = reconcile.RECONCILE_JOB_NAME
         retry_env.results.append(("/m/a.mkv", "markers_waiting", [FILE_BUSY_ROW]))
-        listing = MagicMock(spec=reconcile.CheckServersListing, items=[_item("/m/a.mkv")], warnings=[])
+        listing = MagicMock(spec=reconcile.CheckServersListing, items=[job_item("/m/a.mkv")], warnings=[])
         listing.confirmed_gone_items.return_value = set()
         self._run(listing=listing)
         assert retry_env.create.call_args.kwargs["file_paths"] == ["/m/a.mkv"]
@@ -2264,7 +2151,7 @@ class TestLibraryRetry:
 
         env.job.config = {"reconcile": True, "source": "reconcile"}
         retry_env.results.append(("/m/a.mkv", "markers_waiting", [row]))
-        listing = MagicMock(spec=reconcile.CheckServersListing, items=[_item("/m/a.mkv")], warnings=[])
+        listing = MagicMock(spec=reconcile.CheckServersListing, items=[job_item("/m/a.mkv")], warnings=[])
         listing.confirmed_gone_items.return_value = set()  # no item confirmed gone
         self._run(listing=listing)
         retry_env.create.assert_not_called()
@@ -2277,7 +2164,7 @@ class TestLibraryRetry:
 
         env.job.config = {"reconcile": True, "source": "reconcile"}
         env.job.library_name = reconcile.RECONCILE_JOB_NAME
-        listing = reconcile.CheckServersListing([_item("/m/a.mkv")], [], {"/m/a.mkv": frozenset({("jf-1", "x")})})
+        listing = reconcile.CheckServersListing([job_item("/m/a.mkv")], [], {"/m/a.mkv": frozenset({("jf-1", "x")})})
         return listing, patch.object(reconcile, "_confirmed_missing", return_value=confirmed_gone)
 
     @pytest.mark.parametrize("confirmed_gone", [True, False], ids=["item-confirmed-gone", "item-not-confirmed-gone"])
@@ -2364,7 +2251,7 @@ class TestLibraryRetry:
         # Its files were on disk and nothing was just replaced: no not-on-disk retry and no verify job.
         env.job.config = {"source": "reconcile", "file_paths": ["/m/a.mkv", "/m/b.mkv"], "retry_attempt": 1}
         env.job.library_name = "Retry: Intro & Credits · Check servers"
-        replaced_row = _row("markers_written", "2 marker(s)", verify_later=True)
+        replaced_row = server_row("markers_written", "2 marker(s)", verify_later=True)
         retry_env.results += [
             ("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]),
             ("/m/b.mkv", "skipped_file_not_found", []),
@@ -2465,7 +2352,7 @@ class TestRetryChain:
         )
 
     def _run(self):
-        with patch.object(job_runner, "build_items", return_value=([_item("/m/a.mkv")], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item("/m/a.mkv")], [], {})):
             job_runner.run_intro_credits_job("j1")
 
     def _chain_calls(self, env):
@@ -2520,11 +2407,11 @@ class TestRetryChain:
         self, env, chain_env, stopping
     ):
         # markers_waiting counts as a success, so the job has no error or warning to keep it RUNNING on its own.
-        chain_env.rows.append(("/m/a.mkv", "markers_published", [_row("markers_written", "2 marker(s)")]))
+        chain_env.rows.append(("/m/a.mkv", "markers_published", [server_row("markers_written", "2 marker(s)")]))
         chain_env.rows.append(("/m/b.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
         chain_env.rows.append(("/m/c.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
         env.job.config = {**env.job.config, "file_paths": ["/m/a.mkv", "/m/b.mkv", "/m/c.mkv"]}
-        items = [_item("/m/a.mkv"), _item("/m/b.mkv"), _item("/m/c.mkv")]
+        items = [job_item("/m/a.mkv"), job_item("/m/b.mkv"), job_item("/m/c.mkv")]
         with (
             patch.object(job_runner, "build_items", return_value=(items, [], {})),
             patch.object(job_runner, "is_shutting_down", return_value=stopping),
@@ -2582,7 +2469,7 @@ class TestRetryChain:
         assert [c["outcome"] for c in self._chain_calls(env)] == ["running"]
 
     def test_a_job_with_nothing_waiting_starts_no_chain(self, env, chain_env):
-        chain_env.rows.append(("/m/a.mkv", "markers_published", [_row("markers_written", "2 marker(s)")]))
+        chain_env.rows.append(("/m/a.mkv", "markers_published", [server_row("markers_written", "2 marker(s)")]))
         self._run()
         chain_env.create.assert_not_called()
         env.jm.upsert_retry_chain_job.assert_not_called()
@@ -2602,7 +2489,7 @@ class TestRetryChain:
 
     def test_a_retry_shows_its_run_on_the_head_and_records_its_files_there(self, env, chain_env):
         self._as_retry(env)
-        chain_env.rows.append(("/m/a.mkv", "markers_published", [_row("markers_written", "2 marker(s)")]))
+        chain_env.rows.append(("/m/a.mkv", "markers_published", [server_row("markers_written", "2 marker(s)")]))
         self._run()
         running, completed = self._chain_calls(env)
         assert (running["originating_job_id"], running["outcome"], running["attempt"], running["max_attempts"]) == (
@@ -2617,7 +2504,7 @@ class TestRetryChain:
             "markers_published",
             "",
             "Lookup",
-            servers=[_row("markers_written", "2 marker(s)")],
+            servers=[server_row("markers_written", "2 marker(s)")],
             server_messages=True,
         )
         # Nothing left waiting: the chain ends completed, as a preview chain does.
@@ -2639,7 +2526,7 @@ class TestRetryChain:
             {"file": "", "outcome": "truncated:markers_up_to_date"},
             {"file": "/m/b.mkv", "outcome": "markers_published"},
         ]
-        chain_env.rows.append(("/m/a.mkv", "markers_published", [_row("markers_written", "2 marker(s)")]))
+        chain_env.rows.append(("/m/a.mkv", "markers_published", [server_row("markers_written", "2 marker(s)")]))
         self._run()
         [outcome] = [c.args[1] for c in env.jm.set_job_outcome.call_args_list if c.args[0] == "head-1"]
         [sources] = [c.args[1] for c in env.jm.set_marker_sources.call_args_list if c.args[0] == "head-1"]
@@ -2751,7 +2638,7 @@ class TestCheckServersUsesChecksAsFilesRun:
                 else:
                     record(*step, "Lookup", servers=[])
 
-        _while_files_run(env, monkeypatch, report)
+        while_files_run(env, monkeypatch, report)
 
         def counters():
             """(rereads, taken_at) of the recheck, (retries, retried_at) of item 7; None where nothing is stored."""
@@ -2847,11 +2734,11 @@ class TestVerifyReplacedFilesLater:
         return SimpleNamespace(settings=follow_ups.settings, create=create, results=follow_ups.results, sent=sent)
 
     def _run(self, verify_env, paths=("/m/a.mkv", "/m/b.mkv")):
-        with patch.object(job_runner, "build_items", return_value=([_item(p) for p in paths], [], verify_env.sent)):
+        with patch.object(job_runner, "build_items", return_value=([job_item(p) for p in paths], [], verify_env.sent)):
             job_runner.run_intro_credits_job("j1")
 
-    WRITTEN_LATER = _row("markers_written", "2 marker(s)", verify_later=True)
-    UP_TO_DATE_LATER = _row("markers_up_to_date", "Up to date", sid="plex-1", verify_later=True)
+    WRITTEN_LATER = server_row("markers_written", "2 marker(s)", verify_later=True)
+    UP_TO_DATE_LATER = server_row("markers_up_to_date", "Up to date", sid="plex-1", verify_later=True)
 
     @pytest.mark.parametrize(("retry_delay", "delay"), [(30, 600), (10, 600), (300, 1800)])
     def test_one_verify_job_for_the_replaced_files(self, env, verify_env, retry_delay, delay):
@@ -2888,7 +2775,7 @@ class TestVerifyReplacedFilesLater:
         assert (kwargs["file_paths"], kwargs["item_id_hints"]) == (["/data/tv/a.mkv"], {"/data/tv/a.mkv": merged})
 
     def test_rows_without_the_flag_queue_nothing(self, env, verify_env):
-        verify_env.results.append(("/m/a.mkv", "markers_published", [_row("markers_written", "2 marker(s)")]))
+        verify_env.results.append(("/m/a.mkv", "markers_published", [server_row("markers_written", "2 marker(s)")]))
         self._run(verify_env)
         verify_env.create.assert_not_called()
 
@@ -3066,8 +2953,8 @@ class TestReadBackFailures:
             ),
             ("/m/c.mkv", [{"server_id": "plex-1", "server_name": "Home Plex", "status": "markers_up_to_date"}]),
         ]
-        _report_rows(env, monkeypatch, [(path, "markers_up_to_date", rows) for path, rows in results])
-        items = [_item(p) for p, _rows in results]
+        report_rows(env, monkeypatch, [(path, "markers_up_to_date", rows) for path, rows in results])
+        items = [job_item(p) for p, _rows in results]
         with patch.object(job_runner, "build_items", return_value=(items, ["Couldn't list X"], {})):
             job_runner.run_intro_credits_job("j1")
         env.jm.complete_job.assert_called_once_with(
@@ -3088,19 +2975,19 @@ class TestBudgetExhaustedCompletionWarning:
 
     def test_the_jobs_warning_includes_it(self, env, monkeypatch):
         monkeypatch.setattr(job_runner, "budget_exhausted_warnings", lambda ctx: [self._TIDB_WARNING])
-        with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         env.jm.complete_job.assert_called_once_with("j1", warning=self._TIDB_WARNING)
 
     def test_it_is_joined_after_build_items_warnings(self, env, monkeypatch):
         monkeypatch.setattr(job_runner, "budget_exhausted_warnings", lambda ctx: [self._TIDB_WARNING])
-        with patch.object(job_runner, "build_items", return_value=([_item()], ["Couldn't list X"], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item()], ["Couldn't list X"], {})):
             job_runner.run_intro_credits_job("j1")
         env.jm.complete_job.assert_called_once_with("j1", warning=f"Couldn't list X | {self._TIDB_WARNING}")
 
     def test_no_warning_when_nothing_ran_out(self, env, monkeypatch):
         monkeypatch.setattr(job_runner, "budget_exhausted_warnings", lambda ctx: [])
-        with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         env.jm.complete_job.assert_called_once_with("j1", warning=None)
 
@@ -3115,14 +3002,14 @@ class TestClosingLogLines:
         env.ctx.summary_lines.return_value = self.LINES
         env.jm.add_log.side_effect = lambda job_id, line: order.append((job_id, line))
         env.jm.complete_job.side_effect = lambda job_id, **kwargs: order.append((job_id, "completed"))
-        with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         env.ctx.summary_lines.assert_called_once_with({"markers_published": 1})
         assert order[-2:] == [("j1", f"INFO - {line}") for line in self.LINES] + [("j1", "completed")]
 
     def test_lines_that_cant_be_made_leave_the_job_completed(self, env):
         env.ctx.summary_lines.side_effect = RuntimeError("boom")
-        with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         env.jm.complete_job.assert_called_once_with("j1", warning=None)
 
@@ -3215,7 +3102,7 @@ class TestRetryCarriesTheSenderPath:
         env.job.config = {"libraries": [], "file_paths": [], "source": "schedule"}
 
         disks.results.append((local, "markers_waiting", [NOT_IN_LIBRARY_ROW]))
-        with patch.object(job_runner, "build_items", return_value=([_item(local)], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item(local)], [], {})):
             job_runner.run_intro_credits_job("j1")
 
         assert disks.create.call_args.kwargs["file_paths"] == [local]
@@ -3271,7 +3158,7 @@ class TestRetryWait:
             now["t"] += timedelta(seconds=60)
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
-        with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         assert len(sleeps) == 2
         env.gate.acquire.assert_called_once()
@@ -3285,7 +3172,7 @@ class TestRetryWait:
     def test_due_or_unreadable_retry_time_starts_straight_away(self, env, monkeypatch, not_before):
         self._clock(monkeypatch, datetime(2026, 9, 14, 10, 0, tzinfo=UTC))
         env.job.config = {"file_paths": ["/m/a.mkv"], "retry_attempt": 1, "retry_not_before": not_before}
-        with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         env.dispatcher.submit_items.assert_called_once()
         assert not any("retry_eta" in c.kwargs for c in env.jm.update_progress.call_args_list)
@@ -3307,7 +3194,7 @@ class TestRetryWait:
             env.job.config["force_fire_now"] = True
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
-        with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         assert sleeps == [1]
         env.jm.add_log.assert_any_call("j1", "INFO - Retry started now, as you asked")
@@ -3332,7 +3219,7 @@ class TestRetryWait:
                 env.sm.processing_paused = False  # resumed 180 s later: past the original due time
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
-        with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         assert sleeps == [False, True, True, True, False]
         env.gate.acquire.assert_called_once()
@@ -3674,7 +3561,7 @@ class TestShareStep:
     def _run(self, env, send):
         with (
             patch.object(job_runner.share, "send_ready", send),
-            patch.object(job_runner, "build_items", return_value=([_item()], [], {})),
+            patch.object(job_runner, "build_items", return_value=([job_item()], [], {})),
         ):
             job_runner.run_intro_credits_job("j1")
 
@@ -3730,7 +3617,7 @@ class TestShareStep:
         send.assert_not_called()
 
     def test_a_job_whose_files_all_finished_before_a_restart_still_shares(self, env, tmp_path):
-        item = _item(str(tmp_path / "a.mkv"))
+        item = job_item(str(tmp_path / "a.mkv"))
         send = MagicMock(return_value=[self.WARNING])
         with (
             patch.object(job_runner.share, "send_ready", send),

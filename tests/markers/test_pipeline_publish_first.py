@@ -13,13 +13,12 @@ from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.servers.base import ServerType
-from tests.markers import pipeline_helpers, test_pipeline_credits_text
+from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _registry, _run
 from tests.markers.test_pipeline_credits_text import settings
 
 media = pipeline_helpers.media
-find = test_pipeline_credits_text.find
 T = MarkerType
 DECIDED_START_MS = 1_289_000
 TWO_SECTIONS = detector.CreditsTextResult(

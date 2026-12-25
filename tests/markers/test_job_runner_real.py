@@ -13,7 +13,6 @@ import pytest
 
 from media_preview_generator import shutdown
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, ItemOutcome, KindHandlers
-from media_preview_generator.jobs.dispatcher import reset_dispatcher
 from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.markers import job_runner, pipeline, triggers
 from media_preview_generator.markers.pipeline import PipelineContext
@@ -25,9 +24,7 @@ from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
-from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import JobManager, JobStatus, is_user_visible_job
-from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config, wait_for
 from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS
 
@@ -38,33 +35,6 @@ CHAPTERS = (
     Chapter(157_068, 1_295_324, "Chapter 2"),
     Chapter(1_295_324, None, "Credits"),
 )
-
-
-@pytest.fixture
-def engine(tmp_path, monkeypatch):
-    """Real JobManager + JobGate + shared dispatcher (1 CPU worker); settings, config and GPUs stubbed."""
-    # The pool reads its worker groups from the live settings singleton first: one an earlier test left behind
-    # would rebuild this test's workers from that test's groups. JobManager rebuilds the singleton from CONFIG_DIR,
-    # so it gets an empty folder too, not the shared one earlier tests may have saved groups into.
-    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "settings"))
-    reset_settings_manager()
-    reset_dispatcher()
-    jm = JobManager(config_dir=str(tmp_path / "config"))
-    gate = JobGate()
-    settings = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
-    sm = MagicMock(processing_paused=False, gpu_config=[])
-    sm.get.side_effect = lambda key, default=None: settings.get(key, default)
-    config = SimpleNamespace(cpu_threads=1, gpu_threads=0, scan_workers=4, ffmpeg_path="ffmpeg")
-    monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
-    monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
-    monkeypatch.setattr("media_preview_generator.web.jobs.get_job_manager", lambda *a, **k: jm)
-    monkeypatch.setattr(job_runner, "get_settings_manager", lambda: sm)
-    monkeypatch.setattr(job_runner, "get_job_gate", lambda: gate)
-    monkeypatch.setattr(job_runner, "load_config", lambda: config)
-    monkeypatch.setattr(job_runner, "_build_selected_gpus", lambda s, **kw: [])
-    yield SimpleNamespace(jm=jm, gate=gate, settings=settings)
-    reset_dispatcher()
-    reset_settings_manager()
 
 
 def _outcome(jm, job_id):

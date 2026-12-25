@@ -1,17 +1,29 @@
 """Shared fixtures for Intro & Credits tests."""
 
 import os
+import threading
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.markers import pipeline
+from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
+from media_preview_generator.jobs import group_runtime
+from media_preview_generator.jobs.dispatcher import reset_dispatcher
+from media_preview_generator.markers import job_runner, pipeline, triggers
+from media_preview_generator.markers.credits import detector
 from media_preview_generator.markers.inspect import clear_capability_cache
 from media_preview_generator.markers.models import FileIdentity
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.plex_db import LocalPlexDb
 from media_preview_generator.markers.sources.ratelimit import reset_limiters
 from media_preview_generator.markers.store import MarkerStore, get_marker_store, reset_marker_store
-from tests.markers.fakes import EDITOR_DURATION_MS, editor_server
+from media_preview_generator.web.job_gate import JobGate
+from media_preview_generator.web.jobs import JobManager
+from media_preview_generator.web.routes import job_runner as preview_runner
+from media_preview_generator.web.settings_manager import reset_settings_manager
+from tests.markers.fakes import CREDIT_TEXT_START_S, EDITOR_DURATION_MS, editor_server, report_rows
+from tests.retry_slot_fakes import retry_slot_of
 
 
 @pytest.fixture(autouse=True)
@@ -53,6 +65,170 @@ def _readable_video_unknown(monkeypatch):
     from media_preview_generator.markers.credits import frames
 
     monkeypatch.setattr(frames, "readable_video_s", lambda *args, **kwargs: None)
+
+
+@pytest.fixture
+def env(monkeypatch):
+    """A job runner with its job manager, settings, gate, registry, GPUs and dispatcher all mocked."""
+    # These unit cases exercise marker lifecycle after capacity admission. Real
+    # group waiting/parking is covered by the dedicated dispatcher lifecycle tests.
+    monkeypatch.setattr(job_runner, "wait_for_capacity", MagicMock(return_value=True))
+    monkeypatch.setattr(job_runner, "runtime_capacity", lambda kind: {"open": 1})
+    monkeypatch.setattr(group_runtime, "refresh_worker_groups", MagicMock(return_value=False))
+    jm = MagicMock()
+    jm.retry_slot = retry_slot_of(jm)
+    job = MagicMock(id="j1", kind=JOB_KIND_INTRO_CREDITS, priority=3, paused=False, config={"libraries": []})
+    jm.get_job.return_value = job
+    jm.is_cancellation_requested.return_value = False
+    jm.is_pause_requested.return_value = False
+    jm.get_file_results.return_value = []
+    jm.get_running_jobs.return_value = []
+    monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
+    sm = MagicMock(processing_paused=False)
+    sm.get.return_value = "INFO"
+    monkeypatch.setattr(job_runner, "get_settings_manager", lambda: sm)
+    gate = MagicMock()
+    gate.acquire.return_value = True
+    monkeypatch.setattr(job_runner, "get_job_gate", lambda: gate)
+    config = MagicMock(ffmpeg_path="/usr/bin/ffmpeg")
+    monkeypatch.setattr(job_runner, "load_config", lambda: config)
+    registry = MagicMock()
+    monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
+    gpus = [("nvidia", "/dev/nvidia0", {"workers": 1})]
+    for module in (job_runner, preview_runner):
+        monkeypatch.setattr(module, "_build_selected_gpus", lambda settings, **kw: gpus)
+    ctx = MagicMock()
+    ctx.take_missing.return_value = 0
+    monkeypatch.setattr(job_runner, "build_context", MagicMock(return_value=ctx))
+    # The real checks start ffmpeg and the text detection helper.
+    monkeypatch.setattr(job_runner, "run_detector_checks", MagicMock())
+    handlers = MagicMock()
+    kind_handlers = MagicMock(return_value=handlers)
+    monkeypatch.setattr(job_runner, "kind_handlers", kind_handlers)
+    dispatcher = MagicMock()
+    tracker = MagicMock(priority=3)
+    tracker.done_event = threading.Event()  # a MagicMock's is_set() is truthy and would fake "job finished"
+    tracker.wait.return_value = True
+    tracker.get_result.return_value = {
+        "completed": 1,
+        "failed": 0,
+        "total": 1,
+        "cancelled": False,
+        "outcome": {"markers_published": 1},
+    }
+    dispatcher.submit_items.return_value = tracker
+    get_dispatcher = MagicMock(return_value=dispatcher)
+    monkeypatch.setattr(job_runner, "get_or_create_dispatcher", get_dispatcher)
+    monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=MagicMock(side_effect=AssertionError("slept"))))
+    return SimpleNamespace(
+        jm=jm,
+        job=job,
+        sm=sm,
+        gate=gate,
+        config=config,
+        registry=registry,
+        gpus=gpus,
+        ctx=ctx,
+        handlers=handlers,
+        kind_handlers=kind_handlers,
+        dispatcher=dispatcher,
+        tracker=tracker,
+        get_dispatcher=get_dispatcher,
+        build_context=job_runner.build_context,
+    )
+
+
+@pytest.fixture
+def follow_ups(env, monkeypatch):
+    """A job that can queue retry and verify jobs: the retry settings, the mocked create and start, and the file
+    results (``(path, outcome, server rows)``) the pipeline reports while the job runs."""
+    settings = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
+    env.sm.get.side_effect = lambda key, default=None: settings.get(key, default)
+    create = MagicMock(return_value=MagicMock(id="retry-1", config={}))
+    monkeypatch.setattr(triggers, "create_intro_credits_job", create)
+    start = MagicMock()
+    monkeypatch.setattr(job_runner, "start_intro_credits_job_async", start)
+    results: list[tuple] = []
+    report_rows(env, monkeypatch, results)
+    return SimpleNamespace(settings=settings, create=create, start=start, results=results)
+
+
+@pytest.fixture
+def settings(monkeypatch):
+    """The settings job creation reads: a dict the test fills (``media_servers``)."""
+    state = {"media_servers": []}
+    sm = MagicMock()
+    sm.get.side_effect = lambda key, default=None: state.get(key, default)
+    monkeypatch.setattr(triggers, "get_settings_manager", lambda: sm)
+    return state
+
+
+@pytest.fixture
+def engine(tmp_path, monkeypatch):
+    """Real JobManager + JobGate + shared dispatcher (1 CPU worker); settings, config and GPUs stubbed."""
+    # The pool reads its worker groups from the live settings singleton first: one an earlier test left behind
+    # would rebuild this test's workers from that test's groups. JobManager rebuilds the singleton from CONFIG_DIR,
+    # so it gets an empty folder too, not the shared one earlier tests may have saved groups into.
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "settings"))
+    reset_settings_manager()
+    reset_dispatcher()
+    jm = JobManager(config_dir=str(tmp_path / "config"))
+    gate = JobGate()
+    settings = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
+    sm = MagicMock(processing_paused=False, gpu_config=[])
+    sm.get.side_effect = lambda key, default=None: settings.get(key, default)
+    config = SimpleNamespace(cpu_threads=1, gpu_threads=0, scan_workers=4, ffmpeg_path="ffmpeg")
+    monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
+    monkeypatch.setattr("media_preview_generator.web.jobs.get_job_manager", lambda *a, **k: jm)
+    monkeypatch.setattr(job_runner, "get_settings_manager", lambda: sm)
+    monkeypatch.setattr(job_runner, "get_job_gate", lambda: gate)
+    monkeypatch.setattr(job_runner, "load_config", lambda: config)
+    monkeypatch.setattr(job_runner, "_build_selected_gpus", lambda s, **kw: [])
+    yield SimpleNamespace(jm=jm, gate=gate, settings=settings)
+    reset_dispatcher()
+    reset_settings_manager()
+
+
+@pytest.fixture
+def show(tmp_path):
+    """``show(season, episodes)``: that many episode files of one show on disk, their paths."""
+    root = tmp_path / "media" / "tv" / "Show (2020) {tvdb-1}"
+
+    def make(season_no: int, episodes: int) -> list[str]:
+        folder = root / f"Season {season_no:02d}"
+        folder.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for e in range(1, episodes + 1):
+            p = folder / f"Show (2020) - S{season_no:02d}E{e:02d}.mkv"
+            if not p.exists():  # adding an episode later must not touch the ones already there
+                p.write_bytes(b"x" * (100 + e))
+            paths.append(str(p))
+        return paths
+
+    return make
+
+
+@pytest.fixture
+def find(monkeypatch):
+    """The detector's decode + rule J, answering CREDIT_TEXT_START_S with no end; tests change ``find.answer`` (a start, a
+    ``(start, end)`` pair, None or an exception)."""
+    calls: list[dict] = []
+
+    def fake(path, **kwargs):
+        calls.append({"path": path, **kwargs})
+        if isinstance(fake.answer, BaseException):
+            raise fake.answer
+        if isinstance(fake.answer, detector.CreditsTextResult):
+            return fake.answer
+        start, end = fake.answer if isinstance(fake.answer, tuple) else (fake.answer, None)
+        return detector.CreditsTextResult(start, end, (), (), ())
+
+    fake.answer = CREDIT_TEXT_START_S
+    fake.calls = calls
+    monkeypatch.setattr(detector, "find_credits", fake)
+    monkeypatch.setattr(detector, "get_textdet_pool", MagicMock)
+    return fake
 
 
 @pytest.fixture
