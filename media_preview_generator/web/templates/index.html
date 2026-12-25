@@ -13,13 +13,6 @@
 {% block content %}
 <div class="dashboard-layout">
 <h1 class="visually-hidden">Dashboard</h1>
-<!-- Setup Required Banner (hidden by default) -->
-<div id="setupRequiredBanner" class="alert alert-info d-none mb-4">
-    <i class="bi bi-gear me-2"></i>
-    <strong>Setup not complete.</strong>
-    <a href="/setup" class="alert-link ms-2">Complete the setup wizard</a>
-</div>
-
 <!-- No-servers empty state (shown when /api/system/media-servers returns []). -->
 <div id="noServersEmptyState" class="card d-none mb-4 border-primary border-opacity-25">
     <div class="card-body d-flex align-items-start">
@@ -156,6 +149,12 @@
 
 
 
+<template id="infoWorkerGroupsTpl">
+    <p>A worker group is a set of devices, each with its own worker count. Change it with + and − on a device row. A worker count is how many files run at once.</p>
+    <p>Lowering a worker count, or a worker group's hours ending, lets files in progress finish. A pause schedule and Pause all stop files in progress until the pause ends.</p>
+    <p>A GPU worker still uses the CPU for some steps, and for a file the GPU can't process. Chapter thumbnails are part of previews jobs.</p>
+</template>
+
 <!-- Workers: occupancy meter, global Pause/Resume, the only Manage groups entry, then one column per group. -->
 <div id="dashboard-workers" class="dash-block">
     <section class="card dashboard-workers-card" aria-labelledby="workersTitle">
@@ -164,7 +163,7 @@
                 <button type="button" class="info-icon ms-2" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
                         title="How worker groups behave" aria-label="How worker groups behave"
                         data-explain-title="How worker groups behave"
-                        data-explain-html="&lt;p&gt;A worker group is a set of devices, each with its own worker count. Change it with + and − on a device row. A worker count is how many files run at once. A pause schedule or fewer workers lets files in progress finish. Pause all freezes them. A GPU worker still uses the CPU for some steps, and for a file the GPU can't process. Chapter thumbnails are part of previews jobs.&lt;/p&gt;">
+                        data-explain-template="infoWorkerGroupsTpl">
                     <i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
             <span class="flex-fill"></span>
             <span class="dash-occupancy" title="Workers busy right now">
@@ -345,7 +344,6 @@
 <script>
     // Initialize dashboard on load
     document.addEventListener('DOMContentLoaded', function() {
-        checkSetupStatus();
         // GPU/system status is loaded by initDashboard() -> refreshStatus()
         // and then polled on an interval — no need to call loadSystemStatus()
         // separately (it triggers a duplicate /api/system/status request that
@@ -366,19 +364,6 @@
         // on DOMContentLoaded). Re-init only for tooltips added by initDashboard().
         if (window._initBootstrapTooltips) window._initBootstrapTooltips(document);
     });
-
-    async function checkSetupStatus() {
-        try {
-            const response = await fetch('/api/setup/status');
-            const data = await response.json();
-
-            if (!data.configured && !data.setup_complete) {
-                document.getElementById('setupRequiredBanner').classList.remove('d-none');
-            }
-        } catch (error) {
-            console.warn('Failed to check setup status:', error);
-        }
-    }
 
     async function loadDashboardVersionInfo() {
         const badge = document.getElementById('dashboardUpdateBadge');

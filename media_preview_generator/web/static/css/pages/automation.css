@@ -235,8 +235,6 @@ html {
 .automation-page .form-range::-webkit-slider-runnable-track { background: var(--line-strong); height: 4px; border-radius: 99px; }
 .automation-page .form-range::-moz-range-track { background: var(--line-strong); height: 4px; border-radius: 99px; }
 
-/* The switch is the state; the pill beside it only repeated it. Kept in the DOM because the sync script writes to it. */
-.automation-page #webhookStatePill { display: none; }
 .automation-page .priority-badge { font-size: 11px; font-weight: 600; }
 /* Payload and URL samples wrap instead of running past the card on narrow screens. */
 .automation-page #section-webhooks-custom code, .automation-page .webhook-url { overflow-wrap: anywhere; }

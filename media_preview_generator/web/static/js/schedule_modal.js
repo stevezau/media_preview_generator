@@ -147,24 +147,67 @@ function _setScheduleKinds(kinds) {
     }
 }
 
-// Fetches the libraries fresh on every open so the list matches the servers as they are now.
+// Only the latest load draws the list: an answer from an earlier opening would untick what this one ticked.
+let _scheduleLibrariesLoadSequence = 0;
+// Settles once the list shows the schedule's saved picks. Until then it reads as All libraries, so Save waits for it.
+let _scheduleLibrariesReady = Promise.resolve();
+
+// Fetches the libraries fresh on every open so the list matches the servers as they are now. False: a later opening
+// took over.
 async function _loadScheduleLibraries() {
+    const sequence = ++_scheduleLibrariesLoadSequence;
     MediaScanFilters.setLoading('schedule', true);
     const listEl = document.getElementById('scheduleLibraryList');
     if (listEl) listEl.innerHTML = '<div class="text-muted small">Loading libraries…</div>';
     try {
         const data = await apiGet('/api/libraries');
+        if (sequence !== _scheduleLibrariesLoadSequence) return false;
         libraries = data.libraries || [];
         librariesLoadError = null;
         _renderJobLibraryList(libraries, 'schedule');
     } catch (e) {
+        if (sequence !== _scheduleLibrariesLoadSequence) return false;
         console.warn('Failed to load libraries for the schedule dialog:', e);
         if (listEl) listEl.innerHTML = "<div class=\"text-warning small\">Couldn't load libraries.</div>";
         showFailure('load libraries', e);
-    } finally {
-        MediaScanFilters.setLoading('schedule', false);
     }
+    MediaScanFilters.setLoading('schedule', false);
     _updateJobScopeBadge('schedule');
+    return true;
+}
+
+// A saved library the list has no row for (its server is off or didn't answer, or the library is turned off) still
+// gets a ticked row, so saving keeps it until the user unticks it.
+async function _keepUnlistedScheduleLibraries(entries) {
+    let servers = [];
+    try {
+        servers = (await apiGet('/api/servers')).servers || [];
+    } catch (e) {
+        console.warn('Failed to load server names for the schedule dialog:', e);
+    }
+    const rows = entries.map((entry, index) => {
+        const server = servers.find(s => s.id === entry.server_id);
+        const library = server?.libraries?.find(l => String(l.id) === entry.library_id);
+        const name = library?.name || `Library ${entry.library_id}`;
+        const why = server?.enabled === false ? 'Server disabled'
+            : library?.enabled === false ? 'Turned off' : 'Not available now';
+        const id = `scheduleLibKept${index}`;
+        return `
+            <div class="form-check ov-lib">
+                <input class="form-check-input schedule-library-checkbox" type="checkbox" checked
+                       value="${escapeHtml(entry.library_id)}" id="${id}"
+                       data-server-id="${escapeHtml(entry.server_id)}"
+                       data-server-name="${escapeHtml(server?.name || '')}"
+                       data-library-kind="${escapeHtml(library?.kind || '')}"
+                       data-library-name="${escapeHtml(name)}">
+                <label class="form-check-label" for="${id}">
+                    ${escapeHtml(server?.name ? `${name} on ${server.name}` : name)} <span class="ov-lib-tag">${why}</span>
+                </label>
+            </div>
+        `;
+    }).join('');
+    return `<div class="ov-lg" data-kept-libraries><div class="ov-lg-h"><strong>Saved in this schedule</strong>`
+        + `<span class="ov-lg-count">${entries.length}</span></div>${rows}</div>`;
 }
 
 function _schedulePriorityValue() {
@@ -184,7 +227,6 @@ function _resetScheduleForm() {
     MediaScanFilters.setLoading('schedule', false);
     document.getElementById('scheduleLibraryAll').checked = true;
     document.getElementById('scheduleName').value = '';
-    document.getElementById('scheduleCron').value = '';
     document.getElementById('scheduleEditId').value = '';
     document.getElementById('scheduleEnabled').checked = true;
     // '' = Default (inherit). Seeding '2' here was why no schedule ever
@@ -193,7 +235,9 @@ function _resetScheduleForm() {
 
     _setScheduleKinds(['previews']);
     document.getElementById('scheduleFilesAll').checked = true;
-    document.getElementById('scheduleLookback').value = '1';
+    const lookbackEl = document.getElementById('scheduleLookback');
+    lookbackEl.querySelector('option[data-stored]')?.remove();
+    lookbackEl.value = '1';
     const sortByEl = document.getElementById('scheduleSortBy');
     if (sortByEl) {
         sortByEl.querySelector('option[value="inherit"]')?.remove();
@@ -225,6 +269,13 @@ function _resetScheduleForm() {
     if (stopInput) stopInput.value = '';
 }
 
+// Enter pressed twice on the button that opens the dialog must not make a second dialog object over the first: its
+// backdrop would stay on the page after closing.
+function _showScheduleDialog() {
+    const dialog = document.getElementById('newScheduleModal');
+    if (!modalOpening(dialog)) new bootstrap.Modal(dialog).show();
+}
+
 function showNewScheduleModal() {
     _resetScheduleForm();
     document.getElementById('scheduleModalTitle').textContent = 'Add schedule';
@@ -233,9 +284,8 @@ function showNewScheduleModal() {
     document.getElementById('scheduleSubmitBtn').innerHTML =
         '<i class="bi bi-check me-1"></i>Create schedule';
 
-    _loadScheduleLibraries();
-    const modal = new bootstrap.Modal(document.getElementById('newScheduleModal'));
-    modal.show();
+    _scheduleLibrariesReady = _loadScheduleLibraries();
+    _showScheduleDialog();
 }
 
 function showEditScheduleModal(scheduleId) {
@@ -262,33 +312,41 @@ function showEditScheduleModal(scheduleId) {
     // Pre-select the library checkboxes from schedule.library_ids (single-element fallback for legacy entries).
     // Library ids repeat across servers, so a pinned schedule only matches the libraries of its own server.
     const savedPairs = schedule.config && Array.isArray(schedule.config.libraries) ? schedule.config.libraries : [];
-    const wantIds = savedPairs.length
-        ? savedPairs.map(p => String(p.library_id))
-        : Array.isArray(schedule.library_ids) && schedule.library_ids.length
-            ? schedule.library_ids.map(String)
-            : (schedule.library_id ? [String(schedule.library_id)] : []);
+    const savedIds = Array.isArray(schedule.library_ids) && schedule.library_ids.length
+        ? schedule.library_ids
+        : (schedule.library_id ? [schedule.library_id] : []);
+    const saved = (savedPairs.length
+        ? savedPairs
+        : savedIds.map(id => ({ server_id: schedule.server_id, library_id: id }))
+    ).map(entry => ({ server_id: String(entry.server_id || ''), library_id: String(entry.library_id) }));
+    const isRowOf = (cb, entry) => cb.value === entry.library_id
+        && (!entry.server_id || cb.dataset.serverId === entry.server_id);
 
-    function _applyLibraryPreselect() {
-        if (document.getElementById('scheduleEditId').value !== scheduleId) return;
+    async function _applyLibraryPreselect() {
+        const sequence = _scheduleLibrariesLoadSequence;
+        const unlisted = saved.filter(entry => !_libraryCheckboxes('schedule').some(cb => isRowOf(cb, entry)));
+        const keptRows = unlisted.length ? await _keepUnlistedScheduleLibraries(unlisted) : '';
+        if (sequence !== _scheduleLibrariesLoadSequence) return;
         const allCb = document.getElementById('scheduleLibraryAll');
-        if (allCb) allCb.checked = !wantIds.length;
+        if (allCb) allCb.checked = !saved.length;
         toggleAllLibraries(allCb, 'schedule');
-        if (wantIds.length) {
-            const wantPairs = (schedule.config && Array.isArray(schedule.config.libraries))
-                ? schedule.config.libraries.map(p => `${p.server_id}\u0000${p.library_id}`)
-                : null;
+        if (saved.length) {
             _libraryCheckboxes('schedule').forEach(cb => {
                 cb.disabled = false;
-                cb.checked = wantPairs
-                    ? wantPairs.includes(`${cb.dataset.serverId}\u0000${cb.value}`)
-                    : wantIds.includes(String(cb.value))
-                        && (!schedule.server_id || cb.dataset.serverId === schedule.server_id);
+                cb.checked = saved.some(entry => isRowOf(cb, entry));
+            });
+        }
+        if (keptRows) {
+            const listEl = document.getElementById('scheduleLibraryList');
+            listEl.insertAdjacentHTML('beforeend', keptRows);
+            listEl.querySelectorAll('[data-kept-libraries] input').forEach(cb => {
+                cb.addEventListener('change', () => _updateJobScopeBadge('schedule'));
             });
         }
         MediaScanFilters.reset('schedule', schedule.config || {});
         _updateJobScopeBadge('schedule');
     }
-    _loadScheduleLibraries().then(_applyLibraryPreselect);
+    _scheduleLibrariesReady = _loadScheduleLibraries().then(latest => latest ? _applyLibraryPreselect() : null);
 
     // Pre-fill job types, files and look-back from the schedule's (normalised) config
     const cfg = schedule.config || {};
@@ -297,9 +355,14 @@ function showEditScheduleModal(scheduleId) {
         document.getElementById('scheduleFilesRecent').checked = true;
         const lookbackSelect = document.getElementById('scheduleLookback');
         const lookbackVal = String(cfg.lookback_hours || 1);
-        if (Array.from(lookbackSelect.options).some(o => o.value === lookbackVal)) {
-            lookbackSelect.value = lookbackVal;
+        // The API takes any look back from 15 minutes to 30 days, so list a stored one the picker doesn't offer.
+        if (!Array.from(lookbackSelect.options).some(o => o.value === lookbackVal)) {
+            const label = _lookbackLabel(Number(lookbackVal));
+            const option = new Option(label.charAt(0).toUpperCase() + label.slice(1), lookbackVal);
+            option.dataset.stored = '1';
+            lookbackSelect.add(option);
         }
+        lookbackSelect.value = lookbackVal;
     } else {
         document.getElementById('scheduleFilesAll').checked = true;
     }
@@ -362,12 +425,29 @@ function showEditScheduleModal(scheduleId) {
     document.getElementById('scheduleSubmitBtn').innerHTML =
         '<i class="bi bi-check me-1"></i>Save changes';
 
-    const modal = new bootstrap.Modal(document.getElementById('newScheduleModal'));
-    modal.show();
+    _showScheduleDialog();
 }
 
+let _scheduleSaving = false;
+
+// One save at a time, and none from a dialog that is closing: each extra click would create another schedule.
 async function saveSchedule() {
     const opening = modalOpening(document.getElementById('newScheduleModal'));
+    if (_scheduleSaving || !opening) return;
+    const button = document.getElementById('scheduleSubmitBtn');
+    _scheduleSaving = true;
+    button.disabled = true;
+    try {
+        await _scheduleLibrariesReady;
+        if (modalOpening(document.getElementById('newScheduleModal'))?.count !== opening.count) return;
+        await _saveScheduleForm(opening);
+    } finally {
+        _scheduleSaving = false;
+        button.disabled = false;
+    }
+}
+
+async function _saveScheduleForm(opening) {
     const editId = document.getElementById('scheduleEditId').value;
     const name = document.getElementById('scheduleName').value.trim();
     _clearScheduleFieldErrors();
@@ -386,14 +466,14 @@ async function saveSchedule() {
     }
     const selectedLibraryIds = ticked.map(cb => cb.value);
     // Always sent: the one server when every ticked library is on it, else "" (clears a pin on edit). Ids repeat across servers.
-    const tickedServerIds = new Set(ticked.map(cb => cb.dataset.serverId || '').filter(Boolean));
+    const tickedServerIds = new Set(ticked.map(cb => cb.dataset.serverId || ''));
     const serverId = tickedServerIds.size === 1 ? Array.from(tickedServerIds)[0] : '';
     // Display name: a single library uses its name; multi shows count.
     let libraryDisplay = 'All Libraries';
     if (selectedLibraryIds.length === 1) {
         const lib = libraries.find(l => String(l.id) === String(selectedLibraryIds[0])
             && (l.server_id || '') === (ticked[0].dataset.serverId || ''));
-        libraryDisplay = lib ? lib.name : 'Selected Library';
+        libraryDisplay = lib?.name || ticked[0].dataset.libraryName || 'Selected library';
     } else if (selectedLibraryIds.length > 1) {
         libraryDisplay = `${selectedLibraryIds.length} libraries`;
     }

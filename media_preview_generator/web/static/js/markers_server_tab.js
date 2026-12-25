@@ -5,13 +5,13 @@
 (function () {
     'use strict';
 
-    // Jellyfin and Emby restart after a plugin install, so the status is checked again once it's likely back.
-    const INSTALL_RECHECK_MS = 20000;
     // Mirrors markers.settings.is_sports_library so the column shows before the status check returns; the status
     // response's default_selected replaces it when it arrives.
     const SPORTS_NAME_RE = /\bsports?\b/i;
     const EMBY_MANUAL_GUIDE_URL = 'https://github.com/stevezau/media_preview_generator/blob/main/docs/guides.md#emby-the-media-preview-bridge-for-emby-plugin';
     const RESTARTING = { jellyfin: 'Jellyfin', emby: 'Emby' };
+    // Capability states that mean the install hasn't taken effect yet.
+    const PLUGIN_PENDING_STATES = ['unreachable', 'unknown', 'needs_plugin', 'plugin_outdated'];
     const EMBY_NO_PREMIERE_NOTE = "Viewers can't skip intros: this Emby server has no Emby Premiere key. Skip Credits (Up Next) still works.";
 
     const $ = (sel, el) => (el || document).querySelector(sel);
@@ -21,6 +21,9 @@
         server: null,
         status: null,
         loadSeq: 0,
+        // Numbers each status check, so an answer to an older one is dropped.
+        statusSeq: 0,
+        statusFailed: false,
         // Library id → the Intro & Credits switch as the user last left it; empty until they flip one.
         libraryChoices: new Map(),
         // Library id → default_selected from the status check (null until it answers).
@@ -308,6 +311,11 @@
         return String(value || '');
     }
 
+    // A route picked in the selector but not saved yet: no check has looked at it.
+    function dbChoiceUnsaved() {
+        return !!tab.server && dbChoiceValue() !== storedDbChoice(tab.server);
+    }
+
     // The status line under the selector: what the last check of the saved route found, and a way to ask again.
     // Nothing shows while this app opens the database itself.
     function renderAgentState(status) {
@@ -321,11 +329,15 @@
         }
         const check = '<button type="button" class="btn btn-sm btn-outline-secondary ms-2 py-0" id="markersAgentCheckBtn">Check again</button>';
         const name = escapeHtml(dbChoiceLabel(choice));
-        if (tab.server && choice !== storedDbChoice(tab.server)) {
+        if (dbChoiceUnsaved()) {
             line.innerHTML = `${badge('off', 'Not set up')} <span class="text-muted">Save to use ${name}, then check.</span>`;
             return;
         }
         const agent = status ? agentDetails(status.capability || {}) : null;
+        if (tab.statusFailed) {
+            line.innerHTML = `${badge('off', 'Not checked')} <span class="text-muted">Couldn't check this server right now.</span>${check}`;
+            return;
+        }
         if (!status) {
             line.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Checking…';
             return;
@@ -417,9 +429,12 @@
 
     // refresh=1 drops the few-seconds-old cached answer first: what "Check again" is for.
     async function fetchStatus(server, { refresh = false } = {}) {
-        const seq = tab.loadSeq;
+        const seq = ++tab.statusSeq;
         const block = $('#markersStatusBlock');
         if (block) block.innerHTML = '<div class="text-muted small"><span class="spinner-border spinner-border-sm me-1"></span>Checking…</div>';
+        tab.status = null;
+        tab.statusFailed = false;
+        if (isPlex(server)) renderAgentState(null);
         let data = null;
         try {
             const query = refresh ? '?refresh=1' : '';
@@ -427,11 +442,14 @@
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
             data = await r.json();
         } catch (_e) {
-            if (seq === tab.loadSeq) renderStatusError();
+            if (seq !== tab.statusSeq) return;
+            tab.statusFailed = true;
+            renderStatusError();
+            if (isPlex(server)) renderAgentState(null);
             return;
         }
-        // The user may have opened another server while this was loading.
-        if (seq !== tab.loadSeq) return;
+        // The user may have checked again, or opened another server, while this was loading.
+        if (seq !== tab.statusSeq) return;
         tab.status = data;
         renderStatus(server, data);
         if (isPlex(server)) renderAgentState(data);
@@ -447,47 +465,39 @@
         const server = tab.server;
         if (!server) return;
         const seq = tab.loadSeq;
+        const sameDialog = () => seq === tab.loadSeq && !!tab.server;
         const result = $('#markersInstallResult');
         const label = button.textContent;
         button.disabled = true;
         button.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>${escapeHtml(label)}`;
-        let data = null;
-        let httpStatus = 0;
-        try {
-            const r = await fetch(`/api/servers/${encodeURIComponent(server.id)}/install-plugin`, {
-                method: 'POST',
-            });
-            httpStatus = r.status;
-            data = await r.json();
-        } catch (_e) {
-            data = null;
-        }
-        if (seq !== tab.loadSeq) return;
-        if (!data || !data.ok) {
-            button.disabled = false;
-            button.textContent = label;
-            if (result) {
-                result.className = 'small ms-2 text-danger';
-                const primary = (data && (data.error || data.message)) || `Couldn't install the plugin${httpStatus ? ` (HTTP ${httpStatus})` : ''}.`;
-                if (data && data.manual) {
-                    // Catalog doesn't list the plugin: point at the same manual-install guide the "Not installed"
-                    // row links to.
-                    result.innerHTML = `${escapeHtml(primary)}`
-                        + ` · <a class="markers-manual-install" href="${EMBY_MANUAL_GUIDE_URL}" target="_blank" rel="noopener">Install by hand</a>`;
-                } else {
-                    result.textContent = primary;
-                }
-            }
+        const answer = await installPluginAndWait(server.id, {
+            probe: () => apiGet(`/api/markers/servers/${encodeURIComponent(server.id)}/status?refresh=1`),
+            // While the server restarts it can't be reached; before that it still reports the old plugin.
+            done: (status) => !PLUGIN_PENDING_STATES.includes((status.capability || {}).state),
+            stillWanted: sameDialog,
+            onRestarting: () => {
+                if (!result || !sameDialog()) return;
+                const restarting = RESTARTING[vendorOf(server)] || 'The server';
+                result.className = 'small ms-2 text-muted';
+                result.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>${escapeHtml(restarting)} is restarting. Checking until it answers…`;
+            },
+        });
+        if (!sameDialog()) return;
+        if (answer.ok) {
+            fetchStatus(server, { refresh: true });
             return;
         }
-        if (result) {
-            const restarting = RESTARTING[vendorOf(server)] || 'The server';
-            result.className = 'small ms-2 text-muted';
-            result.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>${escapeHtml(restarting)} is restarting. Checking again in 20 s…`;
+        button.disabled = false;
+        button.textContent = label;
+        if (!result) return;
+        result.className = 'small ms-2 text-danger';
+        if (answer.manual) {
+            // Catalog doesn't list the plugin: point at the same manual-install guide the "Not installed" row links to.
+            result.innerHTML = `${escapeHtml(answer.error)}`
+                + ` · <a class="markers-manual-install" href="${EMBY_MANUAL_GUIDE_URL}" target="_blank" rel="noopener">Install by hand</a>`;
+        } else {
+            result.textContent = answer.error;
         }
-        setTimeout(() => {
-            if (seq === tab.loadSeq && tab.server) fetchStatus(tab.server);
-        }, INSTALL_RECHECK_MS);
     }
 
     // ---------- libraries ------------------------------------------------------
@@ -561,6 +571,7 @@
     function loadMarkersTab(server) {
         tab.server = server;
         tab.status = null;
+        tab.statusFailed = false;
         tab.libraryChoices = new Map();
         tab.statusDefaults = null;
         tab.loadSeq += 1;
@@ -642,7 +653,9 @@
             && !server._markersConfirmedAt;
     }
 
+    // What the last check found about the disk, which it can only say for the saved route.
     function confirmLocalText() {
+        if (dbChoiceUnsaved()) return 'The disk is checked after you save.';
         const capability = (tab.status && tab.status.capability) || {};
         if (!(capability.details || {}).db_path) return '';
         return plexDbOnNetworkShare(capability)
@@ -684,12 +697,7 @@
             let accepted = false;
             const okBtn = $('#markersPlexConfirmOk');
             const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
-            // Bootstrap has no public API for stacked modals: the Edit dialog's focus trap would pull focus (and
-            // Escape) back behind this one, so it is paused while this modal is open. Private API (Bootstrap
-            // 5.3.2, see base.html); test_escape_closes_only_the_confirmation catches a break on upgrade.
-            const editDialog = window.bootstrap.Modal.getInstance($('#editServerModal'));
-            const editFocusTrap = editDialog && editDialog._focustrap;
-            if (editFocusTrap) editFocusTrap.deactivate();
+            _pauseUnderlyingFocusTraps(modalEl);
             const onOk = () => {
                 accepted = true;
                 if (target) target._markersConfirmedAt = new Date().toISOString();
@@ -707,10 +715,7 @@
                 if (toggle) toggle.checked = accepted;
                 syncLibraryColumn();
                 // Bootstrap drops body.modal-open when any modal closes; the Edit dialog is still open.
-                if ($('#editServerModal.show')) {
-                    document.body.classList.add('modal-open');
-                    if (editFocusTrap) editFocusTrap.activate();
-                }
+                if ($('#editServerModal.show')) document.body.classList.add('modal-open');
                 tab.pendingConfirmation = null;
                 resolve(accepted);
             };
@@ -722,18 +727,6 @@
             modal.show();
         });
         return tab.pendingConfirmation;
-    }
-
-    // The same section switch as the rail and the phone strip (servers.js exports it); the direct call is the
-    // fallback for a page that loaded this file without servers.js.
-    function showLibrariesTab() {
-        const shared = window.MPGShared && window.MPGShared.activateSection;
-        if (shared) {
-            shared('edit-tab-libraries');
-            return;
-        }
-        const trigger = $('#editServerModal [data-bs-target="#edit-tab-libraries"]');
-        if (trigger && window.bootstrap && window.bootstrap.Tab) window.bootstrap.Tab.getOrCreateInstance(trigger).show();
     }
 
     function wire() {
@@ -770,7 +763,7 @@
             pointer.addEventListener('click', (event) => {
                 if (!event.target.closest('.markers-libraries-link')) return;
                 event.preventDefault();
-                showLibrariesTab();
+                window.MPGShared.activateSection('edit-tab-libraries');
             });
         }
         const block = $('#markersStatusBlock');

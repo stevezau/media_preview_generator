@@ -7,16 +7,11 @@ let socket = null;
 let libraries = [];
 let jobs = [];
 let schedules = [];
-let _lastNotifiedJobId = null;
 let processingPaused = false;
 const expandedJobFileRows = new Set();
-const expandedActiveJobFiles = new Set();
-let cachedWorkerConfigCounts = null;
 // Tracks previous fallback state per worker_id so we show a toast exactly
 // once when a worker switches from GPU to CPU (not on every poll tick).
 const _fallbackStateByWorker = new Map();
-let cachedGpuConfig = null;
-let cachedDetectedGpus = null;
 let _elapsedTimerInterval = null;
 let jobsLoadedOnce = false;
 let jobPage = 1;
@@ -93,7 +88,7 @@ function renderChapterNotice() {
     if (review) review.hidden = inView;
     text.textContent = inView
         ? 'These jobs finished with chapter problems. Open a job to see which files.'
-        : `${_chapterWarningCount.toLocaleString()} ${_chapterWarningCount === 1 ? 'job finished' : 'jobs finished'} with chapter problems. Open one to see which files.`;
+        : `${countNoun(_chapterWarningCount, 'job')} finished with chapter problems. Open one to see which files.`;
 }
 
 async function dismissChapterWarnings() {
@@ -112,7 +107,7 @@ function updateClearJobsButton() {
     if (!text || !button) return;
     const checked = Array.from(document.querySelectorAll('.clear-status-cb:checked')).map(cb => cb.value);
     const total = checked.reduce((sum, status) => sum + Number((_jobStats || {})[status] || 0), 0);
-    text.textContent = `Clear ${total.toLocaleString()} ${total === 1 ? 'job' : 'jobs'}`;
+    text.textContent = `Clear ${countNoun(total, 'job')}`;
     button.disabled = checked.length === 0;
 }
 document.addEventListener('change', event => {
@@ -141,8 +136,8 @@ function updateJobFilterSummary() {
         const everything = Number(_jobStats?.total);
         count.textContent = Number.isFinite(everything) && everything >= jobTotal
             ? `${jobTotal.toLocaleString()} of ${everything.toLocaleString()}`
-            : `${jobTotal.toLocaleString()} ${jobTotal === 1 ? 'job' : 'jobs'}`;
-        count.title = `${jobTotal.toLocaleString()} ${jobTotal === 1 ? 'job matches' : 'jobs match'} these filters`;
+            : countNoun(jobTotal, 'job');
+        count.title = `${countNoun(jobTotal, 'job')} ${jobTotal === 1 ? 'matches' : 'match'} these filters`;
     }
     const dropdownFilters = [jobServerFilter, jobLibraryFilter, jobKindFilter].filter(Boolean).length;
     const toggleCount = document.getElementById('queueFiltersToggleCount');
@@ -233,6 +228,11 @@ function escapeHtml(str) {
         return '';
     }
     return String(str).replace(/[&<>"']/g, (c) => _HTML_ESCAPES[c]);
+}
+
+// "1 job", "1,234 jobs". ``plural`` is for a noun that doesn't take a plain "s".
+function countNoun(count, noun, plural = noun + 's') {
+    return `${Number(count).toLocaleString()} ${Number(count) === 1 ? noun : plural}`;
 }
 
 /**
@@ -396,6 +396,13 @@ async function copyToClipboard(text, successMessage = 'Copied to clipboard', err
     return copied;
 }
 
+// Show or hide the secret in the input beside a reveal button, and keep the button's eye and pressed state with it.
+function setSecretShown(button, shown) {
+    button.parentElement.querySelector('input').type = shown ? 'text' : 'password';
+    button.querySelector('i').className = `bi ${shown ? 'bi-eye-slash' : 'bi-eye'}`;
+    button.setAttribute('aria-pressed', String(shown));
+}
+
 // Initialize dashboard
 function initDashboard() {
     connectSocket();
@@ -405,12 +412,12 @@ function initDashboard() {
         perPageSelect.value = String(jobPerPage);
     }
 
-    loadJobs().then(() => loadWorkerStatuses());
+    loadJobs();
+    loadWorkerStatuses();
     refreshStatus();
     loadLibraries();
     loadSchedules().then(() => maybeAutoOpenScheduleEdit());
     loadJobStats();
-    loadWorkerConfigCounts();
     loadProcessingState();
     loadPendingWebhooks();
     requestNotificationPermission();
@@ -428,10 +435,6 @@ function initDashboard() {
             loadWorkerStatuses();
         }
     });
-    // tickPendingWebhookCountdowns retired with the issue-237 chip:
-    // the chip shows count only, no per-batch live countdown. Per-row
-    // countdowns tick on _updateElapsedTimers (in lockstep with the
-    // retry countdown) so we don't need a parallel 1Hz timer here.
 
     // Flush deferred job-queue updates when a priority dropdown closes
     document.addEventListener('hidden.bs.dropdown', function () {
@@ -482,15 +485,15 @@ function connectSocket() {
     socket = io('/jobs', {
         transports: ['polling'],
         reconnection: true,
-        reconnectionAttempts: 10,
         reconnectionDelay: 1000
     });
 
     socket.on('connect', function() {
-        // Reload data on reconnect to get current state
+        // Nothing sent while the page was disconnected is sent again, so everything an event would change is read here.
         loadJobs();
         loadWorkerStatuses();
         loadJobStats();
+        loadProcessingState();
     });
 
     socket.on('connect_error', function(error) {
@@ -521,19 +524,13 @@ function connectSocket() {
     });
 
     socket.on('worker_update', function(data) {
-        const workers = data.workers || [];
-        if (workers.length > 0) {
-            updateWorkerStatuses(workers);
-        } else {
-            updateWorkerStatuses([], { keepBadgeCounts: true });
-        }
+        updateWorkerStatuses(data.workers || []);
     });
 
     socket.on('job_completed', function(job) {
         loadJobs();
         loadJobStats();
         loadWorkerStatuses();
-        removeActiveJob(job.id);
         if (!_isUserVisibleJob(job)) return;
         if (job.error) {
             showToast('Job completed with warnings', job.error, 'warning');
@@ -548,7 +545,6 @@ function connectSocket() {
         loadJobs();
         loadJobStats();
         loadWorkerStatuses();
-        removeActiveJob(job.id);
         if (!_isUserVisibleJob(job)) return;
         showToast('Job failed', job.error ? `Job ${job.id.substring(0, 8)}: ${job.error}` : `Job ${job.id.substring(0, 8)} failed. Open the job logs for the reason.`, 'danger');
         showNotification('Job failed', job.error || 'Open the job logs for the reason.', 'error');
@@ -558,7 +554,6 @@ function connectSocket() {
         loadJobs();
         loadJobStats();
         loadWorkerStatuses();
-        removeActiveJob(job.id);
         if (!_isUserVisibleJob(job)) return;
         showToast('Job cancelled', `Job ${job.id.substring(0, 8)} cancelled`, 'warning');
     });
@@ -595,128 +590,117 @@ function getCsrfToken() {
     return meta ? meta.getAttribute('content') : '';
 }
 
-// Extract a user-friendly error message from a non-OK fetch Response.
-// Prefers the backend's `{ error: "..." }` field when present, so callers
-// surface "Could not connect to Plex at ..." instead of a bare status line.
-async function _extractApiError(response) {
-    const text = await response.text().catch(() => '');
-    if (text) {
-        try {
-            const json = JSON.parse(text);
-            if (json && typeof json.error === 'string' && json.error.trim()) {
-                return json.error.trim();
-            }
-        } catch (_e) {
-            // Non-JSON body — fall through to the generic status line.
-        }
+/**
+ * Send one request to this app and return its answer. It never throws, so a caller can act on any status.
+ *
+ * An ended session sends the browser to the sign-in page. Pass ``signInOn401: false`` for a background check, which
+ * must not move the user, and for GET /api/plex/servers, where a 401 means there is no Plex token.
+ *
+ * @param {string} method - HTTP method.
+ * @param {string} url - Path on this app.
+ * @param {Object|FormData} [body] - Sent as JSON, or as a form when it is a FormData.
+ * @param {{signInOn401?: boolean, text?: boolean}} [options] - ``text``: the answer is plain text, not JSON.
+ * @returns {Promise<{ok: boolean, status: number, data: any}>} ``status`` is 0 when no answer came (``data.error``
+ *     says so); ``data`` is the body, or null when it can't be read.
+ */
+async function apiRequest(method, url, body, { signInOn401 = true, text = false } = {}) {
+    const options = { method };
+    if (body instanceof FormData) {
+        options.body = body;
+    } else if (body !== undefined) {
+        options.headers = { 'Content-Type': 'application/json' };
+        options.body = JSON.stringify(body);
     }
-    return `The app answered with an error (HTTP ${response.status}).`;
+    let response;
+    try {
+        response = await fetch(url, options);
+    } catch (error) {
+        console.warn(`No answer to ${method} ${url}:`, error);
+        return { ok: false, status: 0, data: { error: "The app didn't answer. Check that it's running and that you can reach it." } };
+    }
+    if (response.status === 401 && signInOn401) window.location.href = '/login';
+    const data = await (text ? response.text() : response.json()).catch(() => null);
+    return { ok: response.ok, status: response.status, data };
 }
 
-async function apiGet(url) {
-    const response = await fetch(url);
-    if (!response.ok) {
-        if (response.status === 401) {
-            console.error('Authentication failed, redirecting to login');
-            window.location.href = '/login';
-            throw new Error('Authentication required');
-        }
-        throw new Error(await _extractApiError(response));
-    }
-    return response.json();
+// apiRequest() for callers that only go on when it worked: returns the body, or throws an Error whose message is the
+// server's own reason when it gave one. The error carries ``status`` and ``data``.
+async function _apiCall(method, url, body, options) {
+    const { ok, status, data } = await apiRequest(method, url, body, options);
+    if (ok && data !== null) return data;
+    const reason = typeof data?.error === 'string' ? data.error.trim() : '';
+    const error = new Error(reason || (ok
+        ? "The app's answer couldn't be read. Reload the page."
+        : `The app answered with an error (HTTP ${status}).`));
+    error.status = status;
+    error.data = data;
+    throw error;
 }
 
-async function apiPost(url, data = {}) {
-    const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data)
-    });
-    if (!response.ok) {
-        throw new Error(await _extractApiError(response));
-    }
-    return response.json();
-}
+function apiGet(url, options) { return _apiCall('GET', url, undefined, options); }
+function apiPost(url, data = {}, options) { return _apiCall('POST', url, data, options); }
+function apiPut(url, data = {}, options) { return _apiCall('PUT', url, data, options); }
+function apiDelete(url, options) { return _apiCall('DELETE', url, undefined, options); }
 
-async function apiDelete(url) {
-    const response = await fetch(url, {
-        method: 'DELETE'
-    });
-    if (!response.ok) {
-        throw new Error(await _extractApiError(response));
-    }
-    return response.json();
-}
+// Jellyfin and Emby restart to load a plugin, usually within 30 s and slower on a busy machine.
+const PLUGIN_RESTART_DEADLINE_MS = 90000;
+const PLUGIN_RESTART_POLL_MS = 3000;
 
-async function apiPut(url, data = {}) {
-    const response = await fetch(url, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data)
-    });
-    if (!response.ok) {
-        throw new Error(await _extractApiError(response));
+/**
+ * Install (or update) this app's plugin on a server, then wait for the server to come back with it.
+ *
+ * @param {string} serverId
+ * @param {object} options
+ * @param {function(): Promise<*>} options.probe - Reads the server's state; null or a throw while it can't be read.
+ * @param {function(*): boolean} options.done - True when the probe's answer shows the plugin working.
+ * @param {function()} [options.onRestarting] - The server took the install and the wait begins.
+ * @param {function(): boolean} [options.stillWanted] - False stops the wait (the user moved on).
+ * @returns {Promise<{ok: boolean, error: string, manual: boolean}>} ``ok`` once the server took the install;
+ *     ``manual`` when the plugin has to be installed by hand.
+ */
+async function installPluginAndWait(serverId, { probe, done, onRestarting = () => {}, stillWanted = () => true }) {
+    const { ok, status, data } = await apiRequest('POST', `/api/servers/${encodeURIComponent(serverId)}/install-plugin`);
+    if (!ok || !data?.ok) {
+        const error = data?.error || data?.message || `Couldn't install the plugin${status ? ` (HTTP ${status})` : ''}.`;
+        return { ok: false, error, manual: !!data?.manual };
     }
-    return response.json();
+    onRestarting();
+    const deadline = Date.now() + PLUGIN_RESTART_DEADLINE_MS;
+    while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, PLUGIN_RESTART_POLL_MS));
+        if (!stillWanted()) break;
+        const answer = await probe().catch(() => null);
+        if (answer && done(answer)) break;
+    }
+    return { ok: true, error: '', manual: false };
 }
 
 // Load Functions
 async function refreshStatus() {
-    // Each section is independently try-caught so a failure in one
-    // (e.g. /api/system/config) does not cascade to others.
-
-    // --- System status (GPU info + running job) ---
+    // Each of these handles its own failure, so one that can't be read leaves the others alone.
+    checkWorkersConfigured();
     try {
         const status = await apiGet('/api/system/status');
         updateSystemStatus(status);
     } catch (error) {
         console.error('Failed to refresh system status:', error);
         const statusEl = document.getElementById('systemStatus');
-        if (statusEl && !error.message.includes('Authentication')) {
+        if (statusEl && error.status !== 401) {
             statusEl.innerHTML = '<div class="text-danger small"><i class="bi bi-exclamation-triangle me-2"></i>Couldn\'t load system status. Retrying.</div>';
         }
     }
 
-    // --- Media servers status (one row per configured server) ---
     await updateMediaServersStatus();
-
-    // --- Worker thread counts ---
-    // Keep config counts cached for idle-state badge rendering. Actual live
-    // worker badges are updated by /api/jobs/workers to avoid race/flicker.
-    try {
-        await loadWorkerConfigCounts(true);
-        renderDashboardGpuConfig();
-    } catch (e) {
-        console.warn('Failed to load worker config:', e);
-    }
 }
 
-function normalizeWorkerConfigCounts(config) {
-    // gpu_threads is the total across all enabled GPUs (computed from gpu_config)
-    return {
-        gpu_threads: Number(config?.gpu_threads ?? 0),
-        cpu_threads: Number(config?.cpu_threads ?? 1),
-        // The server rejects a saved CPU count above this; unknown until the config loads.
-        cpu_threads_max: Number(config?.cpu_threads_max ?? Infinity)
-    };
-}
-
-async function loadWorkerConfigCounts(forceRefresh = false) {
-    if (cachedWorkerConfigCounts && !forceRefresh) {
-        return cachedWorkerConfigCounts;
-    }
-
+// The server says when its saved workers leave nothing to process files with.
+async function checkWorkersConfigured() {
     try {
         const config = await apiGet('/api/system/config');
-        cachedWorkerConfigCounts = normalizeWorkerConfigCounts(config);
-        cachedGpuConfig = config.gpu_config || [];
         renderNoWorkersWarning(config.config_warning || '');
-        return cachedWorkerConfigCounts;
-    } catch (e) {
-        console.warn('Failed to cache worker config counts:', e);
+    } catch (error) {
+        console.warn('Failed to load the worker configuration:', error);
     }
-
-    return cachedWorkerConfigCounts;
 }
 
 // Tracks whether the last /api/libraries call failed so modal renderers
@@ -743,6 +727,7 @@ const _MEDIA_SERVER_DOT_CLASS = {
     disabled:      '',
 };
 
+// Class names that go into HTML unescaped: keep this a fixed list, never filled from stored text.
 const _MEDIA_SERVER_TYPE_ICONS = {
     plex:     'bi-play-btn',
     emby:     'bi-emoji-laughing',
@@ -930,6 +915,26 @@ function _queueReasonShort(text) {
 }
 window._queueReasonShort = _queueReasonShort;
 
+// What a queue row says a job is doing. A pending job's reason is cut to a few words that fit on one line, and
+// ``detail`` then holds the whole sentence.
+function _queuePhase(job) {
+    const progress = job.progress || {};
+    const activity = job.config?.resource_wait?.reason
+        || (['running', 'pending'].includes(job.status) ? progress.current_item : '');
+    const text = _dedupeActivityCount(activity, progress.processed_items, progress.total_items) || '';
+    const notStarted = job.status === 'pending' && !Number(progress.processed_items) && !(Number(progress.percent) > 0);
+    return text && notStarted ? { text: _queueReasonShort(text), detail: text } : { text, detail: '' };
+}
+
+// Every full render of the queue and every live progress event in between write the phase here.
+function _fillQueuePhase(el, { text, detail }) {
+    el.textContent = text;
+    el.classList.toggle('queue-phase-line', !!detail);
+    for (const [name, value] of Object.entries({ title: detail, 'aria-label': detail, tabindex: detail && '0' })) {
+        if (value) el.setAttribute(name, value);
+        else el.removeAttribute(name);
+    }
+}
 
 // ``{force: true}`` re-renders even while the pointer is over the queue: after the user's own Pause/Resume click has
 // landed, the hover guard would otherwise keep the row stale until the pointer moves away.
@@ -980,20 +985,10 @@ async function _loadJobsPage(request) {
         renderJobPagination();
         renderGlobalPauseResume();
 
-        // Deep-link auto-open (Tier 3.15 of job-modal rebuild): if the
-        // page was loaded with ``?job=<id>`` in the URL, pop the modal
-        // open now that jobs.find() can resolve. Run only on the
-        // initial load — subsequent polls don't re-open the modal.
+        // Only on the first load: a later poll must not open the ``?job=<id>`` modal again.
         if (wasFirstLoad && typeof _autoOpenModalFromUrl === 'function') {
             _autoOpenModalFromUrl();
         }
-
-        // Active Jobs shows only running jobs (status='running'). Pre-dispatch
-        // states (retry-backoff wait, queued-at-gate) keep status='pending'
-        // and stay in the lower Job Queue table.
-        // An Intro & Credits job paused on its own is running but does no work, so it isn't active.
-        const activeJobs = jobs.filter(j => j.status === 'running' && _markersPauseState(j) !== 'own');
-        updateActiveJobs(activeJobs, force);
 
         // Replay any progress events that arrived before the DOM was ready.
         for (const jid of Object.keys(_pendingProgress)) {
@@ -1004,7 +999,7 @@ async function _loadJobsPage(request) {
         console.error('Failed to load jobs:', error);
         // A transient failure after a good load keeps the rows already on screen; the next poll retries.
         const tbody = document.getElementById('jobQueue');
-        if (tbody && !jobsLoadedOnce && !error.message.includes('Authentication')) {
+        if (tbody && !jobsLoadedOnce && error.status !== 401) {
             tbody.innerHTML = `
                 <tr>
                     <td colspan="8" class="text-center text-muted py-4">
@@ -1023,11 +1018,7 @@ async function loadSchedules() {
     try {
         const data = await apiGet('/api/schedules');
         schedules = data.schedules || [];
-        // Carry the backend's load_status onto a window global so the
-        // schedules table renderer can surface a recovery banner when the
-        // schedules.json file failed to load (the typical cause is wrong
-        // file ownership in the user's container — pre-fix the user just
-        // saw an empty list with no hint).
+        // Lets the table explain a schedules file that failed to load instead of showing an empty list.
         window._schedulesLoadStatus = data.load_status || { status: 'ok' };
         updateScheduleList();
         if (typeof loadBuiltinJobs === 'function') loadBuiltinJobs();
@@ -1141,12 +1132,7 @@ async function loadProcessingState() {
     }
 }
 
-// Maintain the "N waiting" chip in the Job Queue card header. Pre-issue-237
-// UX this was a full-width yellow alert at the top of the page with an
-// inline countdown + Fire-now button per batch. The per-row countdown +
-// Fire-now lives in the queue table itself now (see ``renderJobQueue``);
-// this chip is just the at-a-glance "you have stuff waiting" indicator.
-// Click → scroll to the first row carrying ``data-webhook-fire-at``.
+// The "N webhooks pending" chip in the Job Queue header. Each row shows its own countdown and Start now button.
 async function loadPendingWebhooks() {
     const chip = document.getElementById('pendingWebhooksChip');
     const chipText = document.getElementById('pendingWebhooksChipText');
@@ -1208,10 +1194,7 @@ document.addEventListener('click', function (e) {
     }
 });
 
-// Per-row "Fire now" (webhook debounce) — POSTs the job-scoped
-// /api/jobs/<id>/fire-webhook-now and refreshes jobs + banner so the
-// row transitions out of pending and the banner clears any stale
-// _pending_batches reference.
+// Per-row "Start now": skips the webhook delay.
 async function fireWebhookNow(jobId) {
     if (!jobId) return;
     try {
@@ -1223,10 +1206,7 @@ async function fireWebhookNow(jobId) {
     }
 }
 
-// Per-row "Retry now" (chain backoff) — POSTs to the existing
-// /api/jobs/<id>/retry-now endpoint (already consumed by the modal
-// footer button). Mirrors fireWebhookNow above so both row controls
-// share the same success/error toast pattern.
+// Per-row "Retry now": skips the wait before a retry chain's next attempt.
 async function retryNowFromRow(jobId) {
     if (!jobId) return;
     try {
@@ -1291,17 +1271,10 @@ async function resumeProcessing() {
 function updateSystemStatus(status) {
     let html = '';
 
-    // Cache detected GPUs for the GPU Workers section
-    if (status.gpus && status.gpus.length > 0) {
-        cachedDetectedGpus = status.gpus;
-    } else {
-        cachedDetectedGpus = [];
-    }
-
     if (status.running_job) {
         html = '<span class="pill run"><span class="dot run live" aria-hidden="true"></span>Processing</span>';
     } else if (status.pending_jobs > 0) {
-        html = `<span class="pill"><span class="dot" aria-hidden="true"></span>${status.pending_jobs} ${status.pending_jobs === 1 ? 'job' : 'jobs'} pending</span>`;
+        html = `<span class="pill"><span class="dot" aria-hidden="true"></span>${countNoun(status.pending_jobs, 'job')} pending</span>`;
     } else {
         html = '<span class="pill"><span class="dot" aria-hidden="true"></span>Idle</span>';
     }
@@ -1310,50 +1283,29 @@ function updateSystemStatus(status) {
 
     // Timezone + Vulkan warnings live in the bell-icon notification
     // center (see loadNotifications()), not as dashboard banners.
-
-    renderDashboardGpuConfig();
 }
 
-// Copy the plain-text Vulkan diagnostic bundle from /api/system/vulkan/debug
-// to the clipboard. Bound to the "Copy diagnostic bundle" button inside
-// the dashboard and settings-page vulkan warning banners.
-function copyVulkanDiagnosticBundle(btn) {
-    var originalHtml = btn ? btn.innerHTML : '';
-    function restore(html, ms) {
-        if (!btn) return;
-        setTimeout(function () { btn.innerHTML = originalHtml; }, ms || 2000);
-        btn.innerHTML = html;
+// The "Copy diagnostic bundle" buttons of the bell's Vulkan warnings and the Settings Vulkan line.
+async function copyVulkanDiagnosticBundle(btn) {
+    let bundle;
+    try {
+        bundle = await apiGet('/api/system/vulkan/debug', { text: true });
+    } catch (error) {
+        showFailure('load the diagnostic bundle', error);
+        return;
     }
-    fetch('/api/system/vulkan/debug')
-        .then(function (r) {
-            if (!r.ok) throw new Error(`The app answered with an error (HTTP ${r.status}).`);
-            return r.text();
-        })
-        .then(function (text) {
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                return navigator.clipboard.writeText(text).then(function () { return text; });
-            }
-            // Fallback for older browsers / non-secure contexts.
-            var ta = document.createElement('textarea');
-            ta.value = text;
-            ta.setAttribute('readonly', '');
-            ta.style.position = 'absolute';
-            ta.style.left = '-9999px';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-            return text;
-        })
-        .then(function () {
-            restore('<i class="bi bi-check2 me-1"></i>Copied to clipboard');
-        })
-        .catch(function (err) {
-            console.error('copyVulkanDiagnosticBundle failed:', err);
-            restore('<i class="bi bi-x-circle me-1"></i>Couldn\'t copy. Try again.', 4000);
-        });
+    const copied = await copyToClipboard(bundle, 'Diagnostic bundle copied to clipboard.',
+        'Open /api/system/vulkan/debug in a new tab and copy it from there.');
+    // A second click while the button still says "Copied" would take that as its own label.
+    if (!copied || !btn || btn.dataset.copied) return;
+    const label = btn.innerHTML;
+    btn.dataset.copied = 'true';
+    btn.innerHTML = '<i class="bi bi-check2 me-1"></i>Copied to clipboard';
+    setTimeout(() => {
+        btn.innerHTML = label;
+        delete btn.dataset.copied;
+    }, 2000);
 }
-
 
 function renderNoWorkersWarning(message) {
     let banner = document.getElementById('noWorkersWarningBanner');
@@ -1378,155 +1330,6 @@ function renderNoWorkersWarning(message) {
     const textEl = document.getElementById('noWorkersWarningText');
     if (textEl) textEl.textContent = message;
     banner.classList.remove('d-none');
-}
-
-function renderDashboardGpuConfig() {
-    const container = document.getElementById('gpuWorkerConfig');
-    if (!container) return;
-
-    const gpus = cachedDetectedGpus || [];
-    const gpuConfig = cachedGpuConfig || [];
-
-    if (gpus.length === 0) {
-        container.innerHTML = '<span class="text-muted small">No GPUs found. Previews will use the CPU.</span>';
-        return;
-    }
-
-    const configByDevice = {};
-    gpuConfig.forEach(c => { if (c.device) configByDevice[c.device] = c; });
-
-    let html = '<h6 class="mb-2"><i class="bi bi-gpu-card me-2"></i>GPU workers</h6>';
-    for (const gpu of gpus) {
-        const device = gpu.device || '';
-        const saved = configByDevice[device] || {};
-        const safeDevice = escapeHtml(device);
-        const isFailed = gpu.status === 'failed';
-
-        const fullNameTitle = escapeHtml(`${gpu.name || 'GPU'}${device ? ' · ' + device : ''}`);
-        if (isFailed) {
-            const errorTitle = escapeHtml(gpu.error || 'GPU unusable');
-            const errorDetail = escapeHtml(gpu.error_detail || '');
-            const failedVendorMark = _gpuVendorLogo(gpu.type, 18)
-                || `<span class="badge bg-primary me-1" style="font-size: 0.65em;">${escapeHtml(gpu.type).toUpperCase()}</span>`;
-            html += `<div class="d-flex justify-content-between align-items-center mb-2">`;
-            html += `<span class="text-truncate me-2" style="max-width: 70%;" title="${fullNameTitle}">`;
-            html += failedVendorMark;
-            html += `${escapeHtml(gpu.name)} <span class="badge bg-danger">failed</span>`;
-            html += `</span>`;
-            html += `<span><i class="bi bi-exclamation-triangle-fill text-danger" style="cursor:pointer;" `;
-            html += `data-bs-toggle="popover" data-bs-trigger="click" data-bs-placement="left" `;
-            html += `data-bs-title="${errorTitle}" `;
-            html += `data-bs-content="${errorDetail}"></i></span>`;
-            html += `</div>`;
-            continue;
-        }
-
-        const enabled = saved.enabled !== undefined ? saved.enabled : true;
-        const workers = saved.workers !== undefined ? saved.workers : 1;
-
-        // Enabled/disabled was shown as a "enabled"/"disabled" badge
-        // next to the GPU name, but on long names (e.g. "NVIDIA GeForce
-        // RTX 4070 Ti SUPER") the surrounding text-truncate clipped the
-        // badge — and the badge duplicated info already carried by the
-        // right-side controls (workers ±  vs. an "Enable" button).
-        // Drop the badge; signal disabled state by greying the whole
-        // row instead. The Enable button on the right still surfaces
-        // the action when the user does want to bring the GPU back.
-        const rowStateCls = enabled ? '' : ' text-muted opacity-75';
-
-        const vendorMark = _gpuVendorLogo(gpu.type, 18)
-            || `<span class="badge bg-primary me-1" style="font-size: 0.65em;">${escapeHtml(gpu.type).toUpperCase()}</span>`;
-        html += `<div class="d-flex justify-content-between align-items-center mb-2${rowStateCls}">`;
-        // No status badge any more → give the name slot more room.
-        // 70% leaves a comfortable margin for the right-side controls
-        // even for the widest button (the "Enable" button on the
-        // disabled-row path).
-        html += `<span class="text-truncate me-2" style="max-width: 70%;" title="${fullNameTitle}${enabled ? '' : ' · disabled'}">`;
-        html += vendorMark;
-        html += `${escapeHtml(gpu.name)}`;
-        html += `</span>`;
-        if (enabled) {
-            html += `<span class="d-flex align-items-center gap-1">`;
-            html += `<button type="button" class="btn btn-sm btn-outline-secondary gpu-scale-btn" onclick="scaleGpuWorkers('${safeDevice}', -1)" title="Remove one worker" aria-label="Remove one worker"${workers <= 0 ? ' disabled' : ''}><i class="bi bi-dash-lg"></i></button>`;
-            html += `<span class="badge bg-primary gpu-worker-badge" data-device="${safeDevice}" style="min-width: 1.5rem;">${workers}</span>`;
-            html += `<button type="button" class="btn btn-sm btn-outline-success gpu-scale-btn" onclick="scaleGpuWorkers('${safeDevice}', 1)" title="Add one worker" aria-label="Add one worker"><i class="bi bi-plus-lg"></i></button>`;
-            html += `</span>`;
-        } else {
-            const enableTitle = (saved.workers || 0) > 0
-                ? `Re-enable GPU (${saved.workers} worker${saved.workers === 1 ? '' : 's'})`
-                : 'Enable with 1 worker';
-            html += `<button type="button" class="btn btn-sm btn-outline-success" onclick="scaleGpuWorkers('${safeDevice}', 1)" title="${enableTitle}"><i class="bi bi-power me-1"></i>Enable</button>`;
-        }
-        html += `</div>`;
-    }
-    html += `<div class="mt-1"><a href="/settings#gpu-configuration" class="small text-decoration-none"><i class="bi bi-gear me-1"></i>Configure GPUs in Settings</a></div>`;
-    container.innerHTML = html;
-
-    container.querySelectorAll('[data-bs-toggle="popover"]').forEach(el => {
-        new bootstrap.Popover(el, { html: false });
-    });
-}
-
-async function scaleGpuWorkers(device, direction) {
-    const detectedGpu = (cachedDetectedGpus || []).find(g => g.device === device);
-    if (detectedGpu && detectedGpu.status === 'failed') return;
-
-    const gpuConfig = cachedGpuConfig ? JSON.parse(JSON.stringify(cachedGpuConfig)) : [];
-    let entry = gpuConfig.find(e => e.device === device);
-
-    if (!entry) {
-        if (!detectedGpu) return;
-        entry = {
-            device: device,
-            name: detectedGpu.name || 'GPU',
-            type: detectedGpu.type || '',
-            enabled: true,
-            workers: 1,
-            ffmpeg_threads: 2
-        };
-        gpuConfig.push(entry);
-    }
-
-    const prevWorkers = entry.workers || 0;
-    const prevEnabled = entry.enabled !== false;
-    let newWorkers;
-    let newEnabled;
-    if (!prevEnabled && direction > 0) {
-        // Re-enabling a disabled GPU: restore its previous worker count
-        // rather than bumping it by +1. Disabling via the settings-page
-        // toggle leaves the saved `workers` value untouched (only flips
-        // `enabled` → false), so plain `prevWorkers + 1` turned "had 2
-        // workers, toggled off in settings, hit Enable on dashboard"
-        // into 3 workers.
-        newWorkers = Math.max(1, prevWorkers);
-        newEnabled = true;
-    } else {
-        newWorkers = Math.max(0, prevWorkers + direction);
-        newEnabled = newWorkers > 0;
-    }
-    if (newWorkers === prevWorkers && newEnabled === prevEnabled) return;
-    entry.workers = newWorkers;
-    entry.enabled = newEnabled;
-
-    try {
-        const saveResult = await apiPost('/api/settings', { gpu_config: gpuConfig });
-        cachedGpuConfig = gpuConfig;
-        cachedWorkerConfigCounts = null;
-        await loadWorkerConfigCounts(true);
-        renderDashboardGpuConfig();
-        await Promise.all([loadJobs(), loadWorkerStatuses(), refreshStatus()]);
-
-        if (saveResult.warning) {
-            showToast('Saved with a warning', saveResult.warning, 'warning');
-        } else {
-            showToast('Workers updated', `${device} now has ${newWorkers} ${newWorkers === 1 ? 'worker' : 'workers'}.`, 'success');
-        }
-    } catch (error) {
-        entry.workers = prevWorkers;
-        entry.enabled = prevEnabled;
-        renderDashboardGpuConfig();
-        showFailure('update the GPU workers', error);
-    }
 }
 
 // Library ids repeat across servers (Plex numbers from "1" on each), so DOM ids carry the server too.
@@ -1555,26 +1358,6 @@ function toggleJobFiles(jobId) {
         icon.classList.toggle('bi-chevron-up', !isExpanded);
     }
     btn.setAttribute('aria-expanded', isExpanded ? 'false' : 'true');
-}
-
-function toggleActiveJobFiles(jobId) {
-    const filesDiv = document.getElementById('active-job-files-' + jobId);
-    const btn = filesDiv ? filesDiv.previousElementSibling : null;
-    if (!filesDiv) return;
-    const isExpanded = !filesDiv.classList.contains('d-none');
-    filesDiv.classList.toggle('d-none');
-    if (isExpanded) {
-        expandedActiveJobFiles.delete(jobId);
-    } else {
-        expandedActiveJobFiles.add(jobId);
-    }
-    if (btn) {
-        const icon = btn.querySelector('i');
-        if (icon) {
-            icon.classList.toggle('bi-chevron-down', isExpanded);
-            icon.classList.toggle('bi-chevron-up', !isExpanded);
-        }
-    }
 }
 
 const PRIORITY_LABELS = {1: 'High', 2: 'Normal', 3: 'Low'};
@@ -1646,38 +1429,44 @@ function _serverBadge(item) {
         const logo = logoTag ? logoTag.replace('margin-right: 4px;', 'margin-right: 3px; vertical-align: -2px;') : '';
         return ` <span class="badge ${cls} ms-1" title="${escapeHtml(tooltip)}">${logo}${escapeHtml(label)}</span>`;
     }
-    // Fallback for non-server-pinned jobs: surface the trigger source (Sonarr,
-    // Radarr, manual scan, schedule etc.) so the user can tell "what server it
-    // ran on" / "where the work came from". Without this, every webhook
-    // job and every "All Servers" scan was an unlabelled row.
-    const cfg = (item && item.config) || {};
-    const src = String(cfg.source || '').trim().toLowerCase();
-    const triggerPalette = {
-        radarr:      { cls: 'bg-warning text-dark', label: 'Radarr' },
-        sonarr:      { cls: 'bg-info text-dark',    label: 'Sonarr' },
-        sportarr:    { cls: 'bg-info text-dark',    label: 'Sportarr' },
-        tdarr:       { cls: 'bg-secondary',         label: 'Tdarr' },
-        plex:        { cls: 'bg-warning text-dark', label: 'Plex Direct' },
-        emby:        { cls: 'bg-success',           label: 'Emby webhook' },
-        jellyfin:    { cls: 'bg-info text-dark',    label: 'Jellyfin webhook' },
-        custom:      { cls: 'bg-secondary',         label: 'Custom webhook' },
-        scheduled:   { cls: 'bg-secondary',         label: 'Scheduled' },
-        schedule:    { cls: 'bg-secondary',         label: 'Scheduled' },
-        recently_added: { cls: 'bg-secondary',      label: 'Recently added' },
-        scheduled_recently_added: { cls: 'bg-secondary', label: 'Scheduled scan' },
-        theintrodb_recheck: { cls: 'bg-secondary',  label: 'TheIntroDB recheck' },
-        version_rerun: { cls: 'bg-secondary',       label: 'App update' },
-        library_health: { cls: 'bg-secondary',      label: 'Library Health', title: 'Started by the Library Health check' },
-    };
-    if (src && triggerPalette[src]) {
-        const t = triggerPalette[src];
-        return ` <span class="badge ${t.cls} ms-1" title="${escapeHtml(t.title || 'Triggered by ' + t.label)}">${escapeHtml(t.label)}</span>`;
-    }
-    if (src) {
-        // Unknown source — render as-is so the user still sees something
-        return ` <span class="badge bg-secondary ms-1" title="Trigger: ${escapeHtml(src)}">${escapeHtml(src)}</span>`;
-    }
-    return '';
+    // Jobs not pinned to a server show what started them instead.
+    const src = String(item?.config?.source || '').trim().toLowerCase();
+    if (!src) return '';
+    const t = _triggerSource(src);
+    return ` <span class="badge ${t.cls} ms-1" title="${escapeHtml(t.title)}">${escapeHtml(t.label)}</span>`;
+}
+
+// Every ``config.source`` a job can carry (and the retired ones old history rows still have), for the queue's badge
+// and the job dialog's chip. The job search's labels (api_jobs.py) name the same sources.
+const TRIGGER_SOURCES = {
+    radarr:      { cls: 'bg-warning text-dark', icon: 'film', label: 'Radarr' },
+    sonarr:      { cls: 'bg-info text-dark', icon: 'tv', label: 'Sonarr' },
+    sportarr:    { cls: 'bg-info text-dark', icon: 'tv', label: 'Sportarr' },
+    tdarr:       { cls: 'bg-secondary', icon: 'plug', label: 'Tdarr' },
+    plex:        { cls: 'bg-warning text-dark', icon: 'play-circle', label: 'Plex Direct' },
+    emby:        { cls: 'bg-success', icon: 'plug', label: 'Emby webhook' },
+    jellyfin:    { cls: 'bg-info text-dark', icon: 'plug', label: 'Jellyfin webhook' },
+    custom:      { cls: 'bg-secondary', icon: 'plug', label: 'Custom webhook' },
+    scheduled:   { cls: 'bg-secondary', icon: 'calendar-event', label: 'Scheduled' },
+    schedule:    { cls: 'bg-secondary', icon: 'calendar-event', label: 'Scheduled' },
+    recently_added: { cls: 'bg-secondary', icon: 'clock-history', label: 'Recently added' },
+    scheduled_recently_added: { cls: 'bg-secondary', icon: 'calendar-event', label: 'Scheduled scan' },
+    manual:      { cls: 'bg-secondary', icon: 'person', label: 'Manual' },
+    inspector:   { cls: 'bg-secondary', icon: 'search', label: 'Inspector' },
+    inspector_season: { cls: 'bg-secondary', icon: 'search', label: 'Inspector season' },
+    reconcile:   { cls: 'bg-secondary', icon: 'arrow-repeat', label: 'Check servers' },
+    results_versions: { cls: 'bg-secondary', icon: 'arrow-up-circle', label: 'Redo older results' },
+    theintrodb_recheck: { cls: 'bg-secondary', icon: 'arrow-repeat', label: 'TheIntroDB recheck' },
+    version_rerun: { cls: 'bg-secondary', icon: 'arrow-up-circle', label: 'App update' },
+    library_health: { cls: 'bg-secondary', icon: 'heart-pulse', label: 'Library Health', title: 'Started by the Library Health check' },
+};
+
+// Badge class, icon, label and tooltip for a source. One this page doesn't know is shown as stored.
+function _triggerSource(source) {
+    const key = String(source || '').trim().toLowerCase();
+    const known = TRIGGER_SOURCES[key];
+    if (known) return { title: 'Triggered by ' + known.label, ...known };
+    return { cls: 'bg-secondary', icon: 'globe2', label: key, title: 'Trigger: ' + key };
 }
 
 // Single source of truth for status chip label + color, shared
@@ -1690,6 +1479,7 @@ function _serverBadge(item) {
 // resolve through this map so that semantically-equivalent statuses
 // (e.g. file `skipped_bif_exists` ≡ publisher `skipped_output_exists`)
 // always render the same label and color. Equivalences below.
+// `footnote` marks a file outcome that no server's results list, so the job's results name it on its own.
 const STATUS_META = {
     // Success — file generated this run OR successfully published to a server.
     generated:              { label: 'Generated',     cls: 'bg-success', tip: 'The preview was created.' },
@@ -1710,7 +1500,7 @@ const STATUS_META = {
     // Media server knows the file exists but hasn't completed its analysis
     // pass yet (the bundle hash we need to write the BIF doesn't exist yet).
     // Retry queue will try again on slow backoff.
-    skipped_not_indexed:    { label: 'Not scanned yet', cls: 'bg-warning text-dark', tip: 'The server hasn\'t scanned this file yet. The app will retry.' },
+    skipped_not_indexed:    { footnote: true, label: 'Not scanned yet', cls: 'bg-warning text-dark', tip: 'The server hasn\'t scanned this file yet. The app will retry.' },
     not_indexed:            { label: 'Not scanned yet', cls: 'bg-warning text-dark', tip: 'The server hasn\'t scanned this file yet. The app will retry.' },
     // Media server doesn't know about this file at all (path isn't in any
     // of its libraries, OR it just hasn't been picked up by a scan yet).
@@ -1718,18 +1508,18 @@ const STATUS_META = {
     skipped_not_in_library: { label: 'Not in library', cls: 'bg-warning text-dark', tip: 'This server doesn\'t have this file yet. The app asked it to scan and will retry. If it never shows up, the file isn\'t in any of the server\'s libraries.' },
 
     // Hard failures.
-    failed:                 { label: 'Failed',        cls: 'bg-danger', tip: 'This file couldn\'t be processed.' },
+    failed:                 { footnote: true, label: 'Failed',        cls: 'bg-danger', tip: 'This file couldn\'t be processed.' },
     no_frames:              { label: 'No frames',     cls: 'bg-danger', tip: 'No frames could be read from this file. It may be damaged.' },
 
     // No server owns this file path.
-    no_media_parts:         { label: 'No server has it', cls: 'bg-light text-dark border', tip: 'None of your servers has a library that contains this path.' },
+    no_media_parts:         { footnote: true, label: 'No server has it', cls: 'bg-light text-dark border', tip: 'None of your servers has a library that contains this path.' },
     no_owners:              { label: 'No server has it', cls: 'bg-light text-dark border', tip: 'None of your servers has a library that contains this path.' },
 
     // Legacy / pipeline-specific outcomes.
-    skipped_file_not_found: { label: 'Not found',     cls: 'bg-warning text-dark', tip: 'The file isn\'t on disk.' },
-    skipped_source_gone:    { label: 'Gone from disk', cls: 'bg-secondary', tip: 'Deleted or replaced before this job reached it. Any replacement is processed by its own job.' },
-    skipped_excluded:       { label: 'Excluded',      cls: 'bg-secondary', tip: 'The path matches an exclude rule.' },
-    skipped_invalid_hash:   { label: 'Couldn\'t read file',  cls: 'bg-warning text-dark', tip: 'The app couldn\'t read this file to identify it.' },
+    skipped_file_not_found: { footnote: true, label: 'Not found',     cls: 'bg-warning text-dark', tip: 'The file isn\'t on disk.' },
+    skipped_source_gone:    { footnote: true, label: 'Gone from disk', cls: 'bg-secondary', tip: 'Deleted or replaced before this job reached it. Any replacement is processed by its own job.' },
+    skipped_excluded:       { footnote: true, label: 'Excluded',      cls: 'bg-secondary', tip: 'The path matches an exclude rule.' },
+    skipped_invalid_hash:   { footnote: true, label: 'Couldn\'t read file',  cls: 'bg-warning text-dark', tip: 'The app couldn\'t read this file to identify it.' },
     unresolved_plex:        { label: 'Not found in Plex',   cls: 'bg-danger', tip: 'Plex doesn\'t list this file.' },
 
     // Intro & Credits — file outcomes (markers.outcomes.FileOutcome) and per-server row statuses (ServerStatus).
@@ -1738,7 +1528,7 @@ const STATUS_META = {
     markers_written:        { label: 'Markers written', cls: 'bg-success', tip: 'Markers were written to this server' },
     markers_up_to_date:     { label: 'Up to date', cls: 'bg-secondary', tip: 'The server already shows these markers' },
     markers_none:           { label: 'No markers found', cls: 'bg-secondary', tip: 'No source found an intro or credits for this file' },
-    markers_no_owners:      { label: 'No server with Intro & Credits on', cls: 'bg-secondary', tip: 'No server with Intro & Credits turned on has this file' },
+    markers_no_owners:      { footnote: true, label: 'No server with Intro & Credits on', cls: 'bg-secondary', tip: 'No server with Intro & Credits turned on has this file' },
     markers_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The server can\'t take markers now (for example a missing plugin), or the file is a trailer or extra.' },
     markers_waiting:        { label: 'Waiting', cls: 'bg-info text-dark', tip: 'The server hasn\'t added the file yet. The job tries again later.' },
 
@@ -1746,7 +1536,7 @@ const STATUS_META = {
     // Plex loudness: file outcomes and per-server row statuses (loudness/job.py).
     loudness_written:        { label: 'Loudness written', cls: 'bg-success', tip: 'Loudness was saved to Plex.' },
     loudness_up_to_date:     { label: 'Up to date', cls: 'bg-secondary', tip: 'Plex already has loudness for every audio track, or the file has none' },
-    loudness_no_owners:      { label: 'No server with Loudness on', cls: 'bg-secondary', tip: 'No Plex server with Loudness turned on has this file' },
+    loudness_no_owners:      { footnote: true, label: 'No server with Loudness on', cls: 'bg-secondary', tip: 'No Plex server with Loudness turned on has this file' },
     loudness_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
     loudness_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
     loudness_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analyzed for loudness.' },
@@ -1754,7 +1544,7 @@ const STATUS_META = {
     // Plex voice activity: file outcomes (voice/job.py).
     voice_written:        { label: 'Voice activity written', cls: 'bg-success', tip: 'Voice activity was saved to Plex.' },
     voice_up_to_date:     { label: 'Up to date', cls: 'bg-secondary', tip: 'Plex already has voice activity for this file, or the file has no audio.' },
-    voice_no_owners:      { label: 'No server with Voice activity on', cls: 'bg-secondary', tip: 'No Plex server with Voice activity turned on has this file.' },
+    voice_no_owners:      { footnote: true, label: 'No server with Voice activity on', cls: 'bg-secondary', tip: 'No Plex server with Voice activity turned on has this file.' },
     voice_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
     voice_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
     voice_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analyzed for voice activity.' },
@@ -1788,18 +1578,36 @@ window._hasOwnRunner = _hasOwnRunner;
 
 // job_kinds.parse_job_kind defaults a missing/unknown kind to previews server-side, so this mirrors that default.
 const JOB_KIND_PREVIEWS = 'previews';
-const JOB_KIND_LABELS = {
-    [JOB_KIND_PREVIEWS]: 'Previews',
-    [JOB_KIND_INTRO_CREDITS]: 'Intro & Credits',
-    [JOB_KIND_LOUDNESS]: 'Plex loudness',
-    [JOB_KIND_VOICE]: 'Plex voice activity',
-};
 
-// The one place every job's kind tag is built — the queue table row, the "waiting to retry" active-job
-// card and the modal header (job_modal.js) all call this so the label and markup can't drift between them.
+// What each job type is called, how it looks and where it is started, for every place that names one. `force` and
+// `sorted` say which of the dialog's options that type's library job takes.
+const JOB_KINDS = {
+    [JOB_KIND_PREVIEWS]: {
+        label: 'Previews', icon: 'bi-film', tone: 'previews', start: 'Start previews job', defaultPriority: '2',
+        endpoint: '/api/jobs', manualEndpoint: '/api/jobs/manual',
+    },
+    [JOB_KIND_INTRO_CREDITS]: {
+        label: 'Intro & Credits', icon: 'bi-skip-forward', tone: 'intro', start: 'Start Intro & Credits job',
+        defaultPriority: '3', endpoint: '/api/markers/jobs', started: 'Started the Intro & Credits job.', force: true,
+    },
+    [JOB_KIND_LOUDNESS]: {
+        label: 'Plex loudness', icon: 'bi-soundwave', tone: 'loud', start: 'Start loudness job',
+        defaultPriority: '3', endpoint: '/api/loudness/jobs', started: 'Started the loudness job.', sorted: true,
+    },
+    [JOB_KIND_VOICE]: {
+        label: 'Plex voice activity', icon: 'bi-chat-quote', tone: 'voice', start: 'Start voice activity job',
+        defaultPriority: '3', endpoint: '/api/voice/jobs', started: 'Started the voice activity job.', sorted: true,
+    },
+};
+const JOB_KIND_LABELS = Object.fromEntries(Object.entries(JOB_KINDS).map(([kind, spec]) => [kind, spec.label]));
+
+function _jobKindSpec(job) {
+    return JOB_KINDS[job && job.kind] || JOB_KINDS[JOB_KIND_PREVIEWS];
+}
+
+// The one place every job's kind tag is built: the queue table row and the modal header (job_modal.js) both call it.
 function _jobKindBadgeHtml(job) {
-    const label = JOB_KIND_LABELS[job && job.kind] || JOB_KIND_LABELS[JOB_KIND_PREVIEWS];
-    const icon = ({previews: 'bi-film', intro_credits: 'bi-skip-forward', loudness: 'bi-soundwave', voice: 'bi-chat-quote'})[job?.kind] || 'bi-film';
+    const { label, icon } = _jobKindSpec(job);
     return `<span class="badge text-bg-dark me-1 job-kind-badge"><i class="bi ${icon} me-1" aria-hidden="true"></i>${escapeHtml(label)}</span>`;
 }
 window._jobKindBadgeHtml = _jobKindBadgeHtml;
@@ -1827,19 +1635,17 @@ function _queueMetadataHtml(job, title) {
     const source = trigger ? `<span class="queue-trigger-context">${_serverBadge({config: {source: trigger}})}</span>` : '';
     const failedFiles = job.status === 'failed' ? Number(job.progress?.outcome?.failed) || 0 : 0;
     const failure = failedFiles > 0
-        ? `<span class="queue-fail-note">${failedFiles.toLocaleString()} ${failedFiles === 1 ? 'file' : 'files'} failed</span>` : '';
+        ? `<span class="queue-fail-note">${countNoun(failedFiles, 'file')} failed</span>` : '';
     return _libraryTagHtml(job, title) + servers + source + _jobKindBadgeHtml(job) + failure;
 }
 
 // The 30px tile left of a job's title: its type colour, or a red warning once it failed.
 function _jobTypeTileHtml(job) {
     const failed = job.status === 'failed';
-    const tone = ({intro_credits: 'intro', loudness: 'loud', voice: 'voice'})[job.kind] || 'previews';
-    const icon = failed ? 'bi-exclamation-triangle-fill'
-        : ({intro_credits: 'bi-skip-forward', loudness: 'bi-soundwave', voice: 'bi-chat-quote'})[job.kind] || 'bi-film';
-    const kind = JOB_KIND_LABELS[job.kind] || JOB_KIND_LABELS[JOB_KIND_PREVIEWS];
+    const spec = _jobKindSpec(job);
+    const icon = failed ? 'bi-exclamation-triangle-fill' : spec.icon;
     const server = job.server_name ? ` · ${job.server_name}` : '';
-    return `<span class="tico ${failed ? 'bad' : tone}" title="${escapeHtml(kind + server)}" aria-hidden="true"><i class="bi ${icon}"></i></span>`;
+    return `<span class="tico ${failed ? 'bad' : spec.tone}" title="${escapeHtml(spec.label + server)}" aria-hidden="true"><i class="bi ${icon}"></i></span>`;
 }
 
 // 'own' = paused on its own (it has handed its job slot back), 'all' = held by Pause all (keeps its slot), '' = neither.
@@ -1918,7 +1724,7 @@ function _queueFileRows(files) {
         const basename = String(file.name || path.split(/[\\/]/).pop() || file.title || 'File');
         const title = String(file.title || '');
         const inspector = /\.(mkv|mp4|avi|m4v|ts|wmv|mov|flv|webm)$/i.test(path) && (/^\//.test(path) || /^[a-z]:[\\/]/i.test(path) || /^\\\\/.test(path))
-            ? `<a class="ibtn queue-inspector" href="/inspector?path=${escapeHtml(encodeURIComponent(path))}" target="_blank" rel="noopener" title="Open in Inspector" aria-label="Inspect ${escapeHtml(basename)}"><i class="bi bi-eye" aria-hidden="true"></i></a>` : '';
+            ? `<a class="ibtn queue-inspector" href="/inspector?path=${escapeHtml(encodeURIComponent(path))}" target="_blank" rel="noopener" title="Open in the Inspector" aria-label="Open in the Inspector: ${escapeHtml(basename)}"><i class="bi bi-eye" aria-hidden="true"></i></a>` : '';
         return `<div class="queue-file-row"><div class="queue-file-text">${path
             ? `<details data-file-index="${index}"><summary>${escapeHtml(basename)}</summary><div class="queue-full-path">${escapeHtml(path)}</div></details>`
             : `<span>${escapeHtml(basename)}</span>`}${title && title !== basename ? `<span class="queue-file-title text-body-secondary">${escapeHtml(title)}</span>` : ''}</div>${inspector}</div>`;
@@ -2003,21 +1809,11 @@ function _statusMeta(key) {
 }
 window._statusMeta = _statusMeta;
 
-// File-level issue footnote, rendered LIVE during a run (it rides the
-// job_progress event via progress.outcome, which the dispatcher pushes on the
-// progress cadence). Shows only outcomes that aren't attributable to a single
-// server — file missing on disk, no media parts, etc. The Generated / Reused /
-// Already-Existed breakdown lives per-server in _renderPublishersBlock. Empty
-// string when there's nothing to show yet.
+// The outcomes no server's results list (file missing on disk, no server has it), shown under the per-server
+// breakdown. Rendered live during a run from progress.outcome. Empty string when there's nothing to show.
 function _renderJobFileIssues(outcome) {
-    // File-level issues that aren't attributable to a single server — they
-    // happen *before* per-server publishing (file missing on disk, no media
-    // parts, excluded, etc.). Rendered as a small footnote under the
-    // per-server breakdown. Generated / Reused / Already-Existed are
-    // intentionally excluded here: they're shown per-server now.
     if (!outcome || typeof outcome !== 'object') return '';
-    const keys = ['skipped_file_not_found', 'skipped_source_gone', 'no_media_parts', 'skipped_excluded',
-                  'skipped_invalid_hash', 'skipped_not_indexed', 'markers_no_owners', 'failed'];
+    const keys = Object.keys(STATUS_META).filter(k => STATUS_META[k].footnote);
     return keys.map(function (k) {
         const n = outcome[k];
         if (!n || n <= 0) return '';
@@ -2120,9 +1916,8 @@ function _renderPublishersBlock(job, options) {
     // Per-server aggregate (one row per registered server with
     // status counts), NOT per-file. Per-file × per-server attribution
     // lives in the Files panel; rendering it here on jobs with hundreds
-    // of files would stack hundreds of rows in the Active Jobs and
-    // History sections. Each entry: {server_id, server_name, server_type,
-    // counts: {published: N, failed: M, ...}}.
+    // of files would stack hundreds of rows in the queue. Each entry:
+    // {server_id, server_name, server_type, counts: {published: N, failed: M, ...}}.
     const rows = (job && Array.isArray(job.publishers)) ? job.publishers : [];
     // File-level issues (not found on disk, no media parts, …) aren't
     // attributable to a single server, but they belong WITH the per-server
@@ -2236,7 +2031,7 @@ function _renderPublishersBlock(job, options) {
     const cfg = (job && job.config) || {};
     const totalRuns = (cfg.retry_attempt || 0) + 1;
     const scope = cfg.is_retry_chain
-        ? `<p class="small text-muted mb-2">Counts include all ${totalRuns} ${totalRuns === 1 ? 'attempt' : 'attempts'}.</p>` : '';
+        ? `<p class="small text-muted mb-2">Counts include all ${countNoun(totalRuns, 'attempt')}.</p>` : '';
     const header = '<h3 class="job-detail-heading">Results so far</h3>' + scope;
     const servers = lines ? `<div class="job-server-grid">${lines}</div>` : '';
     const issues = fileIssues
@@ -2255,6 +2050,14 @@ function _renderPublishersBlock(job, options) {
 function _pickRetryInfoTpl(job) {
     const t = (job && job.server_type || '').toLowerCase();
     return t === 'plex' ? 'infoRetryChainPlexTpl' : 'infoRetryChainJellyfinTpl';
+}
+
+// Why an Intro & Credits, loudness or voice activity retry chain retries. The preview info templates
+// (_pickRetryInfoTpl) explain preview files, so these job types get one line of their own instead.
+function _ownRunnerRetryTip(job) {
+    if (job.kind === JOB_KIND_LOUDNESS) return 'Checks loudness again when Plex or the file is available.';
+    if (job.kind === JOB_KIND_VOICE) return 'Checks voice activity again when Plex or the file is available.';
+    return 'Checks these files again. A server hadn\'t added them to its library yet.';
 }
 
 // Retry chip rendered next to the title on retry-chain rows. Shows
@@ -2279,16 +2082,9 @@ function _renderRetryChip(job) {
     const activelyRetrying = status === 'running' || status === 'pending';
     if (!activelyRetrying) return '';
     const attempt = typeof cfg.retry_attempt === 'number' ? cfg.retry_attempt : 0;
-    // An Intro & Credits chain retries files a server hadn't added to its library yet; the info templates below
-    // explain preview tiles, so its chip goes without them.
     if (_hasOwnRunner(job)) {
-        const retryTip = job.kind === JOB_KIND_LOUDNESS
-            ? 'Checks loudness again when Plex or the file is available.'
-            : job.kind === JOB_KIND_VOICE
-                ? 'Checks voice activity again when Plex or the file is available.'
-                : 'Checks these files again. A server hadn\'t added them to its library yet.';
         return ' <span class="badge bg-warning text-dark ms-1 markers-chain-retry-chip" '
-            + 'title="' + escapeHtml(retryTip) + '">'
+            + 'title="' + escapeHtml(_ownRunnerRetryTip(job)) + '">'
             + '<i class="bi bi-arrow-clockwise me-1"></i>Retry ' + attempt + '/' + max + '</span>';
     }
     // Trailing info-icon opens the shared #globalInfoModal with the
@@ -2427,7 +2223,7 @@ async function cancelSelectedJobs() {
     const ids = _selectedByKind().active;
     if (ids.length === 0) return;
     const noun = ids.length === 1 ? 'job' : 'jobs';
-    if (!await appConfirm(`Cancel ${ids.length} ${noun}? Running jobs stop now, and a job waiting to retry is cancelled with its retry.`, { title: 'Cancel jobs', confirmText: `Cancel ${noun}`, cancelText: `Keep ${noun}` })) return;
+    if (!await appConfirm(`Cancel ${countNoun(ids.length, 'job')}? Running jobs stop now, and a job waiting to retry is cancelled with its retry.`, { title: 'Cancel jobs', confirmText: `Cancel ${noun}`, cancelText: `Keep ${noun}` })) return;
 
     try {
         const result = await apiPost('/api/jobs/cancel-bulk', { job_ids: ids });
@@ -2435,7 +2231,7 @@ async function cancelSelectedJobs() {
         await loadJobs({ force: true });
         loadJobStats();
         const skipped = (result.skipped || []).length;
-        showToast('Jobs cancelled', `Cancelled ${result.cancelled.length} ${result.cancelled.length === 1 ? 'job' : 'jobs'}${skipped ? `. ${skipped} couldn't be cancelled (already finished or removed).` : '.'}`, skipped ? 'warning' : 'info');
+        showToast('Jobs cancelled', `Cancelled ${countNoun(result.cancelled.length, 'job')}${skipped ? `. ${skipped} couldn't be cancelled (already finished or removed).` : '.'}`, skipped ? 'warning' : 'info');
     } catch (error) {
         showFailure('cancel the jobs', error);
     }
@@ -2445,7 +2241,7 @@ async function deleteSelectedFinishedJobs() {
     const ids = _selectedByKind().finished;
     if (ids.length === 0) return;
     const noun = ids.length === 1 ? 'finished job' : 'finished jobs';
-    if (!await appConfirm(`Delete ${ids.length} ${noun} from the history? Their logs and results are removed too.`, { title: 'Delete finished jobs', confirmText: `Delete ${noun}`, cancelText: 'Keep' })) return;
+    if (!await appConfirm(`Delete ${countNoun(ids.length, 'finished job')} from the history? Their logs and results are removed too.`, { title: 'Delete finished jobs', confirmText: `Delete ${noun}`, cancelText: 'Keep' })) return;
 
     try {
         const result = await apiPost('/api/jobs/clear', { job_ids: ids });
@@ -2453,7 +2249,7 @@ async function deleteSelectedFinishedJobs() {
         await loadJobs({ force: true });
         loadJobStats();
         const skipped = (result.skipped || []).length;
-        showToast('Jobs deleted', `Deleted ${result.cleared} ${result.cleared === 1 ? 'job' : 'jobs'}${skipped ? `. ${skipped} couldn't be deleted (still running or retrying).` : '.'}`, skipped ? 'warning' : 'info');
+        showToast('Jobs deleted', `Deleted ${countNoun(result.cleared, 'job')}${skipped ? `. ${skipped} couldn't be deleted (still running or retrying).` : '.'}`, skipped ? 'warning' : 'info');
     } catch (error) {
         showFailure('delete the jobs', error);
     }
@@ -2514,6 +2310,7 @@ function updateJobQueue(force) {
                 </tr>
             `;
         }
+        _syncElapsedTimer();
         return;
     }
 
@@ -2557,29 +2354,9 @@ function updateJobQueue(force) {
             && !!webhookFireAt
             && new Date(webhookFireAt).getTime() > Date.now() - 1500;
 
-        // Use a btn-group so spacing is consistent between adjacent
-        // icon buttons and the row's right edge — previously buttons
-        // had ad-hoc me-1 margins that produced different gaps depending
-        // on which set was rendered.
         if (job.status === 'running' || job.status === 'pending') {
-            // Pending/running rows used to expose only a Cancel button —
-            // users had no way to peek at a long-running job's logs or
-            // open a retry-chain row's synthesized status. Adding View
-            // Logs here mirrors the Active Jobs panel button group.
-            //
-            // The two "skip the wait" buttons live next to View Logs so
-            // the per-row controls match the per-row countdown in the
-            // progress cell:
-            //   * Fire now (bi-lightning)  — webhook debounce window;
-            //                                cancels the debounce timer
-            //                                and dispatches immediately.
-            //   * Retry now (bi-arrow-clockwise) — chain-head backoff;
-            //                                short-circuits the backoff
-            //                                wait so the next attempt
-            //                                fires immediately.
-            // Different icons + different tooltips on purpose: the verbs
-            // map to different upstream actions, even though both feel
-            // like "do it now" from the user's seat.
+            // The two "skip the wait" buttons differ: Start now cancels a webhook's delay and dispatches the job, Retry now
+            // cuts short a retry chain's backoff.
             const fireWebhookBtn = isWaitingWebhookRow
                 ? `<button class="ibtn warn" onclick="fireWebhookNow('${escapeHtml(job.id)}')" title="Skip the wait and start this job now" aria-label="Start now">
                     <i class="bi bi-lightning-fill"></i>
@@ -2615,12 +2392,6 @@ function updateJobQueue(force) {
             </div>`;
         }
 
-        let webhookBasenames = job.config && Array.isArray(job.config.webhook_basenames) && job.config.webhook_basenames.length > 0
-            ? job.config.webhook_basenames
-            : [];
-        if (webhookBasenames.length === 0 && job.config && Array.isArray(job.config.webhook_paths) && job.config.webhook_paths.length > 0) {
-            webhookBasenames = job.config.webhook_paths.map(function (p) { return p.split('/').pop() || p; });
-        }
         const isFilesExpanded = expandedJobFileRows.has(String(job.id));
         const filesToggleBtn = `<button type="button" class="exp job-details-toggle" id="job-files-toggle-${escapeHtml(job.id)}"
                         onclick="toggleJobFiles('${escapeHtml(job.id)}')" aria-expanded="${isFilesExpanded ? 'true' : 'false'}" aria-controls="job-detail-${escapeHtml(job.id)}" title="Job details" aria-label="Job details">
@@ -2651,10 +2422,9 @@ function updateJobQueue(force) {
             progressCell = `<span class="text-warning small" data-webhook-fire-at="${escapeHtml(webhookFireAt)}"><i class="bi bi-hourglass-split me-1"></i>${label}</span>`;
         } else if (isWaitingRetryRow) {
             const remaining = Math.max(0, Math.ceil((new Date(countdownTarget).getTime() - Date.now()) / 1000));
-            const waitWord = _countdownWord(job, 'Retry starting');
-            const doneWord = _isWebhookStartWait(job) ? 'Pending' : 'Waiting to retry';
+            const { wait: waitWord, done: doneWord } = _countdownWords(job);
             const label = remaining > 0 ? `${waitWord} ${_formatCountdown(remaining)}` : doneWord;
-            progressCell = `<span class="text-warning small" data-scheduled-at="${escapeHtml(countdownTarget)}" data-countdown-label="${escapeHtml(waitWord)}"><i class="bi bi-hourglass-split me-1"></i>${label}</span>`;
+            progressCell = `<span class="text-warning small" data-scheduled-at="${escapeHtml(countdownTarget)}" data-countdown-label="${waitWord}" data-countdown-done="${doneWord}"><i class="bi bi-hourglass-split me-1"></i>${label}</span>`;
         } else if (isActiveRetryChain) {
             const processed = Number(job.progress.processed_items) || 0;
             const total = Number(job.progress.total_items) || 0;
@@ -2664,16 +2434,14 @@ function updateJobQueue(force) {
                 : job.status === 'running' ? 'Retry in progress' : 'Waiting to retry';
             progressCell = `<span class="small text-warning">${retryLabel}${chapterRetry ? ' · Chapter thumbnails' : ''}</span>${checked}`;
         } else {
-            // Bar colour per status comes from queue.css via [data-status]; a
-            // paused Intro & Credits job does no work.
-            const barClass = '';
+            // Bar colour per status comes from queue.css via [data-status].
             const processed = Number(job.progress.processed_items) || 0;
             const total = Number(job.progress.total_items) || 0;
             const hasProgress = total > 0 || Number(progress) > 0;
             progressCell = job.status === 'pending' && !processed && Number(progress) === 0
-                ? `<span class="small text-body-secondary">Pending${total ? ` · ${total.toLocaleString()} ${total === 1 ? 'file' : 'files'}` : ''}</span>`
+                ? `<span class="small text-body-secondary">Pending${total ? ` · ${countNoun(total, 'file')}` : ''}</span>`
                 : hasProgress
-                ? `<div class="mini"><div class="progress queue-progress" data-status="${escapeHtml(job.status)}"${markersPause ? ' data-held="true"' : ''}><div class="progress-bar ${barClass}" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" style="transform: scaleX(${Math.min(100, Math.max(0, Number(progress))) / 100})"></div></div><span class="mini-pct" data-queue-percent>${progress}%</span></div>
+                ? `<div class="mini"><div class="progress queue-progress" data-status="${escapeHtml(job.status)}"${markersPause ? ' data-held="true"' : ''}><div class="progress-bar" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" style="transform: scaleX(${Math.min(100, Math.max(0, Number(progress))) / 100})"></div></div><span class="mini-pct" data-queue-percent>${progress}%</span></div>
                     <div class="queue-items" data-queue-items>${processed.toLocaleString()} / ${total ? total.toLocaleString() : '?'}</div>`
                 : `<span class="small text-body-secondary">${job.status === 'pending' ? 'Pending' : job.status === 'running' ? 'Starting…' : 'No progress recorded'}</span>`;
 
@@ -2689,22 +2457,11 @@ function updateJobQueue(force) {
             ? `<i class="bi bi-arrow-return-right job-follow-arrow" tabindex="0" data-bs-toggle="tooltip" title="${escapeHtml(followTip)}" aria-label="${escapeHtml(followTip)}"></i>` : '')
             + `<span class="queue-job-title">${escapeHtml(rowTitle) || 'All Libraries'}</span>` + _versionRerunInfoHtml(job);
         const wait = job.config?.resource_wait;
-        const activityText = wait?.reason || (['running', 'pending'].includes(job.status) ? job.progress.current_item : '');
-        const genericWait = job.status === 'pending' && !markersPause && !wait && !job.config?.is_retry_chain
-            && !job.config?.retry_attempt && !isWaitingRetryRow && !isWaitingWebhookRow
-            && !Number(job.progress.processed_items) && !Number(progress)
-            && ['Waiting for an available worker', 'Waiting for available worker'].includes(activityText);
-        if (genericWait) {
-            const total = Number(job.progress.total_items) || 0;
-            progressCell = `<span class="small text-body-secondary" tabindex="0" title="${escapeHtml(activityText)}">${total ? `${total.toLocaleString()} ${total === 1 ? 'file' : 'files'} · ` : ''}Waiting for a worker</span>`;
-        }
-        const phaseText = _dedupeActivityCount(activityText, job.progress.processed_items, job.progress.total_items);
-        const queuedLine = job.status === 'pending' && !Number(job.progress.processed_items) && !Number(progress);
-        if (queuedLine && phaseText && !genericWait && !isWaitingRetryRow && !isWaitingWebhookRow && !isActiveRetryChain) progressCell = '';
-        const phase = !phaseText || genericWait ? ''
-            : queuedLine
-                ? `<span class="queue-phase queue-phase-line text-body-secondary" tabindex="0" title="${escapeHtml(phaseText)}" aria-label="${escapeHtml(phaseText)}">${escapeHtml(_queueReasonShort(phaseText))}</span>`
-                : `<span class="queue-phase text-body-secondary">${escapeHtml(phaseText)}</span>`;
+        const phase = _queuePhase(job);
+        if (phase.detail && !isWaitingRetryRow && !isWaitingWebhookRow && !isActiveRetryChain) progressCell = '';
+        const phaseEl = document.createElement('span');
+        phaseEl.className = 'queue-phase text-body-secondary';
+        _fillQueuePhase(phaseEl, phase);
         html += `
             <tr id="job-row-${escapeHtml(job.id)}" class="job-row${followsId ? ' job-row-follow-up' : ''}${isFilesExpanded ? ' open' : ''}">
                 <td class="queue-select" data-label="Select">${_isSelectableJob(job) ? `<input type="checkbox" class="form-check-input job-select-cb" aria-label="Select job ${escapeHtml(job.id.substring(0, 8))}" data-job-id="${escapeHtml(job.id)}" onclick="event.stopPropagation()"${selectedJobIds.has(String(job.id)) ? ' checked' : ''}>` : ''}</td>
@@ -2715,7 +2472,7 @@ function updateJobQueue(force) {
                 </td>
                 <td class="queue-status" data-label="Status">${statusBadge}${retryLabel}</td>
                 <td class="queue-priority" data-label="Priority">${priorityCell}</td>
-                <td class="queue-progress-cell" data-label="Progress">${progressCell}${phase}</td>
+                <td class="queue-progress-cell" data-label="Progress">${progressCell}${phase.text ? phaseEl.outerHTML : ''}</td>
                 <td class="queue-created text-body-secondary" data-label="Created"><time datetime="${escapeHtml(job.created_at)}" title="${escapeHtml(formatDate(job.created_at))}">${created}</time></td>
                 <td class="queue-actions" data-label="Actions">${actionButtons}</td>
             </tr>`;
@@ -2756,20 +2513,7 @@ function updateJobQueue(force) {
     // Status badges and ⓘs (the Retry chip's) get their tooltips; ⓘs also get the app-wide ⓘ rule.
     _initBootstrapTooltips(tbody);
 
-    // Start the 1Hz ticker when ANY live countdown is on the page —
-    // retry (`data-scheduled-at`) OR webhook debounce
-    // (`data-webhook-fire-at`). Pre-fix the webhook branch was missing
-    // here so a webhook-only queue (no retry rows) left the ticker
-    // un-started — the row's "Webhook firing in Xs" text only
-    // refreshed when ``loadJobs`` re-rendered the table (every 5s),
-    // looking like the countdown was running slow.
-    if (
-        document.querySelector('[data-elapsed-since]')
-        || document.querySelector('[data-scheduled-at]')
-        || document.querySelector('[data-webhook-fire-at]')
-    ) {
-        _ensureElapsedTimer();
-    }
+    _syncElapsedTimer();
 }
 
 function renderJobPagination() {
@@ -2790,42 +2534,40 @@ function renderJobPagination() {
 
     const start = (jobPage - 1) * jobPerPage + 1;
     const end = Math.min(jobPage * jobPerPage, jobTotal);
-    info.textContent = `Showing ${start}\u2013${end} of ${jobTotal}`;
+    info.textContent = `Showing ${start.toLocaleString()} to ${end.toLocaleString()} of ${jobTotal.toLocaleString()}`;
 
-    let pagesHtml = '';
-    pagesHtml += `<li class="page-item ${jobPage <= 1 ? 'disabled' : ''}">
-        <a class="page-link" href="#" onclick="goToJobPage(${jobPage - 1}); return false;" aria-label="Previous">&lsaquo;</a></li>`;
+    renderPager(controls, jobPage, jobTotalPages, goToJobPage);
+}
+
+// Page links for a list: previous, a window of five pages with the first and last, next.
+function renderPager(controls, page, totalPages, onPage) {
+    const item = (target, html, {label = '', current = false, disabled = false} = {}) =>
+        `<li class="page-item${current ? ' active' : ''}${disabled ? ' disabled' : ''}">`
+        + `<a class="page-link" href="#" data-page="${target}"${label ? ` aria-label="${label}"` : ''}`
+        + `${current ? ' aria-current="page"' : ''}${disabled ? ' aria-disabled="true" tabindex="-1"' : ''}>${html}</a></li>`;
+    const gap = '<li class="page-item disabled"><span class="page-link">&hellip;</span></li>';
 
     const maxVisible = 5;
-    let rangeStart = Math.max(1, jobPage - Math.floor(maxVisible / 2));
-    let rangeEnd = Math.min(jobTotalPages, rangeStart + maxVisible - 1);
-    if (rangeEnd - rangeStart + 1 < maxVisible) {
-        rangeStart = Math.max(1, rangeEnd - maxVisible + 1);
-    }
+    let rangeStart = Math.max(1, page - Math.floor(maxVisible / 2));
+    const rangeEnd = Math.min(totalPages, rangeStart + maxVisible - 1);
+    rangeStart = Math.max(1, Math.min(rangeStart, rangeEnd - maxVisible + 1));
 
-    if (rangeStart > 1) {
-        pagesHtml += `<li class="page-item"><a class="page-link" href="#" onclick="goToJobPage(1); return false;">1</a></li>`;
-        if (rangeStart > 2) {
-            pagesHtml += `<li class="page-item disabled"><span class="page-link">&hellip;</span></li>`;
-        }
-    }
+    let html = item(page - 1, '&lsaquo;', {label: 'Previous', disabled: page <= 1});
+    if (rangeStart > 1) html += item(1, '1') + (rangeStart > 2 ? gap : '');
+    for (let p = rangeStart; p <= rangeEnd; p++) html += item(p, String(p), {current: p === page});
+    if (rangeEnd < totalPages) html += (rangeEnd < totalPages - 1 ? gap : '') + item(totalPages, String(totalPages));
+    html += item(page + 1, '&rsaquo;', {label: 'Next', disabled: page >= totalPages});
 
-    for (let p = rangeStart; p <= rangeEnd; p++) {
-        pagesHtml += `<li class="page-item ${p === jobPage ? 'active' : ''}">
-            <a class="page-link" href="#" onclick="goToJobPage(${p}); return false;">${p}</a></li>`;
-    }
-
-    if (rangeEnd < jobTotalPages) {
-        if (rangeEnd < jobTotalPages - 1) {
-            pagesHtml += `<li class="page-item disabled"><span class="page-link">&hellip;</span></li>`;
-        }
-        pagesHtml += `<li class="page-item"><a class="page-link" href="#" onclick="goToJobPage(${jobTotalPages}); return false;">${jobTotalPages}</a></li>`;
-    }
-
-    pagesHtml += `<li class="page-item ${jobPage >= jobTotalPages ? 'disabled' : ''}">
-        <a class="page-link" href="#" onclick="goToJobPage(${jobPage + 1}); return false;" aria-label="Next">&rsaquo;</a></li>`;
-
-    controls.innerHTML = pagesHtml;
+    controls.onclick = (event) => {
+        const link = event.target.closest('a[data-page]');
+        if (!link) return;
+        event.preventDefault();
+        onPage(Number(link.dataset.page));
+    };
+    // A list that reloads on a timer must not drop the focused page link.
+    if (controls._renderedHtml === html && controls.firstChild) return;
+    controls._renderedHtml = html;
+    controls.innerHTML = html;
 }
 
 function goToJobPage(page) {
@@ -2841,203 +2583,7 @@ function changeJobPerPage(value) {
     loadJobs();
 }
 
-function updateActiveJobs(runningJobs, force) {
-    const container = document.getElementById('activeJobsContainer');
-    const countBadge = document.getElementById('activeJobsCount');
-    if (!container || !countBadge) return;
-
-    // Same defer-on-hover guard as updateJobQueue: the wholesale
-    // ``container.innerHTML = html`` rebuild every poll destroys the
-    // Cancel-job button mid-hover, making the icon flicker (loses
-    // hover state for ~1 frame) and — when the rebuild lands between
-    // mousedown and mouseup — ate the click entirely. The hover
-    // check defers the rebuild until the cursor moves out; pending
-    // updates land on the next tick.
-    if (force !== true && container && (container.matches(':hover') || container.querySelector(':hover'))) {
-        return;
-    }
-
-    if (!runningJobs || runningJobs.length === 0) {
-        countBadge.textContent = 'Idle';
-        countBadge.className = 'badge bg-secondary';
-        // Compact one-line empty state — the previous big-icon block was
-        // ~200px of vertical space spent saying nothing. Match the
-        // template's static empty-state markup so first paint and the
-        // post-load JS render are visually identical.
-        container.innerHTML = `
-            <div class="text-muted small d-flex align-items-center justify-content-center gap-2 py-1">
-                <i class="bi bi-inbox"></i>
-                <span>No jobs running.</span>
-            </div>
-        `;
-        _stopElapsedTimer();
-        return;
-    }
-
-    countBadge.textContent = `${runningJobs.length} running`;
-    countBadge.className = 'badge bg-primary pulse';
-
-    let html = '';
-    for (const job of runningJobs) {
-        const jid = escapeHtml(job.id);
-        const markersPause = _markersPauseState(job);
-        const isPaused = !!job.paused || markersPause === 'all';
-        const retryEta = job.progress && job.progress.retry_eta;
-        const retryWaitTotal = job.progress && job.progress.retry_wait_total;
-        // Worker has picked the job up but is sleeping out the retry
-        // backoff — render this as its own state, not as "Running 0%."
-        const isRetryWaiting = !isPaused && !!retryEta && new Date(retryEta).getTime() > Date.now() - 1500;
-        const retryChip = _renderRetryChip(job);
-        const retryAttempt = (job.config && job.config.retry_attempt) || 0;
-        const maxRetries = job.config && job.config.max_retries;
-        let statusBadge;
-        if (isPaused) {
-            const note = _markersPauseNote(markersPause, job);
-            statusBadge = `<span class="badge bg-warning text-dark"${note ? ` title="${escapeHtml(note)}"` : ''}>Paused</span>`;
-        } else if (isRetryWaiting) {
-            const waitText = _isMarkersVerifyJob(job)
-                ? 'Waiting to check again'
-                : (_isWebhookStartWait(job) ? 'Waiting to start' : 'Waiting to retry');
-            statusBadge = `<span class="badge bg-warning text-dark"><i class="bi bi-hourglass-split me-1"></i>${waitText}</span>`;
-        } else {
-            statusBadge = '<span class="badge bg-primary pulse">Running</span>';
-        }
-        const progress = (Number(job.progress?.percent) || 0).toFixed(1);
-
-        // Build collapsible file list (matching Job Queue pattern)
-        let webhookFilesHtml = '';
-        let webhookFiles = job.config && Array.isArray(job.config.webhook_basenames) && job.config.webhook_basenames.length > 0
-            ? job.config.webhook_basenames
-            : null;
-        if (!webhookFiles && job.config && Array.isArray(job.config.webhook_paths) && job.config.webhook_paths.length > 0) {
-            webhookFiles = job.config.webhook_paths.map(function (p) { return p.split('/').pop() || p; });
-        }
-        if (webhookFiles && webhookFiles.length > 1) {
-            const filesId = `active-job-files-${jid}`;
-            const isExpanded = expandedActiveJobFiles.has(String(job.id));
-            const pathCount = (job.config && typeof job.config.path_count === 'number') ? job.config.path_count : webhookFiles.length;
-            const filesList = webhookFiles.map(function (b) { return `<div class="text-muted">${escapeHtml(b)}</div>`; }).join('');
-            const overflow = pathCount > webhookFiles.length
-                ? `<div class="text-muted mt-1">(+${pathCount - webhookFiles.length} more)</div>`
-                : '';
-            webhookFilesHtml = `
-                <div class="mt-1 small">
-                    <strong>Files:</strong> ${pathCount}
-                    <button type="button" class="btn job-details-toggle" onclick="toggleActiveJobFiles('${jid}')"
-                            aria-expanded="${isExpanded}" title="Show files"><span>Show files</span>
-                        <i class="bi ${isExpanded ? 'bi-chevron-up' : 'bi-chevron-down'}"></i>
-                    </button>
-                    <div id="${filesId}" class="${isExpanded ? '' : 'd-none'} mt-1 ms-3">${filesList}${overflow}</div>
-                </div>`;
-        }
-        // Single-file jobs intentionally omit the "File:" line here — the
-        // library_name already contains the filename (e.g.
-        // "Manual: Foo.mkv", "Sonarr: Show S01E01") so showing it twice
-        // is redundant noise. Multi-file jobs keep the expandable list.
-
-        // Start time and elapsed
-        const startedLine = job.started_at
-            ? `<span class="text-muted small"><i class="bi bi-clock me-1"></i>Started ${formatDate(job.started_at)} (<span data-elapsed-since="${escapeHtml(job.started_at)}">${formatElapsed(job.started_at)}</span>)</span>`
-            : '';
-
-        const activePri = job.priority || 2;
-        const activePriBadge = `<span class="badge ${PRIORITY_BADGE_CLASS[activePri] || 'bg-primary'} priority-badge ms-1">${PRIORITY_LABELS[activePri] || 'Normal'}</span>`;
-
-        // Strip the worker's "Retry: " library_name prefix while in the
-        // waiting state — the chip already says "Retry N/M" and the
-        // status pill says "Waiting to retry," so the prefix is noise.
-        let libraryDisplay = escapeHtml(job.library_name) || 'All Libraries';
-        if (isRetryWaiting && job.library_name && job.library_name.startsWith('Retry: ')) {
-            libraryDisplay = escapeHtml(job.library_name.slice('Retry: '.length));
-        }
-        if (_isMarkersJob(job)) {
-            libraryDisplay = (escapeHtml(_markersDisplayName(job.library_name)) || 'All Libraries')
-                + _renderMarkersRetryChip(job);
-        }
-        libraryDisplay = _jobKindBadgeHtml(job) + libraryDisplay;
-
-        let progressBlock;
-        if (isRetryWaiting) {
-            const totalSec = retryWaitTotal && retryWaitTotal > 0 ? retryWaitTotal : 30;
-            const remaining = Math.max(0, Math.ceil((new Date(retryEta).getTime() - Date.now()) / 1000));
-            const fillPct = Math.max(0, Math.min(100, ((totalSec - remaining) / totalSec) * 100)).toFixed(1);
-            const waitWord = _countdownWord(job, 'Next attempt');
-            // A verify job isn't recovering from a failure: it checks replaced files again once servers had time to rescan.
-            const waitNote = _isMarkersVerifyJob(job)
-                ? 'Waiting before another check. Servers often rescan a file after markers are sent.'
-                : 'Waiting after a failure. The app retries on its own.';
-            progressBlock = `
-            <div class="progress retry-countdown-bar" style="height: 24px;"
-                 data-retry-eta="${escapeHtml(retryEta)}" data-retry-wait-total="${totalSec}" data-countdown-label="${escapeHtml(waitWord)}">
-                <div class="progress-bar bg-warning text-dark progress-bar-striped progress-bar-animated"
-                     role="progressbar" style="width: ${fillPct}%"
-                     id="activeJobProgress-${jid}">
-                    <span class="retry-countdown-label">${waitWord} ${_formatCountdown(remaining)}</span>
-                </div>
-            </div>
-            <div class="d-flex justify-content-between mt-1 small">
-                <span class="text-warning" id="activeJobItem-${jid}">
-                    <i class="bi bi-hourglass-split me-1"></i>${waitNote}
-                </span>
-                <span class="text-muted" id="activeJobItems-${jid}">${retryAttempt > 0 ? `Attempt ${retryAttempt}${maxRetries ? ` of ${maxRetries}` : ''}` : ''}</span>
-            </div>`;
-        } else {
-            progressBlock = `
-            <div class="progress" style="height: 24px;">
-                <div class="progress-bar progress-bar-striped progress-bar-animated"
-                     role="progressbar" style="width: ${progress}%" id="activeJobProgress-${jid}">
-                    ${progress}%
-                </div>
-            </div>
-            <div class="d-flex justify-content-between mt-1 small text-muted">
-                <span id="activeJobItem-${jid}">${escapeHtml(job.progress.current_item) || 'Starting…'}</span>
-                <span id="activeJobItems-${jid}">${job.progress.processed_items || 0} of ${job.progress.total_items || '?'} files</span>
-            </div>`;
-        }
-
-        html += `
-        <div class="active-job-card mb-3 p-3 border rounded${isRetryWaiting ? ' retry-waiting' : ''}" id="active-job-${jid}">
-            <div class="d-flex justify-content-between align-items-start mb-2 gap-2 flex-wrap">
-                <div class="d-flex align-items-center flex-wrap gap-2 min-w-0">
-                    <span><strong>Job:</strong> <code>${jid.substring(0, 8)}</code></span>
-                    ${statusBadge}${retryChip}${activePriBadge}
-                </div>
-                <div class="btn-group btn-group-sm icon-btn-group flex-shrink-0" role="group">
-                    <button class="btn btn-outline-info" onclick="showLogsModal('${jid}')" title="View logs" aria-label="View logs">
-                        <i class="bi bi-file-text"></i>
-                    </button>${_markersPauseButton(job)}
-                    <button class="btn btn-outline-danger" onclick="cancelJob('${jid}')" title="Cancel job" aria-label="Cancel job">
-                        <i class="bi bi-x-lg"></i>
-                    </button>
-                </div>
-            </div>
-            <div class="mb-2 small">
-                <strong>Job:</strong> ${libraryDisplay}${_serverBadge(job)}${webhookFilesHtml}
-            </div>
-            ${startedLine ? `<div class="mb-2">${startedLine}</div>` : ''}
-            <div class="job-current-activity"><h3 class="job-detail-heading">Current activity</h3>${progressBlock}</div>
-            <div id="activeJobPublishers-${jid}">${_renderPublishersBlock(job)}</div>
-        </div>`;
-    }
-
-    _disposeBootstrapTooltips(container);
-    container.innerHTML = html;
-    _initBootstrapTooltips(container);
-    _ensureElapsedTimer();
-}
-
-function removeActiveJob(jobId) {
-    const el = document.getElementById('active-job-' + jobId);
-    if (el) el.remove();
-
-    const container = document.getElementById('activeJobsContainer');
-    if (container && container.querySelectorAll('.active-job-card').length === 0) {
-        updateActiveJobs([]);
-    }
-}
-
-// Cache latest progress per job so events arriving before the active-job
-// DOM card is created can be replayed once loadJobs() renders it.
+// Latest progress of a job that has no row yet, replayed once loadJobs() renders one.
 const _pendingProgress = {};
 
 function updateJobProgress(jobId, progress, publishers) {
@@ -3070,7 +2616,7 @@ function updateJobProgress(jobId, progress, publishers) {
         const checked = row.querySelector('[data-queue-checked]');
         if (checked) checked.textContent = `${Number(job.progress.processed_items || 0).toLocaleString()} / ${Number(job.progress.total_items || 0).toLocaleString()} checked`;
         const phase = row.querySelector('.queue-phase:not([data-queue-checked])');
-        if (phase) phase.textContent = job.config?.resource_wait?.reason || _dedupeActivityCount(job.progress.current_item, job.progress.processed_items, job.progress.total_items) || '';
+        if (phase) _fillQueuePhase(phase, _queuePhase(job));
     }
     const detail = document.getElementById('job-detail-' + jobId);
     const activity = detail?.querySelector('.job-current-activity p');
@@ -3114,11 +2660,7 @@ function renderWorkersOccupancy(workers) {
     renderGlobalPauseResume();
 }
 
-function updateWorkerStatuses(workers, options = {}) {
-    const {
-        fallbackCounts = null,
-        keepBadgeCounts = false
-    } = options;
+function updateWorkerStatuses(workers) {
     const container = document.getElementById('workerStatusContainer');
     // Bail when the dashboard's worker container isn't on the current page
     // — otherwise SocketIO reconnect from /settings et al. crashes here.
@@ -3127,23 +2669,12 @@ function updateWorkerStatuses(workers, options = {}) {
     }
     _latestDashboardWorkers = workers || [];
     window.WorkerGroups?.setWorkerActivity(_latestDashboardWorkers);
-    const cpuWorkersEl = document.getElementById('cpuWorkers');
 
     if (!workers || workers.length === 0) {
         container.querySelectorAll('[data-worker-key]').forEach(node => node.remove());
         renderWorkersOccupancy([]);
-        if (keepBadgeCounts) {
-            return;
-        }
-        const counts = fallbackCounts || cachedWorkerConfigCounts;
-        if (counts) {
-            if (cpuWorkersEl) cpuWorkersEl.textContent = String(counts.cpu_threads);
-        }
         return;
     }
-
-    const cpuCount = workers.filter(w => w.worker_type === 'CPU').length;
-    if (cpuWorkersEl) cpuWorkersEl.textContent = String(cpuCount);
 
     // Workers panel header: one pill per worker (filled = busy) and "N / M busy" beside it.
     renderWorkersOccupancy(workers);
@@ -3218,9 +2749,7 @@ function updateWorkerStatuses(workers, options = {}) {
         _patchWorkerCard(col, worker, anyOnNode);
     }
 
-    // Drop any cards for workers that vanished (a job ending, a pool
-    // resize). The legacy code did this implicitly via innerHTML
-    // rebuild; here we do it explicitly.
+    // Drop the cards of workers that are gone (a job ending, a pool resize).
     for (const col of container.querySelectorAll('[data-worker-key]')) {
         if (!seenKeys.has(col.dataset.workerKey)) {
             col.remove();
@@ -3290,10 +2819,9 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     const kind = col.querySelector('[data-worker-kind]');
     kind.textContent = isProcessing && worker.job_kind ? (JOB_KIND_LABELS[worker.job_kind] || worker.job_kind) : '';
     kind.parentElement.hidden = !kind.textContent;
-    col.querySelector('[data-kind-icon]').className = 'bi ' +
-        (worker.job_kind === 'loudness' ? 'bi-soundwave' : worker.job_kind === 'voice' ? 'bi-chat-quote' : worker.job_kind === 'intro_credits' ? 'bi-skip-forward' : 'bi-film');
-    col.querySelector('[data-kind-chip]').className = 'worker-job-type task ' +
-        (worker.job_kind === 'loudness' ? 'loud' : worker.job_kind === 'voice' ? 'voice' : worker.job_kind === 'intro_credits' ? 'intro' : 'previews');
+    const spec = JOB_KINDS[worker.job_kind] || JOB_KINDS[JOB_KIND_PREVIEWS];
+    col.querySelector('[data-kind-icon]').className = 'bi ' + spec.icon;
+    col.querySelector('[data-kind-chip]').className = 'worker-job-type task ' + spec.tone;
     col.querySelector('[data-idle-note]').hidden = isProcessing;
     card.classList.toggle('busy', isProcessing);
     card.classList.toggle('idle', !isProcessing);
@@ -3490,28 +3018,10 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
 async function loadWorkerStatuses() {
     try {
         const data = await apiGet('/api/jobs/workers');
-        const workers = data.workers || [];
-
-        if (workers.length === 0) {
-            if (!jobsLoadedOnce) {
-                // First load — avoid flash of config defaults before jobs are fetched.
-                updateWorkerStatuses([], { keepBadgeCounts: true });
-                return;
-            }
-            // No pool exists yet (no job has ever run); show config defaults.
-            const fallbackCounts = await loadWorkerConfigCounts(false);
-            updateWorkerStatuses([], { fallbackCounts });
-            return;
-        }
-
-        updateWorkerStatuses(workers);
+        updateWorkerStatuses(data.workers || []);
     } catch (error) {
+        // The cards keep the last state that was read: an unanswered poll says nothing about the workers.
         console.error('Failed to load worker statuses:', error);
-        const container = document.getElementById('workerStatusContainer');
-        if (container && !error.message.includes('Authentication')) {
-            const fallbackCounts = await loadWorkerConfigCounts(false);
-            updateWorkerStatuses([], { fallbackCounts });
-        }
     }
 }
 
@@ -3554,20 +3064,12 @@ function showNewJobModal() {
     _showJobKindControls();
     if (wasOwnRunner) document.getElementById('jobPriority').value = '2';
 
-    // Always show all libraries grouped by server. The per-server scope
-    // is sent explicitly via the data-server-id attribute the renderer
-    // stamps on each library checkbox (see startNewJob's collapsing of
-    // ``selectedServerIds`` into a single ``server_id`` field). A
-    // separate "Media Server" picker would be redundant — one click
-    // instead of two for the common case of "tick a few libraries on
-    // one server." Issue #244: the backend used to infer the server
-    // from library_ids alone, which silently mis-routed on multi-Plex
-    // because Plex assigns library ids per-server starting at "1".
+    // Each library checkbox carries its server id, because Plex numbers libraries from "1" on every server (#244).
     _renderJobLibraryList(libraries);
     _updateJobScopeBadge();
     document.getElementById('jobLibrariesError')?.setAttribute('hidden', '');
 
-    const modal = new bootstrap.Modal(document.getElementById('newJobModal'));
+    const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('newJobModal'));
     modal.show();
 }
 
@@ -3594,7 +3096,7 @@ function _renderJobLibraryList(libs, prefix = 'job') {
         }
         const serverCount = distinctServers.size;
         captionEl.innerHTML = serverCount > 0
-            ? `<i class="bi bi-collection me-1"></i>${(libs || []).length} libraries across ${serverCount} server${serverCount === 1 ? '' : 's'}`
+            ? `<i class="bi bi-collection me-1"></i>${countNoun((libs || []).length, 'library', 'libraries')} across ${countNoun(serverCount, 'server')}`
             : '';
     }
     if (!libs || libs.length === 0) {
@@ -3637,12 +3139,12 @@ function _renderJobLibraryList(libs, prefix = 'job') {
         const rows = grp.libs.map(lib => `
             <div class="form-check ov-lib">
                 <input class="form-check-input ${prefix}-library-checkbox" type="checkbox"
-                       value="${lib.id}" id="${_libraryDomId(`${prefix}Lib`, lib)}"
+                       value="${escapeHtml(lib.id)}" id="${_libraryDomId(`${prefix}Lib`, lib)}"
                        data-server-id="${escapeHtml(lib.server_id || '')}"
                        data-server-name="${escapeHtml(lib.server_name || '')}"
                        data-library-kind="${escapeHtml(lib.type || lib.kind || '')}" disabled>
                 <label class="form-check-label" for="${_libraryDomId(`${prefix}Lib`, lib)}">
-                    ${escapeHtml(lib.name)} <span class="ov-lib-tag">${libraryTypeLabel(lib)}</span>
+                    ${escapeHtml(lib.name)} <span class="ov-lib-tag">${escapeHtml(libraryTypeLabel(lib))}</span>
                 </label>
             </div>
         `).join('');
@@ -3729,19 +3231,11 @@ function _updateJobScopeBadge(prefix = 'job') {
 
 // The dialog's type-driven chrome: header tile and card colour (data-kind), the Start button's label, the footer
 // summary, the Regenerate warning and which priority carries the "default" tag.
-const _JOB_DIALOG_TYPES = {
-    previews: { icon: 'bi-film', name: 'Previews', start: 'Start previews job', defaultPriority: '2' },
-    intro_credits: { icon: 'bi-skip-forward', name: 'Intro & Credits', start: 'Start Intro & Credits job', defaultPriority: '3' },
-    loudness: { icon: 'bi-soundwave', name: 'Plex loudness', start: 'Start loudness job', defaultPriority: '3' },
-    voice: { icon: 'bi-chat-quote', name: 'Plex voice activity', start: 'Start voice activity job', defaultPriority: '3' },
-};
-const _JOB_PRIORITY_NAMES = { 1: 'High', 2: 'Normal', 3: 'Low' };
-
 function _syncJobDialog(prefix = 'job') {
     const modal = document.getElementById(_JOB_DIALOG_IDS[prefix].modal);
     if (!modal) return;
     const kinds = _jobKinds(prefix);
-    const types = kinds.map(kind => _JOB_DIALOG_TYPES[kind]);
+    const types = kinds.map(kind => JOB_KINDS[kind]);
     modal.dataset.kind = kinds[0];
 
     const priority = document.getElementById(`${prefix}Priority`);
@@ -3768,15 +3262,15 @@ function _syncJobDialog(prefix = 'job') {
     if (summary) {
         const all = document.getElementById(`${prefix}LibraryAll`)?.checked;
         const picked = _libraryCheckboxes(prefix, true).length;
-        const scope = all ? 'All libraries' : `${picked} ${picked === 1 ? 'library' : 'libraries'}`;
-        const priorityName = _JOB_PRIORITY_NAMES[parseInt(priority?.value, 10)] || (prefix === 'schedule' ? 'Default priority' : 'Normal');
+        const scope = all ? 'All libraries' : countNoun(picked, 'library', 'libraries');
+        const priorityName = PRIORITY_LABELS[parseInt(priority?.value, 10)] || (prefix === 'schedule' ? 'Default priority' : 'Normal');
         const parts = [scope];
         if (prefix === 'schedule') {
             const lookback = document.getElementById('scheduleLookback');
             const lookbackText = lookback?.options[lookback.selectedIndex]?.text.toLowerCase() || '';
             parts.unshift(document.getElementById('scheduleFilesRecent')?.checked ? `Recently added, ${lookbackText}` : 'Whole library');
         }
-        const taskChips = types.map(type => `<span class="ov-task"><i class="bi ${type.icon}" aria-hidden="true"></i>${escapeHtml(type.name)}</span>`).join('');
+        const taskChips = types.map(type => `<span class="ov-task"><i class="bi ${type.icon}" aria-hidden="true"></i>${escapeHtml(type.label)}</span>`).join('');
         summary.innerHTML = taskChips
             + `<span>${parts.map(escapeHtml).join(' · ')} · <b>${priorityName}</b></span>`;
     }
@@ -3827,9 +3321,9 @@ function _jobKinds(prefix = 'job') {
     return kinds;
 }
 
-// Previews run at Normal; a dialog with only Intro & Credits and/or loudness defaults to Low.
+// The first ticked type decides (previews come first), so only a dialog without Previews defaults to Low.
 function _jobDefaultPriority() {
-    return _jobKindIsPreviews() ? '2' : '3';
+    return JOB_KINDS[_jobKinds()[0] || JOB_KIND_PREVIEWS].defaultPriority;
 }
 
 // Processing mode belongs to Previews alone (Intro & Credits has a "re-check" switch instead). Order is for Previews
@@ -3890,125 +3384,76 @@ function setAllLibrariesChecked(checked, prefix = 'job') {
 
 // Job title from the picked library names: one name, a short list, or a count when the list gets long.
 function _jobLibraryLabel(names, pickedCount) {
-    if (pickedCount === 1) return names[0] || 'Selected Library';
-    if (names.length !== pickedCount) return `${pickedCount} Libraries`;
+    if (pickedCount === 1) return names[0] || 'Selected library';
+    if (names.length !== pickedCount) return `${pickedCount} libraries`;
     const joined = names.join(', ');
     return joined.length <= 60 ? joined : `${names.slice(0, 2).join(', ')} + ${names.length - 2} more`;
 }
 
-// Posts one job, retrying once on a transient network error ("Failed to fetch" from server congestion).
-async function _postNewJob(url, payload) {
-    try {
-        await apiPost(url, payload);
-    } catch (error) {
-        if (error.message !== 'Failed to fetch') throw error;
-        await new Promise(r => setTimeout(r, 500));
-        await apiPost(url, payload);
-    }
-}
-
 // Starts each built job ({url, payload, message, name}) in order. The dialog closes once any job has started, so a
-// later failure never invites a resubmit of the ones already queued.
+// later failure never invites a resubmit of the ones already queued. Each is sent once: without an answer the app may
+// still have created the job, and a second request would start it twice.
 async function _submitNewJobs(jobs) {
-    const opening = modalOpening(document.getElementById('newJobModal'));
+    const modalEl = document.getElementById('newJobModal');
+    const opening = modalOpening(modalEl);
     let started = 0;
-    const finish = () => {
-        hideModalSafely(document.getElementById('newJobModal'), opening);
-        loadJobs();
-        loadJobStats();
-    };
+    let failure = null;
     for (const job of jobs) {
         try {
-            await _postNewJob(job.url, job.payload);
+            await apiPost(job.url, job.payload);
             started += 1;
         } catch (error) {
-            if (started) finish();
-            showFailure(`start the ${job.name} job`, error);
-            return;
+            failure = { job, error };
+            break;
         }
     }
-    finish();
+    if (started) hideModalSafely(modalEl, opening);
+    loadJobs({ force: true });
+    loadJobStats();
+    if (failure) {
+        showFailure(`start the ${failure.job.name} job`, failure.error.status === 0
+            ? "The app didn't answer, so the job may have started. Check the queue before you try again."
+            : failure.error);
+        return;
+    }
     showToast('Job started', jobs.length === 1 ? jobs[0].message : `Started ${jobs.length} jobs.`, 'success');
 }
 
-// Intro & Credits: libraries go as server + library pairs, because library ids repeat across servers (Plex numbers
-// its libraries from "1" on every server). An empty list means every library with Intro & Credits turned on.
-// The media filters (added date, seasons, release year) go along as scan_filters.
-function _buildMarkersJob() {
-    const allTicked = document.getElementById('jobLibraryAll').checked;
-    const ticked = allTicked ? [] : Array.from(document.querySelectorAll('.job-library-checkbox:checked'));
-    if (!allTicked && ticked.length === 0) {
+// The libraries ticked in Start new job as {server_id, library_id} pairs, and the job title's name for them. Library
+// ids repeat across servers (Plex numbers its libraries from "1" on every server, #244), so each tick carries its
+// server. No pairs means All libraries. Null, with the reason shown, when nothing is ticked.
+function _pickedLibraries() {
+    if (document.getElementById('jobLibraryAll').checked) return { pairs: [], label: 'All Libraries' };
+    const ticked = Array.from(document.querySelectorAll('.job-library-checkbox:checked'));
+    if (!ticked.length) {
         _jobLibrariesMissing();
         return null;
     }
-    const picked = ticked.map(cb => ({ server_id: cb.dataset.serverId || '', library_id: cb.value }));
-    const names = picked
+    const pairs = ticked.map(cb => ({ server_id: (cb.dataset.serverId || '').trim(), library_id: cb.value }));
+    const names = pairs
         .map(p => (libraries.find(l => String(l.id) === p.library_id && (l.server_id || '') === p.server_id) || {}).name)
         .filter(Boolean);
-    const label = allTicked ? 'All Libraries' : _jobLibraryLabel(names, picked.length);
-    const scanFilters = MediaScanFilters.read('job');
-    if (scanFilters === null) return null;
-    const payload = {
-        libraries: picked,
-        priority: parseInt(document.getElementById('jobPriority').value, 10) || 3,
-        force: document.getElementById('jobMarkersForce').checked,
-        library_name: `Intro & Credits: ${label}`,
-    };
-    if (Object.keys(scanFilters).length) payload.scan_filters = scanFilters;
-    return { url: '/api/markers/jobs', payload, message: 'Started the Intro & Credits job.', name: 'Intro & Credits' };
+    return { pairs, label: _jobLibraryLabel(names, pairs.length) };
 }
 
-// Plex loudness: libraries go as server + library pairs like Intro & Credits; an empty list means every library with
-// Loudness turned on. Libraries without it are skipped by the server (named in the job's warning).
-function _buildLoudnessJob() {
-    const allTicked = document.getElementById('jobLibraryAll').checked;
-    const ticked = allTicked ? [] : Array.from(document.querySelectorAll('.job-library-checkbox:checked'));
-    if (!allTicked && ticked.length === 0) {
-        _jobLibrariesMissing();
-        return null;
-    }
-    const picked = ticked.map(cb => ({ server_id: cb.dataset.serverId || '', library_id: cb.value }));
-    const names = picked
-        .map(p => (libraries.find(l => String(l.id) === p.library_id && (l.server_id || '') === p.server_id) || {}).name)
-        .filter(Boolean);
-    const label = allTicked ? 'All Libraries' : _jobLibraryLabel(names, picked.length);
+// An Intro & Credits, loudness or voice activity job. An empty library list means every library with that feature
+// turned on. The media filters (added date, seasons, release year) go along as scan_filters.
+function _buildLibraryKindJob(kind) {
+    const spec = JOB_KINDS[kind];
+    const picked = _pickedLibraries();
+    if (!picked) return null;
     const scanFilters = MediaScanFilters.read('job');
     if (scanFilters === null) return null;
     const payload = {
-        libraries: picked,
-        priority: parseInt(document.getElementById('jobPriority').value, 10) || 3,
-        library_name: `Plex loudness: ${label}`,
+        libraries: picked.pairs,
+        priority: parseInt(document.getElementById('jobPriority').value, 10) || Number(spec.defaultPriority),
+        library_name: `${spec.label}: ${picked.label}`,
     };
-    const sortBy = document.getElementById('jobSortBy')?.value;
+    if (spec.force) payload.force = document.getElementById('jobMarkersForce').checked;
+    const sortBy = spec.sorted ? document.getElementById('jobSortBy')?.value : '';
     if (sortBy && sortBy !== 'default') payload.sort_by = sortBy;
     if (Object.keys(scanFilters).length) payload.scan_filters = scanFilters;
-    return { url: '/api/loudness/jobs', payload, message: 'Started the loudness job.', name: 'Plex loudness' };
-}
-
-// Plex voice activity: same library rules as loudness. An empty list means every library with Voice activity turned on.
-function _buildVoiceJob() {
-    const allTicked = document.getElementById('jobLibraryAll').checked;
-    const ticked = allTicked ? [] : Array.from(document.querySelectorAll('.job-library-checkbox:checked'));
-    if (!allTicked && ticked.length === 0) {
-        _jobLibrariesMissing();
-        return null;
-    }
-    const picked = ticked.map(cb => ({ server_id: cb.dataset.serverId || '', library_id: cb.value }));
-    const names = picked
-        .map(p => (libraries.find(l => String(l.id) === p.library_id && (l.server_id || '') === p.server_id) || {}).name)
-        .filter(Boolean);
-    const label = allTicked ? 'All Libraries' : _jobLibraryLabel(names, picked.length);
-    const scanFilters = MediaScanFilters.read('job');
-    if (scanFilters === null) return null;
-    const payload = {
-        libraries: picked,
-        priority: parseInt(document.getElementById('jobPriority').value, 10) || 3,
-        library_name: `Plex voice activity: ${label}`,
-    };
-    const sortBy = document.getElementById('jobSortBy')?.value;
-    if (sortBy && sortBy !== 'default') payload.sort_by = sortBy;
-    if (Object.keys(scanFilters).length) payload.scan_filters = scanFilters;
-    return { url: '/api/voice/jobs', payload, message: 'Started the voice activity job.', name: 'Plex voice activity' };
+    return { url: spec.endpoint, payload, message: spec.started, name: spec.label };
 }
 
 // The answer to a Check servers request (Re-run on a Check servers job): job_id is
@@ -4033,16 +3478,9 @@ function _showCheckServersAnswer(result) {
 
 // Validates every ticked type first, then starts one job per type (previews, Intro & Credits, loudness, voice activity).
 async function startNewJob() {
-    const builders = [
-        [_jobKindIsPreviews, _buildPreviewsJob],
-        [_jobKindIsMarkers, _buildMarkersJob],
-        [_jobKindIsLoudness, _buildLoudnessJob],
-        [_jobKindIsVoice, _buildVoiceJob],
-    ];
     const jobs = [];
-    for (const [isTicked, build] of builders) {
-        if (!isTicked()) continue;
-        const job = build();
+    for (const kind of _jobKinds()) {
+        const job = kind === JOB_KIND_PREVIEWS ? _buildPreviewsJob() : _buildLibraryKindJob(kind);
         if (!job) return;
         jobs.push(job);
     }
@@ -4050,40 +3488,15 @@ async function startNewJob() {
 }
 
 function _buildPreviewsJob() {
-    const allLibrariesCheckbox = document.getElementById('jobLibraryAll');
     const forceRegenerate = document.getElementById('jobRegenerateAll').checked;
-
-    let selectedLibraryIds = [];
-    let libraryName = 'All Libraries';
-    // Pin ``server_id`` when every tick belongs to one server (#244): Plex numbers libraries from "1" on each
-    // server, so the backend cannot infer the server from library ids alone.
-    const selectedServerIds = new Set();
-    // Exact {server_id, library_id} pairs, so library "1" on one server never selects library "1" on another.
-    let libraryPairs = [];
-
-    if (!allLibrariesCheckbox.checked) {
-        const selectedCheckboxes = Array.from(document.querySelectorAll('.job-library-checkbox:checked'));
-        if (selectedCheckboxes.length === 0) {
-            _jobLibrariesMissing();
-            return null;
-        }
-
-        selectedLibraryIds = [...new Set(selectedCheckboxes.map(cb => cb.value))];
-        for (const cb of selectedCheckboxes) {
-            const sid = (cb.getAttribute('data-server-id') || '').trim();
-            if (sid) selectedServerIds.add(sid);
-        }
-        libraryPairs = selectedCheckboxes
-            .map(cb => ({ server_id: (cb.getAttribute('data-server-id') || '').trim(), library_id: cb.value }))
-            .filter(pair => pair.server_id);
-        // A tick with no server can't be paired; fall back to flat ids for the whole request.
-        if (libraryPairs.length !== selectedCheckboxes.length) libraryPairs = [];
-        // Name lookup is by server + id so same-numbered libraries on two servers are not mixed up.
-        const pickedNames = selectedCheckboxes
-            .map(cb => (libraries.find(l => String(l.id) === cb.value && (l.server_id || '') === (cb.dataset.serverId || '')) || {}).name)
-            .filter(Boolean);
-        libraryName = _jobLibraryLabel(pickedNames, selectedCheckboxes.length);
-    }
+    const picked = _pickedLibraries();
+    if (!picked) return null;
+    const libraryName = picked.label;
+    const selectedLibraryIds = [...new Set(picked.pairs.map(pair => pair.library_id))];
+    // Pin ``server_id`` when every tick belongs to one server (#244): the backend can't infer it from library ids.
+    const selectedServerIds = new Set(picked.pairs.map(pair => pair.server_id).filter(Boolean));
+    // A tick with no server can't be paired; fall back to flat ids for the whole request.
+    const libraryPairs = picked.pairs.every(pair => pair.server_id) ? picked.pairs : [];
 
     const priority = parseInt(document.getElementById('jobPriority').value, 10) || 2;
     const sortByEl = document.getElementById('jobSortBy');
@@ -4121,12 +3534,17 @@ async function cancelJob(jobId) {
     if (!await appConfirm('Cancel this job? Files being processed stop now.', { title: 'Cancel job', confirmText: 'Cancel job', cancelText: 'Keep running' })) return;
 
     try {
-        await apiPost(`/api/jobs/${jobId}/cancel`);
-        loadJobs();
-        loadJobStats();
+        await requestJobCancel(jobId);
     } catch (error) {
         showFailure('cancel the job', error);
     }
+}
+
+// Cancel a job (or stop a retry chain) and reload the list. Callers ask for confirmation in their own words.
+async function requestJobCancel(jobId) {
+    await apiPost(`/api/jobs/${encodeURIComponent(jobId)}/cancel`);
+    await loadJobs({ force: true });
+    loadJobStats();
 }
 
 async function pauseJob(jobId) {
@@ -4178,11 +3596,10 @@ async function reprocessJob(jobId) {
         loadJobStats();
         showToast('Job re-run started', `Job ${job.id.substring(0, 8)} is pending.`, 'success');
     } catch (error) {
-        const msg = error.message || '';
-        if (msg.includes('409') || msg.includes('running or pending')) {
-            showToast('Can\'t re-run yet', 'The job is still running or waiting.', 'warning');
+        if (error.status === 409) {
+            showToast('Can\'t re-run yet', 'The job is still running or pending.', 'warning');
         } else {
-            showFailure('re-run the job', msg);
+            showFailure('re-run the job', error);
         }
     }
 }
@@ -4203,29 +3620,37 @@ async function clearJobsByStatus() {
         const result = await apiPost('/api/jobs/clear', { statuses });
         loadJobs();
         loadJobStats();
-        showToast('Jobs cleared', `Cleared ${result.cleared} ${labels} jobs.`, 'info');
+        showToast('Jobs cleared', `Cleared ${countNoun(result.cleared, `${labels} job`)}.`, 'info');
     } catch (error) {
         showFailure('clear the jobs', error);
     }
 }
 
 // Helper Functions
+const LOG_LEVEL_CLASS = {
+    DEBUG: 'log-level-debug',
+    INFO: 'log-level-info',
+    SUCCESS: 'log-level-info',
+    WARNING: 'log-level-warning',
+    ERROR: 'log-level-error',
+    CRITICAL: 'log-level-critical',
+};
+
+// Job log lines read "[clock] LEVEL - message". The colour follows that prefix only, never a level word in the message.
+function logLevelClass(line) {
+    const match = /^\[[^\]]*\] (DEBUG|INFO|SUCCESS|WARNING|ERROR|CRITICAL) - /.exec(line);
+    return match ? LOG_LEVEL_CLASS[match[1]] : '';
+}
+
+// Every outcome the job counted, in STATUS_META's order, ready for a title attribute.
 function _buildOutcomeTooltip(outcome) {
     if (!outcome || typeof outcome !== 'object') return '';
-    // Pull labels from the unified STATUS_META so the tooltip
-    // matches the file-outcome chip and the per-server pill.
-    var keys = ['generated', 'skipped_bif_exists', 'skipped_not_indexed',
-                'markers_published', 'markers_up_to_date', 'markers_waiting',
-                'markers_skipped', 'markers_none', 'markers_no_owners',
-                'skipped_file_not_found', 'skipped_source_gone', 'skipped_excluded',
-                'skipped_invalid_hash', 'failed', 'no_media_parts'];
-    var lines = [];
-    for (var i = 0; i < keys.length; i++) {
-        var count = outcome[keys[i]];
-        if (count && count > 0) {
-            lines.push(_statusMeta(keys[i]).label + ': ' + count.toLocaleString());
-        }
-    }
+    const order = Object.keys(STATUS_META);
+    const rank = key => (order.indexOf(key) + 1) || order.length + 1;
+    const lines = Object.keys(outcome)
+        .filter(key => outcome[key] > 0)
+        .sort((a, b) => rank(a) - rank(b))
+        .map(key => `${escapeHtml(_statusMeta(key).label)}: ${outcome[key].toLocaleString()}`);
     return lines.length > 0 ? lines.join('&#10;') : 'No files processed yet';
 }
 
@@ -4312,11 +3737,12 @@ function _isMarkersVerifyJob(job) {
     return _isMarkersJob(job) && !!(job.config && job.config.verify);
 }
 
-// The words before a wait countdown: "Checking again" for a verify job, "Starting" for a webhook's Intro & Credits or
-// loudness job waiting out the webhook delay, the retry wording otherwise.
-function _countdownWord(job, retryWord) {
-    if (_isMarkersVerifyJob(job)) return 'Checking again';
-    return _isWebhookStartWait(job) ? 'Starting' : retryWord;
+// The words of a wait countdown: ``wait`` before the time left, ``done`` once it has run out. A verify job checks
+// again and a webhook's Intro & Credits or loudness job waits out the webhook delay; the rest are retries.
+function _countdownWords(job) {
+    if (_isMarkersVerifyJob(job)) return { wait: 'Checking again', done: 'Waiting to check again' };
+    if (_isWebhookStartWait(job)) return { wait: 'Starting', done: 'Pending' };
+    return { wait: 'Retry starting', done: 'Waiting to retry' };
 }
 
 function _isWebhookStartWait(job) {
@@ -4329,15 +3755,16 @@ function _formatCountdown(seconds) {
     return seconds >= 90 ? `in ${Math.round(seconds / 60)} min` : `in ${seconds} s`;
 }
 
+// "6s", "1m 8s", "2h 14m": parts that are zero are left out.
+function formatDuration(totalSeconds) {
+    const secs = Math.max(0, Math.floor(totalSeconds));
+    const parts = [[Math.floor(secs / 3600), 'h'], [Math.floor((secs % 3600) / 60), 'm'], [secs % 60, 's']];
+    return parts.filter(([n]) => n > 0).map(([n, unit]) => n + unit).join(' ') || '0s';
+}
+
 function formatElapsed(startDateStr) {
     if (!startDateStr) return '';
-    const elapsed = Math.max(0, Math.floor((Date.now() - new Date(startDateStr).getTime()) / 1000));
-    const h = Math.floor(elapsed / 3600);
-    const m = Math.floor((elapsed % 3600) / 60);
-    const s = elapsed % 60;
-    if (h > 0) return `${h}h ${m}m ${s}s`;
-    if (m > 0) return `${m}m ${s}s`;
-    return `${s}s`;
+    return formatDuration((Date.now() - new Date(startDateStr).getTime()) / 1000);
 }
 
 function _updateElapsedTimers() {
@@ -4347,12 +3774,10 @@ function _updateElapsedTimers() {
     document.querySelectorAll('[data-scheduled-at]').forEach(function (el) {
         var scheduled = new Date(el.getAttribute('data-scheduled-at')).getTime();
         var remaining = Math.max(0, Math.ceil((scheduled - Date.now()) / 1000));
-        if (remaining > 0) {
-            var word = el.getAttribute('data-countdown-label') || 'Retry starting';
-            el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>' + escapeHtml(word) + ' ' + _formatCountdown(remaining);
-        } else {
-            el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Waiting to retry';
-        }
+        var text = remaining > 0
+            ? el.getAttribute('data-countdown-label') + ' ' + _formatCountdown(remaining)
+            : el.getAttribute('data-countdown-done');
+        el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>' + escapeHtml(text);
     });
     // Webhook debounce countdown — same shape as the retry countdown
     // above, different label ("Starting in N s") and a separate
@@ -4367,52 +3792,35 @@ function _updateElapsedTimers() {
             el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Starting…';
         }
     });
-    // Active-jobs retry countdown bars (data-retry-eta on the .progress
-    // wrapper). Tick the inner bar's width + label in lockstep so the
-    // bar visibly fills as the wait elapses, rather than sitting at 0%
-    // until the retry actually fires.
-    document.querySelectorAll('.retry-countdown-bar[data-retry-eta]').forEach(function (wrap) {
-        var eta = new Date(wrap.getAttribute('data-retry-eta')).getTime();
-        var total = parseInt(wrap.getAttribute('data-retry-wait-total') || '30', 10);
-        var remaining = Math.max(0, Math.ceil((eta - Date.now()) / 1000));
-        var fill = Math.max(0, Math.min(100, ((total - remaining) / total) * 100));
-        var bar = wrap.querySelector('.progress-bar');
-        if (bar) {
-            bar.style.width = fill.toFixed(1) + '%';
-            var label = bar.querySelector('.retry-countdown-label');
-            if (label) {
-                var word = wrap.getAttribute('data-countdown-label') || 'Next attempt';
-                label.textContent = remaining > 0 ? word + ' ' + _formatCountdown(remaining) : 'Starting…';
-            }
-        }
-    });
 }
 
-function _ensureElapsedTimer() {
-    if (_elapsedTimerInterval) return;
-    _elapsedTimerInterval = setInterval(_updateElapsedTimers, 1000);
-}
-
-function _stopElapsedTimer() {
-    if (!_elapsedTimerInterval) return;
-    if (document.querySelector('[data-scheduled-at]')) return;
-    if (document.querySelector('[data-webhook-fire-at]')) return;
-    if (document.querySelector('.retry-countdown-bar[data-retry-eta]')) return;
-    clearInterval(_elapsedTimerInterval);
-    _elapsedTimerInterval = null;
+// One 1 Hz ticker runs while the page shows something that counts: a retry's or a webhook's countdown, or a running
+// job's elapsed time.
+function _syncElapsedTimer() {
+    const counting = !!document.querySelector('[data-elapsed-since], [data-scheduled-at], [data-webhook-fire-at]');
+    if (counting && !_elapsedTimerInterval) {
+        _elapsedTimerInterval = setInterval(_updateElapsedTimers, 1000);
+    } else if (!counting && _elapsedTimerInterval) {
+        clearInterval(_elapsedTimerInterval);
+        _elapsedTimerInterval = null;
+    }
 }
 
 // A dialog opened over another one (an ⓘ or a confirmation inside Start job) must own the keyboard: Bootstrap's focus
-// trap on the dialog underneath pulls focus back into it, so Escape would close the wrong one. The underlying traps
-// are paused until the top dialog is gone (same private-API step as markers_server_tab.js confirmPlexMarkers()).
+// trap on the dialog underneath pulls focus back into it, so Escape would close the wrong one. Bootstrap has no public
+// API for stacked dialogs, so the underlying traps (private, Bootstrap 5.3.2) are paused until the top one is gone;
+// test_escape_closes_only_the_confirmation catches a break on upgrade.
 function _pauseUnderlyingFocusTraps(topEl) {
     const paused = [];
     document.querySelectorAll('.modal.show').forEach((el) => {
         if (el === topEl) return;
         const trap = window.bootstrap.Modal.getInstance(el)?._focustrap;
-        if (trap && typeof trap.deactivate === 'function') { trap.deactivate(); paused.push(trap); }
+        if (trap && typeof trap.deactivate === 'function') { trap.deactivate(); paused.push({ el, trap }); }
     });
-    topEl.addEventListener('hidden.bs.modal', () => paused.forEach(trap => trap.activate()), { once: true });
+    // A dialog that closed meanwhile must not take the keyboard back.
+    topEl.addEventListener('hidden.bs.modal', () => paused.forEach(({ el, trap }) => {
+        if (el.classList.contains('show')) trap.activate();
+    }), { once: true });
 }
 
 /**
@@ -4602,10 +4010,8 @@ function showFailure(action, err) {
 // "What's New" changelog popup (runs on every page via base.html)
 async function checkWhatsNew() {
     try {
-        const resp = await fetch('/api/system/whats-new');
-        if (!resp.ok) return;
-        const data = await resp.json();
-        if (!data.has_new || !data.entries || data.entries.length === 0) return;
+        const { ok, data } = await apiRequest('GET', '/api/system/whats-new', undefined, { signInOn401: false });
+        if (!ok || !data || !data.has_new || !data.entries || data.entries.length === 0) return;
 
         const body = document.getElementById('whatsNewBody');
         if (!body) return;
@@ -4631,12 +4037,11 @@ async function checkWhatsNew() {
         body.innerHTML = html;
 
         const modalEl = document.getElementById('whatsNewModal');
-        const modal = new bootstrap.Modal(modalEl);
+        const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
         modal.show();
 
-        modalEl.addEventListener('hidden.bs.modal', async function () {
-            try { await fetch('/api/system/whats-new/dismiss', { method: 'POST' }); }
-            catch (e) { console.warn('Failed to dismiss what\'s new:', e); }
+        modalEl.addEventListener('hidden.bs.modal', function () {
+            apiRequest('POST', '/api/system/whats-new/dismiss');
         }, { once: true });
     } catch (e) {
         console.debug('What\'s new check skipped:', e);
@@ -4713,6 +4118,24 @@ function downloadFullBackup() {
     form.remove();
 }
 
+// A restore replaces what every value on the page was read from, so the page is loaded again before an auto-save can
+// write the old values back over it. The result message is kept for the loaded page.
+const RESTORE_NOTICE_KEY = 'restoreNotice';
+
+function _reloadAfterRestore(message, type) {
+    if (typeof window.stopAutoSave === 'function') window.stopAutoSave();
+    sessionStorage.setItem(RESTORE_NOTICE_KEY, JSON.stringify({ message, type }));
+    window.location.reload();
+}
+
+function _showRestoreNotice() {
+    const notice = sessionStorage.getItem(RESTORE_NOTICE_KEY);
+    if (!notice) return;
+    sessionStorage.removeItem(RESTORE_NOTICE_KEY);
+    const { message, type } = JSON.parse(notice);
+    showToast('Backup restored', message, type);
+}
+
 async function restoreFullBackup(file) {
     if (!await appConfirm(`Replace your settings, schedules, webhook history and access token with the ones in ${file.name}? The current files are backed up first, so you can restore them from the list below.`, { title: 'Restore from backup', confirmText: 'Restore', variant: 'warning' })) return;
     const btn = document.getElementById('restoreFullBackupBtn');
@@ -4722,19 +4145,16 @@ async function restoreFullBackup(file) {
     try {
         const body = new FormData();
         body.append('backup', file);
-        const response = await fetch('/api/settings/full-backup/restore', { method: 'POST', body });
-        if (!response.ok) throw new Error(await _extractApiError(response));
-        const result = await response.json();
+        const result = await apiPost('/api/settings/full-backup/restore', body);
         const restored = (result.restored || []).join(', ');
-        const notes = [`Restored ${restored || 'nothing'}. Reload this page to see the values.`];
+        const notes = [`Restored ${restored || 'nothing'}.`];
         if ((result.restored || []).includes('auth.json')) {
             notes.push(result.token_from_env
                 ? 'WEB_AUTH_TOKEN is set, so the access token stays the same.'
                 : 'Scripts and webhooks need the access token from the backup.');
         }
         if (result.warning) notes.push(result.warning);
-        showToast('Backup restored', notes.join(' '), result.warning ? 'warning' : 'success');
-        refreshBackupsPanel();
+        _reloadAfterRestore(notes.join(' '), result.warning ? 'warning' : 'success');
     } catch (e) {
         showFailure('restore the backup', e);
     } finally {
@@ -4782,8 +4202,8 @@ async function refreshBackupsPanel() {
             const selectHtml = backups.length
                 ? `
                     <div class="backup-controls">
-                        <span class="backup-count">${backups.length} ${backups.length === 1 ? 'backup' : 'backups'}</span>
-                        <select id="${selectId}" class="form-select form-select-sm"
+                        <span class="backup-count">${countNoun(backups.length, 'backup')}</span>
+                        <select id="${selectId}" class="form-select form-select-sm" data-no-autosave
                                 aria-label="Backup for ${escapeHtml(f.name)}">
                             ${backups.map((b) => {
                                 const unreadable = b.readable === false;
@@ -4826,12 +4246,8 @@ async function refreshBackupsPanel() {
                 target.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Restoring…';
                 try {
                     const result = await apiPost('/api/settings/backups/restore', { file, backup });
-                    if (result && result.warning) {
-                        showToast('Backup restored', `${file} restored from ${backup}. ${result.warning}`, 'warning');
-                    } else {
-                        showToast('Backup restored', `${file} restored from ${backup}. The app is already using it. Reload this page to see the values.`, 'success');
-                    }
-                    refreshBackupsPanel();
+                    const warning = result && result.warning;
+                    _reloadAfterRestore(`${file} restored from ${backup}.${warning ? ` ${warning}` : ''}`, warning ? 'warning' : 'success');
                 } catch (e) {
                     showFailure('restore the backup', e);
                     target.disabled = false;
@@ -4844,44 +4260,55 @@ async function refreshBackupsPanel() {
     }
 }
 
-// Load + save retention controls. Hooks into the global Settings
-// save flow (the SaveSettings button in the settings sidebar already
-// POSTs every form input that has a known field name, so just keep the
-// inputs in sync with /api/settings on load).
+// The backup limits save themselves, one at a time: a limit nobody has set here follows the container's environment,
+// and saving the other one must not write a value over it. One that couldn't be read can't be edited.
 async function _initBackupRetentionControls() {
-    const keepInput = document.getElementById('configBackupKeep');
-    const ageInput = document.getElementById('configBackupMaxAgeDays');
-    if (!keepInput || !ageInput) return;
-    try {
-        const data = await apiGet('/api/settings');
-        const keep = parseInt(data.config_backup_keep, 10);
-        const age = parseInt(data.config_backup_max_age_days, 10);
-        keepInput.value = Number.isFinite(keep) ? keep : 10;
-        ageInput.value = Number.isFinite(age) ? age : 0;
-    } catch (e) {
-        keepInput.value = 10;
-        ageInput.value = 0;
-    }
-    const persist = async () => {
-        const keep = Math.min(100, Math.max(1, parseInt(keepInput.value, 10) || 10));
-        const age = Math.min(365, Math.max(0, parseInt(ageInput.value, 10) || 0));
-        keepInput.value = keep;
-        ageInput.value = age;
-        try {
-            await apiPost('/api/settings', {
-                config_backup_keep: keep,
-                config_backup_max_age_days: age,
-            });
-            showToast('Saved', 'Backup settings saved.', 'success');
-        } catch (e) {
-            showFailure('save the backup settings', e);
-        }
+    const fields = [['configBackupKeep', 'config_backup_keep'], ['configBackupMaxAgeDays', 'config_backup_max_age_days']]
+        .map(([id, key]) => [document.getElementById(id), key]);
+    if (fields.some(([input]) => !input)) return;
+    // The input event makes the buttons beside a field follow it.
+    const show = (input, value) => {
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
     };
-    keepInput.addEventListener('change', persist);
-    ageInput.addEventListener('change', persist);
+    fields.forEach(([input]) => {
+        // Saved here; auto-save must leave them alone. Set before the first await, so before auto-save binds.
+        input.setAttribute('data-no-autosave', '');
+        input.disabled = true;
+        show(input, '');
+    });
+    let stored;
+    try {
+        stored = await apiGet('/api/settings');
+    } catch (e) {
+        showFailure('load the backup settings', e);
+        return;
+    }
+    fields.forEach(([input, key]) => {
+        input.disabled = false;
+        show(input, stored[key]);
+        input.addEventListener('change', async () => {
+            const typed = parseInt(input.value, 10);
+            if (!Number.isFinite(typed)) {
+                show(input, stored[key]);
+                return;
+            }
+            const value = Math.min(Number(input.max), Math.max(Number(input.min), typed));
+            show(input, value);
+            try {
+                await apiPost('/api/settings', { [key]: value });
+                stored[key] = value;
+                showToast('Saved', 'Backup settings saved.', 'success');
+            } catch (e) {
+                showFailure('save the backup settings', e);
+            }
+        });
+    });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    // On every page: a restored access token sends the reload to sign-in first, and sign-in lands elsewhere.
+    _showRestoreNotice();
     if (document.getElementById('backupRestorePanel')) {
         refreshBackupsPanel();
         _initFullBackupControls();
@@ -4915,19 +4342,10 @@ document.addEventListener('DOMContentLoaded', () => {
 async function checkConfigHealth() {
     const banner = document.getElementById('configHealthBanner');
     if (!banner) return;
-    // Raw fetch, NOT apiGet: apiGet redirects to /login on 401, which would let
-    // this passive background probe hijack navigation (e.g. bounce the setup
-    // wizard to login when the config-health endpoint is auth-gated). A health
-    // check must never move the user — silently bail on any non-OK response.
-    let data;
-    try {
-        const resp = await fetch('/api/system/config-health');
-        if (!resp.ok) return;
-        data = await resp.json();
-    } catch (e) {
-        // Network hiccup — leave the last banner state, never blank the page.
-        return;
-    }
+    // It runs in the background on every page, the setup wizard included, so it never sends anyone to sign in. An
+    // answer it can't use leaves the banner as it was.
+    const { ok, data } = await apiRequest('GET', '/api/system/config-health', undefined, { signInOn401: false });
+    if (!ok || !data) return;
     const cfg = data.config || {};
     const cards = [];
 
@@ -4967,34 +4385,21 @@ async function checkConfigHealth() {
             </div>`);
     });
 
-    if (cards.length === 0) {
-        banner.classList.add('d-none');
-        banner.innerHTML = '';
-        return;
-    }
-    banner.innerHTML = cards.join('');
-    banner.classList.remove('d-none');
+    // The cards are alerts: putting the same ones in again would make a screen reader repeat them and drop the focus.
+    const html = cards.join('');
+    if (banner._html === html) return;
+    banner._html = html;
+    banner.innerHTML = html;
+    banner.classList.toggle('d-none', !html);
 
     banner.querySelectorAll('[data-dismiss-config-warning]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
+        btn.addEventListener('click', () => {
             const kind = btn.getAttribute('data-dismiss-config-warning');
-            // Hide immediately — the advisory is cosmetic, so don't make the
-            // user wait on the round-trip. The next poll (60s) reconciles.
+            // Hidden before the answer. Clearing _html lets the next poll bring it back if the app didn't keep the choice.
             btn.closest('.alert')?.remove();
-            try {
-                await fetch('/api/system/config-health/dismiss', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ kind }),
-                });
-            } catch (e) {
-                // Persisting failed — it'll simply reappear on the next poll.
-                console.warn('Failed to dismiss config-health advisory:', e);
-            }
-            if (!banner.querySelector('.alert')) {
-                banner.classList.add('d-none');
-                banner.innerHTML = '';
-            }
+            banner._html = null;
+            banner.classList.toggle('d-none', !banner.querySelector('.alert'));
+            apiRequest('POST', '/api/system/config-health/dismiss', { kind }, { signInOn401: false });
         });
     });
 }

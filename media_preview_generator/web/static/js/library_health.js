@@ -1,7 +1,8 @@
 /* Library Health: what's done and what's left in each library, per server.
  * Draws GET /api/library-health, polls it (2 s while a check runs, 60 s otherwise, paused while the tab is hidden)
- * and starts the existing job endpoints from the to-do file list. Depends on app.js: escapeHtml, showToast,
- * _initBootstrapTooltips, _disposeBootstrapTooltips. */
+ * and starts the existing job endpoints from the to-do file list. Depends on app.js: apiGet, apiPost, escapeHtml,
+ * countNoun, showToast, showFailure, modalOpening, hideModalSafely, _initBootstrapTooltips,
+ * _disposeBootstrapTooltips. */
 (function () {
     'use strict';
 
@@ -23,7 +24,8 @@
         credits: 'Counts credits from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there are no credits.',
     };
     const DONE_TEXT = { previews: 'All made', chapters: 'All made', loudness: 'All measured', voice: 'All analysed', intro: 'All checked', credits: 'All checked' };
-    const HAVE_TEXT = { intro: 'have an intro', credits: 'have credits' };
+    // [for one file, for any other count]
+    const HAVE_TEXT = { intro: ['has an intro', 'have an intro'], credits: ['has credits', 'have credits'] };
     const NONE_TEXT = { intro: 'looked, no intro', credits: 'looked, no credits' };
 
     const state = {
@@ -42,28 +44,8 @@
     function $(id) { return document.getElementById(id); }
     function n(value) { return Number(value || 0).toLocaleString(); }
 
-    function tip(text) {
-        return `<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" aria-label="More info" title="${escapeHtml(text)}"><i class="bi bi-info-circle"></i></button>`;
-    }
-
-    function toast(title, message, kind) {
-        if (typeof showToast === 'function') showToast(title, message, kind || 'info');
-    }
-
-    async function request(method, url, body) {
-        const options = { method: method, headers: {} };
-        if (body !== undefined) {
-            options.headers['Content-Type'] = 'application/json';
-            options.body = JSON.stringify(body);
-        }
-        const resp = await fetch(url, options);
-        if (resp.status === 401) {
-            window.location.href = '/login';
-            throw new Error('Authentication required');
-        }
-        const data = await resp.json().catch(function () { return {}; });
-        if (!resp.ok) throw new Error((data && data.error) || `HTTP ${resp.status}`);
-        return data;
+    function tip(text, subject) {
+        return `<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" aria-label="About ${escapeHtml(subject)}" title="${escapeHtml(text)}"><i class="bi bi-info-circle"></i></button>`;
     }
 
     // Replace an element's HTML only when it changed, so a 2 s poll doesn't close open tooltips or drop focus.
@@ -71,9 +53,9 @@
         if (rendered[id] === html) return;
         rendered[id] = html;
         const el = $(id);
-        if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(el);
+        _disposeBootstrapTooltips(el);
         el.innerHTML = html;
-        if (typeof _initBootstrapTooltips === 'function') _initBootstrapTooltips(el);
+        _initBootstrapTooltips(el);
     }
 
     // ---------------------------------------------------------------- time
@@ -118,7 +100,7 @@
             const next = new Date(data.next_nightly_at);
             if (!isNaN(next)) {
                 html += `<span class="lh-when">Checks every night at ${escapeHtml(clock(next))}`
-                    + tip('Change the time in Automation → Schedules → Built-in jobs.') + '</span>';
+                    + tip('Change the time in Automation → Schedules → Built-in jobs.', 'the nightly check time') + '</span>';
             }
         }
         setHtml('lhSide', html);
@@ -171,9 +153,15 @@
             const total = entry.rows.reduce(function (sum, row) { return sum + row.count; }, 0);
             const owner = several ? ` <span class="lh-attn-server">(${escapeHtml(entry.server.name)})</span>` : '';
             const split = entry.rows.map(function (row) { return `${escapeHtml(row.name)} ${n(row.count)}`; }).join(' · ');
+            const headline = total === 1
+                ? "1 preview is made but Plex isn't showing it"
+                : `${n(total)} previews are made but Plex isn't showing them`;
+            const detail = total === 1
+                ? 'Plex needs to re-read this video to show it.'
+                : 'Plex needs to re-read these videos to show them.';
             return `<div class="lh-attn" role="status">
-                <div><b>${n(total)} previews are made but Plex isn't showing them</b>${owner}
-                <span class="lh-attn-detail">Plex needs to re-read these videos to show them. ${split}.</span></div>
+                <div><b>${headline}</b>${owner}
+                <span class="lh-attn-detail">${detail} ${split}.</span></div>
                 <button type="button" class="btn btn-sm btn-outline-warning" data-action="fix" data-server="${escapeHtml(entry.server.server_id)}"${busy ? ' disabled' : ''}>Review &amp; fix</button>
             </div>`;
         }).join('');
@@ -184,10 +172,6 @@
         setHtml('lhLegend', servers().length
             ? '<div class="lh-legend"><span>Numbers in bold are files still to do; click one to list them.</span><span><i class="lh-sw lh-sw-none" aria-hidden="true"></i>Striped: nothing to do (looked and none found, no chapters in the file, or can\'t be made)</span></div>'
             : '');
-    }
-
-    function filesCount(count) {
-        return `${n(count)} ${count === 1 ? 'file' : 'files'}`;
     }
 
     function cellButton(server, lib, feature, label, notShowing, extraClass) {
@@ -216,8 +200,8 @@
 
         const total = cell.total || 0;
         if (!total) return '<span class="lh-na">—</span>';
-        const donePct = total ? (cell.done / total) * 100 : 0;
-        const nonePct = total ? ((cell.nothing_found + (cell.cant_do || 0)) / total) * 100 : 0;
+        const donePct = (cell.done / total) * 100;
+        const nonePct = ((cell.nothing_found + (cell.cant_do || 0)) / total) * 100;
         const head = cell.todo > 0
             ? `<span class="lh-big">${cellButton(server, lib, feature, `<span class="lh-num">${n(cell.todo)}</span> <small>to do</small>`, false, 'lh-todo')}</span>`
             : `<span class="lh-done"><i class="bi bi-check2" aria-hidden="true"></i> ${DONE_TEXT[feature]}</span>`;
@@ -226,10 +210,10 @@
         const cantRead = cell.cant_do ? ` · ${n(cell.cant_do)} can't be read` : '';
         if (feature === 'chapters') {
             note = `${n(cell.done)} done`
-                + (cell.nothing_found ? ` · ${n(cell.nothing_found)} have no chapters in the file` : '')
+                + (cell.nothing_found ? ` · ${n(cell.nothing_found)} ${cell.nothing_found === 1 ? 'has' : 'have'} no chapters in the file` : '')
                 + (cell.cant_do ? ` · ${n(cell.cant_do)} can't get thumbnails` : '');
         } else if (HAVE_TEXT[feature]) {
-            note = `${n(cell.done)} ${HAVE_TEXT[feature]}` + (cell.nothing_found ? ` · ${n(cell.nothing_found)} ${NONE_TEXT[feature]}` : '') + cantRead;
+            note = `${n(cell.done)} ${HAVE_TEXT[feature][cell.done === 1 ? 0 : 1]}` + (cell.nothing_found ? ` · ${n(cell.nothing_found)} ${NONE_TEXT[feature]}` : '') + cantRead;
         } else if (cell.todo > 0) {
             const pct = Math.min(99, Math.round(donePct));
             note = `${n(cell.done)} of ${n(total)} done · ${pct}%${cantRead}`;
@@ -282,12 +266,12 @@
             + (server.error ? `<span class="lh-chip lh-chip-bad" role="status"><i class="bi bi-exclamation-circle me-1" aria-hidden="true"></i>${escapeHtml(server.error)}</span>` : '');
         const features = serverFeatures(server);
         const head = features.map(function (f) {
-            return `<th scope="col"><span class="lh-sw lh-sw-${f}"></span>${FEATURE_LABEL[f]}${tip(HEADER_TIP[f])}</th>`;
+            return `<th scope="col"><span class="lh-sw lh-sw-${f}"></span>${FEATURE_LABEL[f]}${tip(HEADER_TIP[f], FEATURE_LABEL[f])}</th>`;
         }).join('');
         const rows = libs.map(function (lib) {
             const counted = features.some(function (f) { return lib.cells && lib.cells[f] && lib.cells[f].state === 'counted'; });
             const fileLine = lib.total > 0
-                ? `<div class="lh-sub">${n(lib.total)} files</div>`
+                ? `<div class="lh-sub">${countNoun(lib.total, 'file')}</div>`
                 : (counted ? '<div class="lh-sub">No files</div>' : '');
             const cells = rowCells(server, lib, features);
             return `<tr><th scope="row" class="lh-lib"><b>${escapeHtml(lib.name)}</b>${fileLine}</th>${cells}</tr>`;
@@ -296,7 +280,7 @@
             <div class="lh-server-h">
                 <span class="lh-logo lh-logo-${escapeHtml(server.type)}" aria-hidden="true">${letter}</span>
                 <h2>${escapeHtml(server.name)}</h2>
-                ${libs.length ? `<span class="lh-meta">${n(files)} files · ${n(libs.length)} ${libs.length === 1 ? 'library' : 'libraries'}</span>` : ''}
+                ${libs.length ? `<span class="lh-meta">${countNoun(files, 'file')} · ${countNoun(libs.length, 'library', 'libraries')}</span>` : ''}
                 <div class="lh-server-chips">${chips}</div>
             </div>
             ${libs.length
@@ -339,7 +323,7 @@
         state.inFlight = true;
         clearTimeout(state.timer);
         try {
-            state.data = await request('GET', '/api/library-health');
+            state.data = await apiGet('/api/library-health');
             render();
             openPendingFix();
             setHtml('lhPollNote', '');
@@ -364,7 +348,7 @@
 
     async function startCheck() {
         try {
-            await request('POST', '/api/library-health/check');
+            await apiPost('/api/library-health/check');
         } catch (err) {
             showFailure('start the check', err);
         }
@@ -373,7 +357,7 @@
 
     async function cancelCheck() {
         try {
-            await request('POST', '/api/library-health/cancel');
+            await apiPost('/api/library-health/cancel');
         } catch (err) {
             showFailure('cancel the check', err);
         }
@@ -385,15 +369,23 @@
 
     function modalFor(id) { return bootstrap.Modal.getOrCreateInstance($(id)); }
 
+    // False once the dialog a request started in was closed, even if it has been opened again since: its footer now
+    // belongs to someone else's choice.
+    function sameOpening(dialog, opening) {
+        const now = modalOpening(dialog);
+        return !!now && !!opening && now.count === opening.count;
+    }
+
     function openFix(serverId) {
         const server = findServer(serverId);
         if (!server) return;
         const rows = notShowingByLibrary(server);
         const total = rows.reduce(function (sum, row) { return sum + row.count; }, 0);
-        $('lhFixTitle').textContent = `Ask Plex to show ${n(total)} previews`;
-        $('lhFixBody').innerHTML = `<p>These previews are already made. Plex shows a preview only after it re-reads the video. This asks Plex to re-read each one. No previews are made again. Plex will also start any of its jobs set to "As a scheduled task" (like intro detection or loudness) on these files now. A re-read clears chapter thumbnails, so if those are on, a preview job adds them back afterwards.</p>
+        const one = total === 1;
+        $('lhFixTitle').textContent = `Ask Plex to show ${countNoun(total, 'preview')}`;
+        $('lhFixBody').innerHTML = `<p>${one ? 'This preview is' : 'These previews are'} already made. Plex shows a preview only after it re-reads the video. This asks Plex to re-read ${one ? 'it' : 'each one'}. No previews are made again. Plex will also start any of its jobs set to "As a scheduled task" (like intro detection or loudness) on ${one ? 'this file' : 'these files'} now. A re-read clears chapter thumbnails, so if those are on, a preview job adds them back afterwards.</p>
             <dl class="lh-kv">${rows.map(function (row) { return `<dt>${escapeHtml(row.name)}</dt><dd>${n(row.count)}</dd>`; }).join('')}</dl>
-            <p class="mb-0">Plex re-reads one video at a time, a few seconds each, so thousands take hours. It runs in the background. Cancel it on this page.</p>`;
+            <p class="mb-0">${one ? 'It takes a few seconds.' : 'Plex re-reads one video at a time, a few seconds each, so thousands take hours.'} It runs in the background. Cancel it on this page.</p>`;
         const start = $('lhFixStart');
         start.dataset.server = serverId;
         start.disabled = false;
@@ -413,14 +405,16 @@
 
     async function startReread() {
         const start = $('lhFixStart');
+        const dialog = $('lhFixModal');
+        const opening = modalOpening(dialog);
         start.disabled = true;
         try {
-            await request('POST', '/api/library-health/plex-reread', { server_id: start.dataset.server });
-            modalFor('lhFixModal').hide();
-            toast('Started', 'Asking Plex to re-read those videos. Progress shows on this page.', 'success');
+            await apiPost('/api/library-health/plex-reread', { server_id: start.dataset.server });
+            hideModalSafely(dialog, opening);
+            showToast('Started', 'Asking Plex to re-read those videos. Progress shows on this page.', 'success');
             refresh();
         } catch (err) {
-            start.disabled = false;
+            if (sameOpening(dialog, opening)) start.disabled = false;
             showFailure('start the re-read', err);
         }
     }
@@ -436,7 +430,7 @@
         const parts = splitPath(file.path || '');
         return `<div class="lh-file"><div class="lh-file-text"><span class="lh-file-name" title="${escapeHtml(file.title || parts.name)}">${escapeHtml(parts.name)}</span>
             <span class="lh-file-folder">${escapeHtml(parts.folder)}</span></div>
-            <a class="lh-link" href="/inspector?path=${encodeURIComponent(file.path)}">Open in Inspector →</a></div>`;
+            <a class="lh-link" href="/inspector?path=${encodeURIComponent(file.path)}" aria-label="Open in Inspector: ${escapeHtml(parts.name)}">Open in Inspector →</a></div>`;
     }
 
     function filesQuery(f, offset, limit, q) {
@@ -452,14 +446,14 @@
         const seq = ++state.filesSeq;
         const offset = append ? f.shown : 0;
         try {
-            const res = await request('GET', filesQuery(f, offset, PAGE_SIZE, f.q));
+            const res = await apiGet(filesQuery(f, offset, PAGE_SIZE, f.q));
             if (seq !== state.filesSeq) return;
             f.total = res.total;
             f.shown = offset + res.files.length;
             const html = res.files.map(fileRow).join('');
             if (append) $('lhFilesList').insertAdjacentHTML('beforeend', html);
             else $('lhFilesList').innerHTML = html || '<p class="lh-note mb-0">No files match.</p>';
-            $('lhFilesCount').textContent = `${n(res.total)} ${res.total === 1 ? 'file' : 'files'}`;
+            $('lhFilesCount').textContent = countNoun(res.total, 'file');
             $('lhFilesMore').hidden = f.shown >= res.total;
         } catch (err) {
             if (seq === state.filesSeq) showFailure('read the file list', err);
@@ -478,7 +472,7 @@
         const start = $('lhFilesStart');
         start.disabled = false;
         start.hidden = f.notShowing;
-        const target = jobTarget(f) === 'library' ? f.libraryName : (f.todo === 1 ? 'this file' : `these ${n(f.todo)} files`);
+        const target = jobTarget(f) === 'library' ? f.libraryName : (f.todo === 1 ? 'this file' : `these ${countNoun(f.todo, 'file')}`);
         start.textContent = `Start ${JOB_LABEL[f.feature]} job for ${target}`;
         f.confirming = false;
     }
@@ -496,7 +490,7 @@
             notShowing: notShowing, todo: cell.todo, q: '', shown: 0, total: 0, confirming: false,
         };
         $('lhFilesTitle').textContent = `${lib.name} · ${FEATURE_LABEL[feature]}`;
-        $('lhFilesCount').textContent = filesCount(notShowing ? cell.not_showing : cell.todo);
+        $('lhFilesCount').textContent = countNoun(notShowing ? cell.not_showing : cell.todo, 'file');
         $('lhFilesQuery').value = '';
         $('lhFilesList').innerHTML = '';
         $('lhFilesMore').hidden = true;
@@ -510,7 +504,7 @@
 
     function askConfirm() {
         const f = state.files;
-        const what = jobTarget(f) === 'library' ? f.libraryName : `${filesCount(f.todo)} in ${f.libraryName}`;
+        const what = jobTarget(f) === 'library' ? f.libraryName : `${countNoun(f.todo, 'file')} in ${f.libraryName}`;
         const markers = f.feature === 'intro' || f.feature === 'credits';
         $('lhFilesConfirmText').textContent = markers
             ? `Start an Intro & Credits job for ${what}?`
@@ -525,7 +519,7 @@
         const paths = [];
         let total = Infinity;
         while (paths.length < total) {
-            const res = await request('GET', filesQuery(f, paths.length, PATH_PAGE_SIZE, ''));
+            const res = await apiGet(filesQuery(f, paths.length, PATH_PAGE_SIZE, ''));
             total = res.total;
             if (!res.files.length) break;
             res.files.forEach(function (file) { paths.push(file.path); });
@@ -536,12 +530,14 @@
     async function startJob() {
         const f = state.files;
         const start = $('lhFilesStart');
+        const dialog = $('lhFilesModal');
+        const opening = modalOpening(dialog);
         start.disabled = true;
         try {
             if (f.feature === 'chapters') {
-                await request('POST', '/api/library-health/chapters-job', { server_id: f.serverId, library_id: f.libraryId });
-                modalFor('lhFilesModal').hide();
-                toast('Job started', 'See the Dashboard for progress.', 'success');
+                await apiPost('/api/library-health/chapters-job', { server_id: f.serverId, library_id: f.libraryId });
+                hideModalSafely(dialog, opening);
+                showToast('Job started', 'See the Dashboard for progress.', 'success');
                 return;
             }
             const libraries = [{ server_id: f.serverId, library_id: f.libraryId }];
@@ -549,9 +545,8 @@
             const paths = byLibrary ? [] : await allPaths(f);
             // An empty file_paths list means "every enabled library" to the job endpoints, so never send one.
             if (!byLibrary && !paths.length) {
-                start.disabled = false;
-                resetFilesFooter();
-                toast('Nothing to start', 'Nothing left to do. Run Check now to refresh.', 'warning');
+                if (sameOpening(dialog, opening)) resetFilesFooter();
+                showToast('Nothing to start', 'Nothing left to do. Run Check now to refresh.', 'warning');
                 refresh();
                 return;
             }
@@ -565,11 +560,11 @@
                     : f.feature === 'voice' ? '/api/voice/jobs' : '/api/markers/jobs';
                 body = byLibrary ? { libraries: libraries } : { file_paths: paths };
             }
-            await request('POST', url, body);
-            modalFor('lhFilesModal').hide();
-            toast('Job started', 'See the Dashboard for progress.', 'success');
+            await apiPost(url, body);
+            hideModalSafely(dialog, opening);
+            showToast('Job started', 'See the Dashboard for progress.', 'success');
         } catch (err) {
-            start.disabled = false;
+            if (sameOpening(dialog, opening)) start.disabled = false;
             showFailure('start the job', err);
         }
     }
