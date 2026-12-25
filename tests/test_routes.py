@@ -5887,6 +5887,23 @@ class TestValidatePlexConfigFolder:
         assert body["writable"] is False
         assert "can't write to that folder" in body["error"]
 
+    def test_a_localhost_folder_that_cannot_be_listed_is_unverified_on_both_checks(
+        self, client, plex_root, monkeypatch
+    ):
+        (plex_root / "Media" / "localhost").mkdir(parents=True)
+
+        def refuse(path):
+            raise PermissionError(13, "Permission denied", path)
+
+        monkeypatch.setattr("media_preview_generator.config.validation.os.listdir", refuse)
+        asked = {"headers": _api_headers()}
+
+        inline = client.post("/api/settings/validate-plex-config-folder", json={"path": str(plex_root)}, **asked)
+        bulk = client.post("/api/setup/validate-paths", json={"plex_config_folder": str(plex_root)}, **asked)
+
+        assert (inline.get_json()["valid_plex_structure"], inline.get_json()["shard_count"]) == (True, 0)
+        assert any("couldn't verify the structure" in w for w in bulk.get_json()["warnings"])
+
 
 class TestValidateJellyfinConfigFolder:
     """Inline structural check used by Servers > Edit Jellyfin (off-media field).

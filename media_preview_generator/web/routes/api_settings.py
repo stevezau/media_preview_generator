@@ -6,7 +6,6 @@ import shutil
 import sqlite3
 import tempfile
 import uuid
-from dataclasses import dataclass
 from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
@@ -14,7 +13,7 @@ from flask import jsonify, request, send_file
 from loguru import logger
 
 from ...config import MAX_CPU_THREADS, VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
-from ...config.validation import MAX_GPU_THREADS
+from ...config.validation import MAX_GPU_THREADS, PlexFolderLayout, plex_folder_layout
 from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
@@ -1164,36 +1163,25 @@ def preview_file_path():
     )
 
 
-@dataclass(frozen=True)
-class _PlexFolder:
-    """What a look inside a Plex config folder found.
-
-    Attributes:
-        missing: The first folder Plex should have that isn't there, or "".
-        shard_count: How many of the 16 hash folders Media/localhost holds; None when it couldn't be listed.
-    """
-
-    missing: str = ""
-    shard_count: int | None = None
-
-
-def _inspect_plex_folder(folder: str) -> _PlexFolder:
-    """Look for Media, Media/localhost and its hash folders, for both Plex config folder checks."""
-    localhost = os.path.join(folder, "Media", "localhost")
-    if not os.path.exists(os.path.join(folder, "Media")):
-        return _PlexFolder(missing="Media")
-    if not os.path.exists(localhost):
-        return _PlexFolder(missing="Media/localhost")
+def _plex_layout(folder: str) -> PlexFolderLayout | None:
+    """``plex_folder_layout`` for both Plex config folder checks; None when Media/localhost can't be listed."""
     try:
-        names = os.listdir(localhost)
+        return plex_folder_layout(folder)
     except OSError:
         logger.warning(
-            "Could not list {}, so the Plex config folder's structure is unverified. Check PUID and PGID.",
-            localhost,
+            "Could not list Media/localhost in {}, so the Plex config folder's structure is unverified. "
+            "Check PUID and PGID.",
+            folder,
             exc_info=True,
         )
-        return _PlexFolder()
-    return _PlexFolder(shard_count=sum(1 for name in names if len(name) == 1 and name in "0123456789abcdef"))
+        return None
+
+
+def _missing_plex_folder(layout: PlexFolderLayout | None) -> str:
+    """The first folder Plex should have that isn't there, or "". None (unlistable) means both are there."""
+    if layout is None or layout.localhost:
+        return ""
+    return "Media/localhost" if layout.media else "Media"
 
 
 @api.route("/settings/validate-plex-config-folder", methods=["POST"])
@@ -1264,12 +1252,12 @@ def validate_plex_config_folder():
     if not os.path.exists(resolved):
         return _resp(error="Folder not found")
 
-    found = _inspect_plex_folder(resolved)
+    layout = _plex_layout(resolved)
     writable = os.access(resolved, os.W_OK)
-    if found.missing:
-        error = f"No {found.missing} folder inside it. Is this the Plex config folder?"
+    if missing := _missing_plex_folder(layout):
+        error = f"No {missing} folder inside it. Is this the Plex config folder?"
         return _resp(exists=True, writable=writable, error=error)
-    shard_count = found.shard_count or 0
+    shard_count = layout.hash_folders if layout else 0
     if not writable:
         return _resp(
             exists=True,
@@ -1530,17 +1518,17 @@ def _validate_plex_data_path(plex_data_path: str, result: dict) -> None:
         result["valid"] = False
         return
 
-    found = _inspect_plex_folder(resolved)
-    if found.missing:
-        result["errors"].append(f"Plex config folder ({resolved}): no {found.missing} folder inside it")
+    layout = _plex_layout(resolved)
+    if missing := _missing_plex_folder(layout):
+        result["errors"].append(f"Plex config folder ({resolved}): no {missing} folder inside it")
         result["valid"] = False
-    elif found.shard_count is None:
+    elif layout is None:
         result["warnings"].append(f"Plex config folder ({resolved}): couldn't verify the structure")
-    elif found.shard_count >= 10:
-        result["info"].append(f"Plex config folder ({resolved}): valid structure ({found.shard_count} hash folders)")
+    elif layout.hash_folders >= 10:
+        result["info"].append(f"Plex config folder ({resolved}): valid structure ({layout.hash_folders} hash folders)")
     else:
         result["warnings"].append(
-            f"Plex config folder ({resolved}): structure looks incomplete ({found.shard_count} of 16 hash folders)"
+            f"Plex config folder ({resolved}): structure looks incomplete ({layout.hash_folders} of 16 hash folders)"
         )
 
     if os.access(resolved, os.W_OK):
