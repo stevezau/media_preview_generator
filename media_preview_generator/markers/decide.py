@@ -2663,6 +2663,20 @@ def _demote(decision: TypeDecision, reason: str) -> TypeDecision:
     return _no_evidence(decision.type, decision.markers[0] if decision.markers else None, reason)
 
 
+def _recap_gives_way(intro: TypeDecision, recap: TypeDecision) -> bool:
+    """Whether a recap that overlaps an intro is the one to drop, not both (rule 9): the recap is labelled by a chapter,
+    and the intro is one season audio heard in this file with a second independent source agreeing. A release's chapter
+    labels can name the title sequence "Recap" (Smoke S01, Severance S02E10)."""
+    marker = _decided_marker(recap)
+    if recap.is_locked or Source.CHAPTERS.value not in marker.decided_by:
+        return False
+    backing = {
+        Source(source) for source in (*_decided_marker(intro).decided_by, *intro.confirmed_by) if source != "user"
+    }
+    groups = {_INDEPENDENCE_GROUP.get(source, source.value) for source in backing - SERVER_SOURCES}
+    return Source.SEASON_AUDIO in backing and len(groups) >= 2
+
+
 def _demote_overlapping_intro_and_recap(out: dict[MarkerType, TypeDecision]) -> None:
     """The cross-type overlap check (rule 9), run once every per-type decision is already made.
 
@@ -2674,14 +2688,7 @@ def _demote_overlapping_intro_and_recap(out: dict[MarkerType, TypeDecision]) -> 
         and recap_d.status is DecisionStatus.DECIDED
         and _overlap_ms(intro_d, recap_d) > INTRO_RECAP_MAX_OVERLAP_MS
     ):
-        # Season audio found the file's "Intro" chapter off the titles, so its "Recap" chapter over them is off too:
-        # the intro stays (Smoke S01, Severance S02E10: the "Recap" chapter covers the title sequence).
-        chapters_are_off = (
-            season_audio_overruled_chapter(intro_d.reason)
-            and not recap_d.is_locked
-            and Source.CHAPTERS.value in _decided_marker(recap_d).decided_by
-        )
-        if not intro_d.is_locked and not chapters_are_off:
+        if not intro_d.is_locked and not _recap_gives_way(intro_d, recap_d):
             out[MarkerType.INTRO] = _demote(intro_d, INTRO_RECAP_OVERLAP_REASON)
         if not recap_d.is_locked:
             out[MarkerType.RECAP] = _demote(recap_d, INTRO_RECAP_OVERLAP_REASON)
@@ -2940,16 +2947,23 @@ def late_intro(
     if credits_at is not None and marker.end_ms - credits_at > past_credits_ms:
         return None
     recap = decisions[MarkerType.RECAP]
-    if recap.status is DecisionStatus.DECIDED and _overlap_ms(found, recap) > INTRO_RECAP_MAX_OVERLAP_MS:
+    if (
+        recap.status is DecisionStatus.DECIDED
+        and _overlap_ms(found, recap) > INTRO_RECAP_MAX_OVERLAP_MS
+        and not _recap_gives_way(found, recap)
+    ):
         return None
     return found
 
 
 def with_late_intro(decisions: Mapping[MarkerType, TypeDecision], late: TypeDecision) -> dict[MarkerType, TypeDecision]:
     """``decisions`` with the intro replaced by ``late`` (:func:`late_intro`). A recap dropped for overlapping the intro
-    that gave way comes back where it lies clear of the late one."""
+    that gave way comes back where it lies clear of the late one; a decided one the late intro outweighs
+    (:func:`_recap_gives_way`) is dropped."""
     out = {**decisions, MarkerType.INTRO: late}
     recap = decisions[MarkerType.RECAP]
+    if recap.status is DecisionStatus.DECIDED and _overlap_ms(late, recap) > INTRO_RECAP_MAX_OVERLAP_MS:
+        out[MarkerType.RECAP] = _demote(recap, INTRO_RECAP_OVERLAP_REASON)
     if recap.reason != INTRO_RECAP_OVERLAP_REASON or recap.proposed is None:
         return out
     back = TypeDecision(MarkerType.RECAP, DecisionStatus.DECIDED, (recap.proposed,), None, RECAP_BACK_REASON)

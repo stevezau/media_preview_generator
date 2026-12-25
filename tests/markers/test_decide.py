@@ -2240,6 +2240,27 @@ class TestCrossTypeOverlap:
             assert out[T.INTRO].markers == (Marker(T.INTRO, 10_526, 89_165, ("introdb", "season_audio")),)
             assert out[T.RECAP].reason == "intro and recap overlap"
 
+    @pytest.mark.parametrize(
+        ("intro_sources", "intro_status"),
+        [
+            ((S.SEASON_AUDIO, S.INTRODB), DecisionStatus.DECIDED),
+            ((S.INTRODB, S.SKIPDB), DecisionStatus.NO_EVIDENCE),
+        ],
+        ids=["season-audio-and-a-database", "databases-only"],
+    )
+    def test_a_recap_chapter_gives_way_to_an_intro_heard_here_without_any_intro_chapter(
+        self, intro_sources, intro_status
+    ):
+        first, second = intro_sources
+        cands = [
+            intro(first, 10_500, 89_200, "8/9" if first is S.SEASON_AUDIO else ""),
+            intro(second, 10_500, 90_400),
+            Candidate(T.RECAP, 12_900, 111_400, S.CHAPTERS),
+        ]
+        out = decide(cands, ctx(types=(T.INTRO, T.RECAP)), {})
+        assert out[T.INTRO].status is intro_status
+        assert out[T.RECAP].status is DecisionStatus.NO_EVIDENCE
+
     def test_locked_marker_is_never_demoted_by_overlap(self):
         locked = {T.INTRO: (Marker(T.INTRO, 0, 40_000, ("user",), locked=True),)}
         cands = [Candidate(T.RECAP, 30_000, 70_000, S.CHAPTERS)]
@@ -2951,8 +2972,8 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
     def no_evidence(proposed, reason):
         return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), proposed, reason)
 
-    def decided(marker, reason):
-        return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
+    def decided(marker, reason, confirmed_by=()):
+        return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason, confirmed_by=confirmed_by)
 
     if not sane:
         failed = {
@@ -2993,6 +3014,7 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
     agreeing_sets = _ref_agreeing_sets(others if chapters else sane, x)
     guard_pool = others
     overruled = False
+    confirmed_by = ()
     if chapters:
         chosen = chosen or _ref_first_chapter(mtype, chapters, x)
         guard_pool = [c for c in sane if c is not chosen]
@@ -3046,7 +3068,8 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
                 credited = sorted({S.CHAPTERS, *(c.source for c in reads)}, key=lambda s: _ref_source_rank(s, x))
                 labels = " and ".join(dict.fromkeys(_REF_LABEL[c.source] for c in reads))
                 marker = Marker(mtype, result.start_ms, result.end_ms, tuple(s.value for s in credited))
-                return decided(marker, f"chapters, {labels} agrees; {contradicted}")
+                agreed = tuple(s.value for s in credited if s is not S.CHAPTERS)
+                return decided(marker, f"chapters, {labels} agrees; {contradicted}", agreed)
         text_can_check = (
             credits_chapter
             and "credits_text" in x.source_order
@@ -3090,6 +3113,8 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
             if _ref_times_sane(Candidate(mtype, moved.start_ms, moved.end_ms, S.CHAPTERS), x):
                 result, reason, overruled = moved, _REF_TEXT_MOVES, True
         backing = [c for c in others if abs(_ref_value(c, d) - _ref_marker_value(result)) <= tol]
+        if not overruled:
+            confirmed_by = tuple({c.source.value for c in backing if c.source not in _REF_SERVER})
         # An intro chapter far longer than the season's other intro chapters needs one agreeing source.
         limit = x.intro_chapter_limit_ms
         suspect = mtype is T.INTRO and limit is not None and result.end_ms - result.start_ms > limit
@@ -3158,7 +3183,7 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
             result, "agreeing sources contradict the result: " + ", ".join(map(_ref_group_label, sorted(contradicting)))
         )
 
-    return decided(result, reason)
+    return decided(result, reason, confirmed_by)
 
 
 def _ref_shorten(decision, cands, x):
@@ -3261,9 +3286,12 @@ def _ref_demoted(decisions):
 
     decided = {t: next(iter(o.markers), None) for t, o in out.items() if o.status is DecisionStatus.DECIDED}
     if T.INTRO in decided and T.RECAP in decided and _ref_overlap(decided[T.INTRO], decided[T.RECAP]) > 5_000:
-        overrules_its_chapter = "season audio and agreeing sources contradict" in out[T.INTRO].reason
         recap = decided[T.RECAP]
-        recap_goes_alone = overrules_its_chapter and not recap.locked and "chapters" in recap.decided_by
+        backing = {S(v) for v in (*decided[T.INTRO].decided_by, *out[T.INTRO].confirmed_by) if v != "user"}
+        heard_and_agreed = (
+            S.SEASON_AUDIO in backing and len(backing - set(_REF_SERVER) - {S.SEASON_AUDIO_PREVIOUS}) >= 2
+        )
+        recap_goes_alone = heard_and_agreed and not recap.locked and "chapters" in recap.decided_by
         for t in (T.RECAP,) if recap_goes_alone else (T.INTRO, T.RECAP):
             if not decided[t].locked:
                 out[t] = demote(out[t], "intro and recap overlap")
