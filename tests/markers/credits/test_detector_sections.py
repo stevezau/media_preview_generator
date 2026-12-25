@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -16,9 +17,14 @@ from media_preview_generator.markers.credits.detector import CreditsTextResult, 
 from media_preview_generator.markers.freeze import Freeze
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from media_preview_generator.markers.probe import AudioStream, ProbeError
+from tests.markers.credits import helpers
 from tests.markers.credits.helpers import cards
 
 DURATION_S = 1000.0
+# A GPU decode of the video above, as these tests' file is handed to every decode.
+decode_arguments = partial(
+    helpers.decode_arguments, gpu="NVIDIA", gpu_device_path="cuda:0", ffmpeg_threads=4, duration_s=DURATION_S
+)
 # What a second shows: (boxes, luma). Dark 10, lit 120.
 Frame = tuple[int, float]
 Video = Callable[[float], Frame]
@@ -66,14 +72,6 @@ class Fake:
         if "timeout_s" in kwargs:
             self.read_limits.append(kwargs["timeout_s"])
         return self.words(at_s)
-
-
-def decode_arguments() -> dict[str, Any]:
-    return {
-        "ffmpeg": "/ff", "gpu": "NVIDIA", "gpu_device_path": "cuda:0", "cancel_check": None, "start_time_s": 0.0,
-        "download_format": None, "pause_check": None, "ffmpeg_threads": 4, "progress_callback": None,
-        "detect_boxes": None, "duration_s": DURATION_S,
-    }  # fmt: skip
 
 
 def run(
