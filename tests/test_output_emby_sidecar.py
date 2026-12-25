@@ -527,19 +527,19 @@ def test_two_emby_servers_on_one_folder_keep_each_others_sidecars_through_a_real
 
     from media_preview_generator.processing.multi_server import MultiServerStatus, process_canonical_path
     from media_preview_generator.servers import Library, ServerRegistry
-    from tests.test_processing_multi_server import _populate_frames, _seed_canonical_file, _server_config
+    from tests.helpers.multi_server import populate_frames, seed_canonical_file, server_config
 
     mock_config.working_tmp_folder = str(tmp_path / "tmp")
     mock_config.plex_bif_frame_interval = 6
     folder = tmp_path / "data" / "movies" / "Test (2024)"
-    media_file = _seed_canonical_file(folder)
+    media_file = seed_canonical_file(folder)
     stale = folder / "Test (2024)-480-10.bif"
     stale.write_bytes(b"old")
     (folder / "Test (2024)-480-10.bif.meta").write_text("{}")
     libraries = [Library(id="1", name="Movies", remote_paths=(str(tmp_path / "data" / "movies"),), enabled=True)]
     registry = ServerRegistry.from_settings(
         [
-            _server_config(
+            server_config(
                 server_id=sid,
                 server_type=ServerType.EMBY,
                 libraries=libraries,
@@ -550,7 +550,7 @@ def test_two_emby_servers_on_one_folder_keep_each_others_sidecars_through_a_real
     )
 
     def extract(video_file, output_folder, *args, **kwargs):
-        _populate_frames(output_folder, count=3, real_images=False)
+        populate_frames(output_folder, count=3, real_images=False)
         return (True, 3, False, 1.0, "1.0x", None)
 
     with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=extract):

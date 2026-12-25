@@ -9,22 +9,20 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.output import EmbyBifAdapter, journal
+from media_preview_generator.output import EmbyBifAdapter, PlexBundleAdapter, journal
 from media_preview_generator.output.journal import PLEX_MTIME_SKEW_S, outputs_older, write_meta
+from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
     PublisherStatus,
     process_canonical_path,
 )
 from media_preview_generator.results_versions.registry import PREVIEWS_VERSION, redo_scope
-from media_preview_generator.servers import Library, ServerRegistry, ServerType
+from media_preview_generator.servers import Library, PlexServer, ServerRegistry, ServerType
+from tests.conftest import write_bif
 from tests.helpers.generate_images import generate_images_result
-from tests.test_processing_multi_server import (
-    _populate_frames,
-    _seed_canonical_file,
-    _server_config,
-    mock_config_for_processing,
-)
+from tests.helpers.multi_server import populate_frames, seed_canonical_file, server_config
+from tests.test_processing_multi_server import mock_config_for_processing
 
 SHARED_FLASK_APP = True
 
@@ -43,7 +41,7 @@ def _set_meta_version(output: Path, version: int | None) -> None:
 
 
 def test_write_meta_records_results_version(tmp_path):
-    media = _seed_canonical_file(tmp_path)
+    media = seed_canonical_file(tmp_path)
     output = tmp_path / "out.bif"
     output.write_bytes(b"bif")
 
@@ -55,7 +53,7 @@ def test_write_meta_records_results_version(tmp_path):
 
 
 def test_outputs_older_sidecar_without_field_is_version_1(tmp_path):
-    media = _seed_canonical_file(tmp_path)
+    media = seed_canonical_file(tmp_path)
     output = tmp_path / "out.bif"
     output.write_bytes(b"bif")
     write_meta([output], str(media))
@@ -95,18 +93,6 @@ def test_outputs_older_plex_uses_mtime_and_skew(tmp_path):
     assert outputs_older([bundle], content_addressed=True, since_epoch=None, current_version=2) is False
 
 
-def test_redone_preview_is_not_older_again(tmp_path):
-    media = _seed_canonical_file(tmp_path)
-    output = tmp_path / "out.bif"
-    output.write_bytes(b"bif")
-    since = time.time() - 10
-
-    write_meta([output], str(media))
-
-    assert outputs_older([output], content_addressed=True, since_epoch=since, current_version=2) is False
-    assert outputs_older([output], content_addressed=False, since_epoch=None, current_version=PREVIEWS_VERSION) is False
-
-
 def test_redo_scope_keeps_known_keys_only():
     assert redo_scope(["previews", "bogus", "chapter_thumbnails", "previews"]) == ["previews", "chapter_thumbnails"]
     assert redo_scope("previews") == []
@@ -118,11 +104,11 @@ def emby(tmp_path):
     media_dir = tmp_path / "data" / "movies"
 
     def make(name: str) -> Path:
-        return _seed_canonical_file(media_dir, name=name)
+        return seed_canonical_file(media_dir, name=name)
 
     registry = ServerRegistry.from_settings(
         [
-            _server_config(
+            server_config(
                 server_id="emby-1",
                 server_type=ServerType.EMBY,
                 libraries=[Library(id="1", name="Movies", remote_paths=(str(media_dir),), enabled=True)],
@@ -140,7 +126,7 @@ def _run(media: Path, registry, config, generate, **kwargs):
 def _fake_generate(calls: list):
     def generate(video_file, output_folder, *args, **kwargs):
         calls.append(video_file)
-        _populate_frames(output_folder, count=3)
+        populate_frames(output_folder, count=3)
         return generate_images_result(3)
 
     return generate
@@ -220,6 +206,48 @@ def test_a_redo_leaves_the_preview_current(emby, mock_config_for_processing, new
     assert _sidecar_meta(sidecar)["results_version"] == 2
 
 
+@pytest.mark.parametrize(
+    ("seconds_before_redo_date", "redone"),
+    [(PLEX_MTIME_SKEW_S + 60, True), (-60, False)],
+    ids=["older-than-the-date", "newer-than-the-date"],
+)
+def test_redo_goes_by_a_plex_bundles_date(
+    tmp_path, mock_config_for_processing, newer_build, seconds_before_redo_date, redone
+):
+    """A Plex bundle carries no version note, so the pipeline must pass its age and the redo date."""
+    media_dir = tmp_path / "data" / "movies"
+    media = seed_canonical_file(media_dir)
+    registry = ServerRegistry.from_settings(
+        [
+            server_config(
+                server_id="plex-1",
+                server_type=ServerType.PLEX,
+                libraries=[Library(id="1", name="Movies", remote_paths=(str(media_dir),), enabled=True)],
+                output={"adapter": "plex_bundle", "plex_config_folder": str(tmp_path / "plex"), "frame_interval": 10},
+            )
+        ]
+    )
+    bundle = PlexBundleAdapter.bundle_bif_path(str(tmp_path / "plex"), calculate_plex_hash(str(media)))
+    write_bif(bundle, frames=3)
+    since = time.time() - 3600
+    made = since - seconds_before_redo_date
+    os.utime(bundle, (made, made))
+    mock_config_for_processing.redo_older = frozenset({"previews"})
+    mock_config_for_processing.redo_previews_since = since
+    mock_config_for_processing.plex_bif_frame_interval = 10
+    calls: list = []
+
+    with patch.object(PlexServer, "trigger_refresh"):
+        first = _run(media, registry, mock_config_for_processing, _fake_generate(calls))
+        second = _run(media, registry, mock_config_for_processing, _fake_generate(calls))
+
+    assert calls == ([str(media)] if redone else [])
+    assert first.publishers[0].status is (
+        PublisherStatus.PUBLISHED if redone else PublisherStatus.SKIPPED_OUTPUT_EXISTS
+    )
+    assert second.status is MultiServerStatus.SKIPPED
+
+
 def test_forced_regenerate_unchanged(emby, mock_config_for_processing):
     make, registry, _ = emby
     media = make("Any (2020).mkv")
@@ -270,11 +298,11 @@ def emby_and_jellyfin(tmp_path):
     libraries = [Library(id="1", name="Movies", remote_paths=(str(media_dir),), enabled=True)]
     registry = ServerRegistry.from_settings(
         [
-            _server_config(server_id="emby-1", server_type=ServerType.EMBY, libraries=libraries),
-            _server_config(server_id="jf-1", server_type=ServerType.JELLYFIN, libraries=libraries),
+            server_config(server_id="emby-1", server_type=ServerType.EMBY, libraries=libraries),
+            server_config(server_id="jf-1", server_type=ServerType.JELLYFIN, libraries=libraries),
         ]
     )
-    return _seed_canonical_file(media_dir, name="Old (2020).mkv"), registry
+    return seed_canonical_file(media_dir, name="Old (2020).mkv"), registry
 
 
 def _metas(media: Path) -> dict[str, Path]:
