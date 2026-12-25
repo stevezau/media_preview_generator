@@ -269,11 +269,10 @@ function _resetScheduleForm() {
     if (stopInput) stopInput.value = '';
 }
 
-// Enter pressed twice on the button that opens the dialog must not make a second dialog object over the first: its
-// backdrop would stay on the page after closing.
+// One dialog object for every opening: a second one over the first (Enter pressed twice) leaves its backdrop on the
+// page after closing.
 function _showScheduleDialog() {
-    const dialog = document.getElementById('newScheduleModal');
-    if (!modalOpening(dialog)) new bootstrap.Modal(dialog).show();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('newScheduleModal')).show();
 }
 
 function showNewScheduleModal() {
