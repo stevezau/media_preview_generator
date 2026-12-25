@@ -24,6 +24,7 @@ from enum import Enum
 from loguru import logger
 
 from ...job_kinds import PRIORITY_LOW
+from ...utils import log_swallowed
 
 _MAX_BLOCK_S = 3600.0
 _DEFAULT_429_S = 300.0
@@ -391,7 +392,7 @@ class SourceLimiter:
             try:
                 self._on_usage(self.source_id, *snapshot)
             except Exception as exc:  # usage is display-only; a failed save must never break pacing
-                logger.warning("Couldn't save today's {} request count: {}", self._name, exc)
+                log_swallowed("WARNING", "Couldn't save today's {} request count: {}", self._name, exc, exc=exc)
 
     def seed_usage(self, *, day: str, used: int | None, limit: int | None, remaining: int | None) -> None:
         """Carry on from usage stored earlier today (after a restart), so the daily reserve and "used today" hold.
@@ -517,7 +518,7 @@ def get_limiter(source_id: str) -> SourceLimiter:
             try:
                 stored = _stored_usage(source_id, day)
             except Exception as exc:  # usage is a courtesy to the source; an unreadable store must never block lookups
-                logger.warning("Couldn't read today's {} request count: {}", name, type(exc).__name__)
+                log_swallowed("WARNING", "Couldn't read today's {} request count: {!r}", name, exc, exc=exc)
                 stored = None
             if stored:
                 limiter.seed_usage(day=day, **stored)

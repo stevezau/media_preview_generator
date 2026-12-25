@@ -36,7 +36,7 @@ from ..processing.generator import (
 )
 from ..processing.types import ProcessableItem
 from ..shutdown import is_shutting_down
-from ..utils import JOB_CONTINUES, format_display_title, redact_secrets, redacted_traceback
+from ..utils import JOB_CONTINUES, JOB_LOG_SKIP, format_display_title, redact_secrets, redacted_traceback
 from .gpu_fallback import get_gpu_fallback_tracker
 from .node_members import (
     EMPTY_NODE_HARDWARE,
@@ -57,9 +57,6 @@ if TYPE_CHECKING:
 # don't pick up each other's worker logs.
 _job_thread_to_job_id: dict[int, str] = {}
 _job_thread_ids_lock = threading.Lock()
-# Loguru ``extra`` key: a record bound with it stays out of a job's own log (the app log still has it) — a traceback,
-# say, that belongs in the log file but would bury the job's Logs panel. Honoured by both kinds' job logs.
-JOB_LOG_SKIP = "job_log_skip"
 
 
 def register_job_thread(job_id: str = "") -> None:

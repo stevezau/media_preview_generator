@@ -36,6 +36,7 @@ from loguru import logger
 
 from ...media_length import is_cut_short
 from ...nodes.protocol import relayed_text
+from ...utils import log_swallowed
 from ..decide import FileLimits, fit_markers_to_end, unusable_server_marker
 from ..fs import filesystem_type, is_local_filesystem, is_network_filesystem
 from ..models import Candidate, Marker, MarkerType, Source
@@ -2082,8 +2083,9 @@ class LocalPlexDb(PlexDatabase):
                 return ShownBatch(answers, True)
             except Exception as exc:
                 # One unreadable item (SQLite busy, a row with a NULL offset) mustn't stop the others.
-                logger.debug("Plex {}: couldn't read item {} back: {}", self._label, ask.rating_key,
-                             type(exc).__name__)  # fmt: skip
+                log_swallowed(
+                    "DEBUG", "Plex {}: couldn't read item {} back: {!r}", self._label, ask.rating_key, exc, exc=exc
+                )
                 answers.append(ShownAnswer(None, ()))
         return ShownBatch(answers, False)
 
@@ -2619,7 +2621,7 @@ class PlexMarkerPublisher(MarkerPublisher):
             try:
                 details["detection"] = self._server.get_marker_detection_prefs()
             except Exception as exc:
-                logger.debug("Plex {}: detection prefs unavailable: {}", self._config.name, type(exc).__name__)
+                log_swallowed("DEBUG", "Plex {}: detection prefs unavailable: {!r}", self._config.name, exc, exc=exc)
         # A fresh deadline: the Plex calls above don't eat into the time allowed for the database lock.
         inside = self._db.db_checks(deadline=self._db_deadline())
         details.update(inside.details)
@@ -2941,7 +2943,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         try:
             return not self._db.item_exists(rating_key, deadline=self._db_deadline())
         except Exception as exc:
-            logger.debug("Plex {}: couldn't look item {} up: {}", self._config.name, item_id, type(exc).__name__)
+            log_swallowed("DEBUG", "Plex {}: couldn't look item {} up: {!r}", self._config.name, item_id, exc, exc=exc)
             return None
 
     def sibling_kept_types(self, item_id: str) -> frozenset[MarkerType]:
@@ -3041,7 +3043,9 @@ class PlexMarkerPublisher(MarkerPublisher):
                 try:
                     record = self._item_record(str(key))  # type: ignore[misc]  # checked by the caller
                 except Exception as exc:
-                    logger.debug("Plex {}: couldn't look item {} up: {}", self._config.name, key, type(exc).__name__)
+                    log_swallowed(
+                        "DEBUG", "Plex {}: couldn't look item {} up: {!r}", self._config.name, key, exc, exc=exc
+                    )
                     continue
                 if record is None:
                     out.setdefault(item_id, Shown.MISSING)

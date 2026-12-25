@@ -19,6 +19,7 @@ from loguru import logger
 
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
+from ..utils import log_swallowed
 from . import share
 from .audio.season import season_group, season_size, season_videos
 from .decide import CHAPTER_OVER_STORY_DETAIL, EOF_CLAMP_MS, DecisionStatus, shortened_by
@@ -287,7 +288,7 @@ def _plex_status(server: Any) -> dict:
     try:
         status = server.get_server_status()
     except Exception as exc:
-        logger.debug("Plex status for the Intro & Credits tab failed: {!r}", exc)
+        log_swallowed("DEBUG", "Plex status for the Intro & Credits tab failed: {!r}", exc, exc=exc)
         status = None
     status = status or {}
     return {"plex_pass": status.get("plex_pass"), "plex_version": status.get("version")}
@@ -303,7 +304,7 @@ def _preview_capability(server: Any, config: ServerConfig, settings: ServerMarke
         return _CAPABILITY_CACHE.get(config, "status", lambda: _checked_as_if_on(server, config, settings))
     except Exception as exc:
         # Not cached: the next load checks again.
-        logger.warning("Couldn't check whether {} can receive markers: {!r}", config.name, exc)
+        log_swallowed("WARNING", "Couldn't check whether {} can receive markers: {!r}", config.name, exc, exc=exc)
         return _capability(CAPABILITY_UNKNOWN, f"Couldn't check this server ({type(exc).__name__})")
 
 
@@ -343,7 +344,7 @@ def _emby_intro_skip_registered(server: Any, config: ServerConfig) -> bool | Non
     try:
         registered = server.intro_skip_registered()
     except Exception as exc:
-        logger.debug("Couldn't read {}'s Emby Premiere registration: {!r}", config.name, exc)
+        log_swallowed("DEBUG", "Couldn't read {}'s Emby Premiere registration: {!r}", config.name, exc, exc=exc)
         return None
     return registered if isinstance(registered, bool) else None
 
@@ -428,7 +429,7 @@ def resolve_local_path(server: Any, config: ServerConfig, item_id: str, version_
     try:
         versions = [(vid, remote) for vid, remote in server.resolve_item_to_remote_paths(item_id) or [] if remote]
     except Exception as exc:
-        logger.debug("Item {} lookup on {} failed: {!r}", item_id, config.name, exc)
+        log_swallowed("DEBUG", "Item {} lookup on {} failed: {!r}", item_id, config.name, exc, exc=exc)
         return None
     mappings = list(config.path_mappings or [])
 
@@ -470,7 +471,7 @@ def _capability_state(server: Any, cfg: ServerConfig) -> str:
     try:
         return _CAPABILITY_CACHE.get(cfg, "inspector", lambda: _checked_state(server, cfg))
     except Exception as exc:
-        logger.warning("Couldn't check whether {} can receive markers: {!r}", cfg.name, exc)
+        log_swallowed("WARNING", "Couldn't check whether {} can receive markers: {!r}", cfg.name, exc, exc=exc)
         return CAPABILITY_UNKNOWN
 
 
@@ -490,7 +491,7 @@ def _item_id(
         # The libraries holding the file, as the pipeline looks it up (Plex otherwise searches preview libraries only).
         return server.resolve_remote_path_to_item_id(canonical_path, library_ids=[m.library_id for m in matches])
     except Exception as exc:
-        logger.debug("Item id lookup on {} failed for {}: {!r}", cfg.name, canonical_path, exc)
+        log_swallowed("DEBUG", "Item id lookup on {} failed for {}: {!r}", cfg.name, canonical_path, exc, exc=exc)
         return None
 
 
@@ -501,7 +502,7 @@ def _current(server: Any, cfg: ServerConfig, item_id: str | None, can_show: tupl
         # What clients see now, ours included (for Jellyfin too): the Inspector shows the server's real state.
         found = read_server_markers(server, cfg, item_id, include_ours=True)
     except Exception as exc:
-        logger.debug("Reading markers on {} failed for item {}: {!r}", cfg.name, item_id, exc)
+        log_swallowed("DEBUG", "Reading markers on {} failed for item {}: {!r}", cfg.name, item_id, exc, exc=exc)
         return None
     if found is None:
         return None
@@ -524,7 +525,7 @@ def _server_duration(server: Any, cfg: ServerConfig, item_id: str | None) -> int
             return max(known)
         runtime = server.get_runtime_ms(item_id)
     except Exception as exc:
-        logger.debug("Reading the length of item {} on {} failed: {!r}", item_id, cfg.name, exc)
+        log_swallowed("DEBUG", "Reading the length of item {} on {} failed: {!r}", item_id, cfg.name, exc, exc=exc)
         return None
     return runtime if isinstance(runtime, int) and runtime > 0 else None
 
@@ -551,7 +552,9 @@ def _read_stale_types(server: Any, cfg: ServerConfig, item_id: str) -> frozenset
         publisher = publisher_for(server, cfg, ui_details=False, db_timeout_s=UI_STALE_WAIT_S)
         stale = publisher.types_not_made_for_file(item_id) if publisher is not None else None
     except Exception as exc:
-        logger.debug("Couldn't ask {} which markers were made for an earlier file: {!r}", cfg.name, exc)
+        log_swallowed(
+            "DEBUG", "Couldn't ask {} which markers were made for an earlier file: {!r}", cfg.name, exc, exc=exc
+        )
         return frozenset()
     return stale if isinstance(stale, frozenset) else frozenset()
 
@@ -577,7 +580,7 @@ def _version_count(server: Any, cfg: ServerConfig, item_id: str | None) -> int |
     try:
         return server.get_version_count(item_id)
     except Exception as exc:
-        logger.debug("Reading the versions of item {} on {} failed: {!r}", item_id, cfg.name, exc)
+        log_swallowed("DEBUG", "Reading the versions of item {} on {} failed: {!r}", item_id, cfg.name, exc, exc=exc)
         return None
 
 
@@ -826,7 +829,9 @@ def _left_to_servers(
         try:
             settings = load_server(cfg.markers, cfg.type.value)
         except Exception as exc:
-            logger.warning("Couldn't read the saved Intro & Credits settings of {}: {!r}", cfg.name, exc)
+            log_swallowed(
+                "WARNING", "Couldn't read the saved Intro & Credits settings of {}: {!r}", cfg.name, exc, exc=exc
+            )
             return {}
         if _off_reason(cfg, settings, matches):
             continue  # nothing of this file goes there
@@ -1193,7 +1198,7 @@ def _sharing(store: MarkerStore, rec: FileRecord, markers: dict[MarkerType, tupl
     try:
         return share.inspector_sharing(store, rec, markers, store.get_evidence(rec.id), get_global_settings())
     except Exception as exc:
-        logger.debug("Sharing status for {} failed: {!r}", rec.canonical_path, exc)
+        log_swallowed("DEBUG", "Sharing status for {} failed: {!r}", rec.canonical_path, exc, exc=exc)
         return None
 
 

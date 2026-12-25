@@ -1272,7 +1272,7 @@ class TestChecksAreUsedOnlyOnceTheirFileRan:
             broken.assert_called_once_with([("plex-1", "7")], listed_at=NOW.isoformat())
             assert world.counters() == ((0, NOW.isoformat()), None)
         assert warnings_in(loguru_caplog) == [
-            "Check servers couldn't count the checks of recheck.mkv: OperationalError"
+            "Check servers couldn't count the checks of recheck.mkv: OperationalError('locked')"
         ]
 
 

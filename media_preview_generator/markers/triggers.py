@@ -330,7 +330,7 @@ def _start_after_join(job: Job, cfg: dict[str, Any], delay_s: int) -> dict[str, 
     return {"retry_not_before": due.isoformat()} if due > datetime.fromisoformat(raw) else {}
 
 
-def _join(jm, job: Job, paths: list[str], hints: dict[str, dict[str, str]] | None, delay_s: int) -> bool:
+def _join(jm, job: Job, paths: list[str], hints: dict[str, dict[str, str]] | None, delay_s: int = 0) -> bool:
     """Add episodes (and their item id hints) to a waiting follow-up's config, and push its start back for them.
 
     Returns:

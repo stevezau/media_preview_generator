@@ -15,9 +15,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from loguru import logger
-
 from ..job_kinds import PRIORITY_LOW
+from ..utils import log_swallowed
 from ..web.settings_manager import get_settings_manager
 from . import job_log
 from .external_ids import (
@@ -891,7 +890,7 @@ def _identity_from_servers(store: MarkerStore, file_id: int, registry: Any) -> S
         try:
             raw = server.get_external_ids(state.item_id)
         except Exception as exc:
-            logger.debug("External ids for sharing couldn't be read from {}: {}", server.name, type(exc).__name__)
+            log_swallowed("DEBUG", "External ids for sharing couldn't be read from {}: {!r}", server.name, exc, exc=exc)
             continue
         if isinstance(raw, dict):
             return server_identity(raw)
@@ -934,7 +933,7 @@ def _send_soon(canonical_path: str, file_id: int, registry: Any, settings: Globa
             file_id=file_id,
         )
     except Exception as exc:
-        logger.warning("Sharing a saved file with TheIntroDB failed: {}", type(exc).__name__)
+        log_swallowed("WARNING", "Sharing {} with TheIntroDB failed: {!r}", canonical_path, exc, exc=exc)
 
 
 def inspector_sharing(

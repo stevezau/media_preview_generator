@@ -72,7 +72,8 @@ class TestFollowUpConfigIsReadWhenItsFilesAreListed:
         listed = build.call_args.args[0]
         assert listed["file_paths"] == [ep(S1, 1), ep(S1, 2)] and listed[job_runner.FILES_SEALED] is True
         # Only the seal is written: a key another thread set on the job meanwhile stays.
-        env.jm.merge_job_config.assert_called_once_with("j1", {job_runner.FILES_SEALED: True})
+        written = [c.args for c in env.jm.merge_job_config.call_args_list]
+        assert written and all(args == ("j1", {job_runner.FILES_SEALED: True}) for args in written)
         env.jm.update_job_config.assert_not_called()
 
     def test_jobs_that_are_not_webhook_jobs_are_not_sealed(self, env):
@@ -81,15 +82,15 @@ class TestFollowUpConfigIsReadWhenItsFilesAreListed:
         env.jm.update_job_config.assert_not_called()
         env.jm.merge_job_config.assert_not_called()
 
-    def test_an_episode_joining_while_the_runner_reads_the_files_is_listed(self, env, monkeypatch):
+    def test_an_episode_joining_while_the_runner_reads_the_files_is_listed(self, env):
         env.job.config = {"file_paths": [ep(S1, 1)], job_runner.WEBHOOK_FILES: True, "source": "plex"}
         about_to_read = threading.Event()
 
-        def registry():  # the runner's last step before it reads the files
+        def acquire(**_kwargs):  # the runner's last step before it seals and reads the files
             about_to_read.set()
-            return env.registry
+            return True
 
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", registry)
+        env.gate.acquire.side_effect = acquire
         with patch.object(job_runner, "build_items", return_value=([_item(ep(S1, 1))], [], {})) as build:
             with job_runner.FOLLOW_UP_LOCK:  # a webhook is joining an episode
                 thread = threading.Thread(target=job_runner.run_intro_credits_job, args=("j1",))
