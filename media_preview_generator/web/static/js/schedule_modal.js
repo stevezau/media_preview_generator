@@ -20,24 +20,23 @@
 //   resolve.
 // =========================================================================
 
-const _SCHEDULE_DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
-// "Mon to Fri", "Sat, Sun", "every day": consecutive days collapse into a range, in Monday-first order.
-function _scheduleDaysLabel(days) {
-    const order = [1, 2, 3, 4, 5, 6, 0].filter(day => days.includes(day));
-    if (order.length === 7) return 'every day';
-    const runs = [];
-    for (const day of order) {
-        const last = runs[runs.length - 1];
-        if (last && (last[last.length - 1] + 1) % 7 === day && day !== 1) last.push(day);
-        else runs.push([day]);
-    }
-    return runs.map(run => run.length > 2
-        ? `${_SCHEDULE_DAY_NAMES[run[0]]} to ${_SCHEDULE_DAY_NAMES[run[run.length - 1]]}`
-        : run.map(day => _SCHEDULE_DAY_NAMES[day]).join(', ')).join(', ');
+// The cron expression for the ticked days at ``time`` ("HH:MM"). The checkboxes count Sunday as 0 like Unix cron;
+// the app's scheduler counts Monday as 0.
+function _timeOfDayCron(time, checkboxDays) {
+    const [hours, minutes] = time.split(':');
+    const days = checkboxDays.map(day => (parseInt(day, 10) + 6) % 7);
+    return `${parseInt(minutes, 10)} ${parseInt(hours, 10)} * * ${days.join(',')}`;
 }
 
-// One plain-language line for the trigger, so the user can read back what they set. Client-side text only.
+function _checkedScheduleDays() {
+    return Array.from(document.querySelectorAll('.schedule-day:checked')).map(cb => cb.value);
+}
+
+function _intervalMinutes(amount) {
+    return document.getElementById('scheduleIntervalUnit').value === 'hours' ? amount * 60 : amount;
+}
+
+// One line reading back the trigger the user set, worded as the schedule list words it (scheduleInWords).
 function _updateScheduleSummary() {
     const box = document.getElementById('scheduleWhenSummary');
     const type = document.querySelector('input[name="scheduleType"]:checked')?.value;
@@ -45,15 +44,15 @@ function _updateScheduleSummary() {
     let text = '';
     if (type === 'specific-time') {
         const time = document.getElementById('scheduleTime').value;
-        const days = Array.from(document.querySelectorAll('.schedule-day:checked')).map(cb => parseInt(cb.value, 10));
-        text = time && days.length ? `${_scheduleDaysLabel(days)} at ${time}, app time` : '';
+        const days = _checkedScheduleDays();
+        text = time && days.length ? `${scheduleInWords('cron', _timeOfDayCron(time, days))}, app time` : '';
     } else if (type === 'interval') {
         const amount = parseInt(document.getElementById('scheduleIntervalValue').value, 10);
-        const unit = document.getElementById('scheduleIntervalUnit').value;
-        text = amount >= 1 ? `Every ${amount === 1 ? unit.replace(/s$/, '') : `${amount} ${unit}`}` : '';
+        text = amount >= 1 ? scheduleInWords('interval', String(_intervalMinutes(amount))) : '';
     } else {
         const cron = document.getElementById('scheduleCronInput').value.trim();
-        text = cron ? `Cron ${cron}, app time` : '';
+        const words = cron ? scheduleInWords('cron', cron) : '';
+        text = words ? `${words === cron ? `Cron ${cron}` : words}, app time` : '';
     }
     box.hidden = !text;
     const label = box.querySelector('span');
@@ -522,23 +521,19 @@ async function _saveScheduleForm(opening) {
             _setScheduleFieldError('scheduleTimeError', 'Time is required.');
             return;
         }
-        const selectedDays = Array.from(document.querySelectorAll('.schedule-day:checked')).map(cb => cb.value);
+        const selectedDays = _checkedScheduleDays();
         if (selectedDays.length === 0) {
             _setScheduleFieldError('scheduleDaysError', 'Select at least one day.');
             return;
         }
-        const [hours, minutes] = timeValue.split(':');
-        // Convert Unix cron day (0=Sun) to APScheduler day (0=Mon)
-        const apsDays = selectedDays.map(d => (parseInt(d) + 6) % 7);
-        payload.cron_expression = `${parseInt(minutes)} ${parseInt(hours)} * * ${apsDays.join(',')}`;
+        payload.cron_expression = _timeOfDayCron(timeValue, selectedDays);
     } else if (scheduleType === 'interval') {
         const intervalValue = parseInt(document.getElementById('scheduleIntervalValue').value, 10);
         if (!intervalValue || intervalValue < 1) {
             _setScheduleFieldError('scheduleIntervalError', 'Interval must be at least 1.');
             return;
         }
-        const unit = document.getElementById('scheduleIntervalUnit').value;
-        payload.interval_minutes = unit === 'hours' ? intervalValue * 60 : intervalValue;
+        payload.interval_minutes = _intervalMinutes(intervalValue);
     } else if (scheduleType === 'cron') {
         const cronInput = document.getElementById('scheduleCronInput').value.trim();
         if (!cronInput) {
