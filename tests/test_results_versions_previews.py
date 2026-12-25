@@ -268,7 +268,7 @@ def test_api_accepts_redo_older_and_drops_unknown(client, auth_headers):
             json={"library_name": "All", "config": {"redo_older": ["previews", "bogus"]}},
         )
 
-    assert response.status_code in (200, 201), response.get_data(as_text=True)
+    assert response.status_code == 201, response.get_data(as_text=True)
     assert response.get_json()["config"]["redo_older"] == ["previews"]
     assert start.call_args.args[1]["redo_older"] == ["previews"]
 

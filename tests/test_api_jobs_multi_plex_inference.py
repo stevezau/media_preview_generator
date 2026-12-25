@@ -1,26 +1,6 @@
-"""Regression: when two Plex servers in ``media_servers`` share the
-same library id (Plex assigns ids sequentially per-server starting at
-``"1"`` — so collisions are the rule, not the exception), the inference
-function ``infer_server_from_library_id`` must NOT silently pick the
-first server. It returned the first match pre-fix, which caused issue
-#244: the user pinned a scan to the 4K Plex's "4k Movies" (id=1) in the
-UI, the UI omitted ``server_id``, the backend's inference matched the
-ORIGINAL Plex's "movies" (also id=1) first, and the scan ran against
-the wrong server.
+"""Which server a job is pinned to when two servers share a library id.
 
-Two fix surfaces work together:
-
-1. **Inference (this test file).** ``infer_server_from_library_id``
-   must return ``(None, None, None)`` when two or more enabled servers
-   share the same library id — "ambiguous, refuse to guess" is the
-   safe failure mode.
-2. **/api/jobs (covered in TestCreateJobExplicitServerId below).** When
-   the request body carries ``server_id``, it MUST be honoured — the
-   inference path is the fallback for callers that don't provide one.
-
-See issue #244 comment thread (2026-05-19, @bubba925's job log showing
-``pin='plex-one'`` — the FIRST configured
-Plex's id — for a scan the operator pinned to the SECOND).
+Plex numbers libraries from "1" on every server, so shared ids are the normal case with more than one server.
 """
 
 from __future__ import annotations
@@ -47,9 +27,7 @@ def client(app):
 
 @pytest.fixture()
 def two_plex_servers_overlapping_ids():
-    """Mirrors the reporter's settings.json: two enabled Plex servers,
-    both with libraries id="1" and id="2" (because Plex assigns ids
-    per-server starting at 1)."""
+    """Two enabled Plex servers, both with libraries "1" and "2"."""
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     entries = [
@@ -83,28 +61,21 @@ def two_plex_servers_overlapping_ids():
 
 
 class TestInferServerFromLibraryIdAmbiguity:
-    """Pin the contract: when the same library id maps to multiple
-    enabled servers, the inference must refuse to guess. Pre-fix it
-    returned the first match in registration order."""
+    """A library id that several enabled servers have names no server."""
 
     def test_ambiguous_library_id_returns_none(self, app, two_plex_servers_overlapping_ids):
-        """Two Plex servers both have library id="1". Inference must
-        return (None, None, None) — picking the first silently mis-
-        routes the user's scan (issue #244)."""
+        """An id on two enabled servers is ambiguous: picking either could scan the wrong one."""
         from media_preview_generator.web.job_scope import infer_server_from_library_id
 
         with app.app_context():
             sid, sname, stype = infer_server_from_library_id("1")
 
-        assert sid is None, (
-            f"ambiguous id must yield None, got server_id={sid!r}. First-match-wins is the regression from #244."
-        )
+        assert sid is None, f"ambiguous id must yield None, got server_id={sid!r}"
         assert sname is None
         assert stype is None
 
     def test_unambiguous_library_id_still_resolves(self, app):
-        """Control: single server, single library id — inference must
-        still work for the canonical single-server case."""
+        """An id only one server has names that server."""
         from media_preview_generator.web.job_scope import infer_server_from_library_id
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -127,10 +98,7 @@ class TestInferServerFromLibraryIdAmbiguity:
         assert sid == "plex-only"
 
     def test_cross_vendor_id_collision_also_returns_none(self, app):
-        """Plex and Jellyfin (or Emby) can both have a library id="1" —
-        the inference makes no vendor distinction. A future "smart"
-        change that adds type-based filtering inside the inference
-        would regress this case without a test pinning it."""
+        """A shared id is ambiguous across server types too."""
         from media_preview_generator.web.job_scope import infer_server_from_library_id
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -158,9 +126,7 @@ class TestInferServerFromLibraryIdAmbiguity:
         assert sid is None, "cross-vendor id collision must also refuse to guess"
 
     def test_disabled_server_does_not_count_toward_ambiguity(self, app):
-        """If only one of the matching servers is enabled, the
-        inference can confidently pick that one. The disabled server
-        is off-air and doesn't compete for the library id."""
+        """A disabled server doesn't make an id ambiguous."""
         from media_preview_generator.web.job_scope import infer_server_from_library_id
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -189,9 +155,7 @@ class TestInferServerFromLibraryIdAmbiguity:
 
 
 class TestCreateJobExplicitServerId:
-    """The /api/jobs POST endpoint must honour an explicit ``server_id``
-    field in the body. The UI fix sends it; this test pins that the
-    backend uses it instead of falling back to the (ambiguous) inference."""
+    """``POST /api/jobs`` uses the body's ``server_id``; inference is only for a body without one."""
 
     def _post_job(self, client, body):
         return client.post(
@@ -202,10 +166,7 @@ class TestCreateJobExplicitServerId:
         )
 
     def test_explicit_server_id_overrides_inference(self, client, two_plex_servers_overlapping_ids):
-        """The reporter's scenario: 2 Plex, both have library id="1".
-        UI now sends ``server_id="plex-calypso-4k"`` AND
-        ``library_ids=["1"]``. Backend MUST pin to the explicit id,
-        not the first-server-with-library-1 inference fallback."""
+        """A posted ``server_id`` pins the job even when its library id is on another server too."""
         with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
             resp = self._post_job(
                 client,
@@ -218,7 +179,7 @@ class TestCreateJobExplicitServerId:
                 },
             )
 
-        assert resp.status_code in (200, 201), resp.get_data(as_text=True)
+        assert resp.status_code == 201, resp.get_data(as_text=True)
         mock_start.assert_called_once()
         # _start_job_async(job_id, config_overrides): ``server_id`` must survive into the job runner's overrides.
         overrides = mock_start.call_args[0][1]
@@ -229,11 +190,7 @@ class TestCreateJobExplicitServerId:
     def test_no_explicit_server_id_with_ambiguous_libraries_stays_unpinned(
         self, client, two_plex_servers_overlapping_ids
     ):
-        """Defensive: when neither the UI nor inference can disambiguate
-        (older clients, scripted callers), the job must run unpinned —
-        the multi-server fan-out will then publish to every owning
-        server (or warn on no-candidates). Pre-fix this silently pinned
-        to the first server with the matching library id."""
+        """With no ``server_id`` and an ambiguous id the job runs unpinned, for every server that owns a file."""
         with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
             resp = self._post_job(
                 client,
@@ -245,7 +202,7 @@ class TestCreateJobExplicitServerId:
                 },
             )
 
-        assert resp.status_code in (200, 201)
+        assert resp.status_code == 201
         mock_start.assert_called_once()
         overrides = mock_start.call_args[0][1]
         assert "server_id" not in overrides, f"ambiguous case must stay unpinned; got overrides={overrides!r}"
@@ -291,6 +248,6 @@ class TestServerIdSurvivesIntoConfigServerIdFilter:
                 headers={"X-Auth-Token": "test-token-12345678"},
             )
 
-        assert resp.status_code in (200, 201), resp.get_data(as_text=True)
+        assert resp.status_code == 201, resp.get_data(as_text=True)
         assert len(captured) == 1
         assert captured[0].server_id_filter == expected_filter
