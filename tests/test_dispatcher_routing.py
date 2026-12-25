@@ -8,13 +8,13 @@ the HDR rule's own tests are in test_hdr_detection.py.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections import deque
 from unittest.mock import MagicMock, call, patch
 
 import pytest
-from loguru import logger
 
 from media_preview_generator.jobs import dispatcher as dispatcher_module
 from media_preview_generator.jobs import routing
@@ -919,16 +919,14 @@ class TestWhyItWaits:
 
         assert tracker.progress_message(3) == "3/10 completed"
 
-    def test_the_job_log_says_why_a_file_waits_for_a_gpu(self):
-        lines: list[str] = []
-        sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    def test_the_job_log_says_why_a_file_waits_for_a_gpu(self, loguru_caplog):
         tracker = JobTracker("j1", queued_items(), _config(), MagicMock())
         (item,) = queued_items("/m/Film (2020).mkv")
-        try:
-            TestCheck._check(tracker, item, lambda path, **_kw: _media_info("AV1"))
-        finally:
-            logger.remove(sink)
 
+        TestCheck._check(tracker, item, lambda path, **_kw: _media_info("AV1"))
+
+        # A job's log keeps INFO and up.
+        lines = [r.getMessage() for r in loguru_caplog.records if r.levelno >= logging.INFO]
         assert "Film (2020).mkv is AV1, so it waits for a GPU worker." in lines
 
 
