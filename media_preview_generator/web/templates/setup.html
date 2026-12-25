@@ -31,7 +31,7 @@
 <div class="setup-container">
     <div class="setup-header">
         <h1>Set up your server</h1>
-        <p class="text-muted">You can change everything later in Settings.</p>
+        <p class="text-muted">You can change everything later on the Servers and Settings pages.</p>
     </div>
 
     <!-- Progress Indicator -->
@@ -211,8 +211,8 @@
                 </fieldset>
 
                 <fieldset class="setup-group" id="librariesCard" style="display: none;">
-                    <legend>Libraries to monitor</legend>
-                    <p class="setup-helper">Jobs of every kind only touch the libraries you tick. To run one job on other libraries, use Start new job on the Dashboard.</p>
+                    <legend>Libraries for previews</legend>
+                    <p class="setup-helper">Previews are made for the libraries you tick. Intro &amp; Credits, loudness analysis and voice activity have their own library choices on the Servers page.</p>
 
                     <div id="libraryLoading" class="text-center py-3 d-none">
                         <div class="spinner-border text-primary" role="status">
@@ -266,7 +266,7 @@
                         <div class="invalid-feedback small"></div>
                         <div class="valid-feedback small">Looks like a valid Plex config folder</div>
                     </div>
-                    <div class="form-text">Enter the path <strong>inside this container</strong>, where previews are written. If Plex's config folder is mounted as <code>/plex</code> here, enter <code>/plex</code>. This is the folder that contains <code>Media</code>, for example <code>/config/plex/Library/Application Support/Plex Media Server</code> inside the Plex container. You can change it later under Servers, your Plex server, Edit, Connection.</div>
+                    <div class="form-text">Enter the path <strong>inside this container</strong>, where previews are written. If Plex's config folder is mounted as <code>/plex</code> here, enter <code>/plex</code>. This is the folder that contains <code>Media</code>, for example <code>/config/plex/Library/Application Support/Plex Media Server</code> inside the Plex container.</div>
                 </fieldset>
 
                 <section class="setup-path-preview" aria-labelledby="setupPathPreviewHeading">
@@ -334,10 +334,7 @@
                 <fieldset class="setup-group">
                     <legend>Exclude paths (optional)</legend>
                     <p class="setup-helper">
-                        Folders or files to skip, such as <code>/Trailers</code> or sample files. <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Path prefix or Regex, with examples." data-explain-title="Exclude paths" data-explain-template="infoSetupExcludeTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoSetupExcludeTpl">
-    <p>Pick <strong>Path prefix</strong> to skip everything under a folder, or <strong>Regex</strong> to match the full file path with a pattern.</p>
-</template>
+                        Folders or files to skip, such as <code>/mnt/media/Trailers</code> or sample files.
                     </p>
                     <div id="setupExcludePathsContainer">
                         <table class="table table-sm align-middle mb-2" id="setupExcludePathsTable">
@@ -490,7 +487,7 @@
 <!-- ⓘ details: each opens in #globalInfoModal from the ⓘ whose data-explain-template names it. -->
 <template id="infoSetupThumbnailIntervalTpl">
     <p>A smaller interval gives smoother scrubbing, bigger previews and longer jobs.</p>
-    <p>If you don't need fine scrubbing, 5 to 10 s makes jobs faster.</p>
+    <p>An interval of 10 seconds or more makes the fastest jobs.</p>
 </template>
 {% endblock %}
 
@@ -906,7 +903,7 @@ document.addEventListener('DOMContentLoaded', function() {
             // Auto-advance setTimeout removed — see onAuthSuccess comment.
         } catch (err) {
             resultEl.className = 'small mt-2 text-danger';
-            resultEl.textContent = 'Connection failed: ' + (err && err.message ? err.message : 'this app got no answer. Check the URL and that this container can reach Plex.');
+            resultEl.textContent = "Couldn't test the connection: " + (err && err.message ? err.message : 'this app got no answer. Check the URL and that this container can reach Plex.');
         } finally {
             this.disabled = false;
             this.innerHTML = '<i class="bi bi-plug me-1"></i>Test connection';
@@ -1296,7 +1293,7 @@ document.addEventListener('DOMContentLoaded', function() {
         } catch (error) {
             if (sequence !== filePreviewSequence) return;
             previewResult.className = 'small mt-2 text-danger';
-            previewResult.textContent = `${error.message} Check the path and try again.`;
+            previewResult.textContent = `Couldn't check the file: ${error.message}`;
         } finally {
             if (sequence === filePreviewSequence) checkFileButton.disabled = false;
         }
