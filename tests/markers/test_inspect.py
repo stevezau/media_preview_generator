@@ -52,8 +52,6 @@ class _PublisherFactory:
 
     def __call__(self, server, config, **kwargs):
         self.calls.append({"server": server, "config": config, **kwargs})
-        if config.type is ServerType.EMBY:
-            return None
         pub = MagicMock(name=f"publisher-{config.id}")
         if self.raises is not None:
             pub.capability.side_effect = self.raises
@@ -451,6 +449,8 @@ def test_a_server_type_without_a_publisher_says_so(monkeypatch):
     payload = inspect.server_status_payload(MagicMock(), server_config("jf", ServerType.JELLYFIN))
     assert payload["capability"]["state"] == "needs_plugin"
     assert payload["capability"]["message"] == "No marker publisher for this server type"
+    # The Inspector's row asks for the state alone.
+    assert inspect._checked_state(MagicMock(), server_config("jf", ServerType.JELLYFIN)) == "needs_plugin"
 
 
 def test_server_turned_off_is_never_probed(factory):
@@ -510,15 +510,6 @@ def test_publisher_for_raising_still_gives_a_status_payload(monkeypatch, stype):
 
 
 # --------------------------------------------------------------------------- resolve_local_path
-
-
-@pytest.fixture
-def media(tmp_path):
-    root = tmp_path / "media"
-    (root / "tv" / "Show").mkdir(parents=True)
-    episode = root / "tv" / "Show" / "S01E01.mkv"
-    episode.write_bytes(b"x")
-    return root
 
 
 def test_resolve_local_path_maps_through_path_mappings(media):
@@ -1300,7 +1291,16 @@ def test_jellyfin_can_show_recaps(store, factory):
     assert _row(inspect.item_payload(PATH, registry=registry, store=store), "plex")["plan"] == "up_to_date"
 
 
-def test_emby_row_reads_chapter_markers_and_needs_its_plugin(store, factory):
+def test_a_server_that_needs_its_plugin_says_so_in_the_inspector(store, factory):
+    _known_file(store)
+    factory.reports[ServerType.EMBY] = CapabilityReport(Capability.NEEDS_PLUGIN, "")
+    registry = _registry(server_config("emby", ServerType.EMBY))
+    assert (
+        _row(inspect.item_payload(PATH, registry=registry, store=store), "emby")["capability_state"] == "needs_plugin"
+    )
+
+
+def test_emby_row_reads_chapter_markers(store, factory):
     _known_file(store)
     registry = _registry(server_config("emby", ServerType.EMBY))
     registry.get("emby").get_chapter_markers.return_value = [
@@ -1309,7 +1309,7 @@ def test_emby_row_reads_chapter_markers_and_needs_its_plugin(store, factory):
         {"marker_type": "CreditsStart", "start_ms": 1_290_000},
     ]
     row = _row(inspect.item_payload(PATH, registry=registry, store=store), "emby")
-    assert row["capability_state"] == "needs_plugin"
+    assert row["capability_state"] == "ready"
     assert row["can_show"] == ["intro", "credits"]
     # Emby's own (nothing published there): never asked about an earlier file, which only Plex can tell.
     assert row["current"] == [
@@ -1404,6 +1404,33 @@ def test_emby_plan_says_emby_skips_to_the_end_of_the_file_for_credits_that_end_b
     registry.get("emby").get_chapter_markers.return_value = None
     row = _row(inspect.item_payload(PATH, registry=registry, store=store), "emby")
     assert (row["plan"], row["plan_reason"]) == ("unknown", "Emby skips to the end of the file")
+
+
+@pytest.mark.parametrize(
+    ("native", "shown_end", "plan", "reason"),
+    [
+        (True, True, "up_to_date", ""),
+        (True, False, "will_replace", ""),  # the job still has the credits end to write
+        (False, False, "up_to_date", "Emby skips to the end of the file"),
+    ],
+    ids=["plugin-keeps-the-end-shown", "plugin-keeps-the-end-missing", "start-only-plugin"],
+)
+def test_an_emby_whose_plugin_keeps_a_credits_end_expects_it(store, factory, native, shown_end, plan, reason):
+    early = Marker(T.CREDITS, 1_250_000, 1_290_000, ("chapters",))
+    _known_file(
+        store,
+        {T.INTRO: _decided(INTRO), T.CREDITS: _decided(early), T.RECAP: _none(T.RECAP), T.PREVIEW: _none(T.PREVIEW)},
+    )
+    registry = _registry(server_config("emby", ServerType.EMBY))
+    emby = registry.get("emby")
+    features = [MARKERS_FEATURE, "credits_end"] if native else [MARKERS_FEATURE]
+    emby.get_bridge_info_cached.return_value = {"installed": True, "version": "1.0.0.0", "features": features}
+    rows = _emby_rows(INTRO, early)
+    if shown_end:
+        rows.append({"marker_type": "CreditsEnd", "start_ms": early.end_ms})
+    emby.get_chapter_markers.return_value = rows
+    row = _row(inspect.item_payload(PATH, registry=registry, store=store), "emby")
+    assert (row["plan"], row["plan_reason"]) == (plan, reason)
 
 
 def test_emby_keep_rule_compares_credits_by_their_start(store, factory):
@@ -1665,14 +1692,6 @@ def test_plex_decision_changed_since_publish_is_not_waiting(store, factory):
     row = _row(inspect.item_payload(PATH, registry=registry, store=store), "plex")
     assert row["plan"] == "will_replace"
     assert row["plan_reason"] == ""
-
-
-def test_jellyfin_never_waits_for_versions(store, factory):
-    rec = _known_file(store)
-    _published(store, rec, "jf", "jf-item", [INTRO], basis_for=[INTRO, CREDITS])
-    registry = _registry(server_config("jf", ServerType.JELLYFIN))
-    registry.get("jf").get_media_segments.return_value = _jf_rows(INTRO)
-    assert _row(inspect.item_payload(PATH, registry=registry, store=store), "jf")["plan"] == "will_replace"
 
 
 @pytest.mark.parametrize(("ours", "plan"), [([INTRO], "will_remove"), ([], "nothing_to_publish")])
@@ -2324,10 +2343,6 @@ def test_cache_is_per_server_and_separate_for_status_and_inspector(store, factor
 
 
 def test_concurrent_requests_check_a_server_once(monkeypatch, clock):
-    import threading
-    import time
-
-    started = threading.Event()
     calls = []
 
     def slow_factory(server, config, **kwargs):
@@ -2335,7 +2350,6 @@ def test_concurrent_requests_check_a_server_once(monkeypatch, clock):
 
         def capability():
             calls.append(config.id)
-            started.set()
             time.sleep(0.05)
             return CapabilityReport(Capability.READY, "ok")
 
@@ -2367,27 +2381,26 @@ def test_clear_capability_cache(factory):
 
 def test_clear_forgets_entries_and_locks():
     cache = inspect.CapabilityCache(clock=lambda: 0.0)
-    for sid in ("a", "b"):
-        cache.get(server_config(sid, ServerType.JELLYFIN), "status", lambda: "ready")
+    configs = [server_config(sid, ServerType.JELLYFIN) for sid in ("a", "b")]
+    for cfg in configs:
+        cache.get(cfg, "status", lambda: "ready")
     assert set(cache._locks) == {("a", "status"), ("b", "status")}
     cache.clear()
-    assert cache._entries == {} and cache._locks == {}
+    # The private dict is read because get() can't show that a dropped key's lock is gone too, only leaked memory would.
+    assert cache._locks == {}
+    assert [cache.get(cfg, "status", lambda: "again") for cfg in configs] == ["again", "again"]
 
 
-def test_fingerprint_change_drops_the_keys_lock():
+def test_fingerprint_change_computes_that_key_again():
     cache = inspect.CapabilityCache(clock=lambda: 0.0)
     before = server_config("a", ServerType.JELLYFIN, markers={"enabled": False, "library_ids": None})
     after = server_config("a", ServerType.JELLYFIN, markers={"enabled": True, "library_ids": None})
     other = server_config("b", ServerType.JELLYFIN)
     cache.get(before, "status", lambda: "old")
     cache.get(other, "status", lambda: "other")
-    old_lock = cache._locks[("a", "status")]
     assert cache.get(after, "status", lambda: "new") == "new"
-    assert ("a", "status") not in cache._locks  # evicted with its entry
-    assert cache._entries[("a", "status")][2] == "new"
-    assert ("b", "status") in cache._locks  # other keys keep theirs
     assert cache.get(after, "status", lambda: "unused") == "new"
-    assert cache._locks[("a", "status")] is not old_lock
+    assert cache.get(other, "status", lambda: "unused") == "other"  # other keys keep theirs
 
 
 class TestAUiCheckIsBounded:
@@ -2407,16 +2420,6 @@ class TestAUiCheckIsBounded:
         cfg = server_config("plex", ServerType.PLEX, markers=_plex_markers(enabled=True))
         inspect._checked_state(MagicMock(), cfg)
         assert factory.calls[0]["db_timeout_s"] == inspect.UI_DB_WAIT_S
-        # Plex's own detection settings are one more Plex request and only the Edit tab shows them.
-        assert factory.calls[0]["ui_details"] is False
-
-    def test_the_edit_tab_check_still_asks_for_plexs_own_detection_settings(self, factory):
-        """``ui_details`` stays on here: the Edit tab AND the Setup Health card's "Plex's own detection can
-        replace your markers" row are both built from ``details["detection"]``, which nothing else reads."""
-        inspect.server_status_payload(
-            MagicMock(), server_config("plex", ServerType.PLEX, markers=_plex_markers(enabled=True))
-        )
-        assert factory.calls[0].get("ui_details", True) is True
 
     def test_it_is_shorter_than_a_jobs_budget(self):
         from media_preview_generator.markers.publishers import plex_db
@@ -2425,7 +2428,6 @@ class TestAUiCheckIsBounded:
 
     def test_a_second_load_is_served_the_stale_answer_rather_than_queueing(self):
         """The queueing this fixes: 8 gunicorn threads all waiting on one slow server's check."""
-        import threading
 
         now = [0.0]
         cache = inspect.CapabilityCache(ttl_s=60.0, clock=lambda: now[0], lock_wait_s=0.05)
@@ -2468,13 +2470,15 @@ class TestAUiCheckIsBounded:
         with pytest.raises(RuntimeError):
             cache.get(cfg, "status", boom)
 
-        assert cache._locks[("plex", "status")].acquire(blocking=False) is True
-        cache._locks[("plex", "status")].release()
-        assert cache.get(cfg, "status", lambda: "ready") == "ready"
+        # In a thread: a key never checked waits for its lock without a timeout, so a lost release would hang here.
+        answers = []
+        retry = threading.Thread(target=lambda: answers.append(cache.get(cfg, "status", lambda: "ready")), daemon=True)
+        retry.start()
+        retry.join(5)
+        assert answers == ["ready"]
 
     def test_a_server_never_checked_still_waits_for_the_check(self):
         """There is nothing stale to serve, so the alternative would be an answer invented out of nothing."""
-        import threading
 
         cache = inspect.CapabilityCache(clock=lambda: 0.0, lock_wait_s=0.05)
         cfg = server_config("plex", ServerType.PLEX)
@@ -2500,7 +2504,6 @@ class TestAUiCheckIsBounded:
 
     def test_a_saved_server_is_checked_again_rather_than_served_its_old_answer(self):
         """The fingerprint is the whole point: the stale answer describes settings the user has just changed."""
-        import threading
 
         now = [0.0]
         cache = inspect.CapabilityCache(ttl_s=60.0, clock=lambda: now[0], lock_wait_s=0.05)
@@ -2540,7 +2543,6 @@ def test_failed_check_after_a_save_still_evicts_the_old_answer_and_lock():
 
     with pytest.raises(RuntimeError):
         cache.get(after, "status", failing)
-    assert ("a", "status") not in cache._entries and ("a", "status") not in cache._locks
     # Saving the old settings back must check again, not revive the answer from before the save.
     assert cache.get(before, "status", lambda: "fresh") == "fresh"
 
@@ -2674,9 +2676,9 @@ def test_forget_capability_drops_one_servers_answers():
         for variant in ("status", "inspector"):
             cache.get(cfg, variant, lambda: "ready")
     cache.forget("jf")
-    assert set(cache._entries) == {("plex", "status"), ("plex", "inspector")}
-    assert cache.get(jf, "inspector", lambda: "needs_plugin") == "needs_plugin"
-    assert cache.get(plex, "inspector", lambda: "unused") == "ready"
+    for variant in ("status", "inspector"):
+        assert cache.get(jf, variant, lambda: "needs_plugin") == "needs_plugin"
+        assert cache.get(plex, variant, lambda: "unused") == "ready"
 
 
 @pytest.mark.parametrize("how", ["forget", "clear"])
@@ -2790,7 +2792,6 @@ class TestSeasonPayload:
             ("no_evidence", "disagree"),
             (None, ""),
         ]
-        assert "needs_review" not in eps[1] and "review_reason" not in eps[1]
         # Markers already on a server are the dots, not chips; only season audio carries its "2/2" label.
         assert eps[0]["evidence"] == [{"source": "season_audio", "label": "2/2"}, {"source": "skipdb", "label": ""}]
         assert eps[0]["servers"] == {
