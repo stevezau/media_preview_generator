@@ -250,3 +250,32 @@ class TestJobLogPalette:
         measured = page.evaluate(_PANE_CONTRAST)
         assert len(measured) == 10
         assert [(name, round(ratio, 2)) for name, ratio in measured if ratio < 4.5] == []
+
+
+@pytest.mark.e2e
+class TestSharedControlTokens:
+    def test_settings_input_and_toast_use_the_tokens_when_dark(self, authed_page: Page, app_url: str) -> None:
+        authed_page.goto(f"{app_url}/settings", wait_until="load")
+        authed_page.evaluate("document.documentElement.setAttribute('data-bs-theme', 'dark')")
+        measured = authed_page.evaluate(
+            """() => {
+                const token = (name, property) => {
+                    const probe = document.body.appendChild(document.createElement('div'));
+                    probe.style[property] = `var(${name})`;
+                    const value = getComputedStyle(probe)[property];
+                    probe.remove();
+                    return value;
+                };
+                const input = document.querySelector('.settings-page input.form-control');
+                input.style.transition = 'none';
+                const toast = document.body.appendChild(document.createElement('div'));
+                toast.className = 'toast show border border-success';
+                return {
+                    fill: [getComputedStyle(input).backgroundColor, token('--inset', 'color')],
+                    border: [getComputedStyle(input).borderTopColor, token('--line-strong', 'color')],
+                    toast: [getComputedStyle(toast).borderTopColor, token('--bs-success', 'color')],
+                };
+            }"""
+        )
+        for name, (actual, wanted) in measured.items():
+            assert actual == wanted, name

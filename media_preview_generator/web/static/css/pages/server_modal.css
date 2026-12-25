@@ -70,13 +70,12 @@
 /* Fields: one look for every input in both modals. Validation is a red or green border with a check at the right
  * edge (Bootstrap's own .is-valid / .is-invalid state classes, which servers.js already toggles). */
 .sm-modal .form-control, .sm-modal .form-select, .sm-step .form-control, .sm-step .form-select {
-    min-height: 38px; border-radius: var(--radius-ctl); border-color: var(--line-strong); background-color: var(--sm-bg); color: var(--sm-text); font-size: 14px;
+    min-height: 38px; border-radius: var(--radius-ctl); background-color: var(--sm-bg); font-size: 14px;
 }
 .sm-modal .form-control:focus, .sm-modal .form-select:focus, .sm-step .form-control:focus, .sm-step .form-select:focus {
-    border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
+    box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .sm-modal .form-control[readonly], .sm-step .form-control[readonly] { color: var(--muted); }
-.sm-modal .form-control::placeholder, .sm-step .form-control::placeholder { color: var(--faint); }
 .sm-modal .input-group > .btn, .sm-step .input-group > .btn { min-width: 38px; border-color: var(--line-strong); color: var(--muted); }
 .sm-modal .input-group > .btn:hover, .sm-step .input-group > .btn:hover { background: var(--inset); color: var(--sm-text); }
 .sm-modal .form-control.is-valid, .sm-step .form-control.is-valid { border-color: var(--ok); }

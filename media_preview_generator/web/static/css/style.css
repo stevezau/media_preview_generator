@@ -108,6 +108,10 @@ html[data-bs-theme="dark"] {
     --bs-link-color-rgb: 229, 160, 13;
     --bs-link-hover-color: #f0b232;
     --bs-link-hover-color-rgb: 240, 178, 50;
+    --field-bg: rgba(0, 0, 0, 0.3);
+    --code-bg: rgba(0, 0, 0, 0.3);
+    --code-ink: var(--plex-orange);
+    --modal-bg: var(--panel-2);
 }
 
 html[data-bs-theme="light"] {
@@ -192,6 +196,12 @@ html[data-bs-theme="light"] {
     --bs-warning-text-emphasis: #92400e;  /* amber-800 */
     --bs-danger-bg-subtle: #fee2e2;      /* red-100 */
     --bs-danger-text-emphasis: #991b1b;   /* red-800 */
+
+    /* Shared controls. Code is a cool slate chip here: orange on near-white reads as a warning. */
+    --field-bg: var(--bs-body-bg);
+    --code-bg: #e2e8f0;             /* slate-200 */
+    --code-ink: #334155;            /* slate-700 */
+    --modal-bg: var(--bs-secondary-bg);
 
     /* Surface tokens. */
     --surface-1: rgba(15, 23, 42, 0.03);
@@ -625,6 +635,32 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
     border-radius: var(--radius-sm);
     padding-top: 0.5rem;
     padding-bottom: 0.5rem;
+    background-color: var(--field-bg);
+    border-color: var(--line-strong);
+    color: var(--bs-body-color);
+}
+/* The fill is restated: Bootstrap's own :focus rule would swap it for the page colour. */
+.form-control:focus,
+.form-select:focus {
+    background-color: var(--field-bg);
+    border-color: var(--accent);
+    color: var(--bs-body-color);
+    box-shadow: 0 0 0 0.25rem var(--accent-soft);
+}
+.form-control::placeholder {
+    color: var(--faint);
+}
+.form-range::-webkit-slider-thumb {
+    background-color: var(--accent-fill);
+}
+.form-range::-moz-range-thumb {
+    background-color: var(--accent-fill);
+}
+.form-range::-webkit-slider-thumb:active {
+    background-color: #c08909;
+}
+.form-range::-moz-range-thumb:active {
+    background-color: #c08909;
 }
 
 /* ──────────────────────────────────────────────────────────────────────
@@ -639,8 +675,8 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
     border-radius: var(--radius-sm);
     transition: background-color 0.15s ease, color 0.15s ease;
 }
-html[data-bs-theme="dark"] .nav-pills .nav-link:hover {
-    background-color: rgba(255, 255, 255, 0.04);
+.nav-pills .nav-link:hover {
+    background-color: var(--inset);
 }
 .nav-pills .nav-link.active,
 .nav-pills .show > .nav-link {
@@ -667,12 +703,15 @@ html[data-bs-theme="dark"] .nav-pills .nav-link:hover {
  * Modals — modern with larger radius + softer backdrop.
  * ────────────────────────────────────────────────────────────────────── */
 .modal-content {
+    background-color: var(--modal-bg);
+    border: 1px solid var(--line-strong);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-2);
     overflow: hidden;
 }
 .modal-header {
     padding: 1rem 1.5rem;
+    border-bottom: 1px solid var(--line);
     /* Slightly heavier title weight + tighter line-height so the modal
        reads as "this is a focused task" rather than "another card". */
 }
@@ -684,10 +723,7 @@ html[data-bs-theme="dark"] .nav-pills .nav-link:hover {
 .modal-body { padding: 1.25rem 1.5rem 0.5rem; }
 .modal-footer {
     padding: 0.75rem 1.5rem 1rem;
-    /* No top border — the body's trailing whitespace + button styling
-       provide enough separation. The hard line read as a divider was
-       making compact modals feel "boxy". */
-    border-top: 0;
+    border-top: 1px solid var(--line);
     background: var(--surface-1, transparent);
 }
 
@@ -734,6 +770,8 @@ html[data-bs-theme="dark"] .nav-pills .nav-link:hover {
  * the default uses. Add the elevation shadow so they read as floating.
  * ────────────────────────────────────────────────────────────────────── */
 .toast {
+    background-color: var(--panel-2);
+    border: 1px solid var(--line-strong);
     border-radius: var(--radius);
     box-shadow: var(--shadow-2);
 }
@@ -1143,74 +1181,17 @@ html[data-bs-theme="light"] .gpu-card {
 
 
 
-/* Toast notifications */
-html[data-bs-theme="dark"] .toast {
-    background-color: var(--panel-2);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-/* Modals */
-html[data-bs-theme="dark"] .modal-content {
-    background-color: var(--panel-2);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-html[data-bs-theme="dark"] .modal-header {
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-html[data-bs-theme="dark"] .modal-footer {
-    border-top: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-/* Form controls */
-html[data-bs-theme="dark"] .form-control,
-html[data-bs-theme="dark"] .form-select {
-    background-color: rgba(0, 0, 0, 0.3);
-    border-color: rgba(255, 255, 255, 0.2);
-    color: var(--bs-body-color);
-}
-
-html[data-bs-theme="dark"] .form-control:focus,
-html[data-bs-theme="dark"] .form-select:focus {
-    background-color: rgba(0, 0, 0, 0.4);
-    border-color: var(--plex-orange);
-    color: var(--bs-body-color);
-    box-shadow: 0 0 0 0.25rem rgba(229, 160, 13, 0.25);
-}
-
-html[data-bs-theme="dark"] .form-control::placeholder {
-    color: #6c757d;
-}
-
-html[data-bs-theme="light"] .form-control:focus,
-html[data-bs-theme="light"] .form-select:focus {
-    box-shadow: 0 0 0 0.25rem rgba(229, 160, 13, 0.25);
-}
-
 /* Alerts */
 .alert {
     border: none;
 }
 
-/* Code blocks — brand-colored in both themes */
+/* Code blocks */
 code {
     padding: 0.125rem 0.375rem;
     border-radius: 0.25rem;
-    color: var(--plex-orange);
-}
-
-html[data-bs-theme="dark"] code {
-    background-color: rgba(0, 0, 0, 0.3);
-}
-
-html[data-bs-theme="light"] code {
-    /* Cool slate chip, not orange. Brand orange on a near-white bg
-       reads as a warning state and clashes with the slate palette;
-       slate-100 bg + slate-700 text matches the rest of the surface
-       family. Dark mode keeps the orange because it pops on navy. */
-    background-color: #e2e8f0;          /* slate-200 */
-    color: #334155;                     /* slate-700 */
+    background-color: var(--code-bg);
+    color: var(--code-ink);
 }
 
 /* Scrollbar */
@@ -1826,10 +1807,10 @@ html[data-bs-theme="light"] .modal-footer .btn-secondary[data-bs-dismiss="modal"
     background-color: #e2e8f0;
 }
 
-html[data-bs-theme="light"] .nav-item .btn-link:hover,
-html[data-bs-theme="light"] .nav-item .btn-link:focus,
-html[data-bs-theme="light"] .nav-item .nav-link:hover {
-    background-color: rgba(15, 23, 42, 0.06);
+.nav-item .btn-link:hover,
+.nav-item .btn-link:focus,
+.nav-item .nav-link:hover {
+    background-color: var(--surface-2);
     border-radius: 6px;
 }
 
@@ -1876,31 +1857,6 @@ html[data-bs-theme="light"] .log-highlight {
  * focusable in the app, not Bootstrap-blue. */
 html[data-bs-theme="light"] .info-icon:focus-visible {
     box-shadow: var(--focus-ring);
-}
-
-/* Form-control / form-select border tightening. Bootstrap's default
- * light border (#dee2e6) is slightly too soft on slate-200 cards. */
-html[data-bs-theme="light"] .form-control,
-html[data-bs-theme="light"] .form-select {
-    border-color: #cbd5e1;
-}
-html[data-bs-theme="light"] .form-control:focus,
-html[data-bs-theme="light"] .form-select:focus {
-    border-color: #94a3b8;
-}
-
-/* Light theme: the slider thumb takes the brand accent (Bootstrap's default is the slate primary). */
-html[data-bs-theme="light"] .form-range::-webkit-slider-thumb {
-    background-color: var(--plex-orange);
-}
-html[data-bs-theme="light"] .form-range::-moz-range-thumb {
-    background-color: var(--plex-orange);
-}
-html[data-bs-theme="light"] .form-range::-webkit-slider-thumb:active {
-    background-color: #c98a0b;
-}
-html[data-bs-theme="light"] .form-range::-moz-range-thumb:active {
-    background-color: #c98a0b;
 }
 
 /* ──────────────────────────────────────────────────────────────────────
@@ -2191,7 +2147,6 @@ html[data-bs-theme="dark"] .badge.bg-secondary { background-color: var(--inset) 
 /* Menus, offcanvas, modals and tooltips are one navy family one step above the card. */
 .dropdown-menu { --bs-dropdown-bg: var(--panel-2); --bs-dropdown-link-hover-bg: var(--inset); }
 .offcanvas { --bs-offcanvas-bg: var(--panel-2); }
-html[data-bs-theme="light"] .modal-content { background-color: var(--bs-secondary-bg); }
 html[data-bs-theme="dark"] .table > thead > tr > th,
 html[data-bs-theme="dark"] .table thead th { background-color: var(--inset); }
 .tooltip {

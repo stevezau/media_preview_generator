@@ -115,7 +115,7 @@ html {
 .automation-page .info a { color: inherit; text-decoration: underline; }
 
 /* Webhook URL field: input and copy button read as one control. */
-.automation-page .webhook-url { font-family: var(--mono); font-size: 13px; background: var(--inset); padding: 0 12px; height: 40px; border: 1px solid var(--line-strong); text-overflow: ellipsis; }
+.automation-page .webhook-url { font-family: var(--mono); font-size: 13px; background: var(--inset); padding: 0 12px; height: 40px; text-overflow: ellipsis; }
 .automation-page .input-group > .btn { height: 40px; width: 40px; padding: 0; border-color: var(--line-strong); color: var(--muted); }
 .automation-page .input-group > .btn:hover { background: var(--inset); color: var(--bs-body-color); }
 .automation-page .input-group > .btn.copied { color: var(--accent-text); background: var(--accent-soft); }

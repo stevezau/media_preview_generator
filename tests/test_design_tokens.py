@@ -255,6 +255,14 @@ class TestLogPalette:
         assert contrast(tokens[f"--log-{name}"], tokens["--log-bg"]) >= 4.5, f"--log-{name} in {theme}"
 
 
+class TestSharedControls:
+    @pytest.mark.parametrize("selector", [".form-control", ".form-select", "code", ".toast", ".modal-content"])
+    def test_shared_control_is_not_styled_per_theme(self, selector: str) -> None:
+        # A theme-scoped rule outranks a page's own rule for the control; themes set tokens only.
+        themed = re.findall(rf"html\[data-bs-theme[^\]]*\] {re.escape(selector)}(?![\w-])[^,{{]*[,{{]", STYLE)
+        assert themed == []
+
+
 class TestOneAccentForControls:
     def test_checked_controls_use_the_single_accent_fill_when_in_the_global_layer(self) -> None:
         assert re.search(r"\.form-check-input:checked \{ background-color: var\(--accent-fill\)", STYLE)
