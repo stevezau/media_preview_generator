@@ -15,7 +15,7 @@ from media_preview_generator.markers.audio import end_picture, season, title_pic
 from media_preview_generator.markers.audio.matcher import IntroSegment
 from media_preview_generator.markers.audio.title_text import NameShown
 from media_preview_generator.markers.decide import KNOWN_PICTURES_REASON
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
+from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import DUR, Audio, season_spec
@@ -388,6 +388,23 @@ class TestTheSeasonStep:
         _know(store, paths[3], (50.0, 62.0))  # due again on the same day: it isn't read, and stays to be read
         assert _job(store, paths[0], pictures).decoded == []
         assert season._OPENING_UNREAD in store.get_detector_run(store.get_file(paths[0]).id, Source.SEASON_AUDIO)
+
+    def test_its_own_file_replaced_while_it_is_read_isnt_read_again_and_again(self, store, episodes):
+        paths = episodes(*SIX)
+        rec = _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0})
+        shown = film(_at(paths, {1: 100.0, 2: 40.0, 3: 90.0}))
+
+        def pictures(path, start_s, length_s):
+            assert len(audio.decoded) < 20, "decodes the replaced file's opening over and over"
+            replaced = FileIdentity(path, rec.size + 1, rec.mtime_ns)
+            store.upsert_file(replaced, duration_ms=DUR, season_key=rec.season_key, is_movie=False)
+            return shown(path, start_s, length_s)
+
+        with Audio(points=_points(dict.fromkeys(range(1, 10))), pictures=pictures) as audio:
+            answer = season.detect_season_audio(rec, ctx=_context(store, paths[0]))
+        assert {path for path, *_rest in audio.decoded} == {paths[0]}
+        assert len(audio.decoded) == len(set(audio.decoded))
+        assert season._OPENING_UNREAD in answer.signature
 
     def test_another_file_only_the_gpu_failed_on_is_tried_again(self, store, episodes):
         paths = episodes(*SIX)
