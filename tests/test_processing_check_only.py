@@ -209,6 +209,21 @@ class TestRegenerateKeepsTheOldNote:
         next_check = self._run(media_file, registry, mock_config_for_processing, check_only=True)
         assert next_check.status is MultiServerStatus.NEEDS_GENERATION
 
+    @pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
+    def test_a_regenerate_that_publishes_stamps_the_new_file(self, mock_config_for_processing, tmp_path, server_type):
+        registry = self._registry(tmp_path, server_type)
+        media_file = _seed_media(tmp_path, folder="movies")
+        self._run(media_file, registry, mock_config_for_processing)
+        (note,) = media_file.parent.rglob("*.meta")
+        before = note.read_bytes()
+        media_file.write_bytes(b"a different, longer video")
+
+        self._run(media_file, registry, mock_config_for_processing, regenerate=True)
+
+        assert note.read_bytes() != before
+        next_check = self._run(media_file, registry, mock_config_for_processing, check_only=True)
+        assert next_check.status is not MultiServerStatus.NEEDS_GENERATION
+
 
 class TestCheckOnlyDoesNotChangeNormalPath:
     """Sanity: default check_only=False still extracts frames for stale items.
