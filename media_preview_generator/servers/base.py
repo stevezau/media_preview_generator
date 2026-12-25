@@ -540,8 +540,8 @@ class MediaServer(ABC):
         """Have the server add the preview saved for ``item_id``, on a server that has to be told.
 
         Returns:
-            False when the request got no answer or a server error, so it has to be sent again. True otherwise, also
-            where there is nothing to add.
+            False when the request got no answer (or wasn't sent to a server that stopped answering) or a server
+            error, so it has to be sent again. True otherwise, also where there is nothing to add.
         """
         del item_id
         return True

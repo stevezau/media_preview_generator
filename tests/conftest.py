@@ -193,6 +193,7 @@ def _reset_process_state():
         lookups._silent.clear()
         vulkan_probe._reset_vulkan_device_cache()
         jellyfin._full_refresh_sent_at.clear()
+        jellyfin._timeouts.clear()
         plex_db._ready_file_checks.clear()
         plex_db._schema_read_ok_at.clear()
         # Unlinked by name, without looking first: a test's stand-in for os.stat can still be in place here.

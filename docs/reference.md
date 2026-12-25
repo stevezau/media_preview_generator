@@ -600,8 +600,9 @@ Intro & Credits jobs have `kind` `intro_credits` and share the queue, priorities
 | `retry_not_before` | ISO-8601 timestamp | On a Pending retry or verify job: when it is due. It survives a restart. |
 | `paused_by_schedule` | bool | Set when a schedule's stop time paused the job. That schedule's next start, or **Run now**, resumes it. **Resume** does when the schedule no longer will. |
 
-Retries cover files not yet on disk, not yet in a server's library, a Jellyfin that didn't answer when asked to add a new
-preview, or a Plex whose Plex Pass check didn't answer.
+Retries cover files not yet on disk, not yet in a server's library, a Jellyfin that couldn't add a new preview when asked
+(no answer, or a server error), or a Plex whose Plex Pass check didn't answer. After two requests to a Jellyfin time out in
+a row, the app stops asking it about files for 30 seconds; new previews are saved and retried.
 They use `webhook_retry_count` and `webhook_retry_delay`, with at most 500 files per retry job. A job that publishes to
 replaced files also queues one verify job ("Verify: …"), unless `webhook_retry_count` is `0`. Only jobs for files a sender gave (webhooks and retries) queue one, not manual, Inspector or library jobs. A job that finishes with a
 failed read-back of a server warns `Couldn't check what N file(s) show on <server>`. A job where an online source's daily

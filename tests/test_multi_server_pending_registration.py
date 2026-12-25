@@ -11,6 +11,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -26,6 +27,7 @@ from media_preview_generator.processing.multi_server import (
     _publish_one,
 )
 from media_preview_generator.servers import ServerRegistry
+from media_preview_generator.servers import jellyfin as jellyfin_module
 from media_preview_generator.servers.base import ServerNoAnswerError
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
@@ -722,6 +724,7 @@ class _FakeJellyfin:
     def __init__(self) -> None:
         self.state = "up"
         self.slow: set[str] = set()
+        self.broken: set[str] = set()
         self.sent: list[str] = []
         self.registered: list[str] = []
 
@@ -732,7 +735,7 @@ class _FakeJellyfin:
             raise requests.ConnectionError("refused")
         if path in self.slow or wanted in self.slow:
             raise requests.Timeout("slow")
-        response = MagicMock(status_code=503 if self.state == "starting" else 200)
+        response = MagicMock(status_code=503 if self.state == "starting" else 500 if path in self.broken else 200)
         response.json.return_value = {"ok": True, "version": "1", "itemId": f"id-{Path(wanted).stem}"}
         if response.status_code >= 500:
             response.raise_for_status.side_effect = requests.HTTPError("503")
@@ -890,3 +893,84 @@ class TestWaitingForJellyfinToRegister:
             "jelly-a": PublisherStatus.SKIPPED_OUTPUT_EXISTS,
             "jelly-b": PublisherStatus.SKIPPED_OUTPUT_EXISTS,
         }
+
+    def test_a_server_error_from_the_plugin_isnt_reported_as_no_answer(self, library):
+        jellyfin = _FakeJellyfin()
+        jellyfin.broken.add(_FakeJellyfin.REGISTER + "id-a")
+
+        with jellyfin.answering():
+            row = library("a")
+            again = library("a", waiting=True)
+
+        assert row.status is PublisherStatus.PUBLISHED_PENDING_REGISTRATION
+        assert "couldn't add it" in row.message and "answer" not in row.message
+        assert "couldn't add it" in again.message and "answer" not in again.message
+
+
+class TestAHungJellyfin:
+    """A Jellyfin that accepts connections and never answers, behind the HTTP session."""
+
+    @pytest.fixture
+    def hung(self, mock_config, tmp_path, monkeypatch):
+        monkeypatch.setattr(ms, "generate_images", _one_sheet)
+        clock = [1000.0]
+        monkeypatch.setattr(jellyfin_module, "_monotonic", lambda: clock[0])
+        registry = _jellyfins([str(tmp_path)], "jelly-1")
+        jellyfin = _FakeJellyfin()
+        asked: list[str] = []
+
+        def request(method, url, **kwargs):
+            asked.append(url)
+            if jellyfin.state == "hung":
+                raise requests.ReadTimeout("hung")
+            return jellyfin.request(method, url.removeprefix("http://jelly:8096"), params=kwargs.get("params"))
+
+        session = MagicMock()
+        session.request.side_effect = request
+        monkeypatch.setattr(JellyfinServer, "_get_session", lambda _server: session)
+
+        def run(name: str, *, waiting: bool = False):
+            path = tmp_path / f"{name}.mkv"
+            if not path.exists():
+                path.write_bytes(name.encode())
+            mock_config.retry_owed = {str(path): {"jelly-1": "published_pending_registration"}} if waiting else {}
+            clock[0] += 1
+            (row,) = ms.process_canonical_path(str(path), registry, mock_config).publishers
+            return row
+
+        return SimpleNamespace(run=run, jellyfin=jellyfin, asked=asked, clock=clock)
+
+    def test_waiting_files_stay_waiting_without_being_asked_about(self, hung):
+        hung.run("a")  # the plugin is known to be there
+        hung.jellyfin.state = "hung"
+        for name in ("b", "c"):
+            hung.run(name)
+        hung.asked.clear()
+
+        rows = [hung.run(name, waiting=True) for name in ("b", "c", "d")]
+
+        assert [row.status for row in rows] == [PublisherStatus.PUBLISHED_PENDING_REGISTRATION] * 3
+        assert hung.asked == []
+
+    def test_new_previews_are_saved_and_wait_without_being_asked_about(self, hung):
+        hung.run("a")
+        hung.jellyfin.state = "hung"
+        hung.asked.clear()
+
+        rows = [hung.run(name) for name in ("b", "c", "d", "e")]
+
+        assert [row.status for row in rows] == [PublisherStatus.PUBLISHED_PENDING_REGISTRATION] * 4
+        assert len(hung.asked) == 2
+
+    def test_it_is_asked_again_after_a_while(self, hung):
+        hung.run("a")
+        hung.jellyfin.state = "hung"
+        hung.run("b")
+        hung.run("c")
+        hung.jellyfin.state = "up"
+        hung.clock[0] += 60
+
+        row = hung.run("b", waiting=True)
+
+        assert row.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS
+        assert hung.jellyfin.registered == ["id-a", "id-b"]

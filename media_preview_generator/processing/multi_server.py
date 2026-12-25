@@ -1421,7 +1421,7 @@ def _already_current_result(
         elif item_id is None:
             why = "hasn't indexed the file yet"
         else:
-            why = "didn't answer when asked to add it"
+            why = "couldn't add it yet"
         message = f"{server.name} already has this preview but {why}. It will be retried."
     else:
         status = PublisherStatus.SKIPPED_OUTPUT_EXISTS
@@ -1602,7 +1602,7 @@ def _publish_one(
         if lookup_error and item_id is None:
             message = f"Preview saved. Couldn't ask {server.name} for the file ({lookup_error}), so it will be added on a retry"
         elif item_id is not None:
-            message = f"Preview saved. {server.name} didn't answer, so it will be added on a retry"
+            message = f"Preview saved. {server.name} couldn't add it yet, so it will be added on a retry"
         else:
             message = f"Preview saved, waiting for {server.name} to index the file so it can be added (will retry)"
         return PublisherResult(
