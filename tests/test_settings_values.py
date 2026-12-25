@@ -45,12 +45,53 @@ class TestPlexServerName:
         assert read()["plex_name"] == "Attic"
         assert get_settings_manager().get("plex_name") is None
 
+    def test_setup_posting_the_saved_url_again_keeps_the_name_the_user_chose(self, save):
+        save(plex_url="http://a:32400", plex_name="Living room", plex_token="t")
+        servers = get_settings_manager().get("media_servers")
+        get_settings_manager().set("media_servers", [{**servers[0], "name": "Cinema"}])
+
+        assert save(plex_url="http://a:32400/", plex_name="Living room").status_code == 200
+
+        assert [entry["name"] for entry in _plex_servers()] == ["Cinema"]
+
     def test_a_blank_name_keeps_the_servers_name(self, save):
         save(plex_url="http://a:32400", plex_name="Living room", plex_token="t")
 
         assert save(plex_url="http://a:32400", plex_name="  ").status_code == 200
 
         assert [entry["name"] for entry in _plex_servers()] == ["Living room"]
+
+
+class TestSignedInPlexToken:
+    """The token Plex sign-in saved fills a server that has none, for that server's saved address only."""
+
+    @staticmethod
+    def _entry_without_token(save) -> None:
+        save(plex_url="http://a:32400", plex_name="Living room")
+        get_settings_manager().plex_token = "signed-in"
+
+    @pytest.mark.parametrize("posted", [{}, {"plex_token": "****"}], ids=["no-token", "masked"])
+    def test_a_server_saved_without_a_token_gets_the_signed_in_one(self, save, posted):
+        self._entry_without_token(save)
+
+        assert save(plex_url="http://a:32400", **posted).status_code == 200
+
+        assert [entry["auth"] for entry in _plex_servers()] == [{"method": "token", "token": "signed-in"}]
+
+    def test_it_is_never_attached_to_an_address_the_save_chose(self, save):
+        self._entry_without_token(save)
+
+        assert save(plex_url="http://elsewhere:32400").status_code == 200
+
+        assert [entry["auth"] for entry in _plex_servers()] == [{}]
+
+    def test_a_servers_own_token_is_kept(self, save):
+        save(plex_url="http://a:32400", plex_token="own")
+        get_settings_manager().plex_token = "signed-in"
+
+        assert save(plex_url="http://a:32400").status_code == 200
+
+        assert [entry["auth"]["token"] for entry in _plex_servers()] == ["own"]
 
 
 BAD_VALUES = [

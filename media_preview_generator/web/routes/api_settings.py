@@ -155,6 +155,8 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
 
     - The token field of value ``"****"`` (four asterisks) means
       "the user didn't change it" — the existing token is preserved.
+    - An entry left with no token takes the one the Plex sign-in saved, unless this save changes its URL.
+    - ``plex_name`` names the entry only when the save creates it or changes its URL.
     - When no Plex entry exists yet (fresh install, completing the
       Setup Wizard), a new entry is created with a UUID id matching
       the shape of every other server in ``media_servers`` (the legacy
@@ -188,7 +190,8 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
         (i for i, e in enumerate(media_servers) if isinstance(e, dict) and (e.get("type") or "").lower() == "plex"),
         None,
     )
-    if plex_index is None:
+    new_entry = plex_index is None
+    if new_entry:
         # Fresh install: synthesise a new Plex entry. Match the shape
         # produced by upgrade.py::_legacy_plex_to_media_server so old
         # and new flow result in identical settings.json.
@@ -210,11 +213,14 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
         plex_index = len(media_servers) - 1
     plex_entry = dict(media_servers[plex_index])  # shallow copy so we don't mutate input
 
+    saved_url = str(plex_entry.get("url") or "").strip().rstrip("/")
     if "plex_url" in payload:
         plex_entry["url"] = str(payload["plex_url"] or "").strip()
-    # The wizard names the server it picked; a blank name leaves the one the server has.
+    same_url = str(plex_entry.get("url") or "").rstrip("/") == saved_url
+    # The wizard names the server it picked. It posts that name again for the server already saved, which the user
+    # may have renamed since; a blank name leaves the one the server has.
     name = str(payload.get("plex_name") or "").strip()
-    if name:
+    if name and (new_entry or not same_url):
         plex_entry["name"] = name
     if "plex_verify_ssl" in payload:
         plex_entry["verify_ssl"] = bool(payload["plex_verify_ssl"])
@@ -227,6 +233,11 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
             server_auth.setdefault("method", "token")
             server_auth["token"] = token_val
             plex_entry["auth"] = server_auth
+    # A page reload after Plex sign-in loses the browser's copy of the token. As in resolve_plex_credentials, the
+    # saved token is only used for the saved URL, never for one this request chose.
+    signed_in_token = settings.get("plex_token")
+    if signed_in_token and saved_url and same_url and not (plex_entry.get("auth") or {}).get("token"):
+        plex_entry["auth"] = {**(plex_entry.get("auth") or {}), "method": "token", "token": signed_in_token}
     if "plex_config_folder" in payload:
         output = dict(plex_entry.get("output") or {})
         output.setdefault("adapter", "plex_bundle")
