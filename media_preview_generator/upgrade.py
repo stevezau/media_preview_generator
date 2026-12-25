@@ -9,7 +9,6 @@ After migration, settings.json is the single source of truth for all
 application-level configuration.
 """
 
-import contextlib
 import copy
 import filecmp
 import glob
@@ -459,48 +458,10 @@ def _newest_pre_upgrade_copy(settings_file: str) -> str:
     return max(copies)[1] if copies else ""
 
 
-def _upgrade_left_file(settings_file: str) -> str:
-    """Where a running upgrade notes what settings.json holds, so the next start can tell whether anything else
-    (an older build the user went back to) has changed it since."""
-    return f"{settings_file}.upgrading"
-
-
-def _settings_digest(settings_file: str) -> str:
-    """A digest of the file's bytes, or "" when it can't be read."""
-    try:
-        with open(settings_file, "rb") as handle:
-            return hashlib.sha256(handle.read()).hexdigest()
-    except OSError:
-        return ""
-
-
-def _note_what_the_upgrade_left(sm) -> None:
-    settings_file = str(getattr(sm, "settings_file", "") or "")
-    digest = _settings_digest(settings_file)
-    if not digest:
-        return
-    try:
-        with open(_upgrade_left_file(settings_file), "w", encoding="utf-8") as handle:
-            handle.write(digest)
-    except OSError as exc:
-        # The next start then takes another copy, which costs nothing but the space.
-        logger.debug("Couldn't note the upgrade's progress beside {}: {}", settings_file, exc)
-
-
-def _only_the_upgrade_wrote(sm) -> bool:
-    """Whether settings.json is as the interrupted upgrade left it."""
-    settings_file = str(getattr(sm, "settings_file", "") or "")
-    try:
-        with open(_upgrade_left_file(settings_file), encoding="utf-8") as handle:
-            left = handle.read()
-    except (OSError, ValueError):
-        return False
-    return bool(left) and left == _settings_digest(settings_file)
-
-
-def _forget_what_the_upgrade_left(sm) -> None:
-    with contextlib.suppress(OSError):
-        os.remove(_upgrade_left_file(str(getattr(sm, "settings_file", "") or "")))
+def _settings_digest(sm) -> str:
+    """A digest of the settings without the upgrade's own progress record, which carries it."""
+    settings = {key: value for key, value in sm.get_all().items() if key != _UPGRADE_IN_PROGRESS_KEY}
+    return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
 
 
 def _backup_settings_before_migrating(sm, from_schema: int) -> str:
@@ -678,8 +639,9 @@ def _migrate_schema(
     earlier_path = _text(interrupted.get("earlier_backup")) if resuming else ""
     if not resuming:
         bak_path = _backup_settings_before_migrating(sm, current)
-    elif not _only_the_upgrade_wrote(sm):
-        # Changed since (the user went back to the older build): copy it as it is now, and keep the first copy.
+    elif interrupted.get("settings") != _settings_digest(sm):
+        # Changed since the upgrade was cut off (the user went back to the older build): copy that too, and keep the
+        # first copy.
         changed_path = _backup_settings_before_migrating(sm, current)
         if changed_path and changed_path != bak_path:
             earlier_path = earlier_path or bak_path
@@ -694,10 +656,9 @@ def _migrate_schema(
 
     def _record_progress() -> None:
         if current < _CURRENT_SCHEMA_VERSION and bak_path:
-            record = {"from": current, **copies, "notes": list(user_notes)}
+            record = {"from": current, **copies, "notes": list(user_notes), "settings": _settings_digest(sm)}
             if sm.get(_UPGRADE_IN_PROGRESS_KEY) != record:
                 sm.set(_UPGRADE_IN_PROGRESS_KEY, record)
-            _note_what_the_upgrade_left(sm)
 
     _add_notes(earlier_notes or [])
     _record_progress()
@@ -750,7 +711,6 @@ def _migrate_schema(
     else:
         deletes.append(_UNFINISHED_STEPS_KEY)
     sm.apply_changes(updates=updates, deletes=deletes)
-    _forget_what_the_upgrade_left(sm)
 
     if log_notes:
         logger.info("Settings schema migrated to v{}: {}", _CURRENT_SCHEMA_VERSION, ", ".join(log_notes))

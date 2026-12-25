@@ -4161,7 +4161,6 @@ class TestInterruptedUpgrade:
         with patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=restarted):
             body = _build_schema_migration_notification()["body_html"]
         assert notice["backup"] in body and notice["earlier_backup"] in body
-        assert not (tmp_path / "settings.json.upgrading").exists()
 
 
 class TestWrongTypedSettings:
