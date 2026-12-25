@@ -1,6 +1,7 @@
 """Chapter recovery must prove index damage and bind every reused frame to its source."""
 
 import io
+import json
 import struct
 from pathlib import Path
 from types import SimpleNamespace
@@ -306,3 +307,146 @@ def test_timed_out_index_process_has_deferred_reaper_when_kernel_holds_it(tmp_pa
     factory.assert_called_once_with(target=proc.wait, name="chapter-inspect-reap-987", daemon=True)
     thread.start.assert_called_once_with()
     proc.stdout.close.assert_called_once_with()
+
+
+FLOOD = [chapters.DIAGNOSTIC_LIMIT_LINE]
+STALL = [chapters.STALL_WATCHDOG_LINE]
+HEVC = [
+    "[hevc @ 0x123] VPS 0 does not exist",
+    "[hevc @ 0x123] PPS id out of range: 0",
+    "[hevc @ 0x123] Skipping invalid undecodable NALU: 20",
+]
+CORRUPT = ["[matroska,webm @ 0x1234] 0x00 at pos 3843235529 invalid as first byte of an EBML number"]
+
+
+class TestTheAttemptAfterARecovery:
+    """Chapter 1 has a preview frame to recover from and chapter 2 has none, so the first attempt never finishes."""
+
+    @pytest.fixture
+    def attempt(self, bound_bif, monkeypatch):
+        """Publish once; FFmpeg ends each seek with ``diagnostics``, or writes the frame when there are none."""
+        plan, _bif, _output = bound_bif
+        plan.target = SimpleNamespace(
+            chapters=[
+                SimpleNamespace(index=1, start_ms=0, end_ms=2000, thumb_url=""),
+                SimpleNamespace(index=2, start_ms=2100, end_ms=2900, thumb_url=""),
+            ],
+            machine_identifier="m",
+            rating_key=1,
+            media_id=2,
+            part_id=3,
+            bundle_hash=plan.target.bundle_hash,
+        )
+        plan.profile = {}
+        plan.server = MagicMock()
+        plan.manifest_path = plan.folder / "chapter-thumbnails.mpg.json"
+        track = SimpleNamespace(duration=6000, transfer_characteristics=None, hdr_format=None)
+        monkeypatch.setattr(MediaInfo, "parse", lambda _: SimpleNamespace(video_tracks=[track]))
+        monkeypatch.setattr(chapters, "inspect_seek_index", lambda *a, **kw: None)
+        monkeypatch.setattr("media_preview_generator.servers.plex_chapters.register_chapters", MagicMock())
+
+        def publish(diagnostics):
+            seeks = []
+
+            def factory(**options):
+                seeks.append(options["chapter_start_ms"])
+
+                def run(**_kwargs):
+                    if diagnostics:
+                        return -9, 0, "", diagnostics
+                    Image.new("RGB", (1280, 720)).save(options["chapter_output"], "JPEG")
+                    return 0, 0, "", []
+
+                return run
+
+            monkeypatch.setattr(chapters, "create_ffmpeg_runner", factory)
+            config = SimpleNamespace(ffmpeg_threads=2, tonemap_algorithm="hable")
+            return chapters.publish_chapters(plan, config), seeks
+
+        publish.plan = plan
+        return publish
+
+    @pytest.mark.parametrize("stored_cause", ["seek_timeout", "a cause from another version", None])
+    def test_a_stall_is_over_so_the_missing_chapter_is_seeked_again(self, attempt, stored_cause):
+        first, seeks = attempt(STALL)
+        assert (first.status, first.completed, first.total, first.retryable) == ("failed", 1, 2, True)
+        assert seeks == [0]
+        manifest = json.loads(attempt.plan.manifest_path.read_text())
+        assert manifest["images"]["1"]["recovery"]["cause"] == "seek_timeout"
+        manifest["images"]["1"]["recovery"]["cause"] = stored_cause
+        attempt.plan.manifest_path.write_text(json.dumps(manifest))
+
+        second, seeks = attempt(None)
+
+        assert (second.status, second.completed, second.total) == ("ready", 2, 2)
+        assert seeks == [2100]
+
+    @pytest.mark.parametrize(
+        ("diagnostics", "cause", "reason"),
+        [
+            (FLOOD, "diagnostic_flood", "FFmpeg produced excessive diagnostic output"),
+            (CORRUPT, "corruption", "damaged container data"),
+            (HEVC, "decoder_compatibility", "HEVC parameters could not be initialized"),
+        ],
+        ids=["flood", "corruption", "decoder"],
+    )
+    def test_a_failure_the_same_bytes_repeat_is_recorded_and_not_seeked_again(
+        self, attempt, diagnostics, cause, reason
+    ):
+        first, seeks = attempt(diagnostics)
+        assert (first.status, first.completed, first.retryable) == ("failed", 1, False)
+        assert seeks == [0]
+        manifest = json.loads(attempt.plan.manifest_path.read_text())
+        assert manifest["images"]["1"]["recovery"]["cause"] == cause
+        assert manifest["failed"] == reason
+
+        second, seeks = attempt(None)
+
+        assert (second.status, second.completed, second.retryable) == ("failed", 1, False)
+        assert seeks == []
+
+
+def write_bif(bif, stamps_s):
+    """A BIF laid out as this app writes it, with a frame at each of these seconds."""
+    data = io.BytesIO()
+    Image.new("RGB", (320, 180), "green").save(data, "JPEG")
+    jpeg = data.getvalue()
+    offset = 64 + (len(stamps_s) + 1) * 8
+    entries = []
+    for stamp in stamps_s:
+        entries.append(struct.pack("<II", stamp, offset))
+        offset += len(jpeg)
+    index = b"".join(entries) + struct.pack("<II", 0xFFFFFFFF, offset)
+    bif.write_bytes(BIF_MAGIC + struct.pack("<III", 0, len(stamps_s), 1000) + bytes(44) + index + jpeg * len(stamps_s))
+
+
+@pytest.mark.parametrize(
+    ("start_ms", "recovered_ms"),
+    [
+        (12_000, 20_000),  # 8 s before the next frame of a 10 s preview
+        (10_001, 20_000),  # just after a frame: the next one is almost a whole interval away
+        (25_000, None),  # in the hole, 25 s before the next frame
+        (40_000, 50_000),  # exactly one interval before the frame that ends the hole
+    ],
+)
+def test_the_next_frame_of_the_previews_own_interval_is_used_and_a_hole_is_refused(bound_bif, start_ms, recovered_ms):
+    plan, bif, output = bound_bif
+    write_bif(bif, [0, 10, 20, 50, 60, 70])
+
+    result = recovery.recover_bif_frame(plan, SimpleNamespace(start_ms=start_ms, end_ms=start_ms + 60_000), output)
+
+    assert (result and result["timestamp_ms"]) == recovered_ms
+    assert output.exists() is (recovered_ms is not None)
+
+
+@pytest.mark.parametrize(("defect", "expected"), [(None, None), ("cues", "Cues"), ("cluster", "Cluster")])
+def test_the_child_process_reports_the_damage_it_finds(tmp_path, monkeypatch, defect, expected):
+    """The real child: every way it can fail reads as "index is fine", so only a reported defect proves it ran."""
+    path = tmp_path / "movie.mkv"
+    fingerprint = indexed_source(path, defect)
+    # A loaded machine must not turn the answer into "not proven".
+    monkeypatch.setattr(recovery, "_INSPECT_TIMEOUT_S", 120)
+
+    result = recovery.inspect_seek_index(str(path), fingerprint, [1000])
+
+    assert (expected in result) if expected else result is None

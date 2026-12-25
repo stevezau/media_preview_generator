@@ -10,8 +10,9 @@ import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from loguru import logger
 from PIL import Image
@@ -20,6 +21,7 @@ from requests import RequestException
 from ..config.paths import expand_path_mapping_candidates
 from ..markers.probe import ProbeError, ProbeStalledError, ProbeTimeoutError, ffprobe_path_for, probe_media
 from ..markers.publishers.base import Capability, PublishError
+from ..markers.publishers.plex_chapters import chapter_url
 from ..output.plex_bundle import PlexBundleAdapter
 from ..output.plex_hash import (
     SourceFileChangedError,
@@ -29,7 +31,7 @@ from ..output.plex_hash import (
     same_source,
 )
 from ..results_versions.registry import CHAPTER_THUMBNAILS_VERSION
-from .chapter_recovery import inspect_seek_index, recover_bif_frame
+from .chapter_recovery import CHAPTER_IMAGE_WIDTH, inspect_seek_index, recover_bif_frame
 from .ffmpeg_runner import (
     ACTIVE_TIMEOUT_LINE,
     DIAGNOSTIC_LIMIT_LINE,
@@ -43,13 +45,18 @@ from .generator import CancellationError, read_media_info
 from .hdr_detection import track_dynamic_range
 
 if TYPE_CHECKING:
-    from ..servers.plex_chapters import ChapterTarget
+    from ..config import Config
+    from ..servers.base import MediaServer, ServerConfig
+    from ..servers.plex_chapters import Chapter, ChapterTarget
 
-_WIDTH = 1280
 _QUALITY = 4
-# How close to the video's reported end a chapter with no frame gets the retry one second earlier: MediaInfo's video
-# duration ran 1.4 s past the last frame on a Blu-ray rip, so one second wasn't enough.
+# How close to the reported end a chapter with no frame counts as past the last one: MediaInfo's video duration ran
+# 1.4 s past the last frame on a Blu-ray rip.
 _END_SLACK_MS = 2000
+# How far before such a chapter the second seek starts: Plex can round a final chapter past the last frame.
+_STEP_BACK_MS = 1000
+# A chapter this much after the reported end is outside the video however its times were rounded.
+_ROUNDING_MARGIN_MS = 1000
 _LOCKS = tuple(threading.Lock() for _ in range(64))
 
 
@@ -63,23 +70,51 @@ class ChapterPastEndError(ValueError):
     """A chapter starts after the video ends, so no frame exists for it."""
 
 
-class ChapterExtractionStalledError(TimeoutError):
+class ChapterSeekError(RuntimeError):
+    """Seeking failed on this source, so its remaining chapters come from the preview file or not at all.
+
+    Attributes:
+        cause: The name the manifest records on an image recovered after this failure.
+        repeatable_reason: Why the same bytes fail the same way again; None when a later attempt can work.
+    """
+
+    cause: ClassVar[str]
+    repeatable_reason: ClassVar[str | None] = None
+
+
+class ChapterExtractionStalledError(ChapterSeekError, TimeoutError):
     """The managed runner stopped a seek; defer the rest of this source."""
 
+    cause = "seek_timeout"
 
-class ChapterSourceCorruptionError(RuntimeError):
+
+class ChapterSourceCorruptionError(ChapterSeekError):
     """The demuxer identified malformed container data while extracting."""
 
+    cause = "corruption"
+    repeatable_reason = "damaged container data"
 
-class ChapterDecoderCompatibilityError(RuntimeError):
+
+class ChapterDecoderCompatibilityError(ChapterSeekError):
     """FFmpeg could not initialize the source's HEVC parameter sets."""
+
+    cause = "decoder_compatibility"
+    repeatable_reason = "HEVC parameters could not be initialized"
 
 
 class ChapterDiagnosticFloodError(ChapterExtractionStalledError):
     """FFmpeg was killed for exceeding the stderr cap; the same bytes will flood it again."""
 
+    cause = "diagnostic_flood"
+    repeatable_reason = "FFmpeg produced excessive diagnostic output"
 
-SeekFailure = ChapterSourceCorruptionError | ChapterExtractionStalledError | ChapterDecoderCompatibilityError
+
+# In the order a manifest with several recorded causes is judged.
+_REPEATABLE_SEEK_ERRORS: tuple[type[ChapterSeekError], ...] = (
+    ChapterSourceCorruptionError,
+    ChapterDecoderCompatibilityError,
+    ChapterDiagnosticFloodError,
+)
 
 
 def _repeatable_reason(exc: Exception) -> str | None:
@@ -88,12 +123,21 @@ def _repeatable_reason(exc: Exception) -> str | None:
     Timeouts, watchdog stops, signals, cancellation, Plex/ffprobe errors and generic FFmpeg exits are never
     repeatable: a plain exit 1 also covers a flaky mount or low memory.
     """
-    if isinstance(exc, ChapterDiagnosticFloodError):
-        return "FFmpeg produced excessive diagnostic output"
-    if isinstance(exc, ChapterSourceCorruptionError):
-        return "damaged container data"
-    if isinstance(exc, ChapterDecoderCompatibilityError):
-        return "HEVC parameters could not be initialized"
+    return exc.repeatable_reason if isinstance(exc, ChapterSeekError) else None
+
+
+def _recorded_seek_error(images: dict[str, dict]) -> ChapterSeekError | None:
+    """The seek failure an earlier attempt met on this source, when the same bytes fail that way again.
+
+    A recorded stall, or a cause this version doesn't know, may be over: the missing chapters are seeked again.
+
+    Args:
+        images: The manifest's entries by chapter index.
+    """
+    causes = {(entry.get("recovery") or {}).get("cause") for entry in images.values()}
+    for error in _REPEATABLE_SEEK_ERRORS:
+        if error.cause in causes:
+            return error("Earlier chapter seeking failed on this source; no source-verified preview frame is available")
     return None
 
 
@@ -142,7 +186,7 @@ class ChapterOutcome:
 class ChapterPlan:
     """An immutable server snapshot plus the local source it must describe."""
 
-    server: object
+    server: MediaServer
     canonical_path: str
     source_fingerprint: SourceFingerprint
     # Unset (``Path()``) until a Plex target resolves; every reader returns early without a target.
@@ -180,7 +224,7 @@ def _failure(exc: Exception, completed: int = 0, total: int = 0) -> ChapterOutco
             Capability.UNREACHABLE,
             Capability.AGENT_UNAVAILABLE,
         }
-    if code == "unsupported":
+    if code == "unsupported" or _repeatable_reason(exc):
         retryable = False
     message = str(exc)
     if isinstance(exc, PermissionError):
@@ -189,13 +233,13 @@ def _failure(exc: Exception, completed: int = 0, total: int = 0) -> ChapterOutco
 
 
 def prepare_chapters(
-    server,
-    server_config,
+    server: MediaServer,
+    server_config: ServerConfig,
     canonical_path: str,
-    config,
+    config: Config,
     *,
-    item_id_hint=None,
-    cancel_check=None,
+    item_id_hint: int | None = None,
+    cancel_check: Callable[[], bool] | None = None,
     trust_server_hash: bool = False,
     regenerate: bool = False,
     source_fingerprint: SourceFingerprint | None = None,
@@ -206,6 +250,12 @@ def prepare_chapters(
     API or indexing failures remain separate from the existing BIF work.
 
     Args:
+        server: The Plex server that lists the file.
+        server_config: That server's saved settings; its output names the Plex config folder.
+        canonical_path: The file, as this app reads it.
+        config: The job's settings.
+        item_id_hint: Plex's item id for the file, when the job names one.
+        cancel_check: Stops the planning when it returns True.
         trust_server_hash: Bulk scans only. Use Plex's hash for the part at this exact path
             when its byte size matches, instead of reading the file (the same rule as BIF paths), and take Plex's
             empty chapter list as "no chapters" without probing the file.
@@ -214,8 +264,12 @@ def prepare_chapters(
         reuse_recent_checks: Covers only the read-side checks (a recent Plex identity and database check are reused);
             writes (``register_chapters`` / ``LocalChapters.register``) always prove identity again.
 
+    Returns:
+        The plan. Its ``target`` is unset when there is nothing to extract; its ``outcome`` then says why.
+
     Raises:
         ChapterError: ``several_items`` when no item id was given and Plex lists the file as several items.
+        CancellationError: ``cancel_check`` returned True.
     """
     from ..servers.plex_chapters import ChapterError, resolve_chapter_target
 
@@ -228,7 +282,7 @@ def prepare_chapters(
         Path(),
         {
             "version": CHAPTER_THUMBNAILS_VERSION,
-            "width": _WIDTH,
+            "width": CHAPTER_IMAGE_WIDTH,
             "quality": _QUALITY,
             "tonemap": config.tonemap_algorithm,
         },
@@ -365,7 +419,7 @@ def _file_sha256(path: Path) -> str:
 def _revision(path: Path) -> str:
     """Validate a freshly extracted chapter image, then return the hash that identifies it."""
     with Image.open(path) as image:
-        if image.format != "JPEG" or image.width != _WIDTH or image.height < 1:
+        if image.format != "JPEG" or image.width != CHAPTER_IMAGE_WIDTH or image.height < 1:
             raise ValueError(
                 f"Chapter extraction expected a 1280px JPEG; got {image.format} {image.width}x{image.height}"
             )
@@ -393,7 +447,7 @@ def _fresh_images(plan: ChapterPlan) -> dict[str, dict]:
             if entry.get("past_end") is True:
                 fresh[str(chapter.index)] = entry
                 continue
-            path = plan.folder / f"chapter{chapter.index}.jpg"
+            path = _image_path(plan, chapter.index)
             try:
                 stamp = _file_stamp(os.stat(path))
                 # Any write or replacement moves the size, modification time or inode, so a matching stamp is the
@@ -414,6 +468,10 @@ def _fresh_images(plan: ChapterPlan) -> dict[str, dict]:
         return fresh
     except (OSError, ValueError, TypeError, AttributeError):
         return {}
+
+
+def _image_path(plan: ChapterPlan, index: int | str) -> Path:
+    return plan.folder / f"chapter{index}.jpg"
 
 
 def _folder_lock(plan: ChapterPlan) -> threading.Lock:
@@ -445,7 +503,7 @@ def _stamp_manifest(plan: ChapterPlan, proven: dict[str, tuple[dict, dict]]) -> 
                 continue
             if any(entry.get(key) != entry_then.get(key) for key in ("sha256", "start_ms", "end_ms")):
                 continue
-            if _file_stamp(os.stat(plan.folder / f"chapter{index}.jpg")) != stamp:
+            if _file_stamp(os.stat(_image_path(plan, index))) != stamp:
                 continue
             entry.update(stamp)
             changed = True
@@ -466,7 +524,7 @@ def _registered(plan: ChapterPlan, images: dict[str, dict]) -> bool:
     target = cast("ChapterTarget", plan.target)
     return bool(target) and all(
         chapter.thumb_url
-        == f"/library/media/{target.media_id}/chapterImages/{chapter.index}?mpgChapter={images.get(str(chapter.index), {}).get('sha256', '')}"
+        == chapter_url(target.media_id, chapter.index, images.get(str(chapter.index), {}).get("sha256", ""))
         for chapter in target.chapters
         if not images.get(str(chapter.index), {}).get("past_end")
     )
@@ -588,7 +646,7 @@ def _replace_manifest(plan: ChapterPlan, payload: dict) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def _source_duration_ms(media_info) -> float:
+def _source_duration_ms(media_info: Any) -> float:
     """Video duration, else the container's: some Matroska files declare duration only on the container.
 
     The container duration can establish that a chapter is past the end, but must not expand the
@@ -636,12 +694,12 @@ def extract_chapter_frame(
     video_path: str,
     start_ms: int,
     output: Path,
-    config,
+    config: Config,
     *,
-    cancel_check=None,
-    pause_check=None,
+    cancel_check: Callable[[], bool] | None = None,
+    pause_check: Callable[[], bool] | None = None,
     ffmpeg_threads_override: int | None = None,
-    media_info=None,
+    media_info: Any = None,
 ) -> None:
     """Extract one timestamp using managed CPU decode and the existing color transforms.
 
@@ -665,7 +723,7 @@ def extract_chapter_frame(
     local_config = copy.copy(config)
     local_config.thumbnail_quality = _QUALITY
     threads = max(1, int(ffmpeg_threads_override or config.ffmpeg_threads or 2))
-    scale = f"scale=w={_WIDTH}:h=-2"
+    scale = f"scale=w={CHAPTER_IMAGE_WIDTH}:h=-2"
     if hdr:
         # Tone mapping produces limited-range SDR; JPEG requires full-range
         # samples. Convert the levels during resize, rather than just tagging
@@ -691,7 +749,8 @@ def extract_chapter_frame(
         if mapped:
             input_colors.append(f"{option}={mapped}")
     tonemap = build_hdr10_zscale_chain(config.tonemap_algorithm, input_colors)
-    runner_options = dict(
+    runner_from = partial(
+        create_ffmpeg_runner,
         video_file=video_path,
         output_folder=str(output.parent),
         gpu=None,
@@ -711,8 +770,7 @@ def extract_chapter_frame(
         chapter_output=str(output),
         active_timeout_s=300,
     )
-    runner = create_ffmpeg_runner(**runner_options, chapter_start_ms=start_ms)
-    rc, _, _, stderr = runner(use_skip=False)
+    rc, _, _, stderr = runner_from(chapter_start_ms=start_ms)(use_skip=False)
     _check_fatal_extraction(rc, stderr, start_ms)
     stderr_text = "\n".join(stderr).lower()
     premature_end = "file ended prematurely" in stderr_text
@@ -725,36 +783,29 @@ def extract_chapter_frame(
     if (
         no_frame
         and not premature_end
-        and 0 < source_duration_ms < float("inf")
-        and start_ms > source_duration_ms + 1000
+        and source_duration_ms > 0
+        and start_ms > source_duration_ms + _ROUNDING_MARGIN_MS
     ):
         raise _past_end_error(start_ms, source_duration_ms)
-    # Plex can round a final chapter past the last video frame. Seek at most
-    # one second before the chapter; container duration can extend past video.
+    # Only the video's own duration allows the second seek: the container's can extend past the video.
     if (
         no_frame
         and not premature_end
-        and 1000 <= duration_ms < float("inf")
+        and _STEP_BACK_MS <= duration_ms < float("inf")
         and abs(start_ms - duration_ms) <= _END_SLACK_MS
     ):
-        fallback_ms = max(0, start_ms - 1000)
+        fallback_ms = max(0, start_ms - _STEP_BACK_MS)
         if fallback_ms < start_ms:
             if cancel_check and cancel_check():
                 raise CancellationError("Chapter extraction cancelled")
-            runner = create_ffmpeg_runner(**runner_options, chapter_start_ms=fallback_ms)
-            rc, _, _, stderr = runner(use_skip=False)
+            rc, _, _, stderr = runner_from(chapter_start_ms=fallback_ms)(use_skip=False)
             _check_fatal_extraction(rc, stderr, fallback_ms)
             stderr_text = "\n".join(stderr).lower()
             premature_end = "file ended prematurely" in stderr_text
             no_frame = _no_frame(rc, stderr_text, output)
-    # The video stream can end before the container duration MediaInfo reports, so a final chapter in
-    # the last second may have no frame even after the fallback seek.
-    if (
-        no_frame
-        and not premature_end
-        and 0 < source_duration_ms < float("inf")
-        and source_duration_ms - 1000 < start_ms
-    ):
+    # The video can end before the duration MediaInfo reports, so a final chapter may have no frame even after the
+    # second seek. A chapter at 0 with no frame means the video has none at all, which is a failure.
+    if no_frame and not premature_end and start_ms > 0 and 0 < source_duration_ms <= start_ms + _END_SLACK_MS:
         raise _past_end_error(start_ms, source_duration_ms)
     if rc != 0:
         detail = "; source ended prematurely" if premature_end else ""
@@ -769,6 +820,59 @@ def extract_chapter_frame(
     _revision(output)
 
 
+def _extract_or_recover(
+    plan: ChapterPlan,
+    chapter: Chapter,
+    staged: Path,
+    config: Config,
+    seek_failure: ChapterSeekError | None,
+    *,
+    cancel_check: Callable[[], bool] | None,
+    pause_check: Callable[[], bool] | None,
+    ffmpeg_threads_override: int | None,
+    media_info: Any,
+) -> tuple[dict | None, ChapterSeekError | None]:
+    """Write one chapter's frame to ``staged``: from the video, or from the preview file once seeking has failed.
+
+    Args:
+        plan: The chapter plan.
+        chapter: The chapter to extract.
+        staged: Where the image goes.
+        config: The job's settings.
+        seek_failure: The failure that ended seeking in this source; None while it still works.
+        cancel_check: Stops the seek when it returns True.
+        pause_check: Freezes the seek while it returns True.
+        ffmpeg_threads_override: The worker's FFmpeg threads, when it sets its own.
+        media_info: The source's MediaInfo result.
+
+    Returns:
+        What the manifest records of a recovered image (None for a seeked one), and the seek failure the remaining
+        chapters start from.
+
+    Raises:
+        ChapterSeekError: Seeking has failed and the preview file has no frame for this chapter.
+    """
+    if seek_failure is None:
+        try:
+            extract_chapter_frame(
+                plan.canonical_path,
+                chapter.start_ms,
+                staged,
+                config,
+                cancel_check=cancel_check,
+                pause_check=pause_check,
+                ffmpeg_threads_override=ffmpeg_threads_override,
+                media_info=media_info,
+            )
+            return None, None
+        except ChapterSeekError as exc:
+            seek_failure = exc
+    recovery = recover_bif_frame(plan, chapter, staged)
+    if recovery is None:
+        raise seek_failure
+    return {**recovery, "cause": seek_failure.cause}, seek_failure
+
+
 def _remember_failure(plan: ChapterPlan, images: dict[str, dict], reason: str) -> None:
     """Stamp the manifest so later scans skip this file until its content changes or it is regenerated."""
     try:
@@ -779,11 +883,11 @@ def _remember_failure(plan: ChapterPlan, images: dict[str, dict], reason: str) -
 
 def publish_chapters(
     plan: ChapterPlan,
-    config,
+    config: Config,
     *,
     regenerate: bool = False,
-    cancel_check=None,
-    pause_check=None,
+    cancel_check: Callable[[], bool] | None = None,
+    pause_check: Callable[[], bool] | None = None,
     ffmpeg_threads_override: int | None = None,
     chapter_progress_callback: Callable[[dict | None], None] | None = None,
 ) -> ChapterOutcome:
@@ -832,24 +936,14 @@ def publish_chapters(
             if missing
             else None
         )
-        seek_failure: SeekFailure | None = None
+        seek_failure: ChapterSeekError | None
         if index_defect:
             seek_failure = ChapterSourceCorruptionError(
                 f"{index_defect}; no source-verified preview frame is available for recovery. "
                 "Automatic retries stopped for this source; replace or repair the media and retry."
             )
-        elif any(entry.get("recovery") for entry in images.values()):
-            causes = {entry.get("recovery", {}).get("cause") for entry in images.values()}
-            failure_type: type[SeekFailure]
-            if "corruption" in causes:
-                failure_type = ChapterSourceCorruptionError
-            elif "decoder_compatibility" in causes:
-                failure_type = ChapterDecoderCompatibilityError
-            else:
-                failure_type = ChapterExtractionStalledError
-            seek_failure = failure_type(
-                "Earlier chapter seeking failed on this source; no source-verified preview frame is available"
-            )
+        else:
+            seek_failure = _recorded_seek_error(images)
         for chapter in plan.target.chapters:
             if cancel_check and cancel_check():
                 raise CancellationError("Chapter processing cancelled")
@@ -866,43 +960,25 @@ def publish_chapters(
                             raise
                 if seek_failure is not None and media_info is not None:
                     duration_ms = _source_duration_ms(media_info)
-                    if 0 < duration_ms and chapter.start_ms > duration_ms + 1000:
+                    if 0 < duration_ms and chapter.start_ms > duration_ms + _ROUNDING_MARGIN_MS:
                         raise _past_end_error(chapter.start_ms, duration_ms)
                 with tempfile.TemporaryDirectory(prefix=".mpg-chapter-", dir=plan.folder) as temp:
                     staged = Path(temp) / "frame.jpg"
-                    recovery = None
-                    try:
-                        if seek_failure is not None:
-                            raise seek_failure
-                        extract_chapter_frame(
-                            plan.canonical_path,
-                            chapter.start_ms,
-                            staged,
-                            config,
-                            cancel_check=cancel_check,
-                            pause_check=pause_check,
-                            ffmpeg_threads_override=ffmpeg_threads_override,
-                            media_info=media_info,
-                        )
-                    except (
-                        ChapterSourceCorruptionError,
-                        ChapterExtractionStalledError,
-                        ChapterDecoderCompatibilityError,
-                    ) as exc:
-                        seek_failure = exc
-                        recovery = recover_bif_frame(plan, chapter, staged)
-                        if recovery is None:
-                            raise
-                        if isinstance(exc, ChapterSourceCorruptionError):
-                            recovery["cause"] = "corruption"
-                        elif isinstance(exc, ChapterDecoderCompatibilityError):
-                            recovery["cause"] = "decoder_compatibility"
-                        else:
-                            recovery["cause"] = "seek_timeout"
+                    recovery, seek_failure = _extract_or_recover(
+                        plan,
+                        chapter,
+                        staged,
+                        config,
+                        seek_failure,
+                        cancel_check=cancel_check,
+                        pause_check=pause_check,
+                        ffmpeg_threads_override=ffmpeg_threads_override,
+                        media_info=media_info,
+                    )
                     revision = _revision(staged)
                     stamp = _file_stamp(os.stat(staged))
                     _check_source(plan)
-                    os.replace(staged, plan.folder / f"chapter{chapter.index}.jpg")
+                    os.replace(staged, _image_path(plan, chapter.index))
                     images[str(chapter.index)] = {
                         "start_ms": chapter.start_ms,
                         "end_ms": chapter.end_ms,
@@ -913,13 +989,13 @@ def publish_chapters(
                     _write_manifest(plan, images)
             except CancellationError:
                 raise
-            except (ChapterExtractionStalledError, ChapterSourceCorruptionError, ChapterDecoderCompatibilityError):
+            except ChapterSeekError:
                 failed += 1
                 processed += 1
                 raise
             except ChapterPastEndError as exc:
                 past_end_errors.append(exc)
-                (plan.folder / f"chapter{chapter.index}.jpg").unlink(missing_ok=True)
+                _image_path(plan, chapter.index).unlink(missing_ok=True)
                 images[str(chapter.index)] = {"start_ms": chapter.start_ms, "end_ms": chapter.end_ms, "past_end": True}
                 _write_manifest(plan, images)
             except (OSError, ValueError, RuntimeError) as exc:
@@ -943,9 +1019,6 @@ def publish_chapters(
                 len(images),
                 total,
             )
-            reasons = [_repeatable_reason(error) for error in errors]
-            if reasons and all(reasons):
-                _remember_failure(plan, images, cast("str", reasons[0]))
             if outcome.status == "skipped" and isinstance(errors[0], UnsupportedChapterFormatError):
                 _write_manifest(plan, images, unsupported=outcome.message)
             report(outcome.status if outcome.status == "skipped" else "failed")
