@@ -717,9 +717,10 @@ def test_check_thread_raising_still_releases_global_and_kind_slots(kind, make_di
     dispatcher._checks_by_kind = {kind: 1}
     with (
         patch.object(JobDispatcher, "_run_check", side_effect=RuntimeError("engine slip")),
-        pytest.raises(RuntimeError),
+        patch("media_preview_generator.processing.generator._notify_file_result"),
     ):
         dispatcher._run_check_and_release(tracker, tracker.check_queue[0])
+    assert tracker.failed == 1
     assert dispatcher._checks_in_flight == 0
     assert dispatcher._checks_by_kind == {kind: 0}
 
