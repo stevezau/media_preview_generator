@@ -183,10 +183,9 @@ class TestAnAnswerSentSlowlyIsGivenUpOn:
             (lambda c: c.info(), CONNECT_S + READ_S),
             (lambda c: c.poll_task("t1"), CONNECT_S + READ_S),
             (lambda c: c.log(200), CONNECT_S + READ_S),
-            (lambda c: c.health(), CONNECT_S + READ_S),
             (lambda c: c.fetch_artifact("t1"), ARTIFACT_S),
         ],
-        ids=["info", "task-poll", "log", "health-without-the-key", "artifact"],
+        ids=["info", "task-poll", "log", "artifact"],
     )
     def test_an_answer_dripped_a_byte_at_a_time_times_out_at_its_deadline(self, call, deadline_s):
         with dripping_server(json.dumps(NODE_INFO).encode(), drip_s=30, gap_s=0.05) as url:
@@ -265,10 +264,9 @@ class TestHeadersSentSlowlyAreGivenUpOn:
         [
             (lambda c: c.info(), CONNECT_S + READ_S),
             (lambda c: c.poll_task("t1"), CONNECT_S + READ_S),
-            (lambda c: c.health(), CONNECT_S + READ_S),
             (lambda c: c.fetch_artifact("t1"), CONNECT_S + ARTIFACT_HEADERS_S),
         ],
-        ids=["info", "task-poll", "health-without-the-key", "artifact"],
+        ids=["info", "task-poll", "artifact"],
     )
     def test_headers_dripped_a_byte_at_a_time_time_out_by_the_deadline(self, call, deadline_s):
         with headers_dripping_server(json.dumps(NODE_INFO).encode(), drip_s=10, gap_s=0.05) as url:
@@ -570,7 +568,6 @@ def _answering(status: int, body: bytes) -> NodeClient:
 
 
 _ROUTE_CAPS = [
-    pytest.param(lambda c: c.health(), 1, id="health"),
     pytest.param(lambda c: c.info(), 1, id="info"),
     pytest.param(lambda c: c.rescan_gpus(), 1, id="gpu-rescan"),
     pytest.param(lambda c: c.start_task({"op": "x"}), 1, id="start"),
@@ -781,7 +778,7 @@ class TestWhyNothingAnswered:
         # It does answer over https (a proxy with a self-signed certificate): "use http://" would be wrong.
         url, _ = self_signed_https
         with pytest.raises(NodeUnreachableError) as raised:
-            _local(url).health()
+            _local(url).info()
         assert raised.value.reason == client_mod.UNREACHABLE_TLS_CERTIFICATE
         assert str(raised.value) == f"{url} answered over https, but its certificate isn't trusted by this app"
 
@@ -792,7 +789,7 @@ class TestWhyNothingAnswered:
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("NO_PROXY", "127.0.0.1")
         monkeypatch.setenv("REQUESTS_CA_BUNDLE", cert)
-        assert NodeClient(NodeAddress(url, "k")).health() == {"ok": True}
+        assert NodeClient(NodeAddress(url, "k")).info() == {"ok": True}
 
     @pytest.mark.parametrize(
         "error", [requests.ReadTimeout("x"), requests.ConnectTimeout("x"), requests.ConnectionError("x")]

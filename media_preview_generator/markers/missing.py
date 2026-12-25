@@ -41,8 +41,6 @@ MISSING_LINE = "{} files are missing from disk; they're left out of Intro & Cred
 # How long one file's check may take on a job's thread. A stalled network share blocks a stat instead of failing, so a
 # check that doesn't answer in time leaves the file unmarked.
 CHECK_TIMEOUT_S = 5.0
-# How long the decide-again job checks its listed files before listing the rest as they are.
-LIST_BUDGET_S = 60.0
 # Files one sweep checks, from where the last one stopped, and the time after which it checks no further file.
 MAX_SWEEP_CHECKS = 2_000
 SWEEP_BUDGET_S = 60.0
@@ -246,34 +244,6 @@ def adopt_moved(store: MarkerStore, path: str, size: int, mtime_ns: int) -> File
     except Exception as exc:
         logger.warning("Couldn't look for where {} was moved from in markers.db: {}", path, exc)
         return None
-
-
-def mark_missing_files(store: MarkerStore, paths: Iterable[str], configs: Sequence[ServerConfig]) -> int:
-    """Mark the files among ``paths`` that are missing from disk, checking for at most ``LIST_BUDGET_S``, and log how
-    many. A file a job is running is skipped. Never raises.
-
-    Args:
-        store: The markers store.
-        paths: Local paths of files markers.db knows.
-        configs: The servers' configs (for their disk roots).
-
-    Returns:
-        How many files were marked.
-    """
-    marked: list[str] = []
-
-    def work(stop: threading.Event) -> None:
-        folders: dict[str, bool] = {}
-        for path in sorted(set(paths)):
-            if stop.is_set():
-                return
-            rec = store.get_file(path)
-            if rec is not None and _check(store, rec, configs, folders) == "marked":
-                marked.append(path)
-
-    _within(work, LIST_BUDGET_S)
-    _log_marked(len(marked))
-    return len(marked)
 
 
 def sweep_missing_files(

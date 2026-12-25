@@ -301,13 +301,6 @@ def validate_nodes(raw: object, saved: list[dict] | None = None) -> tuple[list[d
     return out, ""
 
 
-def mask_node(node: dict) -> dict:
-    """A copy of a node record safe to send to a browser: the key becomes ``****``."""
-    out = copy.deepcopy(node)
-    out["key"] = KEY_MASK if node.get("key") else ""
-    return out
-
-
 def find_node(nodes: object, node_id: object) -> dict | None:
     """The stored record with this id, or None."""
     if not isinstance(nodes, list) or not node_id:

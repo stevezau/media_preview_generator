@@ -487,7 +487,7 @@ class NodeClient:
 
     def _call(
         self, method: str, path: str, *, json: dict | None = None, read_timeout: float | None = None,
-        auth: bool = True, raw: bool = False, limit: int = MAX_ANSWER_BYTES, deadline_s: float | None = None,
+        raw: bool = False, limit: int = MAX_ANSWER_BYTES, deadline_s: float | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> Any:  # fmt: skip
         if read_timeout is None:
@@ -499,7 +499,7 @@ class NodeClient:
         # An artifact's headers wait for a busy node's queue; once its bytes flow, a stall is read_timeout long.
         headers_timeout = ARTIFACT_HEADERS_TIMEOUT_S if raw else read_timeout
         # A node never compresses its answers, and requests would inflate a compressed one in memory past any cap.
-        headers = {"Accept-Encoding": "identity", **(self._headers() if auth else {})}
+        headers = {"Accept-Encoding": "identity", **self._headers()}
         try:
             response = self._session.request(
                 method,
@@ -631,10 +631,6 @@ class NodeClient:
         if response.status_code >= 400:
             raise NodeProtocolError(f"{self._address.base} answered HTTP {response.status_code}: {message}")
         return body
-
-    def health(self) -> dict:
-        """``GET /v1/health`` (no key needed): the node block, or the legacy agent block of an old helper."""
-        return self._call("GET", protocol.ROUTE_HEALTH, auth=False)
 
     def info(self) -> dict:
         """``GET /v1/info``: identity, roles, GPUs, CPU/RAM/temp, Plex database facts."""

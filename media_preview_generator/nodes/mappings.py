@@ -117,24 +117,17 @@ class _Sampling:
     done: threading.Event = field(default_factory=threading.Event)
 
 
-def sample_files(root: str, *, limit: int = SAMPLES_PER_ROOT, walk_limit: int = WALK_LIMIT) -> list[dict]:
-    """Up to ``limit`` video files under ``root``, breadth first, with their size and ``mtime_ns``.
+def _sample_into(sampling: _Sampling, root: str, *, limit: int, walk_limit: int, deadline: float | None) -> None:
+    """Up to ``limit`` video files under ``root``, breadth first, with their size and ``mtime_ns``, into ``sampling``.
 
     Args:
+        sampling: Gets ``{"path", "size", "mtime_ns"}`` in ``found``; nothing when the folder is missing or holds no
+            video in reach.
         root: A folder as this app sees it.
         limit: Files wanted.
         walk_limit: Directory entries looked at before stopping.
-
-    Returns:
-        ``[{"path", "size", "mtime_ns"}]``; empty when the folder is missing or holds no video in reach.
+        deadline: When to stop (``timed_out``), looked at between directory reads; None for no limit.
     """
-    sampling = _Sampling()
-    _sample_into(sampling, root, limit=limit, walk_limit=walk_limit, deadline=None)
-    return sampling.found
-
-
-def _sample_into(sampling: _Sampling, root: str, *, limit: int, walk_limit: int, deadline: float | None) -> None:
-    """:func:`sample_files` into ``sampling``, stopping (``timed_out``) at ``deadline`` between directory reads."""
     extensions = _video_extensions()
     found = sampling.found
     seen = 0
