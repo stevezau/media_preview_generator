@@ -59,7 +59,6 @@ def _only_the_cards_under_test(monkeypatch):
     silence_bell_sources(
         monkeypatch,
         "_build_vulkan_software_fallback_notification",
-        "_build_deprecated_image_notification",
         "_build_schema_migration_notification",
     )
 

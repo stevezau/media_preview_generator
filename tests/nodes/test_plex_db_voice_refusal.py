@@ -20,9 +20,13 @@ from media_preview_generator.markers.publishers.plex_remote import AGENT_UNREACH
 from media_preview_generator.voice import guard as voice_guard
 from media_preview_generator.voice.guard import RemoteVoiceDb, create_voice_db, voice_capability
 from media_preview_generator.voice.plex_db import VoicePart
+from tests.nodes import plex_db_refusal_harness
 from tests.nodes.fake_answers import fake_answer
 from tests.nodes.plex_db_refusal_harness import CELLS, MARKERS, MESSAGES, NODE, OTHER_NODE, REPOINTED, _cfg
 from tests.voice.conftest import FILE, make_blob
+
+held = plex_db_refusal_harness.held
+node = plex_db_refusal_harness.node
 
 
 def _voice_node_answer() -> requests.Response:

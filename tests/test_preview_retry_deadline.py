@@ -10,6 +10,8 @@ import pytest
 from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.routes import job_runner
 
+from .journeys.test_journey_startup_gate import app  # noqa: F401
+
 NOW = datetime(2026, 10, 6, 1, 0, tzinfo=UTC)
 
 
@@ -178,7 +180,7 @@ def _waiting_chain(manager, scheduled_at: datetime):
     return head, child
 
 
-def test_a_pause_that_moves_the_retry_moves_the_visible_jobs_countdown(app, monkeypatch):
+def test_a_pause_that_moves_the_retry_moves_the_visible_jobs_countdown(app, monkeypatch):  # noqa: F811
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     manager = get_job_manager()
@@ -216,7 +218,7 @@ def test_a_pause_that_moves_the_retry_moves_the_visible_jobs_countdown(app, monk
     assert head_etas[-1] == entry.config["scheduled_at"]
 
 
-def test_a_due_retry_waiting_to_start_says_so_on_the_visible_job(app, monkeypatch):
+def test_a_due_retry_waiting_to_start_says_so_on_the_visible_job(app, monkeypatch):  # noqa: F811
     from media_preview_generator.web.job_gate import format_wait_message, get_job_gate
     from media_preview_generator.web.jobs import JobStatus
 

@@ -21,9 +21,9 @@ def configured_servers(app):
 
 
 @pytest.fixture
-def jellyfin_only(media):
+def jellyfin_only(media_root):
     """A ``media_servers`` setting with one Jellyfin server that has Intro & Credits on."""
-    return [editor_server("jf-1", "jellyfin", media)]
+    return [editor_server("jf-1", "jellyfin", media_root)]
 
 
 @pytest.mark.parametrize(

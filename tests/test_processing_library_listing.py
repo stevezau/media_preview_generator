@@ -275,6 +275,7 @@ class TestWhatTheJobHears:
         assert items == []
         assert "Films (ConnectionError: Plex went away)" in errors[0][1]
 
+    @pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
     @pytest.mark.parametrize(
         ("failing_start", "listed"),
         [(0, ["shows-1"]), (1, ["films-1", "shows-1"])],

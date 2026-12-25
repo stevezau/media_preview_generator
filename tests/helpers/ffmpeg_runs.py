@@ -317,8 +317,6 @@ def _runner(tmp_path, mock_config, gpu, device, **overrides):
         cancel_check=None,
         path_kind="sdr",
         libplacebo_vf=None,
-        use_libplacebo=False,
-        dv5_software_fallback=False,
         base_scale="scale=w=320:h=240:force_original_aspect_ratio=decrease",
         fps_filter="fps=fps=0.1:round=up:start_time=0",
         hdr10_zscale_chain="",

@@ -20,7 +20,7 @@ from media_preview_generator.results_versions import registry
 from media_preview_generator.web.jobs import Job
 from tests.audio_jobs import lifecycle as audio_lifecycle
 from tests.audio_jobs.lifecycle import AudioLifecycle, lifecycle_env, wire_audio_job
-from tests.loudness.plex_fixture import FIELDS, FIX, PLEX_ITEM_TRIGGERS
+from tests.loudness.plex_fixture import FIELDS, FIX, PLEX_ITEM_TRIGGERS, db  # noqa: F401 - db is a fixture
 from tests.markers.conftest import app, client, configured_servers, seed_servers  # noqa: F401 - fixtures
 
 
