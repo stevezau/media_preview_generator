@@ -48,6 +48,7 @@ from media_preview_generator.servers import (
     ServerRegistry,
     ServerType,
 )
+from media_preview_generator.servers.emby import EmbyServer
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
 from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import populate_frames as _populate_frames
@@ -1330,7 +1331,8 @@ class TestOwnersAfterASiblingMountRebind:
         assert result.status is MultiServerStatus.NO_OWNERS
         assert result.message == "No Previews library of this job's servers (jelly-1) holds the file where it is now"
 
-    def test_job_limited_to_one_of_two_owners_publishes_to_it_alone(self, mock_config_for_processing, tmp_path):
+    @pytest.mark.parametrize("pin", ["jelly-1", frozenset({"jelly-1"})], ids=["one-server", "picked-set"])
+    def test_job_limited_to_one_of_two_owners_publishes_to_it_alone(self, mock_config_for_processing, tmp_path, pin):
         """Jellyfin holds both mounts and is the job's pin; Emby holds only the new one, lends its preview and is left
         alone."""
         from media_preview_generator.output.journal import write_meta
@@ -1349,7 +1351,7 @@ class TestOwnersAfterASiblingMountRebind:
                 registry=self._registry(tmp_path),
                 config=mock_config_for_processing,
                 item_id_by_server={"jelly-1": "jf-item"},
-                server_id_filter="jelly-1",
+                server_id_filter=pin,
             )
 
         assert generate.call_count == 0
@@ -3176,6 +3178,50 @@ class TestSourceChangesMidRun:
 
         assert result.status is MultiServerStatus.FAILED
         assert message in " ".join([result.message or "", *(p.message or "" for p in result.publishers)])
+
+
+class TestSourceReplacedWhileItsPreviewsAreChecked:
+    """Every preview looks current, but the file is replaced during that check: the run must not answer "already done"
+    for the old file's previews, or they stay until something queues the file again."""
+
+    @pytest.mark.parametrize("check_only", [True, False])
+    def test_the_run_fails_and_the_server_is_not_refreshed(self, mock_config_for_processing, tmp_path, check_only):
+        from media_preview_generator.processing import multi_server as ms
+
+        media_file = _seed_canonical_file(tmp_path / "media")
+        registry = ServerRegistry.from_settings(
+            [
+                _server_config(
+                    server_id="emby-1",
+                    server_type=ServerType.EMBY,
+                    libraries=[Library(id="1", name="Movies", remote_paths=(str(media_file.parent),), enabled=True)],
+                )
+            ]
+        )
+        with (
+            patch.object(ms, "generate_images", side_effect=_fake_extract(3)),
+            patch.object(EmbyServer, "trigger_refresh"),
+        ):
+            process_canonical_path(str(media_file), registry, mock_config_for_processing)
+        real_fresh = ms._outputs_fresh
+
+        def fresh_then_replaced(*args):
+            answer = real_fresh(*args)
+            assert answer is True
+            change_source(media_file, "size")
+            return answer
+
+        with (
+            patch.object(ms, "_outputs_fresh", side_effect=fresh_then_replaced),
+            patch.object(EmbyServer, "trigger_refresh") as refresh,
+        ):
+            result = process_canonical_path(
+                str(media_file), registry, mock_config_for_processing, check_only=check_only
+            )
+
+        assert result.status is MultiServerStatus.FAILED
+        assert result.message.startswith("Source file changed during processing")
+        refresh.assert_not_called()
 
 
 class TestReplacedWhileASidecarIsWritten:

@@ -82,6 +82,20 @@ class TestProbeSiblingMountsContract:
         debugs = " ".join(r.msg for r in loguru_debug_caplog.records)
         assert "/disk3/TV Shows/Show/Season 01/Show - S01E01.mkv" in debugs, debugs
 
+    def test_the_innermost_mount_is_the_one_replaced(self):
+        cfg = SimpleNamespace(
+            enabled=True,
+            path_mappings=[{"local_prefix": "/mnt"}, {"local_prefix": "/mnt/disk1"}, {"local_prefix": "/mnt/disk2"}],
+        )
+        registry = SimpleNamespace(configs=lambda: [cfg])
+        with patch(
+            "media_preview_generator.processing.multi_server.os.path.isfile",
+            side_effect=lambda p: p == "/mnt/disk2/tv/a.mkv",
+        ):
+            rebound, _tried = _probe_sibling_mounts("/mnt/disk1/tv/a.mkv", registry)
+
+        assert rebound == "/mnt/disk2/tv/a.mkv"
+
     def test_returns_empty_tried_list_when_no_siblings_to_probe(self):
         """Single-mount install → nothing to probe, empty tried list."""
         cfg = SimpleNamespace(enabled=True, path_mappings=[{"local_prefix": "/disk"}])

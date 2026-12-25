@@ -960,9 +960,8 @@ def _probe_sibling_mounts(canonical_path: str, registry) -> tuple[str | None, li
     the single-mount case or when the path sits under no known prefix.
     """
     # Collect every distinct local_prefix across all enabled servers
-    # that has a non-empty value. Sort longest-first so a match against
-    # /disk3 wins over /disk (otherwise the trailing "3" would
-    # remain in the suffix).
+    # that has a non-empty value. Sort longest-first so a mount inside
+    # another (/mnt/disk1 in /mnt) is the one that matches.
     prefixes: set[str] = set()
     for cfg in registry.configs():
         if not getattr(cfg, "enabled", True):
