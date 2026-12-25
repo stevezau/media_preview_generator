@@ -248,6 +248,11 @@ def scratch_dir() -> str:
     return node_temp_root() if is_node_mode() else tempfile.gettempdir()
 
 
+def server_log_prefix(name: str | None) -> str:
+    """``[<name>] `` in front of a log line, so multi-server installs see which server it is about; "" without one."""
+    return f"[{name}] " if name else ""
+
+
 # Ends a per-file ERROR line, so a reader of that line alone knows the job did not stop.
 JOB_CONTINUES = "The job carries on with the next file."
 

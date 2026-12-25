@@ -135,16 +135,8 @@ class _PlexSession(requests.Session):
 
 
 def _log_prefix(config: Config) -> str:
-    """Return the per-server log prefix for a Config view, or empty string.
-
-    When ``Config.server_display_name`` is set (i.e. the Config was
-    derived from a specific media_servers entry), every Plex log line prepends
-    ``[<name>] `` so multi-server installs get clear attribution. When unset
-    (setup wizard / legacy global view), returns ``""`` and the wording stays
-    backward-compatible.
-    """
-    name = getattr(config, "server_display_name", None)
-    return f"[{name}] " if name else ""
+    """The log prefix of the server a Config view was made for; "" for the setup wizard's view of no saved server."""
+    return utils.server_log_prefix(getattr(config, "server_display_name", None))
 
 
 # requests' own ConnectionError and Timeout are not Python's.
@@ -442,9 +434,7 @@ def trigger_plex_partial_scan(
     if not unresolved_paths:
         return []
 
-    # Per-server prefix for log lines below; empty when called without
-    # a name (e.g. setup wizard).
-    log_prefix = f"[{server_display_name}] " if server_display_name else ""
+    log_prefix = utils.server_log_prefix(server_display_name)
 
     if not verify_ssl:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)

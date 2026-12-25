@@ -65,6 +65,7 @@ from ..utils import (
     debug_logging_hint,
     gpu_details_hint,
     is_node_mode,
+    server_log_prefix,
     working_folder_hint,
 )
 from .ffmpeg_runner import (
@@ -3193,12 +3194,9 @@ def generate_images(
             fallback_suffix = " (libplacebo retry)"
         else:
             fallback_suffix = " (retry no-skip)" if did_retry else ""
-        # Prefix with server name (when this Config view was derived per-server)
-        # so multi-server installs see which server the preview was generated for.
-        _server_prefix = f"[{config.server_display_name}] " if getattr(config, "server_display_name", None) else ""
         logger.info(
             "{}{}: made {} thumbnails in {}s on the {}, speed {}{}",
-            _server_prefix,
+            server_log_prefix(getattr(config, "server_display_name", None)),
             video_file,
             image_count,
             seconds,
@@ -3508,6 +3506,5 @@ def generate_bif(
         with contextlib.suppress(OSError):
             os.remove(tmp_filename)
         raise
-    # Server context — destination path encodes the server but the log is silent on it.
-    _bif_server_prefix = f"[{config.server_display_name}] " if getattr(config, "server_display_name", None) else ""
-    logger.info("{}Wrote preview file {} ({} thumbnails)", _bif_server_prefix, bif_filename, len(images))
+    prefix = server_log_prefix(getattr(config, "server_display_name", None))
+    logger.info("{}Wrote preview file {} ({} thumbnails)", prefix, bif_filename, len(images))
