@@ -19,7 +19,7 @@ from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing import (
     CodecNotSupportedError,
 )
-from tests.conftest import _ms, _pi_list_or_passthrough
+from tests.conftest import _ms, _pi
 
 pytest_plugins = ("tests.helpers.dispatcher",)
 
@@ -68,7 +68,7 @@ class TestJobTracker:
     def test_record_completion_success(self):
         tracker = JobTracker(
             job_id="job-1",
-            items=_pi_list_or_passthrough([("k1", "t1", "movie"), ("k2", "t2", "movie")]),
+            items=[_pi("k1", "t1"), _pi("k2", "t2")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -87,7 +87,7 @@ class TestJobTracker:
     def test_record_completion_failure(self):
         tracker = JobTracker(
             job_id="job-1",
-            items=_pi_list_or_passthrough([("k1", "t1", "movie")]),
+            items=[_pi("k1", "t1")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -96,10 +96,10 @@ class TestJobTracker:
         assert tracker.done_event.is_set()
 
     def test_cancel_drains_queue(self):
-        items = [("k1", "t1", "movie"), ("k2", "t2", "movie"), ("k3", "t3", "movie")]
+        items = [_pi("k1", "t1"), _pi("k2", "t2"), _pi("k3", "t3")]
         tracker = JobTracker(
             job_id="job-1",
-            items=_pi_list_or_passthrough(items),
+            items=items,
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -120,7 +120,7 @@ class TestJobTracker:
         flag = threading.Event()
         tracker = JobTracker(
             job_id="job-1",
-            items=_pi_list_or_passthrough([("k1", "t1", "movie")]),
+            items=[_pi("k1", "t1")],
             config=_make_config(),
             registry=MagicMock(),
             callbacks={"cancel_check": flag.is_set},
@@ -135,7 +135,7 @@ class TestJobTracker:
     def test_is_cancelled_without_a_cancel_callback_is_true_only_once_the_tracker_is_cancelled(self):
         tracker = JobTracker(
             job_id="job-1",
-            items=_pi_list_or_passthrough([("k1", "t1", "movie")]),
+            items=[_pi("k1", "t1")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -146,7 +146,7 @@ class TestJobTracker:
     def test_get_result(self):
         tracker = JobTracker(
             job_id="job-1",
-            items=_pi_list_or_passthrough([("k1", "t1", "movie")]),
+            items=[_pi("k1", "t1")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -163,7 +163,7 @@ class TestJobTracker:
 
         tracker = JobTracker(
             job_id="job-1",
-            items=_pi_list_or_passthrough([("k1", "t1", "movie")]),
+            items=[_pi("k1", "t1")],
             config=_make_config(),
             registry=MagicMock(),
             callbacks={
@@ -192,13 +192,13 @@ class TestJobDispatcher:
         dispatcher = make_dispatcher(pool)
 
         items = [
-            ("/key/1", "Movie 1", "movie"),
-            ("/key/2", "Movie 2", "movie"),
-            ("/key/3", "Movie 3", "movie"),
+            _pi("/key/1", "Movie 1"),
+            _pi("/key/2", "Movie 2"),
+            _pi("/key/3", "Movie 3"),
         ]
         tracker = dispatcher.submit_items(
             job_id="job-1",
-            items=_pi_list_or_passthrough(items),
+            items=items,
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -218,7 +218,7 @@ class TestJobDispatcher:
 
         tracker = dispatcher.submit_items(
             job_id="job-1",
-            items=_pi_list_or_passthrough([("/key/1", "Movie 1", "movie")]),
+            items=[_pi("/key/1", "Movie 1")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -235,22 +235,22 @@ class TestJobDispatcher:
         pool = WorkerPool(gpu_workers=0, cpu_workers=3, selected_gpus=[])
         dispatcher = make_dispatcher(pool)
 
-        items_a = [("/a/1", "A1", "movie"), ("/a/2", "A2", "movie")]
+        items_a = [_pi("/a/1", "A1"), _pi("/a/2", "A2")]
         items_b = [
-            ("/b/1", "B1", "movie"),
-            ("/b/2", "B2", "movie"),
-            ("/b/3", "B3", "movie"),
+            _pi("/b/1", "B1"),
+            _pi("/b/2", "B2"),
+            _pi("/b/3", "B3"),
         ]
 
         tracker_a = dispatcher.submit_items(
             job_id="job-a",
-            items=_pi_list_or_passthrough(items_a),
+            items=items_a,
             config=_make_config(),
             registry=MagicMock(),
         )
         tracker_b = dispatcher.submit_items(
             job_id="job-b",
-            items=_pi_list_or_passthrough(items_b),
+            items=items_b,
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -287,19 +287,17 @@ class TestJobDispatcher:
 
         tracker_a = dispatcher.submit_items(
             job_id="job-a",
-            items=_pi_list_or_passthrough([("/a/1", "A1", "movie")]),
+            items=[_pi("/a/1", "A1")],
             config=_make_config(),
             registry=MagicMock(),
         )
         tracker_b = dispatcher.submit_items(
             job_id="job-b",
-            items=_pi_list_or_passthrough(
-                [
-                    ("/b/1", "B1", "movie"),
-                    ("/b/2", "B2", "movie"),
-                    ("/b/3", "B3", "movie"),
-                ]
-            ),
+            items=[
+                _pi("/b/1", "B1"),
+                _pi("/b/2", "B2"),
+                _pi("/b/3", "B3"),
+            ],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -311,7 +309,7 @@ class TestJobDispatcher:
         assert tracker_b.get_result()["completed"] == 3
 
         # All 4 items should be processed; the /a/1 canonical_path must appear.
-        # _pi() builds canonical_paths from the first tuple element via
+        # _pi() builds canonical_paths from its key via
         # f"/data/{key.strip('/').replace('/', '_')}.mkv".
         assert "/data/a_1.mkv" in call_log
         assert set(call_log) == {"/data/a_1.mkv", "/data/b_1.mkv", "/data/b_2.mkv", "/data/b_3.mkv"}
@@ -338,20 +336,18 @@ class TestJobDispatcher:
 
         tracker_a = dispatcher.submit_items(
             job_id="job-a",
-            items=_pi_list_or_passthrough(
-                [
-                    ("/a/1", "A1", "movie"),
-                    ("/a/2", "A2", "movie"),
-                    ("/a/3", "A3", "movie"),
-                ]
-            ),
+            items=[
+                _pi("/a/1", "A1"),
+                _pi("/a/2", "A2"),
+                _pi("/a/3", "A3"),
+            ],
             config=_make_config(),
             registry=MagicMock(),
             callbacks={"cancel_check": lambda: cancelled.is_set()},
         )
         tracker_b = dispatcher.submit_items(
             job_id="job-b",
-            items=_pi_list_or_passthrough([("/b/1", "B1", "movie")]),
+            items=[_pi("/b/1", "B1")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -385,14 +381,14 @@ class TestJobDispatcher:
         # Job A is paused; Job B should still run
         tracker_a = dispatcher.submit_items(
             job_id="job-a",
-            items=_pi_list_or_passthrough([("/a/1", "A1", "movie")]),
+            items=[_pi("/a/1", "A1")],
             config=_make_config(),
             registry=MagicMock(),
             callbacks={"pause_check": lambda: paused.is_set()},
         )
         tracker_b = dispatcher.submit_items(
             job_id="job-b",
-            items=_pi_list_or_passthrough([("/b/1", "B1", "movie"), ("/b/2", "B2", "movie")]),
+            items=[_pi("/b/1", "B1"), _pi("/b/2", "B2")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -434,7 +430,7 @@ class TestJobDispatcher:
         config = _make_config(cpu_threads=0, gpu_threads=1)
         tracker = dispatcher.submit_items(
             job_id="job-fb",
-            items=_pi_list_or_passthrough([("/fb/1", "Fallback Movie", "movie")]),
+            items=[_pi("/fb/1", "Fallback Movie")],
             config=config,
             registry=MagicMock(),
         )
@@ -464,14 +460,14 @@ class TestJobDispatcher:
         dispatcher = make_dispatcher(pool)
 
         items = [
-            ("/k/1", "M1", "movie"),
-            ("/k/2", "M2", "movie"),
-            ("/k/3", "M3", "movie"),
-            ("/k/4", "M4", "movie"),
+            _pi("/k/1", "M1"),
+            _pi("/k/2", "M2"),
+            _pi("/k/3", "M3"),
+            _pi("/k/4", "M4"),
         ]
         tracker = dispatcher.submit_items(
             job_id="job-mix",
-            items=_pi_list_or_passthrough(items),
+            items=items,
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -490,7 +486,7 @@ class TestJobDispatcher:
 
         t1 = dispatcher.submit_items(
             job_id="job-1",
-            items=_pi_list_or_passthrough([("/k/1", "M1", "movie")]),
+            items=[_pi("/k/1", "M1")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -499,7 +495,7 @@ class TestJobDispatcher:
 
         t2 = dispatcher.submit_items(
             job_id="job-2",
-            items=_pi_list_or_passthrough([("/k/2", "M2", "movie"), ("/k/3", "M3", "movie")]),
+            items=[_pi("/k/2", "M2"), _pi("/k/3", "M3")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -516,7 +512,7 @@ class TestJobDispatcher:
 
         tracker = dispatcher.submit_items(
             job_id="job-oc",
-            items=_pi_list_or_passthrough([("/k/1", "M1", "movie"), ("/k/2", "M2", "movie")]),
+            items=[_pi("/k/1", "M1"), _pi("/k/2", "M2")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -589,7 +585,7 @@ class TestJobDispatcher:
 
         tracker = dispatcher.submit_items(
             job_id="job-cc",
-            items=_pi_list_or_passthrough([("/cc/1", "CC1", "movie")]),
+            items=[_pi("/cc/1", "CC1")],
             config=_make_config(),
             registry=MagicMock(),
             callbacks={"cancel_check": cancel_fn},
@@ -635,7 +631,7 @@ class TestDispatchLoopOrdering:
 
         tracker = dispatcher.submit_items(
             job_id="order-test",
-            items=_pi_list_or_passthrough([("k1", "File1", "movie")]),
+            items=[_pi("k1", "File1")],
             config=_make_config(),
             registry=MagicMock(),
             callbacks={"worker_callback": capture_workers},
@@ -698,7 +694,7 @@ class TestProgressIncludesInFlightWork:
             dispatcher = make_dispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
             tracker = dispatcher.submit_items(
                 job_id="pct-test",
-                items=_pi_list_or_passthrough([("k1", "F1", "movie"), ("k2", "F2", "movie")]),
+                items=[_pi("k1", "F1"), _pi("k2", "F2")],
                 config=_make_config(),
                 registry=MagicMock(),
                 callbacks={"progress_callback": capture},
@@ -777,7 +773,7 @@ class TestEmitWorkerUpdatesStateChangeBypass:
 
         tracker = JobTracker(
             job_id="d34-job",
-            items=_pi_list_or_passthrough([("k1", "Item 1", "movie")]),
+            items=[_pi("k1", "Item 1")],
             config=_make_config(),
             registry=MagicMock(),
             callbacks={"worker_callback": callback},
@@ -955,7 +951,7 @@ class TestGetOrCreateDispatcher:
 def _recording_tracker(job_id: str, total: int, callback) -> JobTracker:
     tracker = JobTracker(
         job_id=job_id,
-        items=_pi_list_or_passthrough([(f"k{i}", f"t{i}", "movie") for i in range(total)]),
+        items=[_pi(f"k{i}", f"t{i}") for i in range(total)],
         config=_make_config(),
         registry=MagicMock(),
         callbacks={"progress_callback": callback},
@@ -1243,7 +1239,7 @@ class TestDispatchLoopWakesOnEvents:
             dispatcher._handle_cancellations = count_pass
             tracker = dispatcher.submit_items(
                 job_id="busy-job",
-                items=_pi_list_or_passthrough([("busy", "Busy", "movie")]),
+                items=[_pi("busy", "Busy")],
                 config=_make_config(cpu_threads=2),
                 registry=MagicMock(),
             )
@@ -1275,7 +1271,7 @@ class TestDispatchLoopWakesOnEvents:
 
         second = dispatcher.submit_items(
             job_id="second-job",
-            items=_pi_list_or_passthrough([("quick", "Quick", "movie")]),
+            items=[_pi("quick", "Quick")],
             config=_make_config(cpu_threads=2),
             registry=MagicMock(),
         )

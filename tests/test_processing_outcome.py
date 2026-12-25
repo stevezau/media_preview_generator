@@ -17,7 +17,7 @@ import pytest
 from media_preview_generator.jobs.worker import Worker
 from media_preview_generator.processing import ProcessingResult
 from media_preview_generator.web.jobs import JobManager, JobProgress
-from tests.conftest import _ms, _pi, _pi_list_or_passthrough  # noqa: F401
+from tests.conftest import _ms, _pi
 
 
 class TestProcessingResultEnum:
@@ -60,7 +60,7 @@ class TestWorkerOutcomeCounts:
         worker = Worker(0, "CPU")
         config = MagicMock()
         registry = MagicMock()
-        worker.assign_task(_pi("test_key", title="Test", media_type="movie"), config, registry)
+        worker.assign_task(_pi("test_key", title="Test"), config, registry)
         worker.current_thread.join(timeout=2)
 
         assert worker.outcome_counts["generated"] == 1
@@ -74,7 +74,7 @@ class TestWorkerOutcomeCounts:
         worker = Worker(0, "CPU")
         config = MagicMock()
         registry = MagicMock()
-        worker.assign_task(_pi("test_key", title="Test", media_type="movie"), config, registry)
+        worker.assign_task(_pi("test_key", title="Test"), config, registry)
         worker.current_thread.join(timeout=2)
 
         assert worker.outcome_counts["skipped_bif_exists"] == 1
@@ -88,7 +88,7 @@ class TestWorkerOutcomeCounts:
         worker = Worker(0, "CPU")
         config = MagicMock()
         registry = MagicMock()
-        worker.assign_task(_pi("test_key", title="Test", media_type="movie"), config, registry)
+        worker.assign_task(_pi("test_key", title="Test"), config, registry)
         worker.current_thread.join(timeout=2)
 
         assert worker.outcome_counts["failed"] == 1
@@ -105,7 +105,7 @@ class TestWorkerOutcomeCounts:
         worker = Worker(0, "CPU")
         config = MagicMock()
         registry = MagicMock()
-        worker.assign_task(_pi("k", title="T", media_type="movie"), config, registry)
+        worker.assign_task(_pi("k", title="T"), config, registry)
         worker.current_thread.join(timeout=2)
 
         assert worker.outcome_counts["skipped_not_indexed"] == 1
@@ -127,7 +127,7 @@ class TestWorkerOutcomeCounts:
         set_file_result_callback(lambda *args: rows.append(args))
         try:
             worker = Worker(0, "CPU")
-            worker.assign_task(_pi("k", title="T", media_type="episode"), MagicMock(), MagicMock())
+            worker.assign_task(_pi("k", title="T"), MagicMock(), MagicMock())
             worker.current_thread.join(timeout=2)
         finally:
             set_file_result_callback(None)
@@ -153,7 +153,7 @@ class TestWorkerOutcomeCounts:
         set_file_result_callback(lambda *args: rows.append(args))
         try:
             worker = Worker(0, "CPU")
-            worker.assign_task(_pi("k", title="T", media_type="episode"), MagicMock(), MagicMock())
+            worker.assign_task(_pi("k", title="T"), MagicMock(), MagicMock())
             worker.current_thread.join(timeout=2)
         finally:
             set_file_result_callback(None)

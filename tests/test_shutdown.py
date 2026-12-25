@@ -38,7 +38,7 @@ def _run_preview_worker(process_side_effect) -> Worker:
     with patch(
         "media_preview_generator.processing.multi_server.process_canonical_path", side_effect=process_side_effect
     ):
-        worker.assign_task(_pi("/m/a.mkv", title="A", media_type="movie"), MagicMock(), MagicMock(), job_id=JOB_ID)
+        worker.assign_task(_pi("/m/a.mkv", title="A"), MagicMock(), MagicMock(), job_id=JOB_ID)
         worker.current_thread.join(timeout=5)
     return worker
 

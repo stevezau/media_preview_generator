@@ -23,7 +23,7 @@ from media_preview_generator.processing.multi_server import (
     MultiServerResult,
     MultiServerStatus,
 )
-from tests.conftest import _ms, _pi_list_or_passthrough
+from tests.conftest import _ms, _pi
 
 pytest_plugins = ("tests.helpers.dispatcher",)
 
@@ -58,7 +58,7 @@ def test_fresh_item_recorded_without_processing_worker(make_dispatcher):
     with patch(PCP, side_effect=pcp):
         tracker = dispatcher.submit_items(
             job_id="j-fresh",
-            items=_pi_list_or_passthrough([("k1", "Fresh", "movie")]),
+            items=[_pi("k1", "Fresh")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -83,7 +83,7 @@ def test_needs_generation_item_reaches_processing_worker(make_dispatcher):
     with patch(PCP, side_effect=pcp):
         tracker = dispatcher.submit_items(
             job_id="j-gen",
-            items=_pi_list_or_passthrough([("k1", "New", "movie")]),
+            items=[_pi("k1", "New")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -104,9 +104,7 @@ def test_mixed_skip_and_generate_accounting_matches_item_count(make_dispatcher):
             return _ms("skipped", canonical_path=path) if "skip" in path else _needs_gen(path)
         return _ms("generated", canonical_path=path)
 
-    items = _pi_list_or_passthrough(
-        [(f"skip{i}", f"Skip {i}", "movie") for i in range(3)] + [(f"gen{i}", f"Gen {i}", "movie") for i in range(2)]
-    )
+    items = [_pi(f"skip{i}", f"Skip {i}") for i in range(3)] + [_pi(f"gen{i}", f"Gen {i}") for i in range(2)]
     with patch(PCP, side_effect=pcp):
         tracker = dispatcher.submit_items(
             job_id="j-mixed",
@@ -147,7 +145,7 @@ def test_processing_cap_holds_under_high_check_concurrency(make_dispatcher):
                 active -= 1
         return _ms("generated", canonical_path=kwargs["canonical_path"])
 
-    items = _pi_list_or_passthrough([(f"k{i}", f"F{i}", "movie") for i in range(20)])
+    items = [_pi(f"k{i}", f"F{i}") for i in range(20)]
     with patch(PCP, side_effect=pcp):
         tracker = dispatcher.submit_items(
             job_id="j-cap",
@@ -185,7 +183,7 @@ def test_checked_item_gone_from_disk_is_a_finished_skip_with_its_reason(make_dis
         with patch(PCP, side_effect=pcp):
             tracker = dispatcher.submit_items(
                 job_id="j-gone",
-                items=_pi_list_or_passthrough([("k1", "Slow Horses S06E02", "episode")]),
+                items=[_pi("k1", "Slow Horses S06E02")],
                 config=_make_config(),
                 registry=MagicMock(),
             )
@@ -227,7 +225,7 @@ def test_check_forwards_resolved_pin_to_process_canonical_path(make_dispatcher):
     ):
         tracker = dispatcher.submit_items(
             job_id="j-pin",
-            items=_pi_list_or_passthrough([("k1", "F", "movie")]),
+            items=[_pi("k1", "F")],
             config=_make_config(),
             registry=MagicMock(),
         )
@@ -254,7 +252,7 @@ def test_cancel_during_checking_completes_cleanly(make_dispatcher):
             return _ms("skipped", canonical_path=kwargs["canonical_path"])
         return _ms("generated", canonical_path=kwargs["canonical_path"])
 
-    items = _pi_list_or_passthrough([(f"k{i}", f"F{i}", "movie") for i in range(50)])
+    items = [_pi(f"k{i}", f"F{i}") for i in range(50)]
     with patch(PCP, side_effect=pcp):
         tracker = dispatcher.submit_items(
             job_id="j-cancel",
@@ -314,7 +312,7 @@ def test_frame_sources_aggregated_per_server(make_dispatcher):
     with patch(PCP, side_effect=pcp):
         tracker = dispatcher.submit_items(
             job_id="j-reuse",
-            items=_pi_list_or_passthrough([("k1", "Movie", "movie")]),
+            items=[_pi("k1", "Movie")],
             config=_make_config(),
             registry=MagicMock(),
         )
