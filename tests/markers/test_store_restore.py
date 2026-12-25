@@ -150,21 +150,22 @@ class TestBackupDatabase:
         assert not os.path.exists(dest + ".partial")
 
 
-def _store_with_file(config_dir, path: str) -> None:
-    store = get_marker_store(str(config_dir))
+def _store_with_file(monkeypatch, config_dir, path: str) -> None:
+    monkeypatch.setenv("CONFIG_DIR", str(config_dir))
+    store = get_marker_store()
     store.upsert_file(FileIdentity(path, 1, 1), duration_ms=1_000, season_key=None, is_movie=True)
     reset_marker_store()
 
 
-def test_get_marker_store_puts_the_restore_in_before_it_opens(tmp_path):
+def test_get_marker_store_puts_the_restore_in_before_it_opens(tmp_path, monkeypatch):
     live = str(tmp_path / "markers.db")
     reset_marker_store()
     try:
-        _store_with_file(tmp_path / "backup", "/m/restored.mkv")
-        _store_with_file(tmp_path, "/m/live.mkv")
+        _store_with_file(monkeypatch, tmp_path / "backup", "/m/restored.mkv")
+        _store_with_file(monkeypatch, tmp_path, "/m/live.mkv")
         os.replace(tmp_path / "backup" / "markers.db", live + RESTORE_PENDING_SUFFIX)
 
-        opened = get_marker_store(str(tmp_path))
+        opened = get_marker_store()
         opened.upsert_file(FileIdentity("/m/new.mkv", 1, 1), duration_ms=1_000, season_key=None, is_movie=True)
 
         # Read the file on disk: a store opened before the swap keeps writing to the replaced database.

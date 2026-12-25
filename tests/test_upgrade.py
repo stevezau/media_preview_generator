@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _USER_FACING_NOTES
+from tests.markers.store_seeds import lock_marker
 
 _ONE_GPU = [("nvidia", "/dev/nvidia0", {"name": "RTX 4090"})]
 
@@ -3752,7 +3753,7 @@ class TestMigrateToV25:
             store.replace_evidence(rec.id, source, [], version=version)
             if locked:
                 mtype = MarkerType.CREDITS if source.value == "credits_text" else MarkerType.INTRO
-                store.lock_marker(rec.id, (Marker(mtype, 1_290_000, 1_500_000, (source.value,), locked=True),))
+                lock_marker(store, rec.id, (Marker(mtype, 1_290_000, 1_500_000, (source.value,), locked=True),))
         store.close()
 
     def test_existing_install_gets_current_versions_and_no_offers(self, settings_manager):

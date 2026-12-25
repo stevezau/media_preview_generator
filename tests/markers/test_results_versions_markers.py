@@ -16,6 +16,7 @@ from media_preview_generator.servers.base import ServerType
 from tests.markers.conftest import api_headers as _api_headers
 from tests.markers.fakes import editor_server, ready_publisher
 from tests.markers.pipeline_helpers import DUR, _ctx, _registry, _run
+from tests.markers.store_seeds import lock_marker
 
 T = MarkerType
 STEP = 1_000
@@ -115,7 +116,7 @@ def test_rolled_back_newer_answer_counts_as_current(store, episode):
 
 def test_locked_type_is_not_redone(store, episode):
     rec = _stored(store, episode, CURRENT - 1)
-    store.lock_marker(rec.id, (Marker(T.CREDITS, 1_290_000, DUR, ("credits_text",), locked=True),))
+    lock_marker(store, rec.id, (Marker(T.CREDITS, 1_290_000, DUR, ("credits_text",), locked=True),))
 
     assert _pending(_ctx_for(store, episode, redo_older=True), rec) is False
     assert versions.count_files_with_older_answers(store.db_path) == 0

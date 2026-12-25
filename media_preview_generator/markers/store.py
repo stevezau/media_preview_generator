@@ -48,7 +48,7 @@ from .models import (
     ordered_spans,
     spans_problem,
 )
-from .outcomes import VERSIONS_WAITING, is_kept_own
+from .outcomes import is_kept_own
 
 SCHEMA_VERSION = 4
 # The lookup key of the version row that marks a file whose stored length was measured again.
@@ -203,17 +203,14 @@ _SCHEMA = (
         decided_by TEXT NOT NULL DEFAULT '[]',
         told_by_others INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (file_id, type))""",
-    # markers_hash and verified_at are no longer written (always NULL); the columns stay until a schema bump.
     """CREATE TABLE IF NOT EXISTS publish_state (
         file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
         server_id TEXT NOT NULL,
         item_id TEXT,
-        markers_hash TEXT,
         markers_json TEXT NOT NULL DEFAULT '[]',
         status TEXT NOT NULL,
         message TEXT NOT NULL DEFAULT '',
         updated_at TEXT NOT NULL,
-        verified_at TEXT,
         PRIMARY KEY (file_id, server_id))""",
     "CREATE INDEX IF NOT EXISTS idx_publish_state_item ON publish_state(server_id, item_id)",
     # What this app last left on a server item, whichever file published it: Plex serves one marker set per item
@@ -1215,12 +1212,11 @@ class MarkerStore:
     ) -> FileRecord:
         """Insert or refresh a file; a size/mtime change invalidates derived data (locked markers survive).
 
-        A changed identity clears evidence (and its versions), fingerprints, decisions, the server kind, season pairs
-        and end-picture checks, detector runs and failures, the season intro-chapter limit, the frame rate, Check
-        servers' re-read counts and every server's ``publish_basis``, so the next run offers the markers to every server
-        again even when an in-place replacement (e.g. a Tdarr transcode) lands on identical times: the Jellyfin plugin
-        serves nothing for a file whose size changed until it is sent again, and its publisher sends it when the
-        stored size differs. ``publish_state`` keeps ``markers_json``/``status`` so that publish still knows what to
+        A changed identity clears the file's rows in ``_PER_FILE_ANSWER_TABLES`` and ``_PAIR_TABLES``, its unlocked
+        markers and its unsent TheIntroDB shares, and every server's ``publish_basis``, so the next run offers the
+        markers to every server again even when an in-place replacement (e.g. a Tdarr transcode) lands on identical
+        times: the Jellyfin plugin serves nothing for a file whose size changed until it is sent again, and its
+        publisher sends it when the stored size differs. ``publish_state`` keeps ``markers_json``/``status`` so that publish still knows what to
         replace. ``duration_ms=None`` on a changed identity stores NULL, since the old duration can no longer be
         trusted; on an unchanged identity it keeps the previous value. Either way the file is on disk again, so a
         ``missing_since`` mark is cleared. ``original_title`` is stored when given and never erased by None (a source
@@ -1532,15 +1528,6 @@ class MarkerStore:
             for mtype, spans, decided_by in sorted(judged, key=lambda j: j[0])
         ]
 
-    def files_in_season(self, season_key: str) -> list[FileRecord]:
-        """All known files of a season folder that aren't missing from disk, sorted by path."""
-        with self._reading() as conn:
-            rows = conn.execute(
-                "SELECT * FROM files WHERE season_key=? AND missing_since IS NULL ORDER BY canonical_path",
-                (season_key,),
-            ).fetchall()
-        return [self._file(r) for r in rows]
-
     @read_memoised
     def season_intro_answers(self, season_key: str) -> list[tuple[str, int, list[Candidate]]]:
         """The intro answers of a season's files, read at once.
@@ -1597,64 +1584,6 @@ class MarkerStore:
             )
             for r in rows
         ]
-
-    def files_waiting_for_other_versions(self, detector: str | None = None, version: int = 0) -> list[str]:
-        """Canonical paths of the files whose last publish to a server waits for its item's other versions to agree
-        (``outcomes.VERSIONS_WAITING``), sorted; files missing from disk are left out.
-
-        Args:
-            detector: The name a re-run of them is recorded under (``record_version_reruns``); None lists them all.
-            version: With ``detector``, files already taken for it at this version are left out.
-
-        Returns:
-            The paths.
-        """
-        with self._reading() as conn:
-            rows = conn.execute(
-                "SELECT DISTINCT f.canonical_path FROM publish_state p JOIN files f ON f.id = p.file_id "
-                "LEFT JOIN version_reruns r ON r.file_id = f.id AND r.detector = ? "
-                "WHERE p.status='waiting' AND substr(p.message, 1, ?) = ? AND f.missing_since IS NULL "
-                "AND (r.version IS NULL OR r.version < ?) ORDER BY f.canonical_path",
-                (detector, len(VERSIONS_WAITING), VERSIONS_WAITING, version),
-            ).fetchall()
-        return [r["canonical_path"] for r in rows]
-
-    def files_with_season_audio_intro(self) -> list[str]:
-        """Canonical paths of the files whose intro marker was decided with a season audio answer (or the
-        previous-season hint) and isn't locked, sorted; files missing from disk are left out."""
-        with self._reading() as conn:
-            rows = conn.execute(
-                "SELECT f.canonical_path FROM markers m JOIN files f ON f.id = m.file_id "
-                "WHERE m.type=? AND m.locked=0 AND f.missing_since IS NULL AND EXISTS "
-                "(SELECT 1 FROM json_each(m.decided_by) WHERE json_each.value IN (?, ?)) ORDER BY f.canonical_path",
-                (MarkerType.INTRO.value, Source.SEASON_AUDIO.value, Source.SEASON_AUDIO_PREVIOUS.value),
-            ).fetchall()
-        return [r["canonical_path"] for r in rows]
-
-    def files_decided_by_online_and_server_markers(self) -> list[str]:
-        """Canonical paths of the files with an unlocked intro or credits decided by an IntroDB or TheIntroDB answer
-        together with a server's own marker, and by no source that reads the file (chapters, season audio, credit
-        text), sorted; files missing from disk are left out."""
-        with self._reading() as conn:
-            rows = conn.execute(
-                "SELECT DISTINCT f.canonical_path FROM markers m JOIN files f ON f.id = m.file_id "
-                "WHERE m.type IN (?, ?) AND m.locked=0 AND f.missing_since IS NULL "
-                "AND EXISTS (SELECT 1 FROM json_each(m.decided_by) WHERE json_each.value = ?) "
-                "AND EXISTS (SELECT 1 FROM json_each(m.decided_by) WHERE json_each.value IN (?, ?)) "
-                "AND NOT EXISTS (SELECT 1 FROM json_each(m.decided_by) WHERE json_each.value IN (?, ?, ?)) "
-                "ORDER BY f.canonical_path",
-                (
-                    MarkerType.INTRO.value,
-                    MarkerType.CREDITS.value,
-                    Source.SERVER_MARKERS.value,
-                    Source.INTRODB.value,
-                    Source.THEINTRODB.value,
-                    Source.CHAPTERS.value,
-                    Source.SEASON_AUDIO.value,
-                    Source.CREDITS_TEXT.value,
-                ),
-            ).fetchall()
-        return [r["canonical_path"] for r in rows]
 
     def record_version_reruns(self, entries: Iterable[tuple[str, str, int]]) -> None:
         """Record that files were taken to be read again: ``(canonical_path, detector, version)`` each. A path
@@ -1885,11 +1814,6 @@ class MarkerStore:
         it never was (a changed file starts unmarked)."""
         return self.evidence_version(file_id, Source.CHAPTERS, DURATION_REMEASURED)
 
-    def duration_remeasured(self, file_id: int) -> bool:
-        """Whether a stored length was measured again, under the current rule, for the file as it is."""
-        stamp = self.duration_remeasure_stamp(file_id)
-        return stamp is not None and stamp >= DURATION_REMEASURE_VERSION
-
     def forget_length_answers(self, file_id: int) -> None:
         """Drop the credit text answer and what it was based on, for a file whose stored length just changed: it was
         read against the old length (a cut-short file's end, a credits start), so it is read again, and the next
@@ -2041,24 +1965,6 @@ class MarkerStore:
     def get_locked(self, file_id: int) -> dict[MarkerType, tuple[Marker, ...]]:
         """User-locked markers for a file, each type's spans in start order."""
         return self._markers(file_id, locked_only=True)
-
-    def lock_marker(self, file_id: int, markers: tuple[Marker, ...]) -> None:
-        """Lock a type's whole answer; detection never replaces it.
-
-        The low-level primitive: it writes the ``markers`` rows only (every span must be of one type). The Inspector editor calls
-        :meth:`save_user_markers`, which also records the decision so the file doesn't keep its old answer
-        until the next run.
-
-        Raises:
-            ValueError: ``markers`` is empty or fails :func:`spans_problem`.
-        """
-        if not markers:
-            raise ValueError("Couldn't lock the markers: no spans given")
-        if problem := spans_problem(markers[0].type, markers):
-            raise ValueError(f"Couldn't lock the markers: {problem}")
-        now = self._now()
-        with self._tx() as conn:
-            self._write_lock(conn, file_id, markers, now)
 
     @staticmethod
     def _write_lock(conn: sqlite3.Connection, file_id: int, markers: Sequence[Marker], now: str) -> None:
@@ -2638,14 +2544,6 @@ class MarkerStore:
                 "SELECT signature FROM detector_runs WHERE file_id=? AND source=?", (file_id, source.value)
             ).fetchone()
         return r["signature"] if r else None
-
-    def set_detector_run(self, file_id: int, source: Source, signature: str) -> None:
-        """Record what a local detector's answer for a file was based on."""
-        with self._tx() as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO detector_runs (file_id, source, signature, run_at) VALUES (?,?,?,?)",
-                (file_id, source.value, signature, self._now()),
-            )
 
     @read_memoised
     def get_detector_failure(self, file_id: int, source: Source) -> str | None:
@@ -3801,10 +3699,6 @@ class MarkerStore:
                 return None
         return until
 
-    def _count(self, table: str) -> int:
-        with self._reading() as conn:
-            return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
-
     @staticmethod
     def markers_hash(markers: Iterable[Marker]) -> str:
         """Stable hash of what a server should show (type + times only)."""
@@ -3891,7 +3785,7 @@ _store: MarkerStore | None = None
 _store_lock = threading.Lock()
 
 
-def get_marker_store(config_dir: str | None = None) -> MarkerStore:
+def get_marker_store() -> MarkerStore:
     """Process-wide store at ``<CONFIG_DIR>/markers.db``.
 
     Raises:
@@ -3900,7 +3794,7 @@ def get_marker_store(config_dir: str | None = None) -> MarkerStore:
     global _store
     with _store_lock:
         if _store is None:
-            base = config_dir or os.environ.get("CONFIG_DIR", "/config")
+            base = os.environ.get("CONFIG_DIR", "/config")
             db_path = os.path.join(base, "markers.db")
             apply_pending_restore(db_path)
             try:

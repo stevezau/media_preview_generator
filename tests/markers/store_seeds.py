@@ -1,0 +1,35 @@
+"""Put a markers store into a state no single app call writes, for tests that start from it."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from media_preview_generator.markers.models import Marker, Source
+from media_preview_generator.markers.store import DURATION_REMEASURE_VERSION, MarkerStore
+
+
+def lock_marker(store: MarkerStore, file_id: int, markers: tuple[Marker, ...]) -> None:
+    """Lock a type's spans without recording a decision (the editor's ``save_user_markers`` records one too)."""
+    with store._tx() as conn:
+        store._write_lock(conn, file_id, markers, datetime.now(UTC).isoformat())
+
+
+def set_detector_run(store: MarkerStore, file_id: int, source: Source, signature: str) -> None:
+    """Record what a local detector's answer was based on, leaving the answer itself as it is."""
+    with store._tx() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO detector_runs (file_id, source, signature, run_at) VALUES (?,?,?,?)",
+            (file_id, source.value, signature, datetime.now(UTC).isoformat()),
+        )
+
+
+def duration_remeasured(store: MarkerStore, file_id: int) -> bool:
+    """Whether a stored length was measured again, under the current rule, for the file as it is."""
+    stamp = store.duration_remeasure_stamp(file_id)
+    return stamp is not None and stamp >= DURATION_REMEASURE_VERSION
+
+
+def count_rows(store: MarkerStore, table: str) -> int:
+    """How many rows a markers.db table holds."""
+    with store._reading() as conn:
+        return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])

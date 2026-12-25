@@ -85,6 +85,7 @@ from tests.markers.pipeline_helpers import (
     _run,
     _state,
 )
+from tests.markers.store_seeds import duration_remeasured, lock_marker, set_detector_run
 from tests.markers.test_external_ids import EXTRA_SUFFIXES, EXTRAS_FOLDERS
 
 # Fixtures live in pipeline_helpers; a name bound here is what pytest finds (an import reads as redefined).
@@ -1349,7 +1350,7 @@ class TestEvidenceAndDecisions:
             FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
         )
         locked = Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True)
-        store.lock_marker(rec.id, (locked,))
+        lock_marker(store, rec.id, (locked,))
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
         out, _ = _run(
             _ctx(store, reg, clients=clients, settings_raw={**INTRO_ONLY, **old_setting}),
@@ -1367,7 +1368,7 @@ class TestEvidenceAndDecisions:
         ctx = _ctx(store, reg)
         _run(ctx, media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
         locked = Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True)
-        store.lock_marker(store.get_file(media).id, (locked,))
+        lock_marker(store, store.get_file(media).id, (locked,))
         out, _ = _run(ctx, media, {"plex-1": plex})
         assert plex.write.call_args.args[1] == [locked, CREDITS_CH]
         os.utime(media, ns=(4, 4))
@@ -3715,7 +3716,7 @@ class TestPublishFanOut:
         rec = store.upsert_file(
             FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
         )
-        store.lock_marker(rec.id, (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),))
+        lock_marker(store, rec.id, (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),))
         ctx = _ctx(store, reg, settings_raw=raw)
         out, _ = _run(ctx, media, {"plex-1": plex})
         assert plex.write.call_args.args[1] == [Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True)]
@@ -5970,8 +5971,10 @@ class TestRealPlexPublisher:
         assert run()["status"] == ServerStatus.UP_TO_DATE.value
 
         if release == "locked":
-            store.lock_marker(
-                store.get_file(media).id, (Marker(T.INTRO, INTRO_CH.start_ms, INTRO_CH.end_ms, ("user",), locked=True),)
+            lock_marker(
+                store,
+                store.get_file(media).id,
+                (Marker(T.INTRO, INTRO_CH.start_ms, INTRO_CH.end_ms, ("user",), locked=True),),
             )
         else:
             cfg.markers["plex"]["on_plex_redetect"] = "restore"
@@ -5991,7 +5994,7 @@ def test_markers_for_path(store, media):
     reg = _registry(media, ServerType.PLEX)
     _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
     assert pipeline.markers_for_path(store, media) == {}  # decided: nothing to show
-    store.lock_marker(rec.id, (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),))
+    lock_marker(store, rec.id, (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),))
     assert pipeline.markers_for_path(store, media) == {
         T.INTRO: (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),)
     }
@@ -6561,7 +6564,7 @@ class TestLongStoredDuration:
 
         out, _ = run(probe_effect=probe_then_stop, cancel_check=stop.is_set)
         assert out.outcome_key == FileOutcome.FAILED.value
-        assert not store.duration_remeasured(store.get_file(media).id)
+        assert not duration_remeasured(store, store.get_file(media).id)
         assert store.get_file(media).duration_ms == 4_297_767_936
 
         _, again = run(probe=_probe(duration=DUR))
@@ -6586,7 +6589,7 @@ class TestLongStoredDuration:
         unchecked = dataclasses.replace(_probe(duration=4_297_767_936), end_read_unanswered=True)
 
         run(probe=unchecked)
-        assert not store.duration_remeasured(store.get_file(media).id)
+        assert not duration_remeasured(store, store.get_file(media).id)
         _, again = run(probe=_probe(duration=DUR))
 
         assert again.call_count == 1
@@ -6650,9 +6653,9 @@ class TestLongStoredDuration:
         rec = store.get_file(media)
         credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
         store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
-        store.set_detector_run(rec.id, Source.CREDITS_TEXT, "look-back")
+        set_detector_run(store, rec.id, Source.CREDITS_TEXT, "look-back")
         stamp_v1(store, rec.id)
-        assert not store.duration_remeasured(rec.id)
+        assert not duration_remeasured(store, rec.id)
 
         _, again = run(probe=_probe(duration=7_497_792))
         _, third = run(probe=_probe(duration=7_497_792))
@@ -6660,7 +6663,7 @@ class TestLongStoredDuration:
         assert (again.call_count, third.call_count) == (1, 0)
         fixed = store.get_file(media)
         assert fixed.duration_ms == 7_497_792
-        assert store.duration_remeasured(fixed.id)
+        assert duration_remeasured(store, fixed.id)
         assert not [r for r in store.evidence_rows(fixed.id) if r.source is Source.CREDITS_TEXT]
         assert store.evidence_version(fixed.id, Source.CREDITS_TEXT) is None
         assert store.get_detector_run(fixed.id, Source.CREDITS_TEXT) is None
@@ -6703,7 +6706,7 @@ class TestLongStoredDuration:
         run(probe=_probe(duration=DUR))
 
         assert [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
-        assert store.duration_remeasured(rec.id)
+        assert duration_remeasured(store, rec.id)
 
     def test_a_stop_after_the_answer_is_forgotten_and_before_the_length_is_stored_still_repairs(self, store, media):
         run = self._runs(store, media)
@@ -6719,13 +6722,13 @@ class TestLongStoredDuration:
             run(probe=_probe(duration=7_497_792))
         assert not [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
         assert store.get_file(media).duration_ms == 3_070_859
-        assert not store.duration_remeasured(rec.id)
+        assert not duration_remeasured(store, rec.id)
 
         _, again = run(probe=_probe(duration=7_497_792))
 
         assert again.call_count == 1
         assert store.get_file(media).duration_ms == 7_497_792
-        assert store.duration_remeasured(rec.id)
+        assert duration_remeasured(store, rec.id)
 
     def test_a_file_probed_while_the_old_rule_ran_is_repaired_once(self, store, media):
         run = self._runs(store, media)
@@ -6758,7 +6761,7 @@ class TestLongStoredDuration:
     def test_a_file_probed_by_the_current_rule_is_not_probed_again(self, store, media):
         run = self._runs(store, media)
         run(probe=_probe(duration=DUR))
-        assert store.duration_remeasured(store.get_file(media).id)
+        assert duration_remeasured(store, store.get_file(media).id)
 
         _, again = run(probe=_probe(duration=1))
 

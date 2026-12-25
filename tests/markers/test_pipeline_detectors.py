@@ -37,6 +37,7 @@ from tests.markers.pipeline_helpers import (
     _registry,
     _run,
 )
+from tests.markers.store_seeds import lock_marker
 
 # pipeline_helpers fixtures, shared by name (an import of them reads as unused to the linter).
 media = pipeline_helpers.media
@@ -301,7 +302,7 @@ class TestStoredAnswers:
         detector = MagicMock(return_value=[AUDIO_INTRO])
         ctx = _ctx(store, reg, detectors=(_spec(detector, due=lambda _r, _c: True),), settings_raw=INTRO_ONLY)
         _run(ctx, media, _pubs(), stage="process")
-        store.lock_marker(store.get_file(media).id, (Marker(T.INTRO, 126_000, 158_000, ("season_audio",)),))
+        lock_marker(store, store.get_file(media).id, (Marker(T.INTRO, 126_000, 158_000, ("season_audio",)),))
         out, _ = _run(ctx, media, _pubs())
         assert out is not None and detector.call_count == 1
 

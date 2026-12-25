@@ -29,6 +29,7 @@ from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher, server_config
 from tests.markers.pipeline_helpers import DUR, EPISODE_LIMITS, _clients, _ctx, _media_root, _registry, _run
+from tests.markers.store_seeds import lock_marker
 
 # pipeline_helpers fixtures, shared by name (an import of them reads as unused to the linter).
 media = pipeline_helpers.media
@@ -1044,7 +1045,7 @@ class TestReadAsBefore:
         reg = _plex(movie, setting)
         rec = _known_file(store, movie)
         locked = Marker(T.CREDITS, 1_250_000, DUR, ("user",), locked=True)
-        store.lock_marker(rec.id, (locked,))
+        lock_marker(store, rec.id, (locked,))
         detectors = _Detectors()
         plex = ready_publisher()
 

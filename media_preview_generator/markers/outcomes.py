@@ -92,10 +92,6 @@ RETRY_REASON_CODES = frozenset({NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FILE_BUSY})
 PLEX_DB_BUSY = "plex_db_busy"
 
 
-# Start of the waiting rows written when a Plex item still waited for every version to agree on a type. No longer
-# produced; ``MarkerStore.files_waiting_for_other_versions`` finds those rows by it.
-VERSIONS_WAITING = "Waiting for this item's other versions to agree on"
-
 # Skipped-file message for trailers and other extras (``external_ids.is_extra``).
 EXTRAS_NOT_CHECKED = "Extras aren't checked for markers"
 

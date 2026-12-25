@@ -109,12 +109,13 @@ def test_a_newer_database_without_a_copy_names_none(tmp_path):
     assert ".bak" not in str(refused.value)
 
 
-def test_a_damaged_database_says_to_put_a_backup_back(tmp_path, singleton):
+def test_a_damaged_database_says_to_put_a_backup_back(tmp_path, singleton, monkeypatch):
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     (tmp_path / "markers.db").write_bytes(b"this is not a database, whatever its name says" * 100)
     _database(str(tmp_path / f"markers.db.pre-v{store_mod.SCHEMA_VERSION}.bak"), schema=store_mod.SCHEMA_VERSION - 1)
 
     with pytest.raises(store_mod.MarkerStoreUnavailable, match="damaged") as refused:
-        get_marker_store(str(tmp_path))
+        get_marker_store()
 
     assert f"markers.db.pre-v{store_mod.SCHEMA_VERSION}.bak" in str(refused.value)
 
@@ -124,6 +125,7 @@ def test_a_locked_database_is_not_reported_as_damaged(tmp_path, monkeypatch, sin
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(store_mod, "MarkerStore", locked)
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
 
     with pytest.raises(sqlite3.OperationalError, match="locked"):
-        get_marker_store(str(tmp_path))
+        get_marker_store()

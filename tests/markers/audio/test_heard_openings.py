@@ -53,6 +53,7 @@ from tests.markers.audio.season_helpers import (
 )
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _clients, _run
+from tests.markers.store_seeds import set_detector_run
 
 
 @pytest.fixture
@@ -1444,7 +1445,7 @@ class TestListeningWhereListed:
         season_.detect()
         rec = season_.store.get_file(season_.paths[0])
         stored = season_.store.get_detector_run(rec.id, Source.SEASON_AUDIO)
-        season_.store.set_detector_run(rec.id, Source.SEASON_AUDIO, stored.replace("~", ""))
+        set_detector_run(season_.store, rec.id, Source.SEASON_AUDIO, stored.replace("~", ""))
         season_.lists(1, at_s=(603.0, 690.0))
         assert season_.due(**context) is due
 
@@ -1453,7 +1454,7 @@ class TestListeningWhereListed:
         season_.detect()
         rec = season_.store.get_file(season_.paths[0])
         stored = season_.store.get_detector_run(rec.id, Source.SEASON_AUDIO)
-        season_.store.set_detector_run(rec.id, Source.SEASON_AUDIO, stored.replace("~", ""))
+        set_detector_run(season_.store, rec.id, Source.SEASON_AUDIO, stored.replace("~", ""))
         season_.lists(1, at_s=(603.0, 690.0))
         assert season_.due() is True
 
