@@ -1066,7 +1066,7 @@ source's ⓘ says what it is and when it's used.
 
 | Source | Notes |
 |---|---|
-| Chapters inside the file | Free, and exact when present. On a TV episode (a file whose name has a season and an episode number) a chapter named `Ending` counts as credits. On a movie it doesn't, because it is usually the last scene. `End` alone never counts. An intro chapter counts as much longer than the rest of the season's when it is more than twice their median and more than 30 seconds longer than it, and at least 2 other episodes have one. It doesn't decide alone: another source that isn't a server's own marker has to agree. |
+| Chapters inside the file | Free, and exact when present. On a TV episode (a file whose name has a season and an episode number) a chapter named `Ending` counts as credits. On a movie it doesn't, because it is usually the last scene. `End` alone never counts. An intro chapter counts as much longer than the rest of the season's when it is more than twice their median and more than 30 seconds longer than it, and at least 2 other episodes have one. It doesn't decide alone: another source that isn't a server's own marker has to agree. When none does, the other sources decide without the chapter where they can. |
 | TheIntroDB | Optional **API key** (masked once saved). Works without a key. Your own free key raises the daily limit. Off by default. See below. |
 | IntroDB.app | No key needed. TV only. |
 | SkipDB | Free. Counts only an answer matched to your file's own length, and only once another source agrees with it. |
@@ -1093,7 +1093,9 @@ How a file is decided:
   - the name isn't on screen in either place, at least three other episodes play the same sound, it starts 30 seconds or
     more into the file, and the listing doesn't overlap it;
   - one of your servers has its own intro marker that ends within 5 seconds of it, at least three other episodes play
-    the same sound, it starts 30 seconds or more into the file, and the listing doesn't overlap it.
+    the same sound, it starts 30 seconds or more into the file, and the listing doesn't overlap it;
+  - one of your servers has its own intro marker that ends within 5 seconds of it, and a single online database answers,
+    with times that overlap it.
 
   An opening under 20 seconds at the very start of the file doesn't count here, and neither does one that a chapter or a
   server's own marker contradicts.
@@ -1205,13 +1207,15 @@ These rules cover what the table and the list above leave open.
   text settles it, only what they have in common is used. An intro is the part they share, if it is at least 20 seconds
   long. Credits start at the latest start any of them gives. When one of your servers has its own marker for that type,
   nothing is written and the server keeps its marker.
-- When season audio replaces an intro chapter, a recap from the file's own chapters that overlaps the new intro by more than
-  5 seconds is left out, even one already on your servers. If you locked the recap, or only some of the answers that
-  contradict the chapter agree with season audio, the recap stays and the intro is left out instead.
+- An intro and a recap that overlap by more than 5 seconds are both left out. A recap from the file's own chapters is left
+  out alone, even when your servers already have it, if season audio and a second independent source have the intro. A
+  recap you locked always stays. A 10 to 20 second opening never takes a recap's place.
 - When a credits chapter is off the credit roll, the skip starts at the first credit text and still ends where the chapter
   ends.
 - When sources agree on an intro, it starts at the latest start that two of them give within 5 seconds of each other
   (IntroDB and TheIntroDB count as two here). If no two do, it starts at the latest start any of them gives.
+- When that would leave under 20 seconds of titles season audio hears as 20 seconds or more, starting over 5 seconds
+  earlier, the intro starts where season audio's does.
 - When sources agree on credits, the start comes from the first one in your order. Credit text supplies the start instead
   when the two are more than 5 seconds apart. On an episode, it also does when that first one is an online database that
   starts more than 1 second before credit text.
@@ -1275,12 +1279,13 @@ Season audio compares an episode with the other episodes of its season.
     on screen, or has it listed by IntroDB or TheIntroDB.
   - Season audio finds it, and IntroDB or TheIntroDB lists an opening for this episode that ends up to 10 seconds later.
     The intro ends where season audio's does, or with a title card that follows it in that time and shows the show's or
-    the episode's name. The episode's name is the words after its season and episode number in the file's name. A listing
-    that starts partway through a confirmed opening, at the title card after a channel's logo, doesn't count against it.
+    the episode's name. The episode's name is the words after its season and episode number in the file's name.
   - Season audio finds it, and two other episodes of the show play the same sound after an opening scene, at least 20
     seconds later than this episode does.
   - Season audio finds no intro, IntroDB or TheIntroDB lists an opening of 10 to 25 seconds for this episode, and two
     other episodes of the season play most of the same sound. The intro ends where that sound does.
+- A listing of IntroDB or TheIntroDB that holds the whole of a confirmed opening and runs up to 15 seconds past it, at a
+  title card after a channel's logo for example, doesn't count against it.
 - When SkipDB lists such an opening with the same times as IntroDB or TheIntroDB (within 60 ms), one copied the other. If at
   least three other episodes of the season can be compared and none has that sound, the episode gets no intro.
 - Title music can run on into the show. If an opening that starts in the first 30 seconds ends on a different picture in
