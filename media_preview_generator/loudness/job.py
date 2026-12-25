@@ -81,7 +81,7 @@ WAITING = "loudness_waiting"
 # A trailer or other extra, as Plex lists it (``plex_db.PLEX_TYPE_EXTRA``), or by its path (``external_ids.is_extra``)
 # when Plex doesn't list the file: Plex reads no loudness for one, as markers check none.
 SKIPPED = "loudness_skipped"
-EXTRAS_NOT_ANALYSED = "Extras aren't analysed for loudness"
+EXTRAS_NOT_ANALYSED = "Extras aren't analyzed for loudness"
 OUTCOME_KEYS = (
     WRITTEN,
     UP_TO_DATE,
@@ -406,7 +406,7 @@ def check_item(item: ProcessableItem, *, ctx: LoudnessContext) -> ItemOutcome | 
             rows.append(server_row(cfg, UP_TO_DATE))
     outcome = settle(rows, LOUDNESS_KIND)
     if outcome.outcome_key == SKIPPED:
-        write_line(f"{display_name(path)}: extras aren't analyzed for loudness")
+        write_line(f"{display_name(path)}: {EXTRAS_NOT_ANALYSED}")
     return outcome
 
 

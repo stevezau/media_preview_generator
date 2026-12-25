@@ -156,7 +156,8 @@ def _target_changes(before: ChapterTarget, after: ChapterTarget) -> tuple[str, .
     changed = [
         field.name
         for field in fields(ChapterTarget)
-        if field.name not in {"chapters", "analysed"} and getattr(before, field.name) != getattr(after, field.name)
+        if field.name not in {"chapters", "analysed"}  # prose-ok: a field name and wire key
+        and getattr(before, field.name) != getattr(after, field.name)
     ]
     if len(before.chapters) != len(after.chapters):
         changed.append("chapters.count")
@@ -216,7 +217,7 @@ def target_from_json(raw: Any) -> ChapterTarget:
         None if raw["source_updated_at"] is None else _integer(raw["source_updated_at"]),
         chapters,
         _text(raw["machine_identifier"]),
-        raw.get("analysed") is True,
+        raw.get("analysed") is True,  # prose-ok: a field name and wire key
     )
     if (
         not _valid_bundle_hash(target.bundle_hash, target.source_size)

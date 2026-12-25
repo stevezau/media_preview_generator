@@ -1114,7 +1114,7 @@
     function actions() {
         const list = [];
         list.push(actionButton('arrow-clockwise', 'Regenerate preview', 'btn insp-btn', regenerate, TIPS.regenerate, 'inspRegenerate'));
-        const analysed = !!(state.item && state.item.known && state.item.duration_ms);
+        const analyzed = !!(state.item && state.item.known && state.item.duration_ms);
         if (!isChecked()) {
             list.push(actionButton('', 'Check Intro & Credits now', 'btn insp-btn-primary', redetect, TIPS.redetect, 'inspRedetect'));
             if (state.scope !== 'season') pushResetMenu(list);
@@ -1122,16 +1122,16 @@
         }
         list.push(actionButton('search', 'Re-detect Intro & Credits', 'btn insp-btn', redetect, TIPS.redetect, 'inspRedetect'));
         if (state.scope === 'season') return list;
-        if (analysed && lockedTypes().length) {
+        if (analyzed && lockedTypes().length) {
             const b = actionButton('unlock', 'Back to automatic', 'btn insp-btn', askUnlock, TIPS.unlockHeader, 'inspUnlock');
             if (state.adjust || state.locking) b.querySelector('button').disabled = true;
             list.push(b);
-        } else if (analysed && lockableTypes().length) {
+        } else if (analyzed && lockableTypes().length) {
             const b = actionButton('lock', state.locking ? 'Locking…' : 'Lock', 'btn insp-btn', askLock, TIPS.lock, 'inspLock');
             if (state.adjust || state.locking) b.querySelector('button').disabled = true;
             list.push(b);
         }
-        if (analysed) {
+        if (analyzed) {
             const label = state.adjust ? 'Adjusting…' : 'Adjust';
             const b = actionButton('', label, 'btn insp-btn-primary', startAdjust, TIPS.adjust, 'inspAdjust');
             if (state.adjust || state.locking) b.querySelector('button').disabled = true;

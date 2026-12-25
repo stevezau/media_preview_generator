@@ -77,7 +77,7 @@ https://mediapreviewgenerator.dev/jellyfin-plugin/manifest.json
 
 The app writes a Plex preview straight from the media file. It does not need Plex to know the file yet. Start it from **Process a file or folder** or from a webhook that carries a file path. The server, its enabled libraries, the path mappings and a writable Plex config folder must already be set up. Title searches, library listings and webhooks that carry only a Plex item ID still need Plex to answer.
 
-Plex may not show a new preview until it has scanned or analysed the file. The app asks Plex to do that after writing, and a later job asks again if Plex still isn't showing the preview. If Plex is offline, the preview stays written and shows up after Plex's next scan.
+Plex may not show a new preview until it has scanned or analyzed the file. The app asks Plex to do that after writing, and a later job asks again if Plex still isn't showing the preview. If Plex is offline, the preview stays written and shows up after Plex's next scan.
 
 > [!WARNING]
 > Plex's **Clean Bundles** task can delete previews for files Plex has not indexed yet. If several Plex servers share one `Media` folder, check each server's libraries before you run it.
@@ -135,7 +135,7 @@ A file is not processed twice, in two ways.
 
 **Existing previews.** On a later job the app skips extraction when the preview already exists and the source file has not changed.
 
-- Plex needs no companion file. It stores each preview under a name made from the video's content, so a preview that exists was made from that content. A replaced file gets its own new preview and the old one stays. If Plex isn't showing the preview yet, the app asks Plex to analyse the file.
+- Plex needs no companion file. It stores each preview under a name made from the video's content, so a preview that exists was made from that content. A replaced file gets its own new preview and the old one stays. If Plex isn't showing the preview yet, the app asks Plex to analyze the file.
 - Emby and Jellyfin outputs get a small `<file>.bif.meta` file that records the source file's size and last-modified time. If every output exists and the source is unchanged, extraction is skipped. Outputs without this file are treated as new on the next webhook.
 
 When the source file changes, for example a Sonarr quality upgrade, FFmpeg runs again on its own. To force it, choose **Regenerate all** when you start a job.
