@@ -1858,9 +1858,12 @@ def _migrate_to_v22(sm) -> list[str]:
     from .worker_groups import validate_worker_groups
 
     stored = sm.get_all()
-    if "worker_groups" not in stored:
+    saved = stored.get("worker_groups")
+    # Member lists already (v21 just wrote them): validating its own output again would refuse a device whose only job
+    # types this version doesn't know.
+    if saved is None or all(isinstance(group, dict) and "members" in group for group in saved):
         return []
-    groups = validate_worker_groups(stored["worker_groups"])
+    groups = validate_worker_groups(saved)
     if groups == stored["worker_groups"]:
         return []
     sm.apply_changes(updates={"worker_groups": groups, "worker_groups_revision": sm.worker_groups_revision + 1})

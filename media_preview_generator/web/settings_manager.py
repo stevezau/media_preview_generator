@@ -219,7 +219,10 @@ class SettingsManager:
             logger.warning("These node fixes hold until the app restarts; the next settings save stores them.")
 
     def _repair_hand_written_worker_groups(self) -> None:
-        """Leave out worker groups written into settings.json by hand that this app can't use.
+        """Switch off worker groups written into settings.json by hand that this app can't use.
+
+        Each one moves to ``worker_groups_switched_off`` as it was written, with what is wrong; the bell shows a card
+        about it (``notifications``). An upgrade runs on the groups that are left.
 
         Every read of the groups validates the whole list, so one bad field made Settings and every job fail, with no
         page left to repair it on. Groups are added one at a time and each one the list still validates with is kept.
@@ -233,11 +236,20 @@ class SettingsManager:
         from ..worker_groups import groups_from_legacy, validate_worker_groups
 
         saved = self._settings["worker_groups"]
+        earlier = self._settings.get("worker_groups_switched_off")
+        switched_off: list[Any] = list(earlier) if isinstance(earlier, list) else []
+
+        def _switch_off(group: Any, reason: str) -> None:
+            if not any(isinstance(record, dict) and record.get("group") == group for record in switched_off):
+                switched_off.append({"group": group, "reason": reason})
+            self._settings["worker_groups_switched_off"] = switched_off
+
         if not isinstance(saved, list):
             logger.warning(
                 "The worker groups in settings.json aren't a list, so the old worker counts are used. Check them under "
                 "Settings → Workers."
             )
+            _switch_off(saved, "Worker groups must be a list")
             self._settings["worker_groups"] = groups_from_legacy(copy.deepcopy(self._settings))
             return
         usable: list[Any] = []
@@ -247,10 +259,11 @@ class SettingsManager:
             except ValueError as exc:
                 name = (group.get("name") or group.get("id")) if isinstance(group, dict) else group
                 logger.warning(
-                    "Left out the worker group {!r} in settings.json: {}. Add it again under Settings → Workers.",
+                    "Switched off the worker group {!r} in settings.json: {}. Add it again under Settings → Workers.",
                     name,
                     exc,
                 )
+                _switch_off(group, str(exc))
             else:
                 usable.append(group)
         self._settings["worker_groups"] = usable

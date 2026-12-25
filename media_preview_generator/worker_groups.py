@@ -539,7 +539,8 @@ def groups_from_legacy(settings: dict, detected: list[dict] | None = None) -> li
     if cpu > 0:
         append("legacy-cpu", "CPU workers", "cpu", cpu, None, True)
     seen: set[str] = set()
-    for entry in settings.get("gpu_config") or []:
+    gpu_config = settings.get("gpu_config")
+    for entry in gpu_config if isinstance(gpu_config, list) else []:
         if not isinstance(entry, dict) or not entry.get("device"):
             continue
         device = str(entry["device"])

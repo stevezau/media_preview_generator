@@ -4187,6 +4187,10 @@ class TestWrongTypedSettings:
                 {**_PLEX, "markers": {"plex": {"agent": {"url": "http://h:9", "token": "k", "enabled": True}}}}
             ]},
             {"_unfinished_steps": "x", "_v14_retry_attempts": "x", "_upgrade_in_progress": 3},
+            {"_schema_version": 20, "worker_groups": "x", "gpu_config": 3},
+            {"_schema_version": 20, "worker_groups": [
+                {"id": "g", "name": "G", "members": [{"id": "m1", "resource": "cpu", "count": 1, "job_types": ["x"]}]}
+            ]},
         ],
     )  # fmt: skip
     def test_the_whole_upgrade_finishes(self, tmp_path, bad):

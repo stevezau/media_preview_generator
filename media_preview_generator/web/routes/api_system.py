@@ -110,12 +110,15 @@ def dismiss_notification_session(notification_id: str):
     The schema-migration card is special: dismissing it clears the
     persistent ``_pending_migration_notice`` flag too, so the card never
     reappears (it was a one-shot announcement, not a recurring warning).
+    The switched-off worker groups card is marked read in settings the same way.
     """
     from ..notifications import (
         RESULTS_VERSIONS_ID,
         SCHEMA_MIGRATION_ID,
+        WORKER_GROUPS_SWITCHED_OFF_ID,
         dismiss_schema_migration_notice,
         dismiss_session,
+        dismiss_switched_off_worker_groups,
         is_known_notification_id,
     )
 
@@ -136,6 +139,11 @@ def dismiss_notification_session(notification_id: str):
             dismiss_schema_migration_notice()
         except Exception:
             logger.opt(exception=True).debug("Could not clear pending migration notice on dismiss")
+    elif notification_id == WORKER_GROUPS_SWITCHED_OFF_ID:
+        try:
+            dismiss_switched_off_worker_groups()
+        except Exception:
+            logger.opt(exception=True).debug("Could not mark the switched-off worker groups as read on dismiss")
     return jsonify({"ok": True, "id": notification_id, "persisted": False})
 
 
@@ -148,11 +156,14 @@ def dismiss_notification_permanent(notification_id: str):
 
     Two cards are special. A session-only one (``is_session_only_dismissal``) is refused: it can only be hidden until
     the next restart. The schema-migration card is dismissed by clearing ``_pending_migration_notice``, as the session
-    route does; its id is not stored, because a stored id would also hide the notice of every later migration.
+    route does; its id is not stored, because a stored id would also hide the notice of every later migration. The
+    switched-off worker groups card works the same way, so a group switched off later still shows.
     """
     from ..notifications import (
         SCHEMA_MIGRATION_ID,
+        WORKER_GROUPS_SWITCHED_OFF_ID,
         dismiss_schema_migration_notice,
+        dismiss_switched_off_worker_groups,
         is_known_notification_id,
         is_session_only_dismissal,
     )
@@ -170,6 +181,8 @@ def dismiss_notification_permanent(notification_id: str):
     try:
         if notification_id == SCHEMA_MIGRATION_ID:
             dismiss_schema_migration_notice()
+        elif notification_id == WORKER_GROUPS_SWITCHED_OFF_ID:
+            dismiss_switched_off_worker_groups()
         else:
             get_settings_manager().dismiss_notification_permanent(notification_id)
     except Exception:
