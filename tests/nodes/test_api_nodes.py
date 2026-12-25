@@ -21,6 +21,7 @@ from media_preview_generator.nodes.client import (
     NodeUnreachableError,
 )
 from media_preview_generator.web.routes import api_nodes
+from tests.markers.fakes import wait_for
 
 APP_VERSION = "9.9.9"
 NODE_ROW_KEYS = {
@@ -139,15 +140,6 @@ def _add(client, **fields):
     return client.post("/api/nodes", json=body)
 
 
-def _wait_for(predicate, timeout=5.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.01)
-    return False
-
-
 def _library(tmp_path):
     movies = tmp_path / "media" / "Movies"
     movies.mkdir(parents=True)
@@ -181,10 +173,10 @@ def _checked(client, node_id):
     A check still running when it is asked (the one adding the node starts) would answer it instead, so that one
     finishes first.
     """
-    assert _wait_for(lambda: not _row(client, node_id)["checking"])
+    assert wait_for(lambda: not _row(client, node_id)["checking"])
     resp = client.post(f"/api/nodes/{node_id}/check")
     assert resp.status_code == 202, resp.get_json()
-    assert _wait_for(lambda: not _row(client, node_id)["checking"])
+    assert wait_for(lambda: not _row(client, node_id)["checking"])
     return _row(client, node_id)
 
 
@@ -535,6 +527,7 @@ def test_probe_of_a_media_server_address_says_it_is_not_a_node(client):
             answer = api_nodes._probe(f"http://127.0.0.1:{server.server_address[1]}", "k" * 32)
     finally:
         server.shutdown()
+        server.server_close()
     assert answer["error"]["reason"] == "not_a_node"
 
 
@@ -623,7 +616,7 @@ class TestCheckNow:
 
     def test_check_now_of_a_node_that_does_not_answer_answers_at_once(self, client, real_gaps):
         node_id = _add(client).get_json()["id"]
-        assert _wait_for(lambda: not _row(client, node_id)["checking"])
+        assert wait_for(lambda: not _row(client, node_id)["checking"])
         real_gaps("http://nuc:9494").info_answer = NodeUnreachableError("http://nuc:9494 didn't answer: ConnectTimeout")
 
         started = time.monotonic()
@@ -635,7 +628,7 @@ class TestCheckNow:
         assert resp.status_code == 202 and resp.get_json()["checking"] is True
         assert _row(client, node_id)["checking"] is True
         reg.get_registry().stop()
-        assert _wait_for(lambda: not _row(client, node_id)["checking"])
+        assert wait_for(lambda: not _row(client, node_id)["checking"])
         assert _row(client, node_id)["state"] == "offline"
 
     def test_check_all_checks_every_turned_on_node_once_in_the_background(self, client, nodes):
@@ -644,7 +637,7 @@ class TestCheckNow:
             nodes(f"http://{name}:9494").info_answer = _info(uid=uid)
             ids[name] = _add(client, name=name, url=f"http://{name}:9494").get_json()["id"]
         assert client.put(f"/api/nodes/{ids['old']}", json={"enabled": False}).status_code == 200
-        assert _wait_for(lambda: not any(row["checking"] for row in _rows(client)))
+        assert wait_for(lambda: not any(row["checking"] for row in _rows(client)))
         release, asked = threading.Event(), []
         for name in ids:
             fake = nodes(f"http://{name}:9494")
@@ -663,7 +656,7 @@ class TestCheckNow:
         assert (resp.status_code, again.status_code, body["app_version"]) == (202, 202, APP_VERSION)
         assert {row["name"]: row["checking"] for row in body["nodes"]} == {"nuc": True, "pc": True, "old": False}
         release.set()
-        assert _wait_for(lambda: not any(row["checking"] for row in _rows(client)))
+        assert wait_for(lambda: not any(row["checking"] for row in _rows(client)))
         assert sorted(asked) == ["nuc", "pc"]
         assert {row["name"]: row["state"] for row in _rows(client)} == {
             "nuc": "ready",
@@ -1459,7 +1452,7 @@ class TestTheSameMachineAddedTwice:
         second = _add(client, name="nuc by ip", url="http://10.0.0.5:9494").get_json()["id"]
         registry = reg.get_registry()
         # Adding a node checks it in the background: let those checks end before the machine starts answering.
-        assert _wait_for(lambda: not any(row["checking"] for row in _rows(client)))
+        assert wait_for(lambda: not any(row["checking"] for row in _rows(client)))
         for url in ("http://nuc:9494", "http://10.0.0.5:9494"):
             nodes(url).info_answer = _info(uid="the-one-machine")
         # One at a time, so the first record is the one that claims the machine's id.
