@@ -11,7 +11,6 @@ Once the cache entry has outlived its TTL, the frames are extracted again.
 
 from __future__ import annotations
 
-import shutil
 from dataclasses import replace
 from pathlib import Path
 
@@ -117,7 +116,8 @@ class TestCrossServerFrameReuse:
         # We're testing that the *cache* expires; if the publisher's
         # output is still there, we never reach the cache lookup.
         # The Plex bundle lives in the Plex config folder, not next to the video.
-        shutil.rmtree(Path(plex_legacy_config.plex_config_folder) / "Media", ignore_errors=True)
+        [bundle_bif] = Path(plex_legacy_config.plex_config_folder).rglob("index-sd.bif")
+        bundle_bif.unlink()
 
         # Round 2 with Jellyfin added — cache must miss (TTL expired) →
         # FFmpeg must run again to serve both publishers.

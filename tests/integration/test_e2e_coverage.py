@@ -104,7 +104,7 @@ class TestTwoPlexServersSameMedia:
         # plex_config_folder mounts. The publisher fans out to both.
         folders = {server_id: tmp_path / server_id for server_id in ("plex-a", "plex-b")}
         for folder in folders.values():
-            folder.mkdir()
+            (folder / "Media" / "localhost").mkdir(parents=True)
         registry = ServerRegistry.from_settings(
             [
                 plex_server(
