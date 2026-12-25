@@ -1082,9 +1082,11 @@ class TestTitlesTheShowsNameConfirms:
             _fingerprint(store, show(2))
             audio.words = unreadable
             assert season.season_audio_needs_worker(store.get_file(s1[0]), season_context(store, s1[0])) is True
-            assert _publish(store, s1[0], force=True)[0] == (0, 19)
+            now = [datetime(2026, 12, 23, tzinfo=UTC)]
+            assert _publish(store, s1[0], force=True, now=lambda: now[0])[0] == (0, 19)
             audio.words = _name_at(17.5, 27.0)
-            assert _publish(store, s1[0], now=lambda: datetime.now(UTC) + timedelta(days=2))[0] == (0, 29)
+            now[0] += timedelta(days=1)
+            assert _publish(store, s1[0], now=lambda: now[0])[0] == (0, 29)
 
     def test_a_season_of_two_with_no_other_season_is_never_read(self, store, show):
         episodes = show(1, episodes=2)
