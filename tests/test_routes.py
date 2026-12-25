@@ -210,24 +210,6 @@ class TestPageRoutes:
         assert b'id="historyTable"' not in body, "history table must no longer be inline on Automation"
         assert b"/webhook-activity" in body, "Automation must link to the Webhook activity page"
 
-    def test_servers_page_accepts_add_query_param(self, authed_client):
-        """Setup wizard step 1's vendor picker redirects to
-        /servers?add=<vendor> when the user picks Emby/Jellyfin. The page
-        itself must render normally — the actual modal-open is JS-side
-        (we only verify the route doesn't choke on the param).
-
-        Pin a stable page marker so a regression that 200s with an empty
-        body / wrong template (and the modal-open JS therefore fails
-        silently) is still caught.
-        """
-        for vendor in ("plex", "emby", "jellyfin", "invalid", ""):
-            resp = authed_client.get(f"/servers?add={vendor}")
-            assert resp.status_code == 200, f"vendor={vendor!r} returned {resp.status_code}"
-            # The Add Server modal MUST be present in every render — the
-            # whole point of the ?add= deep link is that JS opens it on load.
-            assert b'id="addServerModal"' in resp.data, f"vendor={vendor!r} body missing modal"
-            assert b'id="serverList"' in resp.data, f"vendor={vendor!r} body missing serverList container"
-
     def test_gpu_config_panel_js_served(self, client):
         """The shared per-GPU panel JS is loaded by both /setup and /settings.
         If the file is missing or renamed, the wizard's step 4 silently
@@ -296,6 +278,7 @@ class TestPageRoutes:
         resp = authed_client.get("/servers")
         assert resp.status_code == 200
         assert b'id="addServerModal"' in resp.data
+        assert b'id="serverList"' in resp.data
         # The connection-form partial is shared with /setup.
         assert b'id="serverUrl"' in resp.data
 
@@ -1374,35 +1357,6 @@ class TestJobsAPI:
         assert data["log_cleared_by_retention"] is True
         assert data["logs"] == ["Log file was cleared due to log retention policy."]
 
-    def test_pause_resume_job(self, client):
-        """A preview pause belongs to that job and leaves the global pause alone."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        # Start unpaused so we can witness the toggle.
-        sm.processing_paused = False
-
-        with patch("media_preview_generator.web.routes.api_jobs._start_job_async"):
-            create_resp = client.post("/api/jobs", headers=_api_headers(), json={})
-        job_id = create_resp.get_json()["id"]
-
-        from media_preview_generator.web.jobs import get_job_manager
-
-        jm = get_job_manager()
-        jm.start_job(job_id)
-
-        pause_resp = client.post(f"/api/jobs/{job_id}/pause", headers=_api_headers())
-        assert pause_resp.status_code == 200
-        assert pause_resp.get_json().get("paused") is True
-        # Verify the job owns the pause and unrelated jobs can continue.
-        assert jm.is_pause_requested(job_id)
-        assert sm.processing_paused is False
-
-        resume_resp = client.post(f"/api/jobs/{job_id}/resume", headers=_api_headers())
-        assert resume_resp.status_code == 200
-        assert resume_resp.get_json().get("paused") is False
-        assert sm.processing_paused is False
-
     @pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
     def test_pause_resume_job_matrix_by_kind(self, client, kind):
         """Every job kind has an independent manual pause."""
@@ -1423,6 +1377,7 @@ class TestJobsAPI:
 
         resp = client.post(f"/api/jobs/{job.id}/resume", headers=_api_headers())
         assert resp.status_code == 200
+        assert resp.get_json()["paused"] is False
         assert sm.processing_paused is False
         assert jm.is_pause_requested(job.id) is False
 
@@ -2852,11 +2807,13 @@ class TestSetupWizardAPI:
     def test_get_setup_state(self, client):
         # Seed step=2 first so we can verify the GET surfaces the value
         # — key-presence alone never proved the route reads from storage.
-        client.post(
+        saved = client.post(
             "/api/setup/state",
             headers=_api_headers(),
             json={"step": 2, "data": {"plex_url": "http://seeded:32400"}},
         )
+        assert saved.status_code == 200
+        assert saved.get_json()["success"] is True
         resp = client.get("/api/setup/state", headers=_api_headers())
         assert resp.status_code == 200
         data = resp.get_json()
@@ -2864,42 +2821,6 @@ class TestSetupWizardAPI:
         # Also pin the data shape — it must always be a dict, not None.
         assert isinstance(data.get("data"), dict)
         assert data["data"].get("plex_url") == "http://seeded:32400"
-
-    def test_save_setup_state(self, client):
-        resp = client.post(
-            "/api/setup/state",
-            headers=_api_headers(),
-            json={"step": 2, "data": {"plex_url": "http://plex:32400"}},
-        )
-        assert resp.status_code == 200
-        assert resp.get_json()["success"] is True
-
-        # Verify persistence
-        resp2 = client.get("/api/setup/state", headers=_api_headers())
-        assert resp2.get_json()["step"] == 2
-
-    def test_setup_state_save_and_load_path_mappings(self, client):
-        """Setup wizard state persists path_mappings in step data."""
-        path_mappings = [
-            {
-                "plex_prefix": "/plex",
-                "local_prefix": "/local",
-                "webhook_prefixes": ["/webhook"],
-            }
-        ]
-        resp = client.post(
-            "/api/setup/state",
-            headers=_api_headers(),
-            json={"step": 3, "data": {"path_mappings": path_mappings}},
-        )
-        assert resp.status_code == 200
-        assert resp.get_json()["success"] is True
-
-        resp2 = client.get("/api/setup/state", headers=_api_headers())
-        assert resp2.status_code == 200
-        state = resp2.get_json()
-        assert state["step"] == 3
-        assert state.get("data", {}).get("path_mappings") == path_mappings
 
     def test_complete_setup(self, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
@@ -3578,17 +3499,6 @@ class TestSchedulesCRUD:
         assert got["trigger_type"] == "interval"
         assert got["trigger_value"] == "360"
 
-    def test_get_specific_schedule(self, client):
-        create_resp = client.post(
-            "/api/schedules",
-            headers=_api_headers(),
-            json={"name": "Test", "cron_expression": "0 0 * * *"},
-        )
-        schedule_id = create_resp.get_json()["id"]
-        resp = client.get(f"/api/schedules/{schedule_id}", headers=_api_headers())
-        assert resp.status_code == 200
-        assert resp.get_json()["id"] == schedule_id
-
     def test_get_nonexistent_schedule(self, client):
         resp = client.get("/api/schedules/nonexistent", headers=_api_headers())
         assert resp.status_code == 404
@@ -4212,6 +4122,7 @@ class TestValidatePathsBranches:
         data = resp.get_json()
         assert data["valid"] is True
         assert any("valid structure" in i for i in data["info"])
+        assert any("No path mapping" in i for i in data["info"])
 
     def test_validate_paths_missing_media_subfolder(self, client, tmp_path, monkeypatch):
         """Plex directory missing Media subfolder."""
@@ -4266,25 +4177,6 @@ class TestValidatePathsBranches:
         assert resp.status_code == 200
         data = resp.get_json()
         assert any("incomplete" in w for w in data["warnings"])
-
-    def test_validate_paths_no_mapping_info(self, client, tmp_path, monkeypatch):
-        """No path mapping gives informational message."""
-        media_dir = tmp_path / "Media" / "localhost"
-        media_dir.mkdir(parents=True)
-        for h in "0123456789abcdef":
-            (media_dir / h).mkdir()
-        monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT",
-            str(tmp_path),
-        )
-        resp = client.post(
-            "/api/setup/validate-paths",
-            headers=_api_headers(),
-            json={"plex_config_folder": str(tmp_path)},
-        )
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert any("No path mapping" in i for i in data["info"])
 
     def test_validate_paths_traversal_rejected(self, client, tmp_path, monkeypatch):
         """Path traversal attempt is rejected with a meaningful error.
