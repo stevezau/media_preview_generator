@@ -37,13 +37,6 @@ _SETTING_LABEL = {"plex_bif_frame_interval": "interval", "thumbnail_quality": "q
 _EXTRACTION_KEY = (10, 4, "hable")
 
 
-@pytest.fixture(autouse=True)
-def _reset_singleton_cache():
-    reset_frame_cache()
-    yield
-    reset_frame_cache()
-
-
 def _populate_real_jpgs(directory: Path, count: int) -> None:
     """Write real Pillow-encoded JPGs (Jellyfin adapter requires decodable input)."""
     from PIL import Image
