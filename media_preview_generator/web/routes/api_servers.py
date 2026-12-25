@@ -204,7 +204,7 @@ def _probe_for_identity(entry: dict) -> str | None:
         return None
 
     try:
-        live = ServerRegistry.build_server(cfg)
+        live: Any = ServerRegistry.build_server(cfg)
     except Exception as exc:
         logger.info(
             "Could not auto-discover the server identity for {} ({}: {}). "
@@ -1063,7 +1063,7 @@ def test_server_connection():
         entry["id"] = "test-connection"
 
     cfg = server_config_from_dict(entry)
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
     result, failed = _server_action(cfg, "Test connection", live.test_connection, failure_body=_connection_failed)
     if failed is not None:
         return failed
@@ -1106,11 +1106,11 @@ def test_existing_server_connection(server_id: str):
     data = read_json_object(may_be_empty=True)
     if data:
         try:
-            cfg = _config_as_typed(target, data)
+            cfg = _config_as_typed(cast(dict, target), data)
         except _InvalidPayload as exc:
             return api_error(str(exc), 400, ok=False, message=str(exc))
 
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
     result, failed = _server_action(cfg, "Test connection", live.test_connection, failure_body=_connection_failed)
     if failed is not None:
         return failed
@@ -1164,7 +1164,7 @@ def install_jellyfin_plugin(server_id: str):
     if cfg.type not in (ServerType.JELLYFIN, ServerType.EMBY):
         return jsonify({"ok": False, "error": "plugin install is for Jellyfin and Emby servers"}), 400
 
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
     try:
         result, failed = _server_action(cfg, "Plugin install", lambda: live.install_plugin())
     finally:
@@ -1196,7 +1196,7 @@ def uninstall_jellyfin_plugin(server_id: str):
     if cfg.type is not ServerType.JELLYFIN:
         return jsonify({"ok": False, "error": "plugin uninstall is Jellyfin-only"}), 400
 
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
     try:
         result, failed = _server_action(cfg, "Plugin uninstall", lambda: live.uninstall_plugin())
     finally:
@@ -1226,7 +1226,7 @@ def previews_readiness(server_id: str):
     if refused is not None:
         return refused
 
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
 
     # 502 when the check itself fails: the page reads only the status, and an empty 200 reads as "all healthy".
     try:
@@ -1347,7 +1347,7 @@ def jellyfin_trickplay_fix_all(server_id: str):
     if cfg.type is not ServerType.JELLYFIN:
         return jsonify({"ok": False, "error": "trickplay-fix-all is Jellyfin-only"}), 400
 
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
     result, failed = _server_action(
         cfg, "Trickplay fix-all", lambda: live.trickplay_fix_all(install_plugin=install_plugin)
     )
@@ -1439,7 +1439,7 @@ def set_vendor_extraction(server_id: str):
     if refused is not None:
         return refused
 
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
     kwargs: dict[str, Any] = {"scan_extraction": request_body["scan_extraction"]}
     if library_ids is not None:
         kwargs["library_ids"] = library_ids
@@ -1531,7 +1531,7 @@ def turn_on_plex_library_markers(server_id: str):
             {"ok": False, "error": f"library {library_id!r} isn't one Intro & Credits goes to on this server"}
         ), 400
 
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
     error, failed = _server_action(
         cfg,
         "Turning on Plex library marker settings",
@@ -1572,7 +1572,7 @@ def set_plex_marker_detection_never(server_id: str):
     if not marker_libraries(cfg):
         return jsonify({"ok": False, "error": "Intro & Credits is off for this server"}), 400
 
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
     error, failed = _server_action(
         cfg, "Setting Plex's own marker detection to Never", lambda: live.set_marker_detection_never(types)
     )
@@ -1670,7 +1670,7 @@ def _plex_native_job_target(
         return None, None, (jsonify({"ok": False, "error": route.bad_library_ids}), 400)
     if not future_job_capacity(get_settings_manager(), route.kind):
         return None, None, (jsonify({"ok": False, "error": route.no_cpu_group}), 409)
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
     # Setup Health may have been opened before a settings, mount or Plex change: check the store again now.
     try:
         report = route.capability(live, cfg)
@@ -1774,7 +1774,7 @@ def set_plex_scheduled_jobs(server_id: str):
     if refused is not None:
         return refused
     cfg = cast(ServerConfig, cfg)
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
     prefs, failed = _server_action(
         cfg, "Reading Plex's scheduled jobs", lambda: plex_scheduled_jobs.wanted_prefs(live, cfg)
     )
@@ -1811,7 +1811,7 @@ def set_scheduled_trickplay(server_id: str):
     if refused is not None:
         return refused
 
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
     if not hasattr(live, "set_scheduled_trickplay_triggers"):
         return jsonify({"error": f"{cfg.type.value.capitalize()} servers don't have a scheduled trickplay task"}), 400
 
@@ -1837,7 +1837,7 @@ def get_vendor_extraction_status(server_id: str):
     if refused is not None:
         return refused
 
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
     status, failed = _server_action(
         cfg,
         "Vendor-side preview generation status",
@@ -1895,7 +1895,7 @@ def get_server_health_check(server_id: str):
     if refused is not None:
         return refused
 
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
     _warm_jellyfin_plugin_cache(cfg, live)
     issues, failed = _server_action(
         cfg,
@@ -1955,7 +1955,7 @@ def apply_server_health_fixes(server_id: str):
     if refused is not None:
         return refused
 
-    live = ServerRegistry.build_server(cfg)
+    live: Any = ServerRegistry.build_server(cfg)
 
     set_rows = body.get("set")
     flags = body.get("flags")
