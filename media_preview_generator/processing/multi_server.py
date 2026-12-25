@@ -722,9 +722,9 @@ def _jellyfin_plugin_cached_installed(server: MediaServer) -> bool:
     so its first file finds the cache cold; without this probe that file
     would skip the lookup even when the plugin IS installed.
 
-    Probe failures (server unreachable, plugin not installed) populate
-    the cache with ``False`` so subsequent dispatches for the same
-    server instance short-circuit immediately.
+    A server that answers without the plugin is cached as ``False``. One
+    that gives no answer (unreachable, or a 5xx while it starts) leaves
+    the cache cold, and ``check_plugin_installed`` asks again later.
     """
     cached = getattr(server, "_media_preview_bridge_installed", None)
     if cached is not None:
