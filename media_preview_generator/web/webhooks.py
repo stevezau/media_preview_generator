@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 from flask import Blueprint, g, jsonify, request
 from loguru import logger
@@ -237,6 +237,14 @@ def _authenticate_webhook(f):
     # needs no CSRF token (Radarr, Sonarr and Plex couldn't send one).
     decorated_function.is_webhook_receiver = True
     return decorated_function
+
+
+class ServerLabels(TypedDict, total=False):
+    """The server columns of a webhook history entry, and of the job it creates."""
+
+    server_id: str | None
+    server_name: str | None
+    server_type: str | None
 
 
 # Max basenames to store per history entry (matches job config cap for UI consistency)
@@ -575,7 +583,7 @@ def create_vendor_webhook_job(
         return None
 
     b_sid, b_sname, b_stype = _resolve_webhook_server_context(server_id)
-    server_labels = {"server_id": b_sid, "server_name": b_sname, "server_type": b_stype}
+    server_labels: ServerLabels = {"server_id": b_sid, "server_name": b_sname, "server_type": b_stype}
     with _pending_lock:
         ages = {path: _check_and_record_dedup(safe_source, server_id, path) for path in files}
     for path, age_sec in ages.items():

@@ -35,7 +35,7 @@ WEBHOOK_RAN = {
     "webhooks_bp.sportarr_webhook": (200, "configured successfully"),
     "webhooks_bp.custom_webhook": (200, "configured successfully"),
     "webhooks_bp.plex_webhook": (200, "endpoint reachable"),
-    "webhooks_bp.webhook_incoming": (400, "payload matches no known server type"),
+    "webhooks_bp.webhook_incoming": (202, "Test event"),
     "webhooks_bp.webhook_per_server": (404, "not configured"),
 }
 

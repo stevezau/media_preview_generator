@@ -12,13 +12,14 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from flask import Flask, Response, abort, jsonify, redirect, render_template, request, url_for
+from flask import Flask, abort, jsonify, redirect, render_template, request, url_for
 from flask_cors import CORS
 from flask_socketio import SocketIO
 from flask_wtf.csrf import CSRFError, CSRFProtect
 from loguru import logger
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.wrappers import Response as BaseResponse
 
 from ..job_kinds import (
     JOB_KIND_INTRO_CREDITS,
@@ -706,7 +707,7 @@ def _install_setup_redirect(app: Flask) -> None:
     from .settings_manager import get_settings_manager
 
     @app.before_request
-    def _redirect_to_setup() -> Response | None:
+    def _redirect_to_setup() -> BaseResponse | None:
         if request.blueprint != "main" or request.endpoint in _PAGES_BEFORE_SETUP or not is_authenticated():
             return None
         settings = get_settings_manager()

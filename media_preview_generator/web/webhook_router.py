@@ -50,6 +50,7 @@ from ..servers.ownership import apply_path_mappings
 from .routes._helpers import _param_to_bool
 from .settings_manager import get_settings_manager
 from .webhooks import (
+    ServerLabels,
     _add_history_entry,
     _authenticate_webhook,
     _new_import_paths,
@@ -421,7 +422,7 @@ def _event_name(payload: dict[str, Any]) -> str:
     return ""
 
 
-def _server_labels(server_cfg: ServerConfig | None) -> dict[str, str]:
+def _server_labels(server_cfg: ServerConfig | None) -> ServerLabels:
     """The webhook history's server columns."""
     if server_cfg is None:
         return {}
