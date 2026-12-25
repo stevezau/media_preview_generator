@@ -112,8 +112,11 @@ class TestNodeWorkflows:
     @pytest.mark.parametrize("name", ["macos-node.yml", "windows-node.yml"])
     def test_a_change_to_a_helper_its_tests_import_starts_it(self, name: str) -> None:
         workflow = _load(name)
-        helpers = _imported_test_modules(_test_files_run(workflow))
-        assert "tests/markers/plex_db_fixture.py" in helpers
+        files = _test_files_run(workflow)
+        # The test runner also loads the conftest.py of every folder above a test file, and what those import.
+        conftests = [f"{folder.as_posix()}/conftest.py" for f in files for folder in Path(f).parents if folder.name]
+        helpers = _imported_test_modules([*files, *conftests])
+        assert {"tests/markers/plex_db_fixture.py", "tests/conftest.py", "tests/module_app.py"} <= helpers
         filters = _triggers(workflow)["pull_request"]["paths"]
         assert sorted(f for f in helpers if not _watched(f, filters)) == []
 

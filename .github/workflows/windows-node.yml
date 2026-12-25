@@ -43,9 +43,12 @@ on:
       - "tests/test_winplatform.py"
       - "tests/nodes/**"
       - "tests/helpers/**"
-      - "tests/helpers/plex_puts.py"
+      # Loaded by every run, or by the runs of the folder's tests.
+      - "tests/conftest.py"
+      - "tests/module_app.py"
+      - "tests/docs_toolchain.py"
+      - "tests/journeys/conftest.py"
       - "tests/retry_slot_fakes.py"
-      - "tests/helpers/sign_in.py"
       # Every test file the tests job runs (tests/test_workflow_triggers.py checks this list).
       - "media_preview_generator/processing/chapters.py"
       - "tests/test_plex_chapters.py"
