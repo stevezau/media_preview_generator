@@ -212,7 +212,9 @@ MAX_NAMED_START_S = 30.0
 # How long before a piece's sound starts its title card may already be up.
 PIECE_NAME_BEFORE_S = 1.0
 # A presenter can leave so little of the titles' start that no episode shares both that and their end the same distance
-# apart. Then some episodes tell the start, by a stretch this long, and others the end, this near the same time.
+# apart. Then some episodes tell the start, by a stretch this long, and others the end, this near the same time. Only 10
+# of 3,655 episodes of a 5,789-episode corpus got pieces this way: any start length from 1.0 to 2.0 s gave the same
+# ones, 2 s of end shift lost 2 of them, and 4 or 6 s found 2 or 4 more (the name on screen still has to tell).
 PIECE_START_MIN_RUN_S = 1.25
 PIECE_MAX_END_SHIFT_S = 3.0
 # A presenter can talk over all but the first moments of them, card included. Then the card must be up this near where
@@ -239,7 +241,10 @@ DENSE_CORE_GAP_PTS = 4
 # one starting at 2-30 s that is at least 30 s long (an ident or a music bed that long wasn't seen; its end
 # picture is still checked), and one starting after 30 s, past the cold open, that is at least 10 s long and found by
 # at least 2 other episodes. The limits were set after seeing what they leave out: an 8.8 s music bed after 30 s
-# (Accused S04E06) and a recap only one other episode shares (The Fall, season 3).
+# (Accused S04E06) and a recap only one other episode shares (The Fall, season 3). On 5,789 episodes moving a limit
+# trades as many wrong intros as right ones, checked against the other sources: 30 s anywhere from 20 to 40 changes at
+# most one answer; 9 and 8 s in place of 10 gain 16 and 70 (of those checkable, 5 right and 6 wrong at 8 s), 12 s loses
+# 26; 1 supporting episode gains 30 (2 right, 5 wrong) and 3 lose 21 (2 right).
 CORE_FREE_EARLY_MIN_S = 30.0
 CORE_FREE_LATER_MIN_S = 10.0
 CORE_FREE_LATER_MIN_SUPPORT = 2
@@ -335,8 +340,8 @@ SAME_SHIFT_MS = 2_000
 MAX_LISTED_OPENING_MS = 25_000
 # How much later counts as following a scene: how much later than in this file another episode plays an opening's
 # sound (:func:`opening_plays_later`), and how far into its own file an intro (:func:`_tells_others`) or a listing
-# (:func:`_where_most_agree`) starts. Shorter than ``decide.HEARD_AFTER_A_SCENE_MS`` (30 s), which a start has to pass
-# to outweigh a listing.
+# (:func:`_where_most_agree`) starts. Of season audio's stretches under 20 s, those starting at 20 to 30 s agree with
+# another source's intro for 16 of 18 that have one, those at 10 to 20 s for 1 of 5.
 MIN_OPENING_SCENE_S = 20.0
 # Between the season's signature and what an answer made with the show's other seasons says of them
 # (:func:`_with_other_seasons`): their signature while it waits for them, or that they completed it.
