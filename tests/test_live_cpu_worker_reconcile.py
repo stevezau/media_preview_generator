@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.jobs.dispatcher import get_dispatcher, reset_dispatcher
+from media_preview_generator.jobs.dispatcher import get_dispatcher
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.web.settings_manager import (
     SettingsManager,
@@ -27,13 +27,6 @@ GPU_INFO = {"name": "Fake GPU", "workers": 1, "ffmpeg_threads": 2}
 
 SHARED_FLASK_APP = True
 MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": TOKEN}
-
-
-@pytest.fixture(autouse=True)
-def _reset_dispatcher():
-    reset_dispatcher()
-    yield
-    reset_dispatcher()
 
 
 @pytest.fixture()
@@ -893,7 +886,7 @@ class TestGpuDetection:
 
         def detect_all_gpus(*args, **kwargs):
             # The first detection waits until a second one starts too; with single-flight detection none does,
-            # and it gives up after 1 s.
+            # and it stops waiting after 0.3 s.
             calls.append(threading.get_ident())
             if len(calls) == 1:
                 second_detection_started.wait(timeout=0.3)

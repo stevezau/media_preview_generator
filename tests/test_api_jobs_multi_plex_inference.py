@@ -220,18 +220,8 @@ class TestCreateJobExplicitServerId:
 
         assert resp.status_code in (200, 201), resp.get_data(as_text=True)
         mock_start.assert_called_once()
-        # The async-start kwargs carry the config_overrides — pin the
-        # contract that ``server_id`` survives the round-trip into the
-        # job runner's overrides dict.
-        call_args = mock_start.call_args
-        # _start_job_async(job_id, config_overrides) — kwargs vary by
-        # endpoint, so look at positional args too.
-        overrides = None
-        if len(call_args.args) >= 2:
-            overrides = call_args.args[1]
-        else:
-            overrides = call_args.kwargs.get("config_overrides")
-        assert overrides is not None, f"could not locate config_overrides in {call_args!r}"
+        # _start_job_async(job_id, config_overrides): ``server_id`` must survive into the job runner's overrides.
+        overrides = mock_start.call_args[0][1]
         assert overrides.get("server_id") == "plex-calypso-4k", (
             f"explicit server_id MUST survive to config_overrides; got overrides={overrides!r}"
         )
@@ -257,17 +247,9 @@ class TestCreateJobExplicitServerId:
 
         assert resp.status_code in (200, 201)
         mock_start.assert_called_once()
-        overrides = mock_start.call_args.args[1] if len(mock_start.call_args.args) >= 2 else None
-        if overrides is None:
-            overrides = mock_start.call_args.kwargs.get("config_overrides") or {}
-        # Tighter than ``not in or is None`` — also rejects ``""`` /
-        # other falsy values that the dispatcher's ``if server_id_filter:``
-        # check would accept, then downstream callers might mis-treat.
-        # Pre-fix this silently pinned to the first server with the
-        # matching library id (issue #244).
-        assert not overrides.get("server_id"), (
-            f"ambiguous case must leave server_id falsy/absent; got overrides={overrides!r}"
-        )
+        overrides = mock_start.call_args[0][1]
+        assert "server_id" not in overrides, f"ambiguous case must stay unpinned; got overrides={overrides!r}"
+        assert resp.get_json()["server_id"] is None
 
 
 class TestServerIdSurvivesIntoConfigServerIdFilter:
