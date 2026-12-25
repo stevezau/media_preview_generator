@@ -77,6 +77,21 @@ class TestLibraryHealthPage:
         expect(authed_page.get_by_role("button", name="3 not showing in Plex")).to_be_visible()
         expect(authed_page.get_by_role("progressbar")).to_have_count(0)
 
+    def test_the_page_fits_a_phone_with_an_address_in_an_error(
+        self, authed_page: Page, app_url: str, health_store: HealthStore
+    ) -> None:
+        error = f"500 Server Error for url: http://plex.example:32400/library/sections/1/all?{'type=1&' * 40}"
+        result = _result()
+        result.error = error
+        result.libraries[0].cells[Feature.CREDITS] = Cell(CellState.ERROR, reason=error)
+        health_store.replace_server(result)
+        authed_page.set_viewport_size({"width": 390, "height": 844})
+
+        authed_page.goto(f"{app_url}/library-health")
+
+        expect(authed_page.locator(".lh-server")).to_contain_text("type=1&type=1")
+        assert authed_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
     def test_empty_library_says_no_files_instead_of_all_done(
         self, authed_page: Page, app_url: str, seeded_health: HealthStore
     ) -> None:

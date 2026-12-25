@@ -6,6 +6,8 @@
     --lh-hatch-intro: repeating-linear-gradient(45deg, var(--t-intro) 0 2px, transparent 2px 4px);
     --lh-hatch-chapters: repeating-linear-gradient(45deg, var(--t-chapters) 0 2px, transparent 2px 4px);
     display: grid;
+    /* Never wider than the page: the cards wrap instead of growing to their longest text. */
+    grid-template-columns: minmax(0, 1fr);
     gap: 1rem;
 }
 
@@ -135,7 +137,7 @@
 }
 
 .lh-chip-ok { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
-.lh-chip-bad { color: var(--bad); background: var(--bad-soft); border-color: transparent; }
+.lh-chip-bad { color: var(--bad); background: var(--bad-soft); border-color: transparent; overflow-wrap: anywhere; }
 .lh-chip-warn { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
 .lh-chip-muted { color: var(--muted); }
 
@@ -184,7 +186,7 @@
 .lh-todo small { color: var(--muted); font-size: 0.8rem; }
 .lh-done { color: var(--ok); font-weight: 600; }
 .lh-na { color: var(--faint); font-size: 0.85rem; }
-.lh-err { color: var(--bad); font-size: 0.85rem; }
+.lh-err { color: var(--bad); font-size: 0.85rem; overflow-wrap: anywhere; }
 .lh-note { color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
 
 .lh-warn-note {
