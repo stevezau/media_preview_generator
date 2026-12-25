@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import expect_modal_shown, touch_edit_form, watch_modal_shown
+from ._helpers import _libraries, expect_modal_shown, touch_edit_form, watch_modal_shown
 from ._mocks import _fulfill_json
 
 pytestmark = pytest.mark.e2e
@@ -34,14 +34,6 @@ PHONE = {"width": 390, "height": 844}
 # ---------------------------------------------------------------------------
 
 
-def _libraries() -> list[dict]:
-    return [
-        {"id": "1", "name": "Movies", "kind": "movie", "enabled": True, "remote_paths": []},
-        {"id": "2", "name": "TV Shows", "kind": "show", "enabled": True, "remote_paths": []},
-        {"id": "3", "name": "Sports", "kind": "show", "enabled": True, "remote_paths": []},
-    ]
-
-
 def _server(vendor: str, server_id: str | None = None, **overrides) -> dict:
     server = {
         "id": server_id or f"{vendor}-1",
@@ -52,7 +44,7 @@ def _server(vendor: str, server_id: str | None = None, **overrides) -> dict:
         "verify_ssl": True,
         "timeout": 30,
         "auth": {"method": "token" if vendor == "plex" else "api_key"},
-        "libraries": _libraries(),
+        "libraries": _libraries(vendor),
         "path_mappings": [
             {
                 "remote_prefix": "/data/movies",
@@ -382,8 +374,8 @@ class TestInventoryParity:
 # ---------------------------------------------------------------------------
 
 
-def _expected_libraries(disabled: tuple[str, ...] = ()) -> list[dict]:
-    libraries = _libraries()
+def _expected_libraries(vendor: str, disabled: tuple[str, ...] = ()) -> list[dict]:
+    libraries = _libraries(vendor)
     for library in libraries:
         library["enabled"] = library["id"] not in disabled
     return libraries
@@ -436,7 +428,7 @@ class TestEditPayloads:
                 {"value": "/data/Trailers/", "type": "path"},
                 {"value": "^/data/Samples/", "type": "regex"},
             ],
-            "libraries": _expected_libraries(disabled=("3",)),
+            "libraries": _expected_libraries("plex", disabled=("3",)),
             "output": {
                 "adapter": "plex_bundle",
                 "plex_config_folder": "/plex-config",
@@ -476,7 +468,7 @@ class TestEditPayloads:
             "auth": {"method": "api_key", "api_key": "emby-new-key"},
             "path_mappings": server["path_mappings"],
             "exclude_paths": server["exclude_paths"],
-            "libraries": _expected_libraries(),
+            "libraries": _expected_libraries("emby"),
             "markers": {"enabled": True, "library_ids": None, "emby": {"on_emby_redetect": "keep_emby"}},
             "loudness": {},
             "voice": {},
@@ -511,7 +503,7 @@ class TestEditPayloads:
             "auth": {"method": "password", "access_token": "jf-token", "user_id": "jf-user"},
             "path_mappings": server["path_mappings"],
             "exclude_paths": server["exclude_paths"],
-            "libraries": _expected_libraries(),
+            "libraries": _expected_libraries("jellyfin"),
             "output": {"save_with_media": False, "width": 320, "jellyfin_config_folder": "/jf-config"},
             "markers": {"enabled": False, "library_ids": None},
             "loudness": {},

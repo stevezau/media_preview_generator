@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from threading import Thread
 from urllib.parse import parse_qs, urlparse
 
+import pytest
 from flask import Flask
 from flask.testing import FlaskClient
 from playwright.sync_api import Locator, Page, Request, Route, expect
@@ -349,12 +350,23 @@ CONFIRMED_AT = "2026-09-01T10:00:00+00:00"
 PLEX_DB = "/plex/Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db"
 
 
-def _libraries() -> list[dict]:
+def _libraries(vendor: str) -> list[dict]:
+    # The kind the app stores for a TV library: plexapi's METADATA_TYPE for Plex, the CollectionType for the others.
+    tv = "episode" if vendor == "plex" else "tvshows"
     return [
         {"id": "1", "name": "Movies", "kind": "movie", "enabled": True, "remote_paths": []},
-        {"id": "2", "name": "TV Shows", "kind": "show", "enabled": True, "remote_paths": []},
-        {"id": "3", "name": "Sports", "kind": "show", "enabled": True, "remote_paths": []},
+        {"id": "2", "name": "TV Shows", "kind": tv, "enabled": True, "remote_paths": []},
+        {"id": "3", "name": "Sports", "kind": tv, "enabled": True, "remote_paths": []},
     ]
+
+
+# The stored ``markers.plex.agent`` blocks, and whether each means Plex's database is reached through a node.
+_AGENT_BLOCKS = [
+    pytest.param({"enabled": True, "node_id": "n-pc"}, True, id="node"),
+    pytest.param({"enabled": True, "node_id": None}, True, id="node-not-moved-by-upgrade"),
+    pytest.param(None, False, id="no-block"),
+    pytest.param({"enabled": False, "node_id": "n-pc"}, False, id="switched-off"),
+]
 
 
 def _plex_server(markers: dict | None = None) -> dict:
@@ -367,7 +379,7 @@ def _plex_server(markers: dict | None = None) -> dict:
         "auth": {"method": "token"},
         "verify_ssl": True,
         "timeout": 30,
-        "libraries": _libraries(),
+        "libraries": _libraries("plex"),
         "path_mappings": [],
         "exclude_paths": [],
         "output": {"adapter": "plex_bundle", "plex_config_folder": "/tmp"},
@@ -398,7 +410,7 @@ def _vendor_server(vendor: str, server_id: str, markers: dict | None = None) -> 
         "auth": {"method": "api_key"},
         "verify_ssl": True,
         "timeout": 30,
-        "libraries": _libraries(),
+        "libraries": _libraries(vendor),
         "path_mappings": [],
         "exclude_paths": [],
         "output": {},

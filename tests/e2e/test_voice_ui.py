@@ -24,6 +24,7 @@ from media_preview_generator.library_health.models import (
 from media_preview_generator.library_health.store import HealthStore
 
 from ._helpers import (
+    _AGENT_BLOCKS,
     _capture_schedule_writes,
     _job,
     _mock_server_page,
@@ -48,10 +49,6 @@ pytestmark = pytest.mark.e2e
 
 def _voice_plex(voice: dict | None = None) -> dict:
     server = _plex_server(_plex_markers_on())
-    # Plex names a TV library's kind "episode"; the shared fixture says "show".
-    server["libraries"] = [
-        {**lib, "kind": "episode" if lib["kind"] == "show" else lib["kind"]} for lib in server["libraries"]
-    ]
     server["voice"] = voice or {"enabled": False, "library_ids": None}
     return server
 
@@ -59,6 +56,23 @@ def _voice_plex(voice: dict | None = None) -> dict:
 def _open_voice(page: Page, app_url: str, server: dict) -> None:
     _mock_server_page(page, server, _status(server, "ready", details=_plex_ready_details()))
     _open_tab(page, app_url, server, tab="processing")
+
+
+@pytest.mark.parametrize(("agent", "through_a_node"), _AGENT_BLOCKS)
+def test_the_node_version_line_follows_how_plex_is_reached(
+    authed_page: Page, app_url: str, agent: dict | None, through_a_node: bool
+) -> None:
+    server = _voice_plex()
+    if agent is not None:
+        server["markers"]["plex"]["agent"] = agent
+    _open_voice(authed_page, app_url, server)
+    expect(authed_page.locator("#voiceEnabled")).to_be_visible()
+    hint = authed_page.locator("#voiceHelperHint")
+    if through_a_node:
+        expect(hint).to_be_visible()
+        expect(hint).to_contain_text("1.3.0 or newer")
+    else:
+        expect(hint).to_be_hidden()
 
 
 def test_server_tab_saves_and_reloads(authed_page: Page, app_url: str) -> None:
