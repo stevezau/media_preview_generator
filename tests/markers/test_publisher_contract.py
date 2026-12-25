@@ -694,38 +694,6 @@ def test_a_version_replaced_by_a_file_never_run_gets_that_files_markers_through_
     assert _check_servers(item) == []
 
 
-@pytest.mark.parametrize("version_added", [False, True], ids=["same-versions", "version-added-before-upgrade"])
-def test_an_item_recorded_without_its_versions_is_written_once_to_record_them(plex_item, monkeypatch, version_added):
-    # A markers.db from before item versions were recorded: the next normal run writes the item once.
-    item = plex_item(in_item=("1080p",))
-    a = item.paths["1080p"]
-    item.chapters[a] = chapters(intro=INTRO_X, credits=CREDITS_AT)
-    assert _outcomes(item.run("1080p")) == ["published"]
-    item.store._conn.execute("DELETE FROM item_versions")
-    assert item.store.get_item_publish_state("plex-1", "7").item_files is None
-    if version_added:
-        item.add_part("2160p")  # never decided
-    writes = _spy(monkeypatch, "write")
-    write_locks = []
-    real_database = plex_db.LocalPlexDb._database
-
-    def database(publisher, *, read_only, deadline):
-        write_locks.append(not read_only)
-        return real_database(publisher, read_only=read_only, deadline=deadline)
-
-    monkeypatch.setattr(plex_db.LocalPlexDb, "_database", database)
-    first, second = item.run("1080p"), item.run("1080p")
-    if version_added:
-        assert _outcomes(first, second) == ["published", "up_to_date"]  # the new part gets the item's keys
-        assert item.served() == item.recorded() == [SHOWN_INTRO, SHOWN_CREDITS] and item.commits == 2
-        assert item.store.get_item_publish_state("plex-1", "7").item_files == tuple(sorted(item.paths.values()))
-    else:
-        assert _outcomes(first, second) == ["up_to_date", "up_to_date"]
-        assert len(writes) == 1 and item.commits == 1 and not any(write_locks)
-        assert item.served() == item.recorded() == [SHOWN_INTRO, SHOWN_CREDITS]
-        assert item.store.get_item_publish_state("plex-1", "7").item_files == (a,)
-
-
 def test_an_item_whose_files_are_all_deleted_waits_for_the_library(plex_item):
     item = plex_item(versions=("1080p",))
     item.chapters[item.paths["1080p"]] = chapters(intro=INTRO_X, credits=CREDITS_AT)

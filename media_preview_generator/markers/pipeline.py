@@ -3525,11 +3525,7 @@ class _ServerPublish:
         reason: str
         if not item_row.markers and not item_row.kept_types:
             return self._up_to_date(item_row.kept_types)  # nothing of ours there to look for
-        if item_row.markers and item_row.item_files is None and cfg.type is ServerType.PLEX:
-            # Recorded before this app kept a Plex item's versions, so a version added since can't be seen: one
-            # write records them (it changes nothing, and takes no write lock, while the item is as recorded).
-            reason = "the item's versions aren't recorded yet"
-        elif _one_version_shows_other_times(cfg, item_row, wanted):
+        if _one_version_shows_other_times(cfg, item_row, wanted):
             reason = "it shows other times than decided"
         else:
             shown = _shown_on_server(
