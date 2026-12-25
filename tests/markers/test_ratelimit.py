@@ -109,13 +109,6 @@ def test_usage_callback_receives_header_values():
     assert lim.usage()["used"] == 1 and lim.usage()["remaining"] == 417
 
 
-def test_priority_low_mirrors_web_jobs_constant():
-    from media_preview_generator.web.jobs import PRIORITY_LOW, PRIORITY_NORMAL
-
-    assert ratelimit.PRIORITY_LOW == PRIORITY_LOW
-    assert PRIORITY_NORMAL < ratelimit.PRIORITY_LOW
-
-
 class TestDailyBudget:
     def test_low_priority_may_spend_down_to_the_reserve_boundary_exactly(self):
         c = FakeClock()

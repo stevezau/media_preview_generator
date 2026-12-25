@@ -27,7 +27,7 @@ from typing import Any, cast
 from loguru import logger
 
 from ..config.paths import is_path_excluded
-from ..job_kinds import ItemOutcome, KindHandlers
+from ..job_kinds import PRIORITY_LOW, ItemOutcome, KindHandlers
 from ..jobs.worker import JOB_LOG_SKIP
 from ..library_health.failures import NO_DURATION_MESSAGE, clear_failure, record_failure
 from ..library_health.models import Feature
@@ -213,7 +213,7 @@ from .sources import introdb, skipdb, theintrodb
 from .sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from .sources.introdb import IntroDbClient
 from .sources.online import DAILY_LIMIT_CODE, LookupResult, is_budget_exhausted
-from .sources.ratelimit import PRIORITY_LOW, Acquire, after_reset, capped_waits, get_limiter
+from .sources.ratelimit import Acquire, after_reset, capped_waits, get_limiter
 from .sources.server_markers import (
     PLEX_CHECKED_SINCE,
     READER_VERSION,

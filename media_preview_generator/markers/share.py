@@ -17,6 +17,7 @@ from typing import Any
 
 from loguru import logger
 
+from ..job_kinds import PRIORITY_LOW
 from ..web.settings_manager import get_settings_manager
 from . import job_log
 from .external_ids import (
@@ -32,7 +33,6 @@ from .settings import GlobalMarkersSettings
 from .sources.online import LookupResult, PacedFailure, http_session, is_budget_exhausted, paced_post_json
 from .sources.ratelimit import (
     MAP_LIMITER,
-    PRIORITY_LOW,
     SHARE_LIMITER_NAMES,
     SUBMIT_LIMITER,
     Acquire,

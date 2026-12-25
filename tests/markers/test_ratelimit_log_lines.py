@@ -6,7 +6,6 @@ import pytest
 
 from media_preview_generator.markers.sources import ratelimit
 from media_preview_generator.markers.sources.ratelimit import get_limiter
-from media_preview_generator.web import jobs
 
 FAILURES_TO_PAUSE = 5
 
@@ -68,8 +67,3 @@ def test_a_count_that_could_not_be_saved_names_the_source(monkeypatch, loguru_ca
     monkeypatch.setattr(ratelimit, "_persist_usage", read_only)
     get_limiter("theintrodb_submit").record(200, {})
     assert "Couldn't save today's TheIntroDB request count: read-only" in loguru_caplog.text
-
-
-def test_the_low_priority_is_the_one_jobs_have():
-    # Two constants until both read one: a job priority the limiter doesn't know would spend the webhooks' reserve.
-    assert ratelimit.PRIORITY_LOW == jobs.PRIORITY_LOW

@@ -23,9 +23,8 @@ from enum import Enum
 
 from loguru import logger
 
-# The value of web.jobs.PRIORITY_LOW (a test holds the two together). Not imported from there: the Plex database node
-# loads this module, and importing web.jobs needs packages that node doesn't install.
-PRIORITY_LOW = 3
+from ...job_kinds import PRIORITY_LOW
+
 _MAX_BLOCK_S = 3600.0
 _DEFAULT_429_S = 300.0
 _MIN_RETRY_S = 1.0
