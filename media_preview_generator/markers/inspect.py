@@ -27,7 +27,7 @@ from .models import SERVER_SOURCES, Marker, MarkerType, Source
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
 from .ownership import allowed_matches, owning_servers
 from .publishers.base import Capability, versions_agree
-from .publishers.emby import CREDENTIALS_REJECTED, credits_note, native_credits_supported
+from .publishers.emby import credits_note, native_credits_supported
 from .publishers.factory import publisher_for
 from .publishers.plex_db import SAME_HOST_PATH_ADVICE
 from .settings import ServerMarkersSettings, get_global_settings, is_sports_library, load_server
@@ -330,7 +330,7 @@ def _checked_as_if_on(server: Any, config: ServerConfig, settings: ServerMarkers
         if report.ready and details.get("plex_pass") is None:
             warning = PLEX_PASS_UNCHECKED_WARNING
     # Not asked of an Emby that can't be reached or rejects the credentials: the read would only fail, and slowly.
-    emby_answers = report.state is not Capability.UNREACHABLE and report.message != CREDENTIALS_REJECTED
+    emby_answers = report.state is not Capability.UNREACHABLE and not details.get("credentials_rejected")
     if config.type is ServerType.EMBY and emby_answers:
         registered = _emby_intro_skip_registered(server, config)
         if registered is not None:

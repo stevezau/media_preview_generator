@@ -84,7 +84,9 @@ class BridgeMarkerPublisher(MarkerPublisher):
         # No version check: a 10.11 build on Jellyfin 12.0 doesn't load (Ping 404 -> NEEDS_PLUGIN above).
         access = self._server.get_bridge_markers_access()
         if access == "unauthorized":
-            return CapabilityReport(Capability.MISCONFIGURED, credentials_rejected(self.vendor))
+            return CapabilityReport(
+                Capability.MISCONFIGURED, credentials_rejected(self.vendor), {"credentials_rejected": True}
+            )
         if access == "forbidden":
             return CapabilityReport(
                 Capability.MISCONFIGURED,
