@@ -1877,8 +1877,9 @@ def _migrate_to_v21(sm) -> list[str]:
             notes.append(_NO_GROUP_FOR_GPU)
         detected = [gpu for gpu in detected or [] if gpu.get("status") != "failed"]
         gpu_config = _list(stored.get("gpu_config"))
-        cpu_low, cpu_high = SETTING_INT_RANGES["cpu_threads"]
-        cpu_threads = _int_setting(stored.get("cpu_threads"), 1, cpu_low, cpu_high)
+        # More than the cap would fail the group validation and stop the app from starting.
+        saved_cpu = _int_setting(stored.get("cpu_threads"), 1)
+        cpu_threads = _clamp_seeded("cpu_threads", saved_cpu, "The saved CPU worker count")
         groups = groups_from_legacy({**stored, "cpu_threads": cpu_threads, "gpu_config": gpu_config}, detected)
         configured = {str(e["device"]) for e in gpu_config if isinstance(e, dict) and e.get("device")}
         added = sorted({str(g["device"]) for g in detected if g.get("device")} - configured)

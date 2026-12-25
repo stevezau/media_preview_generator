@@ -4182,6 +4182,23 @@ class TestWrongTypedSettings:
         assert sm.get("_schema_version") == _CURRENT_SCHEMA_VERSION
 
 
+class TestWorkerGroupUpgradeAboveTheWorkerCap:
+    @pytest.mark.parametrize("saved", [65, 80])
+    def test_more_saved_cpu_workers_than_the_cap_become_one_full_group_and_a_warning(
+        self, settings_manager, warnings_logged, saved
+    ):
+        from media_preview_generator.upgrade import run_migrations
+
+        settings_manager.apply_changes({"_env_migrated": True, "_schema_version": 20, "cpu_threads": saved})
+
+        run_migrations(settings_manager)
+
+        assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+        members = [m for group in settings_manager.get("worker_groups") for m in group["members"]]
+        assert [(m["resource"], m["count"]) for m in members] == [("cpu", 64)]
+        assert f"The saved CPU worker count is {saved}, outside 0-64. Saved 64 instead." in warnings_logged
+
+
 class TestCpuFallbackFold:
     @pytest.mark.parametrize("fallback", [2, 8], ids=["smaller", "equal"])
     def test_a_fallback_no_larger_leaves_cpu_threads_alone(self, settings_manager, fallback):
