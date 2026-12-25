@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 
 BAD_FILES = {
@@ -72,6 +73,6 @@ def test_healthy_start_still_migrates_and_saves(tmp_path):
     _make_app(tmp_path)
     sm = get_settings_manager()
     assert not sm.load_failed
-    assert json.loads((tmp_path / "settings.json").read_text())["_schema_version"] >= 1
+    assert json.loads((tmp_path / "settings.json").read_text())["_schema_version"] == _CURRENT_SCHEMA_VERSION
     sm.set("log_level", "DEBUG")
     assert json.loads((tmp_path / "settings.json").read_text())["log_level"] == "DEBUG"
