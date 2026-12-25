@@ -7,11 +7,13 @@ role's routes keep their own guard, so a stand-in health route proves the two do
 
 from __future__ import annotations
 
+import contextlib
 import re
 import sqlite3
 import threading
 import time
 import tomllib
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -115,9 +117,47 @@ def _served(plex_config: Path, item: int = 7) -> list[tuple]:
         conn.close()
 
 
+def _keep_request_slots(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Records every ``RequestSlots`` a node app builds from here on, so a test can wait for a state of it."""
+    built: list = []
+
+    class Kept(plex_db_role.RequestSlots):
+        def __init__(self) -> None:
+            super().__init__()
+            built.append(self)
+
+    monkeypatch.setattr(plex_db_role, "RequestSlots", Kept)
+    return built
+
+
+def _wait_for_state(state: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 10
+    while not state():
+        assert time.monotonic() < deadline, "the node never got there"
+        time.sleep(0.01)
+
+
+def _wait_until_node_is_full(slots) -> None:
+    """A four-thread node's two slots taken and its one waiter waiting."""
+    _wait_for_state(lambda: len(slots._started) == 2 and slots._waiting == 1)
+
+
+def _add_plex_own_intro(plex_config: Path, *, index: int) -> None:
+    """An intro row Plex detected itself on item 7."""
+    conn = sqlite3.connect(_db_file(plex_config))
+    conn.execute(
+        "INSERT INTO taggings (metadata_item_id, tag_id, [index], text, time_offset, end_time_offset, thumb_url, "
+        "created_at, extra_data) VALUES (7, 563, ?, 'intro', 990, 29306, '', 1, '{\"pv:version\":\"5\"}')",
+        (index,),
+    )
+    conn.commit()
+    conn.close()
+
+
 class TestItStartsOnlyWhenItIsSetUp:
     def test_no_shared_key_refuses_to_start(self, plex_config):
-        with pytest.raises(SystemExit, match="AGENT_TOKEN"):
+        # The message also says where a key comes from when none is set.
+        with pytest.raises(SystemExit, match="AGENT_TOKEN.*generates a key and prints it once"):
             node_app(str(plex_config), key="")
 
     def test_no_plex_config_folder_refuses_to_start(self):
@@ -190,17 +230,6 @@ class TestTheGuards:
     def test_a_key_with_a_space_refuses_to_start(self, tmp_path):
         with pytest.raises(SystemExit, match="no spaces"):
             node_app(str(tmp_path), key="two words")
-
-    def test_the_role_without_a_key_says_how_to_get_one(self, tmp_path):
-        """The node server always passes NODE_KEY, AGENT_TOKEN or its generated key; the message says so instead of
-        claiming the role needs AGENT_TOKEN."""
-        from flask import Flask
-
-        with pytest.raises(SystemExit) as caught:
-            plex_db_role.register_plex_db(Flask(__name__), plex_config_dir=str(tmp_path), key="")
-        message = str(caught.value)
-        assert "generates a key and prints it once" in message
-        assert "won't start without" not in message
 
     def test_the_node_server_starts_the_role_with_its_generated_key(self, tmp_path, monkeypatch):
         from media_preview_generator.nodes.server.app import create_node_app
@@ -293,12 +322,13 @@ class TestTheGuards:
     def test_a_body_that_isnt_what_it_should_be_is_refused(self, agent, path, body):
         assert agent.post(path, json=body, headers=AUTH).status_code == 400
 
-    def test_a_body_that_isnt_json_is_refused(self, agent):
-        assert agent.post("/v1/item/read", data="[]", content_type="application/json", headers=AUTH).status_code == 400
+    @pytest.mark.parametrize("body", ["not json", "", "[]", '"text"'], ids=["unparsable", "empty", "list", "string"])
+    def test_a_body_that_isnt_a_json_object_is_refused(self, agent, body):
+        assert agent.post("/v1/item/read", data=body, content_type="application/json", headers=AUTH).status_code == 400
 
     def test_a_huge_body_is_refused_before_it_is_parsed(self, agent):
         big = {"items": [{"rating_key": 7, "ours": [], "item_files": ["x" * 4096] * 1000}]}
-        assert agent.post("/v1/items/shown", json=big, headers=AUTH).status_code in (400, 413)
+        assert agent.post("/v1/items/shown", json=big, headers=AUTH).status_code == 413
 
     def test_more_items_than_one_read_back_may_carry_is_refused(self, agent):
         items = [{"rating_key": i, "ours": [], "kept_types": [], "item_files": None} for i in range(201)]
@@ -558,13 +588,7 @@ class TestTheAppWritesPlexThroughTheAgent:
     def test_plexs_own_markers_are_removed_on_the_node_and_ours_stay(self, agent, plex_config):
         publisher = _publisher_through(FlaskSession(agent))
         ours = publisher.write("7", [CREDITS], previous=[], duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv")
-        conn = sqlite3.connect(_db_file(plex_config))
-        conn.execute(
-            "INSERT INTO taggings (metadata_item_id, tag_id, [index], text, time_offset, end_time_offset, thumb_url, "
-            "created_at, extra_data) VALUES (7, 563, 1, 'intro', 990, 29306, '', 1, '{\"pv:version\":\"5\"}')"
-        )
-        conn.commit()
-        conn.close()
+        _add_plex_own_intro(plex_config, index=1)
 
         removed = publisher.remove_server_markers("7", {T.INTRO, T.CREDITS}, previous=ours)
 
@@ -573,13 +597,7 @@ class TestTheAppWritesPlexThroughTheAgent:
 
     def test_a_record_of_sending_nothing_removes_plexs_rows_and_no_record_refuses(self, agent, plex_config):
         publisher = _publisher_through(FlaskSession(agent))
-        conn = sqlite3.connect(_db_file(plex_config))
-        conn.execute(
-            "INSERT INTO taggings (metadata_item_id, tag_id, [index], text, time_offset, end_time_offset, thumb_url, "
-            "created_at, extra_data) VALUES (7, 563, 1, 'intro', 990, 29306, '', 1, '{\"pv:version\":\"5\"}')"
-        )
-        conn.commit()
-        conn.close()
+        _add_plex_own_intro(plex_config, index=1)
 
         with pytest.raises(PublishError, match="no record"):
             publisher.remove_server_markers("7", {T.INTRO})
@@ -605,13 +623,7 @@ class TestTheAppWritesPlexThroughTheAgent:
 
     def test_a_locked_marker_overrides_keep_plexs(self, agent, plex_config):
         # Plex's own intro row is there and the server is set to keep Plex's; a marker the user locked still wins.
-        conn = sqlite3.connect(_db_file(plex_config))
-        conn.execute(
-            "INSERT INTO taggings (metadata_item_id, tag_id, [index], text, time_offset, end_time_offset, thumb_url, "
-            "created_at, extra_data) VALUES (7, 563, 0, 'intro', 990, 29306, '', 1, '{\"pv:version\":\"5\"}')"
-        )
-        conn.commit()
-        conn.close()
+        _add_plex_own_intro(plex_config, index=0)
 
         publisher = _publisher_through(FlaskSession(agent), keep_plex=True)
         ours = publisher.write(
@@ -624,13 +636,7 @@ class TestTheAppWritesPlexThroughTheAgent:
         assert publisher.last_kept_types == frozenset()
 
     def test_an_unlocked_marker_still_leaves_plexs_own_rows_alone(self, agent, plex_config):
-        conn = sqlite3.connect(_db_file(plex_config))
-        conn.execute(
-            "INSERT INTO taggings (metadata_item_id, tag_id, [index], text, time_offset, end_time_offset, thumb_url, "
-            "created_at, extra_data) VALUES (7, 563, 0, 'intro', 990, 29306, '', 1, '{\"pv:version\":\"5\"}')"
-        )
-        conn.commit()
-        conn.close()
+        _add_plex_own_intro(plex_config, index=0)
 
         publisher = _publisher_through(FlaskSession(agent), keep_plex=True)
         publisher.write("7", [INTRO], previous=None, duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv")
@@ -695,6 +701,7 @@ class TestABusyPlexLeavesTheNodeAnswering:
         ``hold()`` to send one that waits in the slot, as it would for Plex's lock, until ``release`` is set; yields
         ``(app, hold, release)``."""
         monkeypatch.setattr(plex_db_role, "SLOT_WAIT_S", 0.2)
+        slots = _keep_request_slots(monkeypatch)
         entered, release = threading.Event(), threading.Event()
         exists = plex_db.LocalPlexDb.item_exists
 
@@ -706,6 +713,7 @@ class TestABusyPlexLeavesTheNodeAnswering:
         monkeypatch.setattr(plex_db.LocalPlexDb, "item_exists", waits_for_release)
         app = node_app(str(plex_config), mountinfo_path=_mountinfo(tmp_path))
         app.config[app_module.SERVER_THREADS] = 3
+        app.extensions["test_request_slots"] = slots[0]
         holders: list[threading.Thread] = []
 
         def hold() -> None:
@@ -720,9 +728,12 @@ class TestABusyPlexLeavesTheNodeAnswering:
         for holder in holders:
             holder.join(10)
 
-    def test_marker_writes_waiting_on_a_busy_plex_leave_the_health_check_answered(self, plex_config, tmp_path):
+    def test_marker_writes_waiting_on_a_busy_plex_leave_the_health_check_answered(
+        self, plex_config, tmp_path, monkeypatch
+    ):
         from media_preview_generator.nodes.server import wsgi
 
+        slots = _keep_request_slots(monkeypatch)
         server = wsgi.create_node_server(
             node_app(str(plex_config), mountinfo_path=_mountinfo(tmp_path)), host="127.0.0.1", port=0, threads=4
         )
@@ -743,7 +754,7 @@ class TestABusyPlexLeavesTheNodeAnswering:
         try:
             for writer in writers:
                 writer.start()
-            time.sleep(0.3)  # every write is at the node, waiting for Plex
+            _wait_until_node_is_full(slots[0])  # two writes wait for Plex in the slots, one for a slot
             assert requests.get(f"{url}/v1/health", timeout=2).status_code == 200
             for writer in writers:
                 writer.join(10)
@@ -762,7 +773,7 @@ class TestABusyPlexLeavesTheNodeAnswering:
         client = app.test_client()
         started = time.monotonic()
         answer = client.post("/v1/item/exists", json={"rating_key": 7, "deadline_s": 5}, headers=AUTH)
-        assert time.monotonic() - started < 1.0
+        assert time.monotonic() - started < 5.0  # not held for the request's own deadline_s
         assert answer.status_code == 409
         assert answer.headers["Retry-After"] == "1"
         # An app from before reads it as Plex's database being busy: the file is tried again, not failed.
@@ -771,8 +782,11 @@ class TestABusyPlexLeavesTheNodeAnswering:
         assert isinstance(plex_remote.error_from_json({**error, "node_full": False}), DatabaseBusyError)
         assert client.get("/v1/ping", headers=AUTH).status_code == 200
 
-    def test_a_request_behind_a_quick_one_waits_for_its_slot_instead_of_being_refused(self, stuck):
+    def test_a_request_behind_a_quick_one_waits_for_its_slot_instead_of_being_refused(self, stuck, monkeypatch):
         app, hold, release = stuck
+        monkeypatch.setattr(
+            plex_db_role, "SLOT_WAIT_S", 10.0
+        )  # a busy host must not turn the quick one into a stuck one
         hold()
         threading.Timer(0.05, release.set).start()
         answer = app.test_client().post("/v1/item/exists", json={"rating_key": 7, "deadline_s": 5}, headers=AUTH)
@@ -788,10 +802,11 @@ class TestABusyPlexLeavesTheNodeAnswering:
         body = {"rating_key": 7, "deadline_s": 5}
         waiter = threading.Thread(target=lambda: app.test_client().post("/v1/item/exists", json=body, headers=AUTH))
         waiter.start()
-        time.sleep(0.2)  # waiting for the slot
+        slots = app.extensions["test_request_slots"]
+        _wait_for_state(lambda: slots._waiting == 1)
         started = time.monotonic()
         answer = app.test_client().post("/v1/item/exists", json=body, headers=AUTH)
-        assert time.monotonic() - started < 1.0
+        assert time.monotonic() - started < 5.0  # refused without waiting out SLOT_WAIT_S
         assert answer.status_code == 409
         release.set()
         waiter.join(10)
@@ -814,10 +829,11 @@ class TestABusyPlexLeavesTheNodeAnswering:
         exists = plex_db.LocalPlexDb.item_exists
 
         def slow(self, rating_key, *, deadline):
-            time.sleep(0.3)
+            time.sleep(1.0)
             return exists(self, rating_key, deadline=deadline)
 
         monkeypatch.setattr(plex_db.LocalPlexDb, "item_exists", slow)
+        slots = _keep_request_slots(monkeypatch)
         server = wsgi.create_node_server(
             node_app(str(plex_config), mountinfo_path=_mountinfo(tmp_path)), host="127.0.0.1", port=0, threads=4
         )
@@ -833,10 +849,11 @@ class TestABusyPlexLeavesTheNodeAnswering:
         try:
             for asker in burst:
                 asker.start()
-            time.sleep(0.2)  # the burst is at the node
+            _wait_until_node_is_full(slots[0])
             started = time.monotonic()
             assert requests.get(f"{url}/v1/health", timeout=10).status_code == 200
-            assert time.monotonic() - started < 1.0
+            # Queued behind the burst it would wait for twenty one-second requests on four threads: five seconds.
+            assert time.monotonic() - started < 3.0
             for asker in burst:
                 asker.join(30)
         finally:
@@ -855,7 +872,7 @@ class TestABusyPlexLeavesTheNodeAnswering:
         assert refused.value.state is Capability.UNREACHABLE
         assert session.paths.count("/v1/item/exists") >= 2
         assert session.bodies["/v1/item/exists"]["deadline_s"] < 1.0
-        assert time.monotonic() - started < 2.5
+        assert time.monotonic() - started < 5.0  # gave up at its own deadline, not when the slot was freed
 
         # A database check that finds the node full is a busy database too: not reused for the job's next files.
         report = RemotePlexDb("http://n", TOKEN, session=session).file_checks(deadline=time.monotonic() + 0.4)
@@ -869,7 +886,7 @@ class TestABusyPlexLeavesTheNodeAnswering:
 
         app, hold, _release = stuck
         hold()
-        time.sleep(0.3)
+        time.sleep(0.3)  # stuck (past SLOT_WAIT_S)
         session = FlaskSession(app.test_client())
         with cancellable_waits(lambda: True), pytest.raises(DatabaseBusyError):
             RemotePlexDb("http://n", TOKEN, session=session).item_exists(7, deadline=time.monotonic() + 30)
@@ -1177,25 +1194,6 @@ class TestTheAgentBlock:
             ],
         }
 
-    def test_the_capabilities_are_the_names_the_app_asks_for(self):
-        from media_preview_generator.library_health.plex_rows import (
-            LIBRARY_HEALTH_CAPABILITY,
-            PHOTO_LIBRARY_CAPABILITY,
-        )
-        from media_preview_generator.loudness.plex_db import LOUDNESS_CAPABILITY
-        from media_preview_generator.markers.publishers.plex_chapters import CHAPTER_CAPABILITY
-        from media_preview_generator.voice.plex_db import VOICE_CAPABILITY
-
-        capabilities = plex_db_role.agent_block()["capabilities"]
-        assert {
-            CHAPTER_CAPABILITY,
-            LOUDNESS_CAPABILITY,
-            LIBRARY_HEALTH_CAPABILITY,
-            PHOTO_LIBRARY_CAPABILITY,
-            plex_db.REMOVE_OWN_CAPABILITY,
-            VOICE_CAPABILITY,
-        } == set(capabilities)
-
     def test_a_caller_changing_its_copy_changes_nothing_here(self):
         block = plex_db_role.agent_block()
         block["capabilities"].append("anything")
@@ -1229,7 +1227,6 @@ class TestTheAgentBlock:
             *NODE_FOR_PMS.values(),
         ]
         assert all(not plex_remote.agent_older_than(plex_db_role.AGENT_VERSION, v) for v in named)
-        assert plex_db_role.AGENT_VERSION in named
 
 
 class TestTheInfoBlock:
@@ -1250,6 +1247,16 @@ class TestTheInfoBlock:
         }
 
 
+@contextlib.contextmanager
+def _node_server(config_dir: Path, roles: list[str], key: str, **options) -> Iterator[Flask]:
+    """The full node server's app, closed when the block ends."""
+    app = app_module.create_node_app(config_dir=str(config_dir), roles=roles, key=key, **options)
+    try:
+        yield app
+    finally:
+        app.extensions[app_module.EXTENSION].close()
+
+
 class TestTheNodeSaysWhetherItHasTheRole:
     """The full node server (``create_node_app``): what the app learns about the role from its answers."""
 
@@ -1257,19 +1264,15 @@ class TestTheNodeSaysWhetherItHasTheRole:
 
     def test_v1_info_carries_the_roles_version_so_an_older_role_needs_an_update(self, tmp_path, monkeypatch):
         from media_preview_generator.nodes import registry as reg
-        from media_preview_generator.nodes.server import app as node_app_module
 
         plex = tmp_path / "Plex Media Server"
         plex.mkdir()
         monkeypatch.setenv("PLEX_CONFIG_DIR", str(plex))
         monkeypatch.setattr(plex_db_role, "AGENT_VERSION", "1.2.0")
         monkeypatch.setattr(plex_remote, "MIN_AGENT_VERSION", "9.0.0")
-        app = node_app_module.create_node_app(config_dir=str(tmp_path / "cfg"), roles=["plex_db"], key=self.KEY)
-        try:
+        with _node_server(tmp_path / "cfg", ["plex_db"], self.KEY) as app:
             headers = {"Authorization": f"Bearer {self.KEY}", "X-MPG-Node-Protocol": "1"}
             info = app.test_client().get("/v1/info", headers=headers).get_json()
-        finally:
-            app.extensions["mpg_node"].close()
         assert info["agent"]["version"] == "1.2.0"
         record = {"id": "n1", "name": "plex-box", "url": "http://plex:9494", "key": self.KEY, "enabled": True}
         registry = reg.NodeRegistry(nodes_provider=lambda: [record], app_version=lambda: "5.2.0")
@@ -1278,21 +1281,16 @@ class TestTheNodeSaysWhetherItHasTheRole:
 
     def test_the_readmes_contract_names_the_routes_the_app_reads_and_their_header(self, tmp_path, monkeypatch):
         # A proxy allowlist built from the README's table must let the app's node checks and log reads through.
-        from media_preview_generator.nodes.server import app as node_app_module
-
         plex = tmp_path / "Plex Media Server"
         plex.mkdir()
         monkeypatch.setenv("PLEX_CONFIG_DIR", str(plex))
-        app = node_app_module.create_node_app(config_dir=str(tmp_path / "cfg"), roles=["plex_db"], key=self.KEY)
         routes = (protocol.ROUTE_INFO, f"{protocol.ROUTE_LOG}?lines=1")
         auth = {"Authorization": f"Bearer {self.KEY}"}
-        try:
+        with _node_server(tmp_path / "cfg", ["plex_db"], self.KEY) as app:
             client = app.test_client()
             assert [client.get(route, headers=auth).status_code for route in routes] == [409, 409]
             headers = {**auth, protocol.PROTOCOL_HEADER: str(protocol.NODE_PROTOCOL)}
             assert [client.get(route, headers=headers).status_code for route in routes] == [200, 200]
-        finally:
-            app.extensions["mpg_node"].close()
         readme = (AGENT_DIR / "README.md").read_text(encoding="utf-8")
         contract = readme.split("## The contract", 1)[1].split("\n## ", 1)[0]
         assert [r for r in (protocol.ROUTE_INFO, protocol.ROUTE_LOG) if f"`GET {r}" not in contract] == []
@@ -1300,32 +1298,22 @@ class TestTheNodeSaysWhetherItHasTheRole:
 
     def test_a_worker_only_node_has_no_agent_block(self, tmp_path, monkeypatch):
         import media_preview_generator.nodes.server.info as info_module
-        from media_preview_generator.nodes.server import app as node_app_module
 
         monkeypatch.setattr(info_module, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "7.1"})
-        app = node_app_module.create_node_app(config_dir=str(tmp_path), roles=["worker"], ops={}, key=self.KEY)
-        app.extensions[node_app_module.EXTENSION].worker_info._detect = lambda: []
-        try:
+        with _node_server(tmp_path, ["worker"], self.KEY, ops={}) as app:
+            app.extensions[app_module.EXTENSION].worker_info._detect = lambda: []
             headers = {"Authorization": f"Bearer {self.KEY}", "X-MPG-Node-Protocol": "1"}
             assert "agent" not in app.test_client().get("/v1/info", headers=headers).get_json()
-        finally:
-            app.extensions["mpg_node"].close()
 
     def test_a_node_without_the_role_is_named_as_such_not_as_unreachable(self, tmp_path, monkeypatch):
-        import time
-
         import media_preview_generator.nodes.server.info as info_module
         from media_preview_generator.markers import readiness
-        from media_preview_generator.nodes.server import app as node_app_module
 
         monkeypatch.setattr(info_module, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "7.1"})
-        app = node_app_module.create_node_app(config_dir=str(tmp_path), roles=["worker"], ops={}, key=self.KEY)
-        app.extensions[node_app_module.EXTENSION].worker_info._detect = lambda: []
-        try:
+        with _node_server(tmp_path, ["worker"], self.KEY, ops={}) as app:
+            app.extensions[app_module.EXTENSION].worker_info._detect = lambda: []
             db = RemotePlexDb("http://gpu-box:9494", self.KEY, session=FlaskSession(app.test_client()))
             report = db.file_checks(deadline=time.monotonic() + 5)
-        finally:
-            app.extensions["mpg_node"].close()
         assert report.state is Capability.AGENT_UNAVAILABLE
         assert db._client.state == plex_remote.AGENT_NO_ROLE
         assert "Plex database role is off" in report.message

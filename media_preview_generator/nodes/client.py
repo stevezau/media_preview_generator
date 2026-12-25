@@ -26,6 +26,7 @@ from urllib3.exceptions import HTTPError, NameResolutionError, NewConnectionErro
 from urllib3.poolmanager import PoolManager
 from urllib3.response import BaseHTTPResponse
 
+from .. import __version__
 from . import protocol
 
 # Connect fast (a LAN node either answers or it doesn't); read long enough for a busy node to answer a poll.
@@ -34,7 +35,7 @@ READ_TIMEOUT_S = 10.0
 # The read timeout is the longest wait for the next byte, so an answer sent a byte at a time never ran out of it. Each
 # answer must arrive whole within the connect and read timeouts together, counted from when its headers arrive (a slow
 # start doesn't take the body's time): what a node that sends nothing gets. Its largest real answer (a poll's 1.3 MB) takes 0.1 s on a 100 Mbit link.
-# /v1/info never waits on GPU detection, so a node that doesn't answer it this fast is stuck; three tries of it then
+# /v1/info waits at most a few seconds for the first GPU detection and never for a re-check, so a node that doesn't answer it this fast is stuck; three tries of it then
 # call a hung node offline within a minute, however slowly it sends, while the files it dropped are held back from it.
 INFO_TIMEOUT_S = 10.0
 # A rescan runs GPU detection and the Vulkan probe while the request waits (measured 0.7-1.3 s). FFmpeg's own time limits
@@ -153,7 +154,14 @@ class NodeStoppingError(NodeUnreachableError):
 
 class NodeRateLimitedError(NodeUnreachableError):
     """The node asks this app's address to wait (429): too many wrong keys came from it, maybe from something else
-    sharing it. The key wasn't compared and nothing ran, so this is a wait, not a refused key."""
+    sharing it. The key wasn't compared and nothing ran, so this is a wait, not a refused key.
+
+    Args:
+        message: What went wrong, in plain words.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, reason=UNREACHABLE_RATE_LIMITED)
 
 
 class NodeTimeoutError(NodeUnreachableError):
@@ -208,6 +216,11 @@ class NodeTaskDeletedError(NodeError):
     """The node refused a start whose task id this app had already deleted (409 ``task_deleted``): nothing ran."""
 
 
+class NodeVersionError(NodeError):
+    """The node took the task but runs another version or build than this app: it was replaced since its last health
+    check, which would hold it. The task runs there until it is deleted, and other code may give another result."""
+
+
 def _unreachable(base: str, exc: requests.RequestException) -> NodeUnreachableError:
     """A request that got no answer, saying why in plain words (never the exception's class name)."""
     cause = getattr(exc.args[0], "reason", None) if exc.args else None
@@ -249,7 +262,8 @@ def _answer_lost(exc: requests.ConnectionError) -> bool:
 def _set_body_timeout(response: Any, seconds: float) -> None:
     """Make the wait for the next byte of the body ``seconds`` (the request's timeout covered the headers).
 
-    urllib3 keeps the connection of a streamed answer on ``raw``; a stand-in answer has none, and keeps its timeout.
+    urllib3 keeps the connection of a streamed answer on ``raw``. One the node closes after its answer (``Connection:
+    close``) has no socket left on it once the headers are read, so its body keeps the request's timeout.
     """
     sock = getattr(getattr(getattr(response, "raw", None), "_connection", None), "sock", None)
     if sock is not None:
@@ -638,12 +652,36 @@ class NodeClient:
         )
 
     def start_task(self, spec: dict) -> str:
-        """``POST /v1/tasks``; returns the task id (the spec's ``client_task_id`` when it carries one)."""
+        """``POST /v1/tasks``; returns the task id (the spec's ``client_task_id`` when it carries one).
+
+        Raises:
+            NodeVersionError: The node took the task but doesn't run this app's version and build. The caller deletes
+                the task by the ``client_task_id`` it sent.
+            NodeError: The node didn't take the task, or didn't answer.
+        """
         body = self._call("POST", protocol.ROUTE_TASKS, json=spec)
         task_id = body.get("id")
         if not isinstance(task_id, str) or not task_id:
             raise NodeProtocolError(f"{self._address.base} started a task without an id")
+        self._refuse_another_version(body)
         return task_id
+
+    def _refuse_another_version(self, answer: dict) -> None:
+        """Hold a worker to the health check's version and build rule (``NodeRegistry._read_info``), by the ``node``
+        block each of its answers carries."""
+        block = answer.get("node")
+        node: dict = block if isinstance(block, dict) else {}
+        version, build = protocol.relayed_text(node.get("version")), protocol.relayed_text(node.get("build"))
+        if version != __version__:
+            raise NodeVersionError(
+                f"{self._address.base} runs version {version or 'unknown'} and this app runs {__version__}"
+            )
+        app_build = protocol.build_sha()
+        if not protocol.same_build(build, app_build):
+            raise NodeVersionError(
+                f"{self._address.base} runs another build of version {version} ({build[:7]}) than this app "
+                f"({app_build[:7]})"
+            )
 
     def poll_task(self, task_id: str, *, log_from: int = 0) -> dict:
         """``GET /v1/tasks/<id>?log_from=N``: the task state with log lines from ``log_from`` on."""

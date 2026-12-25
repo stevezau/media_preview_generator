@@ -207,13 +207,13 @@ def _entry_point():
     return module
 
 
+@pytest.mark.usefixtures("clean_node_env")  # main() assigns to os.environ
 class TestTheWindowsEntryPoint:
     @pytest.fixture
     def started(self, tmp_path, monkeypatch):
         """Run the entry point's main() up to serving; returns what the node app saw when it was created."""
         import media_preview_generator.nodes.server.app as node_app_module
 
-        monkeypatch.delenv("CONFIG_DIR", raising=False)
         monkeypatch.setenv("NODE_KEY", "k" * 32)
         seen: dict = {}
 
@@ -275,7 +275,6 @@ class TestTheWindowsEntryPoint:
 
         import media_preview_generator.nodes.server.app as node_app_module
 
-        monkeypatch.delenv("CONFIG_DIR", raising=False)
         monkeypatch.setenv("NODE_KEY", "k" * 32)
 
         def create_server(app, **kwargs):
@@ -308,7 +307,6 @@ class TestTheWindowsEntryPoint:
 
     def test_a_windows_node_without_its_own_folder_writes_no_loudness(self, monkeypatch):
         monkeypatch.setattr(plex_db_role, "_ON_WINDOWS", True)
-        monkeypatch.delenv("CONFIG_DIR", raising=False)
         assert "CONFIG_DIR" in plex_db_role.undo_record_problem()
 
     def test_log_sinks_never_print_a_tracebacks_variables(self, tmp_path, monkeypatch):
@@ -328,8 +326,6 @@ class TestTheWindowsEntryPoint:
 
         from media_preview_generator.nodes.server import identity, nodelog
 
-        monkeypatch.delenv("NODE_KEY", raising=False)
-        monkeypatch.delenv("AGENT_TOKEN", raising=False)
         node_dir = tmp_path / "node"
         if installed_with_a_key:
             # A node.json someone (an older install.ps1) wrote with the key and announced still false.
@@ -340,14 +336,19 @@ class TestTheWindowsEntryPoint:
         entry = _entry_point()
         assert entry.CONSOLE_ONLY == nodelog.SECRET_EXTRA
         monkeypatch.setattr(entry.logging, "basicConfig", lambda **_kw: None)
+        # _log_to drops every sink first: keep the process's own, and take away only the ones it adds.
+        add, sinks = logger.add, []
+        monkeypatch.setattr(entry.logger, "remove", lambda *_a: None)
+        monkeypatch.setattr(entry.logger, "add", lambda sink, **kwargs: sinks.append(add(sink, **kwargs)))
         try:
             log_file = entry._log_to(str(node_dir))
             me = identity.load_identity(str(node_dir))
             logger.info("an ordinary line")
             logger.complete()
         finally:
-            logger.remove()
-            logger.add(sys.stderr, level="WARNING")
+            monkeypatch.undo()
+            for sink in sinks:
+                logger.remove(sink)
         text = Path(log_file).read_text(encoding="utf-8")
         assert "an ordinary line" in text
         assert me.key not in text
@@ -360,7 +361,6 @@ class TestTheWindowsEntryPoint:
         (node_dir / "loudness-writes.jsonl").write_text("")
         calls: list[list[str]] = []
         monkeypatch.setattr(undo, "main", lambda argv: calls.append(argv) or 0)
-        monkeypatch.delenv("CONFIG_DIR", raising=False)
         entry = _entry_point()
         argv = ["--config-dir", str(node_dir), "--plex-config-dir", str(plex_dir), "--undo-loudness", "--dry-run"]
         assert entry.main(argv) == 0
@@ -387,8 +387,6 @@ class TestTheWindowsEntryPoint:
         (node_dir / "loudness-writes.jsonl").write_text("\n".join([*lines, '{"cut short']) + "\n")
         calls: list[list[str]] = []
         monkeypatch.setattr(undo, "main", lambda argv: calls.append(argv) or 0)
-        monkeypatch.delenv("CONFIG_DIR", raising=False)
-        monkeypatch.delenv("PLEX_CONFIG_DIR", raising=False)
         code = _entry_point().main(["--config-dir", str(node_dir), "--undo-loudness", *extra])
         return code, calls
 
@@ -412,7 +410,6 @@ class TestTheWindowsEntryPoint:
         assert "--plex-config-dir" in capsys.readouterr().err
 
     def test_undo_loudness_without_a_record_says_so(self, tmp_path, capsys, monkeypatch):
-        monkeypatch.delenv("CONFIG_DIR", raising=False)
         entry = _entry_point()
         argv = ["--config-dir", str(tmp_path / "node"), "--plex-config-dir", str(tmp_path), "--undo-loudness"]
         assert entry.main(argv) == 1

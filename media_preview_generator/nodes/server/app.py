@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import platform
-import secrets
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any
@@ -23,9 +22,9 @@ from .. import protocol
 from ..protocol import OpFn
 from . import access, identity, nodelog, tasks
 
-# Task specs and access checks are a path, a few mapping rows and small params: kilobytes. Anything larger is
-# refused before it is parsed.
-MAX_BODY_BYTES = 2 * 1024 * 1024
+# The app's largest requests are tens of KB (a Test access batch with its mapping rows, a film's chapter rows).
+# waitress (``wsgi``) and Flask both refuse a larger body before anything is parsed.
+MAX_REQUEST_BODY_BYTES = 512 * 1024
 ACCESS_CHECK_MAX_FILES = 200
 LOG_DEFAULT_LINES = 200
 # How much of a protocol header that isn't this node's the refusal repeats back.
@@ -64,7 +63,7 @@ class NodeServerState:
             self.worker_info.stop()
 
 
-def _env_from_files(environ: MutableMapping[str, str] | None = None) -> None:
+def env_from_files(environ: MutableMapping[str, str] | None = None) -> None:
     """Set each ``FILE__<NAME>`` variable's ``<NAME>`` to the contents of the file it names (a Docker secret).
 
     The main image's s6 init would do this, but the image keeps the container's own environment (``S6_KEEP_ENV``), so
@@ -153,6 +152,18 @@ def _worker_temp_root() -> str:
     return root
 
 
+def _plex_config_dir() -> str:
+    """The Plex database role's ``PLEX_CONFIG_DIR``.
+
+    Raises:
+        SystemExit: It isn't set.
+    """
+    folder = os.environ.get("PLEX_CONFIG_DIR", "").strip()
+    if not folder:
+        raise SystemExit("The Plex database role needs PLEX_CONFIG_DIR: Plex's config folder as this node sees it.")
+    return folder
+
+
 def create_node_app(
     *,
     config_dir: str | None = None,
@@ -182,12 +193,14 @@ def create_node_app(
             node.json, the worker role without a temp folder it can make, or the Plex database role without
             ``PLEX_CONFIG_DIR``.
     """
-    _env_from_files()
+    env_from_files()
     chosen_roles = _resolve_roles(roles)
     worker = protocol.ROLE_WORKER in chosen_roles
+    # Each role's needs are settled before the identity, so a node that can't start hasn't spent the one-time notice of
+    # its new key.
+    plex_config_dir = _plex_config_dir() if protocol.ROLE_PLEX_DB in chosen_roles else None
     # Only the worker role runs tasks: a Plex database node needs no temp folder (it may run with --read-only; the
-    # server keeps answers waiting for the app in memory, wsgi.OUTBUF_OVERFLOW_BYTES). Made before the identity, so a
-    # node that can't start hasn't spent the one-time notice of its new key.
+    # server keeps answers waiting for the app in memory, wsgi.OUTBUF_OVERFLOW_BYTES).
     temp_root = _worker_temp_root() if worker else None
     me = identity.load_identity(config_dir, key=key)
     node_block = {
@@ -201,7 +214,7 @@ def create_node_app(
 
     # static_folder=None: a node serves its API only; Flask's default would add /static/<path:filename>.
     app = Flask(__name__, static_folder=None)
-    app.config["MAX_CONTENT_LENGTH"] = MAX_BODY_BYTES
+    app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BODY_BYTES
     app.json.sort_keys = False  # type: ignore[attr-defined]  # DefaultJSONProvider has it; the base class does not
 
     log_buffer = nodelog.install()
@@ -232,10 +245,7 @@ def create_node_app(
 
     app.register_blueprint(_node_blueprint(state, identity.wrong_key_limit(app)))
 
-    if protocol.ROLE_PLEX_DB in chosen_roles:
-        plex_config_dir = os.environ.get("PLEX_CONFIG_DIR", "").strip()
-        if not plex_config_dir:
-            raise SystemExit("The Plex database role needs PLEX_CONFIG_DIR: Plex's config folder as this node sees it.")
+    if plex_config_dir is not None:
         from . import plex_db
 
         plex_db.register_plex_db(app, plex_config_dir=plex_config_dir, key=me.key, node_uid=me.id)
@@ -269,16 +279,6 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
             error["message"] = message
         return answer({"error": error}, status, ok=False)
 
-    def authorised(caller: str) -> bool:
-        header = request.headers.get("Authorization", "")
-        offered = header[7:].strip() if header.startswith("Bearer ") else ""
-        # Compared as BYTES: werkzeug decodes headers as latin-1, and compare_digest raises TypeError on a str
-        # holding anything above U+007F, so a stray non-ASCII byte would 500 on the auth path instead of 401.
-        ok = bool(offered) and secrets.compare_digest(offered.encode("utf-8", "surrogateescape"), key_bytes)
-        if not ok:
-            wrong_keys.note_wrong(caller)
-        return ok
-
     @bp.before_request
     def _guard() -> Any:
         if request.path == protocol.ROUTE_HEALTH:
@@ -288,8 +288,8 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
         if wait_s:
             body, status = refuse(protocol.KIND_RATE_LIMITED, 429)
             return body, status, {"Retry-After": str(wait_s)}
-        if not authorised(caller):
-            # No detail: an unauthenticated caller learns nothing about this node.
+        if not identity.key_accepted(request.headers.get("Authorization", ""), key_bytes, wrong_keys, caller):
+            # No reason given. The node block that comes with it is what /v1/health answers without a key.
             return refuse(protocol.KIND_AUTH, 401)
         asked = request.headers.get(protocol.PROTOCOL_HEADER, "").strip()
         if protocol.whole_number(asked) != protocol.NODE_PROTOCOL:
@@ -332,10 +332,8 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
         }
         if state.worker_info is not None:
             body["worker"] = state.worker_info.block(busy=table.busy(), filled=table.filled_problem())
-        info_block = getattr(state.plex_db_module, "info_block", None)
-        if callable(info_block):
-            body["plex_db"] = info_block()
         if state.plex_db_module is not None:
+            body["plex_db"] = state.plex_db_module.info_block()
             # The app's health check reads the role's version here (its MIN_AGENT_VERSION rule).
             body["agent"] = state.plex_db_module.agent_block()
         return answer(body)

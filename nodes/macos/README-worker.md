@@ -1,13 +1,13 @@
 # Worker node for macOS
 
 Docker on a Mac can't use the GPU. A worker node installed natively gets GPU decoding. Use it for previews,
-Intro & Credits and loudness analysis on a Mac with Apple silicon while the app runs anywhere. It keeps the Mac awake
+Intro & Credits, loudness analysis and voice activity on a Mac with Apple silicon while the app runs anywhere. It keeps the Mac awake
 while it runs.
 
 ## What you need
 
 - A Mac with Apple silicon, signed in as the user who will run the node.
-- The app's version, `X.Y.Z`: the node must run the same version as the app. The installer supports 5.5.1 and later.
+- The app's version, `X.Y.Z`: the node must run the same version as the app. The installer supports 5.6.0 and later.
 - Your media mounted on this Mac (Finder or SMB). The installer mounts nothing.
 - After the first install, macOS asks at the Mac's screen to let python reach network volumes. It asks again only
   when an update changes the Python build, and the installer says so. Click **Allow**: until then, jobs on
@@ -16,7 +16,7 @@ while it runs.
 
 ## Before you upgrade
 
-The installer replaces the FFmpeg that older nodes use. An app older than 5.5.1 can't send Dolby Vision Profile 5
+The installer replaces the FFmpeg that older nodes use. An app older than 5.6.0 can't send Dolby Vision Profile 5
 files to the new FFmpeg: it uses a tone-mapping method the new FFmpeg doesn't have, so those files fail or come
 out with a green and purple tint. Update the app first, or at the same time, then run the installer with the new
 `--version`.

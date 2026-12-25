@@ -30,7 +30,10 @@ def clean_node_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from media_preview_generator.nodes.server import info
 
     for name in NODE_ENV_VARS:
-        monkeypatch.delenv(name, raising=False)
+        # Set first: deleting a name that isn't set records nothing, so a value the code under test puts in os.environ
+        # would stay for every later test in the process.
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path / "node-tmp"))
     monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})

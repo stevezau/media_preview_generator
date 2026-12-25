@@ -29,7 +29,15 @@ from typing import Any
 from loguru import logger
 
 from ...worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
-from .app import CONTAINER_SETTINGS, EXTENSION, FILE_ENV_PREFIX, SERVER_THREADS, _env_from_files, create_node_app
+from .app import (
+    CONTAINER_SETTINGS,
+    EXTENSION,
+    FILE_ENV_PREFIX,
+    MAX_REQUEST_BODY_BYTES,
+    SERVER_THREADS,
+    create_node_app,
+    env_from_files,
+)
 from .identity import caller_key, caller_network
 
 # Every interface: the app on another machine is the whole point.
@@ -61,9 +69,7 @@ REQUEST_READ_S = 30
 # A node refusing connections says so at most this often.
 REFUSED_WARNING_S = 60.0
 # waitress reads a request's whole body before the app (and its key check) sees it, so anyone who can reach the port
-# makes the node hold this much per connection. The app's largest requests are tens of KB (a Test access batch with
-# its mapping rows, a film's chapter rows), far under it; the routes' own 2 MB limit is never reached through here.
-MAX_REQUEST_BODY_BYTES = 512 * 1024
+# makes the node hold up to app.MAX_REQUEST_BODY_BYTES per connection.
 # Bodies up to this size stay in memory; waitress writes a larger one to a temp file while it arrives (its default is
 # 512 KB: 4 MB bodies from a thousand connections held 4 GB of the node's temp disk for REQUEST_READ_S). Twice the
 # body limit, as a chunked body is cut off up to one read past it: no body is ever written out.
@@ -408,7 +414,7 @@ def _serve(argv: list[str] | None) -> int:
     # The FILE__ values before any setting is read here (the log level, port and host), so each works like the rest.
     logging_was = _logging_settings()
     try:
-        _env_from_files()
+        env_from_files()
     except SystemExit as exc:
         logger.error("The node didn't start: {}", exc)
         return 1

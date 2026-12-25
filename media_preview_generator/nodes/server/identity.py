@@ -24,6 +24,7 @@ from typing import Any
 
 from loguru import logger
 
+from ...utils import atomic_json_save
 from ..protocol import KEY_MAX_LEN, sendable_key
 from .nodelog import SECRET_EXTRA
 
@@ -177,6 +178,24 @@ def wrong_key_limit(app: Any) -> WrongKeyLimit:
     return app.extensions.setdefault(_WRONG_KEYS_EXTENSION, WrongKeyLimit())
 
 
+def key_accepted(authorization: str, key: bytes, wrong_keys: WrongKeyLimit, caller: str) -> bool:
+    """Whether a request carries the node's key; one that doesn't is counted against its caller.
+
+    Args:
+        authorization: The request's ``Authorization`` header ("" without one).
+        key: The node's key, UTF-8 encoded.
+        wrong_keys: The node app's limit (:func:`wrong_key_limit`).
+        caller: The caller's address as the server saw it.
+    """
+    offered = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+    # Compared as BYTES: werkzeug decodes headers as latin-1, and compare_digest raises TypeError on a str holding
+    # anything above U+007F, so a stray non-ASCII byte would 500 on the auth path instead of 401.
+    ok = bool(offered) and secrets.compare_digest(offered.encode("utf-8", "surrogateescape"), key)
+    if not ok:
+        wrong_keys.note_wrong(caller)
+    return ok
+
+
 @dataclass(frozen=True)
 class NodeIdentity:
     """This node's id, name and expected key (``key_source`` says where the key came from, never the key)."""
@@ -196,9 +215,23 @@ def default_config_dir() -> str:
     return os.environ.get("CONFIG_DIR", "").strip() or "/config"
 
 
-def _check_key(key: str, source: str, *, min_length: int = 0) -> str:
-    # The app refuses to store a key outside printable ASCII without spaces, so such a key could never match one the
-    # app sends: every request would 401 and look like a typo on the app's side. Said once, at start.
+def check_key(key: str, source: str, *, min_length: int = 0) -> str:
+    """A key this node may use, refused at start rather than by a 401 on every request.
+
+    The app refuses to store a key outside printable ASCII without spaces, so such a key could never match one it sends,
+    and each request would fail like a typo on the app's side.
+
+    Args:
+        key: The key, without surrounding whitespace.
+        source: Where it came from, as the start of the message.
+        min_length: The fewest characters it may have.
+
+    Returns:
+        ``key``.
+
+    Raises:
+        SystemExit: The app can't send it, it is a docs example, or it is too short or too long.
+    """
     if not sendable_key(key):
         raise SystemExit(
             f"{source} must be printable ASCII with no spaces: the app can't send a key with any other character."
@@ -222,21 +255,8 @@ def _check_key(key: str, source: str, *, min_length: int = 0) -> str:
 
 
 def _write_private(path: str, data: dict[str, Any]) -> None:
-    tmp = f"{path}.tmp-{os.getpid()}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    """Write ``node.json`` so that only this node's user can read its key."""
+    atomic_json_save(path, data, permissions=0o600)
 
 
 def node_user() -> str:
@@ -295,7 +315,6 @@ def _load_or_create(config_dir: str) -> tuple[dict[str, Any], bool]:
         return {"id": stored["id"], "key": stored["key"], "announced": stored.get("announced") is True}, False
     data = {"id": uuid.uuid4().hex, "key": secrets.token_urlsafe(32), "announced": False}
     try:
-        os.makedirs(config_dir, exist_ok=True)
         _write_private(path, data)
     except OSError as exc:
         raise SystemExit(
@@ -335,9 +354,9 @@ def store_key(config_dir: str, key: str) -> None:
         key: The key, checked like ``NODE_KEY``.
 
     Raises:
-        SystemExit: The key fails :func:`_check_key`, or node.json can't be read or written.
+        SystemExit: The key fails :func:`check_key`, or node.json can't be read or written.
     """
-    chosen = _check_key(key.strip(), "NODE_KEY", min_length=MIN_KEY_LENGTH)
+    chosen = check_key(key.strip(), "NODE_KEY", min_length=MIN_KEY_LENGTH)
     stored, _created = _load_or_create(config_dir)
     path = os.path.join(config_dir, IDENTITY_FILE)
     try:
@@ -382,12 +401,12 @@ def load_identity(config_dir: str | None = None, *, key: str | None = None) -> N
     stored, created = _load_or_create(folder)
     name = os.environ.get("NODE_NAME", "").strip() or socket.gethostname()
     if key is not None:
-        chosen, source = _check_key(key.strip(), "The node key"), "argument"
+        chosen, source = check_key(key.strip(), "The node key"), "argument"
     elif os.environ.get("NODE_KEY", "").strip():
-        chosen = _check_key(os.environ["NODE_KEY"].strip(), "NODE_KEY", min_length=MIN_KEY_LENGTH)
+        chosen = check_key(os.environ["NODE_KEY"].strip(), "NODE_KEY", min_length=MIN_KEY_LENGTH)
         source = "NODE_KEY"
     elif os.environ.get("AGENT_TOKEN", "").strip():
-        chosen, source = _check_key(os.environ["AGENT_TOKEN"].strip(), "AGENT_TOKEN"), "AGENT_TOKEN"
+        chosen, source = check_key(os.environ["AGENT_TOKEN"].strip(), "AGENT_TOKEN"), "AGENT_TOKEN"
         if len(chosen) < MIN_KEY_LENGTH:
             logger.warning(
                 "AGENT_TOKEN is only {} characters, short enough to be guessed. Set NODE_KEY to a longer one "
@@ -396,7 +415,7 @@ def load_identity(config_dir: str | None = None, *, key: str | None = None) -> N
                 MAKE_A_KEY,
             )
     else:
-        chosen, source = _check_key(stored["key"], os.path.join(folder, IDENTITY_FILE) + "'s key"), IDENTITY_FILE
+        chosen, source = check_key(stored["key"], os.path.join(folder, IDENTITY_FILE) + "'s key"), IDENTITY_FILE
         # Not "when created": a node first started with NODE_KEY and later without it runs on this key from then on.
         if not stored["announced"]:
             _announce_key(chosen, folder)

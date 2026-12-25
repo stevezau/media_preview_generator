@@ -151,7 +151,8 @@ It will not:
 - do anything without the shared key.
 
 It refuses exactly what the app's own writer refuses, because it runs that writer (`media_preview_generator/markers/publishers/plex_db.py`,
-`media_preview_generator/loudness/plex_db.py`).
+`media_preview_generator/loudness/plex_db.py`, and for voice activity `media_preview_generator/voice/plex_db.py`
+and `media_preview_generator/voice/guard.py`).
 
 ## When something is wrong
 
@@ -192,7 +193,7 @@ docker run --rm -v "$PWD/nodes/plex-db:/w" -w /w python:3.12-slim-bookworm \
 
 CI builds this image, boots it and calls it on every pull request (`marker-agent-image` in `.github/workflows/ci.yml`),
 so a new module-scope import on the role's path (`nodes/server/`, `markers/publishers/`, `loudness/plex_db.py`,
-`loudness/guard.py`, `library_health/plex_rows.py`) that the `--no-deps` install can't satisfy fails a PR instead of
+`loudness/guard.py`, `voice/plex_db.py`, `voice/guard.py`, `library_health/plex_rows.py`) that the `--no-deps` install can't satisfy fails a PR instead of
 a release. Releases are cut by pushing a `marker-agent-v<version>` tag, which runs
 `.github/workflows/marker-agent.yml`.
 
@@ -252,7 +253,7 @@ into its Plex what was meant for that node's.
 | `POST /v1/item/exists` | Does this Plex still have that item? | `result.exists` |
 | `POST /v1/chapters/{check,read,register}` | Chapter thumbnails (capability `chapters_v1`, below). | `result.report` / `result.target` / `result.registered` |
 | `POST /v1/loudness/{file_checks,check,streams,snapshot,write,mark}` | Loudness (capability `loudness_v1`): the database's checks, a file's audio streams, an item's snapshot before analysis, one stream's write, the item's mark. Every one but `file_checks` carries the identity the app read from Plex (`machine_identifier`, `pms_version`), which must match `Preferences.xml` and be Plex 1.43.4 or newer. | `result.report` / `result.streams`, `result.in_plex` / `result.snapshot` / `result.written` / `result.marked` |
-| `POST /v1/voice/{file_checks,check,parts,blob_ids,write}` | Voice activity (capability `voice_v1`, node 1.3.0 or newer): the checks of both databases, a file's parts and audio tracks, which parts have a speech map, and one part's write (the map is sent as `blob_b64`, at most 1 MiB). Every one but `file_checks` carries the identity the app read from Plex. | `result.report` / `result.parts`, `result.in_plex` / `result.part_ids` / `result.written` |
+| `POST /v1/voice/{file_checks,check,parts,blob_ids,write}` | Voice activity (capability `voice_v1`, node 1.3.0 or newer): the checks of both databases, a file's parts and audio tracks, which parts have a speech map, and one part's write (the map is sent as `blob_b64`, a few KB; the 512 KB request limit below applies). Every one but `file_checks` carries the identity the app read from Plex. | `result.report` / `result.parts`, `result.in_plex` / `result.part_ids` / `result.written` |
 | `POST /v1/library-health/rows` | Library Health's fixed counting queries for the named sections (capability `library_health_v1`). | `result.rows` |
 
 Status codes: `200` a result, `400` a body the node can't read, `401` no key or the wrong key (and nothing else, so

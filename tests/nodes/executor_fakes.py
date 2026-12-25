@@ -9,6 +9,7 @@ from typing import Any
 
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.client import UNREACHABLE_TIMEOUT, NodeUnreachableError
+from media_preview_generator.nodes.executor import Placement, placed_on
 from media_preview_generator.nodes.protocol import OpError, PathMapping
 from media_preview_generator.nodes.registry import NodeRegistry, NodeView
 
@@ -141,9 +142,18 @@ class FakeTaskContext:
 
 class LoopbackClient:
     """A node in this process: runs ``ops.OPS`` on the app's own path when the task starts, answers polls with the
-    finished state. The mapping is checked (it must be the identity the test registry gives for ``/``)."""
+    finished state. The mapping is checked (it must be the identity the test registry gives for ``/``).
 
-    def __init__(self, gpu: tuple[str, str] | None = None, *, map_path: Callable[[str], str] = lambda p: p) -> None:
+    Each task's temp folder is made under ``temp_root``: give it the test's ``tmp_path``, which is cleaned up."""
+
+    def __init__(
+        self,
+        temp_root: str,
+        gpu: tuple[str, str] | None = None,
+        *,
+        map_path: Callable[[str], str] = lambda p: p,
+    ) -> None:
+        self.temp_root = temp_root
         self.gpu = gpu
         self.map_path = map_path
         self.state: dict = {}
@@ -154,7 +164,7 @@ class LoopbackClient:
         from media_preview_generator.nodes.server.ops import OPS
 
         self.specs.append(spec)
-        self.ctx = ctx = FakeTaskContext(tempfile.mkdtemp(prefix="loopback-"), self.gpu)
+        self.ctx = ctx = FakeTaskContext(tempfile.mkdtemp(prefix="loopback-", dir=self.temp_root), self.gpu)
         try:
             result = OPS[spec["op"]](ctx, self.map_path(spec["path"]), spec["params"])
             state = finished(protocol.STATUS_DONE, result=result)
@@ -203,3 +213,25 @@ def write_file(path: str, data: bytes = b"x") -> str:
     with open(path, "wb") as fh:
         fh.write(data)
     return path
+
+
+def media_file(tmp_path) -> str:
+    """A small stand-in for an episode under the test's ``tmp_path``."""
+    return write_file(str(tmp_path / "data" / "Show" / "S01E01.mkv"), b"0123456789")
+
+
+def on_node():
+    """Run the block's remote ops on the fake node."""
+    return placed_on(Placement(NODE_ID, NODE_NAME))
+
+
+class PreviewConfigStub:
+    """The settings ``remote_ops.generate_images`` reads."""
+
+    plex_bif_frame_interval = 5
+    tonemap_algorithm = "hable"
+    thumbnail_quality = 4
+    ffmpeg_threads = 2
+    log_level = "INFO"
+    server_display_name = "Plex A"
+    ffmpeg_path = "/usr/bin/ffmpeg"
