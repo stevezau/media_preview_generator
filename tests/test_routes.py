@@ -1538,6 +1538,26 @@ class TestJobsAPI:
         assert get_settings_manager().cpu_threads == 2
         reconcile.assert_called_once_with(get_settings_manager())
 
+    @pytest.mark.parametrize("query", ["offset=-1", "limit=-1", "last=-2", "limit=ten"])
+    def test_job_logs_refuse_a_line_number_below_zero(self, client, make_job, query):
+        job_id = make_job(library_name="x").id
+
+        response = client.get(f"/api/jobs/{job_id}/logs?{query}", headers=_api_headers())
+
+        assert response.status_code == 400
+        assert response.get_json()["error"] == f"{query.split('=')[0]} must be a whole number of 0 or more"
+
+    def test_job_logs_with_a_limit_of_zero_answer_the_line_count_alone(self, client, make_job):
+        from media_preview_generator.web.jobs import get_job_manager
+
+        job_id = make_job(library_name="x").id
+        get_job_manager().add_log(job_id, "INFO - one line")
+
+        body = client.get(f"/api/jobs/{job_id}/logs?limit=0", headers=_api_headers()).get_json()
+
+        assert body["logs"] == []
+        assert body["total_lines"] >= 1
+
     def test_job_logs_for_an_unknown_job_return_404(self, client):
         assert client.get("/api/jobs/nonexistent-job-id/logs", headers=_api_headers()).status_code == 404
 

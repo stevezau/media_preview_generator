@@ -56,6 +56,7 @@ from ._helpers import (
     require_writable_config,
     user_path_within,
 )
+from ._request import int_arg
 from .job_runner import LibrarySelectionError, _resolve_library_names, _start_job_async
 
 if TYPE_CHECKING:
@@ -1614,9 +1615,9 @@ def remove_job_workers(job_id):
 def get_job_logs(job_id):
     """Get logs for a specific job with optional offset/limit pagination.
 
-    Query params:
+    Query params, each a whole number of 0 or more (400 otherwise):
         offset: 0-based line index to start from (default 0).
-        limit: Max lines to return (default: all). Capped at 5000.
+        limit: Max lines to return (default: all). Capped at 5000. 0 asks for the line count alone.
         last: Return only the last N lines (legacy; ignored if offset is set).
     """
     from ..jobs import LOG_RETENTION_CLEARED_MESSAGE
@@ -1626,9 +1627,11 @@ def get_job_logs(job_id):
     if not job:
         return jsonify({"error": "Job not found"}), 404
 
-    offset = request.args.get("offset", type=int)
-    limit = request.args.get("limit", type=int)
-    last_n = request.args.get("last", type=int)
+    asked = {name: int_arg(name, 0) for name in ("offset", "limit", "last") if request.args.get(name)}
+    for name, value in asked.items():
+        if value is None or value < 0:
+            return api_error(f"{name} must be a whole number of 0 or more", 400)
+    offset, limit, last_n = asked.get("offset"), asked.get("limit"), asked.get("last")
 
     if offset is not None or limit is not None:
         result = job_manager.get_logs_paginated(
