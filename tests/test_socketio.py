@@ -136,11 +136,8 @@ class TestSubscription:
     def test_subscribe_to_job(self, authed_socketio_client):
         """Subscribe handler must accept the event silently and keep the connection live.
 
-        ``isinstance(received, list)`` was tautological — get_received() ALWAYS
-        returns a list. We assert the meaningful invariants instead: the
-        handler is silent (no echo back), the client stays connected (didn't
-        get bounced by an auth check inside the handler), and an empty/missing
-        job_id is tolerated (the early-return branch).
+        The handler is silent (no echo back), the client stays connected, and
+        an empty/missing job_id is tolerated (the early-return branch).
         """
         authed_socketio_client.emit("subscribe", {"job_id": "test-job-123"}, namespace="/jobs")
         received = authed_socketio_client.get_received(namespace="/jobs")
@@ -155,12 +152,9 @@ class TestSubscription:
     def test_unsubscribe_from_job(self, app, authed_socketio_client):
         """Unsubscribe handler must accept the event silently and keep the connection live.
 
-        ``isinstance(received, list)`` was tautological. Note: the production
-        ``_emit_event`` in ``JobManager`` broadcasts to the namespace (not to
-        a specific room), so we cannot assert "no events arrive after
-        leave_room" — that would test behaviour the code doesn't implement.
-        Instead we verify the handler's real contract: it returns silently,
-        doesn't disconnect the client, and is idempotent.
+        The handler returns silently, doesn't disconnect the client, and is
+        idempotent. ``JobManager._emit_event`` broadcasts to the namespace, not
+        to a room, so "no events after leave_room" is not part of its contract.
         """
         authed_socketio_client.emit("subscribe", {"job_id": "test-job-456"}, namespace="/jobs")
         # Drain whatever the subscribe handler may have emitted (currently nothing).
@@ -228,11 +222,7 @@ class TestJobEvents:
     def test_job_started_event(self, app, authed_socketio_client):
         """Starting a job should emit a job_started event carrying that job's id.
 
-        Audit fix — original only asserted the event name appeared in the
-        received batch. A regression that emitted ``job_started`` with the
-        wrong job id (or stripped the payload entirely) would still pass.
-        Mirror the sibling ``test_job_created_event``: pull the matching
-        events and assert the payload identifies the right job.
+        The payload must identify the job, not only the event name.
         """
         from media_preview_generator.web.jobs import get_job_manager
 
@@ -255,11 +245,7 @@ class TestJobEvents:
     def test_progress_update_event(self, app, authed_socketio_client):
         """Progress updates should emit events with the right payload.
 
-        Audit fix — original asserted only that the event fired ("event
-        emitted, but does it carry the right data?"). A regression that
-        emitted the event with stale or wrong payload values would have
-        passed. Now also assert the payload reflects the values we
-        passed into update_progress.
+        The payload must carry the values passed to ``update_progress``, not stale ones.
         """
         from media_preview_generator.web.jobs import get_job_manager
 
@@ -357,7 +343,7 @@ class TestSocketIOTransportConfig:
         breaks worker.py subprocess.* calls (GitHub #154).
 
         Pin together with allow_upgrades because the two are inseparable
-        design constraints documented at app.py:437-448. A regression
+        design constraints, explained above ``socketio.init_app`` in ``create_app``. A regression
         flipping async_mode to eventlet would re-trigger the FFmpeg
         subprocess hangs without breaking allow_upgrades=False.
         """
