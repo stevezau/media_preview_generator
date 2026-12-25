@@ -84,7 +84,7 @@ def native(app, media, film, monkeypatch):
     )
     ET.SubElement(part, "Stream", id="78", index="0", streamType="1", loudness="-99")
     resolver = Mock(return_value="/library/metadata/42")
-    monkeypatch.setattr(PlexServer, "resolve_remote_path_to_item_id", resolver)
+    monkeypatch.setattr(PlexServer, "find_item_id", resolver)
     query = Mock(return_value=data)
     monkeypatch.setattr(PlexServer, "connect", lambda self: SimpleNamespace(query=query))
     return SimpleNamespace(cfg=cfg, data=data, item=item, part=part, audio=audio, query=query, resolver=resolver)
@@ -301,9 +301,9 @@ def test_a_plex_that_gives_no_answer_says_why(tmp_path, monkeypatch, trouble, no
     if trouble == "resting":
         lookups._silent[cfg.id] = lookups._Silence(until=time.monotonic() + 60)
     elif trouble == "slow":
-        server.resolve_remote_path_to_item_id.side_effect = lambda *a, **k: release.wait(10) and None
+        server.find_item_id.side_effect = lambda *a, **k: release.wait(10) and None
     else:
-        server.resolve_remote_path_to_item_id.side_effect = RuntimeError("private-plex-token")
+        server.find_item_id.side_effect = RuntimeError("private-plex-token")
 
     try:
         [row] = file_loudness(str(movie), [(cfg, server, [])], [], timeout_s=0.1 if trouble == "slow" else 5.0)
@@ -323,7 +323,7 @@ def test_several_slow_plex_servers_share_one_deadline(tmp_path, monkeypatch):
     for sid in ("plex-1", "plex-2"):
         cfg = ServerConfig(id=sid, name=sid, type=ServerType.PLEX, enabled=True, url="http://plex", auth={})
         server = Mock()
-        server.resolve_remote_path_to_item_id.return_value = ""
+        server.find_item_id.return_value = ""
         owners.append((cfg, server, []))
     waited = fake_lookups(monkeypatch, [0.2, None])
 

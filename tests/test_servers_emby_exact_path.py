@@ -6,8 +6,10 @@ import unicodedata
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from media_preview_generator.servers import EmbyServer, ServerConfig, ServerType
+from media_preview_generator.servers.base import ItemLookupError, ServerNoAnswerError
 
 PATH = "/media/Movies/Café (2019)/Café (2019).mkv"
 
@@ -64,3 +66,20 @@ def test_the_same_path_spelled_another_way_is_taken(emby, asked, stored):
     with patch.object(emby, "_request", return_value=_items({"Id": "77", "Path": stored})) as sent:
         assert emby._uncached_resolve_remote_path_to_item_id(asked) == "77"
     assert sent.call_count == 1
+
+
+@pytest.mark.parametrize("failure", [requests.Timeout("t"), requests.ConnectionError("refused")])
+def test_a_server_that_gives_no_answer_is_not_searched(emby, failure):
+    with patch.object(emby, "_request", side_effect=failure) as sent:
+        with pytest.raises(ServerNoAnswerError):
+            emby._uncached_resolve_remote_path_to_item_id(PATH)
+    assert sent.call_count == 1
+
+
+def test_an_exhaustive_search_that_fails_is_not_a_missing_file(emby):
+    response = requests.Response()
+    response.status_code = 401
+    with patch.object(emby, "_request", return_value=response):
+        with pytest.raises(ItemLookupError, match="401"):
+            emby.find_item_id(PATH)
+        assert emby.resolve_remote_path_to_item_id(PATH) is None

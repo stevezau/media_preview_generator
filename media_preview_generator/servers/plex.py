@@ -9,7 +9,6 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterator
 from functools import partial
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import quote, urlencode
 
@@ -17,22 +16,28 @@ import requests
 import urllib3
 from loguru import logger
 
-from ..config import resolve_frame_interval
+from ..config.paths import expand_path_mapping_candidates
+from ..markers.external_ids import ORDER_UNKNOWN
 from ..rating_key import bare_rating_key
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
+from ..search import SearchQuery
+from ..search.rank import filter_and_rank
 from ..utils import redact_secrets
 from ._flag_targets import flag_refusal
 from ._readiness import has_no_critical_failure
 from .base import (
+    NO_ANSWER_ERRORS,
     PHOTO_LIBRARY_KIND,
     ConnectionResult,
     FlagTarget,
     HealthCheckIssue,
+    ItemLookupError,
     Library,
     MediaItem,
     MediaServer,
     MediaSuggestion,
     ServerConfig,
+    ServerNoAnswerError,
     ServerType,
     WebhookEvent,
     chapter_thumbnails_on,
@@ -47,7 +52,6 @@ if TYPE_CHECKING:
 
     from plexapi.server import PlexServer as PlexApiServer
 
-    from ..config import Config
     from ..search import SearchQuery
 
 # Each library's own "Intro markers" / "Credits markers" setting (Edit library → Advanced). Plex detects in a library
@@ -248,31 +252,60 @@ def _extract_plex_bundle_metadata(m: Any) -> tuple[tuple[str, str], ...]:
     return tuple(pairs)
 
 
-def _synthesize_legacy_config(cfg: ServerConfig) -> SimpleNamespace:
-    """Build a legacy Config-shaped namespace from a per-server ServerConfig.
+class ListingRow(NamedTuple):
+    """What a scan lists for one Plex item."""
 
-    The ``plex_client`` helpers all key off ``config.plex_*`` attributes
-    (``plex_url`` / ``plex_token`` / ``plex_verify_ssl`` / ``plex_timeout``
-    / ``path_mappings`` / ``exclude_paths`` / ``plex_libraries`` /
-    ``plex_library_ids`` / ``plex_config_folder`` /
-    ``plex_bif_frame_interval`` / ``server_display_name``). Rather than
-    refactor every caller, the wrapper synthesizes a SimpleNamespace with
-    those fields from a ServerConfig — single point of translation.
+    item_id: str
+    title: str
+    original_title: str | None
+    locations: list[str]
+
+
+def listing_row(item: Any, kind: str) -> ListingRow:
+    """The listing row of a plexapi item found in a library of ``kind`` (its ``METADATA_TYPE``).
+
+    ``locations`` has one entry per file: an item can hold several versions (1080p + 4K) or parts, and each gets its
+    own preview.
     """
-    enabled_lib_ids = [str(lib.id) for lib in (cfg.libraries or []) if getattr(lib, "enabled", True)]
-    return SimpleNamespace(
-        plex_url=cfg.url or "",
-        plex_token=str((cfg.auth or {}).get("token") or ""),
-        plex_verify_ssl=bool(cfg.verify_ssl),
-        plex_timeout=int(cfg.timeout) if cfg.timeout else 10,
-        server_display_name=cfg.name,
-        path_mappings=list(cfg.path_mappings or []),
-        exclude_paths=list(cfg.exclude_paths or []),
-        plex_library_ids=enabled_lib_ids,
-        plex_libraries=[],  # legacy name-based selector — superseded by ids
-        plex_config_folder=str((cfg.output or {}).get("plex_config_folder") or ""),
-        plex_bif_frame_interval=resolve_frame_interval(cfg.output),
-    )
+    from ..plex_client import _build_episode_title, _extract_item_locations
+
+    title = _build_episode_title(item) if kind == "episode" else str(getattr(item, "title", "") or "")
+    original_title = different_title(_listed_original_title(item), title) if kind == "movie" else None
+    return ListingRow(_plex_item_id(item), title, original_title, _extract_item_locations(item))
+
+
+def _part_files(item: Any) -> list[str]:
+    """The files of a plexapi item's own versions (``media[*].parts[*].file``)."""
+    return [
+        str(file)
+        for media in (getattr(item, "media", None) or [])
+        for part in (getattr(media, "parts", None) or [])
+        if (file := getattr(part, "file", None))
+    ]
+
+
+def _leaf_items(item: Any, server_name: str) -> list[Any]:
+    """The playable items under ``item``: a show or season's episodes, else the item itself."""
+    from ..plex_client import retry_plex_call
+
+    item_type = (getattr(item, "type", "") or "").lower()
+    if item_type in {"movie", "episode", "track", "clip"}:
+        return [item]
+    try:
+        if hasattr(item, "episodes"):
+            # ``.episodes()`` asks Plex, so it is retried like any other request.
+            return list(retry_plex_call(item.episodes) or [])
+    except Exception as exc:
+        logger.warning(
+            "[{}] Couldn't list the episodes of {!r} (type={}, ratingKey={}): {}. Using the item's own files, "
+            "which may be none.",
+            server_name,
+            getattr(item, "title", "?"),
+            item_type or "?",
+            getattr(item, "ratingKey", "?"),
+            redact_secrets(f"{type(exc).__name__}: {exc}"),
+        )
+    return [item]
 
 
 class _PrefRow(NamedTuple):
@@ -298,41 +331,14 @@ class _PlexPref(NamedTuple):
 class PlexServer(MediaServer):
     """Wrap a single Plex Media Server in the :class:`MediaServer` interface.
 
-    Accepts either:
-
-    * A :class:`ServerConfig` (new canonical shape, used by the multi-server
-      registry) — internally synthesized into a legacy Config-shaped
-      namespace so existing ``plex_client`` helpers keep working unchanged.
-    * A duck-typed legacy ``Config`` (or test mock with ``plex_*`` attrs),
-      used as-is. Only tests build a client this way.
-
     The underlying ``plexapi`` connection is created lazily on first use; the
     class is therefore cheap to instantiate from configuration without paying
     a round-trip cost.
     """
 
-    def __init__(
-        self,
-        config: ServerConfig | Config | Any,
-        *,
-        server_id: str | None = None,
-        name: str | None = None,
-    ) -> None:
-        if isinstance(config, ServerConfig):
-            self._server_config: ServerConfig | None = config
-            self._config: Config = cast("Config", _synthesize_legacy_config(config))
-            super().__init__(
-                server_id=server_id or config.id,
-                name=name or config.name,
-            )
-        else:
-            # Duck-typed legacy Config (or test mock).
-            self._server_config = None
-            self._config = config
-            super().__init__(
-                server_id=server_id or "plex",
-                name=name or "Plex",
-            )
+    def __init__(self, config: ServerConfig) -> None:
+        super().__init__(server_id=config.id, name=config.name)
+        self._server_config = config
         self._plex: Any = None
         # Double-checked-locking guard for ``connect``. Without this,
         # N parallel workers cold-hitting the same PlexServer instance
@@ -364,11 +370,6 @@ class PlexServer(MediaServer):
     def type(self) -> ServerType:
         return ServerType.PLEX
 
-    @property
-    def config(self) -> Config:
-        """Expose the wrapped :class:`Config` for transitional callers."""
-        return self._config
-
     def connect(self) -> PlexApiServer:
         """The ``plexapi`` server connection, made on first use.
 
@@ -384,13 +385,57 @@ class PlexServer(MediaServer):
 
         with self._plex_lock:
             if self._plex is None:
-                self._plex = _build_plex(self._config)
+                self._plex = _build_plex(
+                    self._url,
+                    self._token,
+                    verify_ssl=self._server_config.verify_ssl,
+                    timeout=self._timeout,
+                    server_display_name=self.name,
+                )
         return self._plex
 
     @property
-    def server_config(self) -> ServerConfig | None:
-        """The saved server config; None for a client built from the legacy single-server Config."""
+    def server_config(self) -> ServerConfig:
+        """The saved server config."""
         return self._server_config
+
+    @property
+    def path_mappings(self) -> list[dict[str, Any]]:
+        return self._server_config.path_mappings or []
+
+    @property
+    def _url(self) -> str:
+        return self._server_config.url or ""
+
+    @property
+    def _token(self) -> str:
+        return str((self._server_config.auth or {}).get("token") or "")
+
+    @property
+    def _timeout(self) -> int:
+        return int(self._server_config.timeout or 10)
+
+    def _enabled_library_ids(self) -> set[str]:
+        return {str(lib.id) for lib in self._server_config.libraries if lib.enabled}
+
+    def query(self, path: str, *, method: str | None = None) -> Any:
+        """Send one plexapi request to Plex, once: a caller that wants it tried again does that itself.
+
+        Args:
+            path: Path under the server URL, e.g. ``"/identity"``.
+            method: The session method to send it with (``"put"``); None for a GET.
+
+        Returns:
+            plexapi's answer: the parsed XML, or None for an empty body.
+
+        Raises:
+            ConnectionError: Plex couldn't be reached.
+            Exception: plexapi or requests refused the request or couldn't read the reply.
+        """
+        plex = self.connect()
+        if method is None:
+            return plex.query(path)
+        return plex.query(path, method=getattr(plex._session, method))
 
     def analyze_item(self, item_id: str) -> None:
         """Ask Plex to analyze an item, which makes it read the item's files again.
@@ -403,11 +448,10 @@ class PlexServer(MediaServer):
         Raises:
             Exception: Plex couldn't be reached, or refused.
         """
-        plex = self.connect()
-        plex.query(f"/library/metadata/{item_id}/analyze", method=plex._session.put)
+        self.query(f"/library/metadata/{item_id}/analyze", method="put")
 
     def _has_credentials(self) -> bool:
-        return bool((self._config.plex_url or "").strip() and self._config.plex_token)
+        return bool(self._url.strip() and self._token)
 
     def _plex_http(self, method: str, path: str, *, params: dict[str, str] | None = None) -> requests.Response:
         """Send one authenticated request to Plex's HTTP API and raise on an error status.
@@ -420,10 +464,10 @@ class PlexServer(MediaServer):
         Raises:
             requests.RequestException: Transport failure or an error status.
         """
-        url = (self._config.plex_url or "").rstrip("/")
-        verify_ssl = bool(getattr(self._config, "plex_verify_ssl", True))
-        timeout = int(getattr(self._config, "plex_timeout", 10) or 10)
-        headers = {"X-Plex-Token": self._config.plex_token or ""}
+        url = self._url.rstrip("/")
+        verify_ssl = self._server_config.verify_ssl
+        timeout = self._timeout
+        headers = {"X-Plex-Token": self._token}
         if method == "get":
             headers["Accept"] = "application/json"
         if not verify_ssl:
@@ -463,8 +507,7 @@ class PlexServer(MediaServer):
         return None
 
     def _put_through_plexapi(self, path: str, prefs: dict[str, Any]) -> None:
-        plex = self.connect()
-        plex.query(f"{path}?{urlencode(prefs)}", method=plex._session.put)
+        self.query(f"{path}?{urlencode(prefs)}", method="put")
 
     def _put_server_prefs(self, prefs: dict[str, Any], action: str) -> str | None:
         """Set server-wide preferences in one ``PUT /:/prefs``; None on success, else why not."""
@@ -517,13 +560,13 @@ class PlexServer(MediaServer):
 
     def _connection_failure(self, exc: Exception) -> str:
         """What a failed :meth:`test_connection` tells the user to do."""
-        url = (self._config.plex_url or "").rstrip("/")
+        url = self._url.rstrip("/")
         # The order matters: SSLError is a ConnectionError, and MissingSchema, InvalidURL and requests' own
         # JSONDecodeError are all ValueErrors and RequestExceptions.
         if isinstance(exc, requests.exceptions.SSLError):
             return ssl_failed_message(exc)
         if isinstance(exc, requests.exceptions.Timeout):
-            return timed_out_message("Plex", url, int(getattr(self._config, "plex_timeout", 10) or 10))
+            return timed_out_message("Plex", url, self._timeout)
         if isinstance(exc, requests.exceptions.ConnectionError):
             return unreachable_message("Plex", url, exc)
         if isinstance(exc, requests.exceptions.HTTPError):
@@ -548,8 +591,8 @@ class PlexServer(MediaServer):
     def list_libraries(self) -> list[Library]:
         """Enumerate libraries from Plex, applying the user's enabled-list filter.
 
-        A saved ``ServerConfig`` decides with each library's ``enabled`` flag, so unticking every library means none
-        is enabled. The ``plex_library_ids`` / ``plex_libraries`` selectors are the fallback for a client without one.
+        Each saved library's ``enabled`` flag decides, so unticking every library means none is enabled. With no
+        saved libraries, every library but a photo one is enabled.
 
         Raises:
             Exception: Plex couldn't be reached, or refused.
@@ -558,18 +601,7 @@ class PlexServer(MediaServer):
 
         sections = retry_plex_call(self.connect().library.sections)
 
-        # Modern path: an explicit per-library snapshot exists on ServerConfig.
-        # Honour it directly so unticking ALL libraries means "none enabled".
-        sc = self._server_config
-        saved = {str(lib.id): lib for lib in sc.libraries} if sc is not None else {}
-
-        # Legacy path (tests + duck-typed Config): fall back to ID/title filters.
-        selected_ids = {str(s).strip() for s in (getattr(self._config, "plex_library_ids", None) or [])}
-        selected_titles = {
-            str(name).strip().lower()
-            for name in (getattr(self._config, "plex_libraries", None) or [])
-            if str(name).strip()
-        }
+        saved = {str(lib.id): lib for lib in self._server_config.libraries}
 
         libraries: list[Library] = []
         for section in sections:
@@ -582,10 +614,6 @@ class PlexServer(MediaServer):
                 # (the user hasn't ticked it). Library in the snapshot →
                 # respect its explicit enabled state.
                 enabled = section_key in saved and saved[section_key].enabled_as(kind)
-            elif selected_ids:
-                enabled = section_key in selected_ids
-            elif selected_titles:
-                enabled = section_title.lower() in selected_titles
             else:
                 # A photo library can hold thousands of phone videos, so the user switches it on.
                 enabled = kind != PHOTO_LIBRARY_KIND
@@ -634,7 +662,7 @@ class PlexServer(MediaServer):
         value = 1 if scan_extraction else 0
         for section in sections:
             # The setting is video-only, and the API accepts library_ids=None, so refuse music and photo libraries
-            # here (#237).
+            # here.
             section_type = str(getattr(section, "type", "") or "")
             if section_type not in MOVIE_TV_SECTION_TYPES:
                 continue
@@ -669,7 +697,7 @@ class PlexServer(MediaServer):
         libraries: list[dict[str, Any]] = []
         for section in sections:
             # ``section.type``, not ``METADATA_TYPE``, which is "episode" for a TV library. Music and photo libraries
-            # have no preview setting (#237).
+            # have no preview setting.
             if str(getattr(section, "type", "") or "") not in MOVIE_TV_SECTION_TYPES:
                 continue
             section_key = str(getattr(section, "key", "") or "")
@@ -941,7 +969,7 @@ class PlexServer(MediaServer):
         config = self._server_config
         from . import plex_scheduled_jobs
 
-        if config is None or not prefs or chapter_thumbnails_on(config):
+        if not prefs or chapter_thumbnails_on(config):
             return None
 
         try:
@@ -1077,7 +1105,7 @@ class PlexServer(MediaServer):
 
     def _config_folder_section(self) -> dict[str, Any]:
         """Whether the Plex config folder is there and writable. Read-only: ``os.access``, never a test write."""
-        plex_config_folder = str(getattr(self._config, "plex_config_folder", "") or "").strip()
+        plex_config_folder = str((self._server_config.output or {}).get("plex_config_folder") or "").strip()
         folder_ok = True
         folder_current = "unset"
         folder_reason: str | None = None
@@ -1283,7 +1311,7 @@ class PlexServer(MediaServer):
 
     def _path_mappings_section(self) -> dict[str, Any]:
         """Whether each path mapping's local folder exists here."""
-        mapping_rows = list(getattr(self._config, "path_mappings", None) or [])
+        mapping_rows = list(self._server_config.path_mappings or [])
         broken: list[str] = []
         for row in mapping_rows:
             if not isinstance(row, dict):
@@ -1425,8 +1453,6 @@ class PlexServer(MediaServer):
             Exception: A page couldn't be read. The items yielded by then are only part of the library.
         """
         from ..plex_client import (
-            _build_episode_title,
-            _extract_item_locations,
             retry_plex_call,
         )
 
@@ -1464,32 +1490,25 @@ class PlexServer(MediaServer):
         listed = 0
         for m in _search_in_pages(target, retry, search_kwargs):
             listed += 1
-            locations = _extract_item_locations(m)
-            if not locations:
+            row = listing_row(m, kind)
+            if not row.locations:
                 continue
-            # One MediaItem per version (#268). A Plex item can have
-            # several versions (1080p + 4K), each a distinct file in
-            # ``locations``. Emitting one item per file gives every
-            # version its own BIF; the shared ``bundle_metadata`` holds
-            # all (hash, file) pairs and PlexBundleAdapter selects each
+            # The shared ``bundle_metadata`` holds every version's (hash, file) pair; PlexBundleAdapter picks each
             # version's bundle hash by matching the per-item path.
             bundle_md = _extract_plex_bundle_metadata(m)
-            item_id = _plex_item_id(m)
-            title = _build_episode_title(m) if kind == "episode" else str(getattr(m, "title", "") or "")
-            original_title = different_title(_listed_original_title(m), title) if kind == "movie" else None
-            for location in locations:
+            for location in row.locations:
                 yield MediaItem(
-                    id=item_id,
+                    id=row.item_id,
                     library_id=str(target.key),
-                    title=title,
-                    remote_path=str(location),
+                    title=row.title,
+                    remote_path=location,
                     bundle_metadata=bundle_md,
                     added_at=parse_added_at(getattr(m, "addedAt", None), naive_is_utc=False),
                     media_type=kind,
                     series_id=metadata_id(getattr(m, "grandparentRatingKey", None)),
                     season_number=metadata_integer(getattr(m, "parentIndex", None)),
                     year=metadata_integer(getattr(m, "year", None), minimum=1),
-                    original_title=original_title,
+                    original_title=row.original_title,
                 )
         logger.info("Plex library {!r}: received {} {}(s) from the server.", target.title, listed, kind)
 
@@ -1503,8 +1522,6 @@ class PlexServer(MediaServer):
             Exception: Plex couldn't be reached, or refused.
         """
         from ..plex_client import _build_episode_title
-        from ..search import SearchQuery
-        from ..search.rank import filter_and_rank
 
         sq = SearchQuery.parse(query)
         if sq.is_empty:
@@ -1647,37 +1664,56 @@ class PlexServer(MediaServer):
         versions = self.resolve_item_to_remote_paths(item_id)
         return versions[0][1] if versions else None
 
+    def item_files(self, item_id: str) -> tuple[list[tuple[str, str]], Any]:
+        """Every file under an item, for a webhook that names a show or season as well as a film or episode.
+
+        Args:
+            item_id: The item's ratingKey, or its ``/library/metadata/<n>`` form.
+
+        Returns:
+            ``([(ratingKey, file)], item)``: one pair per file, each with the ratingKey of the film or episode that
+            holds it, and the plexapi item asked for.
+
+        Raises:
+            ValueError: ``item_id`` isn't a ratingKey.
+            ConnectionError: Plex couldn't be reached.
+            Exception: Plex refused the request for the item.
+        """
+        item = self._fetch_item(item_id)
+        files = [
+            (str(getattr(leaf, "ratingKey", "") or ""), file)
+            for leaf in _leaf_items(item, self.name)
+            for file in _part_files(leaf)
+        ]
+        return files, item
+
+    def _fetch_item(self, item_id: str) -> Any:
+        from ..plex_client import retry_plex_call
+
+        bare = bare_rating_key(item_id)
+        if bare is None:
+            raise ValueError(f"Plex item id {item_id!r} is not numeric")
+        return retry_plex_call(self.connect().fetchItem, int(bare))
+
     def resolve_item_to_remote_paths(self, item_id: str) -> list[tuple[str, str]]:
         """Return ``[(ratingKey, file)]`` for EVERY version (MediaPart) of ``item_id``.
 
-        A Plex item can hold several versions (1080p + 4K); a native webhook
-        that resolves only the parent ratingKey would otherwise preview just the
-        first. This walks every ``media[*].parts[*].file`` so the webhook fans
-        out one dispatch per version. All versions share the bare ratingKey as
-        their id; :class:`PlexBundleAdapter` selects each version's bundle hash
-        by matching the per-version canonical path. Any failure returns an empty
-        list, which the dispatcher routes into the slow-backoff retry queue.
+        A Plex item can hold several versions (1080p + 4K); a webhook that resolved only one would preview only that
+        one. All versions share the bare ratingKey as their id; :class:`PlexBundleAdapter` selects each version's
+        bundle hash by matching the per-version canonical path. A show or season has no file of its own, so it gives
+        an empty list here; :meth:`item_files` walks to its episodes. Any failure also gives an empty list, which the
+        dispatcher routes into the slow-backoff retry queue.
         """
-        from ..plex_client import retry_plex_call
-
         bare = bare_rating_key(item_id)
         if bare is None:
             logger.debug("Plex item id {!r} is not numeric", item_id)
             return []
         try:
-            plex = self.connect()
-            item = retry_plex_call(plex.fetchItem, int(bare))
+            item = self._fetch_item(bare)
         except Exception as exc:
             logger.debug("Plex fetchItem({}) failed: {}", item_id, exc)
             return []
-
-        files = [
-            str(f)
-            for media in (getattr(item, "media", None) or [])
-            for part in (getattr(media, "parts", None) or [])
-            if (f := getattr(part, "file", None))
-        ]
-        return [(bare, f) for f in files]
+        return [(bare, file) for file in _part_files(item)]
 
     def _resolve_one_path(self, server_view_path: str, *, library_ids: Collection[str] | None = None) -> str | None:
         """The first Plex ratingKey :meth:`_items_at_path` finds for ``server_view_path``, or None."""
@@ -1699,16 +1735,17 @@ class PlexServer(MediaServer):
         form of it, wins. Without one, a file in a folder of the same name
         counts only when every such hit is one and the same file: two shows can
         both hold ``Season 01/S01E01.mkv``, and guessing would pick another
-        show's item. Yields nothing when no match exists or the API call fails;
-        the dispatcher then routes the publisher to the slow-backoff retry queue
-        (the file may not yet be indexed). A file in two libraries, or a
+        show's item. Yields nothing when no match exists. A file in two libraries, or a
         multi-episode file, yields each item.
 
         ``library_ids`` (section keys) replaces the preview-library filter
         below: Intro & Credits passes the libraries that hold the file,
         which can have previews turned off.
+
+        Raises:
+            ItemLookupError: Nothing was found, and Plex couldn't be asked about at least one library.
+            ServerNoAnswerError: The same, when Plex gave no HTTP answer; no further library was asked.
         """
-        from ..config.paths import expand_path_mapping_candidates
         from ..plex_client import retry_plex_call
 
         if not server_view_path:
@@ -1723,9 +1760,10 @@ class PlexServer(MediaServer):
         try:
             plex = self.connect()
             sections = retry_plex_call(plex.library.sections)
+        except (ConnectionError, *NO_ANSWER_ERRORS) as exc:  # ``plex_server`` raises the built-in ConnectionError
+            raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
         except Exception as exc:
-            logger.debug("Plex reverse-lookup: section enumeration failed: {}", exc)
-            return
+            raise ItemLookupError(f"{type(exc).__name__}: {exc}") from exc
 
         # Respect the user's enabled-library selection. Without it, a
         # same-basename collision in a user-disabled library (e.g. a 4K mirror of a
@@ -1733,12 +1771,7 @@ class PlexServer(MediaServer):
         # library's id → downstream ``server_owns_path`` re-check
         # drops the publisher → silent no-publish for the file the
         # user actually wanted.
-        selected_library_ids: set[str] = {
-            str(s).strip() for s in (getattr(self._config, "plex_library_ids", None) or []) if str(s).strip()
-        }
-        selected_library_titles: set[str] = {
-            str(n).strip().lower() for n in (getattr(self._config, "plex_libraries", None) or []) if str(n).strip()
-        }
+        selected_library_ids = self._enabled_library_ids()
         scoped_library_ids = None if library_ids is None else {str(s).strip() for s in library_ids}
 
         def _is_selected(section) -> bool:
@@ -1746,13 +1779,11 @@ class PlexServer(MediaServer):
                 return str(getattr(section, "key", "")).strip() in scoped_library_ids
             if selected_library_ids:
                 return str(getattr(section, "key", "")).strip() in selected_library_ids
-            if selected_library_titles:
-                return str(getattr(section, "title", "")).strip().lower() in selected_library_titles
             return True
 
         found_exactly = False
         same_tail: list[tuple[str, str]] = []
-        unread_section = False
+        unread: ItemLookupError | None = None
         # Photo libraries last, as in ``ownership._library_matches``: a file also in a movie library is that movie first.
         for section in sorted(sections, key=lambda s: getattr(s, "METADATA_TYPE", "") == PHOTO_LIBRARY_KIND):
             if not _is_selected(section):
@@ -1766,6 +1797,9 @@ class PlexServer(MediaServer):
             ekey = f"/library/sections/{section_key}/all?type={type_id}&file={quote(basename)}"
             try:
                 items = retry_plex_call(plex.fetchItems, ekey)
+            except NO_ANSWER_ERRORS as exc:
+                unread = ServerNoAnswerError(f"{type(exc).__name__}: {exc}")
+                break
             except Exception as exc:
                 logger.debug(
                     "Plex reverse-lookup: file= query failed for {!r} in section {}: {}",
@@ -1773,7 +1807,7 @@ class PlexServer(MediaServer):
                     section_key,
                     exc,
                 )
-                unread_section = True
+                unread = ItemLookupError(f"{type(exc).__name__}: {exc}")
                 continue
             for item in items:
                 rating_key = getattr(item, "ratingKey", None)
@@ -1790,8 +1824,12 @@ class PlexServer(MediaServer):
                     yield str(rating_key), exact
                     continue
                 same_tail += [(str(rating_key), file) for file in files if ends_in(file, tail)]
+        if found_exactly:
+            return
         # A section that couldn't be read may hold the exact file, or a second one with the same tail.
-        if not found_exactly and not unread_section and len({path_key(file) for _key, file in same_tail}) == 1:
+        if unread is not None:
+            raise unread
+        if len({path_key(file) for _key, file in same_tail}) == 1:
             yield from dict(same_tail).items()
 
     def _trigger_path_refresh(self, server_view_path: str) -> bool:
@@ -1804,11 +1842,11 @@ class PlexServer(MediaServer):
         from ..plex_client import trigger_plex_partial_scan
 
         scanned = trigger_plex_partial_scan(
-            plex_url=self._config.plex_url,
-            plex_token=self._config.plex_token,
+            plex_url=self._url,
+            plex_token=self._token,
             unresolved_paths=[server_view_path],
-            verify_ssl=bool(getattr(self._config, "plex_verify_ssl", True)),
-            server_display_name=getattr(self._config, "server_display_name", None) or self.name,
+            verify_ssl=self._server_config.verify_ssl,
+            server_display_name=self.name,
         )
         return bool(scanned)
 
@@ -1852,7 +1890,7 @@ class PlexServer(MediaServer):
             if attempt:
                 time.sleep(_ANALYZE_RETRY_DELAY_S)
             for key in targets:
-                plex.query(f"/library/metadata/{key}/analyze", method=plex._session.put)
+                self.analyze_item(key)
             # Plex finishes Analyze before it answers, so the flag is set by now unless Plex skipped the request.
             try:
                 after = self._preview_flags_by_item(plex, bare_id, canonical_path)
@@ -1876,7 +1914,6 @@ class PlexServer(MediaServer):
 
         The reader gives None when this file can't be told apart among the item's parts.
         """
-        from ..config.paths import expand_path_mapping_candidates
 
         exact = {path_key(path) for path in expand_path_mapping_candidates(canonical_path, self.path_mappings)}
         tail = "/".join(canonical_path.replace("\\", "/").rstrip("/").split("/")[-2:])
@@ -1910,7 +1947,6 @@ class PlexServer(MediaServer):
             The bare item id when its part for this file has no preview flag; None when Plex shows the previews or it
             can't be told.
         """
-        from ..config.paths import expand_path_mapping_candidates
 
         bare_id = bare_rating_key(item_id)
         _parts, flags = self._database_read()
@@ -1949,7 +1985,6 @@ class PlexServer(MediaServer):
         Returns:
             The item ids in ascending order; empty when Plex can't be asked or hasn't indexed the file.
         """
-        from ..config.paths import expand_path_mapping_candidates
 
         _parts, flags = self._database_read()
         if flags is not None:
@@ -1959,7 +1994,13 @@ class PlexServer(MediaServer):
                     return sorted(int(item) for item in flagged)
         for candidate in expand_path_mapping_candidates(canonical_path, self.path_mappings):
             exact = candidate.replace("\\", "/")
-            found = {int(key) for key, file in self._items_at_path(candidate) if key.isdecimal() and file == exact}
+            try:
+                found = {int(key) for key, file in self._items_at_path(candidate) if key.isdecimal() and file == exact}
+            except ItemLookupError as exc:
+                logger.debug("Couldn't ask {} which items hold {}: {}", self.name, candidate, redact_secrets(str(exc)))
+                if isinstance(exc, ServerNoAnswerError):
+                    break
+                continue
             if found:
                 return sorted(found)
         return []
@@ -1990,11 +2031,13 @@ class PlexServer(MediaServer):
                     items[key] = shown
         return items
 
-    def get_bundle_metadata(self, item_id: str) -> list[tuple[str, str]]:
+    def get_bundle_metadata(self, item_id: str, *, raise_errors: bool = False) -> list[tuple[str, str]]:
         """Return ``(bundle_hash, remote_path)`` for every MediaPart of an item (see :meth:`get_bundle_parts`)."""
-        return [(h, f) for h, f, _size in self.get_bundle_parts(item_id)]
+        return [(h, f) for h, f, _size in self.get_bundle_parts(item_id, raise_errors=raise_errors)]
 
-    def get_bundle_parts(self, item_id: str, *, quiet: bool = False) -> list[tuple[str, str, int]]:
+    def get_bundle_parts(
+        self, item_id: str, *, quiet: bool = False, raise_errors: bool = False
+    ) -> list[tuple[str, str, int]]:
         """Return ``(bundle_hash, remote_path, size)`` for every MediaPart of an item.
 
         Outside the abstract :class:`MediaServer` interface. The ``/tree`` endpoint
@@ -2015,8 +2058,10 @@ class PlexServer(MediaServer):
         answers an item not in that read, and every item when it can't be made.
 
         Returns an empty list when the lookup fails or the item has no parts.
-        Failures now WARN (not DEBUG) so the next time we malform a URL it
-        shows up in logs without users having to grep at debug level.
+        Failures WARN, so a malformed URL shows up in the logs without debug level.
+
+        Raises:
+            ItemLookupError: With ``raise_errors``, when Plex couldn't be asked, so "no parts" stays apart from it.
         """
         from ..plex_client import retry_plex_call
 
@@ -2042,6 +2087,8 @@ class PlexServer(MediaServer):
                 type(exc).__name__,
                 exc,
             )
+            if raise_errors:
+                raise ItemLookupError(f"{type(exc).__name__}: {exc}") from exc
             return []
 
         results: list[tuple[str, str, int]] = []
@@ -2099,9 +2146,7 @@ class PlexServer(MediaServer):
         through this same file (SQLite's shared index of a database in use can't be kept right across machines or two
         cached views of one file: even a reader could damage Plex's), or when it can't be read.
         """
-        folder = str(
-            ((self._server_config.output or {}) if self._server_config else {}).get("plex_config_folder") or ""
-        )
+        folder = str((self._server_config.output or {}).get("plex_config_folder") or "")
         if not folder:
             return None
         from ..markers.fs import filesystem_type, is_local_filesystem
@@ -2148,7 +2193,6 @@ class PlexServer(MediaServer):
             The order; None when the library has no such setting; ``ORDER_UNKNOWN`` when Plex can't be read. Only a
             successful read is kept for this client, so a failed one is asked again.
         """
-        from ..markers.external_ids import ORDER_UNKNOWN
         from ..plex_client import retry_plex_call
 
         with self._show_ordering_lock:
@@ -2227,7 +2271,6 @@ class PlexServer(MediaServer):
                 if scheme == "tvdb" and value:
                     out["episode_tvdb"] = value
             out["episode_order"] = None
-            from ..markers.external_ids import ORDER_UNKNOWN
 
             # A show that can't be read leaves the order unknown, never the default.
             grandparent_key = node.get("grandparentRatingKey")

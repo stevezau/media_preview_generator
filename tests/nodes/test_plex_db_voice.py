@@ -12,6 +12,7 @@ import sqlite3
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
+from xml.etree.ElementTree import Element
 
 import pytest
 
@@ -52,6 +53,12 @@ def folder(tmp_path):
 @pytest.fixture
 def node(folder, tmp_path):
     return node_app(str(folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
+
+
+def _plex() -> MagicMock:
+    server = MagicMock()
+    server.query.return_value = Element("MediaContainer", machineIdentifier=MACHINE, version=VERSION)
+    return server
 
 
 def _remote(node) -> tuple[RemoteVoiceDb, FlaskSession]:

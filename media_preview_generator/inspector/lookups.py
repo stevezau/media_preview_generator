@@ -143,8 +143,12 @@ def ask_each(
 
 
 def find_item_id(server: Any, path: str, matches: list[OwnershipMatch]) -> str:
-    """A server's id of the item that holds ``path``, looked for in the libraries that own it; "" when it has none."""
-    return str(server.resolve_remote_path_to_item_id(path, library_ids=[m.library_id for m in matches]) or "")
+    """A server's id of the item that holds ``path``, looked for in the libraries that own it; "" when it has none.
+
+    Raises:
+        ItemLookupError: The server couldn't be asked; ``ask_each`` turns that into its "couldn't reach" row.
+    """
+    return str(server.find_item_id(path, library_ids=[m.library_id for m in matches]) or "")
 
 
 class PlexFileError(LookupError):
@@ -185,7 +189,7 @@ def plex_file(
     key = bare_rating_key(str(item_id or find_item_id(server, path, matches)).rstrip("/"))
     if key is None:
         raise PlexFileError("Plex doesn't list this file yet.")
-    metadata = server.connect().query(f"/library/metadata/{key}")
+    metadata = server.query(f"/library/metadata/{key}")
     items = [item for item in metadata.findall("Video") if item.get("ratingKey") == key]
     if len(items) != 1:
         raise PlexFileError("Plex returned no single item for this file.")

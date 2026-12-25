@@ -29,7 +29,7 @@ def test_an_identity_proof_another_thread_clears_is_still_judged_as_it_was_read(
     db, _, server = guarded
     _cleared_by_another_thread(monkeypatch, db, "_identity_proven_at")
     db._identity(trust_recent=True)
-    server.connect.assert_not_called()
+    server.query.assert_not_called()
 
 
 def test_a_schema_proof_another_thread_clears_is_still_judged_as_it_was_read(guarded, monkeypatch):
@@ -44,12 +44,12 @@ def test_a_nodes_identity_another_thread_clears_is_still_judged_as_it_was_read(m
     db._read = ("plex-a", "1.43.4.10903-e5521bd8c")
     _cleared_by_another_thread(monkeypatch, db, "_identity_read_at")
     assert db._identity(trust_recent=True) == ("plex-a", "1.43.4.10903-e5521bd8c")
-    db.server.connect.assert_not_called()
+    db.server.query.assert_not_called()
 
 
 def test_an_empty_answer_from_plex_is_checked_again_and_named(served):
     db, server, expected, _, _ = served
-    server.connect.return_value.query.side_effect = lambda path: None
+    server.query.side_effect = lambda path: None
     db._identity_proven_at = time.monotonic()
     with pytest.raises(PublishError) as caught:
         db.verify_streams([expected])

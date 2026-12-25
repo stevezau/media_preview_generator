@@ -174,7 +174,7 @@ class TestBridgePing:
             return publisher.write("42", [], previous=[INTRO], duration_ms=1_000_000, canonical_path="/tv/a.mkv")
 
         bridge.down = True
-        with pytest.raises(PublishError, match="Could not confirm the Emby Bridge marker format"):
+        with pytest.raises(PublishError, match="Couldn't reach the Media Preview Bridge plugin on Emby"):
             remove_markers()
         bridge.down = False
         clock[0] += emby_module.BRIDGE_PING_ERROR_TTL_S

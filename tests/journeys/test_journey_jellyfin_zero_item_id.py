@@ -12,7 +12,7 @@ Pins the contracts that the v3 preview-adoption plan depends on:
 * ``trickplay_fix_all()`` sequences steps correctly.
 * ``sync_trickplay_options()`` preserves admin-customised fields.
 
-Every mock of ``resolve_remote_path_to_item_id`` / ``trigger_refresh``
+Every mock of ``find_item_id`` / ``trigger_refresh``
 asserts kwargs (not just call count) — per ``.claude/rules/testing.md``
 Rule "Assert the kwargs the SUT controls".
 """
@@ -28,7 +28,6 @@ from PIL import Image
 
 from media_preview_generator.output import BifBundle, JellyfinTrickplayAdapter
 from media_preview_generator.processing.multi_server import (
-    _server_needs_item_registration,
     process_canonical_path,
 )
 from media_preview_generator.servers import ServerType
@@ -216,7 +215,7 @@ class TestDispatcherLookupPolicy:
         # Only apply the default fallbacks the caller didn't override.
         patches: list = []
         if lookup_mock is None:
-            patches.append(patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None))
+            patches.append(patch.object(EmbyApiClient, "find_item_id", return_value=None))
         if refresh_mock is None:
             from media_preview_generator.servers.emby import EmbyServer
 
@@ -251,12 +250,14 @@ class TestDispatcherLookupPolicy:
         return result
 
     def test_emby_skips_lookup_when_no_hint(self, tmp_path, mock_config):
-        with patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock:
+        mock_config.working_tmp_folder = str(tmp_path / "tmp")
+        with patch.object(EmbyApiClient, "find_item_id", return_value=None) as lookup_mock:
             self._run(tmp_path, mock_config, ServerType.EMBY, lookup_mock=lookup_mock)
         lookup_mock.assert_not_called()
 
     def test_jellyfin_skips_lookup_when_no_plugin(self, tmp_path, mock_config):
-        with patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock:
+        mock_config.working_tmp_folder = str(tmp_path / "tmp")
+        with patch.object(EmbyApiClient, "find_item_id", return_value=None) as lookup_mock:
             self._run(
                 tmp_path,
                 mock_config,
@@ -271,9 +272,7 @@ class TestDispatcherLookupPolicy:
         and unlocks Mode A instant activation, so the dispatcher pays for
         it even when no hint is provided."""
 
-        with patch.object(
-            EmbyApiClient, "resolve_remote_path_to_item_id", return_value="jellyfin-item-42"
-        ) as lookup_mock:
+        with patch.object(EmbyApiClient, "find_item_id", return_value="jellyfin-item-42") as lookup_mock:
             self._run(
                 tmp_path,
                 mock_config,
@@ -305,7 +304,7 @@ class TestDispatcherLookupPolicy:
         from media_preview_generator.servers.emby import EmbyServer
 
         with (
-            patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock,
+            patch.object(EmbyApiClient, "find_item_id", return_value=None) as lookup_mock,
             patch.object(EmbyServer, "trigger_refresh", autospec=True, side_effect=capture_refresh) as refresh_mock,
         ):
             self._run(
@@ -333,7 +332,7 @@ class TestDispatcherLookupPolicy:
             refresh_args.append({"item_id": item_id, "remote_path": remote_path, "deleted_paths": deleted_paths})
 
         with (
-            patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock,
+            patch.object(EmbyApiClient, "find_item_id", return_value=None) as lookup_mock,
             patch.object(JellyfinServer, "trigger_refresh", autospec=True, side_effect=capture_refresh) as refresh_mock,
         ):
             self._run(
@@ -467,10 +466,10 @@ class TestTrickplayReadiness:
 
 
 class TestTrickplayFixAll:
-    """The auto-fix endpoint sequences apply_settings → sync_geometry."""
+    """The auto-fix endpoint applies the library settings, then the tile geometry; it never installs the plugin."""
 
     def test_sequences_steps_in_order(self, jellyfin_server_stub):
-        """With the plugin absent: the library settings, then the tile geometry, and no install or restart."""
+        """Plugin absent: the library settings a Jellyfin without it needs, then the tile geometry, and no install."""
         sent: list[tuple[str, str, object]] = []
         library_options = {
             "EnableTrickplayImageExtraction": False,
@@ -528,8 +527,7 @@ class TestTrickplayFixAll:
         Mode B (scan-extraction True) and flip ExtractTrickplayImagesDuringLibraryScan
         to True on every library — breaking the user's Mode A setup.
 
-        Live-observed bug: fix-all on a plugin-installed server with
-        no install step corrupted all libraries' scan-extraction flag.
+        Live-observed bug: fix-all on a plugin-installed server corrupted all libraries' scan-extraction flag.
 
         Fix: always probe plugin Ping at the start of fix_all so the
         cache is warm before apply_recommended_settings reads it.
@@ -672,11 +670,11 @@ class TestColdPluginCacheProbe:
 
         assert server._media_preview_bridge_installed is True
 
-    def test_cold_cache_probe_failure_keeps_no_answer(self, jellyfin_server_stub):
-        """A transport error must not fail the dispatch, and must not be remembered as "no plugin"."""
+    def test_cold_cache_probe_failure_still_counts_as_installed(self, jellyfin_server_stub):
+        """No answer must not fail the dispatch, nor call the file published: it is still looked up and, without an
+        id, waits to be registered. It must not be remembered as "no plugin"."""
         with patch.object(JellyfinServer, "_request", side_effect=RuntimeError("boom")):
-            assert jellyfin_server_stub.looks_up_item_id() is False
-            assert _server_needs_item_registration(jellyfin_server_stub) is True
+            assert jellyfin_server_stub.looks_up_item_id() is True
 
         assert jellyfin_server_stub._media_preview_bridge_installed is None
 

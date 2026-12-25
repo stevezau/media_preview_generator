@@ -1884,20 +1884,23 @@ class TestPreviewsReadinessJellyfin:
         assert plugin_section["checks"][0]["ok"] is True
 
     def test_vendor_extraction_probe_failure_is_not_green(self, jelly, fake_jellyfin):
-        """When get_vendor_extraction_status raises, the section MUST report
-        ok=False (severity=info — not critical, since a missed probe doesn't
-        break playback, but the UI must not claim state it can't read)."""
-        with patch.object(JellyfinServer, "get_vendor_extraction_status", side_effect=RuntimeError("boom")):
-            payload = self._readiness(jelly, fake_jellyfin())
+        """A library list that can't be read is a failing row the page shows ("recommended"; it hides "info" ones)."""
+        server = fake_jellyfin()
+
+        def request(method, path, **kwargs):
+            if path == "/Library/VirtualFolders":
+                raise requests.ConnectionError("boom")
+            return server(method, path, **kwargs)
+
+        payload = self._readiness(jelly, request)
 
         vendor = next(s for s in payload["sections"] if s["id"] == "vendor_extraction")
-        assert vendor["ok"] is False
-        assert vendor["severity"] == "info"
+        assert (vendor["ok"], vendor["severity"]) == (False, "recommended")
         row = vendor["checks"][0]
-        assert row["ok"] is False
-        assert row["severity"] == "info"
+        assert (row["ok"], row["severity"]) == (False, "recommended")
         assert "boom" in (row["reason"] or "")
         assert row["current"] == "unknown (probe failed)"
+        assert row["actions"] == {}
 
     @staticmethod
     def _non_video_folders(options: dict) -> list[dict]:

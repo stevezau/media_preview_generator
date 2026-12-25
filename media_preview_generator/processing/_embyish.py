@@ -21,7 +21,7 @@ from typing import Any
 from loguru import logger
 
 from ..scan_filters import parse_added_at
-from ..servers._embyish import _NO_BOXSET_COLLAPSE, EmbyApiClient, format_emby_title
+from ..servers._embyish import NO_BOXSET_COLLAPSE, EmbyApiClient, format_emby_title
 from ..servers.base import ServerConfig, different_title
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .types import ProcessableItem
@@ -54,7 +54,7 @@ class _EmbyishProcessor(_MediaServerProcessor):
             "Fields": "Path,DateCreated,MediaSourceCount,OriginalTitle",
             "SortBy": "DateCreated",
             "SortOrder": "Descending",
-            **_NO_BOXSET_COLLAPSE,
+            **NO_BOXSET_COLLAPSE,
         }
         wanted = previews_library_ids(server_config, library_ids)
         # One query per library: Emby 500s and Jellyfin 400s on a comma-joined

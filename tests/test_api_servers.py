@@ -1482,6 +1482,16 @@ class TestHealthCheckApplySetSchema:
             ]
         )
 
+    def test_flags_that_are_not_a_list_are_refused(self, client, auth_headers):
+        self._seed_jelly()
+
+        response = client.post(
+            "/api/servers/jelly-1/health-check/apply", headers=auth_headers, json={"flags": "not-a-list"}
+        )
+
+        assert response.status_code == 400
+        assert response.get_json()["error"] == "flags must be a list of strings"
+
     def test_set_schema_forwards_explicit_values(self, client, auth_headers, monkeypatch):
         """The 'set' body must delegate to apply_flag_values with the
         parsed targets VERBATIM — asserting kwargs, not just call count,

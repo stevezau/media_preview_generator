@@ -428,6 +428,18 @@ class TestPlexRecentlyAddedPhotoLibraries:
         assert any("Library 5" in w and "boom" in w for w in warnings)
         movies.search.assert_called_once()
 
+    @pytest.mark.parametrize("failing", ["connect", "sections"])
+    def test_a_plex_that_cannot_be_asked_is_raised_not_listed_as_empty(self, failing, monkeypatch):
+        monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda *_: None)
+        with patch("media_preview_generator.processing.plex.PlexServer") as klass:
+            plex_obj = klass.return_value.connect.return_value
+            if failing == "connect":
+                klass.return_value.connect.side_effect = ConnectionError("refused")
+            else:
+                plex_obj.library.sections.side_effect = ConnectionError("refused")
+            with pytest.raises(ConnectionError, match="refused"):
+                list(PlexProcessor().scan_recently_added(self._CONFIG, lookback_hours=1))
+
     @pytest.mark.parametrize(
         "saved",
         [[], [Library(id=i, name=i, remote_paths=(), enabled=True) for i in ("5", "2")]],

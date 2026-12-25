@@ -151,14 +151,14 @@ def start_chapters_job():
         ``{"started": true, "files": n}``; 400 when there's nothing to do or chapter thumbnails are off, 404 for an
         unknown server.
     """
-    from ...library_health.runner import _settings_registry, start_files_job
+    from ...library_health.runner import settings_registry, start_files_job
 
     data = json_object()
     server_id = data.get("server_id")
     library_id = data.get("library_id")
     if not isinstance(server_id, str) or not server_id or not isinstance(library_id, str) or not library_id:
         return jsonify({"error": "server_id and library_id are required"}), 400
-    registry = _settings_registry()
+    registry = settings_registry()
     cfg = next((c for c in registry.configs() if c.id == server_id), None) if registry else None
     if cfg is None:
         return jsonify({"error": SERVER_NOT_FOUND}), 404

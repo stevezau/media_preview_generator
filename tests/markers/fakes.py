@@ -86,6 +86,8 @@ class FakeRegistry:
             server.id = sid
             server.name = sid.upper()
             server.resolve_remote_path_to_item_id.return_value = f"item-{sid}"
+            # The strict form answers as the best-effort one a test sets, so one stub covers both.
+            server.find_item_id.side_effect = server.resolve_remote_path_to_item_id
             _answer_nothing_there(server, stype)
             self.servers_by_id[sid] = server
         return self.servers_by_id[sid]

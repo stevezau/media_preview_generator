@@ -65,6 +65,7 @@ from .models import Source
 from .models import utcnow as _utcnow
 from .outcomes import (
     FILE_BUSY,
+    LOOKUP_FAILED,
     NOT_IN_LIBRARY,
     PLEX_DB_BUSY,
     PLEX_PASS_UNKNOWN,
@@ -178,6 +179,7 @@ NOT_ON_DISK = "not_on_disk"
 _RETRY_WORDS = {
     NOT_ON_DISK: "not on disk",
     NOT_IN_LIBRARY: "not in a server's library",
+    LOOKUP_FAILED: "not looked up on a server",
     PLEX_PASS_UNKNOWN: "not checked on Plex",
     PLEX_DB_BUSY: "not written to Plex's busy database",
     FILE_BUSY: "not released by another job",

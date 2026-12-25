@@ -38,7 +38,6 @@ class TestPasswordAuth:
                 base_url="http://jellyfin:8096",
                 username="admin",
                 password="hunter2",
-                device_id_override="dev-1",
             )
 
         assert result.ok is True
@@ -46,7 +45,6 @@ class TestPasswordAuth:
         assert result.user_id == "user-jf"
         assert result.server_name == "Family Jellyfin"
         assert post.call_args.kwargs["json"] == {"Username": "admin", "Pw": "hunter2"}
-        assert 'DeviceId="dev-1"' in post.call_args.kwargs["headers"]["Authorization"]
 
     def test_uses_authenticatebyname_endpoint(self):
         with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
@@ -81,13 +79,7 @@ class TestPasswordAuth:
         )
 
     def test_missing_url_short_circuits(self):
-        """Missing URL → no HTTP call AND ok=False with useful message.
-
-        Audit fix — original asserted only ok=False. A regression that
-        wasted a network round-trip on empty URL (e.g. requests.post('',
-        ...)) would have passed. Patch ``requests.post`` and assert it
-        was NOT called.
-        """
+        """An empty URL is refused without any request."""
         with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
             result = authenticate_jellyfin_with_password(base_url="", username="x", password="y")
 
@@ -264,13 +256,7 @@ class TestExchangeQuickConnect:
         assert "approved" in result.message.lower()
 
     def test_missing_secret(self):
-        """Missing secret → no HTTP call AND ok=False with useful message.
-
-        Audit fix — original asserted only ``not result.ok``. A regression that
-        wasted a network round-trip on an empty secret would have passed.
-        Mirror the ``test_missing_url_short_circuits`` pattern in this file:
-        patch ``requests.post`` and assert it was NOT called.
-        """
+        """An empty secret is refused without any request."""
         with patch("media_preview_generator.servers.jellyfin_auth.requests.post") as post:
             result = exchange_quick_connect(base_url="http://jellyfin:8096", secret="")
 

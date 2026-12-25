@@ -30,11 +30,13 @@ import requests
 from media_preview_generator.servers import EmbyServer, JellyfinServer, PlexServer
 from media_preview_generator.servers.base import (
     ConnectionResult,
+    ItemLookupError,
     Library,
     MediaItem,
     MediaServer,
     MediaSuggestion,
     ServerConfig,
+    ServerNoAnswerError,
     ServerType,
     WebhookEvent,
 )
@@ -98,7 +100,10 @@ class _StubServer(MediaServer):
     def _resolve_one_path(self, server_view_path: str, *, library_ids=None) -> str | None:
         self.resolve_calls.append(server_view_path)
         self.resolve_scopes.append(library_ids)
-        return self._resolve_returns.get(server_view_path)
+        answer = self._resolve_returns.get(server_view_path)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     def _trigger_path_refresh(self, server_view_path: str) -> None:
         self.path_refresh_calls.append(server_view_path)
@@ -372,3 +377,38 @@ class TestSubclassesInheritBaseContract:
             )
 
             assert srv.trigger_refresh(item_id=None, remote_path="/data/x.mkv") is requested
+
+
+_TWO_SPELLINGS = [{"remote_prefix": "/data", "local_prefix": "/mnt"}]
+
+
+class TestCouldntAskIsNotAbsent:
+    """``find_item_id`` keeps "the server doesn't have it" (None) apart from "couldn't ask" (raises);
+    ``resolve_remote_path_to_item_id`` gives None for both."""
+
+    def test_a_spelling_that_could_not_be_asked_is_an_error_when_no_other_finds_the_file(self):
+        server = _StubServer(_TWO_SPELLINGS, resolve_returns={"/mnt/a.mkv": ItemLookupError("HTTP 500")})
+
+        with pytest.raises(ItemLookupError, match="HTTP 500"):
+            server.find_item_id("/mnt/a.mkv")
+
+        assert server.resolve_calls == ["/mnt/a.mkv", "/data/a.mkv"]
+        assert server.resolve_remote_path_to_item_id("/mnt/a.mkv") is None
+
+    def test_another_spelling_that_finds_the_file_wins(self):
+        server = _StubServer(
+            _TWO_SPELLINGS, resolve_returns={"/mnt/a.mkv": ItemLookupError("HTTP 500"), "/data/a.mkv": "7"}
+        )
+
+        assert server.find_item_id("/mnt/a.mkv") == "7"
+
+    def test_no_answer_ends_the_lookup(self):
+        server = _StubServer(_TWO_SPELLINGS, resolve_returns={"/mnt/a.mkv": ServerNoAnswerError("refused")})
+
+        with pytest.raises(ServerNoAnswerError):
+            server.find_item_id("/mnt/a.mkv")
+
+        assert server.resolve_calls == ["/mnt/a.mkv"]
+
+    def test_a_file_the_server_does_not_have_is_none(self):
+        assert _StubServer(_TWO_SPELLINGS).find_item_id("/mnt/a.mkv") is None

@@ -19,7 +19,7 @@ from loguru import logger
 from ..config.paths import path_to_canonical_local
 from ..output.base import BifBundle
 from ..output.factory import adapter_for_server
-from ..servers._embyish import _NO_BOXSET_COLLAPSE, EmbyApiClient, format_emby_title
+from ..servers._embyish import NO_BOXSET_COLLAPSE, EmbyApiClient, format_emby_title
 from ..servers.base import MediaServer, ServerConfig, ServerType
 from .disk import UNANSWERED_LIMIT, DiskLook, unseen_previews
 from .markers_db import path_key
@@ -151,7 +151,7 @@ def _list_items(
         "IncludeItemTypes": "Movie,Episode",
         "Recursive": "true",
         "Fields": fields,
-        **_NO_BOXSET_COLLAPSE,
+        **NO_BOXSET_COLLAPSE,
     }
     items: list[_Item] = []
     for raw in cast(EmbyApiClient, server).iter_items(params, cancel_check=cancel_check):

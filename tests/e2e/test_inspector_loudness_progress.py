@@ -59,8 +59,8 @@ def test_real_worker_paths_drive_live_inspector(
             return str(conn.execute("SELECT media_item_id FROM media_parts WHERE file=?", (path,)).fetchone()[0])
 
     client.connect = lambda: SimpleNamespace(query=query)
-    client.resolve_remote_path_to_item_id = resolve
-    client.get_bundle_metadata = lambda item_id: []
+    client.find_item_id = resolve
+    client.get_bundle_metadata = lambda item_id, **_kwargs: []
     # Simulate Plex's external listing response; enumeration and canonical-path resolution stay real.
     movies = [
         SimpleNamespace(ratingKey=str(i + 1), title=Path(path).stem, locations=[path]) for i, path in enumerate(paths)

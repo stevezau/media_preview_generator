@@ -232,10 +232,19 @@ def test_upgrade_republishes_existing_credits_without_redetection(emby):
 def test_unreachable_bridge_does_not_attempt_a_native_markers_write(emby):
     # Unknown capabilities must not silently fall back to legacy start-only credits.
     emby.server.get_bridge_info_cached.return_value = None
-    with pytest.raises(PublishError, match="Could not confirm the Emby Bridge marker format"):
+    emby.server.get_bridge_info.return_value = None
+    with pytest.raises(PublishError, match="Couldn't reach the Media Preview Bridge plugin on Emby"):
         _write(emby, [CREDITS_EARLY])
     emby.server.get_chapters_and_versions.assert_not_called()
     emby.server.put_emby_markers.assert_not_called()
+
+
+def test_a_write_right_after_a_failed_ping_asks_the_plugin_again(emby):
+    emby.server.get_bridge_info_cached.return_value = None
+    emby.server.get_bridge_info.return_value = {"installed": True, "version": "1.1.0.0", "features": ["markers"]}
+
+    assert _write(emby, [CREDITS_EARLY]) == [CREDITS_EARLY]
+    assert emby.markers_shown() == [("CreditsStart", CREDITS_EARLY.start_ms)]
 
 
 class TestStoppedPluginWrite:

@@ -6,10 +6,9 @@ import html
 from dataclasses import dataclass
 from typing import Any
 
+from ..worker_groups import WORKERS_URL
 from .base import NATIVE_MODES, Library, MediaServer
 from .plex_scheduled_jobs import plex_library_state
-
-_WORKERS_URL = "/settings#section-workers"
 
 
 @dataclass(frozen=True)
@@ -115,7 +114,7 @@ def library_and_worker_rows(
         "recommended",
         f"Turn on {job_name} for a CPU device in a worker group with hours outside the Pause schedule.",
     )
-    worker_row["help_url"] = None if workers else _WORKERS_URL
+    worker_row["help_url"] = None if workers else WORKERS_URL
     worker_row["help_label"] = None if workers else "Configure CPU workers"
     for row in (library_row, worker_row):
         row["fix_where"] = "app"
@@ -200,7 +199,7 @@ def plex_native_job_row(
         "current": current,
         "recommended": f"Off in {', '.join(lib.name for lib in selected)}" if has_other and selected else "Never",
         "reason": reason,
-        "help_url": _WORKERS_URL if not workers_ready else None,
+        "help_url": WORKERS_URL if not workers_ready else None,
         "help_label": "Configure CPU workers" if not workers_ready else None,
         "actions": actions,
         "fix_action": "disable",

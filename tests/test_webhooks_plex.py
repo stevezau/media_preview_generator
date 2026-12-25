@@ -31,6 +31,17 @@ def client(app):
     return app.test_client()
 
 
+@pytest.fixture()
+def one_plex(app):
+    """One Plex in ``media_servers``, the one a ratingKey is looked up on."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().set(
+        "media_servers",
+        [{"id": "plex-1", "type": "plex", "enabled": True, "url": "http://plex:32400", "auth": {"token": "t"}}],
+    )
+
+
 def _multipart_post(client, payload_dict):
     """POST a Plex-style multipart/form-data request to /api/webhooks/plex."""
     return client.post(
@@ -67,7 +78,7 @@ def test_plex_webhook_extracts_paths_from_inline_media_part(mock_schedule, mock_
 
 
 @patch("media_preview_generator.web.webhooks._schedule_webhook_job")
-def test_plex_webhook_falls_back_to_plex_api_lookup(mock_schedule, client):
+def test_plex_webhook_falls_back_to_plex_api_lookup(mock_schedule, client, one_plex):
     """End-to-end: when Media.Part.file is missing, the webhook ROUTE must
     drive ``_resolve_plex_paths_from_rating_key`` which in turn must hit
     Plex via ``plex.fetchItem`` and walk media/parts. We mock at the
@@ -101,7 +112,6 @@ def test_plex_webhook_falls_back_to_plex_api_lookup(mock_schedule, client):
     }
 
     with (
-        patch("media_preview_generator.config.load_config", return_value=MagicMock()),
         patch("media_preview_generator.plex_client.plex_server", return_value=fake_plex),
         patch(
             "media_preview_generator.plex_client.retry_plex_call",
@@ -279,18 +289,25 @@ def test_plex_webhook_no_paths_resolved_returns_200_ignored(mock_resolve, client
     )
 
 
-def test_resolve_plex_paths_from_rating_key_handles_failure():
+def test_resolve_plex_paths_from_rating_key_handles_failure(one_plex):
     """Plex client failures should return ([], None), not raise."""
     from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
 
-    with patch(
-        "media_preview_generator.config.load_config",
-        side_effect=Exception("config blew up"),
-    ):
+    with patch("media_preview_generator.plex_client.plex_server", side_effect=ConnectionError("refused")):
         assert _resolve_plex_paths_from_rating_key("1") == ([], None)
 
 
-def test_resolve_plex_paths_from_rating_key_walks_media_parts():
+def test_resolve_plex_paths_from_rating_key_without_a_plex_server(app):
+    from media_preview_generator.web.settings_manager import get_settings_manager
+    from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
+
+    get_settings_manager().set("media_servers", [])
+    with patch("media_preview_generator.plex_client.plex_server") as connect:
+        assert _resolve_plex_paths_from_rating_key("1") == ([], None)
+    connect.assert_not_called()
+
+
+def test_resolve_plex_paths_from_rating_key_walks_media_parts(one_plex):
     """When the Plex client returns an item, all part files and a formatted
     display title should be collected from the same fetched item."""
     from media_preview_generator.web.webhooks import _resolve_plex_paths_from_rating_key
@@ -309,7 +326,6 @@ def test_resolve_plex_paths_from_rating_key_walks_media_parts():
     fake_plex.fetchItem.return_value = fake_item
 
     with (
-        patch("media_preview_generator.config.load_config", return_value=MagicMock()),
         patch("media_preview_generator.plex_client.plex_server", return_value=fake_plex),
         patch(
             "media_preview_generator.plex_client.retry_plex_call",
@@ -325,7 +341,7 @@ def test_resolve_plex_paths_from_rating_key_walks_media_parts():
     assert display_title == "Movie A (2023)"
 
 
-def test_resolve_plex_paths_from_rating_key_walks_show_to_episodes():
+def test_resolve_plex_paths_from_rating_key_walks_show_to_episodes(one_plex):
     """GitHub #227 — when Plex's library.new fires for a Show (whole-
     series add), item.media is empty because media parts live on child
     Episodes. The webhook resolver must walk Show → Episodes so TV
@@ -348,7 +364,6 @@ def test_resolve_plex_paths_from_rating_key_walks_show_to_episodes():
     fake_plex.fetchItem.return_value = show
 
     with (
-        patch("media_preview_generator.config.load_config", return_value=MagicMock()),
         patch("media_preview_generator.plex_client.plex_server", return_value=fake_plex),
         patch(
             "media_preview_generator.plex_client.retry_plex_call",
@@ -360,7 +375,7 @@ def test_resolve_plex_paths_from_rating_key_walks_show_to_episodes():
     assert paths == ["/data/tv/Show/S01E01.mkv", "/data/tv/Show/S01E02.mkv"]
 
 
-def test_resolve_plex_paths_from_rating_key_walks_season_to_episodes():
+def test_resolve_plex_paths_from_rating_key_walks_season_to_episodes(one_plex):
     """GitHub #227 — same fix for Season (e.g. when a new whole season
     is added to an existing show). Plex sends library.new for the
     Season; item.media is empty; episodes hold the parts."""
@@ -375,7 +390,6 @@ def test_resolve_plex_paths_from_rating_key_walks_season_to_episodes():
     fake_plex.fetchItem.return_value = season
 
     with (
-        patch("media_preview_generator.config.load_config", return_value=MagicMock()),
         patch("media_preview_generator.plex_client.plex_server", return_value=fake_plex),
         patch(
             "media_preview_generator.plex_client.retry_plex_call",

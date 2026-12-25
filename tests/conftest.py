@@ -587,6 +587,25 @@ def chapter_extraction(monkeypatch):
     return make_chapter_extraction(monkeypatch)
 
 
+def plex_server_config(config):
+    """The saved Plex server the Plex settings of ``config`` (the ``mock_config`` fixture) describe."""
+    from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+
+    return ServerConfig(
+        id="plex-test",
+        type=ServerType.PLEX,
+        name="Test Plex",
+        enabled=True,
+        url=config.plex_url,
+        auth={"token": config.plex_token},
+        verify_ssl=config.plex_verify_ssl,
+        timeout=config.plex_timeout,
+        libraries=[Library(id=key, name=key, remote_paths=(), enabled=True) for key in config.plex_library_ids or []],
+        path_mappings=list(config.path_mappings),
+        output={"plex_config_folder": config.plex_config_folder},
+    )
+
+
 @pytest.fixture(scope="session")
 def video_mediainfo_cant_read(tmp_path_factory) -> str:
     """A real 4 s video whose title holds U+FFFF: MediaInfo copies the tag into its XML as it is, so pymediainfo can't
@@ -769,7 +788,7 @@ def _neutralize_real_world_calls(request, monkeypatch):
     otherwise make on a developer's laptop or on an unsandboxed CI runner.
 
     With the sync shim below, ``POST /api/jobs`` route handlers run
-    ``run_job`` inline. That path calls ``plex_server(config)`` and
+    ``run_job`` inline. That path calls ``plex_server(url, token, ...)`` and
     ``_ensure_gpu_cache()`` *before* the mocked ``run_processing``. On a
     developer box with ``PLEX_URL`` set this would connect to the user's
     real Plex library (we observed ``Retrieved 9949 media files from

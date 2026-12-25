@@ -15,12 +15,11 @@ from urllib3.util.retry import Retry
 
 from . import utils
 from .config import (
-    Config,
     expand_path_mapping_candidates,
 )
 
 if TYPE_CHECKING:
-    from plexapi.server import PlexServer
+    pass
 
 _T = TypeVar("_T")
 
@@ -132,11 +131,6 @@ class _PlexSession(requests.Session):
         if self.verify is False and verify is None:
             settings["verify"] = False
         return settings
-
-
-def _log_prefix(config: Config) -> str:
-    """The log prefix of the server a Config view was made for; "" for the setup wizard's view of no saved server."""
-    return utils.server_log_prefix(getattr(config, "server_display_name", None))
 
 
 # requests' own ConnectionError and Timeout are not Python's.
@@ -256,11 +250,15 @@ def _log_plex_failure(session: _PlexSession | None, error: Exception) -> None:
     logger.error("{}{} Further failures are logged at debug level until Plex answers.", prefix, why)
 
 
-def plex_server(config: Config) -> "PlexServer":
+def plex_server(url: str, token: str, *, verify_ssl: bool, timeout: int, server_display_name: str | None = None):
     """Connect to a Plex server.
 
     Args:
-        config: Configuration object
+        url: The server's address.
+        token: The Plex token.
+        verify_ssl: Whether to check the server's certificate.
+        timeout: Seconds to wait for an answer.
+        server_display_name: The server's name, put in front of the log lines; None leaves it out.
 
     Returns:
         PlexServer: The connected server
@@ -268,15 +266,14 @@ def plex_server(config: Config) -> "PlexServer":
     Raises:
         ConnectionError: Plex didn't answer, or its certificate was refused.
     """
-    prefix = _log_prefix(config)
-    session = _PlexSession(config.plex_url, prefix)
+    prefix = utils.server_log_prefix(server_display_name)
+    session = _PlexSession(url, prefix)
 
-    verify_ssl = config.plex_verify_ssl
     session.verify = verify_ssl
     if not verify_ssl:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        if config.plex_url not in _unchecked_certificate_warned:
-            _unchecked_certificate_warned.add(config.plex_url)
+        if url not in _unchecked_certificate_warned:
+            _unchecked_certificate_warned.add(url)
             logger.warning(
                 "{}Plex's HTTPS certificate isn't checked: Verify SSL certificate is off on the server's "
                 "Connection tab.",
@@ -287,12 +284,12 @@ def plex_server(config: Config) -> "PlexServer":
 
     # The address stays out of these progress lines, which a user reads and shares; a failure names it.
     logger.info("{}Connecting to Plex...", prefix)
-    logger.debug("{}Plex address: {}", prefix, config.plex_url)
+    logger.debug("{}Plex address: {}", prefix, url)
     try:
         plex = PlexServer(
-            config.plex_url,
-            config.plex_token,
-            timeout=config.plex_timeout,
+            url,
+            token,
+            timeout=timeout,
             session=session,
         )
     except requests.exceptions.RequestException as e:
@@ -300,9 +297,7 @@ def plex_server(config: Config) -> "PlexServer":
         if not isinstance(e, _NO_REPLY_ERRORS):
             _log_plex_failure(session, e)
         # A job or an API answer shows this text, and a saved URL can hold a password.
-        raise ConnectionError(
-            utils.redact_secrets(f"Unable to connect to Plex server at {config.plex_url}: {e}")
-        ) from e
+        raise ConnectionError(utils.redact_secrets(f"Unable to connect to Plex server at {url}: {e}")) from e
     logger.info("{}Successfully connected to Plex", prefix)
     return plex
 

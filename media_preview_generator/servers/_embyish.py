@@ -32,10 +32,11 @@ from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..search import SearchQuery
 from ..search.rank import filter_and_rank
 from ..utils import redact_secrets
-from ._mediabrowser_auth import _AUTH_DEVICE_ID, mediabrowser_authorization_header
+from ._mediabrowser_auth import mediabrowser_authorization_header
 from .base import (
     NO_ANSWER_ERRORS,
     ConnectionResult,
+    ItemLookupError,
     Library,
     MediaItem,
     MediaServer,
@@ -70,7 +71,7 @@ _PROBE_TIMEOUT_S = 10
 # "Die Hard Collection" (whose ``Path`` is in the server's own config
 # dir, never on disk) instead of the four Die Hard movies. Every query
 # that walks a library or matches by name merges this in.
-_NO_BOXSET_COLLAPSE = {"CollapseBoxSetItems": "false"}
+NO_BOXSET_COLLAPSE = {"CollapseBoxSetItems": "false"}
 
 # Library types that hold no videos this app makes previews for. Neither server has preview options to change on them,
 # so a readiness row for one would name a setting its web page doesn't show. Jellyfin lists its Collections folder
@@ -243,7 +244,7 @@ class EmbyApiClient(MediaServer):
         # accepted scheme on 12.0 which disables the legacy header) and the
         # legacy ``X-Emby-Token`` header (Emby + older Jellyfin).
         headers = {
-            "Authorization": mediabrowser_authorization_header(device_id=_AUTH_DEVICE_ID, token=token),
+            "Authorization": mediabrowser_authorization_header(token=token),
             "X-Emby-Token": token,
             "Accept": "application/json",
         }
@@ -1022,7 +1023,8 @@ class EmbyApiClient(MediaServer):
         """Yield every video :class:`MediaItem` inside the given library (paged by :meth:`iter_items`).
 
         Raises:
-            Exception: A page couldn't be read. The items yielded by then are only part of the library.
+            Exception: A page couldn't be read, the first or a later one. Returning quietly would pass off part of a
+                library, or none of it, as the whole.
         """
         fields = "Path,MediaSourceCount,DateCreated,OriginalTitle"
         if self.type is ServerType.EMBY:
@@ -1037,7 +1039,7 @@ class EmbyApiClient(MediaServer):
             # MediaItem per *version* (see media_item_versions) without
             # paying a heavy Fields=MediaSources fetch on every row.
             "Fields": fields,
-            **_NO_BOXSET_COLLAPSE,
+            **NO_BOXSET_COLLAPSE,
         }
         if sort_by in ("newest", "oldest"):
             params["SortBy"] = "DateCreated"
@@ -1437,7 +1439,7 @@ class EmbyApiClient(MediaServer):
             "Recursive": "true",
             "IncludeItemTypes": "Movie,Episode",
             "Fields": "Path",
-            **_NO_BOXSET_COLLAPSE,
+            **NO_BOXSET_COLLAPSE,
         }
         if parent_id:
             pass2_params["ParentId"] = parent_id
@@ -1446,8 +1448,8 @@ class EmbyApiClient(MediaServer):
         except NO_ANSWER_ERRORS as exc:
             raise ServerNoAnswerError(redact_secrets(f"{type(exc).__name__}: {exc}")) from exc
         except Exception as exc:
-            logger.debug("{} reverse-lookup enumerate failed for {}: {}", self.vendor_name, remote_path, exc)
-            return None
+            # The enumeration is the lookup's last and complete pass, so without it nobody knows.
+            raise ItemLookupError(f"{type(exc).__name__}: {exc}") from exc
 
     # Most shows or movies a name prefix may bring back before the search is used instead. A common first word
     # ("Black", "American") matches hundreds, and reading up to this many is still far quicker than the search.
@@ -1545,7 +1547,7 @@ class EmbyApiClient(MediaServer):
             "Fields": "Path",
             "Limit": self._PASS0_PARENT_CANDIDATE_CAP,
             "ParentId": parent_id,
-            **_NO_BOXSET_COLLAPSE,
+            **NO_BOXSET_COLLAPSE,
         }
         try:
             response = self._request("GET", "/Items", params=step1_params)

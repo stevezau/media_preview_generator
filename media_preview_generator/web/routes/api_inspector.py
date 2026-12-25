@@ -17,6 +17,7 @@ from typing import Any, cast
 from flask import jsonify, request
 
 from ...config import VALID_TONEMAP_ALGORITHMS
+from ...servers.base import ItemLookupError
 from ...utils import log_failure
 from ..auth import api_token_required
 from . import api
@@ -323,7 +324,11 @@ def inspector_delete_preview() -> Any:
 
 
 def _knows(path: str, registry: Any) -> bool:
-    """Whether the app already knows ``path``: markers.db has it, or a server holding it lists it (remembered a while)."""
+    """Whether the app already knows ``path``: markers.db has it, or a server holding it lists it (remembered a while).
+
+    Raises:
+        ItemLookupError: No server that answered lists it, and at least one couldn't be asked.
+    """
     from ...markers.ownership import owning_servers
     from ...markers.store import get_marker_store
 
@@ -338,11 +343,13 @@ def _knows(path: str, registry: Any) -> bool:
                 seen = _known_paths.get(path)
             if seen is not None and time.monotonic() - seen < _KNOWN_TTL_S:
                 return True
-            for _cfg, server, matches in owning_servers(path, registry):
+            unreachable: list[str] = []
+            for cfg, server, matches in owning_servers(path, registry):
                 try:
-                    item_id = server.resolve_remote_path_to_item_id(path, library_ids=[m.library_id for m in matches])
+                    item_id = server.find_item_id(path, library_ids=[m.library_id for m in matches])
                 except Exception as exc:
                     log_failure("DEBUG", "Inspector frames: item lookup failed", exc)
+                    unreachable.append(cfg.name or cfg.type.value.capitalize())
                     continue
                 if item_id:
                     with _known_lock:
@@ -350,6 +357,8 @@ def _knows(path: str, registry: Any) -> bool:
                             _known_paths.pop(next(iter(_known_paths)))
                         _known_paths[path] = time.monotonic()
                     return True
+            if unreachable:
+                raise ItemLookupError(f"Couldn't reach {', '.join(unreachable)} to check this file")
             return False
         finally:
             with _known_lock:
@@ -377,8 +386,8 @@ def inspector_frames():
     Returns:
         200 with ``{"path", "start_ms", "step_ms", "frames": [{"t_ms", "src"}]}`` (``src`` a JPEG data URI; fewer
         frames when the video ends first); 400 for a bad query or a path that isn't a video inside a server library;
-        404 for a file no server lists and markers.db doesn't have; 502 when ffmpeg can't read the frames; 503 when
-        other frame reads keep every slot busy.
+        404 for a file no server lists and markers.db doesn't have; 502 when a server couldn't be asked about an
+        unknown file, or ffmpeg can't read the frames; 503 when other frame reads keep every slot busy.
     """
     from ...config import resolve_ffmpeg_path
     from ...inspector.frames import (
@@ -405,7 +414,11 @@ def inspector_frames():
         return jsonify(
             {"error": f"start_ms must be 0 to {_MAX_START_MS}, count 1-{MAX_FRAMES}, width one of {WIDTHS}"}
         ), 400
-    if not _knows(safe, registry):
+    try:
+        known = _knows(safe, registry)
+    except ItemLookupError as exc:
+        return jsonify({"error": str(exc)}), 502
+    if not known:
         return jsonify({"error": "This file isn't one the app knows"}), 404
     try:
         frames = exact_frames(

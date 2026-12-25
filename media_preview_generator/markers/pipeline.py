@@ -36,7 +36,7 @@ from ..processing.types import ProcessableItem
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType, different_title
 from ..servers.ownership import OwnershipMatch
 from ..servers.registry import server_config_from_dict
-from ..utils import log_swallowed
+from ..utils import log_swallowed, redact_secrets
 from ..web.settings_manager import get_settings_manager
 from . import share
 from .audio.fingerprint import CHROMAPRINT_RETRY_S, ChromaprintState, chromaprint_state
@@ -165,6 +165,7 @@ from .models import utcnow as _utcnow
 from .outcomes import (
     EXTRAS_NOT_CHECKED,
     FILE_BUSY,
+    LOOKUP_FAILED,
     NOT_IN_LIBRARY,
     OUTCOME_KEYS,
     PLEX_DB_BUSY,
@@ -953,6 +954,8 @@ class _ItemServers:
         self._hints = {sid: hint for sid, hint in (item.item_id_by_server or {}).items() if sid not in looked_up}
         self.owning = owning
         self._item_ids: dict[str, str | None] = {}
+        # Why a server couldn't be asked for the file: not the same as it not having the file.
+        self._lookup_errors: dict[str, str] = {}
         self._asked_ids = False
         self._server_ids: MediaIds | None = None
         self._title: tuple[str | None, object] = NO_TITLE
@@ -963,7 +966,8 @@ class _ItemServers:
         self._stale: dict[str, frozenset[MarkerType] | None] = {}
 
     def item_id(self, owner: _Owning) -> str | None:
-        """The server's item id for this file (hint first), or None when the server doesn't have it (yet).
+        """The server's item id for this file (hint first); None when the server doesn't have it (yet) or couldn't be
+        asked (``lookup_error`` then says why).
 
         Looked up in the libraries that hold the file (``_Owning.item_library_ids``): Plex otherwise searches only
         libraries with previews on.
@@ -975,15 +979,17 @@ class _ItemServers:
                 self._item_ids[sid] = str(hint)
             else:
                 try:
-                    self._item_ids[sid] = owner.server.resolve_remote_path_to_item_id(
-                        self._path, library_ids=owner.item_library_ids()
-                    )
+                    self._item_ids[sid] = owner.server.find_item_id(self._path, library_ids=owner.item_library_ids())
                 except Exception as exc:
-                    log_swallowed(
-                        "DEBUG", "Item id lookup on {} failed for {}: {}", owner.config.name, self._path, exc, exc=exc
-                    )
+                    why = redact_secrets(str(exc))
+                    logger.warning("Couldn't ask {} for {}: {}", owner.config.name, self._path, why)
+                    self._lookup_errors[sid] = why
                     self._item_ids[sid] = None
         return self._item_ids[sid]
+
+    def lookup_error(self, owner: _Owning) -> str | None:
+        """Why ``item_id`` couldn't ask this server; None when it answered."""
+        return self._lookup_errors.get(owner.config.id)
 
     def server_ids(self) -> MediaIds | None:
         """External ids from the first owning server that answers, or None when none could."""
@@ -3351,6 +3357,10 @@ class _ServerPublish:
             return refused
         item_id = self.servers.item_id(self.owner)
         if not item_id:
+            why = self.servers.lookup_error(self.owner)
+            if why is not None:
+                message = f"Couldn't ask {self.vendor} for this file: {why}"
+                return self._not_written(ServerStatus.WAITING, message, reason_code=LOOKUP_FAILED)
             message = "Not in this server's library yet"
             return self._not_written(ServerStatus.WAITING, message, reason_code=NOT_IN_LIBRARY)
         self.item_id = item_id

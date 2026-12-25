@@ -18,9 +18,9 @@ from typing import Any
 
 from loguru import logger
 
-from ..plex_client import _build_episode_title, _extract_item_locations, retry_plex_call
-from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig, ServerType, different_title
-from ..servers.plex import PLEX_VIDEO_TYPE_IDS, PlexServer, _listed_original_title, _plex_item_id, photo_videos_key
+from ..plex_client import retry_plex_call
+from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig, ServerType
+from ..servers.plex import PLEX_VIDEO_TYPE_IDS, PlexServer, listing_row
 from ..utils import to_utc_naive
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .registry import register_processor
@@ -63,14 +63,15 @@ class PlexProcessor(_MediaServerProcessor):
         wanted_ids: set[str] | None = set(wanted) if wanted is not None else None
         saved = {str(lib.id): lib for lib in server_config.libraries}
         cutoff = datetime.now(UTC) - timedelta(hours=lookback_hours)
+        # A naive UTC cutoff compared with a naive local added_at drops every item on hosts behind UTC
+        # (see utils.to_utc_naive).
         cutoff_naive = cutoff.replace(tzinfo=None)
 
         searched: list[Any] = []
         for section in sections:
             section_id = str(getattr(section, "key", "") or "")
             if wanted_ids is not None and section_id not in wanted_ids:
-                continue
-
+                return False
             metadata_type = getattr(section, "METADATA_TYPE", "")
             if metadata_type not in PLEX_VIDEO_TYPE_IDS:
                 continue
@@ -84,13 +85,8 @@ class PlexProcessor(_MediaServerProcessor):
             section_id = str(getattr(section, "key", "") or "")
             metadata_type = getattr(section, "METADATA_TYPE", "")
             libtype = "movie" if metadata_type == "movie" else "episode"
-            if metadata_type == PHOTO_LIBRARY_KIND:
-                # One request already filters and sorts, so the fallback below only repeats it.
-                key = photo_videos_key(section_id, sort="addedAt:desc", added_since=int(cutoff.timestamp()))
-                by_date = newest_first = partial(plex.fetchItems, key)
-            else:
-                by_date = partial(section.search, libtype=libtype, filters={"addedAt>>": cutoff})
-                newest_first = partial(section.search, libtype=libtype, sort="addedAt:desc")
+            by_date = partial(section.search, libtype=libtype, filters={"addedAt>>": cutoff})
+            newest_first = partial(section.search, libtype=libtype, sort="addedAt:desc")
 
             try:
                 results = retry_plex_call(by_date)
@@ -112,31 +108,19 @@ class PlexProcessor(_MediaServerProcessor):
                     if added_naive < cutoff_naive:
                         # Newest-first iteration; below the window means stop.
                         break
-                locations = _extract_item_locations(item)
-                if not locations:
-                    continue
-                title = (
-                    _build_episode_title(item) if metadata_type == "episode" else str(getattr(item, "title", "") or "")
-                )
-                # Use the bare ratingKey, not item.key. PlexAPI's m.key is the
-                # URL "/library/metadata/<id>"; passing that downstream would
-                # double the prefix when PlexBundleAdapter builds
-                # /library/metadata/{item_id}/tree, which silently 404s and
-                # marks every recently-added item as SKIPPED_NOT_INDEXED.
-                # See servers/plex.py::_plex_item_id for the same gotcha on
-                # the full-library scan path.
-                item_id = _plex_item_id(item)
-                original_title = different_title(_listed_original_title(item), title) if libtype == "movie" else None
+                row = listing_row(item, metadata_type)
+                # row.item_id is the bare ratingKey, not item.key: PlexAPI's key is "/library/metadata/<id>", which
+                # downstream would double into a URL that 404s and marks the item not indexed.
                 # One item per file, as a full scan lists them: an item can hold several versions or parts.
-                for location in locations:
+                for location in row.locations:
                     for canonical in self._canonical_paths_for(location, server_config):
                         yield ProcessableItem(
                             canonical_path=canonical,
                             server_id=server_config.id,
-                            item_id_by_server={server_config.id: item_id} if item_id else {},
-                            title=title,
+                            item_id_by_server={server_config.id: row.item_id} if row.item_id else {},
+                            title=row.title,
                             library_id=section_id or None,
-                            original_title=original_title,
+                            original_title=row.original_title,
                         )
 
         yield from self._walk_libraries(

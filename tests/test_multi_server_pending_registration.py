@@ -21,7 +21,6 @@ from media_preview_generator.processing import multi_server as ms
 from media_preview_generator.processing.multi_server import (
     PublisherStatus,
     _publish_one,
-    _server_needs_item_registration,
 )
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
@@ -70,7 +69,7 @@ class TestServerLooksUpItemId:
 
     def test_jellyfin_with_plugin_needs_item_registration(self):
         with patch.object(JellyfinServer, "plugin_installed", return_value=True):
-            assert _server_needs_item_registration(_jelly()) is True
+            assert _jelly().looks_up_item_id() is True
 
     def test_jellyfin_without_plugin_does_not_need_item_registration(self):
         """Without the Media Preview Bridge plugin the resolver returns
@@ -78,7 +77,7 @@ class TestServerLooksUpItemId:
         could never resolve an id and would exhaust at attempt 5.
         """
         with patch.object(JellyfinServer, "plugin_installed", return_value=False):
-            assert _server_needs_item_registration(_jelly()) is False
+            assert _jelly().looks_up_item_id() is False
 
     @pytest.mark.parametrize(
         ("ping", "needed"),
@@ -274,6 +273,27 @@ class TestSkipIfExistsBranchPromotesPending:
         # critical bit — without it the retry would never promote).
         refresh.assert_called_once()
 
+    def test_a_lookup_that_failed_is_not_reported_as_not_indexed_yet(self, tmp_path):
+        out = tmp_path / "Movie.trickplay" / "320 - 10x10" / "0.jpg"
+        out.parent.mkdir(parents=True)
+        out.write_bytes(b"\xff\xd8\xff")
+        adapter = _adapter()
+        adapter.compute_output_paths.return_value = [out]
+
+        with (
+            patch("media_preview_generator.processing.multi_server.outputs_fresh_for_source", return_value=True),
+            patch.object(JellyfinServer, "plugin_installed", return_value=True),
+            patch.object(JellyfinServer, "trigger_refresh"),
+        ):
+            outcome = _publish_one(
+                _jelly(), adapter, _bundle(tmp_path), item_id=None, skip_if_exists=True, lookup_error="refused"
+            )
+
+        assert outcome.status is PublisherStatus.PUBLISHED_PENDING_REGISTRATION
+        assert outcome.message == (
+            "JellyTest already has this preview but couldn't be asked for the file (refused). It will be retried."
+        )
+
     def test_skip_if_exists_with_item_id_None_returns_SKIPPED_OUTPUT_EXISTS_for_emby(self, tmp_path):
         """Emby's resolver hard-codes ``None`` so PENDING here would be
         unsatisfiable (retry would re-resolve to None and the chain
@@ -450,7 +470,7 @@ class TestAllFreshFastPathRegistrationRetry:
 
         with (
             _patch.object(JellyfinServer, "trigger_refresh") as refresh_mock,
-            _patch.object(JellyfinServer, "resolve_remote_path_to_item_id", return_value=None),
+            _patch.object(JellyfinServer, "find_item_id", return_value=None),
             # Plugin-installed Jellyfin is the only Jellyfin tier where the
             # resolver attempts a lookup → it's the only tier where the
             # discriminator returns True → PENDING is satisfiable here.
@@ -529,11 +549,11 @@ class TestAllFreshFastPathRegistrationRetry:
             _patch.object(JellyfinServer, "trigger_refresh") as refresh_mock,
             _patch.object(
                 JellyfinServer,
-                "resolve_remote_path_to_item_id",
+                "find_item_id",
                 return_value="resolved-item-id-42",
             ),
             # Pretend the plugin is installed so the resolver actually
-            # calls resolve_remote_path_to_item_id (otherwise the
+            # calls find_item_id (otherwise the
             # vendor-branching short-circuit returns None for Jellyfin
             # without plugin — see _make_item_id_resolver).
             _patch(

@@ -27,9 +27,7 @@ _ENTRY_POINT = Path(__file__).resolve().parents[2] / "nodes" / "standalone" / "p
 def plex_server(machine: str = "plex-a", version: str = "1.43.4.12345-abc123") -> MagicMock:
     """The app's connection to a Plex server, answering its identity."""
     server = MagicMock()
-    server.connect.return_value.query.return_value = Element(
-        "MediaContainer", machineIdentifier=machine, version=version
-    )
+    server.query.return_value = Element("MediaContainer", machineIdentifier=machine, version=version)
     return server
 
 

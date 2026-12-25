@@ -65,7 +65,7 @@ class MediaBrowserAuthResult:
     message: str = ""
 
 
-def mediabrowser_authorization_header(*, device_id: str, token: str | None = None) -> str:
+def mediabrowser_authorization_header(*, device_id: str = _AUTH_DEVICE_ID, token: str | None = None) -> str:
     """Build the strict Emby/Jellyfin ``Authorization`` header.
 
     Format: ``MediaBrowser Client="...", Device="...", DeviceId="...", Version="..."``.
@@ -79,8 +79,8 @@ def mediabrowser_authorization_header(*, device_id: str, token: str | None = Non
     older Jellyfin accept this form too, so it is safe to always send.
 
     Args:
-        device_id: ``new_sign_in_device_id()`` for a request that signs in,
-            ``_AUTH_DEVICE_ID`` for any other. The server accepts a token
+        device_id: ``new_sign_in_device_id()`` for a request that signs in;
+            leave it out for any other. The server accepts a token
             whatever DeviceId comes with it.
         token: The access token / API key. Omit (or pass ``None``/empty)
             for unauthenticated handshake endpoints.
@@ -107,7 +107,6 @@ def authenticate_with_password(
     password: str,
     verify_ssl: bool = True,
     timeout: int = 30,
-    device_id_override: str | None = None,
 ) -> MediaBrowserAuthResult:
     """Exchange username+password for an ``AccessToken``.
 
@@ -125,9 +124,8 @@ def authenticate_with_password(
     if not verify_ssl:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-    device_id = device_id_override or new_sign_in_device_id()
     headers = {
-        "Authorization": mediabrowser_authorization_header(device_id=device_id),
+        "Authorization": mediabrowser_authorization_header(device_id=new_sign_in_device_id()),
         "Content-Type": "application/json",
         "Accept": "application/json",
     }

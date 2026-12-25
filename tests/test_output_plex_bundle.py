@@ -24,7 +24,7 @@ from media_preview_generator.output.plex_hash import (
     get_source_fingerprint,
 )
 from media_preview_generator.servers import PlexServer
-from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
+from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source, plex_server_config
 
 
 def _make_bundle(canonical_path: str, frame_dir: Path) -> BifBundle:
@@ -64,6 +64,34 @@ class TestComputeOutputPaths:
         adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
         assert adapter.needs_server_metadata() is False
         assert adapter.name == "plex_bundle"
+
+    @pytest.mark.parametrize("item_id", [None, "42", "/library/metadata/42"])
+    def test_resolves_without_server_or_item_id(self, tmp_path, item_id):
+        media = tmp_path / "movie.mkv"
+        media.write_bytes(b"current media" * 20000)
+        adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
+        bundle_hash = calculate_plex_hash(media)
+
+        paths = adapter.compute_output_paths(_make_bundle(str(media), tmp_path), None, item_id)
+
+        assert paths == [
+            Path(f"/cfg/Media/localhost/{bundle_hash[0]}/{bundle_hash[1:]}.bundle/Contents/Indexes/index-sd.bif")
+        ]
+
+    @pytest.mark.parametrize("item_id", [None, "42", "/library/metadata/42"])
+    def test_never_contacts_plex(self, tmp_path, mock_config, item_id):
+        media = tmp_path / "movie.mkv"
+        media.write_bytes(b"current media" * 20000)
+        server = PlexServer(plex_server_config(mock_config))
+        server._ensure_connected = MagicMock(side_effect=AssertionError("must not connect"))
+        server.get_bundle_metadata = MagicMock(side_effect=AssertionError("must not request metadata"))
+        adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
+
+        paths = adapter.compute_output_paths(_make_bundle(str(media), tmp_path), server, item_id)
+
+        assert len(paths) == 1
+        server._ensure_connected.assert_not_called()
+        server.get_bundle_metadata.assert_not_called()
 
     def test_same_basename_versions_use_their_own_bytes(self, tmp_path):
         paths = []
@@ -123,7 +151,7 @@ class TestOutputPathPerPart:
     )
     def test_output_path_is_the_parts_own_bundle(self, tmp_path, mock_config, parts, selected, expected_hash):
         adapter = PlexBundleAdapter(plex_config_folder="/cfg", frame_interval=10)
-        server = PlexServer(mock_config)
+        server = PlexServer(plex_server_config(mock_config))
         server._plex = MagicMock()
         server._plex.query.side_effect = AssertionError("must not call /tree")
         local_paths = []

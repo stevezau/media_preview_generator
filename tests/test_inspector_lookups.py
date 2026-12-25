@@ -171,8 +171,8 @@ def _plex(files: list[str], *, rating_keys: tuple[str, ...] = ("42",), listed: s
             media = ET.SubElement(video, "Media", id=str(n))
             ET.SubElement(media, "Part", id=str(n), file=file)
     server = MagicMock()
-    server.resolve_remote_path_to_item_id.return_value = listed
-    server.connect.return_value.query.return_value = root
+    server.find_item_id.return_value = listed
+    server.query.return_value = root
     return server
 
 
@@ -190,15 +190,15 @@ class TestPlexFile:
 
         assert found.item_id == "42"
         assert [(media.get("id"), part.get("id")) for media, part in found.parts] == [("1", "1")]
-        server.resolve_remote_path_to_item_id.assert_called_once_with(PATH, library_ids=["7", "9"])
+        server.find_item_id.assert_called_once_with(PATH, library_ids=["7", "9"])
 
     @pytest.mark.parametrize("item_id", ["42", "/library/metadata/42"])
     def test_an_item_already_found_is_not_looked_up_again(self, item_id):
         server = _plex(["/plex/tv/Café/Café - S01E01.mkv"])
 
         assert self._find(server, item_id).item_id == "42"
-        server.resolve_remote_path_to_item_id.assert_not_called()
-        server.connect.return_value.query.assert_called_once_with("/library/metadata/42")
+        server.find_item_id.assert_not_called()
+        server.query.assert_called_once_with("/library/metadata/42")
 
     @pytest.mark.parametrize(
         ("server", "reason"),

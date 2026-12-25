@@ -237,7 +237,8 @@ class TestLogLinesNameTheServer:
         with patch.object(JellyfinServer, "_request", side_effect=answers):
             server._trigger_item_refresh("abc")
         assert ("INFO", "[Attic Jellyfin] Triggered full library refresh (item refresh failed)") in log_lines
-        assert all("Attic Jellyfin" in message for _level, message in log_lines)
+        # DEBUG lines of whatever this worker loads for the first time are not about this server.
+        assert all("Attic Jellyfin" in message for level, message in log_lines if level != "DEBUG")
 
 
 class TestResolvePath:

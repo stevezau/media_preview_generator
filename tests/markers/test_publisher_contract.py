@@ -224,7 +224,7 @@ def test_pipeline_after_a_failed_write_uses_the_real_publisher(request, tmp_path
     # The first write fails (Jellyfin: after the plugin stored it); the next run has nothing to show. Jellyfin gets
     # previous=None and clears the plugin store; Plex's atomic failure left nothing, so there's nothing to write.
     target = request.getfixturevalue(vendor)
-    target.server.resolve_remote_path_to_item_id.return_value = target.item_id
+    target.server.find_item_id.return_value = target.item_id
     reg = FakeRegistry({target.cfg.id: target.cfg}, servers_by_id={target.cfg.id: target.server})
     store = MarkerStore(str(tmp_path / "markers.db"))
     no_online = {"sources": [{"id": s, "enabled": s == "chapters"} for s in ("theintrodb", "introdb", "skipdb")]}
@@ -254,7 +254,7 @@ def test_pipeline_after_a_failed_write_uses_the_real_publisher(request, tmp_path
         second = pipeline.check_item(item, ctx=_ctx(store, reg, settings_raw=off))
     store.close()
     assert first.outcome_key == FileOutcome.FAILED.value
-    target.server.resolve_remote_path_to_item_id.assert_called_with(target.path, library_ids=["1"])
+    target.server.find_item_id.assert_called_with(target.path, library_ids=["1"])
     if target.atomic_writes:
         # A failed Plex write changed nothing, so the item row's (empty) record stays exact: nothing to clear.
         assert calls == [[]]
@@ -335,7 +335,7 @@ class PlexItem:
         self.cfg.output = {"plex_config_folder": str(plex_folder)}
         server = create_autospec(PlexServer, instance=True)
         self.item_ids = dict.fromkeys(self.paths.values(), "7")
-        server.resolve_remote_path_to_item_id.side_effect = lambda path, *, library_ids: self.item_ids.get(path)
+        server.find_item_id.side_effect = lambda path, *, library_ids: self.item_ids.get(path)
         server.get_external_ids.return_value = None
         server.get_server_status.return_value = {"plex_pass": True, "version": PLEX_VERSION}
         server.get_marker_detection_prefs.return_value = {"intro": "never", "credits": "never"}
@@ -1248,7 +1248,7 @@ class TestReadBackVerify:
 
 @pytest.fixture
 def jf_run(jellyfin, tmp_path):
-    jellyfin.server.resolve_remote_path_to_item_id.return_value = jellyfin.item_id
+    jellyfin.server.find_item_id.return_value = jellyfin.item_id
     jellyfin.server.get_external_ids.return_value = None
     reg = FakeRegistry({jellyfin.cfg.id: jellyfin.cfg}, servers_by_id={jellyfin.cfg.id: jellyfin.server})
     store = MarkerStore(str(tmp_path / "markers.db"))
@@ -1900,7 +1900,7 @@ CHAPTERS_EARLY_CREDITS = (
 
 @pytest.fixture
 def emby_run(emby, tmp_path):
-    emby.server.resolve_remote_path_to_item_id.return_value = emby.item_id
+    emby.server.find_item_id.return_value = emby.item_id
     emby.server.get_external_ids.return_value = None
     emby.server.get_plugin_names.return_value = []
     reg = FakeRegistry({emby.cfg.id: emby.cfg}, servers_by_id={emby.cfg.id: emby.server})
@@ -2083,7 +2083,7 @@ class EmbyVersions:
         self.fake = FakeEmbyItems({"b": self.paths["2160p"], "a": self.paths["1080p"]})
         server = self.fake.server
         by_path = {path: self.items[version] for version, path in self.paths.items()}
-        server.resolve_remote_path_to_item_id.side_effect = lambda path, *, library_ids: by_path.get(path)
+        server.find_item_id.side_effect = lambda path, *, library_ids: by_path.get(path)
         server.get_external_ids.return_value = None
         server.get_plugin_names.return_value = []
         self.cfg = server_config("emby-1", ServerType.EMBY, root=str(tmp_path / "media"))

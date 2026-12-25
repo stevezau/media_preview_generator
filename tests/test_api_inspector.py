@@ -175,7 +175,7 @@ def emby_lookups(monkeypatch):
         calls.append({"server_id": self.id, "path": remote_path, "library_ids": list(library_ids or [])})
         return answer[0]
 
-    monkeypatch.setattr(EmbyServer, "resolve_remote_path_to_item_id", fake)
+    monkeypatch.setattr(EmbyServer, "find_item_id", fake)
     return calls, answer
 
 
@@ -308,7 +308,7 @@ def test_status_is_unknown_when_a_server_cannot_be_asked(authed_client, app, med
     def boom(self, remote_path, *, library_ids=None):
         raise RuntimeError(f"connect failed key={EMBY_KEY}")
 
-    monkeypatch.setattr(PlexServer, "resolve_remote_path_to_item_id", boom)
+    monkeypatch.setattr(PlexServer, "find_item_id", boom)
     plex = {
         "id": "plex-1",
         "type": "plex",
@@ -427,8 +427,8 @@ def test_file_lists_the_versions_plex_keeps_under_one_item(authed_client, app, m
     with open(other, "wb") as f:
         f.write(b"film")
     parts = [("a" * 40, film), ("b" * 40, other)]
-    monkeypatch.setattr(PlexServer, "resolve_remote_path_to_item_id", lambda self, path, *, library_ids=None: "7")
-    monkeypatch.setattr(PlexServer, "get_bundle_metadata", lambda self, item_id: parts)
+    monkeypatch.setattr(PlexServer, "find_item_id", lambda self, path, *, library_ids=None: "7")
+    monkeypatch.setattr(PlexServer, "get_bundle_metadata", lambda self, item_id, **_kwargs: parts)
     plex = {
         "id": "plex-1",
         "type": "plex",
@@ -687,6 +687,24 @@ def test_frames_defaults(authed_client, servers, film, exact):
 
     assert resp.status_code == 200
     assert exact[0] == [{"path": film, "start_ms": 0, "count": 7, "width": 320, "ffmpeg": FFMPEG, "tonemap": "hable"}]
+
+
+def test_frames_say_when_the_server_that_might_list_the_file_cannot_be_asked(
+    authed_client, servers, film, exact, monkeypatch
+):
+    from media_preview_generator.servers.base import ServerNoAnswerError
+    from media_preview_generator.servers.emby import EmbyServer
+
+    def refused(self, remote_path, *, library_ids=None):
+        raise ServerNoAnswerError("refused")
+
+    monkeypatch.setattr(EmbyServer, "find_item_id", refused)
+
+    resp = authed_client.get("/api/inspector/frames", query_string={"path": film})
+
+    assert resp.status_code == 502
+    assert resp.get_json() == {"error": "Couldn't reach Emby to check this file"}
+    assert exact[0] == []
 
 
 def test_frames_for_a_file_a_server_lists_is_remembered(authed_client, servers, film, exact, emby_lookups):

@@ -39,6 +39,17 @@ def _lines(caplog, level=logging.DEBUG) -> list[str]:
     ]
 
 
+def _connect_to(config):
+    """``plex_server`` with the connection settings of ``config``."""
+    return plex_server(
+        config.plex_url,
+        config.plex_token,
+        verify_ssl=config.plex_verify_ssl,
+        timeout=config.plex_timeout,
+        server_display_name=getattr(config, "server_display_name", None),
+    )
+
+
 class TestPlexServerConnection:
     """Test Plex server connection."""
 
@@ -56,7 +67,7 @@ class TestPlexServerConnection:
         mock_plex_server.return_value = mock_plex
         session_instance = mock_session.return_value
 
-        result = plex_server(mock_config)
+        result = _connect_to(mock_config)
 
         assert result is mock_plex
         mock_plex_server.assert_called_once_with(
@@ -74,7 +85,7 @@ class TestPlexServerConnection:
         """A job's log (INFO and up) is what a user reads and shares; the address is in app.log at DEBUG."""
         mock_config.server_display_name = "Plex"
 
-        plex_server(mock_config)
+        _connect_to(mock_config)
 
         lines = _lines(loguru_caplog)
         assert [line for line in lines if line.startswith("INFO|")] == [
@@ -90,7 +101,7 @@ class TestPlexServerConnection:
         mock_plex_server.side_effect = requests.exceptions.ConnectionError("Connection refused")
 
         with pytest.raises(ConnectionError):
-            plex_server(mock_config)
+            _connect_to(mock_config)
 
     @patch("plexapi.server.PlexServer")
     @patch("media_preview_generator.plex_client._PlexSession")
@@ -99,7 +110,7 @@ class TestPlexServerConnection:
         mock_plex_server.side_effect = requests.exceptions.ReadTimeout("Timeout")
 
         with pytest.raises(ConnectionError):
-            plex_server(mock_config)
+            _connect_to(mock_config)
 
     def test_the_adapter_retries_only_the_replies_of_a_starting_plex(self):
         """A missing reply is retry_plex_call's: an adapter that retried it too would multiply the requests."""
@@ -119,7 +130,7 @@ class TestPlexServerConnection:
         mock_config.plex_verify_ssl = False
         mock_plex_server.return_value = MagicMock()
 
-        plex_server(mock_config)
+        _connect_to(mock_config)
 
         session_instance = mock_session.return_value
         assert session_instance.verify is False
@@ -135,9 +146,9 @@ class TestPlexServerCertificateChecks:
         mock_config.plex_verify_ssl = False
         mock_config.server_display_name = "Plex"
         for _ in range(3):
-            plex_server(mock_config)
+            _connect_to(mock_config)
         mock_config.plex_url = "https://other:32400"
-        plex_server(mock_config)
+        _connect_to(mock_config)
 
         warnings = [line for line in _lines(loguru_caplog) if line.startswith("WARNING|")]
         assert (
@@ -153,7 +164,7 @@ class TestPlexServerCertificateChecks:
     def test_no_certificate_warning_when_verify_is_on(self, mock_plex_server, mock_config, loguru_caplog):
         mock_config.plex_verify_ssl = True
 
-        plex_server(mock_config)
+        _connect_to(mock_config)
 
         assert not [line for line in _lines(loguru_caplog) if line.startswith("WARNING|")]
 
@@ -169,7 +180,7 @@ class TestPlexServerCertificateChecks:
         # The transport under the session: plex_server's own session is what logs the failure.
         monkeypatch.setattr(requests.Session, "request", MagicMock(side_effect=refused))
         with pytest.raises(ConnectionError):
-            plex_server(mock_config)
+            _connect_to(mock_config)
 
         [error] = [line for line in _lines(loguru_caplog) if line.startswith("ERROR|")]
         assert error.startswith(
@@ -330,7 +341,7 @@ class TestRequestsSentToPlex:
     def plex(self, server, mock_config):
         mock_config.plex_url = f"http://127.0.0.1:{server.server_address[1]}"
         mock_config.plex_timeout = 0.3
-        return plex_server(mock_config)
+        return _connect_to(mock_config)
 
     @pytest.mark.parametrize(("max_retries", "requests_sent"), [(3, 4), (0, 1)])
     def test_a_wrapped_read_is_sent_once_per_try(self, server, plex, max_retries, requests_sent):
@@ -1114,7 +1125,7 @@ class TestPlexOutageLogging:
         caplog.clear()
         with patch.object(requests.Session, "request", transport):
             try:
-                plex_server(mock_config)
+                _connect_to(mock_config)
             except ConnectionError:
                 pass
         quiet = (

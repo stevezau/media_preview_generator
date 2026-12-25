@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from flask import Blueprint, g, jsonify, request
 from loguru import logger
@@ -26,11 +26,14 @@ from ..join_delay import MAX_JOIN_WAIT_S, joined_start_in_s, max_join_wait_s
 from ..markers.external_ids import EPISODE_CODE_RE
 from ..processing.retry_queue import retry_policy
 from ..shutdown import is_shutting_down
-from ..utils import get_config_dir, normalise_server_path
+from ..utils import get_config_dir, normalise_server_path, redact_secrets
 from .auth import api_token_required, tokens_match, validate_token
 from .job_start import fail_unstarted_job
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
 from .settings_manager import ServerLabels, get_settings_manager, saved_server_labels
+
+if TYPE_CHECKING:
+    from ..servers.plex import PlexServer
 
 webhooks_bp = Blueprint("webhooks_bp", __name__, url_prefix="/api/webhooks")
 
@@ -2003,57 +2006,43 @@ def _resolve_plex_files_from_rating_key(
     """Look up a Plex item by ratingKey and return ``(ratingKey, file)`` for
     every file under it, and a formatted display title.
 
-    Plex's ``library.new`` payload identifies items by ratingKey but
-    does not consistently include file paths in the Metadata block.
-    This helper instantiates a PlexServer using the configured token,
-    walks ``item.media[*].parts[*].file`` to recover the paths, and
-    derives a descriptive title from the same fetched item so callers
-    don't need a second Plex round trip.
+    Plex's ``library.new`` payload identifies items by ratingKey but does not consistently include file paths in the
+    Metadata block, so the sending Plex is asked (``PlexServer.item_files``).
 
     Args:
         rating_key: The Plex ``ratingKey`` from the webhook Metadata.
-        server_id: Optional ``media_servers[].id`` pinning the lookup to
-            a specific Plex install. Required for multi-Plex installs —
-            without it the lookup projects from ``media_servers[0]`` and
-            misses every ratingKey owned only by the second (or later)
-            Plex.
+        server_id: Optional ``media_servers[].id`` of the Plex that sent the webhook. Without it, or when it names no
+            enabled Plex, the first enabled Plex is asked.
 
     Returns ``([], None)`` on any failure (item not found, Plex
     unreachable, no media parts).
     """
-    from ..config import load_config
-    from ..plex_client import plex_server, retry_plex_call
+    from ..servers.base import ServerType
+    from ..servers.registry import ServerRegistry
 
-    try:
-        # log_validation_errors=False — the warning below is the
-        # user-facing message; the ❌ Configuration Error preamble
-        # would just duplicate it on every Plex webhook fire.
-        # The server that sent the webhook, so a second Plex is asked with its own address, token and certificate check.
-        config = load_config(log_validation_errors=False, server_id=server_id)
-    except Exception as exc:
+    registry = ServerRegistry.from_settings(get_settings_manager().get("media_servers") or [])
+    plexes = [cfg for cfg in registry.configs() if cfg.type is ServerType.PLEX and cfg.enabled]
+    chosen = next((cfg for cfg in plexes if cfg.id == server_id), plexes[0] if plexes else None)
+    server = registry.get(chosen.id) if chosen else None
+    if server is None:
         logger.warning(
-            "Plex webhook lookup: could not load this app's saved settings ({}: {}). "
-            "The incoming Plex webhook for this item is being ignored: open the Settings page and "
-            "confirm it saves cleanly, then try again.",
-            type(exc).__name__,
-            exc,
+            "Plex webhook lookup: no Plex server is set up and turned on, so item ratingKey={} can't be looked up. "
+            "Add or turn on the Plex server on the Servers page.",
+            rating_key,
         )
         return [], None
 
     try:
-        plex = plex_server(config)
-    except Exception as exc:
+        files, item = cast("PlexServer", server).item_files(str(rating_key))
+    except ConnectionError as exc:
         logger.warning(
             "Plex webhook lookup: could not connect to Plex to look up the item ({}: {}). "
             "The incoming webhook for this item is being skipped this time. "
             "Verify the Plex URL/token in Settings and that Plex is reachable from this app.",
             type(exc).__name__,
-            exc,
+            redact_secrets(str(exc)),
         )
         return [], None
-
-    try:
-        item = retry_plex_call(plex.fetchItem, int(rating_key))
     except Exception as exc:
         logger.warning(
             "Plex webhook lookup: Plex returned an error when asked for item ratingKey={} ({}: {}). "
@@ -2062,59 +2051,11 @@ def _resolve_plex_files_from_rating_key(
             "Plex finishes. If it doesn't, trigger 'Refresh Metadata' on the item.",
             rating_key,
             type(exc).__name__,
-            exc,
+            redact_secrets(str(exc)),
         )
         return [], None
 
-    # When Plex's library.new fires for a Show or Season
-    # (which happens whenever a whole series or season is added at
-    # once, not just per-episode), the item itself has no media/parts
-    # — those live on the child Episodes. Walk down to the leaf items
-    # so the webhook actually finds files for TV instead of silently
-    # logging "had no file paths" and dropping the trigger.
-    files: list[tuple[str, str]] = []
-    for leaf in _walk_to_leaf_items(item):
-        for media in getattr(leaf, "media", None) or []:
-            for part in getattr(media, "parts", None) or []:
-                file_path = getattr(part, "file", None)
-                if file_path:
-                    files.append((str(getattr(leaf, "ratingKey", "") or ""), str(file_path)))
-
-    display_title = _format_plex_title_from_item(item)
-    return files, display_title
-
-
-def _walk_to_leaf_items(item) -> list:
-    """Return the playable leaf items under ``item``.
-
-    Movies / Episodes / Tracks are already leaves. Shows yield every
-    episode across all seasons; Seasons yield their episodes. Anything
-    else with ``.episodes()`` yields those, otherwise the item itself is
-    returned and the caller's media-walk handles the "no parts" case.
-
-    Wrapped in retry_plex_call so transient API hiccups don't drop the
-    webhook silently — the lazy ``.episodes()`` call hits the Plex
-    server, and a network blip would otherwise propagate as an empty
-    paths list.
-    """
-    from ..plex_client import retry_plex_call
-
-    item_type = (getattr(item, "type", "") or "").lower()
-    if item_type in {"movie", "episode", "track", "clip"}:
-        return [item]
-    try:
-        if hasattr(item, "episodes"):
-            return list(retry_plex_call(item.episodes) or [])
-    except Exception as exc:
-        logger.warning(
-            "Plex webhook: could not enumerate child items for {!r} (type={}, ratingKey={}): {}. "
-            "Falling back to the parent item: file paths may be missing.",
-            getattr(item, "title", "?"),
-            item_type or "?",
-            getattr(item, "ratingKey", "?"),
-            exc,
-        )
-    return [item]
+    return files, _format_plex_title_from_item(item)
 
 
 def _classify_plex_event(data: dict) -> tuple[str, tuple | None]:
@@ -2427,7 +2368,7 @@ def plex_webhook():
     #      pin and routes the webhook job to that Plex only — without
     #      this the gate's ``enabled_plex_count >= 2`` branch fans the
     #      path out to both Plex servers (double processing).
-    # Every resolved path is scheduled: a show or season add resolves to all its episodes (_walk_to_leaf_items).
+    # Every resolved path is scheduled: a show or season add resolves to all its episodes (PlexServer.item_files).
     queued = _schedule_webhook_files("plex", display_title, paths, resolved_server_id)
 
     if not queued:

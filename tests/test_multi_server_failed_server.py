@@ -94,7 +94,11 @@ def test_mixed_server_outcomes(media, config, statuses, status, message):
 
 def test_a_write_that_fails_beside_a_current_preview_fails_the_file(media, config):
     registry = _registry(media, ServerType.EMBY, ServerType.JELLYFIN)
-    _process(media, _registry(media, ServerType.JELLYFIN), config)
+    # Without the plugin there is nothing to register, so Jellyfin's current preview needs no lookup.
+    registry.get("jellyfin")._media_preview_bridge_installed = False
+    first = _registry(media, ServerType.JELLYFIN)
+    first.get("jellyfin")._media_preview_bridge_installed = False
+    _process(media, first, config)
 
     with patch.object(EmbyBifAdapter, "publish", side_effect=OSError(errno.EROFS, "Read-only file system")):
         result = _process(media, registry, config)

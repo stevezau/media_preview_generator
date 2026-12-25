@@ -342,7 +342,12 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
     def _native_credits(self, *, require_answer: bool = False) -> bool:
         info = self._server.get_bridge_info_cached()
         if require_answer and info is None:
-            raise PublishError("Could not confirm the Emby Bridge marker format", state=Capability.UNREACHABLE)
+            # The kept answer can be a ping that failed seconds ago: a write asks again before giving up.
+            info = self._server.get_bridge_info()
+            if info is None:
+                raise PublishError(
+                    "Couldn't reach the Media Preview Bridge plugin on Emby", state=Capability.UNREACHABLE
+                )
         return _keeps_credits_end(info)
 
     def projection_note(self, markers: Iterable[Marker], *, duration_ms: int | None) -> str:

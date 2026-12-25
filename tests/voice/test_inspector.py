@@ -47,8 +47,8 @@ def _server(has_voice="1", can_auto_sync="1"):
     )
     ET.SubElement(part, "Stream", id="3", index="2", streamType="3", language="English")  # embedded: not listed
     server = MagicMock()
-    server.resolve_remote_path_to_item_id.return_value = "/library/metadata/42"
-    server.connect.return_value.query.return_value = root
+    server.find_item_id.return_value = "/library/metadata/42"
+    server.query.return_value = root
     return server
 
 
@@ -132,7 +132,7 @@ def test_emby_server_absent():
 def test_not_listed_by_plex():
     cfg = _cfg()
     server = _server()
-    server.resolve_remote_path_to_item_id.return_value = None
+    server.find_item_id.return_value = None
 
     (row,) = _read([_owner(cfg, server)])
 

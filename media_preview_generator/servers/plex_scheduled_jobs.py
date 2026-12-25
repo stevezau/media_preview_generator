@@ -126,7 +126,7 @@ def read_library_prefs(server: PlexServer, sections: list[Any] | None = None) ->
 
 
 def plex_library_state(
-    server: Any, selected: list[Library], library_pref: str, music_counts: bool = True
+    server: Any, selected: list[Library], library_pref: str, music_counts: bool
 ) -> tuple[list[Library], bool | None]:
     """The selected libraries Plex's own job is still on for, and whether Plex has other libraries.
 

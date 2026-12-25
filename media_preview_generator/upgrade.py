@@ -1539,8 +1539,7 @@ def _migrate_to_v13(sm) -> list:
     if drift_count:
         sm.update({"media_servers": updated})
         return [
-            f"v13: aligned {drift_count} server(s) output.frame_interval to "
-            f"global thumbnail_interval={global_interval} (#238)"
+            f"v13: aligned {drift_count} server(s) output.frame_interval to global thumbnail_interval={global_interval}"
         ]
     return []
 

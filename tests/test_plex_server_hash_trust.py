@@ -410,7 +410,7 @@ class TestUnshownItem:
         server, query = _plex_with_database(
             tmp_path, monkeypatch, [(7, DB_HASH, "/plex/a.mkv", 100, False, False, "{}")]
         )
-        server._config.path_mappings = [{"remote_prefix": "/plex", "local_prefix": "/data"}]
+        server.server_config.path_mappings = [{"remote_prefix": "/plex", "local_prefix": "/data"}]
 
         assert server.unshown_item("/data/a.mkv", None) == "7"
         query.assert_not_called()
@@ -490,7 +490,7 @@ class TestItemsHoldingFile:
 
     def test_a_path_mapping_finds_the_plex_side_path(self, tmp_path, monkeypatch):
         server, _ = _plex_with_database(tmp_path, monkeypatch, [(7, DB_HASH, "/plex/a.mkv", 100, False, False, "{}")])
-        server._config.path_mappings = [{"remote_prefix": "/plex", "local_prefix": "/data"}]
+        server.server_config.path_mappings = [{"remote_prefix": "/plex", "local_prefix": "/data"}]
 
         assert server.items_holding_file("/data/a.mkv") == [7]
 
@@ -511,7 +511,7 @@ class TestItemsHoldingFile:
 
     def test_a_path_mapping_is_tried_for_the_lookup_by_path(self, tmp_path, monkeypatch):
         server, _ = _plex_with_database(tmp_path, monkeypatch, [], folder=False)
-        server._config.path_mappings = [{"remote_prefix": "/plex", "local_prefix": "/data"}]
+        server.server_config.path_mappings = [{"remote_prefix": "/plex", "local_prefix": "/data"}]
         monkeypatch.setattr(server, "_items_at_path", lambda path: iter([("7", path)] if path == "/plex/a.mkv" else []))
 
         assert server.items_holding_file("/data/a.mkv") == [7]

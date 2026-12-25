@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -90,17 +89,20 @@ class TestPlexItemItDoesntKnow:
     def test_an_unknown_item_id_falls_back_to_the_files_own_hash(self, plex_credentials, media_root, tmp_path):
         from media_preview_generator.output import BifBundle, PlexBundleAdapter
         from media_preview_generator.output.plex_hash import calculate_plex_hash
+        from media_preview_generator.servers.base import ServerConfig, ServerType
         from media_preview_generator.servers.plex import PlexServer
 
-        config = MagicMock()
-        config.plex_url = plex_credentials["PLEX_URL"]
-        config.plex_token = plex_credentials["PLEX_ACCESS_TOKEN"]
-        config.plex_timeout = 60
-        config.plex_verify_ssl = True
-        config.plex_libraries = ["Movies"]
-        config.plex_library_ids = None
+        config = ServerConfig(
+            id="plex-int-1",
+            type=ServerType.PLEX,
+            name="Test Plex",
+            enabled=True,
+            url=plex_credentials["PLEX_URL"],
+            auth={"token": plex_credentials["PLEX_ACCESS_TOKEN"]},
+            timeout=60,
+        )
 
-        server = PlexServer(config, server_id="plex-int-1", name="Test Plex")
+        server = PlexServer(config)
         adapter = PlexBundleAdapter(plex_config_folder=str(tmp_path), frame_interval=5)
         source = movie_path(media_root)
         bundle = BifBundle(

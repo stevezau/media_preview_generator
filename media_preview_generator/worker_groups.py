@@ -33,6 +33,9 @@ _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
 # What each of ``CPU_ONLY_KINDS`` is called when a GPU device is refused it; the first one found is the one named.
 _CPU_ONLY_WHY = {kind: f"{JOB_KIND_SENTENCE_NAMES[kind]} on Plex" for kind in (JOB_KIND_LOUDNESS, JOB_KIND_VOICE)}
 
+# The Settings section where worker groups are edited.
+WORKERS_URL = "/settings#section-workers"
+
 
 def application_timezone() -> tzinfo:
     """Return the application's local timezone with its daylight-saving rules."""

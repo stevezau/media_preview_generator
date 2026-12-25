@@ -32,6 +32,7 @@ from media_preview_generator.markers.job_log import RunNotes
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers.outcomes import (
     FILE_BUSY,
+    LOOKUP_FAILED,
     OUTCOME_KEYS,
     PLEX_DB_BUSY,
     FileOutcome,
@@ -3351,6 +3352,10 @@ class TestPublishFanOut:
         reg.get("plex-1").resolve_remote_path_to_item_id.side_effect = RuntimeError("HTTP 500")
         out, _ = _run(_ctx(store, reg), media, {"plex-1": ready_publisher()}, probe=_probe(CHAPTERS_BOTH))
         assert out.outcome_key == FileOutcome.WAITING.value
+        # A failed lookup says so, and is retried: it isn't "not in the library".
+        [row] = out.publisher_rows
+        assert row["message"] == "Couldn't ask Plex for this file: HTTP 500"
+        assert row["reason_code"] == LOOKUP_FAILED
 
     def test_hint_item_id_is_used_without_lookup(self, store, media):
         reg = _registry(media, ServerType.PLEX)

@@ -337,7 +337,7 @@ def test_a_photo_library_is_never_still_on_for_plexs_job():
     server = _plex_server({}, [_section("1"), _section("5", "photo")])
     selected = [Library("1", "Movies", (), kind="movie"), Library("5", "Phone", (), kind="photo")]
 
-    still_on, has_other = jobs.plex_library_state(server, selected, "enableLoudnessAnalysis")
+    still_on, has_other = jobs.plex_library_state(server, selected, "enableLoudnessAnalysis", music_counts=True)
 
     assert [lib.id for lib in still_on] == ["1"]
     assert has_other is False

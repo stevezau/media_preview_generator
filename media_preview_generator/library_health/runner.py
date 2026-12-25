@@ -467,7 +467,7 @@ _runner: HealthRunner | None = None
 _runner_lock = threading.Lock()
 
 
-def _settings_registry() -> ServerRegistry | None:
+def settings_registry() -> ServerRegistry | None:
     """Build the live registry from the saved ``media_servers`` setting; None when it can't be read."""
     from ..web.settings_manager import get_settings_manager
 
@@ -486,7 +486,7 @@ def get_runner() -> HealthRunner:
         if _runner is None:
             _runner = HealthRunner(
                 default_store(),
-                registry_factory=_settings_registry,
+                registry_factory=settings_registry,
                 markers_db_path=default_markers_db_path,
                 start_files_job=start_files_job,
             )

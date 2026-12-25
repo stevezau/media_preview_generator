@@ -11,6 +11,7 @@ import pytest
 
 from media_preview_generator.processing.plex_refresh import PlexRefreshQueue
 from media_preview_generator.servers.plex import PlexServer
+from tests.conftest import plex_server_config
 
 
 def test_queue_coalesces_pending_hints_and_rejects_overflow():
@@ -94,7 +95,7 @@ def test_offline_notification_does_not_stop_following_work():
 
 @pytest.mark.parametrize("item_id", ["42", "/library/metadata/42"])
 def test_known_item_analyze_uses_normalized_id_and_put(mock_config, item_id):
-    server = PlexServer(mock_config)
+    server = PlexServer(plex_server_config(mock_config))
     plex = MagicMock()
     server._plex = plex
 
@@ -105,7 +106,7 @@ def test_known_item_analyze_uses_normalized_id_and_put(mock_config, item_id):
 
 
 def test_invalid_item_id_does_not_issue_analyze(mock_config):
-    server = PlexServer(mock_config)
+    server = PlexServer(plex_server_config(mock_config))
     plex = MagicMock()
     server._plex = plex
     with pytest.raises(ValueError, match="numeric item ID"):
@@ -118,10 +119,8 @@ def test_hintless_notification_scans_then_analyzes_only_when_indexed(mock_config
     mock_config.plex_url = "http://plex:32400"
     mock_config.plex_token = "test-token"
     mock_config.plex_verify_ssl = True
-    mock_config.plex_library_ids = []
-    mock_config.plex_libraries = []
     mock_config.path_mappings = []
-    server = PlexServer(mock_config)
+    server = PlexServer(plex_server_config(mock_config))
     plex = MagicMock()
     plex.library.sections.return_value = [SimpleNamespace(key="1", METADATA_TYPE="movie")]
     item = SimpleNamespace(ratingKey="42", media=[SimpleNamespace(parts=[SimpleNamespace(file="/media/video.mkv")])])
@@ -410,7 +409,7 @@ def no_sleep():
 class TestAnalyzeIsConfirmed:
     def _server(self, mock_config, fake):
         mock_config.path_mappings = []
-        server = PlexServer(mock_config)
+        server = PlexServer(plex_server_config(mock_config))
         server._plex = fake
         return server
 

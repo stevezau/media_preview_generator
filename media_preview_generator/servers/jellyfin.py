@@ -6,8 +6,7 @@ with the Jellyfin-only bits:
 
 * :class:`ServerType` enum value.
 * :meth:`trigger_refresh` — prefers Jellyfin's path-based
-  ``/Library/Media/Updated`` (same shape as Emby's; the inherited
-  Emby docstring used to claim Jellyfin lacked this — it doesn't),
+  ``/Library/Media/Updated`` (same shape as Emby's),
   falls back to ``/Items/{id}/Refresh`` and finally the rate-limited
   full ``/Library/Refresh``.
 * :meth:`parse_webhook` — jellyfin-plugin-webhook payload shape
@@ -33,7 +32,13 @@ from ..config import resolve_frame_interval, resolve_preview_width
 from ..utils import redact_secrets
 from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting, library_options
 from ._readiness import has_no_critical_failure, unread_scheduled_task_section
-from .base import NO_ANSWER_ERRORS, ServerConfig, ServerNoAnswerError, ServerType, WebhookEvent
+from .base import (
+    NO_ANSWER_ERRORS,
+    ServerConfig,
+    ServerNoAnswerError,
+    ServerType,
+    WebhookEvent,
+)
 
 # Floor on how often a single Jellyfin server may receive a full
 # /Library/Refresh nudge. Without it, a webhook burst (e.g. Sonarr
@@ -121,7 +126,7 @@ class JellyfinServer(EmbyishHealthClient):
             modern ``Authorization: MediaBrowser Token="..."`` header
             (required by Jellyfin 10.11+, the only scheme accepted on
             12.0) and the legacy ``X-Emby-Token`` header (Emby + older
-            Jellyfin). See #282.
+            Jellyfin).
     """
 
     vendor_name = "Jellyfin"
@@ -487,8 +492,10 @@ class JellyfinServer(EmbyishHealthClient):
         return None if probe.get("unknown") else bool(probe.get("installed"))
 
     def looks_up_item_id(self) -> bool:
-        """Only with the Media Preview Bridge plugin: without it the lookup is slow and registers nothing."""
-        return bool(self.plugin_installed())
+        """Unless the Media Preview Bridge plugin is known to be missing: without it the lookup is slow and registers
+        nothing. No answer counts as installed, so the file is looked up and waits to be registered.
+        """
+        return self.plugin_installed() is not False
 
     def check_plugin_installed(self) -> dict[str, Any]:
         """Probe the plugin's anonymous Ping endpoint.
@@ -1338,6 +1345,8 @@ class JellyfinServer(EmbyishHealthClient):
         # Probe plugin first — all downstream checks depend on its state.
         plugin = self.check_plugin_installed()
         plugin_installed = bool(plugin.get("installed"))
+        # None when the server gave no answer: nothing is then advised about what depends on the plugin.
+        plugin_answer = None if plugin.get("unknown") else plugin_installed
         # Fetch library options up-front so the plugin section can decide
         # whether plugin absence is a real break (any library in Mode A —
         # ``ExtractTrickplayImagesDuringLibraryScan = false`` — requires
@@ -1362,7 +1371,13 @@ class JellyfinServer(EmbyishHealthClient):
         sections = self._connection_version_sections()
         sections.extend(
             self._plugin_sections(
-                plugin, plugin_installed, plugin_required, mode_a_library_names, off_media, marker_facts
+                plugin,
+                plugin_installed,
+                plugin_required,
+                mode_a_library_names,
+                off_media,
+                marker_facts,
+                libraries_unread=libraries.error is not None,
             )
         )
 
@@ -1371,7 +1386,7 @@ class JellyfinServer(EmbyishHealthClient):
 
         sections.append(self._library_settings_section(libraries))
         sections.append(self._server_options_section())
-        sections.append(self._vendor_extraction_section(plugin_installed, libraries))
+        sections.append(self._vendor_extraction_section(plugin_answer, libraries))
 
         scheduled_section = self._scheduled_trickplay_section(plugin_installed)
         if scheduled_section is not None:
@@ -1439,6 +1454,8 @@ class JellyfinServer(EmbyishHealthClient):
         mode_a_library_names: list[str],
         off_media: bool,
         marker_facts: Any,
+        *,
+        libraries_unread: bool,
     ) -> list[dict[str, Any]]:
         """Build the ``plugin`` section (plus the Intro & Credits off section when markers are disabled).
 
@@ -1449,6 +1466,7 @@ class JellyfinServer(EmbyishHealthClient):
             mode_a_library_names: Libraries with scan-time extraction disabled.
             off_media: Whether off-media trickplay is on for this server.
             marker_facts: Intro & Credits facts for this server.
+            libraries_unread: The libraries couldn't be read, so whether they need the plugin isn't known.
 
         Returns:
             The sections.
@@ -1462,8 +1480,11 @@ class JellyfinServer(EmbyishHealthClient):
         # what the modes mean and the row label is the first thing they
         # see. "Instant activation" vs. "Activates on next scan" is
         # self-explanatory.
+        need_unknown = libraries_unread and not plugin_required
         if plugin_installed:
             plugin_mode = "Instant activation"
+        elif need_unknown:
+            plugin_mode = "Plugin not installed"
         elif plugin_required:
             # Plugin absent while something needs it (a library with
             # scan-extraction disabled, off-media trickplay, or Intro &
@@ -1544,15 +1565,19 @@ class JellyfinServer(EmbyishHealthClient):
             plugin_severity = "info"
             plugin_reason = plugin.get("error") or ""
             plugin_current = "not installed"
+            if need_unknown:
+                plugin_reason = "Couldn't read the libraries, so this app can't tell whether they need the plugin."
+        plugin_recommended = "installed" if plugin_required or need_unknown else "installed (optional)"
+        plugin_tooltip = (
+            "Plugin that registers new previews right away"
+            if need_unknown
+            else "Optional plugin for instant preview activation"
+        )
         plugin_checks: list[dict[str, Any]] = [
             {
                 "id": "plugin_installed",
                 "label": plugin_mode,
-                "tooltip": (
-                    markers_readiness.JELLYFIN_PLUGIN_TOOLTIP
-                    if markers_on
-                    else "Optional plugin for instant preview activation"
-                ),
+                "tooltip": markers_readiness.JELLYFIN_PLUGIN_TOOLTIP if markers_on else plugin_tooltip,
                 "explanation": (
                     "<p>The Media Preview Bridge plugin lets this app register each new preview with "
                     "Jellyfin as soon as it is made.</p>"
@@ -1574,7 +1599,7 @@ class JellyfinServer(EmbyishHealthClient):
                 "ok": plugin_ok,
                 "severity": plugin_severity,
                 "current": plugin_current,
-                "recommended": "installed" if plugin_required else "installed (optional)",
+                "recommended": plugin_recommended,
                 "actions": plugin_actions,
                 "reason": plugin_reason,
                 "meta": {
@@ -1775,11 +1800,11 @@ class JellyfinServer(EmbyishHealthClient):
         }
         return server_section
 
-    def _vendor_extraction_section(self, plugin_installed: bool, libraries: LibraryRead) -> dict[str, Any]:
+    def _vendor_extraction_section(self, plugin_installed: bool | None, libraries: LibraryRead) -> dict[str, Any]:
         """Build the advisory ``vendor_extraction`` section.
 
         Args:
-            plugin_installed: Whether the Bridge plugin is installed.
+            plugin_installed: Whether the Bridge plugin is installed; None when the server didn't say.
             libraries: The libraries, read once for the whole card.
 
         Returns:
@@ -1804,7 +1829,7 @@ class JellyfinServer(EmbyishHealthClient):
                 "That is duplicate CPU work and loses no data. Only turn it on if you want Jellyfin "
                 "to take over previews and plan to stop using this app for those libraries."
             )
-        else:
+        elif plugin_installed is not None:
             vendor_recommended = "running (no Media Preview Bridge plugin)"
             vendor_fix_action = "enable"
             vendor_tooltip = "Keep on: without the plugin, a library scan needs it to pick up previews"
@@ -1819,13 +1844,22 @@ class JellyfinServer(EmbyishHealthClient):
                 "Media Preview Bridge plugin, this is how a library scan picks up the previews of new and "
                 "changed videos."
             )
-        vendor_actions: dict[str, Any] = {
-            "enable": {
+        else:
+            # Which value is right depends on the plugin, so nothing is recommended or offered.
+            vendor_recommended = None
+            vendor_fix_action = None
+            vendor_tooltip = "Jellyfin's own preview generation during library scans"
+            vendor_why = (
+                "<p>This app couldn't check whether the Media Preview Bridge plugin is installed, so it has no "
+                "advice for this setting. Click Check again.</p>"
+            )
+        vendor_actions: dict[str, Any] = {}
+        if plugin_installed is not None:
+            vendor_actions["enable"] = {
                 "action": "set_vendor_extraction",
                 "args": {"scan_extraction": True},
                 "confirm": {"kind": "button", "phrase": "", "body": enable_body},
             }
-        }
         if plugin_installed:
             vendor_actions["disable"] = {
                 "action": "set_vendor_extraction",
@@ -1841,6 +1875,8 @@ class JellyfinServer(EmbyishHealthClient):
             }
 
         state = self._vendor_extraction_state(libraries)
+        # The page hides "info" rows, so a read that failed has to be more than that.
+        severity = "info" if state["ok"] else "recommended"
         return {
             "id": "vendor_extraction",
             "title": "Jellyfin's own preview generation",
@@ -1849,7 +1885,7 @@ class JellyfinServer(EmbyishHealthClient):
             # surface that (ok=False, info) so the UI doesn't lie
             # about state we couldn't read.
             "ok": state["ok"],
-            "severity": "info",
+            "severity": severity,
             "checks": [
                 {
                     "id": "vendor_extraction_state",
@@ -1860,7 +1896,7 @@ class JellyfinServer(EmbyishHealthClient):
                         "every library at once.</p>" + vendor_why
                     ),
                     **state,
-                    "severity": "info",
+                    "severity": severity,
                     "recommended": vendor_recommended,
                     # ``recommended`` is a descriptive string, so the JS
                     # direction-picker needs this hint to pick the right key.
@@ -2075,7 +2111,8 @@ class JellyfinServer(EmbyishHealthClient):
     def trickplay_fix_all(self) -> dict[str, Any]:
         """Auto-fix every readiness setting in one call.
 
-        Steps (each produces a row in the returned ``steps`` list):
+        Installing the plugin, which restarts Jellyfin, is :meth:`install_plugin`'s job alone: settings written while
+        the server restarts would be the ones for a Jellyfin without the plugin.
 
         1. ``apply_recommended_settings()``: plugin-aware flag fixes.
         2. ``sync_trickplay_options()``: server-wide geometry sync.

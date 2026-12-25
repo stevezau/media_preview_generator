@@ -1780,6 +1780,10 @@ PLEX_DB_BUSY_ROW = server_row(
     [
         (NOT_IN_LIBRARY_ROW, "not_in_library"),
         (PLEX_PASS_UNKNOWN_ROW, "plex_pass_unknown"),
+        (
+            server_row("markers_waiting", "Couldn't ask Plex for this file", reason_code="lookup_failed"),
+            "lookup_failed",
+        ),
         (server_row("markers_waiting", "Plugin not installed", reason_code="plugin_missing"), None),
         (PLEX_DB_BUSY_ROW, "plex_db_busy"),
         (server_row("failed", "boom", sid="plex-1"), None),  # any other failure waits for the next run, as before
@@ -1791,6 +1795,7 @@ PLEX_DB_BUSY_ROW = server_row(
     ids=[
         "waiting-not-in-library",
         "waiting-plex-pass",
+        "waiting-lookup-failed",
         "waiting-other-code",
         "failed-busy",
         "failed-other",

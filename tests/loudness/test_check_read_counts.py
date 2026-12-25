@@ -110,7 +110,7 @@ def library(tmp_path, monkeypatch):
         reads.counts["plex http metadata"] += 1
         return metadata[url]
 
-    server.connect.return_value.query.side_effect = query
+    server.query.side_effect = query
     cfg = _cfg(paths[0])
     cfg.output = {"plex_config_folder": str(folder)}
     guarded = create_loudness_db(cfg, server)

@@ -20,7 +20,7 @@ from ..config.paths import _normalize_prefix
 from ._answer_cache import AnswerCache
 from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting
 from ._readiness import has_no_critical_failure, unread_scheduled_task_section
-from .base import ServerConfig, ServerType, WebhookEvent
+from .base import NO_ANSWER_ERRORS, ServerConfig, ServerNoAnswerError, ServerType, WebhookEvent
 
 # Emby's /Packages answer is its whole public plugin catalog (about 1.4 MB), so whether it lists the Bridge plugin is
 # kept per server URL: reused for an hour, and for up to a day while the catalog can't be read.
@@ -131,6 +131,8 @@ class EmbyServer(EmbyishHealthClient):
                 found_path = str(items[0].get("Path") or "")
                 if item_id and _normalize_prefix(found_path) == _normalize_prefix(remote_path):
                     return item_id
+        except NO_ANSWER_ERRORS as exc:
+            raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
         except Exception as exc:
             logger.debug(
                 "Emby exact-Path lookup failed for {!r}: {}: falling back to public API",

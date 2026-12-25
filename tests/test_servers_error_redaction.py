@@ -93,7 +93,7 @@ def test_a_failed_plex_connection_raises_without_the_saved_password():
     config.plex_timeout = 5
     with patch("plexapi.server.PlexServer", side_effect=requests.ConnectionError(f"refused for {URL}")):
         with pytest.raises(ConnectionError) as raised:
-            plex_client.plex_server(config)
+            plex_client.plex_server(config.plex_url, config.plex_token, verify_ssl=True, timeout=config.plex_timeout)
 
     assert "hunter2" not in str(raised.value)
     assert "plex:32400" in str(raised.value)

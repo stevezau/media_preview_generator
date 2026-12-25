@@ -89,7 +89,7 @@ def ask_plex(server: Any, key: str, failed: Callable[[str], PublishError]) -> An
     from plexapi.exceptions import PlexApiException
 
     try:
-        answer = server.connect().query(key)
+        answer = server.query(key)
     except (OSError, PlexApiException, ElementTree.ParseError) as exc:  # requests' errors are OSErrors
         logger.debug("Plex didn't answer {}: {}", key, type(exc).__name__)
         raise failed(f"Plex didn't answer ({type(exc).__name__})") from exc

@@ -184,3 +184,54 @@ def test_an_emby_without_the_trickplay_option_is_not_called_out_of_date():
     _payload, sections, _server = _readiness(ServerType.EMBY, folders)
 
     assert [row["meta"]["flag"] for row in sections["library_settings"]["checks"]] == list(options)
+
+
+@pytest.mark.parametrize(("answer", "why"), UNREADABLE)
+def test_the_settings_check_is_an_error_not_a_clean_bill(vendor, answer, why):
+    client = _client(vendor)
+    with (
+        patch.object(client, "_request", side_effect=HealthyServer(answer)),
+        pytest.raises(LibrarySettingsError) as raised,
+    ):
+        client.check_settings_health()
+    assert why in str(raised.value)
+
+
+def _jellyfin_readiness(folders, ping=None):
+    client = _client(ServerType.JELLYFIN)
+    server = HealthyServer(folders)
+
+    def request(method, path, **kwargs):
+        if path == "/MediaPreviewBridge/Ping" and ping is not None:
+            if isinstance(ping, Exception):
+                raise ping
+            return ping
+        return server(method, path, **kwargs)
+
+    with patch.object(client, "_request", side_effect=request):
+        return client.previews_readiness()
+
+
+def _checks(payload, section_id):
+    return next(s for s in payload["sections"] if s["id"] == section_id)["checks"]
+
+
+def test_a_missing_plugin_is_not_called_optional_while_the_libraries_are_unknown():
+    row = _checks(_jellyfin_readiness(requests.ConnectionError("refused"), ping=_response(404)), "plugin")[0]
+    assert (row["label"], row["recommended"], row["current"]) == ("Plugin not installed", "installed", "not installed")
+    assert "Optional" not in row["tooltip"]
+    assert row["reason"].startswith("Couldn't read the libraries")
+
+
+def test_a_missing_plugin_is_optional_when_no_library_needs_it():
+    folder = {"Name": "M", "ItemId": "1", "CollectionType": "movies", "LibraryOptions": {}}
+    row = _checks(_jellyfin_readiness(_response(body=[folder]), ping=_response(404)), "plugin")[0]
+    assert row["recommended"] == "installed (optional)"
+
+
+def test_no_scan_extraction_advice_on_the_card_while_the_plugin_is_unknown():
+    folder = {"Name": "M", "ItemId": "1", "CollectionType": "movies", "LibraryOptions": {}}
+    payload = _jellyfin_readiness(_response(body=[folder]), ping=requests.Timeout("t"))
+    row = _checks(payload, "vendor_extraction")[0]
+    assert (row["recommended"], row["actions"]) == (None, {})
+    assert not any(c["id"].startswith("scan_extraction") for c in _checks(payload, "library_settings"))

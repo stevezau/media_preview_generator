@@ -104,7 +104,7 @@ class EmbyishHealthClient(EmbyApiClient):
             The issues, in library order. Empty when every library is set as recommended.
 
         Raises:
-            LibrarySettingsError: The settings couldn't be read.
+            LibrarySettingsError: The libraries couldn't be read.
         """
         libraries = self._read_libraries()
         if libraries.error is not None:

@@ -252,14 +252,17 @@ class TestServerRegistryFromSettings:
         assert isinstance(plex, PlexServer)
         assert plex.id == "plex-default"
         assert plex.name == "Home Plex"
-        # The client's Config carries this server's own fields.
-        assert plex._config.plex_url == "http://plex:32400"
-        assert plex._config.plex_token == "t-xyz"
-        assert plex._config.plex_verify_ssl is True
-        assert plex._config.plex_timeout == 15
-        assert plex._config.plex_config_folder == "/plex"
-        # Only enabled libraries flow through to the id list.
-        assert plex._config.plex_library_ids == ["1"]
+        # The client holds this server's own saved config.
+        assert plex.server_config is registry.get_config("plex-default")
+        saved = plex.server_config
+        assert (saved.url, saved.auth["token"], saved.verify_ssl, saved.timeout) == (
+            "http://plex:32400",
+            "t-xyz",
+            True,
+            15,
+        )
+        assert saved.output["plex_config_folder"] == "/plex"
+        assert [lib.id for lib in saved.libraries if lib.enabled] == ["1"]
 
     @pytest.mark.parametrize(
         ("server_type", "url", "client_name"),

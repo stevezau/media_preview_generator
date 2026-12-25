@@ -23,7 +23,8 @@ from media_preview_generator.inspector.previews import (
     server_preview,
     trickplay_sheet_info,
 )
-from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from media_preview_generator.servers import JellyfinServer, PlexServer
+from media_preview_generator.servers.base import ItemLookupError, Library, ServerConfig, ServerType
 from media_preview_generator.servers.ownership import OwnershipMatch
 from tests.conftest import write_bif
 from tests.inspector_lookup_fakes import fake_lookups
@@ -132,7 +133,7 @@ class TestJellyfin:
         assert row["kind"] == "trickplay"
         assert row["path"] == os.path.join(os.path.dirname(video), "Film (2020).trickplay", "320 - 10x10")
         assert row["exists"] is False
-        server.resolve_remote_path_to_item_id.assert_not_called()
+        server.find_item_id.assert_not_called()
 
     def test_trickplay_sheets_give_the_frame_count_and_the_servers_interval(self, video):
         cfg = _config("jf-1", ServerType.JELLYFIN, output={"width": 320, "frame_interval": 10})
@@ -222,7 +223,7 @@ class TestJellyfin:
 
         assert row["note"] == NO_JELLYFIN_FOLDER_NOTE
         assert (row["path"], row["exists"]) == ("", False)
-        server.resolve_remote_path_to_item_id.assert_not_called()
+        server.find_item_id.assert_not_called()
 
     def test_off_media_is_under_jellyfins_config_folder_by_item_id(self, video, tmp_path):
         guid = "0123456789abcdef0123456789abcdef"
@@ -232,11 +233,11 @@ class TestJellyfin:
             output={"save_with_media": False, "jellyfin_config_folder": str(tmp_path / "jfcfg"), "frame_interval": 10},
         )
         server = MagicMock()
-        server.resolve_remote_path_to_item_id.return_value = guid
+        server.find_item_id.return_value = guid
 
         row = server_preview(cfg, server, video, _matches("jf-1", "1", "4"))
 
-        server.resolve_remote_path_to_item_id.assert_called_once_with(video, library_ids=["1", "4"])
+        server.find_item_id.assert_called_once_with(video, library_ids=["1", "4"])
         # Jellyfin keeps the folder under the dashed GUID.
         assert row["path"] == str(
             tmp_path / "jfcfg" / "data" / "trickplay" / "01" / "01234567-89ab-cdef-0123-456789abcdef" / "320 - 10x10"
@@ -276,7 +277,7 @@ class TestJellyfin:
             output={"save_with_media": False, "jellyfin_config_folder": str(tmp_path / "jfcfg"), "frame_interval": 10},
         )
         server = MagicMock()
-        server.resolve_remote_path_to_item_id.return_value = None
+        server.find_item_id.return_value = None
 
         row = server_preview(cfg, server, video, _matches("jf-1", "1"))
 
@@ -330,7 +331,7 @@ class TestPlex:
             path_mappings=[{"remote_prefix": "/data/movies", "local_prefix": media_movies}],
         )
         server = MagicMock()
-        server.resolve_remote_path_to_item_id.return_value = "123"
+        server.find_item_id.return_value = "123"
         server.get_bundle_metadata.return_value = [("abcdef0123", "/data/movies/Film (2020)/Film (2020).mkv")]
         return cfg, server
 
@@ -343,8 +344,8 @@ class TestPlex:
 
         row = server_preview(cfg, server, video, _matches("plex-1", "1", "2"))
 
-        server.resolve_remote_path_to_item_id.assert_called_once_with(video, library_ids=["1", "2"])
-        server.get_bundle_metadata.assert_called_once_with("123")
+        server.find_item_id.assert_called_once_with(video, library_ids=["1", "2"])
+        server.get_bundle_metadata.assert_called_once_with("123", raise_errors=True)
         assert row["path"] == os.path.join(expected, "index-sd.bif")
         assert row["item_id"] == "123"
         assert row["exists"] is True
@@ -366,13 +367,13 @@ class TestPlex:
         row = server_preview(cfg, server, video, _matches("plex-1", "1"), plex_config_folder="")
 
         assert row["note"] == NO_CONFIG_FOLDER_NOTE
-        server.resolve_remote_path_to_item_id.assert_not_called()
+        server.find_item_id.assert_not_called()
 
     @pytest.mark.parametrize(("name", "expected"), [("Plex", "Plex"), ("", "Plex"), ("Den", "Den")])
     def test_item_not_found_is_a_note(self, plex, video, name, expected):
         cfg, server = plex
         cfg.name = name
-        server.resolve_remote_path_to_item_id.return_value = None
+        server.find_item_id.return_value = None
 
         row = server_preview(cfg, server, video, _matches("plex-1", "1"))
 
@@ -427,7 +428,7 @@ class TestPlex:
 
         assert row["path"] == str(indexed_bif)
         assert row["frame_count"] == 9
-        server.get_bundle_metadata.assert_called_once_with("123")
+        server.get_bundle_metadata.assert_called_once_with("123", raise_errors=True)
 
     def test_exact_mapped_part_wins_when_versions_have_the_same_filename(self, plex, video):
         cfg, server = plex
@@ -467,13 +468,48 @@ class TestPlex:
             assert f"/{expected[0]}/{expected[1:]}.bundle/" in row["path"]
 
 
+@pytest.mark.real_plex_server
+class TestAStoppedServer:
+    """A real client whose requests are refused: the row says the server couldn't be reached, not that the file isn't
+    listed or analyzed."""
+
+    @staticmethod
+    def _stopped(server_type, output):
+        cfg = _config("s-1", server_type, name="Attic", output=output)
+        cfg.url = "http://127.0.0.1:1"
+        cfg.auth = {"token": "t", "method": "api_key", "api_key": "k"}
+        cls = PlexServer if server_type is ServerType.PLEX else JellyfinServer
+        return cfg, cls(cfg), _matches("s-1", "1")
+
+    @pytest.mark.parametrize(
+        ("server_type", "output"),
+        [
+            (ServerType.PLEX, {"plex_config_folder": "/plexcfg"}),
+            (ServerType.JELLYFIN, {"save_with_media": False, "jellyfin_config_folder": "/jfcfg", "frame_interval": 10}),
+        ],
+        ids=["plex", "jellyfin"],
+    )
+    def test_the_row_says_it_could_not_be_reached(self, video, server_type, output):
+        [row] = file_previews(video, [self._stopped(server_type, output)])
+
+        assert row["error"] == "Couldn't reach Attic"
+        assert row["note"] == ""
+
+    def test_parts_that_cannot_be_read_are_not_an_unanalyzed_file(self):
+        _cfg, server, _matched = self._stopped(ServerType.PLEX, {})
+
+        with pytest.raises(ItemLookupError):
+            server.get_bundle_metadata("5", raise_errors=True)
+        assert server.get_bundle_metadata("5") == []
+
+
 class TestFilePreviews:
     def test_a_server_that_raises_marks_only_its_own_row(self, video):
         emby = _config("emby-1", ServerType.EMBY)
         _write_bif(os.path.join(os.path.dirname(video), "Film (2020)-320-10.bif"), frames=4)
         plex = _config("plex-1", ServerType.PLEX, name="Plex", output={"plex_config_folder": "/plexcfg"})
         broken = MagicMock()
-        broken.resolve_remote_path_to_item_id.side_effect = RuntimeError("boom")
+        broken.find_item_id.side_effect = RuntimeError("boom")
 
         rows = file_previews(video, [(plex, broken, _matches("plex-1", "1")), (emby, None, _matches("emby-1", "1"))])
 
@@ -493,7 +529,7 @@ class TestFilePreviews:
         )
         release = threading.Event()
         hanging = MagicMock()
-        hanging.resolve_remote_path_to_item_id.side_effect = lambda *a, **k: release.wait(5) and None
+        hanging.find_item_id.side_effect = lambda *a, **k: release.wait(5) and None
         try:
             rows = file_previews(
                 video,
@@ -516,7 +552,7 @@ class TestFilePreviews:
                 output={"save_with_media": False, "jellyfin_config_folder": "/jfcfg", "frame_interval": 10},
             )
             server = MagicMock()
-            server.resolve_remote_path_to_item_id.return_value = ""
+            server.find_item_id.return_value = ""
             owners.append((cfg, server, _matches(cfg.id, "1")))
         waited = fake_lookups(monkeypatch, [0.2, None, None])
 
@@ -533,7 +569,7 @@ class TestFilePreviews:
         _write_bif(os.path.join(os.path.dirname(video), "Film (2020)-320-10.bif"), frames=4)
         release = threading.Event()
         hanging = MagicMock()
-        hanging.resolve_remote_path_to_item_id.side_effect = lambda *a, **k: release.wait(5) and None
+        hanging.find_item_id.side_effect = lambda *a, **k: release.wait(5) and None
         with ThreadPoolExecutor(max_workers=1) as one_thread:
             monkeypatch.setattr(lookups, "_POOL", one_thread)
             try:
@@ -560,7 +596,7 @@ class TestFilePreviews:
         [row] = file_previews(video, [(plex, server, _matches("plex-1", "1"))])
 
         assert row["error"] == "Couldn't reach Plex"
-        server.resolve_remote_path_to_item_id.assert_not_called()
+        server.find_item_id.assert_not_called()
 
     def test_with_facts_is_passed_to_every_lookup(self, video):
         emby = _config("emby-1", ServerType.EMBY)

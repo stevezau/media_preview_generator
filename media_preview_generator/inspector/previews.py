@@ -298,7 +298,7 @@ def _plex_preview(
         row["note"] = NOT_LISTED_NOTE.format(name=cfg.name or "Plex")
         return row
     row["item_id"] = item_id
-    parts = [(h, remote) for h, remote in server.get_bundle_metadata(item_id) or [] if remote]
+    parts = [(h, remote) for h, remote in server.get_bundle_metadata(item_id, raise_errors=True) or [] if remote]
     mappings = list(cfg.path_mappings or [])
     # Every part of the item: the versions Plex keeps together under one item (one marker set for all of them).
     for _hash, remote in parts:
