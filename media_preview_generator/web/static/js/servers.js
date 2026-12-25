@@ -2710,123 +2710,49 @@
         }
     }
 
-    // Map an action envelope to the endpoint it drives. Pure data →
-    // URL translation; every check's behaviour is determined by what
-    // the server emitted in check.actions.
+    const listArg = (value) => (Array.isArray(value) ? value : []);
+
+    // The request each action sends, as [endpoint under /api/servers/<id>/, body].
+    const CHECK_ACTION_REQUESTS = {
+        apply_flag: (args, action) => {
+            const body = { set: [{ flag: args.flag, value: args.value, library_ids: args.library_ids || null }] };
+            // A destructive change (confirm.kind 'type') is refused without the typed phrase.
+            if (action.confirm && action.confirm.kind === 'type' && action.confirm.phrase) {
+                body.confirm = { [args.flag]: action.confirm.phrase };
+            }
+            return ['health-check/apply', body];
+        },
+        install_plugin: () => ['install-plugin', {}],
+        // Installing puts the newest build over the old one. Named apart so the caller waits for the right thing.
+        update_plugin: () => ['install-plugin', {}],
+        uninstall_plugin: () => ['uninstall-plugin', {}],
+        sync_trickplay_options: () => ['trickplay-fix-all', { install_plugin: false }],
+        // Without library_ids the change is server-wide.
+        set_vendor_extraction: (args) => ['vendor-extraction', {
+            scan_extraction: !!args.scan_extraction,
+            ...(listArg(args.library_ids).length ? { library_ids: args.library_ids } : {}),
+        }],
+        // While a library's own marker settings are off, Plex hides every skip marker in it.
+        turn_on_plex_library_markers: (args) => ['plex-library-markers', {
+            library_id: String(args.library_id || ''), prefs: listArg(args.prefs),
+        }],
+        set_plex_detection_never: (args) => ['plex-marker-detection', { types: listArg(args.types) }],
+        set_plex_loudness_never: () => ['plex-loudness-analysis', {}],
+        set_plex_loudness_library_off: (args) => ['plex-loudness-library-analysis', { library_ids: listArg(args.library_ids) }],
+        set_plex_voice_never: () => ['plex-voice-activity', {}],
+        set_plex_voice_library_off: (args) => ['plex-voice-library-activity', { library_ids: listArg(args.library_ids) }],
+        // So new previews show without waiting for Plex's maintenance window.
+        set_plex_jobs_for_previews: () => ['plex-scheduled-jobs', {}],
+        set_scheduled_trickplay: (args) => ['scheduled-trickplay', { enabled: !!args.enabled }],
+    };
+
     async function _dispatchCheckAction(serverId, action) {
-        const encoded = encodeURIComponent(serverId);
-        const args = action.args || {};
-        switch (action.action) {
-            case 'apply_flag': {
-                // The route takes {"set": [{flag, value, library_ids}]}.
-                const row = {
-                    flag: args.flag,
-                    value: args.value,
-                    library_ids: args.library_ids || null,
-                };
-                // Server-side destructive guardrail: if this flip is
-                // destructive (confirm.kind='type'), include the phrase
-                // in the body so the route's authoriser passes. Without
-                // this the route 400s with "requires typed confirmation".
-                const body = { set: [row] };
-                if (action.confirm && action.confirm.kind === 'type' && action.confirm.phrase) {
-                    body.confirm = { [args.flag]: action.confirm.phrase };
-                }
-                const r = await api('POST', `/api/servers/${encoded}/health-check/apply`, body);
-                return { ok: !!(r.data && r.data.ok !== false) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'install_plugin': {
-                const r = await api('POST', `/api/servers/${encoded}/install-plugin`, {});
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'uninstall_plugin': {
-                const r = await api('POST', `/api/servers/${encoded}/uninstall-plugin`, {});
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'update_plugin': {
-                // Same endpoint: it installs the newest build over the old
-                // one. Named apart only so the caller waits for the right
-                // thing (see _runCheckAction).
-                const r = await api('POST', `/api/servers/${encoded}/install-plugin`, {});
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'sync_trickplay_options': {
-                const r = await api('POST', `/api/servers/${encoded}/trickplay-fix-all`, { install_plugin: false });
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_vendor_extraction': {
-                // Per-library actions carry an optional library_ids
-                // array; legacy aggregate actions omit it and apply
-                // server-wide. Forward both shapes faithfully so the
-                // backend doesn't have to guess.
-                const body = { scan_extraction: !!args.scan_extraction };
-                if (Array.isArray(args.library_ids) && args.library_ids.length > 0) {
-                    body.library_ids = args.library_ids;
-                }
-                const r = await api('POST', `/api/servers/${encoded}/vendor-extraction`, body);
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'turn_on_plex_library_markers': {
-                // One library's own "Intro markers" / "Credits markers"
-                // settings back on: while off, Plex hides every skip
-                // marker in that library, ours included.
-                const r = await api('POST', `/api/servers/${encoded}/plex-library-markers`, {
-                    library_id: String(args.library_id || ''),
-                    prefs: Array.isArray(args.prefs) ? args.prefs : [],
-                });
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_plex_detection_never': {
-                // Plex's server-wide intro/credits detection to Never:
-                // stops its own detection and hides nothing.
-                const r = await api('POST', `/api/servers/${encoded}/plex-marker-detection`, {
-                    types: Array.isArray(args.types) ? args.types : [],
-                });
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_plex_loudness_never': {
-                // Plex's server-wide loudness analysis to Never.
-                const r = await api('POST', `/api/servers/${encoded}/plex-loudness-analysis`, {});
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_plex_loudness_library_off': {
-                // Plex's per-library loudness analysis off in this app's libraries only.
-                const r = await api('POST', `/api/servers/${encoded}/plex-loudness-library-analysis`, {
-                    library_ids: Array.isArray(args.library_ids) ? args.library_ids : [],
-                });
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_plex_voice_never': {
-                // Plex's server-wide voice activity detection to Never.
-                const r = await api('POST', `/api/servers/${encoded}/plex-voice-activity`, {});
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_plex_voice_library_off': {
-                // Plex's per-library voice activity off in this app's libraries only.
-                const r = await api('POST', `/api/servers/${encoded}/plex-voice-library-activity`, {
-                    library_ids: Array.isArray(args.library_ids) ? args.library_ids : [],
-                });
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_plex_jobs_for_previews': {
-                // Plex's scheduled jobs to the values that let new previews show without waiting for its window.
-                const r = await api('POST', `/api/servers/${encoded}/plex-scheduled-jobs`, {});
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_scheduled_trickplay': {
-                // Toggle the Emby/Jellyfin daily Generate-Trickplay-Images
-                // scheduled task. Body shape mirrors the backend route:
-                // ``{enabled: bool}``. The readiness row builds the
-                // recommendation conditionally on plugin state — the
-                // dispatcher here just forwards the click.
-                const r = await api('POST', `/api/servers/${encoded}/scheduled-trickplay`, {
-                    enabled: !!args.enabled,
-                });
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            default:
-                return { ok: false, error: `Unknown action: ${action.action}`, status: 0 };
+        if (!Object.hasOwn(CHECK_ACTION_REQUESTS, action.action)) {
+            return { ok: false, error: `Unknown action: ${action.action}`, status: 0 };
         }
+        const [path, body] = CHECK_ACTION_REQUESTS[action.action](action.args || {}, action);
+        const r = await api('POST', `/api/servers/${encodeURIComponent(serverId)}/${path}`, body);
+        return { ok: r.ok && !!(r.data && r.data.ok), error: r.data && r.data.error, status: r.status };
     }
 
     // Open the destructive-toggle confirm modal. `confirm` is the
