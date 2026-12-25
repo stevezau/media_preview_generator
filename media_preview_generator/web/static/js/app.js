@@ -1675,7 +1675,8 @@ function _libraryTagHtml(job, title) {
         + `<i class="bi bi-collection me-1" aria-hidden="true"></i>${escapeHtml(label)}</span>`;
 }
 
-// The re-check after an update (triggers.submit_version_reruns) says what it is; its counts are on its config.
+// Old history rows of the retired re-check after an update (job_runner.RETIRED_JOB_CONFIG_KEYS) say what it was; its
+// counts are on the job's config.
 function _versionRerunInfoHtml(job) {
     const cfg = (job && job.config) || {};
     if (!_isMarkersJob(job) || cfg.source !== 'version_rerun') return '';

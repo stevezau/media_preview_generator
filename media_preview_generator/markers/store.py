@@ -47,7 +47,7 @@ from .models import (
     ordered_spans,
     spans_problem,
 )
-from .outcomes import VERSIONS_WAITING, is_kept_own
+from .outcomes import is_kept_own
 from .sources.server_markers import importer_database
 
 SCHEMA_VERSION = 4
@@ -1597,64 +1597,6 @@ class MarkerStore:
             )
             for r in rows
         ]
-
-    def files_waiting_for_other_versions(self, detector: str | None = None, version: int = 0) -> list[str]:
-        """Canonical paths of the files whose last publish to a server waits for its item's other versions to agree
-        (``outcomes.VERSIONS_WAITING``), sorted; files missing from disk are left out.
-
-        Args:
-            detector: The name a re-run of them is recorded under (``record_version_reruns``); None lists them all.
-            version: With ``detector``, files already taken for it at this version are left out.
-
-        Returns:
-            The paths.
-        """
-        with self._reading() as conn:
-            rows = conn.execute(
-                "SELECT DISTINCT f.canonical_path FROM publish_state p JOIN files f ON f.id = p.file_id "
-                "LEFT JOIN version_reruns r ON r.file_id = f.id AND r.detector = ? "
-                "WHERE p.status='waiting' AND substr(p.message, 1, ?) = ? AND f.missing_since IS NULL "
-                "AND (r.version IS NULL OR r.version < ?) ORDER BY f.canonical_path",
-                (detector, len(VERSIONS_WAITING), VERSIONS_WAITING, version),
-            ).fetchall()
-        return [r["canonical_path"] for r in rows]
-
-    def files_with_season_audio_intro(self) -> list[str]:
-        """Canonical paths of the files whose intro marker was decided with a season audio answer (or the
-        previous-season hint) and isn't locked, sorted; files missing from disk are left out."""
-        with self._reading() as conn:
-            rows = conn.execute(
-                "SELECT f.canonical_path FROM markers m JOIN files f ON f.id = m.file_id "
-                "WHERE m.type=? AND m.locked=0 AND f.missing_since IS NULL AND EXISTS "
-                "(SELECT 1 FROM json_each(m.decided_by) WHERE json_each.value IN (?, ?)) ORDER BY f.canonical_path",
-                (MarkerType.INTRO.value, Source.SEASON_AUDIO.value, Source.SEASON_AUDIO_PREVIOUS.value),
-            ).fetchall()
-        return [r["canonical_path"] for r in rows]
-
-    def files_decided_by_online_and_server_markers(self) -> list[str]:
-        """Canonical paths of the files with an unlocked intro or credits decided by an IntroDB or TheIntroDB answer
-        together with a server's own marker, and by no source that reads the file (chapters, season audio, credit
-        text), sorted; files missing from disk are left out."""
-        with self._reading() as conn:
-            rows = conn.execute(
-                "SELECT DISTINCT f.canonical_path FROM markers m JOIN files f ON f.id = m.file_id "
-                "WHERE m.type IN (?, ?) AND m.locked=0 AND f.missing_since IS NULL "
-                "AND EXISTS (SELECT 1 FROM json_each(m.decided_by) WHERE json_each.value = ?) "
-                "AND EXISTS (SELECT 1 FROM json_each(m.decided_by) WHERE json_each.value IN (?, ?)) "
-                "AND NOT EXISTS (SELECT 1 FROM json_each(m.decided_by) WHERE json_each.value IN (?, ?, ?)) "
-                "ORDER BY f.canonical_path",
-                (
-                    MarkerType.INTRO.value,
-                    MarkerType.CREDITS.value,
-                    Source.SERVER_MARKERS.value,
-                    Source.INTRODB.value,
-                    Source.THEINTRODB.value,
-                    Source.CHAPTERS.value,
-                    Source.SEASON_AUDIO.value,
-                    Source.CREDITS_TEXT.value,
-                ),
-            ).fetchall()
-        return [r["canonical_path"] for r in rows]
 
     def record_version_reruns(self, entries: Iterable[tuple[str, str, int]]) -> None:
         """Record that files were taken to be read again: ``(canonical_path, detector, version)`` each. A path
