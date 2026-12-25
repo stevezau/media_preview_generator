@@ -3377,8 +3377,8 @@ function setAllLibrariesChecked(checked, prefix = 'job') {
 
 // Job title from the picked library names: one name, a short list, or a count when the list gets long.
 function _jobLibraryLabel(names, pickedCount) {
-    if (pickedCount === 1) return names[0] || 'Selected Library';
-    if (names.length !== pickedCount) return `${pickedCount} Libraries`;
+    if (pickedCount === 1) return names[0] || 'Selected library';
+    if (names.length !== pickedCount) return `${pickedCount} libraries`;
     const joined = names.join(', ');
     return joined.length <= 60 ? joined : `${names.slice(0, 2).join(', ')} + ${names.length - 2} more`;
 }
