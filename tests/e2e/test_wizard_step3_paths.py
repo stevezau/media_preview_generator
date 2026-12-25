@@ -18,11 +18,13 @@ from playwright.sync_api import Page, Route, expect
 
 from ._helpers import drive_wizard_to
 from ._mocks import (
+    capture_settings_save,
     mock_browse_directories,
     mock_validate_local_path,
     mock_validate_plex_config_folder,
     mock_wizard,
 )
+from .conftest import accept_app_confirm
 
 
 @pytest.mark.e2e
@@ -51,6 +53,32 @@ class TestPlexConfigFolderValidation:
         cfg.fill("/config/plex")
         expect(cfg).to_have_class("form-control is-valid")
         assert "/config/plex" in asked, asked
+
+    def test_next_asks_before_saving_a_folder_marked_wrong(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        mock_validate_plex_config_folder(wizard_page, valid=False, error="Folder not found")
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        saved = capture_settings_save(wizard_page)
+        dialog = wizard_page.locator("#appConfirmModal")
+
+        wizard_page.locator("#step3Next").click()
+
+        expect(dialog).to_contain_text("Folder not found. Jobs won't start until this folder is right.")
+        # Bootstrap ignores a close asked for while the dialog is still fading in.
+        wizard_page.wait_for_function(
+            "() => !bootstrap.Modal.getInstance(document.getElementById('appConfirmModal'))._isTransitioning"
+        )
+        wizard_page.locator("#appConfirmModalCancelBtn").click()
+        expect(dialog).to_be_hidden()
+        expect(wizard_page.locator('[data-step="3"].setup-step')).to_be_visible()
+        expect(wizard_page.locator("#step3Next")).to_be_enabled()
+        assert saved == []
+
+        wizard_page.locator("#step3Next").click()
+        accept_app_confirm(wizard_page)
+
+        expect(wizard_page.locator('[data-step="4"].setup-step')).to_be_visible()
+        assert [body["plex_config_folder"] for body in saved] == ["/plex"]
 
 
 @pytest.mark.e2e

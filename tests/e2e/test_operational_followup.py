@@ -10,6 +10,7 @@ from ._mocks import (
     _fulfill_json,
     capture_settings_save,
     mock_plex_libraries,
+    mock_validate_plex_config_folder,
 )
 
 pytestmark = pytest.mark.e2e
@@ -186,6 +187,7 @@ def test_failed_emby_paths_do_not_disable_new_plex_paths(wizard_page, app_url_wi
     wizard_page.route("**/api/servers/saved-server", server)
     saved_settings = capture_settings_save(wizard_page)
     mock_plex_libraries(wizard_page)
+    mock_validate_plex_config_folder(wizard_page, valid=True)
     wizard_page.goto(app_url_wizard + "/setup")
     expect(wizard_page.locator("#setupResumeNotice")).to_contain_text("Couldn't load this server")
     expect(wizard_page.locator("#step3Next")).to_be_disabled()
