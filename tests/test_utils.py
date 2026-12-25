@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1088,6 +1089,24 @@ class TestNiced:
             patch("media_preview_generator.utils.shutil.which", return_value="C:/msys/nice.exe"),
         ):
             assert niced(self.ARGS, 10) == self.ARGS
+
+
+class TestAppBackups:
+    def test_newest_first_by_modified_time_with_the_legacy_backup_and_no_user_copies(self, tmp_path):
+        live = str(tmp_path / "settings.json")
+        names = {".20260101-000000.bak": 300, ".bak": 200, ".20260201-000000.bak": 100, ".mine.bak": 400}
+        for suffix, mtime in names.items():
+            Path(live + suffix).write_text("{}")
+            os.utime(live + suffix, (mtime, mtime))
+
+        assert utils.app_backups(live) == [
+            (live + ".20260101-000000.bak", 300),
+            (live + ".bak", 200),
+            (live + ".20260201-000000.bak", 100),
+        ]
+
+    def test_a_missing_backup_is_left_out(self, tmp_path):
+        assert utils.app_backups(str(tmp_path / "settings.json")) == []
 
 
 class TestAvailableCores:

@@ -21,7 +21,7 @@ from ...jobs import routing
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
 from ...servers.base import PLEX_SECTION_KINDS
-from ...utils import atomic_write_bytes, is_docker_environment
+from ...utils import app_backups, atomic_write_bytes, is_docker_environment
 from ...worker_groups import legacy_group_view
 from .. import auth
 from ..auth import api_token_required, login_required, setup_or_auth_required
@@ -1621,48 +1621,23 @@ def _read_backup(name: str, path: str) -> tuple[bool, Any]:
 
 
 def _list_backups_for(live_path: str) -> list[dict]:
-    """Return all backup snapshots for a single live file, newest first.
+    """Return all backup snapshots for a single live file (``app_backups``), newest first.
 
     Recognises both the new ``filepath.{YYYYMMDD-HHMMSS}.bak`` form and the
     legacy single ``filepath.bak`` left over from older app versions.
     """
-    from ...utils import timestamped_backups
-
-    out: list[dict] = []
-    # New timestamped backups.
-    for path in timestamped_backups(live_path):
-        ts_raw = path[len(live_path) + 1 : -len(".bak")]  # e.g. "20260429-211544"
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            continue
-        out.append(
-            {
-                "filename": os.path.basename(path),
-                "path": path,
-                "timestamp": ts_raw,
-                "mtime": mtime,
-                "legacy": False,
-            }
-        )
-    # Legacy single rolling backup.
-    legacy = live_path + ".bak"
-    if os.path.exists(legacy):
-        try:
-            out.append(
-                {
-                    "filename": os.path.basename(legacy),
-                    "path": legacy,
-                    "timestamp": None,
-                    "mtime": os.path.getmtime(legacy),
-                    "legacy": True,
-                }
-            )
-        except OSError:
-            pass
-    # Newest first by mtime so the UI shows recent snapshots at the top.
-    out.sort(key=lambda r: r["mtime"], reverse=True)
-    return out
+    legacy_path = live_path + ".bak"
+    return [
+        {
+            "filename": os.path.basename(path),
+            "path": path,
+            # e.g. "20260429-211544"; the legacy backup names no time.
+            "timestamp": None if path == legacy_path else path[len(live_path) + 1 : -len(".bak")],
+            "mtime": mtime,
+            "legacy": path == legacy_path,
+        }
+        for path, mtime in app_backups(live_path)
+    ]
 
 
 def _backup_inventory() -> list[dict]:

@@ -637,6 +637,22 @@ def timestamped_backups(filepath: str) -> list[str]:
     )
 
 
+def app_backups(filepath: str) -> list[tuple[str, float]]:
+    """The app's own backups of a file with their modified times, newest first.
+
+    These are the :func:`timestamped_backups` and the single ``<file>.bak`` older releases wrote; one that can't be
+    stat'ed is left out.
+    """
+    found: list[tuple[float, str]] = []
+    for path in [*timestamped_backups(filepath), f"{filepath}.bak"]:
+        try:
+            found.append((os.path.getmtime(path), path))
+        except OSError:
+            continue
+    found.sort(reverse=True)
+    return [(path, mtime) for mtime, path in found]
+
+
 def backup_file(filepath: str) -> str:
     """Copy ``filepath`` to ``{filepath}.{YYYYMMDD-HHMMSS}.bak`` unless this second already has a backup.
 
