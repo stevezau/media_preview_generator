@@ -35,6 +35,7 @@ from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.executor import FileNotVisibleError, Placement, placed_on
 from media_preview_generator.nodes.registry import set_registry
 from media_preview_generator.servers.base import ServerType
+from media_preview_generator.utils import VIDEO_EXTENSIONS
 from tests.markers.audio.helpers import (
     DUR,
     EARLY_OFFSETS,
@@ -106,6 +107,14 @@ class TestGroup:
         assert season.season_group(s01e02).episodes == (s01e01, s01e02)
         assert season.season_group(s02e01).episodes == (s02e01,)
         assert season.season_group(a102).episodes == (a101, a102)  # files without a season number are their own group
+
+    def test_episodes_in_every_video_type_are_members(self, tmp_path):
+        folder = tmp_path / "media" / "tv" / "Show {tvdb-1}"
+        folder.mkdir(parents=True)
+        paths = [str(folder / f"Show - S01E{e:02d}{ext}") for e, ext in enumerate(sorted(VIDEO_EXTENSIONS), 1)]
+        for path in paths:
+            Path(path).write_bytes(b"x")
+        assert season.season_group(paths[0]).episodes == tuple(paths)
 
     @pytest.mark.parametrize(
         ("episode", "first", "last"),

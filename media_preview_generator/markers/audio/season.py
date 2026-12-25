@@ -35,8 +35,8 @@ import numpy as np
 from loguru import logger
 
 from ...freeze import Freeze
-from ...plex_client import VIDEO_EXTENSIONS
 from ...shutdown import is_shutting_down
+from ...utils import VIDEO_EXTENSIONS
 from ..carry_over import is_carried_over
 from ..credits import frames
 from ..credits.credit_words import title_keys
