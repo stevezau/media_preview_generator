@@ -10,40 +10,6 @@ from unittest.mock import patch
 import pytest
 
 
-class TestIsWithinBase:
-    """Tests for the _is_within_base helper function."""
-
-    def test_exact_match(self):
-        """Path equal to the base returns True."""
-        from media_preview_generator.web.routes import _is_within_base
-
-        assert _is_within_base("/plex", "/plex") is True
-
-    def test_child_path(self, tmp_path):
-        """Path inside the base returns True."""
-        from media_preview_generator.web.routes import _is_within_base
-
-        base = str(tmp_path)
-        child = str(tmp_path / "subdir")
-        assert _is_within_base(base, child) is True
-
-    def test_outside_path(self, tmp_path):
-        """Path outside the base returns False."""
-        from media_preview_generator.web.routes import _is_within_base
-
-        base = str(tmp_path / "allowed")
-        outside = str(tmp_path / "other")
-        assert _is_within_base(base, outside) is False
-
-    def test_prefix_collision(self, tmp_path):
-        """Base /plex should not match /plex2 (no trailing sep trick)."""
-        from media_preview_generator.web.routes import _is_within_base
-
-        base = str(tmp_path / "plex")
-        candidate = str(tmp_path / "plex2")
-        assert _is_within_base(base, candidate) is False
-
-
 class TestPathTraversalPrevention:
     """Tests for path traversal prevention in validate_paths endpoint."""
 

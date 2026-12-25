@@ -25,6 +25,7 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.processing.multi_server import (
+    _PUBLISHED_LIKE_STATUSES,
     MultiServerStatus,
     PublisherStatus,
     process_canonical_path,
@@ -100,7 +101,7 @@ class TestEmbyEndToEndPublish:
             )
 
         assert result.status is MultiServerStatus.PUBLISHED, result.message
-        assert result.published_count == 1
+        assert sum(p.status in _PUBLISHED_LIKE_STATUSES for p in result.publishers) == 1
 
         # Sidecar exists at the documented location.
         sidecar = canonical.parent / f"{canonical.stem}-320-5.bif"
