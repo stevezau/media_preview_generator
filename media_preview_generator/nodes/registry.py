@@ -277,7 +277,8 @@ class _Live:
     reported_at_check: int = 0
 
 
-def _app_version() -> str:
+def app_version() -> str:
+    """This app's version."""
     from .. import __version__
 
     return str(__version__)
@@ -297,11 +298,16 @@ def _default_nodes() -> list[dict]:
     return get_settings_manager().nodes
 
 
+def make_client(url: str, key: str) -> NodeClient:
+    """A client for the node at ``url``."""
+    return NodeClient(NodeAddress(url, key))
+
+
 def _default_client(record: dict) -> NodeClient:
-    return NodeClient(NodeAddress(str(record.get("url") or ""), str(record.get("key") or "")))
+    return make_client(str(record.get("url") or ""), str(record.get("key") or ""))
 
 
-def _default_legacy_ping(url: str, key: str) -> tuple[str, str]:
+def legacy_ping(url: str, key: str) -> tuple[str, str]:
     """Ask an address the Plex helper's own ``/v1/ping``; answers ``(agent state, agent version)``."""
     from ..markers.publishers.base import PublishError
     from ..markers.publishers.plex_remote import AgentClient
@@ -598,12 +604,12 @@ class NodeRegistry:
         revision_provider: Callable[[], object] = _default_revision,
         nodes_provider: Callable[[], list[dict]] = _default_nodes,
         client_factory: Callable[[dict], NodeClient] = _default_client,
-        legacy_ping: Callable[[str, str], tuple[str, str]] = _default_legacy_ping,
+        legacy_ping: Callable[[str, str], tuple[str, str]] = legacy_ping,
         record_uid: Callable[[str, str, str], None] = _default_record_uid,
         quick_access: Callable[[NodeClient, list[PathMapping], list[str]], bool] = _default_quick_access,
         library_names: Callable[[list[str]], list[str]] = _default_library_names,
         served_plex_ids: Callable[[str], list[str]] = _default_served_plex_ids,
-        app_version: Callable[[], str] = _app_version,
+        app_version: Callable[[], str] = app_version,
         app_build: Callable[[], str] = protocol.build_sha,
         attempt_gap_s: float = ATTEMPT_GAP_S,
         clock: Callable[[], float] = time.monotonic,
@@ -1734,13 +1740,7 @@ class NodeRegistry:
     def _probe_legacy(self, record: dict) -> _Outcome:
         """A node that doesn't know ``/v1/info``: an old Plex helper keeps working as a Plex database node, unless an id
         was saved for the node (``no_id_reason``)."""
-        from ..markers.publishers.plex_remote import (
-            AGENT_CONNECTED,
-            AGENT_INCOMPATIBLE,
-            AGENT_REJECTED,
-            MIN_AGENT_VERSION,
-            agent_too_old,
-        )
+        from ..markers.publishers.plex_remote import AGENT_CONNECTED, AGENT_REJECTED
 
         name = str(record.get("name") or "The node")
         state, version = self._legacy_ping(str(record.get("url") or ""), str(record.get("key") or ""))
@@ -1753,20 +1753,6 @@ class NodeRegistry:
             return _Outcome(STATE_READY, **legacy)
         if state == AGENT_REJECTED:
             return _Outcome(STATE_KEY_REFUSED, f"{name} refused the key. Set the same key on both sides.", **legacy)
-        if state == AGENT_INCOMPATIBLE:
-            if agent_too_old(version):
-                reason = (
-                    f"{name} is a Plex database node, version {version}; this app needs {MIN_AGENT_VERSION} or "
-                    "newer. Update it."
-                )
-            else:
-                return _Outcome(
-                    STATE_UPDATE_NEEDED,
-                    f"{name} speaks a newer protocol than this app. Update this app to match it.",
-                    cause=UPDATE_APP_BEHIND,
-                    **legacy,
-                )
-            return _Outcome(STATE_UPDATE_NEEDED, reason, **legacy)
         return _Outcome(
             STATE_OFFLINE,
             "Something answered at this address, but not as a node this app can use. Check the address.",

@@ -176,13 +176,6 @@ def test_a_plex_database_role_without_this_apps_protocol_names_the_side_to_updat
     assert (view.state, view.cause, view.reason) == (reg.STATE_UPDATE_NEEDED, cause, reason)
 
 
-def test_an_older_plex_helper_on_a_newer_protocol_says_the_app_needs_the_update():
-    nodes = Nodes(legacy_ping=lambda url, key: ("incompatible", "3.0.0"))
-    view = nodes.check(NodeProtocolError("404"))
-    assert (view.state, view.cause) == (reg.STATE_UPDATE_NEEDED, reg.UPDATE_APP_BEHIND)
-    assert nodes.registry.capacity("n1").reason == "app needs an update"
-
-
 def test_the_access_problems_times_are_the_ones_the_registry_uses(monkeypatch):
     monkeypatch.setattr(reg, "NOT_VISIBLE_WINDOW_S", 1200.0)
     monkeypatch.setattr(reg, "ACCESS_PROBLEM_RECHECK_S", 90.0)

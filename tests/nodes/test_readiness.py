@@ -545,7 +545,7 @@ def test_a_plex_database_refusal_talks_about_the_node_not_this_app(report, row_i
 
 
 def test_a_plex_database_nodes_version_row_shows_its_plex_database_version():
-    """The row explains the Plex database role's minimum, so it shows that role's version, not the package's."""
+    """The row is about the Plex database role, so it shows that role's version, not the package's."""
     details = _details(roles=(ROLE_PLEX_DB,), gpus=())
     info = {
         "node": {"id": "x", "name": "plex-box", "version": "0.0.0.dev0", "build": "", "roles": [ROLE_PLEX_DB]},
@@ -556,7 +556,7 @@ def test_a_plex_database_nodes_version_row_shows_its_plex_database_version():
         file_checks=_report(Capability.READY, "", db_path="/d", fs_type="ext4", lock_holder=True),
     )
     row = next(c for s in envelope["sections"] for c in s["checks"] if c["id"] == "node_version")
-    assert "of its Plex database role" in row["explanation"]
+    assert "node's Plex database role" in row["explanation"]
     assert row["current"] == "1.2.0"
 
 
@@ -615,7 +615,7 @@ def test_a_plex_database_nodes_version_row_says_new_enough_not_matching(legacy):
     )
     row = _check(envelope, "node_version")
     assert (row["ok"], row["label"]) == (True, "The node's version is new enough")
-    assert "1.0.0 or newer" in row["explanation"]
+    assert "doesn't have to match" in row["explanation"] and "or newer" not in row["explanation"]
 
 
 def test_a_worker_on_another_build_of_the_same_version_shows_both_short_commits():

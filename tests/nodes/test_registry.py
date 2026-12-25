@@ -664,12 +664,12 @@ class TestLegacyHelper:
     @pytest.mark.parametrize(
         ("ping", "state"),
         [
-            (("incompatible", "0.5.0"), reg.STATE_UPDATE_NEEDED),
-            (("incompatible", "3.0.0"), reg.STATE_UPDATE_NEEDED),
+            # No released Plex helper speaks anything but this app's protocol.
+            (("incompatible", "3.0.0"), reg.STATE_OFFLINE),
             (("rejected", ""), reg.STATE_KEY_REFUSED),
             (("unreachable", ""), reg.STATE_OFFLINE),
         ],
-        ids=["too-old", "newer-protocol", "key-refused", "not-a-helper"],
+        ids=["another-protocol", "key-refused", "not-a-helper"],
     )
     def test_what_the_ping_says_decides_the_state(self, h, ping, state):
         h.client().default_info = NodeProtocolError("404")

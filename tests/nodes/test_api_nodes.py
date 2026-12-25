@@ -113,9 +113,9 @@ def nodes(client, monkeypatch):
     def fake(url: str) -> FakeNode:
         return fakes.setdefault(url, FakeNode())
 
-    monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: fake(url))
-    monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("connected", "1.2.0"))
-    monkeypatch.setattr(api_nodes, "_app_version", lambda: APP_VERSION)
+    monkeypatch.setattr(api_nodes, "make_client", lambda url, key: fake(url))
+    monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("connected", "1.2.0"))
+    monkeypatch.setattr(api_nodes, "app_version", lambda: APP_VERSION)
     reg.set_registry(
         reg.NodeRegistry(
             client_factory=lambda record: fake(record["url"]),
@@ -347,14 +347,14 @@ class TestListAndProbe:
         assert body["error"]["reason"] == "other_app"
 
     def test_probe_of_a_web_page_that_is_no_plex_helper_says_web_page(self, client, nodes, monkeypatch):
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("unreachable", ""))
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("unreachable", ""))
         nodes("http://nuc:9494").info_answer = NodeProtocolError("html", web_page=True)
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body["error"]["reason"] == "web_page"
 
     def test_probe_of_something_else_that_answers_says_it_is_not_a_node(self, client, nodes, monkeypatch):
         # An Emby or Jellyfin address: "update the node" would send the user the wrong way.
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("unreachable", ""))
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("unreachable", ""))
         nodes("http://nuc:9494").info_answer = NodeProtocolError("404")
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body["error"] == {
@@ -363,14 +363,8 @@ class TestListAndProbe:
             "reason": "not_a_node",
         }
 
-    def test_probe_of_a_plex_helper_on_another_protocol_stays_a_version_problem(self, client, nodes, monkeypatch):
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("incompatible", "0.3.0"))
-        nodes("http://nuc:9494").info_answer = NodeProtocolError("404")
-        body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
-        assert body["error"]["kind"] == "protocol" and "reason" not in body["error"]
-
     def test_probe_of_a_plex_helper_that_refuses_the_key_says_so(self, client, nodes, monkeypatch):
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("rejected", ""))
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("rejected", ""))
         nodes("http://nuc:9494").info_answer = NodeProtocolError("404")
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body == {"ok": False, "error": {"kind": "auth", "message": "The Plex database node refused this key."}}
@@ -403,7 +397,7 @@ class TestListAndProbe:
     def test_probe_with_the_mask_uses_the_stored_key_and_isnt_its_own_twin(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         keys = []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: keys.append(key) or nodes(url))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: keys.append(key) or nodes(url))
         resp = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "****", "id": node_id})
         assert resp.get_json()["info"]["already_added"] is None and keys == ["node-key"]
 
@@ -412,7 +406,7 @@ class TestListAndProbe:
     ):
         node_id = _add(client).get_json()["id"]
         asked = []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
         body = {"url": "http://nuc:9494/", "key": "****", "id": node_id}
         assert client.post("/api/nodes/probe", json=body).get_json()["ok"] is True
         assert asked == [("http://nuc:9494", "node-key")]
@@ -420,8 +414,8 @@ class TestListAndProbe:
     def test_probe_with_the_mask_at_another_address_never_sends_the_stored_key(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         asked, pinged = [], []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: asked.append((url, key)) or nodes(url))
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: pinged.append((url, key)) or ("connected", ""))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: pinged.append((url, key)) or ("connected", ""))
         body = {"url": "http://attacker:9494", "key": "****", "id": node_id}
         resp = client.post("/api/nodes/probe", json=body)
         assert resp.status_code == 400
@@ -431,7 +425,7 @@ class TestListAndProbe:
     def test_probe_of_another_address_with_a_typed_key_sends_that_key(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         asked = []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
         body = {"url": "http://moved:9494", "key": "typed-key", "id": node_id}
         assert client.post("/api/nodes/probe", json=body).status_code == 200
         assert asked == [("http://moved:9494", "typed-key")]
@@ -450,8 +444,8 @@ class TestListAndProbe:
                 raise NodeProtocolError("another protocol", node=node)
 
         pinged = []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: OtherProtocol())
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: pinged.append(url) or ("connected", "1"))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: OtherProtocol())
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: pinged.append(url) or ("connected", "1"))
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body["ok"] is False and body["error"]["kind"] == "protocol"
         assert body["error"]["node_version"] == "9.10.0" and "9.10.0" in body["error"]["message"]
@@ -1209,7 +1203,7 @@ class TestAuth:
     def test_an_unauthenticated_caller_is_refused(self, client, monkeypatch, setup_complete):
         client.application.config["WTF_CSRF_ENABLED"] = False
         monkeypatch.setattr(type(_sm()), "is_setup_complete", lambda self: setup_complete)
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: pytest.fail("a node was asked"))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: pytest.fail("a node was asked"))
         body = {"id": "n1", "url": "http://attacker:9494", "key": "****"}
         # Read from the app, so a route added later is covered without being listed here.
         routes = [
@@ -1441,7 +1435,7 @@ class TestBadAddresses:
         _sm().reload()
 
         keys: list[object] = []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: keys.append(key) or nodes(url))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: keys.append(key) or nodes(url))
 
         assert client.get(f"/api/nodes/{node_id}/log").status_code == 200
         assert client.post(f"/api/nodes/{node_id}/test-access", json={}).status_code == 200

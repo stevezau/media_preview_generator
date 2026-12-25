@@ -219,8 +219,6 @@ def _connection(
             )
         )
         return rows
-    from ..markers.publishers.plex_remote import MIN_AGENT_VERSION
-
     # A saved id means a node that gives one answered here before: an older release that gives none is refused.
     rolled_back = view.legacy and bool(node_uid)
     version_ok = view.state != STATE_UPDATE_NEEDED and not rolled_back
@@ -233,10 +231,7 @@ def _connection(
         explanation = "A worker node runs this app's own code, so it must be the same version."
     else:
         passing = "The node's version is new enough"
-        explanation = (
-            f"A Plex database node needs version {MIN_AGENT_VERSION} or newer of its Plex database role. It doesn't "
-            "have to match this app's version."
-        )
+        explanation = "This is the version of the node's Plex database role. It doesn't have to match this app's."
     shown = protocol.node_version(details.info) if details.info else ""
     current = shown or view.version or "unknown"
     recommended = app_version if protocol.ROLE_WORKER in view.roles and not app_behind else None
