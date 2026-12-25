@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import requests
 import urllib3
 
+from ..utils import redact_secrets
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 
 # These show up in the server's "Devices" UI; keep them stable so users
@@ -141,16 +142,16 @@ def authenticate_with_password(
             verify=verify_ssl,
         )
     except requests.exceptions.SSLError as exc:
-        return MediaBrowserAuthResult(ok=False, message=ssl_failed_message(exc))
+        return MediaBrowserAuthResult(ok=False, message=redact_secrets(ssl_failed_message(exc)))
     except requests.exceptions.Timeout:
-        return MediaBrowserAuthResult(ok=False, message=timed_out_message(vendor, base_url, timeout))
+        return MediaBrowserAuthResult(ok=False, message=redact_secrets(timed_out_message(vendor, base_url, timeout)))
     except requests.exceptions.ConnectionError as exc:
         return MediaBrowserAuthResult(
             ok=False,
-            message=unreachable_message(vendor, base_url, exc),
+            message=redact_secrets(unreachable_message(vendor, base_url, exc)),
         )
     except requests.RequestException as exc:
-        return MediaBrowserAuthResult(ok=False, message=f"Request failed: {exc}")
+        return MediaBrowserAuthResult(ok=False, message=redact_secrets(f"Request failed: {exc}"))
 
     if response.status_code == 401:
         return MediaBrowserAuthResult(ok=False, message=f"{vendor} rejected the username/password (401)")
@@ -159,7 +160,7 @@ def authenticate_with_password(
     if response.status_code >= 400:
         return MediaBrowserAuthResult(
             ok=False,
-            message=f"{vendor} returned HTTP {response.status_code}: {response.text[:200]}",
+            message=f"{vendor} returned HTTP {response.status_code}: {redact_secrets(response.text)[:200]}",
         )
 
     try:

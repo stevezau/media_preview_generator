@@ -451,52 +451,52 @@ class PlexServer(MediaServer):
     def test_connection(self) -> ConnectionResult:
         """Probe the Plex server identity via ``GET /``.
 
-        Mirrors the logic in ``web/routes/api_plex.py:test_plex_connection``
-        but returns a structured :class:`ConnectionResult`. Never raises on
-        transport errors; failures are reported via ``ok=False``.
+        Never raises on transport errors or an answer that isn't Plex's: those are reported via ``ok=False``, with
+        any password in the saved URL masked.
         """
         if not self._has_credentials():
             return ConnectionResult(ok=False, message="The Plex URL and token are required.")
-        url = (self._config.plex_url or "").rstrip("/")
-
         try:
-            response = self._plex_http("get", "/")
-            container = response.json().get("MediaContainer", {})
-            return ConnectionResult(
-                ok=True,
-                server_id=container.get("machineIdentifier") or None,
-                server_name=container.get("friendlyName") or None,
-                version=container.get("version") or None,
-                message="Connected",
-            )
-        except requests.exceptions.SSLError as e:
-            return ConnectionResult(
-                ok=False,
-                message=ssl_failed_message(e),
-            )
-        except requests.exceptions.Timeout:
-            return ConnectionResult(
-                ok=False,
-                message=timed_out_message("Plex", url, int(getattr(self._config, "plex_timeout", 10) or 10)),
-            )
-        except requests.exceptions.ConnectionError as e:
-            return ConnectionResult(
-                ok=False,
-                message=unreachable_message("Plex", url, e),
-            )
-        except requests.exceptions.HTTPError as e:
-            status = e.response.status_code if e.response is not None else None
+            container = self._plex_http("get", "/").json().get("MediaContainer", {})
+        except (ValueError, requests.RequestException) as exc:
+            return ConnectionResult(ok=False, message=redact_secrets(self._connection_failure(exc)))
+        return ConnectionResult(
+            ok=True,
+            server_id=container.get("machineIdentifier") or None,
+            server_name=container.get("friendlyName") or None,
+            version=container.get("version") or None,
+            message="Connected",
+        )
+
+    def _connection_failure(self, exc: Exception) -> str:
+        """What a failed :meth:`test_connection` tells the user to do."""
+        url = (self._config.plex_url or "").rstrip("/")
+        # The order matters: SSLError is a ConnectionError, and MissingSchema, InvalidURL and requests' own
+        # JSONDecodeError are all ValueErrors and RequestExceptions.
+        if isinstance(exc, requests.exceptions.SSLError):
+            return ssl_failed_message(exc)
+        if isinstance(exc, requests.exceptions.Timeout):
+            return timed_out_message("Plex", url, int(getattr(self._config, "plex_timeout", 10) or 10))
+        if isinstance(exc, requests.exceptions.ConnectionError):
+            return unreachable_message("Plex", url, exc)
+        if isinstance(exc, requests.exceptions.HTTPError):
+            status = exc.response.status_code if exc.response is not None else None
             if status == 401:
-                msg = "Plex rejected the token (401)"
-            elif status == 403:
-                msg = "Access denied by Plex server (403)"
-            elif status == 404:
-                msg = f"URL reachable but did not return Plex server identity (404). Check '{url}'"
-            else:
-                msg = f"Plex returned HTTP {status}"
-            return ConnectionResult(ok=False, message=msg)
-        except (ValueError, requests.RequestException) as e:
-            return ConnectionResult(ok=False, message=f"Couldn't test the connection: {e}")
+                return "Plex rejected the authentication token (401). Re-authenticate with Plex or check your token."
+            if status == 403:
+                return "Access denied by Plex server (403). Ensure your account has access."
+            if status == 404:
+                return (
+                    f"URL reachable but did not return Plex server identity (404). Check '{url}' is your Plex base URL."
+                )
+            return f"Plex returned HTTP {status}."
+        if isinstance(exc, requests.exceptions.MissingSchema):
+            return f"Invalid URL '{url}'. Include the scheme, e.g. http://plex:32400."
+        if isinstance(exc, requests.exceptions.InvalidURL):
+            return f"Invalid URL '{url}': {exc}"
+        if isinstance(exc, ValueError):
+            return "Server responded but did not return valid Plex data. The URL may not be pointing at a Plex server."
+        return f"Couldn't test the connection: {exc}"
 
     def list_libraries(self) -> list[Library]:
         """Enumerate libraries from Plex, applying the user's enabled-list filter.
@@ -589,7 +589,7 @@ class PlexServer(MediaServer):
         try:
             sections = retry_plex_call(self._connect().library.sections)
         except Exception as exc:
-            return {"_global": f"failed to list sections: {exc}"}
+            return {"_global": f"failed to list sections: {redact_secrets(str(exc))}"}
 
         target = None if library_ids is None else set(library_ids)
         results: dict[str, str] = {}

@@ -3955,3 +3955,58 @@ class TestPreferenceWrites:
         write(plex_server_under_test)
 
         assert "plex-test" not in plex_scheduled_jobs._cache
+
+
+class TestConnectionFailureTexts:
+    """What Test connection says on the Servers page."""
+
+    @staticmethod
+    def _answer(server, *, status=None, raises=None, body_error=None):
+        response = MagicMock()
+        if status is not None:
+            response.raise_for_status.side_effect = requests.HTTPError(response=MagicMock(status_code=status))
+        if body_error is not None:
+            response.json.side_effect = body_error
+        with patch("media_preview_generator.servers.plex.requests.get", return_value=response, side_effect=raises):
+            return server.test_connection()
+
+    @pytest.mark.parametrize(
+        ("status", "text"),
+        [
+            (401, "Re-authenticate with Plex or check your token."),
+            (403, "Ensure your account has access."),
+            (404, "Check 'http://plex:32400' is your Plex base URL."),
+            (500, "Plex returned HTTP 500."),
+        ],
+    )
+    def test_an_http_error_says_what_to_do(self, status, text):
+        result = self._answer(_saved_server(), status=status)
+
+        assert result.ok is False
+        assert result.message.endswith(text)
+
+    def test_a_web_page_is_not_a_plex_server(self):
+        """requests' own JSONDecodeError is also a RequestException."""
+        error = requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0)
+
+        result = self._answer(_saved_server(), body_error=error)
+
+        assert result.message.startswith("Server responded but did not return valid Plex data.")
+
+    def test_a_url_without_a_scheme(self):
+        result = self._answer(_saved_server(url="plex:32400"), raises=requests.exceptions.MissingSchema("x"))
+
+        assert result.message == "Invalid URL 'plex:32400'. Include the scheme, e.g. http://plex:32400."
+
+    @pytest.mark.parametrize(
+        "failure",
+        [requests.ConnectionError("refused"), requests.Timeout(), requests.exceptions.InvalidURL("bad")],
+        ids=["unreachable", "timeout", "invalid-url"],
+    )
+    def test_a_password_in_the_url_is_masked(self, failure):
+        server = _saved_server(url="http://bob:hunter2@plex:32400")
+
+        result = self._answer(server, raises=failure)
+
+        assert "bob:" in result.message
+        assert "hunter2" not in result.message

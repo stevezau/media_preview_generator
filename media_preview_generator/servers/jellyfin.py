@@ -32,6 +32,7 @@ import requests
 from loguru import logger
 
 from ..config import resolve_frame_interval
+from ..utils import redact_secrets
 from ._embyish import NO_ANSWER_ERRORS
 from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting, library_options
 from ._readiness import has_no_critical_failure, unread_scheduled_task_section
@@ -548,7 +549,7 @@ class JellyfinServer(EmbyishHealthClient):
         try:
             response = self._request("GET", "/MediaPreviewBridge/Ping", timeout=_PING_TIMEOUT_S)
         except Exception as exc:
-            return self._remember_unanswered_ping(f"{type(exc).__name__}: {exc}"[:200])
+            return self._remember_unanswered_ping(redact_secrets(f"{type(exc).__name__}: {exc}")[:200])
         if response.status_code >= 500:
             return self._remember_unanswered_ping(f"HTTP {response.status_code}")
         if response.status_code != 200:
@@ -576,7 +577,7 @@ class JellyfinServer(EmbyishHealthClient):
             }
         except (ValueError, AttributeError) as exc:
             self._media_preview_bridge_installed = False
-            return {"installed": False, "version": "", "error": f"bad JSON: {exc}"[:200]}
+            return {"installed": False, "version": "", "error": redact_secrets(f"bad JSON: {exc}")[:200]}
 
     def _remember_unanswered_ping(self, error: str) -> dict[str, Any]:
         self._unanswered_ping = (_monotonic(), error)
@@ -759,8 +760,8 @@ class JellyfinServer(EmbyishHealthClient):
             response.raise_for_status()
             repos = response.json() or []
         except Exception as exc:
-            result["error"] = f"could not read repositories: {exc}"
-            _record_step(result, "read_repositories", False, str(exc))
+            result["error"] = f"could not read repositories: {redact_secrets(str(exc))}"
+            _record_step(result, "read_repositories", False, redact_secrets(str(exc)))
             return result
         if not isinstance(repos, list):
             result["error"] = f"unexpected /Repositories shape: {type(repos).__name__}"
@@ -790,8 +791,8 @@ class JellyfinServer(EmbyishHealthClient):
                 self._request("POST", "/Repositories", json_body=new_repos).raise_for_status()
                 _record_step(result, "add_repository", True, "appended")
             except Exception as exc:
-                result["error"] = f"could not add repository: {exc}"
-                _record_step(result, "add_repository", False, str(exc))
+                result["error"] = f"could not add repository: {redact_secrets(str(exc))}"
+                _record_step(result, "add_repository", False, redact_secrets(str(exc)))
                 return result
         else:
             _record_step(result, "add_repository", True, f"already present ({registered_url})")
@@ -810,8 +811,8 @@ class JellyfinServer(EmbyishHealthClient):
             ).raise_for_status()
             _record_step(result, "queue_install", True, "queued")
         except Exception as exc:
-            result["error"] = f"could not queue install: {exc}"
-            _record_step(result, "queue_install", False, str(exc))
+            result["error"] = f"could not queue install: {redact_secrets(str(exc))}"
+            _record_step(result, "queue_install", False, redact_secrets(str(exc)))
             return result
 
         # 4. Restart so the new plugin loads. Jellyfin's restart endpoint
@@ -822,8 +823,8 @@ class JellyfinServer(EmbyishHealthClient):
         except Exception as exc:
             # Restart is the only step that fails benignly — plugin is
             # downloaded, just won't load until next manual restart.
-            _record_step(result, "restart", False, str(exc))
-            result["error"] = f"plugin queued but restart failed: {exc}"
+            _record_step(result, "restart", False, redact_secrets(str(exc)))
+            result["error"] = f"plugin queued but restart failed: {redact_secrets(str(exc))}"
             result["ok"] = True  # install succeeded even if restart didn't
             # Cache is intentionally NOT flipped here — the plugin isn't
             # live until the restart completes. The caller polls
@@ -871,8 +872,8 @@ class JellyfinServer(EmbyishHealthClient):
         try:
             response = self._request("DELETE", f"/Plugins/{self.PLUGIN_GUID}")
         except Exception as exc:
-            result["error"] = f"could not send uninstall request: {exc}"
-            _record_step(result, "uninstall_package", False, str(exc))
+            result["error"] = f"could not send uninstall request: {redact_secrets(str(exc))}"
+            _record_step(result, "uninstall_package", False, redact_secrets(str(exc)))
             return result
 
         if response.status_code in (200, 204):
@@ -882,7 +883,7 @@ class JellyfinServer(EmbyishHealthClient):
             _record_step(result, "uninstall_package", True, "already not installed")
         else:
             detail = f"HTTP {response.status_code}"
-            body = (response.text or "")[:200]
+            body = redact_secrets(response.text or "")[:200]
             if body:
                 detail = f"{detail}: {body}"
             result["error"] = f"uninstall failed: {detail}"
@@ -895,8 +896,8 @@ class JellyfinServer(EmbyishHealthClient):
         except Exception as exc:
             # Restart is the only step that fails benignly — plugin is
             # removed, just won't unload until next manual restart.
-            _record_step(result, "restart", False, str(exc))
-            result["error"] = f"plugin removed but restart failed: {exc}"
+            _record_step(result, "restart", False, redact_secrets(str(exc)))
+            result["error"] = f"plugin removed but restart failed: {redact_secrets(str(exc))}"
             result["ok"] = True  # uninstall succeeded even if restart didn't
             return result
 
@@ -1265,7 +1266,7 @@ class JellyfinServer(EmbyishHealthClient):
         except Exception as exc:
             return {
                 "ok": False,
-                "error": f"Could not read /System/Configuration: {exc}",
+                "error": f"Could not read /System/Configuration: {redact_secrets(str(exc))}",
                 "before": None,
                 "after": None,
             }
@@ -1305,7 +1306,7 @@ class JellyfinServer(EmbyishHealthClient):
             update = self._request("POST", "/System/Configuration", json_body=mutated_config)
             update.raise_for_status()
         except Exception as exc:
-            return {"ok": False, "error": str(exc), "before": before_tp, "after": after_tp}
+            return {"ok": False, "error": redact_secrets(str(exc)), "before": before_tp, "after": after_tp}
         return {"ok": True, "error": "", "before": before_tp, "after": after_tp}
 
     def _check_trickplay_options(self) -> dict[str, Any]:
@@ -2156,7 +2157,7 @@ class JellyfinServer(EmbyishHealthClient):
                 try:
                     install_outcome = self.install_plugin()
                 except Exception as exc:
-                    _record("install_plugin", False, str(exc))
+                    _record("install_plugin", False, redact_secrets(str(exc)))
                     return result
                 if install_outcome.get("ok"):
                     _record(

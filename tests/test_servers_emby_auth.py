@@ -277,3 +277,26 @@ class TestAuthenticateEmbyWithPassword:
         )
         assert not result.ok
         assert "username" in result.message.lower()
+
+
+@pytest.mark.parametrize(
+    ("answer", "failure"),
+    [
+        (None, requests.ConnectionError("refused")),
+        (None, requests.Timeout()),
+        (None, requests.TooManyRedirects("http://bob:hunter2@emby:8096/Users")),
+        (MagicMock(status_code=500, text="error at http://bob:hunter2@emby:8096/Users"), None),
+    ],
+    ids=["unreachable", "timeout", "other-request-error", "http-error"],
+)
+def test_a_failed_sign_in_masks_a_password_in_the_server_url(answer, failure):
+    with patch(
+        "media_preview_generator.servers._mediabrowser_auth.requests.post", return_value=answer, side_effect=failure
+    ):
+        result = authenticate_emby_with_password(
+            base_url="http://bob:hunter2@emby:8096", username="admin", password="pw"
+        )
+
+    assert result.ok is False
+    assert "bob:" in result.message
+    assert "hunter2" not in result.message
