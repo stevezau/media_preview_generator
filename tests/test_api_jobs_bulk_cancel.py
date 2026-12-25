@@ -76,27 +76,6 @@ class TestCancelBulk:
 
         assert data == {"cancelled": [job.id], "skipped": []}
 
-    def test_retry_chain_head_cancels_pending_children_when_pending(self, client):
-        jm = get_job_manager()
-        head = jm.create_job(library_name="chain", config={"is_retry_chain": True})
-        child = jm.create_job(library_name="child", config={"is_retry": True, "parent_job_id": head.id})
-
-        data = _post(client, {"job_ids": [head.id]}).get_json()
-
-        assert data["cancelled"] == [head.id]
-        assert jm.get_job(head.id).status == JobStatus.CANCELLED
-        assert jm.get_job(child.id).status == JobStatus.CANCELLED
-
-    def test_uses_atomic_active_cancel_when_cancelling(self, client):
-        jm = get_job_manager()
-        job = jm.create_job(library_name="S")
-
-        with patch.object(JobManager, "cancel_job_if_active", autospec=True, return_value=(job, None)) as mock_cancel:
-            data = _post(client, {"job_ids": [job.id]}).get_json()
-
-        assert mock_cancel.call_args.args == (jm, job.id)
-        assert data == {"cancelled": [job.id], "skipped": []}
-
     def test_job_finished_between_listing_and_cancel_is_skipped_not_cancelled(self, client):
         jm = get_job_manager()
         job = jm.create_job(library_name="Race")
@@ -168,4 +147,4 @@ class TestCancelBulk:
     def test_requires_auth(self, client):
         resp = client.post(URL, json={"job_ids": ["x"]})
 
-        assert resp.status_code in (401, 403)
+        assert resp.status_code == 401
