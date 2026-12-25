@@ -63,6 +63,15 @@ def _docker_exec(*args: str) -> subprocess.CompletedProcess:
     )
 
 
+def _remove_copied_previews() -> None:
+    """Delete every preview BIF in the live Plex's bundle folders, so none left by an earlier run can be served.
+
+    Only the ``.bif`` files: Plex keeps its own images in the same bundles.
+    """
+    proc = _docker_exec("find", f"{PLEX_IN_CONTAINER_CONFIG}/Media/localhost", "-name", "index-sd.bif", "-delete")
+    assert proc.returncode == 0, proc.stderr
+
+
 def _bundle_subpath_from_test_path(test_bif_path: Path, plex_config_root: str) -> str:
     """Extract ``Media/localhost/<h0>/<...>.bundle`` from the test's BIF path.
 
@@ -78,6 +87,21 @@ def _bundle_subpath_from_test_path(test_bif_path: Path, plex_config_root: str) -
     return str(rel.parent.parent.parent)  # Media/localhost/<h0>/<h[1:]>.bundle
 
 
+@pytest.fixture
+def plex_without_copied_previews():
+    """Skip without the Plex container; otherwise start and end with no preview BIF inside it."""
+    try:
+        # inspect, unlike `ps -f name=`, fails for a missing container and isn't fooled by previews-test-plex-proxy.
+        subprocess.run(["docker", "container", "inspect", PLEX_CONTAINER], check=True, capture_output=True)
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        skip_or_fail(f"docker / {PLEX_CONTAINER} not available")
+    mkdir = _docker_exec("mkdir", "-p", f"{PLEX_IN_CONTAINER_CONFIG}/Media/localhost")
+    assert mkdir.returncode == 0, mkdir.stderr
+    _remove_copied_previews()
+    yield
+    _remove_copied_previews()
+
+
 @pytest.mark.integration
 @pytest.mark.real_plex_server
 @pytest.mark.slow
@@ -90,13 +114,8 @@ class TestPlexServesPublishedBif:
         plex_legacy_config,
         plex_credentials,
         media_root,
+        plex_without_copied_previews,
     ):
-        # Skip if docker isn't reachable from this runner.
-        try:
-            subprocess.run(["docker", "ps", "-q", "-f", f"name={PLEX_CONTAINER}"], check=True, capture_output=True)
-        except (subprocess.CalledProcessError, FileNotFoundError):
-            skip_or_fail(f"docker / {PLEX_CONTAINER} not available")
-
         canonical = str(movie_path(media_root))
 
         # ----- 1. Publish to test plex_config_folder -----
