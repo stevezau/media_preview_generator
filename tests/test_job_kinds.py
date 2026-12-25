@@ -20,9 +20,9 @@ def test_every_kind_has_a_label():
 
 
 def test_the_dashboard_shows_the_same_labels():
-    [table] = re.findall(r"^const JOB_KIND_LABELS = \{(.*?)^\};", APP_JS, re.MULTILINE | re.DOTALL)
+    [table] = re.findall(r"^const JOB_KINDS = \{(.*?)^\};", APP_JS, re.MULTILINE | re.DOTALL)
 
-    labels = {_js_kind(name): label for name, label in re.findall(r"\[(JOB_KIND_\w+)\]: '([^']+)'", table)}
+    labels = {_js_kind(name): label for name, label in re.findall(r"\[(JOB_KIND_\w+)\]: \{\s*label: '([^']+)'", table)}
 
     assert labels == job_kinds.JOB_KIND_LABELS
 
