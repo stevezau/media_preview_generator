@@ -94,6 +94,19 @@ def test_failed_queue_read_releases_refresh_for_retry(held_queue) -> None:
     expect(page.locator("#job-row-recovered")).to_be_visible()
 
 
+def test_failed_refresh_after_a_good_read_keeps_the_rows_on_screen(held_queue) -> None:
+    page, held = held_queue
+    _answer(held[0], "already-shown")
+    expect(page.locator("#job-row-already-shown")).to_be_visible()
+    _emit(page, "connect", {})
+    wait_until(page, lambda: len(held) >= 2)
+    # The row is on screen before the page has seen the failure, so wait for the page to report it.
+    with page.expect_console_message(lambda message: "Failed to load jobs" in message.text):
+        _fulfill_json(held[1], {"error": "Temporarily unavailable"}, status=503)
+    expect(page.locator("#job-row-already-shown")).to_be_visible()
+    expect(page.locator("#jobQueue")).not_to_contain_text("Couldn't load the job queue")
+
+
 def test_old_response_does_not_release_a_newer_read_still_in_flight(held_queue) -> None:
     page, held = held_queue
     page.locator("#jobStatusFilter").select_option("failed")
