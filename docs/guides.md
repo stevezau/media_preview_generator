@@ -478,7 +478,8 @@ server, the loudness measurements Plex reports for its audio tracks, and whether
 
 - **Use this app's markers for this file** sends this app's Intro & Credits markers to every server, replacing the ones a server
   detected itself even when it is set to keep its own. The file is read again as a job. The entry then reads **Keep the
-  server's markers for this file**, which goes back to each server's setting.
+  server's markers for this file**, which goes back to each server's setting. Neither switch removes markers this app
+  already wrote: they stay until the server detects its own again, or a job replaces them.
 - **Remove Plex's markers** (one entry per Plex server showing markers it made itself, named after the server)
   deletes those markers from Plex's database and reads the file again. Markers this app sent stay. It needs Plex database writes confirmed on **Servers** and
   a Plex database node on version 1.2.3 or newer when Plex runs on another machine. Plex may detect its own again the next
