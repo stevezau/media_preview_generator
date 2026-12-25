@@ -7,99 +7,33 @@ to it. Orchestrator, worker and publisher are covered by their own journeys.
 
 from __future__ import annotations
 
-import json
 from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web.app import create_app
-from media_preview_generator.web.settings_manager import reset_settings_manager
-
 pytestmark = pytest.mark.journey
 
 
-@pytest.fixture(autouse=True)
-def _reset_singletons(tmp_path):
-    """Each journey test gets a fresh app singleton with config_dir under tmp_path."""
-    reset_settings_manager()
-    import media_preview_generator.web.jobs as jobs_mod
-    import media_preview_generator.web.webhooks as wh_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    import media_preview_generator.web.scheduler as sched_mod
-
-    with sched_mod._schedule_lock:
-        sched_mod._schedule_manager = None
-    # Webhook dedup + pending-timer state lives at module scope.
-    # Without clearing, dedup hits from previous tests cause spurious
-    # "duplicate ignored" responses in the next test.
-    wh_mod._recent_dispatches.clear()
-    wh_mod._pending_batches.clear()
-    for t in list(wh_mod._pending_timers.values()):
-        try:
-            t.cancel()
-        except Exception:
-            pass
-    wh_mod._pending_timers.clear()
-    yield
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-            sched_mod._schedule_manager = None
-    wh_mod._recent_dispatches.clear()
-    wh_mod._pending_batches.clear()
-    for t in list(wh_mod._pending_timers.values()):
-        try:
-            t.cancel()
-        except Exception:
-            pass
-    wh_mod._pending_timers.clear()
-
-
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    # Pre-seed settings: setup complete, webhooks enabled, debounce 0s so
-    # the timer fires immediately when start() is called.
-    settings_path = config_dir / "settings.json"
-    settings_path.write_text(
-        json.dumps(
-            {
-                "setup_complete": True,
-                "webhook_enabled": True,
-                "webhook_delay": 0,
-                "media_servers": [
-                    {
-                        "id": "plex-1",
-                        "type": "plex",
-                        "name": "Plex",
-                        "enabled": True,
-                        "url": "http://plex:32400",
-                        "auth": {"token": "tok"},
-                        "libraries": [{"id": "1", "name": "TV", "enabled": True}],
-                    },
-                ],
-            }
-        )
+def app(make_journey_app):
+    return make_journey_app(
+        {
+            "setup_complete": True,
+            "webhook_enabled": True,
+            "webhook_delay": 0,
+            "media_servers": [
+                {
+                    "id": "plex-1",
+                    "type": "plex",
+                    "name": "Plex",
+                    "enabled": True,
+                    "url": "http://plex:32400",
+                    "auth": {"token": "tok"},
+                    "libraries": [{"id": "1", "name": "TV", "enabled": True}],
+                },
+            ],
+        }
     )
-    auth_path = config_dir / "auth.json"
-    auth_path.write_text(json.dumps({"token": "test-token-12345678"}))
-    # CONFIG_DIR is pointed at this folder only once its settings.json exists: a thread still finishing the
-    # previous test can create the settings singleton at any moment, and one created for an empty folder
-    # would be kept by create_app (same config dir) with none of these settings.
-    monkeypatch.setenv("CONFIG_DIR", str(config_dir))
-    reset_settings_manager()
-    app = create_app(config_dir=str(config_dir))
-    return app
 
 
 @pytest.fixture()

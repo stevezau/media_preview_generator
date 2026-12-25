@@ -20,7 +20,6 @@ Three cases pinned:
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 from datetime import UTC
@@ -28,129 +27,41 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web.app import create_app
-from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
-
 pytestmark = pytest.mark.journey
 
 
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    reset_settings_manager()
-    import media_preview_generator.web.jobs as jobs_mod
-    import media_preview_generator.web.scheduler as sched_mod
-    import media_preview_generator.web.webhooks as wh_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        sched_mod._schedule_manager = None
-    wh_mod._recent_dispatches.clear()
-    wh_mod._pending_batches.clear()
-    for t in list(wh_mod._pending_timers.values()):
-        try:
-            t.cancel()
-        except Exception:
-            pass
-    wh_mod._pending_timers.clear()
-    yield
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-            sched_mod._schedule_manager = None
-    wh_mod._recent_dispatches.clear()
-    wh_mod._pending_batches.clear()
-    for t in list(wh_mod._pending_timers.values()):
-        try:
-            t.cancel()
-        except Exception:
-            pass
-    wh_mod._pending_timers.clear()
-    # Belt and braces: the next test's autouse setup resets this too, and its fixture writes settings.json before
-    # pointing CONFIG_DIR at it.
-    reset_settings_manager()
-
-
-def _settings_with_debounce(config_dir, debounce_seconds: int, plex_cfg_path: str) -> None:
-    settings_path = config_dir / "settings.json"
-    settings_path.write_text(
-        json.dumps(
+def _settings_with_debounce(debounce_seconds: int, plex_config_folder: str) -> dict:
+    return {
+        "setup_complete": True,
+        "webhook_enabled": True,
+        "webhook_delay": debounce_seconds,
+        "webhook_retry_count": 3,
+        "webhook_retry_delay": 30,
+        "media_servers": [
             {
-                "setup_complete": True,
-                "webhook_enabled": True,
-                "webhook_delay": debounce_seconds,
-                "webhook_retry_count": 3,
-                "webhook_retry_delay": 30,
-                "media_servers": [
-                    {
-                        "id": "plex-1",
-                        "type": "plex",
-                        "name": "Plex Main",
-                        "enabled": True,
-                        "url": "http://plex:32400",
-                        "auth": {"token": "tok"},
-                        "libraries": [{"id": "1", "name": "TV", "enabled": True}],
-                        "output": {"adapter": "plex_bundle", "plex_config_folder": plex_cfg_path},
-                    }
-                ],
+                "id": "plex-1",
+                "type": "plex",
+                "name": "Plex Main",
+                "enabled": True,
+                "url": "http://plex:32400",
+                "auth": {"token": "tok"},
+                "libraries": [{"id": "1", "name": "TV", "enabled": True}],
+                "output": {"adapter": "plex_bundle", "plex_config_folder": plex_config_folder},
             }
-        )
-    )
-    auth_path = config_dir / "auth.json"
-    auth_path.write_text(json.dumps({"token": "test-token-12345678"}))
-
-
-def _make_plex_cfg(tmp_path) -> str:
-    """Create a plex_config_folder layout that passes _validate_plex_config.
-
-    Without a real plex_config_folder + Media/ subdir, load_config raises
-    ConfigValidationError("PLEX_CONFIG_FOLDER is required") and the journey's
-    _start_job_async bails before invoking run_processing. The dev .env masks
-    this locally; CI has no .env and trips on every push.
-    """
-    plex_cfg = tmp_path / "plex_cfg"
-    (plex_cfg / "Media" / "localhost").mkdir(parents=True, exist_ok=True)
-    return str(plex_cfg)
+        ],
+    }
 
 
 @pytest.fixture()
-def app_immediate(tmp_path, monkeypatch):
+def app_immediate(make_journey_app, plex_config_folder):
     """App with debounce = 0s — Timer fires immediately."""
-    return _app_with_debounce(tmp_path, monkeypatch, 0)
+    return make_journey_app(_settings_with_debounce(0, plex_config_folder))
 
 
 @pytest.fixture()
-def app_debounced(tmp_path, monkeypatch):
+def app_debounced(make_journey_app, plex_config_folder):
     """App with debounce = 60s — used to verify fire-now actually skips the wait."""
-    return _app_with_debounce(tmp_path, monkeypatch, 60)
-
-
-def _app_with_debounce(tmp_path, monkeypatch, debounce_seconds: int):
-    """An app on its own config dir, written BEFORE ``CONFIG_DIR`` points at it.
-
-    A thread still finishing the previous test can call ``get_settings_manager()`` at any moment. If it does so while
-    ``CONFIG_DIR`` already names this test's folder but its settings.json isn't written yet, the singleton it creates
-    holds no settings, and ``create_app`` keeps it (same config dir), so the webhook reads the 60 s default instead of
-    this test's delay and the job fires long after the test has given up. Writing the file first makes any such
-    manager load the right values.
-    """
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    _settings_with_debounce(config_dir, debounce_seconds, _make_plex_cfg(tmp_path))
-    monkeypatch.setenv("CONFIG_DIR", str(config_dir))
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    reset_settings_manager()
-    app = create_app(config_dir=str(config_dir))
-    assert get_settings_manager().get("webhook_delay") == debounce_seconds, (
-        "the app is holding a settings manager built before this fixture wrote settings.json"
-    )
-    return app
+    return make_journey_app(_settings_with_debounce(60, plex_config_folder))
 
 
 # A webhook's job runs on a Timer thread one second after the POST (webhooks.py clamps the delay to at least 1 s), so

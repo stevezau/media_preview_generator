@@ -22,40 +22,27 @@ Matrix:
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web.app import create_app
-from media_preview_generator.web.settings_manager import reset_settings_manager
-
 pytestmark = pytest.mark.journey
 
 
 @pytest.fixture(autouse=True)
-def _reset_singletons():
-    """Each test starts with fresh settings + job + scheduler + gate singletons.
+def _job_gate_and_job_threads():
+    """Give each test a job gate with no per-kind limit, and wait out the ``run_job`` threads it spawned.
 
-    Teardown also drains any daemon ``run_job`` threads this test spawned so
-    a surviving thread from test N doesn't mutate the freshly-built manager
-    in test N+1. Threads here are always waiting on either the blocker's
-    Event or the gate's Condition — both wake within 1s of release.
+    A surviving thread from one test must not mutate the next test's managers. Threads here only ever wait on the
+    blocker's Event or the gate's Condition, and both wake within 1s of release.
     """
     import threading as _threading
 
-    reset_settings_manager()
     import media_preview_generator.web.job_gate as gate_mod
-    import media_preview_generator.web.jobs as jobs_mod
     import media_preview_generator.web.routes.job_runner as jr_mod
-    import media_preview_generator.web.scheduler as sched_mod
 
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        sched_mod._schedule_manager = None
     gate_mod.reset_job_gate()
     # Kind-aware admission has separate real-runner and contention coverage.
     gate_mod._gate = gate_mod.JobGate(kind_capacity_provider=None)
@@ -98,7 +85,7 @@ def _reset_singletons():
     # and triggered the inflight-discard, it's likely just the
     # loguru handler tear-down (~100ms per thread). Without this
     # explicit join, a straggler that re-enters get_settings_manager()
-    # after our reset_settings_manager() would pollute the next test.
+    # after conftest reset the settings manager would pollute the next test.
     stragglers = _leftover_threads()
     if stragglers:
         for t in stragglers:
@@ -120,57 +107,32 @@ def _reset_singletons():
     with jr_mod._inflight_lock:
         jr_mod._inflight_jobs.clear()
 
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        if jobs_mod._job_manager is not None:
-            jobs_mod._job_manager.close()
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-            sched_mod._schedule_manager = None
     gate_mod.reset_job_gate()
 
 
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    (config_dir / "settings.json").write_text(
-        json.dumps(
-            {
-                "setup_complete": True,
-                "webhook_enabled": True,
-                "media_servers": [
-                    {
-                        "id": "plex-1",
-                        "type": "plex",
-                        "name": "Plex Main",
-                        "enabled": True,
-                        "url": "http://plex:32400",
-                        "auth": {"token": "tok"},
-                        "libraries": [{"id": "1", "name": "Movies", "enabled": True}],
-                        "output": {
-                            "adapter": "plex_bundle",
-                            "plex_config_folder": str(tmp_path / "plex_cfg"),
-                        },
-                    }
-                ],
-            }
-        )
+def app(make_journey_app, plex_config_folder):
+    return make_journey_app(
+        {
+            "setup_complete": True,
+            "webhook_enabled": True,
+            "media_servers": [
+                {
+                    "id": "plex-1",
+                    "type": "plex",
+                    "name": "Plex Main",
+                    "enabled": True,
+                    "url": "http://plex:32400",
+                    "auth": {"token": "tok"},
+                    "libraries": [{"id": "1", "name": "Movies", "enabled": True}],
+                    "output": {
+                        "adapter": "plex_bundle",
+                        "plex_config_folder": plex_config_folder,
+                    },
+                }
+            ],
+        }
     )
-    (config_dir / "auth.json").write_text(json.dumps({"token": "test-token-12345678"}))
-    (tmp_path / "plex_cfg" / "Media" / "localhost").mkdir(parents=True, exist_ok=True)
-    # CONFIG_DIR is pointed at this folder only once its settings.json exists: a thread still finishing the
-    # previous test can create the settings singleton at any moment, and one created for an empty folder
-    # would be kept by create_app (same config dir) with none of these settings.
-    monkeypatch.setenv("CONFIG_DIR", str(config_dir))
-    reset_settings_manager()
-    return create_app(config_dir=str(config_dir))
 
 
 def _wait_for(predicate, timeout=3.0, interval=0.02):

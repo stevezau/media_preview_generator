@@ -11,7 +11,6 @@ creation. Only the preview work (``run_processing``) and the Intro & Credits and
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
@@ -19,7 +18,6 @@ import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS
 from media_preview_generator.markers.job_runner import WEBHOOK_FILES
-from media_preview_generator.web.settings_manager import reset_settings_manager
 
 pytestmark = pytest.mark.journey
 
@@ -50,40 +48,14 @@ def _server(sid, stype, *, previews=True, markers=True, loudness=False):
     return entry
 
 
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    import media_preview_generator.web.jobs as jobs_mod
-    import media_preview_generator.web.webhooks as wh_mod
-
-    def reset():
-        reset_settings_manager()
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
-        wh_mod._recent_dispatches.clear()
-        wh_mod._pending_batches.clear()
-        wh_mod._pending_timers.clear()
-
-    reset()
-    yield
-    reset()
-
-
 @pytest.fixture()
-def make_app(tmp_path, monkeypatch):
+def make_app(make_journey_app, tmp_path):
     def build(servers):
-        from media_preview_generator.web.app import create_app
-
-        config_dir = tmp_path / "config"
-        config_dir.mkdir()
-        (config_dir / "settings.json").write_text(
-            json.dumps({"setup_complete": True, "webhook_enabled": True, "webhook_delay": 60, "media_servers": servers})
+        flask_app = make_journey_app(
+            {"setup_complete": True, "webhook_enabled": True, "webhook_delay": 60, "media_servers": servers},
+            token=TOKEN,
         )
-        (config_dir / "auth.json").write_text(json.dumps({"token": TOKEN}))
-        monkeypatch.setenv("WEB_AUTH_TOKEN", TOKEN)
-        monkeypatch.setenv("CONFIG_DIR", str(config_dir))
-        reset_settings_manager()
-        flask_app = create_app(config_dir=str(config_dir))
-        flask_app.config_dir = str(config_dir)
+        flask_app.config_dir = str(tmp_path / "config")
         return flask_app
 
     return build

@@ -19,7 +19,6 @@ from . import test_journey_webhook_delay as delay_tests
 
 pytestmark = pytest.mark.journey
 app = delay_tests.app
-_reset_singletons = delay_tests._reset_singletons
 delay_flow = delay_tests.delay_flow
 _HEADERS = {"X-Auth-Token": "test-token-12345678"}
 _PATH = "/data/movie.mkv"

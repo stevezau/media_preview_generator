@@ -27,17 +27,14 @@ dispatcher → ``process_canonical_path`` regression for months.
 
 from __future__ import annotations
 
-import json
 from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.web.app import create_app
 from media_preview_generator.web.jobs import JobManager, JobStatus, get_job_manager
 from media_preview_generator.web.routes.job_runner import _start_job_async
-from media_preview_generator.web.settings_manager import reset_settings_manager
 
 pytestmark = pytest.mark.journey
 
@@ -92,101 +89,50 @@ def _instant_retry_countdown(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _reset_singletons():
-    """Each test starts with a fresh settings + job + scheduler singleton."""
-    reset_settings_manager()
-    import media_preview_generator.web.job_gate as gate_mod
-    import media_preview_generator.web.jobs as jobs_mod
-    import media_preview_generator.web.scheduler as sched_mod
-    import media_preview_generator.web.webhooks as wh_mod
+def _reset_job_gate():
+    from media_preview_generator.web import job_gate
 
-    gate_mod.reset_job_gate()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        sched_mod._schedule_manager = None
-    wh_mod._recent_dispatches.clear()
-    wh_mod._pending_batches.clear()
-    for t in list(wh_mod._pending_timers.values()):
-        try:
-            t.cancel()
-        except Exception:
-            pass
-    wh_mod._pending_timers.clear()
+    job_gate.reset_job_gate()
     yield
-    gate_mod.reset_job_gate()
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-            sched_mod._schedule_manager = None
-    wh_mod._recent_dispatches.clear()
-    wh_mod._pending_batches.clear()
-    for t in list(wh_mod._pending_timers.values()):
-        try:
-            t.cancel()
-        except Exception:
-            pass
-    wh_mod._pending_timers.clear()
+    job_gate.reset_job_gate()
 
 
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
+def app(make_journey_app, plex_config_folder, monkeypatch):
     # The synchronous thread shim nests retries before their parent releases its slot.
     # These tests cover retry results; real worker admission has separate threaded coverage.
     monkeypatch.setattr("media_preview_generator.jobs.group_runtime.admission_capacity", lambda kind: None)
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    settings_path = config_dir / "settings.json"
-    settings_path.write_text(
-        json.dumps(
-            {
-                "setup_complete": True,
-                "webhook_enabled": True,
-                "webhook_delay": 0,
-                "webhook_retry_count": 3,
-                "webhook_retry_delay": 30,
-                "media_servers": [
-                    {
-                        "id": "plex-1",
-                        "type": "plex",
-                        "name": "Plex Main",
-                        "enabled": True,
-                        "url": "http://plex:32400",
-                        "auth": {"token": "tok"},
-                        "libraries": [{"id": "1", "name": "Movies", "enabled": True}],
-                        "output": {"adapter": "plex_bundle", "plex_config_folder": str(tmp_path / "plex_cfg")},
-                    },
-                    {
-                        "id": "emby-1",
-                        "type": "emby",
-                        "name": "Emby Spare",
-                        "enabled": True,
-                        "url": "http://emby:8096",
-                        "auth": {"method": "api_key", "api_key": "k"},
-                        "libraries": [{"id": "2", "name": "Movies", "enabled": True}],
-                        "output": {"adapter": "emby_sidecar"},
-                    },
-                ],
-            }
-        )
+    return make_journey_app(
+        {
+            "setup_complete": True,
+            "webhook_enabled": True,
+            "webhook_delay": 0,
+            "webhook_retry_count": 3,
+            "webhook_retry_delay": 30,
+            "media_servers": [
+                {
+                    "id": "plex-1",
+                    "type": "plex",
+                    "name": "Plex Main",
+                    "enabled": True,
+                    "url": "http://plex:32400",
+                    "auth": {"token": "tok"},
+                    "libraries": [{"id": "1", "name": "Movies", "enabled": True}],
+                    "output": {"adapter": "plex_bundle", "plex_config_folder": plex_config_folder},
+                },
+                {
+                    "id": "emby-1",
+                    "type": "emby",
+                    "name": "Emby Spare",
+                    "enabled": True,
+                    "url": "http://emby:8096",
+                    "auth": {"method": "api_key", "api_key": "k"},
+                    "libraries": [{"id": "2", "name": "Movies", "enabled": True}],
+                    "output": {"adapter": "emby_sidecar"},
+                },
+            ],
+        }
     )
-    auth_path = config_dir / "auth.json"
-    auth_path.write_text(json.dumps({"token": "test-token-12345678"}))
-    # Make plex_config_folder pass _validate_plex_config — needs Media/localhost.
-    (tmp_path / "plex_cfg" / "Media" / "localhost").mkdir(parents=True, exist_ok=True)
-    # CONFIG_DIR is pointed at this folder only once its settings.json exists: a thread still finishing the
-    # previous test can create the settings singleton at any moment, and one created for an empty folder
-    # would be kept by create_app (same config dir) with none of these settings.
-    monkeypatch.setenv("CONFIG_DIR", str(config_dir))
-    reset_settings_manager()
-    return create_app(config_dir=str(config_dir))
 
 
 # ---------------------------------------------------------------------------

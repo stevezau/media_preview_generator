@@ -19,7 +19,6 @@ from . import test_journey_start_job_async_branches as runner_fixtures
 
 pytestmark = pytest.mark.journey
 app = runner_fixtures.app
-_reset_singletons = runner_fixtures._reset_singletons
 
 _HEADERS = {"X-Auth-Token": "test-token-12345678"}
 _SOURCES = ("radarr", "sonarr", "sportarr", "custom", "plex")
