@@ -298,9 +298,9 @@
         const selection = focused && focused.type === 'text' ? [focused.selectionStart, focused.selectionEnd] : null;
         // Row labels update while typing; retain the editor node, focus and text selection.
         if (editor && container.contains(editor)) container.after(editor);
-        if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(container);
+        _disposeBootstrapTooltips(container);
         container.innerHTML = markup;
-        window._initBootstrapTooltips?.(container);
+        window._initBootstrapTooltips(container);
         container.querySelectorAll('[data-edit]').forEach(button => button.addEventListener('click', () => edit(button.dataset.edit)));
         container.querySelectorAll('[data-enable]').forEach(input => input.addEventListener('change', () => {
             ensureDraft(); dirty = true; draft.find(group => group.id === input.dataset.enable).enabled = input.checked; renderSettings();
@@ -537,10 +537,10 @@
 
     function replaceDashboardHeader(entry, markup) {
         if (entry.header._markup === markup) return;
-        if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(entry.header);
+        _disposeBootstrapTooltips(entry.header);
         entry.header.innerHTML = markup;
         entry.header._markup = markup;
-        window._initBootstrapTooltips?.(entry.header);
+        window._initBootstrapTooltips(entry.header);
     }
 
     function renderGroupVisibility() {
@@ -620,10 +620,10 @@
         }).join('');
         if (section) section.hidden = !snapshot.groups.length;
         if (mount._markup === markup) return;
-        if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(mount);
+        _disposeBootstrapTooltips(mount);
         mount._markup = markup;
         mount.innerHTML = markup;
-        window._initBootstrapTooltips?.(mount);
+        window._initBootstrapTooltips(mount);
     }
 
     async function postScale(path, changes) {
@@ -636,7 +636,7 @@
             message(data.warning || '', !!data.warning);
         } catch (error) {
             message(error.message, true);
-            if (typeof showToast === 'function') showFailure('save worker groups', error);
+            showFailure('save worker groups', error);
             await load(true);
         } finally {
             saving = false;
@@ -696,10 +696,10 @@
         if (node._markup === markup) return;
         const focused = node.contains(document.activeElement) ? document.activeElement : null;
         const focusKey = focused?.dataset?.memberScale;
-        if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(node);
+        _disposeBootstrapTooltips(node);
         node.innerHTML = markup;
         node._markup = markup;
-        window._initBootstrapTooltips?.(node);
+        window._initBootstrapTooltips(node);
         // A stepper press re-renders its own button; keep keyboard focus on the same control.
         if (focusKey) node.querySelector(`[data-member-scale="${focusKey}"]:not(:disabled)`)?.focus({ preventScroll: true });
     }
@@ -781,7 +781,7 @@
         for (const [key, entry] of dashboardMembers) {
             if (presentMembers.has(key)) continue;
             if (!entry.host.childElementCount) {
-                if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(entry.block);
+                _disposeBootstrapTooltips(entry.block);
                 entry.block.remove(); dashboardMembers.delete(key);
             } else {
                 entry.block.classList.add('gone');
@@ -792,7 +792,7 @@
             if (present.has(id)) continue;
             const hasWorkers = [...dashboardMembers.values()].some(member => member.groupKey === id && member.host.childElementCount);
             if (!hasWorkers) {
-                if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(entry.header);
+                _disposeBootstrapTooltips(entry.header);
                 for (const [key, member] of dashboardMembers) if (member.groupKey === id) dashboardMembers.delete(key);
                 entry.section.remove(); dashboardGroups.delete(id);
             } else {
@@ -827,7 +827,7 @@
             <div class="apply-bar" id="workerGroupApplyRow" hidden><button type="button" class="btn btn-primary btn-sm" id="workerGroupApply">Apply group changes</button><button type="button" class="btn btn-outline-secondary btn-sm" id="workerGroupCancel">Discard changes</button><span class="apply-note"><span class="dot"></span> Unsaved group changes</span></div>
             <div id="workerGroupMessage" role="status" aria-live="polite"></div>
             <div class="hint-line"><i class="bi bi-info-circle" aria-hidden="true"></i><span>Current files finish when a group closes or is reduced.<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How group changes apply" data-explain-title="How group changes apply" data-explain-html="GPU jobs may still use CPU stages or fallback. Chapter thumbnails are part of Previews. Devices shared by several groups add their worker counts. The weekly peak is limited to 64 CPU and 64 GPU workers." aria-label="About this note"><i class="bi bi-info-circle"></i></button></span></div>`;
-            window._initBootstrapTooltips?.(mount);
+            window._initBootstrapTooltips(mount);
         }
         const capacity = snapshot.capacity || {};
         // Members on nodes are counted apart from this app's own hardware, and only named when there are any.
@@ -1084,9 +1084,9 @@
         const group = draft?.find(item => item.id === editing);
         container.hidden = !group;
         if (!group) return;
-        if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(container);
+        _disposeBootstrapTooltips(container);
         container.innerHTML = editorMarkupSettings(group);
-        window._initBootstrapTooltips?.(container);
+        window._initBootstrapTooltips(container);
         paintEditorPreview();
         const changed = () => {
             dirty = true;
