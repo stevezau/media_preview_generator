@@ -67,7 +67,7 @@ class PlexProcessor(_MediaServerProcessor):
         for section in sections:
             section_id = str(getattr(section, "key", "") or "")
             if wanted_ids is not None and section_id not in wanted_ids:
-                return False
+                continue
             metadata_type = getattr(section, "METADATA_TYPE", "")
             if metadata_type not in PLEX_VIDEO_TYPE_IDS:
                 continue

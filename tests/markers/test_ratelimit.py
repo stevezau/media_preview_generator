@@ -303,6 +303,27 @@ class TestUsageReset:
         day["v"] = "2026-09-14"
         assert lim.exhausted() is False
 
+    def test_mark_exhausted_with_a_wait_ends_the_budget_then(self):
+        c, wall = FakeClock(), {"t": WALL}
+        lim = _trusting(c, wall)
+        lim.mark_exhausted(retry_after_s=1800)
+        assert lim.resets_at() == datetime.fromtimestamp(WALL + 1800, UTC)
+        wall["t"] += 1801
+        assert lim.exhausted() is False
+
+    @pytest.mark.parametrize("wait", [0, -5, None])
+    def test_mark_exhausted_ignores_a_wait_that_is_not_positive(self, wait):
+        c, wall = FakeClock(), {"t": WALL}
+        lim = _trusting(c, wall)
+        lim.mark_exhausted(retry_after_s=wait)
+        assert lim.exhausted() is True and lim.resets_at() is None
+
+    def test_an_untrusting_limiter_ignores_the_wait(self):
+        c = FakeClock()
+        lim = SourceLimiter("skipdb", min_interval_s=0.0, clock=c.now, sleep=c.sleep, utc_day=lambda: "2026-09-13")
+        lim.mark_exhausted(retry_after_s=60)
+        assert lim.exhausted() is True and lim.resets_at() is None
+
     def test_resets_at_is_none_until_known(self):
         c, wall = FakeClock(), {"t": WALL}
         lim = _trusting(c, wall)

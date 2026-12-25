@@ -335,41 +335,6 @@ class _PlexPref(NamedTuple):
     row: _PrefRow
 
 
-def _part_files(item: Any) -> list[str]:
-    """The file of every part of every version of a plexapi item."""
-    return [
-        str(file)
-        for media in (getattr(item, "media", None) or [])
-        for part in (getattr(media, "parts", None) or [])
-        if (file := getattr(part, "file", None))
-    ]
-
-
-def _leaf_items(item: Any) -> list[Any]:
-    """The playable items under ``item``: a show's or season's episodes, else the item itself.
-
-    A listing that fails is logged and leaves the item itself, which has no files.
-    """
-    from ..plex_client import retry_plex_call
-
-    item_type = (getattr(item, "type", "") or "").lower()
-    if item_type in {"movie", "episode", "track", "clip"}:
-        return [item]
-    try:
-        if hasattr(item, "episodes"):
-            return list(retry_plex_call(item.episodes) or [])
-    except Exception as exc:
-        logger.warning(
-            "Couldn't list the episodes of {!r} (type={}, ratingKey={}) in Plex: {}. Its files are missing from "
-            "this webhook.",
-            getattr(item, "title", "?"),
-            item_type or "?",
-            getattr(item, "ratingKey", "?"),
-            redact_secrets(str(exc)),
-        )
-    return [item]
-
-
 class PlexServer(MediaServer):
     """Wrap a single Plex Media Server in the :class:`MediaServer` interface.
 
