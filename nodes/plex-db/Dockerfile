@@ -48,6 +48,7 @@ LABEL org.opencontainers.image.title="Plex database node" \
 ENV PIP_BREAK_SYSTEM_PACKAGES=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    DOCKER_CONTAINER=true \
     NODE_ROLES=plex_db \
     NODE_IMAGE_ROLES=plex_db \
     CONFIG_DIR=/config \

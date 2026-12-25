@@ -18,6 +18,7 @@ from xml.etree.ElementTree import Element
 
 import pytest
 
+from media_preview_generator import utils
 from media_preview_generator.loudness import plex_db as loudness_db
 from media_preview_generator.loudness.guard import LoudnessPlexDb, RemoteLoudnessDb
 from media_preview_generator.markers.publishers import plex_db, plex_remote
@@ -502,7 +503,18 @@ class TestTheUndoRecordSurvivesAnUpdate:
     @pytest.fixture(autouse=True)
     def no_container_marker(self, tmp_path, monkeypatch):
         """Whatever box the tests run on, no Docker or Podman marker file: the mount table alone decides here."""
-        monkeypatch.setattr(plex_db_role, "_CONTAINER_MARKERS", (str(tmp_path / "no-such-marker"),))
+        monkeypatch.setattr(utils, "_CONTAINER_MARKERS", (str(tmp_path / "no-such-marker"),))
+        monkeypatch.delenv("DOCKER_CONTAINER", raising=False)
+        monkeypatch.delenv("container", raising=False)
+
+    @linux_mount_table
+    def test_a_container_that_only_says_so_in_its_environment_is_refused(self, folder, tmp_path, monkeypatch):
+        """The image's ``DOCKER_CONTAINER=true``, for an engine that leaves no marker file."""
+        monkeypatch.setenv("DOCKER_CONTAINER", "true")
+
+        problem = plex_db_role.undo_record_problem(mountinfo_path=_mountinfo(tmp_path, fs="btrfs"))
+
+        assert "Mount a volume at" in problem
 
     @pytest.mark.parametrize(
         ("root_fs", "marker", "refused"),
@@ -522,7 +534,7 @@ class TestTheUndoRecordSurvivesAnUpdate:
     ):
         if marker:
             (tmp_path / "dockerenv").write_text("")
-            monkeypatch.setattr(plex_db_role, "_CONTAINER_MARKERS", (str(tmp_path / "dockerenv"),))
+            monkeypatch.setattr(utils, "_CONTAINER_MARKERS", (str(tmp_path / "dockerenv"),))
         problem = plex_db_role.undo_record_problem(mountinfo_path=_mountinfo(tmp_path, fs=root_fs))
         assert bool(problem) is refused, problem
         if refused:

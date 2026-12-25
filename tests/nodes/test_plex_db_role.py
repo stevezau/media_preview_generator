@@ -228,6 +228,10 @@ class TestTheGuards:
         with pytest.raises(SystemExit, match="ASCII"):
             node_app(str(tmp_path), key=token)
 
+    def test_the_example_key_from_the_docs_refuses_to_start(self, tmp_path):
+        with pytest.raises(SystemExit, match="example key"):
+            node_app(str(tmp_path), key="change-me-to-a-long-random-string")
+
     def test_a_key_with_a_space_refuses_to_start(self, tmp_path):
         with pytest.raises(SystemExit, match="no spaces"):
             node_app(str(tmp_path), key="two words")

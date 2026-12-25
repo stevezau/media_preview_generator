@@ -238,6 +238,9 @@ ENV PUID=1000 \
     PGID=1000 \
     ATTACHED_DEVICES_PERMS="/dev/dri -type c"
 
+# utils.is_docker_environment reads it where an engine leaves no marker file.
+ENV DOCKER_CONTAINER=true
+
 # Tell s6-overlay to preserve environment variables
 ENV S6_KEEP_ENV=1
 
