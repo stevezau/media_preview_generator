@@ -508,7 +508,7 @@ async function showLogsModal(targetId, { attemptId = null, tab = null, fileView 
     _fileRequestSequence++;
     _filePage = 1;
     _fileProcessedTotal = 0;
-    _fileListTruncated = false;
+    _fileTruncatedOutcomes = [];
     _fileRowsShown = null;
     _syncFilesTabCount();
     document.getElementById('fileResultsBody').innerHTML =
@@ -1285,9 +1285,10 @@ var _fileView = 'results';
 var _fileTotalPages = 1;
 var _fileFilteredCount = 0;
 var _fileTotal = 0;
-// The server caps a job's file list; list_truncated says so and processed_total is how many the job really did.
+// The server caps a job's file list per outcome: truncated_outcomes names the full ones (their later files aren't
+// listed or counted) and processed_total is how many files the job really did.
 var _fileProcessedTotal = 0;
-var _fileListTruncated = false;
+var _fileTruncatedOutcomes = [];
 var _fileSearchDebounce = null;
 // The query the rows on screen answer, so a failed poll keeps them only when it asked the same thing.
 var _fileRowsShown = null;
@@ -1309,6 +1310,14 @@ function _fileOutcomeMeta(key) {
         ? window._statusMeta(key)
         : { label: key, cls: 'bg-secondary' };
     return { label: m.label, badge: m.cls };
+}
+
+// The list is capped under the outcome, or under one of these two groups for files whose chapter thumbnails didn't all
+// work (jobs.py, _file_result_bucket), which no file carries as its outcome.
+var _CHAPTER_BUCKET_LABELS = { chapter_incomplete: 'Chapters incomplete', chapter_skipped: 'Chapters skipped' };
+
+function _truncatedOutcomeLabel(outcome) {
+    return _CHAPTER_BUCKET_LABELS[outcome] || _fileOutcomeMeta(outcome).label;
 }
 
 // Each job kind has its own outcomes; options tagged with another kind are hidden (untagged ones are shared).
@@ -1406,7 +1415,7 @@ function _renderRequestedPaths(data) {
     _fileTotalPages = data ? data.total_pages : Math.max(1, Math.ceil(matches.length / _filePerPage));
     if (data) _filePage = data.page;
     _filePage = Math.min(_filePage, _fileTotalPages);
-    _fileListTruncated = false;
+    _fileTruncatedOutcomes = [];
     _fileProcessedTotal = 0;
     _fileResultsLoaded = true;
     _syncFilesTabCount();
@@ -1488,7 +1497,7 @@ async function refreshFileResults({ poll = false } = {}) {
         _fileFilteredCount = data.filtered_count || 0;
         _fileTotal = data.total || 0;
         _fileProcessedTotal = data.processed_total || 0;
-        _fileListTruncated = !!data.list_truncated;
+        _fileTruncatedOutcomes = data.truncated_outcomes || [];
         _syncFilesTabCount();
 
         renderFileResultsTable(data.files || []);
@@ -1524,7 +1533,7 @@ function renderFileResultsTable(files) {
     var end = start + files.length - 1;
     var label = 'Showing ' + start.toLocaleString() + ' to ' + end.toLocaleString() + ' of ' + _fileFilteredCount.toLocaleString();
     if (_fileFilteredCount !== _fileTotal) label += ' (' + _fileTotal.toLocaleString() + ' in list)';
-    if (_fileListTruncated) label += ' (' + _fileProcessedTotal.toLocaleString() + ' items processed)';
+    if (_fileTruncatedOutcomes.length) label += ' (' + _fileProcessedTotal.toLocaleString() + ' items processed)';
     countEl.textContent = label;
 
     // Intro & Credits pills name each server's status: several servers can end differently for one file.
@@ -1731,9 +1740,9 @@ function renderFilePagination() {
         ? 'Showing ' + start.toLocaleString() + ' to ' + end.toLocaleString() + ' of ' + _fileFilteredCount.toLocaleString()
         : '0 matches';
     if (_fileView === 'requested') base += ' requested paths';
-    if (_fileListTruncated) {
+    if (_fileTruncatedOutcomes.length) {
         base += ' files in list (' + _fileProcessedTotal.toLocaleString()
-             +  ' items processed, list truncated)';
+             +  ' items processed, list truncated for ' + _fileTruncatedOutcomes.map(_truncatedOutcomeLabel).join(', ') + ')';
     }
     info.textContent = base;
 

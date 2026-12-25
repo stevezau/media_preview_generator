@@ -435,6 +435,32 @@ class TestJobModalFilesTabStickiness:
         expect(rows.nth(1).locator("td[data-label=Outcome]")).to_have_text("Chapters updated")
         expect(rows.nth(2).locator("td[data-label=Outcome]")).not_to_have_text("Chapters updated")
 
+    def test_a_truncated_file_list_names_the_outcomes_that_are_full(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        self._stub_modal_endpoints(page)
+        page.route(
+            "**/api/jobs/*/files**",
+            lambda r: _fulfill_json(
+                r,
+                {
+                    "files": [{"file": "/data/Movies/A.mkv", "outcome": "generated", "servers": []}],
+                    "page": 1,
+                    "total_pages": 1,
+                    "filtered_count": 1,
+                    "total": 1,
+                    "processed_total": 9000,
+                    "list_truncated": True,
+                    "truncated_outcomes": ["chapter_skipped", "generated"],
+                },
+            ),
+        )
+        self._open_modal(page, "job-A")
+        page.locator("#filesTab").click()
+
+        expect(page.locator("#filePaginationInfo")).to_contain_text(
+            "9,000 items processed, list truncated for Chapters skipped, Generated"
+        )
+
     def test_reopening_on_files_tab_auto_loads_results(self, dashboard_page: Page) -> None:
         page = dashboard_page
         self._stub_modal_endpoints(page)
