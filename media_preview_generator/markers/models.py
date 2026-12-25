@@ -46,7 +46,8 @@ class Source(str, Enum):
 
 # The crowd databases this app asks.
 ONLINE_SOURCES: frozenset[Source] = frozenset({Source.INTRODB, Source.THEINTRODB, Source.SKIPDB})
-# Markers already on a server: agreement evidence that may shorten a skip, never a sole source.
+# Markers already on a server: agreement evidence that may shorten a skip and add the credits it marks again after a
+# scene, never a type's sole source.
 SERVER_SOURCES: frozenset[Source] = frozenset({Source.SERVER_MARKERS, Source.SERVER_MARKERS_IMPORTED})
 # The evidence detail of a server's own marker made for an earlier file at this path (``Candidate.stale``): how the flag
 # is stored, and what the Inspector shows beside it.

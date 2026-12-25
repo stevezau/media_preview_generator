@@ -2289,7 +2289,7 @@ def _shorten_to_server_markers(decision: TypeDecision, sane: list[Candidate], ct
     episode's credits only online databases timed move from ``TEXT_OVER_ONLINE_MS`` on: their users' release often runs
     a few seconds off this file, where the server read this one (of 28 shows 5 to 10 s apart, the online start cut into
     the last scene in 15 and the server's in 1; of 9 movies, in 1). Our own markers and another cut's never reach here:
-    the pipeline doesn't store them as evidence. Runs last, after the contradiction guard and the overlap checks have
+    the pipeline doesn't store them as evidence. Runs after the contradiction guard and the overlap checks have
     judged the unshortened markers, so it can only shorten a decided marker and never decide an undecided type.
 
     Args:
