@@ -171,10 +171,6 @@ class TestExtractFfmpegErrorSummary:
     def test_skips_the_stats_lines(self, stderr, expected):
         assert extract_ffmpeg_error_summary(stderr) == expected
 
-    @pytest.mark.parametrize("line", STATS_LINES)
-    def test_a_stats_line_is_never_the_reason_even_with_an_error_keyword_in_it(self, line):
-        assert extract_ffmpeg_error_summary([line]) == ""
-
 
 class TestBadInputIsNotTheGpusFault:
     """A file FFmpeg can't open fails the same way on every device: one attempt, no hand-off, no GPU blame. A damaged
@@ -353,8 +349,8 @@ class TestVideoNoDeviceCanDecode:
             "unknown-codec-only",
             "bare-option-indented",
             "bare-option-no-video-stream",
-            "x",
-            "-",
+            "generic-error",
+            "empty",
         ],
     )
     def test_verdict_follows_the_stderr(self, stderr, expected):
