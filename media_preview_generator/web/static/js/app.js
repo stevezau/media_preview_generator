@@ -2970,7 +2970,6 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     //   user watching the row sees a brief phase string flicker by
     //   and assumes "nothing happened" (user-flagged on job
     //   7a9d025b). The green check makes "fast cache hit" obvious.
-    const etaWrap = eta.parentElement;
     const _PHASE_REUSE_RE = /(reusing|reused|already exists|skipped)/i;
     chapterStage.classList.toggle('d-none', !isChapterWork || !chapterProgress);
     if (isChapterWork) {
@@ -2991,8 +2990,8 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
         percent.classList.remove('text-truncate', 'text-success', 'fw-semibold');
         percent.style.flex = '';
         percent.style.minWidth = '';
-        speed.parentElement.style.display = 'none';
-        if (etaWrap) etaWrap.style.display = 'none';
+        speed.parentElement.hidden = true;
+        eta.parentElement.hidden = true;
     } else if (isProcessing && !ffmpegStarted) {
         const phaseRaw = (worker.current_phase || '').trim();
         const isReusePhase = phaseRaw && _PHASE_REUSE_RE.test(phaseRaw);
@@ -3009,8 +3008,8 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
         // consistent across the UI.
         percent.classList.toggle('text-success', !!isReusePhase);
         percent.classList.toggle('fw-semibold', !!isReusePhase);
-        speed.parentElement.style.display = 'none';
-        if (etaWrap) etaWrap.style.display = 'none';
+        speed.parentElement.hidden = true;
+        eta.parentElement.hidden = true;
     } else {
         // An Intro & Credits step names itself beside its own percent: the bar restarts with each step.
         const stepLabel = isProcessing && worker.job_kind === 'intro_credits' ? (worker.current_phase || '').trim() : '';
@@ -3022,8 +3021,8 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
         percent.classList.toggle('text-truncate', stepped);
         percent.style.flex = stepped ? '1 1 auto' : '';
         percent.style.minWidth = stepped ? '0' : '';
-        speed.parentElement.style.display = '';
-        if (etaWrap) etaWrap.style.display = '';
+        speed.parentElement.hidden = false;
+        eta.parentElement.hidden = false;
         if (percent.textContent !== percentText) percent.textContent = percentText;
         // The backend's "0.0x" means not measured yet; showing it reads as a stalled worker.
         const speedKnown = worker.speed && worker.speed !== '0.0x';
