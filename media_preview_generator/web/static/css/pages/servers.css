@@ -40,23 +40,15 @@
 .srv-dot.ok { background: var(--ok); }
 .srv-dot.bad { background: var(--bad); }
 
-.servers-page .pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 100%; padding: 0 10px; border: 0; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--inset); color: var(--muted); white-space: nowrap; }
+.servers-page .pill { max-width: 100%; }
 .servers-page .pill > span { overflow: hidden; text-overflow: ellipsis; }
 /* The connection error carries the host the user needs, so it wraps instead of truncating. */
 .servers-page .pill.bad[id^="server-error-"] { height: auto; min-height: 24px; padding-top: 3px; padding-bottom: 3px; border-radius: 12px; white-space: normal; overflow-wrap: anywhere; align-items: flex-start; }
 .servers-page .pill.bad[id^="server-error-"] > span { overflow: visible; text-overflow: clip; }
-.servers-page .pill.ok { background: var(--ok-soft); color: var(--ok); }
-.servers-page .pill.bad { background: var(--bad-soft); color: var(--bad); }
-.servers-page .pill.warn { background: var(--warn-soft); color: var(--warn); }
 .server-readiness-glyph.pill { cursor: pointer; transition: filter .16s ease-out; }
 .server-readiness-glyph.pill:hover { filter: brightness(1.15); }
 
-.ibtn { width: 32px; height: 32px; display: inline-grid; place-items: center; flex: none; padding: 0; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--muted); transition: background-color .16s ease-out, color .16s ease-out; }
-.ibtn:hover:not(:disabled) { background: var(--inset); color: var(--bs-body-color); }
-.ibtn.danger:hover:not(:disabled) { background: var(--bad-soft); color: var(--bad); }
-.ibtn:disabled { opacity: .4; }
-.ibtn i { font-size: 15px; }
-.ibtn:focus-visible, .server-readiness-glyph:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.server-readiness-glyph:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .srv-empty { display: grid; gap: 10px; justify-items: center; padding: 36px 20px; border: 1px dashed var(--line-strong); border-radius: var(--radius-card); color: var(--muted); }
 .srv-empty strong { color: var(--bs-body-color); font-size: 16px; }

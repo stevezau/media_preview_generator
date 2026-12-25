@@ -92,11 +92,9 @@
 
     // ---------- status block ---------------------------------------------------
 
-    // `detailHtml` (authored literal HTML) makes a click open it in the info modal; _initBootstrapTooltips (below, on
-    // render) adds "Click for more." and the pointer, as for every other ⓘ.
+    // _initBootstrapTooltips (below, on render) adds "Click for more." where there is a detail to open.
     function infoIcon(title, detailHtml) {
-        const detail = detailHtml ? ` data-explain-html="${escapeHtml(detailHtml)}"` : '';
-        return `<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${escapeHtml(title)}"${detail}><i class="bi bi-info-circle"></i></button>`;
+        return window.MPGShared.infoIcon(title, { detailHtml, className: 'ms-1' });
     }
 
     function badge(tone, text, extraClass) {

@@ -152,20 +152,12 @@
         return b;
     }
 
-    // `detailHtml` (authored literal HTML, never file or server data) makes a click open it in the info modal;
-    // app.js's _applyInfoIconAffordance then adds "Click for more." and the pointer, as for every other ⓘ.
     function infoIcon(title, detailHtml) {
-        const b = el('button', 'info-icon ms-1');
-        b.type = 'button';
-        b.tabIndex = 0;
-        b.setAttribute('data-bs-toggle', 'tooltip');
-        b.setAttribute('data-bs-placement', 'top');
-        b.title = title;
-        b.setAttribute('aria-label', title);
-        b.appendChild(el('i', 'bi bi-info-circle'));
-        if (detailHtml) b._explanationHtml = detailHtml;
-        window._applyInfoIconAffordance(b);
-        return b;
+        const holder = document.createElement('template');
+        holder.innerHTML = window.MPGShared.infoIcon(title, { detailHtml, className: 'ms-1', label: title });
+        const button = holder.content.firstElementChild;
+        window._applyInfoIconAffordance(button);
+        return button;
     }
 
     function withInfo(node, tip) {

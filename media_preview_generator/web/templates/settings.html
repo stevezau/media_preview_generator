@@ -178,7 +178,7 @@
                 <!-- GPU device tuning -->
                 <h3 class="settings-subheading" id="gpu-configuration"><i class="bi bi-gpu-card" aria-hidden="true"></i>GPU device tuning
                     <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Per-GPU FFmpeg tuning. Worker counts live in Worker groups."><i class="bi bi-info-circle"></i></button>
-                    <button type="button" class="btn btn-sm btn-icon ms-auto" id="gpuRescanBtn" onclick="rescanGPUs()" aria-label="Rescan GPUs" title="Rescan GPUs"><i class="bi bi-arrow-clockwise"></i></button>
+                    <button type="button" class="ibtn ms-auto" id="gpuRescanBtn" onclick="rescanGPUs()" aria-label="Rescan GPUs" title="Rescan GPUs"><i class="bi bi-arrow-clockwise"></i></button>
                 </h3>
                 <div id="gpuConfigContainer">
                     <div class="hint-line" id="gpuDetecting">
@@ -446,7 +446,7 @@
                             <div class="markers-source-note" id="markersTheIntroDbUsage">—</div>
                         </div>
                         <div class="markers-source-controls">
-                            <button type="button" class="btn btn-sm btn-icon markers-key-toggle" aria-expanded="false" aria-controls="markersTheIntroDbKeyRow" aria-label="TheIntroDB API key" title="API key"><i class="bi bi-key"></i></button>
+                            <button type="button" class="ibtn markers-key-toggle" aria-expanded="false" aria-controls="markersTheIntroDbKeyRow" aria-label="TheIntroDB API key" title="API key"><i class="bi bi-key"></i></button>
                             <div class="form-check form-switch markers-switch">
                                 <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use TheIntroDB">
                             </div>
@@ -780,7 +780,7 @@
                     <div class="sr-control">
                         <div class="secret-field">
                             <input type="password" class="form-control" id="customAuthToken" autocomplete="new-password" placeholder="At least 8 characters">
-                            <button type="button" class="btn btn-sm btn-icon" data-toggle-secret aria-pressed="false" aria-label="Show token" title="Show token"><i class="bi bi-eye"></i></button>
+                            <button type="button" class="ibtn" data-toggle-secret aria-pressed="false" aria-label="Show token" title="Show token"><i class="bi bi-eye"></i></button>
                         </div>
                     </div>
                 </div>
@@ -789,7 +789,7 @@
                     <div class="sr-control">
                         <div class="secret-field">
                             <input type="password" class="form-control" id="customAuthTokenConfirm" autocomplete="new-password" placeholder="Repeat the token">
-                            <button type="button" class="btn btn-sm btn-icon" data-toggle-secret aria-pressed="false" aria-label="Show confirmation" title="Show confirmation"><i class="bi bi-eye"></i></button>
+                            <button type="button" class="ibtn" data-toggle-secret aria-pressed="false" aria-label="Show confirmation" title="Show confirmation"><i class="bi bi-eye"></i></button>
                         </div>
                     </div>
                 </div>
@@ -841,7 +841,7 @@
                 <i class="bi bi-clock-history sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Backups</span><span class="sec-desc">Every save leaves a timestamped copy of your config files.
                     <button type="button" class="info-icon info-icon-more" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About backups" data-explain-title="Backups" data-explain-template="infoBackupsTpl" aria-label="Explain backups"><i class="bi bi-info-circle"></i></button></span></div>
-                <button type="button" class="btn btn-sm btn-icon ms-auto" id="refreshBackupsBtn" aria-label="Refresh backups" title="Refresh"><i class="bi bi-arrow-clockwise"></i></button>
+                <button type="button" class="ibtn ms-auto" id="refreshBackupsBtn" aria-label="Refresh backups" title="Refresh"><i class="bi bi-arrow-clockwise"></i></button>
             </div>
             <div class="card-body">
                 <div class="mb-3" id="fullBackupBlock">
@@ -911,7 +911,7 @@
                     <span class="version-value" id="currentVersion">
                         <span class="spinner-border spinner-border-sm text-muted" role="status"></span>
                     </span>
-                    <span class="state-pill" id="updateStatusPill" hidden></span>
+                    <span class="pill" id="updateStatusPill" hidden></span>
                     <span class="flex-fill"></span>
                     <a class="btn btn-sm btn-outline-secondary" href="https://github.com/stevezau/media_preview_generator" target="_blank" rel="noopener"><i class="bi bi-github me-1"></i>View on GitHub</a>
                     <a class="btn btn-sm btn-outline-secondary" href="https://github.com/stevezau/media_preview_generator/releases/latest" target="_blank" rel="noopener"><i class="bi bi-journal-richtext me-1"></i>Release notes</a>
@@ -1516,7 +1516,7 @@ async function loadVersionInfo() {
         const pill = document.getElementById('updateStatusPill');
         const status = versionStatus(data);
         if (status) {
-            pill.className = 'state-pill ' + status.tone;
+            pill.className = 'pill ' + status.tone;
             pill.innerHTML = '<span class="dot"></span>';
             pill.append(status.text);
             pill.hidden = false;

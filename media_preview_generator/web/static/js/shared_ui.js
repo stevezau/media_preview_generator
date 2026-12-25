@@ -21,8 +21,14 @@
         return isServerType(type) ? SERVER_TYPE_NAMES[String(type).toLowerCase()] : String(type || '');
     }
 
-    function infoIcon(title) {
-        return `<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${escapeHtml(title)}"><i class="bi bi-info-circle"></i></button>`;
+    // An ⓘ button. `detailHtml` (authored literal HTML, never file or server data) makes a click open it in the info
+    // modal; app.js's _applyInfoIconAffordance then adds "Click for more." and the pointer. `label` names the button
+    // where the tooltip text doesn't.
+    function infoIcon(title, { detailHtml, className, label } = {}) {
+        const classes = className ? `info-icon ${className}` : 'info-icon';
+        const detail = detailHtml ? ` data-explain-html="${escapeHtml(detailHtml)}"` : '';
+        const name = label ? ` aria-label="${escapeHtml(label)}"` : '';
+        return `<button type="button" class="${classes}" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${escapeHtml(title)}"${detail}${name}><i class="bi bi-info-circle"></i></button>`;
     }
 
     // ---------- Setup Health -------------------------------------------------------------------------------------

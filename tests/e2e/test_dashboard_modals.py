@@ -613,7 +613,7 @@ class TestJobModalLiveUpdates:
         _serve_jobs(page, queue)
         page.reload()
         open_job_from_row(page, "job-A")
-        badge = page.locator("#logsModalHeader .ov-pill")
+        badge = page.locator("#logsModalHeader .pill")
         expect(badge).to_have_text("pending", ignore_case=True)
 
         lines.extend(self._log_lines(2))

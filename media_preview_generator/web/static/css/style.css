@@ -1301,7 +1301,7 @@ main {
 
 /* 44px touch targets for icon buttons on every page; the visual size is unchanged on pointer devices. */
 @media (pointer: coarse), (max-width: 575.98px) {
-    /* .ibtn, .btn-icon and the steppers take this through the icon control rule further down. */
+    /* .ibtn and the steppers take this through the icon control rule further down. */
     :root { --ctl-icon: 44px; }
     .pm-remove, .ep-remove { min-width: 44px; min-height: 44px; }
     .dash-btn, .dash-btn-sm { min-height: 44px; min-width: 44px; }
@@ -1406,19 +1406,18 @@ html[data-bs-theme="light"] .table { --bs-table-border-color: var(--line); }
 .dashboard-layout .progress-bar-animated:not(.worker-indeterminate) { animation: none; }
 
 /* Icon controls share one size: 32px with a mouse, 44px on a touch screen or a phone. */
-.ibtn, .btn-icon, .stepper-minus, .stepper-plus { min-width: var(--ctl-icon); min-height: var(--ctl-icon); }
+.ibtn, .stepper-minus, .stepper-plus { min-width: var(--ctl-icon); min-height: var(--ctl-icon); }
 
 /* Numbers that change are tabular so a ticking count does not shimmer. */
 .stat, .queue-progress, .queue-created, .wh-time, .occ-chip, input[type="number"] { font-variant-numeric: tabular-nums; }
 nav.navbar { min-height: var(--navbar-h); }
 
-/* The status pill and the 32px icon button. Page sheets keep only what differs. .ov-pill is the dialogs' name for
- * the pill. */
-.pill, .ov-pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--inset); color: var(--muted); white-space: nowrap; }
-.pill.ok, .ov-pill.ok { background: var(--ok-soft); color: var(--ok); }
-.pill.bad, .ov-pill.bad { background: var(--bad-soft); color: var(--bad); }
-.pill.run, .ov-pill.run { background: var(--run-soft); color: var(--run); }
-.pill.warn, .ov-pill.warn { background: var(--warn-soft); color: var(--warn); }
+/* The status pill and the 32px icon button. Page sheets keep only what differs. */
+.pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--inset); color: var(--muted); white-space: nowrap; }
+.pill.ok { background: var(--ok-soft); color: var(--ok); }
+.pill.bad { background: var(--bad-soft); color: var(--bad); }
+.pill.run { background: var(--run-soft); color: var(--run); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
 .ibtn { width: 32px; height: 32px; display: inline-grid; place-items: center; flex: none; padding: 0; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--muted); text-decoration: none; transition: background-color .16s ease-out, color .16s ease-out; }
 .ibtn:hover:not(:disabled) { background: var(--inset); color: var(--bs-body-color); }
 .ibtn.danger:hover:not(:disabled) { background: var(--bad-soft); color: var(--bad); }
