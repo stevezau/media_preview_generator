@@ -749,25 +749,19 @@ def _reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
     reregistered: list[str] = []
     try:
         from .. import plex_webhook_registration as pwh
-        from .api_plex_webhook import _plex_webhook_auth_token
+        from .api_plex_webhook import _plex_webhook_auth_token, listed_in_plex, server_token, stored_webhook_url
 
         for entry in settings.get("media_servers") or []:
             if not isinstance(entry, dict) or (entry.get("type") or "").lower() != "plex":
                 continue
-            token = (entry.get("auth") or {}).get("token") or entry.get("token") or ""
-            token = str(token).strip()
-            public_url = ((entry.get("output") or {}).get("webhook_public_url") or "").strip()
+            token = server_token(entry)
+            public_url = stored_webhook_url(entry)
             if not token or not public_url:
                 continue
             new_auth = _plex_webhook_auth_token()
-            if not new_auth:
-                continue
             name = entry.get("name") or entry.get("id")
             try:
-                # list_webhooks, not is_registered: that one reads a plex.tv failure as "not registered", which
-                # would skip the warning below and leave Plex posting with the old token.
-                target = pwh._base_url(public_url)
-                if not any(pwh._base_url(url) == target for url in pwh.list_webhooks(token)):
+                if not listed_in_plex(token, public_url):
                     logger.info("Plex webhook for {!r} isn't registered on plex.tv; leaving it unregistered", name)
                     continue
                 # No ``server_id=`` kwarg — the per-server path already
@@ -889,26 +883,23 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
     # Propagate thumbnail_interval into every server's output.frame_interval.
     if "thumbnail_interval" in updates:
         new_interval = int(updates["thumbnail_interval"])
-        media_servers = settings.get("media_servers") or []
-        updated_servers = []
-        changed = False
-        for entry in media_servers:
-            if not isinstance(entry, dict):
+        with settings.locked():
+            updated_servers = []
+            changed = False
+            for entry in settings.get("media_servers") or []:
+                if not isinstance(entry, dict):
+                    updated_servers.append(entry)
+                    continue
+                output = dict(entry.get("output") or {})
+                if output.get("frame_interval") != new_interval:
+                    output["frame_interval"] = new_interval
+                    entry = dict(entry)
+                    entry["output"] = output
+                    changed = True
                 updated_servers.append(entry)
-                continue
-            output = dict(entry.get("output") or {})
-            if output.get("frame_interval") != new_interval:
-                output["frame_interval"] = new_interval
-                entry = dict(entry)
-                entry["output"] = output
-                changed = True
-            updated_servers.append(entry)
-        if changed:
-            settings.update({"media_servers": updated_servers})
-            logger.debug(
-                "Propagated thumbnail_interval={} to all server output configs",
-                new_interval,
-            )
+            if changed:
+                settings.update({"media_servers": updated_servers})
+                logger.debug("Propagated thumbnail_interval={} to all server output configs", new_interval)
 
     if thread_warning:
         response_fields["warning"] = thread_warning
@@ -1033,18 +1024,20 @@ def save_settings():
     # them, so the post-save hooks (cache invalidation, webhook re-register)
     # still fire even though the keys ended up nested under media_servers.
     incoming_field_keys = set(updates.keys())
-    updates, new_media_servers = _route_legacy_plex_fields_into_media_servers(settings, updates)
-    if new_media_servers is not None:
-        updates["media_servers"] = new_media_servers
 
     result = {"success": True}
-    if updates:
-        with settings.locked():
+    # One lock from reading media_servers to writing it back, so an edit saved meanwhile isn't lost.
+    with settings.locked():
+        updates, new_media_servers = _route_legacy_plex_fields_into_media_servers(settings, updates)
+        if new_media_servers is not None:
+            updates["media_servers"] = new_media_servers
+        if updates:
             try:
                 updates = _translate_legacy_worker_updates(settings, updates)
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
             settings.update(updates)
+    if updates:
         logger.info("Settings updated: {}", list(updates.keys()))
         result.update(_apply_post_save_hooks(settings, updates, incoming_field_keys))
     return jsonify(result)
