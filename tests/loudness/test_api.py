@@ -1,10 +1,12 @@
-"""The loudness save route (servers PUT) and POST /api/loudness/jobs."""
+"""POST /api/loudness/jobs, a loudness job's retries, and what only loudness needs on the servers PUT route.
+
+What that route does with the loudness and voice blocks alike is in ``tests/test_api_server_job_blocks.py``.
+"""
 
 from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.loudness import settings as ls
 from tests.markers.conftest import api_headers
 
 CONFIRMED = {"plex": {"db_write_confirmed_at": "2026-09-29T00:00:00+00:00"}}
@@ -101,23 +103,6 @@ def _saved():
     return get_settings_manager().get("media_servers")[0]["loudness"]
 
 
-def test_save_enables_loudness_and_keeps_the_library_choice(client):
-    sid = _add_plex(loudness={"enabled": False, "library_ids": ["4"]})
-    resp = client.put(f"/api/servers/{sid}", json={"loudness": {"enabled": True}})
-    assert resp.status_code == 200, resp.get_json()
-    assert _saved() == {"enabled": True, "library_ids": ["4"]}
-    assert resp.get_json()["loudness"] == {"enabled": True, "library_ids": ["4"]}
-
-
-@pytest.mark.parametrize("enabled", ["false", "true", "", 0, 1, {}, [], None])
-def test_save_rejects_non_boolean_enable_without_changing_the_opt_in(client, enabled):
-    sid = _add_plex(loudness=ls.default_server_loudness())
-    response = client.put(f"/api/servers/{sid}", json={"loudness": {"enabled": enabled}})
-    assert response.status_code == 400
-    assert response.get_json()["error"] == "loudness.enabled must be a boolean"
-    assert _saved() == ls.default_server_loudness()
-
-
 def test_save_enables_loudness_without_marker_write_confirmation(client):
     sid = _add_plex(markers={"enabled": False, "library_ids": None, "plex": {"db_write_confirmed_at": None}})
     resp = client.put(f"/api/servers/{sid}", json={"loudness": {"enabled": True}})
@@ -144,44 +129,6 @@ def test_enabling_the_helper_keeps_loudness_on(client):
     resp = client.put(f"/api/servers/{sid}", json={"markers": _HELPER})
     assert resp.status_code == 200, resp.get_json()
     assert _saved()["enabled"] is True
-
-
-def test_save_without_loudness_key_carries_the_block_forward(client):
-    sid = _add_plex(loudness={"enabled": True, "library_ids": ["2"]})
-    assert client.put(f"/api/servers/{sid}", json={"name": "renamed"}).status_code == 200
-    assert _saved() == {"enabled": True, "library_ids": ["2"]}
-
-
-def test_non_plex_servers_keep_no_loudness_block(client):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    get_settings_manager().set(
-        "media_servers",
-        [{"id": "jf-1", "type": "jellyfin", "name": "jf", "enabled": True, "url": "http://x:1", "auth": {}}],
-    )
-    assert client.put("/api/servers/jf-1", json={"name": "renamed", "loudness": {}}).status_code == 200
-    assert "loudness" not in get_settings_manager().get("media_servers")[0]
-
-
-def test_save_gives_a_server_without_a_block_the_default(client):
-    sid = _add_plex()
-    assert client.put(f"/api/servers/{sid}", json={"name": "renamed"}).status_code == 200
-    assert _saved() == ls.default_server_loudness()
-
-
-def test_save_refuses_explicit_music_library(client):
-    sid = _add_plex(loudness=ls.default_server_loudness())
-    libraries = [{"id": "music", "name": "Music", "kind": "track", "enabled": True, "remote_paths": []}]
-    response = client.put(
-        f"/api/servers/{sid}",
-        json={
-            "libraries": libraries,
-            "loudness": {"enabled": True, "library_ids": ["music"]},
-        },
-    )
-    assert response.status_code == 400
-    assert "movie and TV" in response.get_json()["error"]
-    assert not _saved()["enabled"]
 
 
 @pytest.fixture
