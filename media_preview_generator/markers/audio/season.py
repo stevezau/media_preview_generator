@@ -1677,6 +1677,9 @@ def _member_record(ctx: PipelineContext, path: str, *, with_frame_rate: bool = T
         now = ctx.now()
         ctx.store.record_member_probe_failure(probed_as, now, forget_before=now - UNREADABLE_MEMBER_RETRY)
         return read
+    # An unchecked length would be stored as measured, and nothing would measure it again.
+    if probe.end_read_unanswered:
+        return read
     return ctx.store.record_member(
         probed_as,
         duration_ms=probe.duration_ms,

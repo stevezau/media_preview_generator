@@ -229,6 +229,16 @@ class TestMoveFile:
 
 
 class TestSeasonMember:
+    def test_a_sibling_whose_end_read_never_answered_is_not_stored(self, tmp_path, store):
+        # Its length is the container's unchecked claim: only the file's own run may decide what to do with it.
+        sibling = _episode(tmp_path)
+        ctx = _ctx(store, _registry(sibling, ServerType.PLEX), settings_raw=NOTHING)
+        unchecked = MediaProbe(duration_ms=4_297_767_936, chapters=(), end_read_unanswered=True)
+        with patch.object(season, "probe_media", return_value=unchecked):
+            rec = season._member_record(ctx, sibling, with_frame_rate=False)
+        assert rec is None
+        assert store.get_file(sibling) is None
+
     def test_a_moved_sibling_the_season_step_reads_first_keeps_its_row(self, tmp_path, store):
         # A whole show moved: the season step of one episode reads its siblings before their own runs do.
         sibling = _episode(tmp_path, name="Example Show (2026) - S01E13 - TBA.mkv")

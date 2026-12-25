@@ -32,7 +32,7 @@ from .auth import api_token_required, tokens_match, validate_token
 from .job_start import fail_unstarted_job
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
 from .settings_manager import ServerLabels, get_settings_manager, saved_server, saved_server_labels
-from .sign_in_limits import check_credentials
+from .sign_in_limits import WEBHOOKS, check_credentials
 
 webhooks_bp = Blueprint("webhooks_bp", __name__, url_prefix="/api/webhooks")
 
@@ -222,12 +222,11 @@ def _authenticate_webhook(f):
 
         # A ``?server_id=<id>`` on the inbound URL only picks the server the event is routed to. Auth itself uses only
         # the global webhook secret, then falls back to the API auth token.
-        if check_credentials(
-            lambda: any(
-                (webhook_secret and tokens_match(token, webhook_secret)) or validate_token(token)
-                for _method, token in candidates
-            )
-        ):
+        # The secret is accepted whatever the limit says. The access token also signs a person in, so it waits out the
+        # limit like everywhere else.
+        if webhook_secret and any(tokens_match(token, webhook_secret) for _method, token in candidates):
+            return f(*args, **kwargs)
+        if check_credentials(lambda: any(validate_token(token) for _method, token in candidates), scope=WEBHOOKS):
             return f(*args, **kwargs)
 
         logger.warning(

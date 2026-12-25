@@ -5,6 +5,7 @@ import json
 import pytest
 
 from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.journeys.conftest import JOURNEY_TOKEN, build_journey_app
 
 
 @pytest.fixture(autouse=True)
@@ -265,3 +266,83 @@ class TestEdgeCases:
         headers = {"X-Auth-Token": ""}
         response = client.get("/api/settings", headers=headers)
         assert response.status_code == 401
+
+
+def _emby_server(**extra):
+    return {
+        "id": "emby-1",
+        "type": "emby",
+        "name": "Emby",
+        "enabled": True,
+        "url": "http://emby.invalid:8096",
+        "auth": {"method": "api_key", "api_key": "key"},
+        "libraries": [],
+        **extra,
+    }
+
+
+def _flat_plex():
+    return {"plex_url": "http://plex.invalid:32400", "plex_token": "plex-token"}
+
+
+class TestASetUpAppNeverOpensAgain:
+    """An install set up by environment variables or hand has no ``setup_complete`` flag: it must stay closed."""
+
+    @pytest.fixture
+    def make_app(self, tmp_path, monkeypatch):
+        def make(settings):
+            app = build_journey_app(tmp_path, monkeypatch, settings)
+            app.config["WTF_CSRF_ENABLED"] = False
+            return app
+
+        return make
+
+    def _assert_closed(self, app):
+        anonymous = app.test_client()
+        assert anonymous.get("/api/settings").status_code == 401
+        assert anonymous.get("/api/servers").status_code == 401
+        new_token = {"token": "stolen-token-1", "confirm_token": "stolen-token-1"}
+        assert anonymous.post("/api/setup/set-token", json=new_token).status_code == 401
+
+    @pytest.mark.parametrize(
+        "settings",
+        [{"media_servers": [_emby_server()]}, _flat_plex()],
+        ids=["emby-only", "flat-plex-keys"],
+    )
+    def test_switching_off_or_deleting_the_only_server_keeps_sign_in_on(self, make_app, settings):
+        app = make_app(settings)
+        signed_in = {"X-Auth-Token": JOURNEY_TOKEN}
+        server_id = app.test_client().get("/api/servers", headers=signed_in).get_json()["servers"][0]["id"]
+
+        switched_off = app.test_client().put(f"/api/servers/{server_id}", json={"enabled": False}, headers=signed_in)
+        assert switched_off.status_code == 200
+        self._assert_closed(app)
+
+        assert app.test_client().delete(f"/api/servers/{server_id}", headers=signed_in).status_code == 200
+        self._assert_closed(app)
+
+    @pytest.mark.parametrize(
+        "settings",
+        [{"media_servers": [_emby_server(enabled=False)]}, {"media_servers": [], **_flat_plex()}],
+        ids=["only-server-off", "flat-plex-keys-empty-server-list"],
+    )
+    def test_an_install_that_starts_without_a_working_server_is_closed(self, make_app, settings):
+        self._assert_closed(make_app(settings))
+
+    def test_running_setup_again_keeps_sign_in_on(self, make_app):
+        app = make_app({"media_servers": [_emby_server()]})
+
+        saved = app.test_client().post(
+            "/api/setup/state", json={"step": 2, "data": {}}, headers={"X-Auth-Token": JOURNEY_TOKEN}
+        )
+
+        assert saved.status_code == 200
+        self._assert_closed(app)
+
+    def test_a_fresh_install_still_reaches_the_setup_wizard_without_signing_in(self, make_app):
+        app = make_app({})
+        anonymous = app.test_client()
+
+        assert anonymous.get("/api/settings").status_code == 200
+        assert anonymous.post("/api/setup/state", json={"step": 2, "data": {}}).status_code == 200
+        assert get_settings_manager().get("setup_complete") is None

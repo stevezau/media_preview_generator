@@ -784,7 +784,7 @@ class SettingsManager:
     # Configuration Status Methods
     # =========================================================================
 
-    def is_configured(self) -> bool:
+    def is_configured(self, *, switched_off_too: bool = False) -> bool:
         """Check if the application is fully configured.
 
         Returns True when at least one media server is configured well
@@ -798,6 +798,9 @@ class SettingsManager:
             ``auth.access_token`` (password / QuickConnect flow)
 
         Once ``media_servers`` exists the flat keys don't count: they can outlive a deleted server.
+
+        Args:
+            switched_off_too: Count servers that are switched off.
         """
         servers = self.get("media_servers")
         if servers is None:
@@ -808,7 +811,7 @@ class SettingsManager:
         for entry in servers:
             if not isinstance(entry, dict):
                 continue
-            if entry.get("enabled") is False:
+            if entry.get("enabled") is False and not switched_off_too:
                 continue
             url = (entry.get("url") or "").strip()
             if not url:
@@ -941,12 +944,12 @@ class SettingsManager:
         """Check if setup wizard has been completed.
 
         Returns True when:
-        - The setup_complete flag was explicitly set (wizard finished), or
-        - The app is configured (plex_url + plex_token) AND the wizard
-          is not actively in progress.
+        - The setup_complete flag was explicitly set (wizard finished, or saved at start-up), or
+        - The wizard is not in progress and a server is set up (switched off or not), or the old ``plex_url`` +
+          ``plex_token`` are stored.
 
-        This prevents a partial wizard run (e.g. Step 2 saved plex_url/token
-        but user never finished) from being treated as complete.
+        A partial wizard run (e.g. Step 2 saved plex_url/token but the user never finished) is not complete. False
+        opens the app to anyone, so switching a server off must not be enough for it.
         """
         with self._lock:
             if self._load_failed:
@@ -955,7 +958,7 @@ class SettingsManager:
                 return True
             if self._setup_state.get("step", 0) > 0:
                 return False
-            return self.is_configured()
+            return self.is_configured(switched_off_too=True) or bool(self.get("plex_url") and self.get("plex_token"))
 
 
 # Global instance

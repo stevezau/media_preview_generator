@@ -620,9 +620,12 @@ def _migrate_schema(
     bak_path = _text(interrupted.get("backup"))
     resuming = interrupted.get("from") == current and os.path.isfile(bak_path)
     earlier_path = _text(interrupted.get("earlier_backup")) if resuming else ""
+    # A step that started and never finished may have half-written the settings, so they are no copy to go back to.
+    # It stays true until the whole upgrade has run.
+    half_done = interrupted.get("half_done") if resuming else None
     if not resuming:
         bak_path = _backup_settings_before_migrating(sm, current)
-    elif interrupted.get("settings") != _settings_digest(sm):
+    elif not half_done and interrupted.get("settings") != _settings_digest(sm):
         # Changed since the upgrade was cut off (the user went back to the older build): copy that too, and keep the
         # first copy.
         changed_path = _backup_settings_before_migrating(sm, current)
@@ -637,9 +640,11 @@ def _migrate_schema(
         log_notes.extend(notes)
         user_notes.extend(note for note in notes if isinstance(note, _CardNote) and note not in user_notes)
 
-    def _record_progress() -> None:
+    def _record_progress(running: int | None = None) -> None:
         if current < _CURRENT_SCHEMA_VERSION and bak_path:
             record = {"from": current, **copies, "notes": list(user_notes), "settings": _settings_digest(sm)}
+            if half_done or running:
+                record["half_done"] = half_done or running
             if sm.get(_UPGRADE_IN_PROGRESS_KEY) != record:
                 sm.set(_UPGRADE_IN_PROGRESS_KEY, record)
 
@@ -673,6 +678,7 @@ def _migrate_schema(
     for version, step in steps:
         if version <= current and version not in retries:
             continue
+        _record_progress(running=version)
         try:
             notes = step(sm)
         except _StepUnfinished as exc:

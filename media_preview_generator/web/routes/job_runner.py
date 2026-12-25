@@ -1628,6 +1628,8 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # are already written with why, so they get no "not found" row or path-mapping hint, only a retry.
                     failed_paths: list[str] = resolution.get("failed_paths") or []
                     node_failed: dict[str, str] = resolution.get("node_failed") or {}
+                    # Refused for where they are, so they get their row and never a retry.
+                    outside_paths: list[str] = resolution.get("outside_media_root") or []
                     total_paths = resolution.get("total_paths", 0)
                     resolved_count = resolution.get("resolved_count", 0)
                     path_hints = resolution.get("path_hints") or []
@@ -1648,7 +1650,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     _unresolved_target = (
                         job_config.get("parent_job_id") if job_config.get("is_retry") else None
                     ) or job_id
-                    for upath in unresolved_paths:
+                    for upath in (*unresolved_paths, *outside_paths):
                         # This path's own hint: paths in one webhook can have different mismatches.
                         per_path_detail = path_hint_map.get(upath) or generic_detail
                         job_manager.record_file_result(
@@ -2139,6 +2141,9 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                                 len(failures), outcome, retry_scheduled=bool(spawned_retry_id and stale_inputs)
                             )
                         )
+
+                        if outside_paths:
+                            error_parts.append(f"{len(outside_paths)} path(s) outside the media folder")
 
                         chapter_warning = _chapter_completion_warning(
                             current_job.publishers if current_job else None,

@@ -2,7 +2,8 @@
 
 Every place that checks a credential counts a wrong one here: the two sign-in routes, the API's token headers and the
 webhook receivers. A right one is never counted. Over a limit, the address is answered 429 before its credential is
-looked at, or a right guess would show through the limit.
+looked at, or a right guess would show through the limit. The webhook secret is the one exception: a webhook receiver
+accepts it before asking here, so another sender's old token can't cost an import.
 """
 
 import os
@@ -26,8 +27,9 @@ limiter = Limiter(
 # its own limit first (5 on the sign-in page, 10 elsewhere), so one can't lock out the rest behind their proxy.
 _FAILED_PER_PEER = parse("60 per minute")
 
-# Token headers and webhook secrets share one allowance for each client address, as large as the sign-in API's.
-_SCRIPT_SCOPE = "failed-tokens"
+# Token headers, and webhooks, each have an allowance for each client address, as large as the sign-in API's.
+API_TOKENS = "failed-tokens"
+WEBHOOKS = "failed-webhooks"
 _SCRIPT_PER_CLIENT = "10 per minute"
 
 # Where a sign-in route keeps its own allowance for note_failed_sign_in.
@@ -64,11 +66,12 @@ def _count_failure(scope: str, per_client: str) -> None:
         limiter.limiter.hit(limit, *key)
 
 
-def check_credentials(matches: Callable[[], bool]) -> bool:
+def check_credentials(matches: Callable[[], bool], *, scope: str = API_TOKENS) -> bool:
     """Check the token or secret a script or webhook sent, counting a wrong one.
 
     Args:
         matches: Whether what was sent is right. Not called once the address is over its limit.
+        scope: The count a wrong one goes into, ``API_TOKENS`` or ``WEBHOOKS``.
 
     Returns:
         What ``matches`` answered.
@@ -76,10 +79,10 @@ def check_credentials(matches: Callable[[], bool]) -> bool:
     Raises:
         TooManyRequests: This client or connection address has sent too many wrong ones.
     """
-    _refuse_if_used_up(_SCRIPT_SCOPE, _SCRIPT_PER_CLIENT)
+    _refuse_if_used_up(scope, _SCRIPT_PER_CLIENT)
     if matches():
         return True
-    _count_failure(_SCRIPT_SCOPE, _SCRIPT_PER_CLIENT)
+    _count_failure(scope, _SCRIPT_PER_CLIENT)
     return False
 
 
