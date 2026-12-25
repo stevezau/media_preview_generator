@@ -744,10 +744,13 @@ def _expect_landed(page: Page, anchor: str) -> None:
 # Setup wizard
 
 
-def _drive_to_step3(page: Page, app_url: str) -> None:
-    """Walk through step 1 + 2 (mocked) to land on step 3."""
-    page.goto(f"{app_url}/setup")
-    page.wait_for_load_state("domcontentloaded")
+def expect_wizard_step(page: Page, step: int) -> None:
+    # Scoped to .setup-step: the progress indicator has data-step attributes too.
+    expect(page.locator(f'div.setup-step[data-step="{step}"]')).to_have_class("setup-step active")
+
+
+def connect_plex_by_hand(page: Page) -> None:
+    """On step 1, pick Plex and connect with a URL and token (no sign-in popup), until Next is enabled."""
     page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
     page.evaluate("document.getElementById('manualConnectDetails').open = true")
     page.locator("#manualPlexUrl").fill("http://plex.local:32400")
@@ -756,12 +759,31 @@ def _drive_to_step3(page: Page, app_url: str) -> None:
     expect(page.locator("#manualPlexResult")).to_contain_text("Connected", timeout=5000)
     expect(page.locator("#step1Next")).to_be_visible()
     expect(page.locator("#step1Next")).to_be_enabled()
-    page.locator("#step1Next").click()
-    expect(page.locator('div.setup-step[data-step="2"]')).to_have_class("setup-step active")
-    # Tick the first library so step 2's Next enables.
-    page.locator(".library-card").first.click()
-    page.locator("#step2Next").click()
-    expect(page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
+
+
+def drive_wizard_to(page: Page, app_url: str, step: int) -> None:
+    """Open the wizard and walk the Plex path to ``step`` (1 to 5). Needs the mocks of ``mock_wizard``.
+
+    Step 1 is left connected with Next enabled; step 2 ticks the first library on the way out.
+    """
+    page.goto(f"{app_url}/setup")
+    page.wait_for_load_state("domcontentloaded")
+    connect_plex_by_hand(page)
+    if step >= 2:
+        page.locator("#step1Next").click()
+        expect_wizard_step(page, 2)
+    if step >= 3:
+        page.locator(".library-card").first.click()
+        page.locator("#step2Next").click()
+        expect_wizard_step(page, 3)
+    if step >= 4:
+        page.locator("#wizardPlexConfigFolder").fill("/plex")
+        page.locator("#step3Next").click()
+        expect_wizard_step(page, 4)
+    if step >= 5:
+        expect(page.locator("#gpuDetecting")).to_be_hidden()
+        page.locator("#step4Next").click()
+        expect_wizard_step(page, 5)
 
 
 # Starting jobs by hand

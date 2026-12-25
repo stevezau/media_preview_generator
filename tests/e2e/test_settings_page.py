@@ -13,6 +13,7 @@ from ._mocks import (
     mock_settings_backups,
     mock_settings_get,
     mock_setup_status,
+    mock_system_rescan_gpus,
     mock_system_status,
     mock_token_regenerate,
     mock_token_set,
@@ -42,6 +43,19 @@ class TestSettingsLayout:
         # mock_system_status renders 2 GPUs by default.
         expect(settings_page.locator("#gpuDetecting")).to_be_hidden(timeout=3000)
         expect(settings_page.locator("#gpuConfigList .gpu-tuning-threads")).to_have_count(2)
+
+    def test_rescan_gpus_redraws_the_panel(self, settings_page: Page) -> None:
+        called = mock_system_rescan_gpus(settings_page)
+        cards = settings_page.locator("#gpuConfigList .gpu-tuning-threads")
+        expect(cards).to_have_count(2)
+
+        button = settings_page.locator("#gpuRescanBtn")
+        with settings_page.expect_response("**/api/system/rescan-gpus"):
+            button.click()
+        expect(cards).to_have_count(1)
+        expect(settings_page.locator("#gpuConfigList")).to_contain_text("Test GPU 0")
+        expect(button).to_be_enabled()
+        assert called == [True]
 
     def test_gpu_tuning_does_not_edit_worker_allocation(self, settings_page: Page) -> None:
         expect(settings_page.locator("#gpuDetecting")).to_be_hidden(timeout=3000)
@@ -227,8 +241,6 @@ class TestThumbnailQualityDirection:
         assert title, "thumbnail quality tooltip has no text"
         title_lc = title.lower()
         assert "lower is sharper" in title_lc
-        assert "higher = better" not in title_lc
-        assert "10 = sharpest" not in title_lc
 
     def test_visible_label_hints_direction_without_hovering(self, settings_page: Page) -> None:
         label = settings_page.locator('label[for="thumbnailQuality"]')

@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -574,31 +576,39 @@ def mock_full_backup_restore(page: Page, *, restored: list[str] | None = None) -
     return captured
 
 
-def mock_validate_plex_config_folder(page: Page, *, valid: bool = True, error: str | None = None) -> None:
-    """POST /api/settings/validate-plex-config-folder."""
-    if valid:
-        body = {
-            "exists": True,
-            "valid_plex_structure": True,
-            "shard_count": 16,
-            "writable": True,
-            "detail": "Looks like a valid Plex install (16/16 shards)",
-            "error": None,
-        }
-    else:
-        body = {
-            "exists": False,
-            "valid_plex_structure": False,
-            "shard_count": 0,
-            "writable": False,
-            "detail": "",
-            "error": error or "Folder not found",
-        }
+def mock_validate_plex_config_folder(
+    page: Page, *, valid: bool = True, error: str | None = None, valid_paths: set[str] | None = None
+) -> list[str]:
+    """POST /api/settings/validate-plex-config-folder. Returns the paths it was asked about.
+
+    ``valid_paths`` answers by the posted path (those are valid, every other is not) and overrides ``valid``.
+    """
+    found = {
+        "exists": True,
+        "valid_plex_structure": True,
+        "shard_count": 16,
+        "writable": True,
+        "detail": "Looks like a valid Plex install (16/16 shards)",
+        "error": None,
+    }
+    missing = {
+        "exists": False,
+        "valid_plex_structure": False,
+        "shard_count": 0,
+        "writable": False,
+        "detail": "",
+        "error": error or "Folder not found",
+    }
+    asked: list[str] = []
 
     def handler(route: Route) -> None:
-        _fulfill_json(route, body)
+        path = route.request.post_data_json["path"]
+        asked.append(path)
+        ok = valid if valid_paths is None else path in valid_paths
+        _fulfill_json(route, found if ok else missing)
 
     page.route("**/api/settings/validate-plex-config-folder", handler)
+    return asked
 
 
 def mock_validate_local_path(page: Page, *, exists: bool = True, error: str | None = None) -> None:
@@ -857,9 +867,8 @@ def _scale_worker_group(groups: list[dict], target: str, body: dict) -> tuple[in
     return None
 
 
-def mock_worker_groups(page: Page, *, cpu_count: int = 1) -> dict:
-    """Stateful group settings/scaling API (v22 members shape), with writes exposed for assertions."""
-    state = {
+def _default_worker_group_state(cpu_count: int) -> dict:
+    return {
         "groups": [
             {
                 "id": "cpu",
@@ -903,6 +912,16 @@ def mock_worker_groups(page: Page, *, cpu_count: int = 1) -> dict:
         "processing_paused": False,
         "pause_reasons": [],
     }
+
+
+def mock_worker_groups(page: Page, *, cpu_count: int = 1, state: dict | None = None) -> dict:
+    """Stateful group settings/scaling API, the one fake of it.
+
+    Serves ``state`` (by default one CPU group of ``cpu_count`` workers and one GPU group), changes it as the app
+    would, and records each write as ``{"url", "method", "body"}`` in ``result["writes"]``. Set ``result["error"]``
+    to make the next writes fail with that message.
+    """
+    state = _default_worker_group_state(cpu_count) if state is None else state
     result = {"state": state, "writes": [], "error": None}
 
     def handler(route: Route) -> None:
@@ -916,7 +935,8 @@ def mock_worker_groups(page: Page, *, cpu_count: int = 1) -> dict:
             return
         if route.request.method == "PUT":
             if body["revision"] != state["revision"]:
-                route.fulfill(status=409, json={"error": "Worker groups changed", "revision": state["revision"]})
+                conflict = "Worker groups changed elsewhere. Reload them before applying your edits."
+                route.fulfill(status=409, json={"error": conflict, "revision": state["revision"]})
                 return
             state["groups"] = body["groups"]
         else:
@@ -939,3 +959,45 @@ def pick_job_kind(page, kind_id: str) -> None:
     for other in ("jobKindPreviews", "jobKindMarkers", "jobKindLoudness", "jobKindVoice"):
         if other != kind_id:
             page.locator(f"#{other}").uncheck()
+
+
+# ---------------------------------------------------------------------------
+# The whole setup wizard
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class WizardMocks:
+    """What the wizard sent to the mocked app."""
+
+    settings_saved: list[dict]
+    worker_groups: dict
+    tokens: list[dict]
+    completed: list[bool]
+
+
+def mock_wizard(
+    page: Page,
+    *,
+    libs: list[dict] | None = None,
+    gpus: list[dict] | None = None,
+    plex_folder_valid: bool = True,
+    env_controlled: bool = False,
+) -> WizardMocks:
+    """Every endpoint a walk through the setup wizard touches, and a stand-in for "/" where Finish lands.
+
+    A mock registered afterwards takes over its own URL.
+    """
+    mock_plex_libraries(page, libs)
+    settings_saved = capture_settings_save(page)
+    mock_settings_get(page)
+    mock_setup_status(page, complete=False)
+    mock_validate_plex_config_folder(page, valid=plex_folder_valid)
+    mock_system_status(page, gpus)
+    mock_setup_token_info(page, env_controlled=env_controlled)
+    worker_groups = mock_worker_groups(page)
+    tokens = capture_setup_set_token(page)
+    completed = mock_setup_complete(page, redirect="/")
+    # The wizard app never finishes setup, so the real "/" would send the browser back to /setup.
+    page.route(re.compile(r"/$"), lambda route: route.fulfill(content_type="text/html", body="<html>home</html>"))
+    return WizardMocks(settings_saved, worker_groups, tokens, completed)

@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Page, Request, expect
 
-from ._helpers import expect_modal_shown, watch_modal_shown
+from ._helpers import drive_wizard_to, expect_modal_shown, watch_modal_shown
 from ._mocks import (
     _fulfill_json,
     capture_posts,
@@ -22,20 +22,7 @@ from ._mocks import (
 
 def _open_picker_via_wizard(page: Page, app_url: str, start: str | None = None) -> None:
     """Drive to wizard step 3 and click the Plex config folder Browse button, with ``start`` typed in the field."""
-    page.goto(f"{app_url}/setup")
-    page.wait_for_load_state("domcontentloaded")
-    page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
-    page.evaluate("document.getElementById('manualConnectDetails').open = true")
-    page.locator("#manualPlexUrl").fill("http://plex.local:32400")
-    page.locator("#manualPlexToken").fill("tok")
-    page.locator("#manualPlexTestBtn").click()
-    expect(page.locator("#manualPlexResult")).to_contain_text("Connected", timeout=5000)
-    expect(page.locator("#step1Next")).to_be_visible()
-    expect(page.locator("#step1Next")).to_be_enabled()
-    page.locator("#step1Next").click()
-    page.locator(".library-card").first.click()
-    page.locator("#step2Next").click()
-    expect(page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
+    drive_wizard_to(page, app_url, 3)
     if start is not None:
         page.locator("#wizardPlexConfigFolder").fill(start)
     watch_modal_shown(page, "folderPickerModal")  # Pick and ✕ are ignored while it opens

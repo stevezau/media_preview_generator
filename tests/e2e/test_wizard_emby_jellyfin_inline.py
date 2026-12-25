@@ -2,7 +2,7 @@
 
 After the popup-vs-inline fix, picking Emby or Jellyfin reveals the
 shared connection form INSIDE step 1's card (no Bootstrap modal).
-After save, `mediaServerAdded` event jumps the wizard to step 4.
+After save, `mediaServerAdded` event jumps the wizard to step 3.
 """
 
 from __future__ import annotations
@@ -61,13 +61,15 @@ class TestEmbyInline:
         # config-folder block is hidden via #step3PlexConfigSection for E/J.
         expect(wizard_page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
         expect(wizard_page.locator("#step3PlexConfigSection")).to_be_hidden()
-        assert captured, "POST /api/servers never fired"
-        # Pin the full payload shape, not just the vendor type. A regression
-        # that mangled the URL or name fields would otherwise pass call-count
-        # but break the user's actual save.
-        assert captured[0]["type"] == "emby"
-        assert captured[0]["url"] == "http://emby.local:8096"
-        assert captured[0]["name"] == "Test Emby"
+        assert captured == [
+            {
+                "type": "emby",
+                "name": "Test Emby",
+                "url": "http://emby.local:8096",
+                "auth": {"method": "password", "access_token": "emby-tok", "user_id": "emby-user-1"},
+                "verify_ssl": True,
+            }
+        ]
 
 
 @pytest.mark.e2e
@@ -107,8 +109,12 @@ class TestJellyfinInline:
         # for vendor-neutral path mappings before continuing to step 4.
         expect(wizard_page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
         expect(wizard_page.locator("#step3PlexConfigSection")).to_be_hidden()
-        assert captured, "POST /api/servers never fired"
-        # Pin the full payload shape (same rationale as the Emby test above).
-        assert captured[0]["type"] == "jellyfin"
-        assert captured[0]["url"] == "http://jellyfin.local:8096"
-        assert captured[0]["name"] == "Test Jellyfin"
+        assert captured == [
+            {
+                "type": "jellyfin",
+                "name": "Test Jellyfin",
+                "url": "http://jellyfin.local:8096",
+                "auth": {"method": "quick_connect", "access_token": "jf-qc-tok", "user_id": "jf-qc-user"},
+                "verify_ssl": True,
+            }
+        ]

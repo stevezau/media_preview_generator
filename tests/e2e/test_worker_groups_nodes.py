@@ -94,7 +94,7 @@ def test_picker_lists_this_app_first_then_each_node_with_its_state(
     page.locator('[data-member="m-cpu"] [data-kind="previews"]').click()
     page.locator("#workerGroupEditorApply").click()
     expect(page.locator("#workerGroupMessage")).to_contain_text("saved")
-    member = group_api["writes"][-1][2]["groups"][0]["members"][0]
+    member = group_api["writes"][-1]["body"]["groups"][0]["members"][0]
     assert member == {
         "id": "m-cpu",
         "resource": "gpu",
@@ -127,7 +127,7 @@ def test_member_on_a_node_that_cannot_work_shows_why_it_has_zero(
     expect(row.locator(".node-chip")).to_have_count(0)
     page.locator("#workerGroupEditorApply").click()
     expect(page.locator("#workerGroupMessage")).to_contain_text("saved")
-    assert "node" not in group_api["writes"][-1][2]["groups"][0]["members"][0]
+    assert "node" not in group_api["writes"][-1]["body"]["groups"][0]["members"][0]
 
 
 def test_picker_without_nodes_stays_a_flat_list(authed_page: Page, app_url: str, group_api: dict) -> None:
@@ -470,7 +470,7 @@ NODE_WORKER = {
 }
 
 
-def test_with_a_worker_on_a_node_this_apps_worker_cards_say_this_app(
+def test_with_a_worker_on_a_node_this_apps_worker_cards_say_main(
     authed_page: Page,
     app_url: str,
     group_api: dict,

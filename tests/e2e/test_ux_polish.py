@@ -12,19 +12,15 @@ from . import _inspector_fixtures as fx
 from ._helpers import (
     DESKTOP,
     PHONE,
-    _drive_to_step3,
     _expect_landed,
     _mock_server_page,
     _plex_server,
     _status,
+    drive_wizard_to,
     expect_modal_shown,
     watch_modal_shown,
 )
-from ._mocks import (
-    capture_settings_save,
-    mock_plex_libraries,
-    mock_setup_status,
-)
+from ._mocks import mock_wizard
 
 pytestmark = pytest.mark.e2e
 
@@ -76,16 +72,10 @@ def test_settings_extra_guidance_can_be_opened_and_closed_with_keyboard(settings
     settings_page.keyboard.press("Enter")
     expect_modal_shown(settings_page, "globalInfoModal")
     expect(settings_page.locator("#globalInfoBody")).to_contain_text("Use Re-run job to run a failed job again")
+    expect(settings_page.locator("#globalInfoBody")).to_contain_text("Max requeue age")
+    expect(settings_page.locator("#globalInfoBody")).to_contain_text("Paused jobs are exempt")
     settings_page.keyboard.press("Escape")
     expect(modal).to_be_hidden()
-
-
-def test_compact_settings_help_keeps_full_guidance_in_its_dialog(settings_page: Page) -> None:
-    page = settings_page
-    page.get_by_role("button", name="Explain auto-requeue interrupted jobs").click()
-    expect(page.locator("#globalInfoModal")).to_be_visible()
-    expect(page.locator("#globalInfoBody")).to_contain_text("Max requeue age")
-    expect(page.locator("#globalInfoBody")).to_contain_text("Paused jobs are exempt")
 
 
 def test_mobile_automation_jumps_switch_panes_and_follow_hash(authed_page: Page, app_url: str) -> None:
@@ -125,10 +115,8 @@ def test_server_section_selector_tracks_tabs_when_viewport_changes(authed_page: 
 
 def test_setup_progress_name_updates_after_forward_and_back(wizard_page: Page, app_url_wizard: str) -> None:
     page = wizard_page
-    mock_plex_libraries(page)
-    capture_settings_save(page)
-    mock_setup_status(page, complete=False)
-    _drive_to_step3(page, app_url_wizard)
+    mock_wizard(page)
+    drive_wizard_to(page, app_url_wizard, 3)
     progress = page.get_by_role("progressbar")
     expect(progress).to_have_accessible_name("Setup progress: step 3 of 5, Paths")
     expect(progress).to_have_attribute("aria-valuenow", "3")

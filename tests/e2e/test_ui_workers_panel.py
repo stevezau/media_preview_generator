@@ -6,16 +6,12 @@ Closes UI bug classes from recent commits:
   * 933a26d / 58829b2 — worker card current_phase rendering instead of "0.0%"
   * 1f09c3a — fallback badge / current_phase during slow reverse-lookup
 
-Production at app.js:2087-2148 builds the row container ONCE, then for
-each subsequent poll patches text/class on per-worker cached cards by
-``data-worker-key`` lookup. Workers that vanish are removed by key;
-new ones are appended. The contract this file pins:
+``updateWorkerStatuses`` builds the row container once, then each poll patches the cached card of every
+worker (``_patchWorkerCard``), found by ``data-worker-key``. The contract this file pins:
 
-1. Re-rendering with same workers DOES NOT recreate the per-worker
-   <div data-worker-key="..."> nodes (they're patched in place)
-2. Worker with ``current_phase`` set + ``ffmpeg_started`` false shows
-   the phase text (NOT "0.0%" or "Working…")
-3. Worker with ``fallback_active=true`` shows the CPU-fallback badge
+1. A worker that is no longer reported has its card removed
+2. A worker with ``current_phase`` set and ``ffmpeg_started`` false shows the phase text, not "0.0%" or "Working…"
+3. A worker with ``fallback_active`` shows the CPU fallback badge
 """
 
 from __future__ import annotations
@@ -27,81 +23,11 @@ from ._mocks import capture_settings_save, mock_dashboard_defaults, mock_worker_
 
 
 @pytest.mark.e2e
-class TestWorkersPanelInPlaceUpdate:
-    """Workers panel must do per-card in-place updates, not wholesale
-    ``container.innerHTML = ...`` rebuild every poll. Without this, the
-    user sees panel jitter (cards visibly recreated each second) and
-    selection / hover state evaporates mid-interaction.
+class TestWorkersPanelRemoval:
+    """A poll patches the cards by ``data-worker-key``; one that is no longer reported must go.
+
+    That a card survives an update is covered in ``test_workers_dense_table.py``.
     """
-
-    def test_re_render_with_same_workers_preserves_card_node_identity(self, authed_page: Page, app_url: str) -> None:
-        """Render N workers → tag each card with a sentinel attribute →
-        re-render with same workers (different status) → assert sentinel
-        SURVIVES. If the panel rebuilt wholesale, the sentinel would be
-        gone (innerHTML on the row container would replace all children).
-
-        This is the core contract from app.js:2009-2014: "successive
-        polls don't blow away DOM nodes the user might be hovering /
-        selecting."
-        """
-        mock_dashboard_defaults(authed_page)
-        authed_page.goto(f"{app_url}/")
-        authed_page.wait_for_load_state("domcontentloaded")
-
-        result = authed_page.evaluate(
-            """
-            () => {
-                const container = document.getElementById('workerStatusContainer');
-                if (!container) return {error: 'no workerStatusContainer'};
-
-                // First render: 2 workers (one GPU, one CPU).
-                const initial = [
-                    {worker_id: 'gpu-0', slot_number: 1, worker_type: 'GPU', worker_name: 'GPU 0',
-                     status: 'idle', progress_percent: 0},
-                    {worker_id: 'cpu-0', slot_number: 1, worker_type: 'CPU', worker_name: 'CPU 0',
-                     status: 'idle', progress_percent: 0},
-                ];
-                window.updateWorkerStatuses(initial);
-
-                // Tag each freshly-rendered card with a sentinel.
-                const cards = container.querySelectorAll('[data-worker-key]');
-                if (cards.length !== 2) {
-                    return {error: `expected 2 cards, got ${cards.length}`};
-                }
-                cards.forEach(c => c.setAttribute('data-test-sentinel', '1'));
-
-                // Re-render with SAME worker ids but DIFFERENT status.
-                // In-place update should patch text/class only — sentinel
-                // attributes on the existing cards must survive.
-                const updated = [
-                    {worker_id: 'gpu-0', slot_number: 1, worker_type: 'GPU', worker_name: 'GPU 0',
-                     status: 'processing', progress_percent: 42, current_title: 'Test',
-                     ffmpeg_started: true, speed: '5.2x'},
-                    {worker_id: 'cpu-0', slot_number: 1, worker_type: 'CPU', worker_name: 'CPU 0',
-                     status: 'processing', progress_percent: 88, current_title: 'Test 2',
-                     ffmpeg_started: true, speed: '1.1x'},
-                ];
-                window.updateWorkerStatuses(updated);
-
-                // Count cards that STILL carry the sentinel.
-                const survivingCards = container.querySelectorAll('[data-worker-key][data-test-sentinel="1"]');
-                return {
-                    initialCount: cards.length,
-                    survivingCount: survivingCards.length,
-                };
-            }
-            """
-        )
-
-        assert result.get("error") is None, f"Setup failed: {result.get('error')!r}"
-        assert result["initialCount"] == 2, f"Initial render count wrong: {result['initialCount']}"
-        assert result["survivingCount"] == 2, (
-            f"In-place update must preserve card node identity; "
-            f"got {result['survivingCount']} of {result['initialCount']} cards still tagged. "
-            f"A regression that wholesale-rebuilds the container (innerHTML = ...) would "
-            f"strip the sentinel, jitter the panel, and destroy any user selection / hover "
-            f"state mid-interaction (commits e46e73c, 75c8da8)."
-        )
 
     def test_vanished_worker_card_is_removed_by_key(self, authed_page: Page, app_url: str) -> None:
         """Worker that disappears from the snapshot (job ended, pool resize)
@@ -154,7 +80,7 @@ class TestWorkersPanelInPlaceUpdate:
 class TestWorkerCardPhaseRendering:
     """Worker card with ``current_phase`` set + ``ffmpeg_started=false``
     must render the phase string (e.g. "Resolving item id on Jellyfin…")
-    INSTEAD of the misleading "0.0% / 0.0x". Production at app.js:2263-2271
+    INSTEAD of the misleading "0.0% / 0.0x". ``_patchWorkerCard``
     swaps the percent label for the phase text in this state.
 
     Closes commit 933a26d (worker progress stayed at 0.0% during pre-FFmpeg

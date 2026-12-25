@@ -20,7 +20,6 @@ replays it into Playwright contexts via the ``session_cookie`` /
 
 from __future__ import annotations
 
-import copy
 import json
 import os
 from collections.abc import Generator, Iterator
@@ -44,7 +43,7 @@ from ._helpers import (
     _serve_jobs,
     open_settings,
 )
-from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status
+from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status, mock_worker_groups
 
 # app_boot_payload: tests/test_e2e_dotenv_isolation.py takes it from here.
 from .app_harness import app_boot_payload as app_boot_payload
@@ -490,38 +489,7 @@ def group_api(authed_page: Page) -> dict:
         },
         "warnings": [],
     }
-    control = {"state": state, "writes": [], "conflict": False, "error": None}
-
-    def route(request):
-        method = request.request.method
-        if method == "GET":
-            request.fulfill(json=control["state"])
-            return
-        body = request.request.post_data_json
-        control["writes"].append((method, request.request.url, body))
-        if control["error"]:
-            request.fulfill(status=400, json={"error": control["error"]})
-            return
-        if control["conflict"] or method == "PUT" and body["revision"] != state["revision"]:
-            request.fulfill(status=409, json={"error": "Groups changed elsewhere"})
-            return
-        if method == "PUT":
-            state["groups"] = copy.deepcopy(body["groups"])
-        elif "/members/" in request.request.url:
-            tail = request.request.url.split("/api/worker-groups/")[1]
-            group_id, _, rest = tail.partition("/members/")
-            group = next(g for g in state["groups"] if g["id"] == group_id)
-            member = next(m for m in group["members"] if m["id"] == rest.split("/")[0])
-            member["count"] += body["delta"]
-        else:
-            group_id = request.request.url.split("/")[-2]
-            group = next(g for g in state["groups"] if g["id"] == group_id)
-            group["enabled"] = body["enabled"]
-        state["revision"] += 1
-        request.fulfill(json=state)
-
-    authed_page.route("**/api/worker-groups**", route)
-    return control
+    return mock_worker_groups(authed_page, state=state)
 
 
 @pytest.fixture

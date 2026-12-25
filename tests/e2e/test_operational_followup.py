@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import expect
 
-from ._helpers import _activity, _logs, _resume, wait_until
+from ._helpers import _activity, _logs, _resume, connect_plex_by_hand, wait_until
 from ._mocks import (
     _fulfill_json,
     capture_settings_save,
@@ -190,12 +190,7 @@ def test_failed_emby_paths_do_not_disable_new_plex_paths(wizard_page, app_url_wi
     expect(wizard_page.locator("#setupResumeNotice")).to_contain_text("Couldn't load this server")
     expect(wizard_page.locator("#step3Next")).to_be_disabled()
     wizard_page.locator("#step3Back").click()
-    wizard_page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
-    wizard_page.locator("#manualConnectDetails").evaluate("el => el.open = true")
-    wizard_page.locator("#manualPlexUrl").fill("http://plex.test:32400")
-    wizard_page.locator("#manualPlexToken").fill("fixture-token")
-    wizard_page.locator("#manualPlexTestBtn").click()
-    expect(wizard_page.locator("#step1Next")).to_be_enabled()
+    connect_plex_by_hand(wizard_page)
     wizard_page.locator("#step1Next").click()
     wizard_page.locator(".library-card").first.click()
     wizard_page.locator("#step2Next").click()

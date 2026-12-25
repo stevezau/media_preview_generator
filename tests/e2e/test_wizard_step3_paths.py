@@ -16,65 +16,57 @@ import json
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import _drive_to_step3
+from ._helpers import drive_wizard_to
 from ._mocks import (
-    capture_settings_save,
     mock_browse_directories,
-    mock_plex_libraries,
-    mock_setup_status,
     mock_validate_local_path,
     mock_validate_plex_config_folder,
+    mock_wizard,
 )
 
 
 @pytest.mark.e2e
 class TestPlexConfigFolderValidation:
-    def test_valid_path_paints_is_valid(self, wizard_page: Page, app_url_wizard: str) -> None:
-        mock_plex_libraries(wizard_page)
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_validate_plex_config_folder(wizard_page, valid=True)
-        _drive_to_step3(wizard_page, app_url_wizard)
-
+    def test_typing_a_bad_path_paints_is_invalid_with_error(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        asked = mock_validate_plex_config_folder(wizard_page, valid_paths={"/plex"}, error="Folder not found")
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
         cfg = wizard_page.locator("#wizardPlexConfigFolder")
-        cfg.fill("/plex")
         expect(cfg).to_have_class("form-control is-valid")
 
-    def test_invalid_path_paints_is_invalid_with_error(self, wizard_page: Page, app_url_wizard: str) -> None:
-        mock_plex_libraries(wizard_page)
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_validate_plex_config_folder(wizard_page, valid=False, error="Folder not found")
-        _drive_to_step3(wizard_page, app_url_wizard)
-
-        cfg = wizard_page.locator("#wizardPlexConfigFolder")
         cfg.fill("/nope")
         expect(cfg).to_have_class("form-control is-invalid")
+        assert "/nope" in asked, asked
         # The error message lands in the sibling .invalid-feedback.
         feedback = cfg.locator("..").locator(".invalid-feedback")
         expect(feedback).to_contain_text("Folder not found")
+
+    def test_typing_a_good_path_paints_is_valid(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        asked = mock_validate_plex_config_folder(wizard_page, valid_paths={"/config/plex"})
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        cfg = wizard_page.locator("#wizardPlexConfigFolder")
+        expect(cfg).to_have_class("form-control is-invalid")
+
+        cfg.fill("/config/plex")
+        expect(cfg).to_have_class("form-control is-valid")
+        assert "/config/plex" in asked, asked
 
 
 @pytest.mark.e2e
 class TestPathMappingRows:
     def test_browse_button_opens_folder_picker(self, wizard_page: Page, app_url_wizard: str) -> None:
-        mock_plex_libraries(wizard_page)
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_validate_plex_config_folder(wizard_page, valid=True)
+        mock_wizard(wizard_page)
         mock_browse_directories(wizard_page)
-        _drive_to_step3(wizard_page, app_url_wizard)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
 
         wizard_page.locator("#wizardPlexConfigFolderBrowseBtn").click()
         # folder_picker.js lazily injects #folderPickerModal on first open.
         expect(wizard_page.locator("#folderPickerModal")).to_be_visible(timeout=2000)
 
     def test_add_mapping_row_appends_row_with_browse_and_feedback(self, wizard_page: Page, app_url_wizard: str) -> None:
-        mock_plex_libraries(wizard_page)
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_validate_plex_config_folder(wizard_page, valid=True)
-        _drive_to_step3(wizard_page, app_url_wizard)
+        mock_wizard(wizard_page)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
 
         # Step 3 entry calls settingsManager.get() which renders one default
         # empty row. Wait for that to render before counting.
@@ -93,12 +85,9 @@ class TestPathMappingRows:
         expect(last_row.locator(".valid-feedback")).to_be_attached()
 
     def test_local_path_invalid_paints_red(self, wizard_page: Page, app_url_wizard: str) -> None:
-        mock_plex_libraries(wizard_page)
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_validate_plex_config_folder(wizard_page, valid=True)
+        mock_wizard(wizard_page)
         mock_validate_local_path(wizard_page, exists=False, error="Directory not found")
-        _drive_to_step3(wizard_page, app_url_wizard)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
 
         wizard_page.locator("#setupAdvancedDetails > summary").click()
         local_input = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row .path-mapping-local").first
@@ -124,9 +113,7 @@ class TestPathMappingPrefixKeys:
         Reading only ``plex_prefix`` showed the stale value (or a blank box for a
         ``remote_prefix``-only row, which Next then dropped).
         """
-        mock_plex_libraries(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_validate_plex_config_folder(wizard_page, valid=True)
+        mock_wizard(wizard_page)
         mock_validate_local_path(wizard_page, exists=True)
         posted: list[dict] = []
 
@@ -143,7 +130,7 @@ class TestPathMappingPrefixKeys:
             route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 
         wizard_page.route("**/api/settings", settings_handler)
-        _drive_to_step3(wizard_page, app_url_wizard)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
 
         remote_input = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row .path-mapping-plex").first
         expect(remote_input).to_have_value("/media/current", timeout=5000)

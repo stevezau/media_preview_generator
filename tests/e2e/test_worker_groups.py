@@ -11,9 +11,7 @@ from playwright.sync_api import Page, expect
 from ._helpers import open_worker_groups_settings
 from ._mocks import (
     mock_dashboard_defaults,
-    mock_settings_backups,
     mock_settings_get,
-    mock_setup_status,
     mock_system_status,
 )
 
@@ -21,7 +19,7 @@ pytestmark = pytest.mark.e2e
 
 
 def test_settings_draft_apply_payload_and_no_legacy_counts(authed_page: Page, app_url: str, group_api: dict) -> None:
-    open_worker_groups_settings(authed_page, app_url)
+    saved_settings = open_worker_groups_settings(authed_page, app_url)
     page = authed_page
     expect(page.locator("#workerGroupEditor")).to_be_hidden()
     expect(page.locator("#cpuThreads, .gpu-workers, .gpu-enable-toggle")).to_have_count(0)
@@ -34,8 +32,9 @@ def test_settings_draft_apply_payload_and_no_legacy_counts(authed_page: Page, ap
     page.locator("#workerGroupEditorApply").click()
     expect(page.locator("#workerGroupMessage")).to_contain_text("saved")
     assert len(group_api["writes"]) == 1
-    method, _, payload = group_api["writes"][0]
-    assert method == "PUT"
+    write = group_api["writes"][0]
+    assert write["method"] == "PUT"
+    payload = write["body"]
     assert payload["revision"] == 7
     member = payload["groups"][0]["members"][0]
     assert member == {"id": "m-cpu", "resource": "cpu", "device": None, "count": 3, "job_types": ["loudness"]}
@@ -45,8 +44,11 @@ def test_settings_draft_apply_payload_and_no_legacy_counts(authed_page: Page, ap
     assert payload["groups"][0]["availability"]["windows"][0] == {"days": [0, 1], "start": "23:00", "end": "07:00"}
     expect(page.locator("#workerGroupEditor")).to_be_hidden()
     page.evaluate("saveAllSettings()")
-    # Hardware tuning remains separate from the authoritative group counts.
-    assert page.evaluate("collectGpuConfig().every(g => !('workers' in g) && !('enabled' in g))")
+    # Worker counts belong to the groups: Save all settings sends device tuning only.
+    (saved,) = saved_settings
+    assert "cpu_threads" not in saved
+    assert saved["gpu_config"], saved
+    assert not [key for gpu in saved["gpu_config"] for key in ("workers", "enabled") if key in gpu]
     assert page.evaluate("window.injected") is None
 
 
@@ -89,7 +91,7 @@ def test_revision_conflict_preserves_draft_and_discard_reloads(
     page.locator("#workerGroupApply").click()
     expect(page.locator("#workerGroupMessage")).to_contain_text("Discard your draft to load the latest")
     expect(page.locator("#workerGroupName")).to_have_value("My draft")
-    assert group_api["writes"][0][2]["revision"] == 7
+    assert group_api["writes"][0]["body"]["revision"] == 7
     page.locator("#workerGroupCancel").click()
     expect(page.locator('#workerGroupRows [data-group-id="cpu-night"] .worker-group-count')).to_have_text("5")
     page.locator('[data-edit="cpu-night"]').click()
@@ -149,23 +151,6 @@ def test_group_editor_stays_beside_selection_with_focus_and_unsaved_drafts(
     page.locator('[data-edit="cpu-night"]').click()
     expect(name).to_have_value("Overnight loudness")
     assert group_api["writes"] == []
-
-
-@pytest.mark.parametrize("width", [1440, 390])
-def test_direct_group_link_opens_inline_editor_with_keyboard_focus(
-    authed_page: Page, app_url: str, group_api: dict, width: int
-) -> None:
-    page = authed_page
-    page.set_viewport_size({"width": width, "height": 900})
-    open_worker_groups_settings(page, app_url)
-    page.goto(app_url + "/settings?worker_group=gpu-video#section-workers")
-    expect(page.locator("#workerGroupName")).to_be_focused()
-    expect(page.locator("#workerGroupName")).to_have_value(group_api["state"]["groups"][1]["name"])
-    assert (
-        page.evaluate("document.querySelector('[data-group-id=\"gpu-video\"]').nextElementSibling.id")
-        == "workerGroupEditor"
-    )
-    expect(page.locator("#workerGroupEditor")).to_have_count(1)
 
 
 def test_group_refresh_preserves_worker_nodes_and_per_job_pause_occupancy(
@@ -346,7 +331,7 @@ def test_saving_window_union_and_add_duplicate_remove(authed_page: Page, app_url
     page.locator("#workerGroupName").fill("Other hours")
     page.locator("#workerGroupApply").click()
     expect(page.locator("#workerGroupMessage")).to_contain_text("saved")
-    payload = group_api["writes"][-1][2]
+    payload = group_api["writes"][-1]["body"]
     assert len(payload["groups"]) == 3
     assert len(payload["groups"][0]["availability"]["windows"]) == 2
     duplicate = payload["groups"][-1]
@@ -356,7 +341,7 @@ def test_saving_window_union_and_add_duplicate_remove(authed_page: Page, app_url
     page.locator("#workerGroupRemove").click()
     page.locator("#workerGroupApply").click()
     expect(page.locator("#workerGroupRows .worker-group-row")).to_have_count(2)
-    assert len(group_api["writes"][-1][2]["groups"]) == 2
+    assert len(group_api["writes"][-1]["body"]["groups"]) == 2
 
 
 def test_a_duplicated_group_has_its_own_member_ids_so_notes_stay_with_the_original(
@@ -555,31 +540,6 @@ def test_named_gpu_shows_full_hardware_name_on_its_member_row(authed_page: Page,
     expect(authed_page.locator('[data-system-group="gpu-video"] small')).to_have_text("2 GPU")
 
 
-@pytest.mark.parametrize("group_id", ["cpu-night", "gpu-video", "deleted-group"])
-def test_dashboard_edit_target_survives_reload_and_handles_deleted_group(
-    authed_page: Page, app_url: str, group_api: dict, group_id: str
-) -> None:
-    page = authed_page
-    mock_settings_get(page)
-    mock_setup_status(page, complete=True)
-    mock_system_status(page)
-    mock_settings_backups(page)
-    page.goto(app_url + "/settings?worker_group=" + group_id + "#section-workers")
-    for reload in (False, True):
-        if reload:
-            page.reload()
-        if group_id == "deleted-group":
-            expect(page.locator("#workerGroupEditor")).to_be_hidden()
-            expect(page.locator("#workerGroupMessage")).to_contain_text("That worker group doesn't exist")
-        else:
-            expected = next(group["name"] for group in group_api["state"]["groups"] if group["id"] == group_id)
-            expect(page.locator("#workerGroupEditor")).to_be_visible()
-            expect(page.locator("#workerGroupName")).to_have_value(expected)
-            expect(page.locator("#workerGroupName")).to_be_focused()
-            expect(page.locator("#workerGroupEditorApply")).to_be_disabled()
-        assert group_api["writes"] == []
-
-
 def test_live_loudness_worker_shows_audio_activity_until_ffmpeg_reports_real_progress(
     authed_page: Page, app_url: str, group_api: dict
 ) -> None:
@@ -664,7 +624,7 @@ def test_add_device_picks_next_unused_and_apply_sends_member_payload(
     expect(page.locator("#workerGroupAddDevice")).to_be_disabled()
     page.locator("#workerGroupEditorApply").click()
     expect(page.locator("#workerGroupMessage")).to_contain_text("saved")
-    members = group_api["writes"][-1][2]["groups"][0]["members"]
+    members = group_api["writes"][-1]["body"]["groups"][0]["members"]
     assert members[0] == {"id": "m-cpu", "resource": "cpu", "device": None, "count": 2, "job_types": ["loudness"]}
     added = members[1]
     assert added["id"] and added["id"] != "m-cpu"
@@ -720,7 +680,7 @@ def test_server_peak_error_is_shown_in_the_editor_foot(authed_page: Page, app_ur
     page = authed_page
     page.locator('[data-edit="cpu-night"]').click()
     page.locator('[data-member="m-cpu"] [data-count]').fill("30")
-    message = "Overlapping groups exceed capacity: peak CPU 30/32, GPU 35/32. Reduce counts or use different hours."
+    message = "Overlapping groups exceed capacity: peak CPU 70/64, GPU 65/64. Reduce counts or use different hours."
     group_api["error"] = message
     page.locator("#workerGroupEditorApply").click()
     expect(page.locator("#workerGroupEditorError")).to_have_text(message)

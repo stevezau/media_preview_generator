@@ -266,6 +266,8 @@ def test_every_shared_mock_has_a_contract() -> None:
     covered = {contract.install.__name__ for contract in CONTRACTS} | {"mock_full_backup_restore"}
     # Its caller gives the URL and the answer, so there is no one route to compare it with.
     covered.add("capture_posts")
+    # It only installs mocks that each have their own contract.
+    covered.add("mock_wizard")
     mocks = {
         name for name, _ in inspect.getmembers(_mocks, inspect.isfunction) if name.startswith(("mock_", "capture_"))
     }
