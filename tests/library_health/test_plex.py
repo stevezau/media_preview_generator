@@ -606,17 +606,21 @@ def test_chapters_count_done_none_todo_and_cant_do(monkeypatch, tmp_path):
     assert [t.path for t in result.todo if t.feature == Feature.CHAPTERS] == ["/m/c.mkv"]
 
 
+# Plex names a bundle after a 40 hex digit hash.
+_FAILED, _PAST, _OPEN, _NEW = ("f" * 40, "a" * 40, "b" * 40, "c" * 40)
+
+
 def test_chapter_manifest_marks_failed_files_and_real_past_end(monkeypatch, tmp_path):
     media = {name: tmp_path / f"{name}.mkv" for name in ("failed", "past", "open", "new")}
     for path in media.values():
         path.write_bytes(b"video")
-    _write_manifest(tmp_path, "f1", media["failed"], failed="decoder crashed")
-    _write_manifest(tmp_path, "p1", media["past"], images={"2": {"past_end": True}})
-    _write_manifest(tmp_path, "o1", media["open"], images={"2": {"sha256": "x"}})
+    _write_manifest(tmp_path, _FAILED, media["failed"], failed="decoder crashed")
+    _write_manifest(tmp_path, _PAST, media["past"], images={"2": {"past_end": True}})
+    _write_manifest(tmp_path, _OPEN, media["open"], images={"2": {"sha256": "x"}})
     bare = [(0, _THUMB), (590_000, "")]
     items = [
         _with_chapters(_movie(name, str(path), bundle_hash), bare)
-        for (name, path), bundle_hash in zip(media.items(), ("f1", "p1", "o1", "n1"), strict=True)
+        for (name, path), bundle_hash in zip(media.items(), (_FAILED, _PAST, _OPEN, _NEW), strict=True)
     ]
 
     result = _run(monkeypatch, tmp_path, _chapters_cfg(tmp_path), items)
@@ -629,8 +633,8 @@ def test_chapter_manifest_marks_failed_files_and_real_past_end(monkeypatch, tmp_
 def _manifest_part(tmp_path):
     media = tmp_path / "failed.mkv"
     media.write_bytes(b"video")
-    _write_manifest(tmp_path, "f1", media, failed="decoder crashed")
-    return media, plex._Part("1", 1, 1, str(media), "failed", "f1", "")
+    _write_manifest(tmp_path, _FAILED, media, failed="decoder crashed")
+    return media, plex._Part("1", 1, 1, str(media), "failed", _FAILED, "")
 
 
 @pytest.mark.parametrize("how", CTIME_ONLY_CHANGES)
@@ -666,7 +670,7 @@ def test_a_changed_file_is_a_to_do_in_its_new_folder(tmp_path):
     """A changed file gets a new Plex hash, so a new folder with no manifest yet."""
     _media, part = _manifest_part(tmp_path)
 
-    assert plex._chapter_manifest_state(str(tmp_path / "plex"), replace(part, bundle_hash="f2"), set()) == "todo"
+    assert plex._chapter_manifest_state(str(tmp_path / "plex"), replace(part, bundle_hash=_NEW), set()) == "todo"
 
 
 def test_chapters_off_skips_the_chapter_queries(monkeypatch, tmp_path):

@@ -33,6 +33,7 @@ from ..processing import plex_held_rereads
 from ..processing.plex_refresh import queued_plex_refresh_paths
 from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig
 from ..servers.plex import photo_videos_key, preview_flag_shown
+from ..servers.plex_chapters import chapter_images_folder, chapter_manifest_path
 from ..voice.guard import create_voice_db, read_blob_part_ids
 from ..voice.plex_db import mark_done, mark_of
 from .disk import DiskLook, unseen_previews
@@ -351,12 +352,9 @@ def _chapter_manifest_state(folder: str, part: _Part, missing: set[int]) -> str:
     """
     if not part.bundle_hash:
         return "todo"
-    manifest_path = (
-        PlexBundleAdapter.bundle_bif_path(folder, part.bundle_hash).parent.parent
-        / "Chapters"
-        / "chapter-thumbnails.mpg.json"
-    )
     try:
+        # A hash Plex can't have stored raises ValueError too: no manifest to read.
+        manifest_path = chapter_manifest_path(chapter_images_folder(folder, part.bundle_hash))
         manifest = json.loads(manifest_path.read_text())
         if not isinstance(manifest, dict):
             return "todo"

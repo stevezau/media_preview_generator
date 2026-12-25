@@ -21,8 +21,6 @@ from requests import RequestException
 from ..config.paths import expand_path_mapping_candidates
 from ..markers.probe import ProbeError, ProbeStalledError, ProbeTimeoutError, ffprobe_path_for, probe_media
 from ..markers.publishers.base import Capability, PublishError
-from ..markers.publishers.plex_chapters import chapter_url
-from ..output.plex_bundle import PlexBundleAdapter
 from ..output.plex_hash import (
     SourceFileChangedError,
     SourceFingerprint,
@@ -31,6 +29,14 @@ from ..output.plex_hash import (
     same_source,
 )
 from ..results_versions.registry import CHAPTER_THUMBNAILS_VERSION
+from ..servers.plex_chapters import (
+    ChapterCode,
+    chapter_image_path,
+    chapter_images_folder,
+    chapter_manifest_path,
+    chapter_url,
+    is_our_chapter_url,
+)
 from .chapter_recovery import CHAPTER_IMAGE_WIDTH, inspect_seek_index, recover_bif_frame
 from .ffmpeg_runner import (
     ACTIVE_TIMEOUT_LINE,
@@ -76,7 +82,7 @@ _LOCKS = tuple(threading.Lock() for _ in range(64))
 class UnsupportedChapterFormatError(RuntimeError):
     """No safe chapter color conversion is available for this source."""
 
-    code = "unsupported_source"
+    code = ChapterCode.UNSUPPORTED_SOURCE
 
 
 class ChapterPastEndError(ValueError):
@@ -246,18 +252,18 @@ class ChapterPlan:
     @property
     def manifest_path(self) -> Path:
         """Return the app-owned completion manifest beside the JPEGs."""
-        return self.folder / "chapter-thumbnails.mpg.json"
+        return chapter_manifest_path(self.folder)
 
 
 def _failure(exc: Exception, completed: int = 0, total: int = 0) -> ChapterOutcome:
     from ..utils import redact_secrets
 
     code = getattr(exc, "code", "")
-    if code in {"unsupported_source", "other_version", "several_items"}:
+    if code in {ChapterCode.UNSUPPORTED_SOURCE, ChapterCode.OTHER_VERSION, ChapterCode.SEVERAL_ITEMS}:
         return ChapterOutcome("skipped", completed, total, redact_secrets(str(exc)), False)
-    if code == "no_chapters":
+    if code == ChapterCode.NO_CHAPTERS:
         return ChapterOutcome("none", message="No chapters")
-    waiting = code == "pending_index"
+    waiting = code == ChapterCode.PENDING_INDEX
     retryable = (
         waiting
         or code == "source_changed"
@@ -316,7 +322,7 @@ def prepare_chapters(
         The plan. Its ``target`` is unset when there is nothing to extract; its ``outcome`` then says why.
 
     Raises:
-        ChapterError: ``several_items`` when no item id was given and Plex lists the file as several items.
+        ChapterError: ``ChapterCode.SEVERAL_ITEMS`` when no item id was given and Plex lists the file as several items.
         CancellationError: ``cancel_check`` returned True.
     """
     from ..servers.plex_chapters import ChapterError, resolve_chapter_target
@@ -344,17 +350,14 @@ def prepare_chapters(
                 )
                 break
             except ChapterError as exc:
-                if exc.code != "pending_index":
+                if exc.code != ChapterCode.PENDING_INDEX:
                     raise
                 last_error = exc
         if plan.target is None:
-            raise last_error or ChapterError("Waiting for Plex to index this source", code="pending_index")
+            raise last_error or ChapterError("Waiting for Plex to index this source", code=ChapterCode.PENDING_INDEX)
         if plan.target.source_size != fingerprint[2] or bundle_hash not in (None, plan.target.bundle_hash):
-            raise ChapterError("Waiting for Plex to analyze the current source", code="pending_index")
-        bif_path = PlexBundleAdapter.bundle_bif_path(
-            server_config.output["plex_config_folder"], plan.target.bundle_hash
-        )
-        plan.folder = bif_path.parent.parent / "Chapters"
+            raise ChapterError("Waiting for Plex to analyze the current source", code=ChapterCode.PENDING_INDEX)
+        plan.folder = chapter_images_folder(server_config.output["plex_config_folder"], plan.target.bundle_hash)
         _check_source(plan)
         stamped = None if regenerate or not plan.target.chapters else _unsupported_stamp(plan)
         if stamped:
@@ -377,14 +380,14 @@ def prepare_chapters(
             if source_metadata.duration_ms is None or source_metadata.duration_ms <= 0:
                 raise ProbeError("Could not confirm the source chapter metadata")
             if source_metadata.chapters:
-                raise ChapterError("Plex has not analyzed the source chapters yet", code="pending_index")
+                raise ChapterError("Plex has not analyzed the source chapters yet", code=ChapterCode.PENDING_INDEX)
             plan.outcome = ChapterOutcome("none", message="No chapters")
         else:
             plan.outcome = ChapterOutcome("queued", total=len(plan.target.chapters))
     except CancellationError:
         raise
     except (PublishError, ProbeError, OSError, ValueError, RuntimeError) as exc:
-        if getattr(exc, "code", "") == "several_items":
+        if getattr(exc, "code", "") == ChapterCode.SEVERAL_ITEMS:
             raise
         plan.target = None
         plan.outcome = _failure(exc)
@@ -519,7 +522,7 @@ def _fresh_images(plan: ChapterPlan) -> dict[str, dict]:
 
 
 def _image_path(plan: ChapterPlan, index: int | str) -> Path:
-    return plan.folder / f"chapter{index}.jpg"
+    return chapter_image_path(plan.folder, index)
 
 
 def _folder_lock(plan: ChapterPlan) -> threading.Lock:
@@ -629,9 +632,9 @@ def _shows_plex_images(plan: ChapterPlan) -> bool:
     Library Health counts these as done, and they need no work: replacing them would re-extract every chapter on the
     CPU for nothing (#436). A Regenerate still replaces them.
     """
-    chapters = cast("ChapterTarget", plan.target).chapters
-    return all(chapter.thumb_url for chapter in chapters) and not any(
-        "?mpgChapter=" in chapter.thumb_url for chapter in chapters
+    target = cast("ChapterTarget", plan.target)
+    return all(chapter.thumb_url for chapter in target.chapters) and not any(
+        is_our_chapter_url(chapter.thumb_url, target.media_id) for chapter in target.chapters
     )
 
 

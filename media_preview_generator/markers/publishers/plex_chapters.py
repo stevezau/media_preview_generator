@@ -272,6 +272,16 @@ def chapter_images_folder(plex_config_folder: str | Path, bundle_hash: str) -> P
     return bundle / "Contents" / "Chapters"
 
 
+def chapter_image_path(folder: Path, index: int | str) -> Path:
+    """One chapter's image in a bundle's ``Chapters`` folder (:func:`chapter_images_folder`)."""
+    return folder / f"chapter{index}.jpg"
+
+
+def chapter_manifest_path(folder: Path) -> Path:
+    """This app's record of the images it made, beside them in a bundle's ``Chapters`` folder."""
+    return folder / "chapter-thumbnails.mpg.json"
+
+
 def own_chapter_starts(extra_data: Any) -> list[int] | None:
     """Read a part's own chapter starts (ms) from Plex's ``pv:chapters``, or None if unreadable."""
     try:
@@ -533,7 +543,7 @@ class LocalChapters:
             raise ChapterError("Timed out validating chapter registration; no references changed")
 
     def _image_path(self, target: ChapterTarget, index: int) -> Path:
-        return chapter_images_folder(self.folder, target.bundle_hash) / f"chapter{index}.jpg"
+        return chapter_image_path(chapter_images_folder(self.folder, target.bundle_hash), index)
 
     def _images(
         self, target: ChapterTarget, revisions: dict[int, str], *, deadline: float
