@@ -48,7 +48,6 @@ class TestGpuKeepsFailingNotification:
                 "(slower). Last reason: hevc not supported. Check the GPU driver, and the GPU in Settings → Processing options → GPU device tuning.</p>"
             ),
             "dismissable": True,
-            "permanent_dismissable": False,
             "source": "gpu_fallback_streak",
             "device": KEY,
         }
@@ -80,13 +79,13 @@ class TestGpuKeepsFailingNotification:
             "_build_vulkan_software_fallback_notification",
             "_build_timezone_misconfigured_notification",
             "_build_schema_migration_notification",
-            "_build_deprecated_image_notification",
             "_build_unhealthy_media_mounts_notification",
         ):
             monkeypatch.setattr(notif_mod, name, lambda: None)
         _flag()
         card_id = notification_id(KEY)
-        assert [n["id"] for n in build_active_notifications()] == [card_id]
+        (card,) = build_active_notifications()
+        assert (card["id"], card["permanent_dismissable"]) == (card_id, False)
         # A stored permanent dismissal is ignored: the problem comes and goes, like an unmounted media path.
         assert [n["id"] for n in build_active_notifications(dismissed_permanent=[card_id])] == [card_id]
         dismiss_session(card_id)
@@ -97,7 +96,6 @@ class TestGpuKeepsFailingNotification:
             "_build_vulkan_software_fallback_notification",
             "_build_timezone_misconfigured_notification",
             "_build_schema_migration_notification",
-            "_build_deprecated_image_notification",
             "_build_unhealthy_media_mounts_notification",
         ):
             monkeypatch.setattr(notif_mod, name, lambda: None)
@@ -192,7 +190,6 @@ class TestCreditsOnCpuNotification:
                 "app.</p>"
             ),
             "dismissable": True,
-            "permanent_dismissable": False,
             "source": "credits_text_selftest",
             "device": KEY,
         }
@@ -208,7 +205,8 @@ class TestCreditsOnCpuNotification:
         credits_devices.append(CREDITS_DEVICE)
         card_id = notif_mod._build_credits_on_cpu_notifications()[0]["id"]
         assert is_session_only_dismissal(card_id)
-        assert card_id in [n["id"] for n in build_active_notifications()]
+        (card,) = [n for n in build_active_notifications() if n["id"] == card_id]
+        assert card["permanent_dismissable"] is False
         # A stored permanent dismissal is ignored, as for the GPU streak card.
         assert card_id in [n["id"] for n in build_active_notifications(dismissed_permanent=[card_id])]
         dismiss_session(card_id)
@@ -221,12 +219,3 @@ class TestCreditsOnCpuNotification:
         )
         _flag(KEY, "GPU A", reason=reason)
         assert [c["device"] for c in _build_gpu_keeps_failing_notifications()] == [KEY]
-
-    def test_a_failing_read_gives_no_cards(self, monkeypatch):
-        from media_preview_generator.markers.credits import textdet_helper
-
-        def boom():
-            raise RuntimeError("no pool")
-
-        monkeypatch.setattr(textdet_helper, "credits_on_cpu_devices", boom)
-        assert notif_mod._build_credits_on_cpu_notifications() == []

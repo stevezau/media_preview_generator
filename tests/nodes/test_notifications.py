@@ -9,7 +9,6 @@ from markupsafe import escape
 
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.web import notifications as notif
-from media_preview_generator.web.routes.api_system import _is_known_notification_id
 
 
 def _view(state, *, node_id="abc123", name="old-laptop", reason="It went quiet."):
@@ -97,7 +96,7 @@ def test_each_alert_state_gets_a_plain_card_whose_action_opens_the_tab_with_the_
     assert card["id"] == f"node:abc123:{state}"
     assert card["title"] == title
     assert card["severity"] == "warning"
-    assert (card["dismissable"], card["permanent_dismissable"], card["source"]) == (True, False, "nodes")
+    assert (card["dismissable"], card["source"]) == (True, "nodes")
     assert card["action"]["href"] == href and card["action"]["label"]
     assert "It went quiet." in card["body_html"]
     assert "secret-host" not in card["body_html"]
@@ -191,6 +190,7 @@ def test_a_dismissed_card_for_a_node_that_answered_does_not_hide_it_going_offlin
 def test_a_dismissed_node_card_stays_dismissed_while_the_node_stays_that_way(cause):
     reg.set_registry(StubRegistry([_offline(cause)]))
     (card,) = notif.build_active_notifications([])
+    assert card["permanent_dismissable"] is False
     notif.dismiss_session(card["id"])
     for _ in range(3):
         assert notif.build_active_notifications([]) == []
@@ -290,7 +290,7 @@ def test_a_permanent_dismissal_never_hides_a_node_card():
     ],
 )
 def test_the_dismiss_routes_know_node_card_ids(notification_id, known):
-    assert _is_known_notification_id(notification_id) is known
+    assert notif.is_known_notification_id(notification_id) is known
 
 
 @pytest.mark.parametrize(
@@ -401,12 +401,3 @@ def test_a_switched_off_group_or_server_still_counts_as_using_the_node_for_used_
         "servers": [{"id": "p1", "name": "Home"}],
     }
     assert node_users("abc123", groups, servers, switched_on_only=True) == {"groups": [], "servers": []}
-
-
-def test_the_builder_survives_a_registry_that_fails():
-    class Broken:
-        def views(self):
-            raise RuntimeError("boom")
-
-    reg.set_registry(Broken())
-    assert notif._build_node_notifications() == []

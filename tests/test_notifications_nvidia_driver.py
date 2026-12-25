@@ -22,7 +22,6 @@ def _fresh(monkeypatch):
     for name in (
         "_build_timezone_misconfigured_notification",
         "_build_schema_migration_notification",
-        "_build_deprecated_image_notification",
         "_build_unhealthy_media_mounts_notification",
         "_build_library_health_not_showing_notification",
         "_build_library_health_check_failed_notification",

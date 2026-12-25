@@ -13,7 +13,6 @@ import pytest
 
 from media_preview_generator.web import notifications as notif_mod
 from media_preview_generator.web.notifications import (
-    DEPRECATED_IMAGE_ID,
     MEDIA_MOUNT_UNHEALTHY_ID,
     SCHEMA_MIGRATION_ID,
     TIMEZONE_MISCONFIGURED_ID,
@@ -89,18 +88,20 @@ class TestMediaMountCardIsNeverDismissedForGood:
         with (
             patch.object(notif_mod, "_build_vulkan_software_fallback_notification", return_value=None),
             patch.object(notif_mod, "_build_timezone_misconfigured_notification", return_value=None),
-            patch.object(notif_mod, "_build_deprecated_image_notification", return_value=None),
         ):
             yield
         reset_session()
 
-    def _active_ids(self, tmp_path, state, stored):
+    def _active(self, tmp_path, state, stored):
         servers = [{"name": "Plex", "path_mappings": [_mapping(_mount(tmp_path, state))]}]
         with patch(
             "media_preview_generator.web.settings_manager.get_settings_manager",
             return_value=_settings_with_servers(servers),
         ):
-            return [n["id"] for n in build_active_notifications(dismissed_permanent=stored)]
+            return build_active_notifications(dismissed_permanent=stored)
+
+    def _active_ids(self, tmp_path, state, stored):
+        return [n["id"] for n in self._active(tmp_path, state, stored)]
 
     @pytest.mark.parametrize(
         ("state", "stored", "expected"),
@@ -122,12 +123,7 @@ class TestMediaMountCardIsNeverDismissedForGood:
         assert self._active_ids(tmp_path, "empty", []) == []
 
     def test_the_card_tells_the_ui_not_to_offer_dismiss_permanently(self, tmp_path):
-        servers = [{"name": "Plex", "path_mappings": [_mapping(_mount(tmp_path, "empty"))]}]
-        with patch(
-            "media_preview_generator.web.settings_manager.get_settings_manager",
-            return_value=_settings_with_servers(servers),
-        ):
-            card = _build_unhealthy_media_mounts_notification()
+        (card,) = self._active(tmp_path, "empty", [])
 
         assert card["dismissable"] is True
         assert card["permanent_dismissable"] is False
@@ -137,7 +133,6 @@ class TestMediaMountCardIsNeverDismissedForGood:
         [
             (VULKAN_SOFTWARE_FALLBACK_ID, True),
             (TIMEZONE_MISCONFIGURED_ID, True),
-            (DEPRECATED_IMAGE_ID, True),
             (SCHEMA_MIGRATION_ID, True),
             (MEDIA_MOUNT_UNHEALTHY_ID, False),
         ],
