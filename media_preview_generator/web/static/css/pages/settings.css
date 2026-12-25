@@ -1,10 +1,8 @@
-/* Settings page, plus two parts that other pages load this file for. A rule that does not start with .settings-page
- * applies on those pages too, so check them when you change one, and start a new Settings-only rule with .settings-page.
- *  - Nodes uses the sidebar: .settings-layout, .settings-sidebar, .settings-nav-group, .nav-state-dot and
- *    .settings-mobile-nav.
- *  - Setup uses the device rows (.gpu-*), the hint lines and the worker group editor with its setting rows, day chips and
- *    week graph (.wg-*, .week-*, .wkg-*, .setting-row, .sr-*, .day-*, .ed-*, .apply-*). The editor's box carries
- *    .settings-page there, so the scoped rules for controls reach it as well.
+/* Settings page, plus parts the Setup page loads this file for. A rule that does not start with .settings-page applies
+ * there too, so check Setup when you change one, and start a new Settings-only rule with .settings-page.
+ * Setup uses the device rows (.gpu-*), the hint lines and the worker group editor with its setting rows, day chips and
+ * week graph (.wg-*, .week-*, .wkg-*, .setting-row, .sr-*, .day-*, .ed-*, .apply-*). The editor's box carries
+ * .settings-page there, so the scoped rules for controls reach it as well. The sidebar is in settings_sidebar.css.
  * Shared tokens (--inset, --line, --muted, --faint, --ok, --bad, --t-*) come from style.css; the two below are the
  * only ones this page defines itself. */
 .settings-page {
@@ -12,7 +10,6 @@
     --settings-header-h: 3.4rem;
 }
 
-html { scroll-behavior: smooth; }
 /* Sections land under the navbar and the compact sticky header; the e2e navigation checks read this value. */
 html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 3.75rem); }
 
@@ -32,7 +29,6 @@ html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 3.75rem); 
 .settings-page .settings-header .page-title { font-size: 1.25rem; font-weight: 600; }
 .settings-page .settings-header .page-title .bi { color: var(--faint); }
 .settings-page .settings-header .page-subtitle { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8125rem; color: var(--muted); }
-.settings-mobile-nav { display: none; }
 
 /* Save indicator: dot + text; the per-phase colour comes from data-phase set by autosave.js. */
 #saveStatusIndicator { gap: 0.5rem; font-size: 0.8125rem; color: var(--muted) !important; }
@@ -57,48 +53,6 @@ html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 3.75rem); 
 .settings-page .is-saving { outline: 2px solid color-mix(in srgb, var(--run) 55%, transparent); outline-offset: 2px; border-radius: var(--radius-ctl); }
 .settings-page .is-saved { outline: 2px solid var(--ok); outline-offset: 2px; border-radius: var(--radius-ctl); transition: outline-color 1s; }
 .settings-page .is-save-error { outline: 2px solid var(--bad); outline-offset: 2px; border-radius: var(--radius-ctl); }
-
-/* ───────── Layout + sidebar ───────── */
-.settings-layout {
-    max-width: 1180px;
-    display: grid;
-    grid-template-columns: 220px minmax(0, 1fr);
-    gap: 1.75rem;
-    align-items: start;
-}
-.settings-sidebar {
-    position: sticky;
-    top: calc(var(--settings-nav-h) + var(--settings-header-h) + 1.25rem);
-    max-height: calc(100vh - 9rem);
-    overflow-y: auto;
-    display: grid;
-    gap: 2px;
-}
-.settings-nav-group {
-    padding: 0.875rem 0.625rem 0.375rem;
-    font-size: 0.6875rem;
-    font-weight: 600;
-    color: var(--muted);
-}
-.settings-nav-group:first-child { padding-top: 0; }
-.settings-sidebar .nav-link {
-    display: flex;
-    align-items: center;
-    gap: 0.625rem;
-    padding: 0.4375rem 0.625rem;
-    border-radius: var(--radius-ctl);
-    border-left: 0;
-    font-size: 0.875rem;
-    color: var(--muted);
-}
-.settings-sidebar .nav-link .bi { width: 1rem; color: var(--faint); }
-.settings-sidebar .nav-link:hover { background: var(--inset); color: var(--bs-body-color); }
-.settings-sidebar .nav-link.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 500; }
-.settings-sidebar .nav-link.active .bi { color: var(--accent-text); }
-.settings-sidebar .nav-link.nav-violet.active { background: var(--t-intro-soft); color: var(--t-intro); }
-.settings-sidebar .nav-link.nav-violet.active .bi { color: var(--t-intro); }
-.nav-state-dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
-.settings-content { min-width: 0; padding-bottom: 40vh; }
 
 /* ───────── Section cards ───────── */
 .settings-page .section-card { margin-bottom: 1.25rem; border-radius: var(--radius-card); }
@@ -479,12 +433,8 @@ html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 3.75rem); 
 /* ───────── Responsive ───────── */
 @media (max-width: 991.98px) {
     html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 6.5rem); }
-    .settings-layout { grid-template-columns: minmax(0, 1fr); }
     .settings-page .settings-header { margin: -1rem calc(-1 * var(--page-gutter)) 0.75rem; padding: 0.5rem var(--page-gutter); }
     .settings-page .settings-header .page-subtitle { display: none; }
-    .settings-mobile-nav { display: block; margin-top: 0.5rem; }
-    .settings-mobile-nav .form-select { height: 2.75rem; }
-    .settings-content { padding-bottom: 60vh; }
 }
 @media (max-width: 767.98px) {
     .setting-row { grid-template-columns: minmax(0, 1fr); }

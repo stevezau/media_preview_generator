@@ -418,8 +418,10 @@
     <!-- app.js must load before notifications.js and job_modal.js: they depend on
          its global escapeHtml / sanitizeNotificationHtml / showToast /
          copyVulkanDiagnosticBundle / apiGet / copyToClipboard / jobs /
-         _renderPublishersBlock definitions. scan_filters.js has no such dependency. -->
+         _renderPublishersBlock definitions. scan_filters.js and
+         overlay_segments.js have no such dependency. -->
     <script src="{{ url_for('static', filename='js/scan_filters.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/overlay_segments.js') }}"></script>
     <script src="{{ url_for('static', filename='js/app.js') }}"></script>
     <script src="{{ url_for('static', filename='js/notifications.js') }}"></script>
     <script src="{{ url_for('static', filename='js/vulkan_line.js') }}"></script>

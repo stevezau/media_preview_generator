@@ -6,8 +6,7 @@
 {% block head %}
 {# server_modal.css carries the shared dialog parts (.sm-*) and the Setup Health buckets (.readiness-bucket, .rd-row). #}
 <link href="{{ url_for('static', filename='css/pages/server_modal.css') }}" rel="stylesheet">
-{# settings.css carries the Settings sidebar this page shares (it is listed under Workers there). #}
-<link href="{{ url_for('static', filename='css/pages/settings.css') }}" rel="stylesheet">
+<link href="{{ url_for('static', filename='css/settings_sidebar.css') }}" rel="stylesheet">
 <link href="{{ url_for('static', filename='css/pages/nodes.css') }}" rel="stylesheet">
 {% endblock %}
 

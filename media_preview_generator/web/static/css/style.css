@@ -1433,3 +1433,6 @@ nav.navbar { min-height: var(--navbar-h); }
 .vk-line .vk-bad { color: var(--bad); font-weight: 700; }
 .vk-line .vk-detail { color: var(--faint); }
 .vk-why { margin-top: 0.25rem; padding: 0.5rem 0.75rem; border-radius: var(--radius-ctl); background: var(--inset); color: var(--muted); font-size: 0.8125rem; }
+
+/* Jumps between the sections of Settings and Nodes glide. */
+html:has(.settings-page, .settings-sidebar) { scroll-behavior: smooth; }
