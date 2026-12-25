@@ -441,6 +441,19 @@ class JobProgress:
         return result
 
 
+def _waiting_server_types(publishers: list[dict]) -> list[str]:
+    """The server types with files still waiting for a retry, so the Dashboard can explain the wait for each."""
+    # Imported here: the processing package imports the vendor processors, which this module must not pull in.
+    from ..processing.retry_queue import publisher_retry_count
+
+    types = {
+        str(publisher.get("server_type") or "").lower()
+        for publisher in publishers
+        if isinstance(publisher, dict) and publisher_retry_count(publisher) > 0
+    }
+    return sorted(types - {""})
+
+
 @dataclass
 class Job:
     """Represents a processing job."""
@@ -517,6 +530,7 @@ class Job:
             "server_name": self.server_name,
             "server_type": self.server_type,
             "publishers": list(self.publishers or []),
+            "waiting_server_types": _waiting_server_types(self.publishers or []),
             "progress": chain_waiting_progress(self) or self.progress.to_dict(),
             "error": self.error,
             "config": self.config,

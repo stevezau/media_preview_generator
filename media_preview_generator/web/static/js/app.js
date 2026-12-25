@@ -2051,17 +2051,13 @@ function _renderPublishersBlock(job, options) {
     return `<div class="job-results">${header}${servers}${issues}${cpuLine}${sourcesBlock}</div>`;
 }
 
-// Pick the retry-chain info-modal template matching the Job's server
-// type. Plex's wait reason (library scan latency) and Jellyfin's wait
-// reason (LibraryMonitor + Generate Trickplay Images task) are
-// different enough that one tooltip can't honestly describe both —
-// the previous unified template buried Plex users in Jellyfin-specific
-// detail that didn't apply to their setup. Each chain Job carries a
-// single server_type because the retry queue keys by
-// (canonical_path, server_id), so per-chain branching is unambiguous.
+// The templates the retry ⓘ shows: the text every retry shares, then one paragraph for each type of server with
+// files still waiting (``waiting_server_types``, see Job.to_dict). The job's own server_type is the webhook's sender,
+// which needn't be the server that is waiting.
 function _pickRetryInfoTpl(job) {
-    const t = (job && job.server_type || '').toLowerCase();
-    return t === 'plex' ? 'infoRetryChainPlexTpl' : 'infoRetryChainJellyfinTpl';
+    const byType = { plex: 'infoRetryPlexTpl', emby: 'infoRetryEmbyTpl', jellyfin: 'infoRetryJellyfinTpl' };
+    const waiting = (job && job.waiting_server_types) || [];
+    return ['infoRetryChainTpl', ...waiting.filter((type) => byType[type]).map((type) => byType[type])].join(' ');
 }
 
 // Why an Intro & Credits, loudness or voice activity retry chain retries. The preview info templates
@@ -2101,9 +2097,8 @@ function _renderRetryChip(job) {
     }
     // Trailing info-icon opens the shared #globalInfoModal with the
     // full retry-chain explanation (what's happening, why the wait,
-    // backoff schedule, when it gives up). Source of truth lives in
-    // ``_shared_info_templates.html`` — Plex/Jellyfin variants picked
-    // via ``_pickRetryInfoTpl`` above.
+    // backoff schedule, when it gives up). The text lives in
+    // ``_shared_info_templates.html``; ``_pickRetryInfoTpl`` picks the parts.
     return ' <span class="badge bg-warning text-dark ms-1 d-inline-flex align-items-center" '
         + 'title="Retrying. Click the info icon for details.">'
         + '<i class="bi bi-arrow-clockwise me-1"></i>Retry ' + attempt + '/' + max
@@ -4435,7 +4430,7 @@ window.checkConfigHealth = checkConfigHealth;
  *   - with no detail, a click does nothing and the cursor stays default.
  *
  * A detail is attached by any of: a `_explanationHtml` DOM property (set by JS), `data-explain-template="<id>"`
- * naming a `<template>`, or a `data-explain-html` attribute. Authors write only the short sentence; the suffix
+ * naming one `<template>` or several separated by spaces (shown one after another), or a `data-explain-html` attribute. Authors write only the short sentence; the suffix
  * and the class come from `_applyInfoIconAffordance`, so an ⓘ can't say "click" when a click does nothing.
  */
 const INFO_ICON_MORE_HINT = 'Click for more.';
@@ -4446,8 +4441,8 @@ function _infoIconDetailHtml(el) {
     if (el._explanationHtml) return el._explanationHtml;
     const tplId = el.dataset.explainTemplate;
     if (tplId) {
-        const tpl = document.getElementById(tplId);
-        if (tpl && tpl.innerHTML.trim()) return tpl.innerHTML;
+        const html = tplId.split(' ').map((id) => document.getElementById(id)?.innerHTML || '').join('');
+        if (html.trim()) return html;
     }
     return el.dataset.explainHtml || '';
 }
