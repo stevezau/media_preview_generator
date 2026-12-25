@@ -84,10 +84,57 @@ class TestServerIdentityScrub:
                 "448f0d70",
                 '"librarySectionUUID":"FAKE_LIBRARY_UUID"',
             ),
+            ('<MediaContainer machineIdentifier="9f3ab21c" />', "9f3ab21c", 'machineIdentifier="FAKE_PLEX_MID"'),
+            (
+                '{"MediaContainer": {"machineIdentifier": "9f3ab21c"}}',
+                "9f3ab21c",
+                '"machineIdentifier":"FAKE_PLEX_MID"',
+            ),
+            ('<MediaContainer friendlyName="Attic NAS" />', "Attic NAS", 'friendlyName="FAKE_PLEX_NAME"'),
+            ('{"MediaContainer": {"friendlyName": "Attic NAS"}}', "Attic NAS", '"friendlyName":"FAKE_PLEX_NAME"'),
+            (
+                '<MediaContainer myPlexUsername="who@example.org" />',
+                "who@example.org",
+                'myPlexUsername="plex-user@example.invalid"',
+            ),
+            (
+                '{"MediaContainer": {"myPlexUsername": "who@example.org"}}',
+                "who@example.org",
+                '"myPlexUsername":"plex-user@example.invalid"',
+            ),
+            ('{"ServerId": "9f3ab21c"}', "9f3ab21c", '"ServerId":"FAKE_SERVER_ID"'),
+            ('{"ServerName": "Attic NAS"}', "Attic NAS", '"ServerName":"FAKE_SERVER_NAME"'),
+            ('{"WanAddress": "http://203.0.113.7:8096"}', "203.0.113.7", '"WanAddress":"http://FAKE_WAN_IP:0"'),
+            (
+                '{"RemoteAddresses": ["http://203.0.113.7:8096"]}',
+                "203.0.113.7",
+                '"RemoteAddresses":["http://FAKE_WAN_IP:0"]',
+            ),
+            ('{"LocalAddress": "http://10.9.8.7:8096"}', "10.9.8.7", '"LocalAddress":"http://FAKE_LAN_IP:0"'),
+            ('{"LocalAddresses": ["http://10.9.8.7:8096"]}', "10.9.8.7", '"LocalAddresses":["http://FAKE_LAN_IP:0"]'),
+            ('{"MacAddress": "02:42:AC:11:00:02"}', "02:42:AC:11:00:02", '"MacAddress":"FAKE_MAC_ADDRESS"'),
         ],
-        ids=["country-xml", "country-json", "library-uuid-xml", "library-uuid-json"],
+        ids=[
+            "country-xml",
+            "country-json",
+            "library-uuid-xml",
+            "library-uuid-json",
+            "machine-id-xml",
+            "machine-id-json",
+            "friendly-name-xml",
+            "friendly-name-json",
+            "account-email-xml",
+            "account-email-json",
+            "server-id",
+            "server-name",
+            "wan-address",
+            "remote-addresses",
+            "lan-address",
+            "local-addresses",
+            "mac-address",
+        ],
     )
-    def test_plex_country_and_library_uuid_become_fake(self, body, secret, replacement):
+    def test_an_identifying_value_becomes_fake(self, body, secret, replacement):
         scrubbed = self._scrubbed("/", body)
         assert secret not in scrubbed
         assert replacement in scrubbed
@@ -97,6 +144,14 @@ class TestServerIdentityScrub:
         # vcrpy's filter_headers covers request headers only.
         answer = {"headers": {name: ["session=abc123"], "Server": ["Kestrel"]}, "body": {"string": ""}}
         assert _scrub_response_body(answer)["headers"] == {name: ["FAKE_SET_COOKIE"], "Server": ["Kestrel"]}
+
+    @pytest.mark.parametrize(
+        ("name", "recorded"),
+        [("Private-Network-Access-Id", "FAKE_PNA_ID"), ("Private-Network-Access-Name", "FAKE_PNA_NAME")],
+    )
+    def test_a_header_naming_the_server_becomes_fake(self, name, recorded):
+        answer = {"headers": {name: ["9f3ab21c"]}, "body": {"string": ""}}
+        assert _scrub_response_body(answer)["headers"] == {name: [recorded]}
 
 
 class TestItemsWithoutPathScrub:
