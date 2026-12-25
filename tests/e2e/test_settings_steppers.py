@@ -87,3 +87,17 @@ def test_each_button_is_off_at_its_limit(settings_page: Page, input_id: str, low
     minus.click()
     expect(plus).to_be_enabled()
     expect(field).to_have_value(str(highest - 1))
+
+
+def test_a_value_set_without_typing_updates_which_buttons_are_off(authed_page: Page, app_url: str) -> None:
+    """Pages fill saved values by assigning them, which fires no input event."""
+    page = open_settings(authed_page, app_url, settings={**SETTINGS_DEFAULTS, "scan_workers": 256})
+    field = page.locator("#scanWorkers")
+    minus, plus = _button(field, "minus"), _button(field, "plus")
+    expect(plus).to_be_disabled()
+    expect(minus).to_be_enabled()
+
+    field.evaluate("el => { el.value = '0'; }")
+
+    expect(minus).to_be_disabled()
+    expect(plus).to_be_enabled()

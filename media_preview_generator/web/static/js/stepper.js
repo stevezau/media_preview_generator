@@ -54,11 +54,23 @@
         wrapper.appendChild(input);
         wrapper.appendChild(plusBtn);
 
-        // Not greyed out at min or max: pages load saved values without firing an event, which would leave a
-        // button stuck disabled. A click past a limit does nothing.
         function _refreshDisabled() {
-            minusBtn.disabled = plusBtn.disabled = input.disabled;
+            const v = _intOrDefault(input.value, min);
+            minusBtn.disabled = input.disabled || v <= min;
+            plusBtn.disabled = input.disabled || v >= max;
         }
+
+        // Pages load saved values by assigning input.value, which fires no event. Without this the buttons keep
+        // the state of the old value and can stay greyed out.
+        const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        Object.defineProperty(input, 'value', {
+            configurable: true,
+            get: () => native.get.call(input),
+            set: (v) => {
+                native.set.call(input, v);
+                _refreshDisabled();
+            },
+        });
 
         function _bump(direction) {
             if (input.disabled) return;
@@ -69,6 +81,7 @@
             // The same events typing fires.
             input.dispatchEvent(new Event('input', { bubbles: true }));
             input.dispatchEvent(new Event('change', { bubbles: true }));
+            _refreshDisabled();
         }
 
         minusBtn.addEventListener('click', () => _bump(-1));
