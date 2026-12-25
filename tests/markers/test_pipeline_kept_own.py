@@ -21,7 +21,7 @@ from media_preview_generator.markers.decide import DecisionStatus
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome, ServerStatus
 from media_preview_generator.markers.pipeline import LocalDetectorSpec
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, wait_cancelled
+from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, Shown, wait_cancelled
 from media_preview_generator.markers.publishers.plex_db import STALE_READ_WAIT_S
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.sources.server_markers import PLEX_CHECKED_SINCE, READER_VERSION
@@ -136,6 +136,43 @@ def _decision(store, path, mtype):
     return store.get_decisions(store.get_file(path).id)[mtype]
 
 
+def _known_file(store, path, *, episode=False):
+    st = os.stat(path)
+    return store.upsert_file(
+        FileIdentity(path, st.st_size, st.st_mtime_ns),
+        duration_ms=DUR,
+        season_key=os.path.dirname(path) if episode else None,
+        is_movie=not episode,
+    )
+
+
+def _published_with_plexs_intro(store, media, *, reg=None, setting="restore", stale=frozenset(), others=None):
+    """Run 1: IntroDB's intro, with Plex's own (flagged when ``stale`` names it); ours is on Plex after it.
+    ``others`` are further publishers, for the servers ``reg`` has beside Plex."""
+    reg = reg or _plex(media, setting, rows=(PLEX_INTRO,))
+    detectors = _Detectors()
+    detectors.intro.return_value = []
+    detectors.credits.return_value = []
+    plex = ready_publisher()
+    plex.types_not_made_for_file.return_value = stale
+    _job(store, reg, media, detectors, {"plex-1": plex, **(others or {})}, introdb=True)
+    rec = store.get_file(media)
+    if not stale:
+        assert _decision(store, media, T.INTRO).reason == "sources agree: introdb, server_markers"
+    published = store.get_publish_state(rec.id, "plex-1")
+    if not (published and published.markers):
+        # Plex's stale intro confirmed nothing, so nothing was decided or sent: ours is put there by hand.
+        ours = [Marker(T.INTRO, 126_500, 157_000, ("introdb", "season_audio"))]
+        store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=ours, status="written")
+    return reg, detectors, plex, rec
+
+
+def _age_plex_answer(store, rec, version):
+    """Store Plex's answer again as an earlier reader (``version``) left it."""
+    read = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
+    store.replace_evidence(rec.id, Source.SERVER_MARKERS, read, origin="plex-1", detail="", version=version)
+
+
 class TestNotRead:
     def test_an_episode_is_read_for_its_intro_but_not_for_the_credits_plex_keeps(self, store, media):
         reg = _plex(media)
@@ -209,6 +246,10 @@ class TestNotRead:
         detectors = _Detectors()
         _job(store, _plex(media, rows=rows), media, detectors, {"plex-1": ready_publisher()})
         assert (detectors.intro.call_count, detectors.credits.call_count) == (intro_read, credits_read)
+        for mtype, read in ((T.INTRO, intro_read), (T.CREDITS, credits_read)):
+            decision = _decision(store, media, mtype)
+            kept = (decision.status, decision.reason) == (DecisionStatus.DISABLED, KEPT_PLEX)
+            assert kept is not bool(read), (mtype, decision.status, decision.reason)
 
     def test_emby_set_to_keep_embys_is_the_same(self, store, movie):
         reg = _registry(movie, ServerType.EMBY)
@@ -280,10 +321,6 @@ class TestAServersMarkerThatCantBeRight:
         _job(
             store, _plex(movie, rows=(PLEX_CREDITS, self.PAST_THE_END)), movie, detectors, {"plex-1": ready_publisher()}
         )
-        detectors.credits.assert_not_called()
-
-    def test_plexs_credits_that_can_be_right_still_stop_the_read(self, store, movie):
-        _job(store, _plex(movie), movie, (detectors := _Detectors()), {"plex-1": ready_publisher()})
         detectors.credits.assert_not_called()
 
     def test_every_write_carries_the_files_limits(self, store, media):
@@ -525,55 +562,6 @@ class TestPlexsMarkerMadeForAnEarlierFile:
 
         assert plex.types_not_made_for_file.call_count == asked
 
-    def test_an_older_readers_answer_from_a_plex_showing_ours_confirms_nothing(self, store, media):
-        # A file published before staleness existed (reader version 4): Plex shows our intro now, so its stored answer
-        # can't be read again and flagged. Kept, Plex's stale intro would go on confirming IntroDB's raw times.
-        reg = _plex(media, "restore", rows=(PLEX_INTRO,))
-        detectors = _Detectors()
-        detectors.intro.return_value = []
-        detectors.credits.return_value = []
-        plex = ready_publisher()
-        plex.types_not_made_for_file.return_value = frozenset()
-        _job(store, reg, media, detectors, {"plex-1": plex}, introdb=True)
-        rec = store.get_file(media)
-        assert _decision(store, media, T.INTRO).reason == "sources agree: introdb, server_markers"
-        assert store.get_publish_state(rec.id, "plex-1").markers
-        older = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
-        store.replace_evidence(
-            rec.id, Source.SERVER_MARKERS, older, origin="plex-1", detail="", version=PLEX_CHECKED_SINCE - 1
-        )
-        plex.types_not_made_for_file.return_value = frozenset({T.INTRO})
-        reads = reg.get("plex-1").get_markers.call_count
-
-        _job(store, reg, media, detectors, {"plex-1": plex}, introdb=True)
-
-        assert [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"] == []
-        [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert (row.detail, store.evidence_version(rec.id, Source.SERVER_MARKERS, "plex-1")) == (
-            pipeline.OURS_SHOWN_DETAIL,
-            READER_VERSION,
-        )
-        after = _decision(store, media, T.INTRO)
-        assert "server_markers" not in after.reason, (after.status, after.reason)
-        assert reg.get("plex-1").get_markers.call_count == reads  # ours are there: never read back
-
-    def _published_with_plexs_intro(self, store, media, *, stale=frozenset()):
-        """Run 1: IntroDB's intro, with Plex's own (flagged when ``stale`` names it); ours is on Plex after it."""
-        reg = _plex(media, "restore", rows=(PLEX_INTRO,))
-        detectors = _Detectors()
-        detectors.intro.return_value = []
-        detectors.credits.return_value = []
-        plex = ready_publisher()
-        plex.types_not_made_for_file.return_value = stale
-        _job(store, reg, media, detectors, {"plex-1": plex}, introdb=True)
-        rec = store.get_file(media)
-        published = store.get_publish_state(rec.id, "plex-1")
-        if not (published and published.markers):
-            # Plex's stale intro confirmed nothing, so nothing was decided or sent: ours is put there by hand.
-            ours = [Marker(T.INTRO, 126_500, 157_000, ("introdb", "season_audio"))]
-            store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=ours, status="written")
-        return reg, detectors, plex, rec
-
     # Every row: an answer stored for a file whose Plex shows our markers now. An older read after our publish can't
     # exist (no reader, since the first, reads a server showing ours), so "before our first publish" is every row, and
     # values that match ours or don't prove nothing either way: what an older reader stored is always Plex's own, and
@@ -593,12 +581,12 @@ class TestPlexsMarkerMadeForAnEarlierFile:
     ):
         # A reader-version bump would have dropped every Plex answer on a file showing ours, checked or not (Plex's
         # credits at the roll's real start; chapters alone put them on the final story shots).
-        reg, detectors, plex, rec = self._published_with_plexs_intro(store, media)
-        assert _decision(store, media, T.INTRO).reason == "sources agree: introdb, server_markers"
+        reg, detectors, plex, rec = _published_with_plexs_intro(store, media)
         read = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
         stored_answer = [replace(c, start_ms=c.start_ms + shift_ms) for c in read]
         store.replace_evidence(rec.id, Source.SERVER_MARKERS, stored_answer, origin="plex-1", detail="", version=stored)
         monkeypatch.setattr(pipeline, "READER_VERSION", READER_VERSION + 1)
+        plex.types_not_made_for_file.return_value = frozenset({T.INTRO})  # an answer can't be asked again: no effect
         reads = reg.get("plex-1").get_markers.call_count
 
         _job(store, reg, media, detectors, {"plex-1": plex}, introdb=True)
@@ -616,10 +604,9 @@ class TestPlexsMarkerMadeForAnEarlierFile:
     def test_after_a_later_reader_an_answer_plex_couldnt_tell_about_still_counts(self, store, media, monkeypatch):
         # Kept as it is kept today: it can't be asked again once ours are shown, and dropping it would take Plex's own
         # marker away wherever Plex can never tell (an agent older than the answer), a real marker thrown away again.
-        reg, detectors, plex, rec = self._published_with_plexs_intro(store, media, stale=None)
+        reg, detectors, plex, rec = _published_with_plexs_intro(store, media, stale=None)
         [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
         assert row.detail == pipeline.STALENESS_UNKNOWN_DETAIL
-        assert _decision(store, media, T.INTRO).reason == "sources agree: introdb, server_markers"
         monkeypatch.setattr(pipeline, "READER_VERSION", READER_VERSION + 1)
 
         _job(store, reg, media, detectors, {"plex-1": plex}, introdb=True)
@@ -634,7 +621,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
     ):
         # The stale rule is untouched: Plex's intro, flagged as made for an earlier file when it was read, stays flagged
         # and counts for nothing, whatever the reader's version.
-        reg, detectors, plex, rec = self._published_with_plexs_intro(store, media, stale=frozenset({T.INTRO}))
+        reg, detectors, plex, rec = _published_with_plexs_intro(store, media, stale=frozenset({T.INTRO}))
         before = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
         assert [c.stale for c in before] == [True]
         monkeypatch.setattr(pipeline, "READER_VERSION", READER_VERSION + 1)
@@ -650,48 +637,17 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         """Production (Doc S02E02/E03/E08, Westworld S03E03): Plex's intro counted with IntroDB's, the item recorded as
         ``item_state`` (a type kept as Plex's own, or another version's markers of ours) while this file left nothing of
         ours there, and the stored answer then set to reader ``version``."""
-        reg = _plex(media, "keep_plex", rows=(PLEX_INTRO,))
-        detectors = _Detectors()
-        detectors.intro.return_value = []
-        detectors.credits.return_value = []
-        plex = ready_publisher()
-        _job(store, reg, media, detectors, {"plex-1": plex}, introdb=True)
-        rec = store.get_file(media)
-        assert _decision(store, media, T.INTRO).reason == "sources agree: introdb, server_markers"
+        reg, detectors, plex, rec = _published_with_plexs_intro(store, media, setting="keep_plex")
         store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=[], status="written")
         markers, status, kwargs = item_state
         store.set_item_publish_state("plex-1", "item-plex-1", markers, status, **kwargs)
-        older = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
-        store.replace_evidence(rec.id, Source.SERVER_MARKERS, older, origin="plex-1", detail="", version=version)
+        _age_plex_answer(store, rec, version)
         return reg, detectors, plex, rec
 
     ITEM_MAY_SHOW_OURS = {
         "kept-type-only": ([], "written", {"kept_types": {T.INTRO}}),
         "another-versions-markers": ([Marker(T.INTRO, 126_000, 157_500, ("introdb",))], "written", {}),
     }
-
-    @pytest.mark.parametrize("item_state", ITEM_MAY_SHOW_OURS.values(), ids=ITEM_MAY_SHOW_OURS.keys())
-    def test_an_older_readers_answer_from_a_plex_item_that_may_show_ours_confirms_nothing(
-        self, store, media, item_state
-    ):
-        # The reader never reads such an item (a kept type can hold ours), so its older answer can't be read again and
-        # flagged either: kept, a stale Plex marker went on counting as IntroDB's second source.
-        reg, detectors, plex, rec = self._older_answer_beside_an_item_that_may_show_ours(
-            store, media, item_state, version=PLEX_CHECKED_SINCE - 1
-        )
-        reads = reg.get("plex-1").get_markers.call_count
-
-        _job(store, reg, media, detectors, {"plex-1": plex}, introdb=True)
-
-        assert [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"] == []
-        [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert (row.detail, store.evidence_version(rec.id, Source.SERVER_MARKERS, "plex-1")) == (
-            pipeline.OURS_ON_ITEM_DETAIL,
-            READER_VERSION,
-        )
-        assert "server_markers" not in _decision(store, media, T.INTRO).reason
-        # "Keep Plex's" asks Plex what it shows on every run; the evidence read of the item is what stays skipped.
-        assert reg.get("plex-1").get_markers.call_count - reads <= 1
 
     def test_a_current_readers_answer_from_a_plex_item_keeping_its_own_stays(self, store, media):
         reg, detectors, plex, rec = self._older_answer_beside_an_item_that_may_show_ours(
@@ -720,10 +676,16 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         )
         before = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
         monkeypatch.setattr(pipeline, "READER_VERSION", READER_VERSION + 1)
+        reads = reg.get("plex-1").get_markers.call_count
 
         _job(store, reg, media, detectors, {"plex-1": plex}, introdb=True)
 
         assert [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"] == (before if counts else [])
+        if not counts:
+            [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
+            assert row.detail == pipeline.OURS_ON_ITEM_DETAIL
+        # "Keep Plex's" asks Plex what it shows on every run; the evidence read of the item is what stays skipped.
+        assert reg.get("plex-1").get_markers.call_count - reads <= 1
         assert ("server_markers" in _decision(store, media, T.INTRO).reason) is counts
         # Not due again, so later runs don't look the item up only to skip it.
         assert store.evidence_version(rec.id, Source.SERVER_MARKERS, "plex-1") == READER_VERSION + 1
@@ -735,21 +697,13 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         reg = _plex(media, "keep_plex", rows=(PLEX_INTRO,))
         reg.configs_by_id["jellyfin-1"] = server_config("jellyfin-1", ServerType.JELLYFIN, root=_media_root(media))
         reg.get("jellyfin-1").get_media_segments.return_value = []
-        detectors = _Detectors()
-        detectors.intro.return_value = []
-        detectors.credits.return_value = []
-        plex, jellyfin = ready_publisher(), ready_publisher("jellyfin_bridge")
+        jellyfin = ready_publisher("jellyfin_bridge")
+        _, detectors, plex, rec = _published_with_plexs_intro(store, media, reg=reg, others={"jellyfin-1": jellyfin})
         pubs = {"plex-1": plex, "jellyfin-1": jellyfin}
-        _job(store, reg, media, detectors, pubs, introdb=True)
-        rec = store.get_file(media)
-        assert _decision(store, media, T.INTRO).reason == "sources agree: introdb, server_markers"
         assert [m.type for m in jellyfin.write.call_args.args[1]] == [T.INTRO]
         store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=[], status="written")
         store.set_item_publish_state("plex-1", "item-plex-1", [], "written", kept_types={T.INTRO})
-        older = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
-        store.replace_evidence(
-            rec.id, Source.SERVER_MARKERS, older, origin="plex-1", detail="", version=PLEX_CHECKED_SINCE - 1
-        )
+        _age_plex_answer(store, rec, PLEX_CHECKED_SINCE - 1)
 
         _job(store, reg, media, detectors, pubs, introdb=True)
 
@@ -763,19 +717,10 @@ class TestPlexsMarkerMadeForAnEarlierFile:
 
     def test_an_item_published_by_another_version_while_the_read_was_out_drops_it_too(self, store, media):
         # Another version's publish lands between the reader's check and its answer: the item may show ours now.
-        reg = _plex(media, "restore", rows=(PLEX_INTRO,))
-        detectors = _Detectors()
-        detectors.intro.return_value = []
-        detectors.credits.return_value = []
-        plex = ready_publisher()
-        _job(store, reg, media, detectors, {"plex-1": plex}, introdb=True)
-        rec = store.get_file(media)
+        reg, detectors, plex, rec = _published_with_plexs_intro(store, media)
         store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=[], status="written")
         store.set_item_publish_state("plex-1", "item-plex-1", [], "written")
-        older = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
-        store.replace_evidence(
-            rec.id, Source.SERVER_MARKERS, older, origin="plex-1", detail="", version=PLEX_CHECKED_SINCE - 1
-        )
+        _age_plex_answer(store, rec, PLEX_CHECKED_SINCE - 1)
         other_version = Marker(T.INTRO, 126_000, 157_500, ("introdb",))
 
         def read_while_another_version_publishes(*_args, **_kwargs):
@@ -837,10 +782,7 @@ class TestADetectorSkippedForEvidenceALaterStepDrops:
         rec = store.get_file(media)
         assert _decision(store, media, T.CREDITS).reason == "sources agree: introdb, server_markers"
         assert store.evidence_fetched_at(rec.id, Source.CREDITS_TEXT) is None
-        older = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
-        store.replace_evidence(
-            rec.id, Source.SERVER_MARKERS, older, origin="plex-1", detail="", version=PLEX_CHECKED_SINCE - 1
-        )
+        _age_plex_answer(store, rec, PLEX_CHECKED_SINCE - 1)
         return reg, detectors, plex, clients, rec
 
     def _run_again(self, store, media, reg, detectors, plex, clients, *, stage="process"):
@@ -964,10 +906,7 @@ class TestADetectorSkippedForEvidenceALaterStepDrops:
         _run(ctx, media, {"plex-1": plex}, stage="process")
         rec = store.get_file(media)
         assert _decision(store, media, T.CREDITS).reason == "sources agree: skipdb, server_markers"
-        older = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
-        store.replace_evidence(
-            rec.id, Source.SERVER_MARKERS, older, origin="plex-1", detail="", version=PLEX_CHECKED_SINCE - 1
-        )
+        _age_plex_answer(store, rec, PLEX_CHECKED_SINCE - 1)
         clients = {**_clients(introdb=LookupResult("ok", (INTRODB_CREDITS,))), "skipdb": skipdb}
 
         ctx = _ctx(store, reg, settings_raw=settings, clients=clients, detectors=detectors.specs)
@@ -979,8 +918,7 @@ class TestADetectorSkippedForEvidenceALaterStepDrops:
 
     def test_a_current_readers_answer_drops_nothing_and_the_detector_stays_skipped(self, store, media):
         reg, detectors, plex, clients, rec = self._decided_with_an_older_readers_answer(store, media)
-        older = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
-        store.replace_evidence(rec.id, Source.SERVER_MARKERS, older, origin="plex-1", version=READER_VERSION)
+        _age_plex_answer(store, rec, READER_VERSION)
 
         self._run_again(store, media, reg, detectors, plex, clients)
 
@@ -1011,10 +949,7 @@ class TestReadAsBefore:
     @pytest.mark.parametrize("record", ["item", "file", "failed-write"])
     def test_plexs_credits_that_are_or_may_be_ours(self, store, movie, record):
         reg = _plex(movie)
-        st = os.stat(movie)
-        rec = store.upsert_file(
-            FileIdentity(movie, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=True
-        )
+        rec = _known_file(store, movie)
         if record == "item":
             store.set_item_publish_state("plex-1", "item-plex-1", [OUR_CREDITS], "written")
         elif record == "file":  # this file published them on the item it belonged to before a merge
@@ -1107,10 +1042,7 @@ class TestReadAsBefore:
     @pytest.mark.parametrize("setting", ["keep_plex", "restore"])
     def test_a_locked_type_is_read_on_a_forced_run_whatever_the_setting(self, store, movie, setting):
         reg = _plex(movie, setting)
-        st = os.stat(movie)
-        rec = store.upsert_file(
-            FileIdentity(movie, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=True
-        )
+        rec = _known_file(store, movie)
         locked = Marker(T.CREDITS, 1_250_000, DUR, ("user",), locked=True)
         store.lock_marker(rec.id, (locked,))
         detectors = _Detectors()
@@ -1152,13 +1084,7 @@ PLEX_SERVED_CREDITS = {"type": "credits", "start_ms": 1_156_521, "end_ms": 1_186
 
 
 def _stored_text_answer(store, path, candidates=(TEXT_CREDITS_APART,), *, episode=False):
-    st = os.stat(path)
-    rec = store.upsert_file(
-        FileIdentity(path, st.st_size, st.st_mtime_ns),
-        duration_ms=DUR,
-        season_key=os.path.dirname(path) if episode else None,
-        is_movie=not episode,
-    )
+    rec = _known_file(store, path, episode=episode)
     store.replace_detector_answer(rec.id, {Source.CREDITS_TEXT: list(candidates)}, version=1)
     return rec
 
@@ -1410,15 +1336,6 @@ class TestSeasonAudioBesidePlexsOwnIntro:
         assert T.INTRO not in store.get_markers(store.get_file(media).id)
         assert [m for m in plex.write.call_args.args[1] if m.type is T.INTRO] == []
 
-    def test_keep_plexs_still_leaves_the_intro_to_plex_unread(self, store, media):
-        detectors = _Detectors()
-        plex = ready_publisher()
-        _job(store, _plex(media, rows=(PLEX_INTRO,)), media, detectors, {"plex-1": plex})
-
-        detectors.intro.assert_not_called()
-        intro = _decision(store, media, T.INTRO)
-        assert (intro.status, intro.reason) == (DecisionStatus.DISABLED, KEPT_PLEX)
-
 
 def _keeping(path, which):
     """A registry and publishers for a file whose servers all keep their own credits ("plex", "emby" or "both")."""
@@ -1474,7 +1391,7 @@ class TestUseOurs:
         assert not any(m.locked for m in stored)
 
     @_WHICH
-    def test_switching_it_off_stops_the_reading_again(self, store, movie, which):
+    def test_switching_it_off_leaves_the_credits_to_the_servers_again(self, store, movie, which):
         reg, publishers = _keeping(movie, which)
         _job(store, reg, movie, _Detectors(), publishers)
         rec_id = _file_id(store, movie)
@@ -1482,9 +1399,28 @@ class TestUseOurs:
         _job(store, reg, movie, _Detectors(), publishers, force=True)
         store.set_use_ours(rec_id, False)
 
-        detectors = _Detectors()
-        _job(store, reg, movie, detectors, publishers)
+        def keeping_its_own(publisher):
+            """Each server replaced ours with its own since: it keeps that unless the marker sent is locked."""
 
+            def write(item_id, markers, **kwargs):
+                sent = publisher.succeed(item_id, markers, **kwargs)
+                publisher.last_kept_types = frozenset({T.CREDITS}) - {m.type for m in markers if m.locked}
+                return [m for m in sent if m.type not in publisher.last_kept_types]
+
+            return write
+
+        for publisher in publishers.values():
+            publisher.shows.return_value = Shown.REPLACED
+            publisher.write.side_effect = keeping_its_own(publisher)
+
+        _job(store, reg, movie, _Detectors(), publishers)
+
+        for server_id, publisher in publishers.items():
+            assert not any(m.locked for m in publisher.write.call_args.args[1])
+            item = store.get_item_publish_state(server_id, publisher.write.call_args.args[0])
+            assert (item.markers, item.kept_types) == ((), frozenset({T.CREDITS}))
+        detectors = _Detectors()
+        _job(store, reg, movie, detectors, publishers, redo_older=True, force=True)
         detectors.credits.assert_not_called()
 
     @_WHICH
@@ -1511,7 +1447,8 @@ class TestUseOurs:
 
         detectors.credits.assert_called()
         for publisher in publishers.values():
-            assert all(m.locked for m in publisher.write.call_args.args[1])
+            sent = publisher.write.call_args.args[1]
+            assert [(m.type, m.start_ms, m.locked) for m in sent] == [(T.CREDITS, 1_291_000, True)]
 
     @_WHICH
     def test_the_publish_state_never_records_the_locked_copies(self, store, movie, which):
@@ -1534,6 +1471,6 @@ class TestUseOurs:
             publisher.write.reset_mock()
         _job(store, reg, movie, _Detectors(), publishers, force=True)
         for publisher in publishers.values():
-            for call in publisher.write.call_args_list:
-                assert not any(m.locked for m in call.kwargs["previous"] or [])
-                assert not any(m.locked for m in call.args[1])
+            (call,) = publisher.write.call_args_list
+            assert [(m.type, m.start_ms, m.locked) for m in call.args[1]] == [(T.CREDITS, 1_291_000, False)]
+            assert [(m.type, m.start_ms, m.locked) for m in call.kwargs["previous"]] == [(T.CREDITS, 1_291_000, False)]
