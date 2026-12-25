@@ -106,6 +106,7 @@ def test_full_scan_submits_requested_order(
             cancel_check=None,
             totals={"processed": 0, "successful": 0, "failed": 0, "cancelled": False},
             aggregate_outcome={},
+            work_context={},
         )
         items = dispatch.call_args.args[0]
     else:
@@ -172,6 +173,7 @@ def test_a_file_in_two_plex_libraries_is_sent_once_naming_no_item(monkeypatch: p
             cancel_check=None,
             totals={"processed": 0, "successful": 0, "failed": 0, "cancelled": False},
             aggregate_outcome={},
+            work_context={},
         )
         items = dispatch.call_args.args[0]
     else:
