@@ -149,6 +149,12 @@
 
 
 
+<template id="infoWorkerGroupsTpl">
+    <p>A worker group is a set of devices, each with its own worker count. Change it with + and − on a device row. A worker count is how many files run at once.</p>
+    <p>Lowering a worker count, or a worker group's hours ending, lets files in progress finish. A pause schedule and Pause all stop files in progress until the pause ends.</p>
+    <p>A GPU worker still uses the CPU for some steps, and for a file the GPU can't process. Chapter thumbnails are part of previews jobs.</p>
+</template>
+
 <!-- Workers: occupancy meter, global Pause/Resume, the only Manage groups entry, then one column per group. -->
 <div id="dashboard-workers" class="dash-block">
     <section class="card dashboard-workers-card" aria-labelledby="workersTitle">
@@ -157,7 +163,7 @@
                 <button type="button" class="info-icon ms-2" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
                         title="How worker groups behave" aria-label="How worker groups behave"
                         data-explain-title="How worker groups behave"
-                        data-explain-html="&lt;p&gt;A worker group is a set of devices, each with its own worker count. Change it with + and − on a device row. A worker count is how many files run at once. A pause schedule or fewer workers lets files in progress finish. Pause all freezes them. A GPU worker still uses the CPU for some steps, and for a file the GPU can't process. Chapter thumbnails are part of previews jobs.&lt;/p&gt;">
+                        data-explain-template="infoWorkerGroupsTpl">
                     <i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
             <span class="flex-fill"></span>
             <span class="dash-occupancy" title="Workers busy right now">
