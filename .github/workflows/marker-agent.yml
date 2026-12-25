@@ -231,7 +231,7 @@ jobs:
           if (Test-Path $package) { Remove-Item -Recurse -Force $package }
           New-Item -ItemType Directory $package | Out-Null
           Copy-Item -Recurse dist/PlexDbNode (Join-Path $package "PlexDbNode")
-          Copy-Item nodes/windows/install.ps1, nodes/windows/uninstall.ps1, nodes/windows/README.md $package
+          Copy-Item nodes/windows/install.ps1, nodes/windows/uninstall.ps1, nodes/windows/_common.ps1, nodes/windows/README.md $package
           # The folder's contents at the zip's top, like the pull request artifact: unzipping gives install.ps1 and
           # PlexDbNode\ side by side.
           Compress-Archive -Path "$package/*" -DestinationPath dist/PlexDbNode-windows.zip -Force

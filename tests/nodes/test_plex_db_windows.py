@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -419,6 +420,9 @@ def test_the_windows_node_serves_with_as_many_threads_as_any_node():
     assert entry_point().THREADS == wsgi.DEFAULT_THREADS
 
 
+COMMON = (REPO_ROOT / "nodes" / "windows" / "_common.ps1").read_text()
+
+
 class TestTheInstaller:
     """install.ps1 can't run here; ``windows-node.yml`` runs it. These pin what it must never do again."""
 
@@ -435,7 +439,7 @@ class TestTheInstaller:
 
     def test_it_installs_the_uninstaller_with_the_program(self):
         # The unzipped download may be long gone when the node is removed.
-        assert "Copy-Item -Force $Uninstaller $InstallDir" in self.SCRIPT
+        assert "Copy-Item -Force $Uninstaller, $Common $InstallDir" in self.SCRIPT
 
     def test_the_key_is_kept_before_the_running_node_is_stopped(self):
         # A refused key must change nothing. And neither the logon entry nor the boot task passes this session's
@@ -470,7 +474,7 @@ class TestTheInstaller:
         kept = self.SCRIPT.split("if ($failure -and $HadTask) {", 1)[1].split("$BootTask =", 1)[0]
         assert "Start-ScheduledTask -TaskName $TaskName" in kept and "$KeptTask = $true" in kept
         marker = self.SCRIPT.split("if ($BootTask -or ($failure -and $HadTask)) {", 1)[1].split("}", 1)[0]
-        assert "Set-Content -LiteralPath (Join-Path $InstallDir $TaskMarker)" in marker
+        assert "Set-Content -LiteralPath $TaskMarker" in marker
 
 
 class TestTheUninstaller:
@@ -494,9 +498,9 @@ class TestTheUninstaller:
         assert "[Environment]::CurrentDirectory = $env:USERPROFILE" in self.SCRIPT
 
     def test_it_removes_the_boot_task_install_marked(self):
+        # One name, from _common.ps1: the installer writes the file the uninstaller looks for.
         installer = (REPO_ROOT / "nodes" / "windows" / "install.ps1").read_text()
-        marker = '"starts-at-boot"'
-        assert marker in installer and marker in self.SCRIPT
+        assert "Set-Content -LiteralPath $TaskMarker" in installer
         assert self.SCRIPT.index("Test-Path $TaskMarker") < self.SCRIPT.index("Remove-Item -Recurse -Force $InstallDir")
         assert "Unregister-ScheduledTask" in self.SCRIPT
 
@@ -506,22 +510,36 @@ class TestTheUninstaller:
     def test_a_normal_window_still_finds_the_firewall_rule(self):
         # Get-NetFirewallRule is "Access is denied" without elevation, so the rule was left behind.
         assert "if (Get-NetFirewallRule" not in self.SCRIPT
-        assert "HNetCfg.FwPolicy2" in self.SCRIPT
+        assert "if (Test-FirewallRule) {" in self.SCRIPT and "HNetCfg.FwPolicy2" in COMMON
+
+
+def test_the_wait_is_for_the_task_not_for_a_process_it_cannot_see():
+    # A normal window can't read the path of the task's elevated node, so a wait on it ended at once and the copy
+    # hit files the node still held.
+    wait = COMMON[COMMON.index("function Wait-TaskStopped") :]
+    wait = wait[: wait.index("\n}\n")]
+    assert 'if (-not $task -or $task.State -ne "Running") { return }' in wait
 
 
 @pytest.mark.parametrize("name", ["install.ps1", "uninstall.ps1"])
-def test_it_waits_for_the_task_not_for_a_process_it_cannot_see(name):
-    # A normal window can't read the path of the task's elevated node, so a wait on it ended at once and the copy
-    # hit files the node still held.
+def test_it_waits_for_the_task_before_it_stops_the_processes(name):
     script = (REPO_ROOT / "nodes" / "windows" / name).read_text()
-    wait = script[script.index("function Wait-TaskStopped") :]
-    wait = wait[: wait.index("\n}\n")]
-    assert 'if (-not $task -or $task.State -ne "Running") { return }' in wait
     stop = script.index("Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue")
     assert script.index("Wait-TaskStopped", stop) < script.index("Get-OwnNode | Stop-Process", stop)
 
 
 @pytest.mark.parametrize("name", ["install.ps1", "uninstall.ps1"])
+def test_it_loads_the_shared_helpers_before_it_uses_them(name):
+    script = (REPO_ROOT / "nodes" / "windows" / name).read_text()
+    loaded = script.index("\n. $Common\n")
+    assert "Couldn't find _common.ps1 next to this script" in script[:loaded]
+    shared = re.findall(r"^(?:function )?(\$?[A-Za-z][\w-]*)(?: =|\(| \{)", COMMON, re.M)
+    assert "Wait-TaskStopped" in shared and "$TaskName" in shared
+    # One definition: a second copy is what let the two scripts drift apart.
+    assert [n for n in shared if re.search(rf"^(function {re.escape(n)}\b|{re.escape(n)} =)", script, re.M)] == []
+
+
+@pytest.mark.parametrize("name", ["install.ps1", "uninstall.ps1", "_common.ps1"])
 def test_it_never_reads_a_property_of_a_task_that_may_not_exist(name):
     # Strict mode stops the script there when there's no task: every plain logon install failed to uninstall.
     script = (REPO_ROOT / "nodes" / "windows" / name).read_text()

@@ -4,11 +4,11 @@
     starts), and start it now.
 
 .DESCRIPTION
-    Copies the built PlexDbNode folder and uninstall.ps1 to %LOCALAPPDATA%\Programs\MediaPreviewGenerator\PlexDbNode,
-    adds a "run at logon" entry for this user only (HKCU\Software\Microsoft\Windows\CurrentVersion\Run: no admin, and
-    the node runs as the same user as Plex, which is what lets it open Plex's database), starts it, and prints the
-    address and key to paste into the app (Settings -> Nodes -> Add node). Run it again to update the node: its key
-    stays.
+    Copies the built PlexDbNode folder, uninstall.ps1 and _common.ps1 to
+    %LOCALAPPDATA%\Programs\MediaPreviewGenerator\PlexDbNode, adds a "run at logon" entry for this user only
+    (HKCU\Software\Microsoft\Windows\CurrentVersion\Run: no admin, and the node runs as the same user as Plex, which is
+    what lets it open Plex's database), starts it, and prints the address and key to paste into the app (Settings ->
+    Nodes -> Add node). Run it again to update the node: its key stays.
 
     With NODE_KEY set in this session, the node uses that key and keeps it in its node.json: the logon entry starts the
     node without this session's environment. A key the node can't use is refused before anything changes.
@@ -44,68 +44,16 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\MediaPreviewGenerator\PlexDbNode"
-$NodeDir = Join-Path $env:LOCALAPPDATA "MediaPreviewGenerator\node"
-$RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
-$RunValue = "MediaPreviewGeneratorPlexDbNode"
-# Per user: each user's node is a program of its own, and one user mustn't replace or remove another user's.
-$RuleName = "Media Preview Generator Plex database node ($env:USERNAME)"
-$TaskName = "Media Preview Generator Plex database node ($env:USERNAME)"
-# Left in the program folder by -AtStartup: a task registered from an elevated prompt may be hidden from this user.
-$TaskMarker = "starts-at-boot"
+$Common = Join-Path $PSScriptRoot "_common.ps1"
+if (-not (Test-Path -LiteralPath $Common)) {
+    throw "Couldn't find _common.ps1 next to this script, so nothing was changed. Unzip the whole download."
+}
+. $Common
 
 function ConvertTo-Argument([string]$Value) {
     # One argument, quoted the way the program's C runtime splits its command line: backslashes are literal except
     # before a quote, so a run of them before the closing quote is doubled ("D:\Plex\" would end in an escaped quote).
     '"' + ($Value -replace '(\\+)$', '$1$1') + '"'
-}
-
-function ConvertTo-Literal([string]$Value) {
-    # A single-quoted PowerShell string. PowerShell also ends one at a typographic quote (U+2018 to U+201B),
-    # so this escapes those too, not only the plain quote.
-    "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Value) + "'"
-}
-
-function Invoke-Elevated([string]$Command, [string]$LogFile) {
-    # Encoded: the elevated PowerShell gets the command intact, whatever spaces and quotes the paths hold. Its window
-    # closes when it ends, so a failure is written to $LogFile and shown here.
-    $wrapped = "`$ErrorActionPreference = 'Stop'; try { $Command } catch { " +
-        "`$_ | Out-File -Encoding utf8 -LiteralPath $(ConvertTo-Literal $LogFile); exit 1 }"
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wrapped))
-    $arguments = "-NoProfile -NonInteractive -EncodedCommand $encoded"
-    Remove-Item -LiteralPath $LogFile -ErrorAction SilentlyContinue
-    $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-    if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        $process = Start-Process -FilePath "powershell.exe" -Wait -PassThru -WindowStyle Hidden -ArgumentList $arguments
-    } else {
-        $process = Start-Process -FilePath "powershell.exe" -Verb RunAs -Wait -PassThru -ArgumentList $arguments
-    }
-    if ($process.ExitCode) {
-        $why = if (Test-Path -LiteralPath $LogFile) { (Get-Content -Raw -LiteralPath $LogFile).Trim() } else { "" }
-        throw "The administrator step failed (exit $($process.ExitCode)). $why Run this again from a normal PowerShell window."
-    }
-}
-
-function Test-FirewallRule {
-    # Get-NetFirewallRule is "Access is denied" in a normal window; the firewall's COM object still lists the rules.
-    [bool]((New-Object -ComObject HNetCfg.FwPolicy2).Rules | Where-Object { $_.Name -eq $RuleName })
-}
-
-function Wait-TaskStopped {
-    # Stop-ScheduledTask returns before the process has gone, and a normal window can't even read that process's path.
-    for ($i = 0; $i -lt 20; $i++) {
-        $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-        if (-not $task -or $task.State -ne "Running") { return }
-        Start-Sleep -Milliseconds 500
-    }
-    # Its files would stay locked, and only Task Scheduler can stop it from here.
-    throw "The node's start-at-boot task didn't stop within 10 seconds, so nothing was changed. Run this again."
-}
-
-function Get-OwnNode {
-    # Only this user's copy: another Windows user's node isn't ours to stop, and its path can't even be read here.
-    Get-Process -Name "PlexDbNode", "PlexDbNode-debug" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and $_.Path.StartsWith("$InstallDir\", [StringComparison]::OrdinalIgnoreCase) }
 }
 
 if (-not $Source) {
@@ -128,7 +76,7 @@ if ($AtStartup -and -not ((whoami /groups) -match "S-1-5-32-544")) {
 }
 if (-not (Test-Path (Join-Path $Source "PlexDbNode.exe"))) { throw "$Source has no PlexDbNode.exe." }
 
-$HadTask = (Test-Path (Join-Path $InstallDir $TaskMarker)) -or
+$HadTask = (Test-Path $TaskMarker) -or
     [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
 
 # Another program on the port would answer in the node's place. Asked before anything is stopped, so a node of ours
@@ -169,7 +117,7 @@ if ($Source -ne $InstallDir) {
 }
 # The uninstaller goes with the program, so removing the node later doesn't need this download kept.
 $Uninstaller = Join-Path $PSScriptRoot "uninstall.ps1"
-if ((Test-Path $Uninstaller) -and $PSScriptRoot -ne $InstallDir) { Copy-Item -Force $Uninstaller $InstallDir }
+if ((Test-Path $Uninstaller) -and $PSScriptRoot -ne $InstallDir) { Copy-Item -Force $Uninstaller, $Common $InstallDir }
 $Exe = Join-Path $InstallDir "PlexDbNode.exe"
 
 $NodeArgs = @("--port", "$Port")
@@ -237,7 +185,7 @@ if ($BootTask) {
 
 if ($BootTask -or ($failure -and $HadTask)) {
     # Replacing the folder removed it, and a task that stays registered still needs it to be found again.
-    Set-Content -LiteralPath (Join-Path $InstallDir $TaskMarker) -Value $TaskName
+    Set-Content -LiteralPath $TaskMarker -Value $TaskName
 }
 
 $healthUrl = "http://127.0.0.1:$Port/v1/health"

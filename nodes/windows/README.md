@@ -32,8 +32,8 @@ No, when:
 
 ## Install
 
-1. Unzip `PlexDbNode-windows.zip` anywhere. It holds `install.ps1`, `uninstall.ps1`, this README and the
-   `PlexDbNode` folder.
+1. Unzip `PlexDbNode-windows.zip` anywhere. It holds `install.ps1`, `uninstall.ps1`, `_common.ps1` (both
+   scripts need it), this README and the `PlexDbNode` folder.
 2. Sign in to Windows as the user Plex runs as. Open PowerShell in the unzipped folder and run:
 
    ```powershell

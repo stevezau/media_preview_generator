@@ -126,7 +126,7 @@ jobs:
           if (Test-Path $package) { Remove-Item -Recurse -Force $package }
           New-Item -ItemType Directory $package | Out-Null
           Copy-Item -Recurse dist/PlexDbNode (Join-Path $package "PlexDbNode")
-          Copy-Item nodes/windows/install.ps1, nodes/windows/uninstall.ps1, nodes/windows/README.md $package
+          Copy-Item nodes/windows/install.ps1, nodes/windows/uninstall.ps1, nodes/windows/_common.ps1, nodes/windows/README.md $package
       - name: Install for this user, call it, log on again, uninstall
         shell: pwsh
         run: |
@@ -291,6 +291,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: PlexDbNode-windows
-          # One folder: the zip holds install.ps1, uninstall.ps1, README.md and PlexDbNode\ side by side.
+          # One folder: the zip holds the install scripts, README.md and PlexDbNode\ side by side.
           path: dist/PlexDbNode-windows
           retention-days: 7
