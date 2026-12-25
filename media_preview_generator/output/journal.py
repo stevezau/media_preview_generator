@@ -53,7 +53,7 @@ PLEX_MTIME_SKEW_S = 300
 META_TEMP_SUFFIX = ".meta.tmp"
 
 
-def _meta_path_for(output: Path) -> Path:
+def meta_path_for(output: Path) -> Path:
     """Return the ``.meta`` sidecar path for an output file.
 
     We append (not replace) the suffix so multiple outputs in the same
@@ -167,7 +167,7 @@ def write_meta(
     }
     for output in output_paths:
         try:
-            _write_meta_document(_meta_path_for(output), payload)
+            _write_meta_document(meta_path_for(output), payload)
         except OSError as exc:
             # Don't let a write failure here mask a successful publish.
             logger.debug("Could not write journal meta for {}: {}", output, exc)
@@ -200,7 +200,7 @@ def outputs_older(
         except OSError:
             return False
     for output in output_paths:
-        meta = _read_meta(_meta_path_for(output))
+        meta = _read_meta(meta_path_for(output))
         version = meta.get("results_version", 1) if meta else 1
         if not isinstance(version, int) or isinstance(version, bool):
             version = 1
@@ -251,7 +251,7 @@ def outputs_fresh_for_source(
     saw_match = False
     saw_mismatch = False
     for output in output_paths:
-        data = _read_meta(_meta_path_for(output))
+        data = _read_meta(meta_path_for(output))
         if data is None:
             continue
         if "source_fingerprint" in data:
@@ -289,7 +289,7 @@ def describe_source_change(output_paths: Sequence[Path], canonical_path: str) ->
     except OSError:
         return None
     for output in output_paths:
-        data = _read_meta(_meta_path_for(output))
+        data = _read_meta(meta_path_for(output))
         if data is None:
             continue
         recorded = data.get("source_fingerprint")
@@ -339,7 +339,7 @@ def clear_meta(output_paths: Sequence[Path]) -> None:
     """
     for output in output_paths:
         try:
-            _meta_path_for(output).unlink()
+            meta_path_for(output).unlink()
         except FileNotFoundError:
             pass
         except OSError as exc:

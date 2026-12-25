@@ -21,7 +21,6 @@ from urllib.parse import urlparse
 from flask import jsonify, request
 from loguru import logger
 
-from ...config import resolve_frame_interval
 from ...markers.settings import chosen_node_error, mask_server
 from ...servers import (
     ServerConfig,
@@ -2058,9 +2057,7 @@ def get_output_status(server_id: str):
         When no path can be worked out the answer has ``needs_item_id`` and
         ``message`` too.
     """
-    from pathlib import Path as _Path
-
-    from ...processing.multi_server import _adapter_for_server
+    from ...output import BifBundle, adapter_for_server
     from ...utils import sanitize_path
 
     raw_path = (request.args.get("path") or "").strip()
@@ -2068,30 +2065,20 @@ def get_output_status(server_id: str):
         return jsonify({"error": "path query parameter required"}), 400
     canonical_path = sanitize_path(raw_path)
 
-    target, cfg, refused = _enabled_target(server_id)
+    _target, cfg, refused = _enabled_target(server_id)
     if refused is not None:
         return refused
 
-    adapter = _adapter_for_server(cfg)
+    adapter = adapter_for_server(cfg)
     if adapter is None:
         return jsonify({"error": f"no adapter wired for server type {cfg.type.value}"}), 400
 
-    # Output paths are local. Only off-media Jellyfin requires an item ID.
-    from ...output import BifBundle
-
-    bundle = BifBundle(
-        canonical_path=canonical_path,
-        frame_dir=_Path("."),  # unused — only canonical_path is read
-        bif_path=None,
-        frame_interval=resolve_frame_interval(cfg.output),
-        width=int((cfg.output or {}).get("width") or 320),
-        height=180,
-        frame_count=0,
-    )
     item_id = request.args.get("item_id") or None
-
+    # Output paths are local. Off-media Jellyfin alone needs an item id, and its live client, which says where
+    # Jellyfin keeps trickplay.
     try:
-        paths = adapter.compute_output_paths(bundle, server=None, item_id=item_id)
+        server = _instantiate_for_probe(cfg) if item_id and adapter.needs_server_metadata() else None
+        paths = adapter.compute_output_paths(BifBundle.for_lookup(canonical_path), server=server, item_id=item_id)
     except ValueError as exc:
         # The adapter can't work out a path: no item_id where it needs one, a bad one, or no config folder.
         return jsonify(

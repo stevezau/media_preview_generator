@@ -35,11 +35,6 @@ def _bundle(tmp_path) -> BifBundle:
     return BifBundle(
         canonical_path=str(tmp_path / "Movie.mkv"),
         frame_dir=tmp_path / "frames",
-        bif_path=None,
-        frame_interval=10,
-        width=320,
-        height=180,
-        frame_count=5,
     )
 
 

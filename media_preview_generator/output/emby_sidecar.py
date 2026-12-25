@@ -14,24 +14,19 @@ configured width and interval, without server-side metadata.
 from __future__ import annotations
 
 import glob
-import os
 import re
-import stat
 from pathlib import Path
 
 from loguru import logger
 
 from ..servers.base import MediaServer
-from .base import BifBundle, OutputAdapter, failed_writing, is_stale_write, log_write_denied
-from .journal import META_TEMP_SUFFIX, _meta_path_for
+from .base import BifBundle, OutputAdapter, failed_writing, log_write_denied
+from .journal import META_TEMP_SUFFIX, meta_path_for
+from .temp_files import BIF_TEMP_NAME, remove_stale_temps
 
 # ``<basename>-<width>-<interval>.bif``. The basename may hold dashes and numbers of its own, so the last two numbers
 # are the size. ASCII digits only: that is all this app writes, and a name with others belongs to someone else.
 _SIDECAR_NAME = re.compile(r"(?P<stem>.+)-(?P<width>[0-9]+)-(?P<interval>[0-9]+)\.bif", re.DOTALL)
-
-# Short hashed staging names, with an optional 32-hex UUID for concurrent writes.
-# Keep accepting the legacy fixed name so interrupted writes from older releases are swept.
-_BIF_TEMP_NAME = re.compile(r"\.[0-9a-f]{16}(?:\.[0-9a-f]{32})?\.bif-tmp")
 
 
 def parse_sidecar_name(name: str) -> tuple[str, int, int] | None:
@@ -88,7 +83,7 @@ class EmbyBifAdapter(OutputAdapter):
         """Return ``[<media_dir>/<basename>-<width>-<interval>.bif]``."""
         return [self.sidecar_path(bundle.canonical_path, width=self._width, frame_interval=self._frame_interval)]
 
-    def publish(self, bundle: BifBundle, output_paths: list[Path], item_id: str | None = None) -> None:
+    def publish(self, bundle: BifBundle, output_paths: list[Path]) -> None:
         """Pack ``bundle.frame_dir`` into a BIF at the sidecar path.
 
         Reuses the existing ``generate_bif`` helper so the BIF byte layout
@@ -112,6 +107,7 @@ class EmbyBifAdapter(OutputAdapter):
                 str(sidecar),
                 str(bundle.frame_dir),
                 BifIntervalConfig(self._frame_interval, server_display_name=bundle.server_display_name),
+                before_publish=lambda: self._validate_source(bundle),
             )
         except OSError as exc:
             if failed_writing(exc, sidecar):
@@ -164,7 +160,7 @@ class EmbyBifAdapter(OutputAdapter):
             stem, width, interval = parsed
             if stem != basename or (width, interval) in self._keep_sizes:
                 continue
-            meta = _meta_path_for(path)
+            meta = meta_path_for(path)
             if not meta.is_file():
                 continue
             try:
@@ -225,7 +221,7 @@ class EmbyBifAdapter(OutputAdapter):
             orphans.append(path)
             # Sibling .meta journal — only return it if it actually
             # exists (the journal is best-effort and may be missing).
-            meta = _meta_path_for(path)
+            meta = meta_path_for(path)
             if meta.exists():
                 orphans.append(meta)
         return orphans
@@ -233,59 +229,18 @@ class EmbyBifAdapter(OutputAdapter):
     def sweep_stale_write_temps(self, folder: Path) -> list[Path]:
         """Remove the temp files crashed sidecar writes left in ``folder``; return the ones removed.
 
-        Only :meth:`_stale_write_temps` candidates, each checked again right before its ``os.unlink`` (never a
-        recursive or generic removal): anything that has since become a folder, a link or a file written in the last
-        hour is left alone. A temp of a live video's sidecar goes too: its next write starts by removing it anyway.
+        Only regular files named exactly like a temp of a sidecar or of its ``.meta`` note and untouched for an hour
+        (never a recursive or generic removal). A temp of a live video's sidecar goes too: the next write of that
+        sidecar would remove it anyway.
 
         Args:
             folder: A folder of media files this adapter writes sidecars into.
-
-        Returns:
-            The temp files removed.
         """
-        removed: list[Path] = []
-        for path in self._stale_write_temps(folder):
-            if not _is_stale_write_temp(path):
-                continue
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                logger.warning("Couldn't remove {}, left by an interrupted preview write ({}); leaving it", path, exc)
-                continue
-            removed.append(path)
-        return removed
-
-    @staticmethod
-    def _stale_write_temps(folder: Path) -> list[Path]:
-        """Return the regular files in ``folder`` named exactly like a temp of a sidecar or of its ``.meta`` note and
-        untouched for an hour.
-
-        Symlinks and folders are skipped whatever their name, as is anything that can't be read.
-        """
-        temps: list[Path] = []
-        try:
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    if _is_write_temp_name(entry.name) and _is_stale_write_temp(Path(entry.path)):
-                        temps.append(Path(entry.path))
-        except OSError:
-            return []
-        return temps
+        return remove_stale_temps(folder, files=_is_write_temp_name)
 
 
 def _is_write_temp_name(name: str) -> bool:
     """Whether a sidecar write names its temp file like this: the BIF's own, or the one of its ``.meta`` note."""
-    if _BIF_TEMP_NAME.fullmatch(name):
+    if BIF_TEMP_NAME.fullmatch(name):
         return True
     return name.endswith(META_TEMP_SUFFIX) and parse_sidecar_name(name.removesuffix(META_TEMP_SUFFIX)) is not None
-
-
-def _is_stale_write_temp(path: Path) -> bool:
-    """Whether ``path`` (not followed) is a regular file no write can still be using."""
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return False
-    return stat.S_ISREG(info.st_mode) and is_stale_write(info.st_mtime)

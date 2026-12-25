@@ -17,9 +17,9 @@ from typing import Any, cast
 
 from loguru import logger
 
-from ..config import resolve_frame_interval
 from ..config.paths import path_to_canonical_local
-from ..output.emby_sidecar import EmbyBifAdapter
+from ..output.base import BifBundle
+from ..output.factory import adapter_for_server
 from ..servers._embyish import (
     _LIST_ITEMS_MAX_ATTEMPTS,
     _LIST_ITEMS_PAGE_SIZE,
@@ -37,7 +37,6 @@ ACCESS_API = "Reads the server's library over its web API"
 
 _SEGMENT_THREADS = 4
 _CANCEL_EVERY = 50
-_DEFAULT_WIDTH = 320
 _EMBY_FIELDS = "Path,Chapters"
 _JELLYFIN_FIELDS = "Path,Trickplay,MediaSources"
 _BACKOFF_SLICE_S = 0.5
@@ -283,11 +282,12 @@ def _check_sidecars(
     progress: Callable[[str, int, int], None],
 ) -> None:
     """Set ``previews_ok`` by listing each media folder once; one thread, as network shares slow down with more."""
-    width = int((cfg.output or {}).get("width") or _DEFAULT_WIDTH)
-    interval = resolve_frame_interval(cfg.output)
+    adapter = adapter_for_server(cfg)
+    if adapter is None:
+        return  # no preview is written for this server, so every file is still to do
     by_folder: dict[str, list[tuple[_Item, str]]] = defaultdict(list)
     for item in items:
-        sidecar = EmbyBifAdapter.sidecar_path(item.path, width=width, frame_interval=interval)
+        sidecar = adapter.compute_output_paths(BifBundle.for_lookup(item.path), None, None)[0]
         by_folder[str(sidecar.parent)].append((item, sidecar.name))
     roots = _library_folders(cfg, library_id)
     look = DiskLook()

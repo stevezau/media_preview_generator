@@ -242,6 +242,31 @@ class TestJellyfin:
         )
         assert row["exists"] is False
 
+    @pytest.mark.parametrize(
+        ("reported", "path_under_config", "note"),
+        [("cache\\trickplay", "cache/trickplay", ""), ("../x", None, "isn't a folder inside its config folder")],
+        ids=["moved", "outside"],
+    )
+    def test_off_media_follows_the_trickplay_folder_jellyfin_reports(
+        self, video, tmp_path, reported, path_under_config, note
+    ):
+        cfg = _config(
+            "jf-1",
+            ServerType.JELLYFIN,
+            output={"save_with_media": False, "jellyfin_config_folder": str(tmp_path / "jfcfg"), "frame_interval": 10},
+        )
+        server = MagicMock(offmedia_trickplay_root=reported)
+        server.resolve_remote_path_to_item_id.return_value = "01234567-89ab-cdef-0123-456789abcdef"
+
+        row = server_preview(cfg, server, video, _matches("jf-1", "1"))
+
+        expected = ""
+        if path_under_config:
+            leaf = "01/01234567-89ab-cdef-0123-456789abcdef/320 - 10x10"
+            expected = str(tmp_path / "jfcfg" / path_under_config / leaf)
+        assert row["path"] == expected
+        assert note in row["note"]
+
     def test_off_media_item_not_found_is_a_note(self, video, tmp_path):
         cfg = _config(
             "jf-1",

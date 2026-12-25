@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from unittest.mock import PropertyMock, patch
+
 import pytest
 
+from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 SHARED_FLASK_APP = True
@@ -1445,6 +1448,40 @@ class TestOutputStatus:
         assert data["exists"] is False
         assert any("S01E01.trickplay" in p for p in data["missing_paths"])
 
+    def test_off_media_jellyfin_answers_with_the_trickplay_folder_it_reports(self, client, auth_headers, tmp_path):
+        guid = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+        config_folder = tmp_path / "jellyfin-config"
+        sheet0 = config_folder / "cache" / "trickplay" / "a1" / guid / "320 - 10x10" / "0.jpg"
+        sheet0.parent.mkdir(parents=True)
+        sheet0.write_bytes(b"jpg")
+        output = {"width": 320, "save_with_media": False, "jellyfin_config_folder": str(config_folder)}
+        _seed_media_servers(
+            [
+                {
+                    "id": "jelly-1",
+                    "type": "jellyfin",
+                    "name": "Jelly",
+                    "enabled": True,
+                    "url": "http://jellyfin:8096",
+                    "auth": {"method": "api_key", "api_key": "k"},
+                    "output": output,
+                }
+            ]
+        )
+
+        with patch.object(
+            JellyfinServer, "offmedia_trickplay_root", new_callable=PropertyMock, return_value="cache/trickplay"
+        ):
+            response = client.get(
+                "/api/servers/jelly-1/output-status",
+                headers=auth_headers,
+                query_string={"path": str(tmp_path / "Foo.mkv"), "item_id": guid},
+            )
+
+        data = response.get_json()
+        assert data["paths"] == [str(sheet0)]
+        assert data["exists"] is True
+
     def test_404_when_server_missing(self, client, auth_headers):
         _seed_media_servers([])
         response = client.get(
@@ -2272,7 +2309,7 @@ class TestDisabledServerGates:
         from unittest.mock import MagicMock
 
         adapter_for_server = MagicMock()
-        monkeypatch.setattr("media_preview_generator.processing.multi_server._adapter_for_server", adapter_for_server)
+        monkeypatch.setattr("media_preview_generator.output.adapter_for_server", adapter_for_server)
 
         response = client.get(
             "/api/servers/plex-paused/output-status",

@@ -717,15 +717,13 @@ class TestRealEndToEndMultiServerFullScan:
             counts = _run_full_scan_multi_server(config, selected_gpus=[])
 
         assert counts.get("generated", 0) == 1, counts
-        # autospec: the arguments are (adapter, bundle, server, item_id) and (adapter, bundle, output_paths, item_id).
+        # autospec: the arguments are (adapter, bundle, server, item_id) and (adapter, bundle, output_paths).
         compute_ids = {c.args[3] for c in compute.call_args_list}
         assert compute_ids == {"12345"}
         assert {c.args[1].canonical_path for c in compute.call_args_list} == {canonical}
         publish.assert_called_once()
         bundle = publish.call_args.args[1]
-        assert publish.call_args.args[3] == "12345"
         assert bundle.canonical_path == canonical
-        assert bundle.frame_count == 8
         assert bundle.source_fingerprint == get_source_fingerprint(canonical)
         assert (source.parent / "Real (2024).trickplay" / "320 - 10x10" / "0.jpg").is_file()
 

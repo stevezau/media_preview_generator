@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.output.journal import _meta_path_for
+from media_preview_generator.output.journal import meta_path_for
 from media_preview_generator.processing.frame_cache import reset_frame_cache
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
@@ -98,9 +98,9 @@ class TestLateWebhookFollowsSonarr:
         first = dispatch()
         assert first.status is MultiServerStatus.PUBLISHED, first.message
         plex_bif = next(p for p in first.publishers if p.adapter_name == "plex_bundle").output_paths[0]
-        assert _meta_path_for(emby_sidecar).exists(), "Emby BIF .meta should be stamped after publish"
+        assert meta_path_for(emby_sidecar).exists(), "Emby BIF .meta should be stamped after publish"
         # Plex bundles are content-addressed and carry no .meta (output/journal.py).
-        assert not _meta_path_for(plex_bif).exists(), "Plex bundle BIFs carry no .meta"
+        assert not meta_path_for(plex_bif).exists(), "Plex bundle BIFs carry no .meta"
         assert len(ffmpeg_calls) == 1
 
         # Reset so the next call rebuilds the cache: equivalent to the TTL having expired in production.
@@ -123,7 +123,7 @@ class TestSourceReplacedRegens:
     def test_replaced_source_forces_regen_even_when_outputs_exist(self, dispatch, emby_sidecar, film, ffmpeg_calls):
         """The source-changed branch of the journal: fingerprint mismatch → regen."""
         assert dispatch().status is MultiServerStatus.PUBLISHED
-        assert _meta_path_for(emby_sidecar).exists()
+        assert meta_path_for(emby_sidecar).exists()
         assert len(ffmpeg_calls) == 1
 
         # Simulate a Sonarr quality upgrade: size differs and mtime advances.
@@ -149,7 +149,7 @@ class TestRegenerateIgnoresJournal:
 
     def test_regenerate_runs_ffmpeg_even_when_journal_says_fresh(self, dispatch, emby_sidecar, ffmpeg_calls):
         assert dispatch().status is MultiServerStatus.PUBLISHED
-        assert _meta_path_for(emby_sidecar).exists()
+        assert meta_path_for(emby_sidecar).exists()
         assert len(ffmpeg_calls) == 1
         reset_frame_cache()
 
@@ -157,4 +157,4 @@ class TestRegenerateIgnoresJournal:
 
         assert len(ffmpeg_calls) == 2, "regenerate=True should bypass the journal short-circuit"
         assert second.status is MultiServerStatus.PUBLISHED
-        assert _meta_path_for(emby_sidecar).exists()  # still stamped after re-publish
+        assert meta_path_for(emby_sidecar).exists()  # still stamped after re-publish

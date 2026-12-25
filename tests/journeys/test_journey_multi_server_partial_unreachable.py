@@ -132,7 +132,7 @@ def test_one_publisher_unreachable_others_succeed_aggregate_is_published(mock_co
     # down / disk full / permission error" mid-publish.
     from media_preview_generator.output.emby_sidecar import EmbyBifAdapter
 
-    def fake_emby_publish(self, bundle, output_paths, item_id=None):
+    def fake_emby_publish(self, bundle, output_paths):
         raise requests.ConnectionError("Connection refused — Emby server unreachable")
 
     with (
@@ -211,7 +211,7 @@ def test_all_publishers_fail_aggregate_is_failed(mock_config, tmp_path):
 
     from media_preview_generator.output.emby_sidecar import EmbyBifAdapter
 
-    def fake_publish_fails(self, bundle, output_paths, item_id=None):
+    def fake_publish_fails(self, bundle, output_paths):
         raise OSError("Disk full")
 
     with (

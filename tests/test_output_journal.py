@@ -10,9 +10,9 @@ import pytest
 
 from media_preview_generator.output.journal import (
     JOURNAL_SCHEMA_VERSION,
-    _meta_path_for,
     clear_meta,
     describe_source_change,
+    meta_path_for,
     outputs_fresh_for_source,
     outputs_have_content,
     write_meta,
@@ -24,11 +24,11 @@ from tests.conftest import CTIME_ONLY_CHANGES, RECORDED_SOURCE_CHANGES, change_c
 class TestMetaPath:
     def test_meta_path_appends_meta_suffix(self, tmp_path):
         bif = tmp_path / "movie-320-10.bif"
-        assert _meta_path_for(bif).name == "movie-320-10.bif.meta"
+        assert meta_path_for(bif).name == "movie-320-10.bif.meta"
 
     def test_meta_path_handles_no_extension(self, tmp_path):
         f = tmp_path / "noext"
-        assert _meta_path_for(f).name == "noext.meta"
+        assert meta_path_for(f).name == "noext.meta"
 
 
 class TestWriteMeta:
@@ -42,8 +42,8 @@ class TestWriteMeta:
 
         write_meta([out_a, out_b], str(source), publisher="emby_sidecar")
 
-        meta_a = json.loads(_meta_path_for(out_a).read_text())
-        meta_b = json.loads(_meta_path_for(out_b).read_text())
+        meta_a = json.loads(meta_path_for(out_a).read_text())
+        meta_b = json.loads(meta_path_for(out_b).read_text())
         assert meta_a["source_size"] == 1234
         assert meta_a["source_path"] == str(source)
         assert meta_a["publisher"] == "emby_sidecar"
@@ -55,7 +55,7 @@ class TestWriteMeta:
         out = tmp_path / "a.bif"
         out.write_bytes(b"bif")
         write_meta([out], str(tmp_path / "ghost.mkv"))
-        assert not _meta_path_for(out).exists()
+        assert not meta_path_for(out).exists()
 
     def test_failure_to_write_one_meta_does_not_block_others(self, tmp_path):
         source = tmp_path / "movie.mkv"
@@ -68,8 +68,8 @@ class TestWriteMeta:
 
         write_meta([good, bad], str(source))
 
-        assert _meta_path_for(good).exists()
-        assert not _meta_path_for(bad).exists()
+        assert meta_path_for(good).exists()
+        assert not meta_path_for(bad).exists()
 
 
 class TestOutputsFreshForSource:
@@ -106,13 +106,13 @@ class TestOutputsFreshForSource:
         if metadata in ("legacy", "strong"):
             write_meta([out], str(source))
         if metadata == "legacy":
-            payload = json.loads(_meta_path_for(out).read_text())
+            payload = json.loads(meta_path_for(out).read_text())
             del payload["source_fingerprint"]
             for source_record in payload["sources"]:
                 del source_record["source_fingerprint"]
-            _meta_path_for(out).write_text(json.dumps(payload))
+            meta_path_for(out).write_text(json.dumps(payload))
         if metadata == "corrupt":
-            _meta_path_for(out).write_text("not json")
+            meta_path_for(out).write_text("not json")
 
         assert outputs_fresh_for_source([out], str(source)) is True
         assert outputs_fresh_for_source([out], str(source), require_source_fingerprint=True) is (metadata == "strong")
@@ -127,7 +127,7 @@ class TestOutputsFreshForSource:
 
         write_meta([out], str(source), source_fingerprint=expected)
 
-        payload = json.loads(_meta_path_for(out).read_text())
+        payload = json.loads(meta_path_for(out).read_text())
         assert payload["source_fingerprint"] == list(expected)
         assert not outputs_fresh_for_source([out], str(source))
 
@@ -159,7 +159,7 @@ class TestOutputsFreshForSource:
             with source.open("ab") as f:
                 f.write(b"y" * 50)
         if scenario == "corrupt-meta-is-legacy":
-            _meta_path_for(out).write_text("not json {")
+            meta_path_for(out).write_text("not json {")
         if scenario == "output-missing":
             out.unlink()
         if scenario == "source-missing":
@@ -203,7 +203,7 @@ class TestOutputsFreshForSource:
         # out_a: stamp matches the live source.
         write_meta([out_a], str(source))
         # out_b: hand-write a note of the current schema with a clearly wrong size and time.
-        _meta_path_for(out_b).write_text(
+        meta_path_for(out_b).write_text(
             json.dumps(
                 {
                     "schema": JOURNAL_SCHEMA_VERSION,
@@ -225,7 +225,7 @@ class TestOutputsFreshForSource:
         source.write_bytes(b"x" * 100)
         out = tmp_path / "out.bif"
         out.write_bytes(b"bif")
-        _meta_path_for(out).write_text(json.dumps({"schema": schema, "source_mtime": 1, "source_size": 1}))
+        meta_path_for(out).write_text(json.dumps({"schema": schema, "source_mtime": 1, "source_size": 1}))
 
         assert outputs_fresh_for_source([out], str(source)) is fresh
 
@@ -235,7 +235,7 @@ class TestOutputsFreshForSource:
         source.write_bytes(b"x" * 100)
         out = tmp_path / "out.bif"
         out.write_bytes(b"bif")
-        _meta_path_for(out).write_text(
+        meta_path_for(out).write_text(
             json.dumps(
                 {
                     "schema": JOURNAL_SCHEMA_VERSION,
@@ -254,10 +254,10 @@ class TestClearMeta:
         out = tmp_path / "out.bif"
         out.write_bytes(b"bif")
         write_meta([out], str(source))
-        assert _meta_path_for(out).exists()
+        assert meta_path_for(out).exists()
 
         clear_meta([out])
-        assert not _meta_path_for(out).exists()
+        assert not meta_path_for(out).exists()
         # Output itself untouched.
         assert out.exists()
 
@@ -265,7 +265,7 @@ class TestClearMeta:
         out = tmp_path / "ghost.bif"
         # Never created.
         clear_meta([out])
-        assert not _meta_path_for(out).exists()
+        assert not meta_path_for(out).exists()
         assert not out.exists()
 
 
@@ -292,7 +292,7 @@ class TestOneSourcePerNote:
 
         assert outputs_fresh_for_source([bif], str(copy)) is True
         assert outputs_fresh_for_source([bif], str(original)) is False
-        sources = json.loads(_meta_path_for(bif).read_text())["sources"]
+        sources = json.loads(meta_path_for(bif).read_text())["sources"]
         assert [(s["path"], s["mtime"], s["size"]) for s in sources] == [(str(copy), 2_000_000, 500)]
 
     def test_copy_not_yet_recorded_is_not_fresh_when_output_has_another_source(self, tmp_path):
@@ -318,7 +318,7 @@ class TestOneSourcePerNote:
         os.utime(source, (3_000_000, 3_000_000))  # same size, new file
         write_meta([bif], str(source))
 
-        data = json.loads(_meta_path_for(bif).read_text())
+        data = json.loads(meta_path_for(bif).read_text())
         assert [(s["path"], s["mtime"]) for s in data["sources"]] == [(str(source), 3_000_000)]
         assert (data["source_path"], data["source_mtime"], data["source_size"]) == (str(source), 3_000_000, 500)
 
@@ -329,7 +329,7 @@ class TestOneSourcePerNote:
         os.utime(original, (1_000_000, 1_000_000))
         bif = tmp_path / "index-sd.bif"
         bif.write_bytes(b"bif")
-        _meta_path_for(bif).write_text(
+        meta_path_for(bif).write_text(
             json.dumps(
                 {
                     "schema": 1,
@@ -372,7 +372,7 @@ class TestEmptyOutputIsNotFresh:
         if meta == "matching_meta":
             write_meta([out], str(source))
         elif meta == "empty_meta":
-            _meta_path_for(out).write_bytes(b"")
+            meta_path_for(out).write_bytes(b"")
         out.write_bytes(b"")
 
         assert outputs_fresh_for_source([out], str(source)) is False
@@ -428,7 +428,7 @@ class TestMetaForcedToDisk:
         with patch.object(journal.os, "fsync", side_effect=fsync), patch.object(journal.os, "replace", replace):
             write_meta([bif], str(source))
 
-        meta = _meta_path_for(bif)
+        meta = meta_path_for(bif)
         written = meta.stat()
         assert events == [("fsync", written.st_ino, written.st_size), ("replace", written.st_ino, str(meta))]
         assert written.st_size > 0
@@ -447,7 +447,7 @@ class TestMetaForcedToDisk:
             write_meta([bif], str(source))
 
         fsync.assert_called_once()
-        assert json.loads(_meta_path_for(bif).read_text())["source_size"] == 100
+        assert json.loads(meta_path_for(bif).read_text())["source_size"] == 100
         assert outputs_fresh_for_source([bif], str(source)) is True
         assert sorted(p.name for p in tmp_path.iterdir()) == ["index-sd.bif", "index-sd.bif.meta", "movie.mkv"]
 
@@ -528,7 +528,7 @@ class TestDescribeSourceChange:
 
     def test_reads_an_older_note_in_whole_seconds(self, tmp_path):
         src, out = self._published(tmp_path)
-        _meta_path_for(out).write_text(
+        meta_path_for(out).write_text(
             json.dumps({"schema": JOURNAL_SCHEMA_VERSION, "source_mtime": 1_699_999_000, "source_size": 1000})
         )
 
@@ -540,9 +540,9 @@ class TestDescribeSourceChange:
     def test_returns_none_without_a_readable_note(self, tmp_path, meta):
         src, out = self._published(tmp_path)
         if meta is None:
-            _meta_path_for(out).unlink()
+            meta_path_for(out).unlink()
         else:
-            _meta_path_for(out).write_text(meta)
+            meta_path_for(out).write_text(meta)
 
         assert describe_source_change([out], str(src)) is None
 

@@ -106,11 +106,6 @@ class TestPlexItemItDoesntKnow:
         bundle = BifBundle(
             canonical_path=str(source),
             frame_dir=Path("."),
-            bif_path=None,
-            frame_interval=5,
-            width=320,
-            height=180,
-            frame_count=0,
             trust_server_hash=True,
         )
         # 999999 = a Plex ratingKey that doesn't exist in this library.

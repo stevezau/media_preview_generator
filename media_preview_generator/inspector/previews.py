@@ -18,6 +18,7 @@ from PIL import Image
 
 from ..bif_reader import BIF_MAGIC, read_bif_metadata
 from ..config import resolve_frame_interval
+from ..output.factory import adapter_name, preview_file
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
 from .lookups import LOOKUP_TIMEOUT_S, Owner, ask_each, find_item_id
@@ -314,12 +315,8 @@ def _plex_preview(
 
 
 def _emby_preview(cfg: ServerConfig, path: str) -> dict:
-    from ..output.emby_sidecar import EmbyBifAdapter
-
-    output = cfg.output or {}
     row = _row(cfg, "bif")
-    width = int(output.get("width") or 320)
-    row["path"] = str(EmbyBifAdapter.sidecar_path(path, width=width, frame_interval=resolve_frame_interval(output)))
+    row["path"] = str(preview_file(cfg, path))
     return row
 
 
@@ -329,24 +326,22 @@ def _saved_with_media(cfg: ServerConfig) -> bool:
 
 
 def _jellyfin_preview(cfg: ServerConfig, server: Any, path: str, matches: list[OwnershipMatch]) -> dict:
-    from ..output.jellyfin_trickplay import JellyfinTrickplayAdapter
-
-    output = cfg.output or {}
     row = _row(cfg, "trickplay")
-    width = int(output.get("width") or 320)
     if _saved_with_media(cfg):
-        row["path"] = str(JellyfinTrickplayAdapter.sheet_dir(path, width=width))
+        row["path"] = str(preview_file(cfg, path).parent)
         return row
-    folder = str(output.get("jellyfin_config_folder") or "")
-    if not folder:
+    if not (cfg.output or {}).get("jellyfin_config_folder"):
         row["note"] = NO_JELLYFIN_FOLDER_NOTE
         return row
     item_id = find_item_id(server, path, matches)
     if not item_id:
         row["note"] = NOT_LISTED_NOTE.format(name=cfg.name or "Jellyfin")
         return row
-    adapter = JellyfinTrickplayAdapter(width=width, save_with_media=False, jellyfin_config_folder=folder)
-    row["path"] = str(adapter.offmedia_sheet_dir(item_id, width=width))
+    try:
+        row["path"] = str(preview_file(cfg, path, server=server, item_id=item_id).parent)
+    except ValueError as exc:
+        # An id that isn't a GUID, or a trickplay folder outside Jellyfin's config folder: the message says which.
+        row["note"] = str(exc)
     return row
 
 
@@ -381,9 +376,9 @@ def server_preview(
     """
     if cfg.type is ServerType.PLEX:
         row = _plex_preview(cfg, server, canonical_path, matches, plex_config_folder, exact_only=exact_only)
-    elif cfg.type is ServerType.EMBY:
+    elif adapter_name(cfg) == "emby_sidecar":
         row = _emby_preview(cfg, canonical_path)
-    elif cfg.type is ServerType.JELLYFIN:
+    elif adapter_name(cfg) == "jellyfin_trickplay":
         row = _jellyfin_preview(cfg, server, canonical_path, matches)
     else:
         return _row(cfg, "unknown")
@@ -414,9 +409,9 @@ def _unreachable(cfg: ServerConfig) -> dict:
 
 def _needs_server(cfg: ServerConfig) -> bool:
     """Whether finding a file's preview takes a request; for the rest the video's path says where it is."""
-    if cfg.type is ServerType.JELLYFIN:
-        return not _saved_with_media(cfg)
-    return cfg.type is not ServerType.EMBY
+    if cfg.type is ServerType.PLEX:
+        return True
+    return adapter_name(cfg) == "jellyfin_trickplay" and not _saved_with_media(cfg)
 
 
 def file_previews(
