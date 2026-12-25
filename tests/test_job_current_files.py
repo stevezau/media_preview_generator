@@ -1,15 +1,10 @@
-"""Canonical active slots survive concurrency and always clear on handler exit."""
+"""``progress.current_files``: one entry per file being worked on, kept across a reload."""
 
 from __future__ import annotations
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import Mock
 
-import pytest
-
-from media_preview_generator.loudness import job
-from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web.jobs import Job, JobManager, JobProgress
 
 
@@ -41,29 +36,6 @@ def test_concurrent_duplicate_paths_remove_one_slot_at_a_time(tmp_path) -> None:
         assert entry.progress.current_files == []
     finally:
         release.set()
-        manager.close()
-
-
-@pytest.mark.parametrize("handler", ["check_fn", "process_fn"])
-def test_handler_exception_clears_its_current_file(tmp_path, monkeypatch, handler: str) -> None:
-    manager = JobManager(config_dir=str(tmp_path))
-    entry = manager.create_job(kind="loudness", library_name="Failure cleanup")
-
-    def fail(*args, **kwargs):
-        assert entry.progress.current_files == ["/media/failure.mkv"]
-        raise OSError("file vanished")
-
-    monkeypatch.setattr(job, "check_item" if handler == "check_fn" else "process_item", fail)
-
-    def activity(path: str, started: bool) -> None:
-        manager.update_progress(entry.id, **{"file_started" if started else "file_finished": path})
-
-    handlers = job.kind_handlers(job.LoudnessContext(registry=Mock(), ffmpeg="ffmpeg"), active_files_callback=activity)
-    try:
-        with pytest.raises(OSError, match="file vanished"):
-            getattr(handlers, handler)(ProcessableItem(canonical_path="/media/failure.mkv", server_id=""))
-        assert entry.progress.current_files == []
-    finally:
         manager.close()
 
 

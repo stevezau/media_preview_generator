@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -14,7 +14,7 @@ from media_preview_generator.markers import job_runner as markers_runner
 from media_preview_generator.processing.retry_queue import scaled_backoff_delay
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library
-from media_preview_generator.web.jobs import Job, JobStatus
+from media_preview_generator.web.jobs import Job, JobManager, JobStatus
 from tests.retry_slot_fakes import retry_slot_of
 
 
@@ -170,7 +170,6 @@ def test_a_voice_job_keeps_the_configured_ffmpeg_when_the_loudness_analyser_is_i
 def test_loudness_callback_preserves_shared_preview_chapter_progress(run, tmp_path, monkeypatch):
     from media_preview_generator.jobs.dispatcher import JobDispatcher
     from media_preview_generator.jobs.worker import WorkerPool
-    from media_preview_generator.web.jobs import JobManager
 
     emitted = []
     delivered = threading.Event()
@@ -895,3 +894,26 @@ def test_a_success_with_a_server_still_waiting_is_left_for_revival_while_the_app
     else:
         run["jm"].leave_for_revive.assert_not_called()
         assert len(run["retries"]) == (1 if attempt == 0 else 0)
+
+
+@pytest.mark.parametrize("handler", ["check_fn", "process_fn"])
+def test_handler_exception_clears_its_current_file(tmp_path, monkeypatch, handler: str) -> None:
+    manager = JobManager(config_dir=str(tmp_path))
+    entry = manager.create_job(kind="loudness", library_name="Failure cleanup")
+
+    def fail(*args, **kwargs):
+        assert entry.progress.current_files == ["/media/failure.mkv"]
+        raise OSError("file vanished")
+
+    monkeypatch.setattr(job, "check_item" if handler == "check_fn" else "process_item", fail)
+
+    def activity(path: str, started: bool) -> None:
+        manager.update_progress(entry.id, **{"file_started" if started else "file_finished": path})
+
+    handlers = job.kind_handlers(job.LoudnessContext(registry=Mock(), ffmpeg="ffmpeg"), active_files_callback=activity)
+    try:
+        with pytest.raises(OSError, match="file vanished"):
+            getattr(handlers, handler)(ProcessableItem(canonical_path="/media/failure.mkv", server_id=""))
+        assert entry.progress.current_files == []
+    finally:
+        manager.close()
