@@ -77,7 +77,7 @@ def test_marking_uses_the_jobs_skip_list_when_the_store_turns_unreadable(ctx, db
 
 
 def test_a_bad_track_inside_a_good_batch_is_recorded_for_library_health(ctx, db, media, health_store):
-    results = {1: FIELDS, 2: job.analyze.LoudnessError("ffmpeg omitted the loudnorm report for stream 2")}
+    results = {1: FIELDS, 2: job.analyze.LoudnessUnmeasurable("ffmpeg omitted the loudnorm report for stream 2")}
 
     with patch.object(job.analyze, "run_many", return_value=results):
         outcome = job.process_item(_item(media), ctx=ctx)

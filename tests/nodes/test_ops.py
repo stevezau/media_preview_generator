@@ -182,6 +182,25 @@ class TestLoudness:
             ]
         }
 
+    @pytest.mark.parametrize("batch", [False, True])
+    def test_a_file_fault_travels_under_the_name_an_older_app_knows(self, ctx, monkeypatch, batch):
+        error = analyze.LoudnessUnmeasurable("ffmpeg exited 1")
+
+        def fake_run(*args, **kwargs):
+            raise error
+
+        monkeypatch.setattr(analyze, "run", fake_run)
+        monkeypatch.setattr(analyze, "run_many", lambda *a, **k: {1: error})
+        monkeypatch.setattr(analyze, "resolve_ffmpeg", lambda fallback: fallback)
+        params = {"tracks": [[1, "aac", 1000]], "batch": batch}
+        if batch:
+            (row,) = ops.loudness_analyze(ctx, NODE_PATH, params)["results"]
+        else:
+            with pytest.raises(OpError) as raised:
+                ops.loudness_analyze(ctx, NODE_PATH, params)
+            row = raised.value.extra
+        assert (row["error_type"], row["file_fault"]) == ("LoudnessError", True)
+
     @pytest.mark.parametrize(("cancelled", "kind"), [(False, protocol.KIND_FAILED), (True, protocol.KIND_CANCELLED)])
     def test_a_raised_loudness_error_keeps_its_class_name(self, ctx, monkeypatch, cancelled, kind):
         ctx.cancelled = cancelled
@@ -198,6 +217,15 @@ class TestLoudness:
 
 class TestVoice:
     PARAMS = {"stream_index": 2, "n_seconds": 4, "nice_level": 15, "timeout_s": 900.0}
+
+    def test_a_file_fault_travels_under_the_name_an_older_app_knows(self, ctx, monkeypatch):
+        def fake_run(*args, **kwargs):
+            raise voice_analyze.VoiceUnanalysable("ffmpeg exited 1")
+
+        monkeypatch.setattr(voice_analyze, "run", fake_run)
+        with pytest.raises(OpError) as raised:
+            ops.voice_analyze(ctx, NODE_PATH, self.PARAMS)
+        assert raised.value.extra == {"error_type": "VoiceError", "file_fault": True}
 
     def test_the_speech_map_goes_back_as_zeros_and_ones_with_progress(self, ctx, monkeypatch):
         seen = {}

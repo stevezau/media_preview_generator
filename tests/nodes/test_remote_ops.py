@@ -356,10 +356,18 @@ class TestLoudness:
             remote_ops.loudness_run("/app/ffmpeg", media, 1, duration_ms=1000)
         assert type(raised.value) is cls
 
+    def test_a_batch_rows_file_fault_comes_back(self, media, monkeypatch):
+        _node()
+        monkeypatch.setattr(analyze, "run_many", lambda *a, **k: {1: analyze.LoudnessUnmeasurable("bad")})
+        with on_node():
+            results = remote_ops.loudness_run_many("/app/ffmpeg", media, [(1, "aac", 1000), (4, "aac", 1000)])
+        assert type(results[1]) is analyze.LoudnessUnmeasurable
+
     def test_a_missing_app_file_is_a_loudness_error(self, tmp_path):
         _node()
-        with on_node(), pytest.raises(analyze.LoudnessError, match="Couldn't read"):
+        with on_node(), pytest.raises(analyze.LoudnessError, match="Couldn't read") as raised:
             remote_ops.loudness_run("/app/ffmpeg", str(tmp_path / "gone.mkv"), 1, duration_ms=1000)
+        assert type(raised.value) is analyze.LoudnessError
 
 
 class TestVoice:
@@ -397,8 +405,9 @@ class TestVoice:
 
     def test_a_missing_app_file_is_a_voice_error(self, tmp_path):
         _node()
-        with on_node(), pytest.raises(voice_analyze.VoiceError, match="Couldn't read"):
+        with on_node(), pytest.raises(voice_analyze.VoiceError, match="Couldn't read") as raised:
             remote_ops.voice_run("/app/ffmpeg", str(tmp_path / "gone.mkv"), 1, 4)
+        assert type(raised.value) is voice_analyze.VoiceError
 
 
 class TestFingerprint:

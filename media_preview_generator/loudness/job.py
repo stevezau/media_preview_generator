@@ -632,7 +632,7 @@ class _ServerRun:
             if isinstance(fields, analyze.LoudnessError):
                 # A single-track run would hit the same deterministic failure.
                 self.errors.append(f"{label}: {fields}")
-                self.measure_failed = self.measure_failed or _cant_measure(fields)
+                self.measure_failed = self.measure_failed or isinstance(fields, analyze.LoudnessUnmeasurable)
                 return True
             if fields is None:
                 fields = self._measure_one(n, index, same[0])
@@ -660,7 +660,7 @@ class _ServerRun:
                 self.waiting.append(f"{label}: {exc}")
                 return False
             self.errors.append(f"{label}: {exc}")
-            self.measure_failed = self.measure_failed or _cant_measure(exc)
+            self.measure_failed = self.measure_failed or isinstance(exc, analyze.LoudnessUnmeasurable)
         return True
 
     def _measure_one(self, n: int, index: int, stream: AudioStream) -> dict[str, str]:
@@ -821,13 +821,6 @@ def process_item(
     elif outcome.outcome_key in (WRITTEN, UP_TO_DATE):
         clear_failure((Feature.LOUDNESS,), path)
     return outcome
-
-
-def _cant_measure(exc: Exception) -> bool:
-    """Whether ffmpeg failed on the file itself, so the next run fails the same way (not a cancel or a timeout)."""
-    return isinstance(exc, analyze.LoudnessError) and not isinstance(
-        exc, analyze.LoudnessCancelled | analyze.LoudnessTimeout
-    )
 
 
 def kind_handlers(

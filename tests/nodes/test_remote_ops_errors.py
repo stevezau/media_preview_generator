@@ -93,6 +93,7 @@ def test_a_cancel_that_names_no_error_is_the_steps_own_cancelled_error(monkeypat
 
 LOUDNESS_ERRORS = (
     loudness.LoudnessError,
+    loudness.LoudnessUnmeasurable,
     loudness.LoudnessCantMeasure,
     loudness.LoudnessNoDecoder,
     loudness.LoudnessFormatChanged,
@@ -100,7 +101,13 @@ LOUDNESS_ERRORS = (
     loudness.LoudnessCancelled,
     loudness.LoudnessTimeout,
 )
-VOICE_ERRORS = (voice.VoiceError, voice.VoiceNoDecoder, voice.VoiceCancelled, voice.VoiceTimeout)
+VOICE_ERRORS = (
+    voice.VoiceError,
+    voice.VoiceUnanalysable,
+    voice.VoiceNoDecoder,
+    voice.VoiceCancelled,
+    voice.VoiceTimeout,
+)
 FINGERPRINT_ERRORS = (fingerprint.FingerprintError, fingerprint.FingerprintStalledError, fingerprint._NoDecoderError)
 FRAME_ERRORS = (
     frames.FrameDecodeError,
@@ -133,6 +140,19 @@ def test_an_error_a_node_names_comes_back_as_that_class(monkeypatch, tmp_path, c
     error = NodeTaskError(protocol.KIND_FAILED, "why", error_type=sent.__name__)
     raised = _raised_for(monkeypatch, tmp_path, call, error)
     assert type(raised) is sent and str(raised) == "why"
+
+
+@pytest.mark.parametrize(
+    ("call", "sent", "rebuilt"),
+    [
+        (_loudness, loudness.LoudnessError, loudness.LoudnessUnmeasurable),
+        (_voice, voice.VoiceError, voice.VoiceUnanalysable),
+    ],
+    ids=_names,
+)
+def test_an_error_marked_a_file_fault_comes_back_as_one(monkeypatch, tmp_path, call, sent, rebuilt):
+    error = NodeTaskError(protocol.KIND_FAILED, "why", error_type=sent.__name__, extra={"file_fault": True})
+    assert type(_raised_for(monkeypatch, tmp_path, call, error)) is rebuilt
 
 
 @pytest.mark.parametrize(

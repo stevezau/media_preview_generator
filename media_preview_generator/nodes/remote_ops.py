@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from ..audio_jobs.file_fault import FILE_FAULT
 from . import protocol
 from .executor import NodeTaskCancelledError, NodeTaskError, run_on_node
 
@@ -54,6 +55,13 @@ def _family(*bases: type[BaseException]) -> dict[str, Rebuild]:
     for cls in bases:
         known[cls.__name__] = _plain(cls)
         known.update(_family(*cls.__subclasses__()))
+    return known
+
+
+def _file_fault_family(base: type[BaseException], fault: type[BaseException]) -> dict[str, Rebuild]:
+    """``_family``, with a ``base`` error the node marked ``FILE_FAULT`` rebuilt as ``fault``."""
+    known = _family(base)
+    known[base.__name__] = lambda message, extra: (fault if extra.get(FILE_FAULT) else base)(message)
     return known
 
 
@@ -203,7 +211,7 @@ def generate_images(
 def _loudness_errors() -> dict[str, Rebuild]:
     from ..loudness import analyze
 
-    return _family(analyze.LoudnessError)
+    return _file_fault_family(analyze.LoudnessError, analyze.LoudnessUnmeasurable)
 
 
 def _run_loudness(
@@ -298,7 +306,7 @@ def loudness_run_many(
             out[index] = {str(k): str(v) for k, v in row["fields"].items()}
         else:
             make = errors.get(str(row.get("error_type")), _plain(analyze.LoudnessError))
-            out[index] = make(protocol.relayed_text(str(row.get("message") or "")), {})  # type: ignore[assignment]
+            out[index] = make(protocol.relayed_text(str(row.get("message") or "")), row)  # type: ignore[assignment]
     return out
 
 
@@ -308,7 +316,7 @@ def loudness_run_many(
 def _voice_errors() -> dict[str, Rebuild]:
     from ..voice import analyze
 
-    return _family(analyze.VoiceError)
+    return _file_fault_family(analyze.VoiceError, analyze.VoiceUnanalysable)
 
 
 def voice_run(

@@ -23,6 +23,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, is_dataclass
 from typing import Any, Literal, overload
 
+from ...audio_jobs.file_fault import FILE_FAULT
 from .. import protocol
 from ..protocol import OpError, OpFn, TaskContext
 
@@ -119,7 +120,17 @@ def _optional_int(params: dict, name: str) -> int | None:
     return None if value is None else int(value)
 
 
-def _op_error(ctx: TaskContext, exc: BaseException, *, gpu_failed: bool = False, **extra: object) -> OpError:
+def _wire_error(exc: BaseException, fault: type[Exception], base: type[Exception]) -> tuple[str, dict]:
+    """The error's name and extra fields on the wire. ``fault`` (ffmpeg failed on the file) travels as ``base`` with
+    ``FILE_FAULT``: an app that doesn't know ``fault`` must still read the step's own error."""
+    if type(exc) is fault:
+        return base.__name__, {FILE_FAULT: True}
+    return type(exc).__name__, {}
+
+
+def _op_error(
+    ctx: TaskContext, exc: BaseException, *, gpu_failed: bool = False, error_type: str = "", **extra: object
+) -> OpError:
     """The OpError for an exception the app raises again by name: cancelled once the job is, else a GPU or plain failure."""
     if ctx.cancel_check():
         kind = protocol.KIND_CANCELLED
@@ -127,7 +138,7 @@ def _op_error(ctx: TaskContext, exc: BaseException, *, gpu_failed: bool = False,
         kind = protocol.KIND_GPU_FAILED
     else:
         kind = protocol.KIND_FAILED
-    return OpError(kind, str(exc), error_type=type(exc).__name__, **extra)
+    return OpError(kind, str(exc), error_type=error_type or type(exc).__name__, **extra)
 
 
 @dataclass(frozen=True)
@@ -244,14 +255,14 @@ def loudness_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
                 on_progress=on_progress,
                 nice_level=nice_level,
             )
-            return {
-                "results": [
-                    {"index": index, "fields": value}
-                    if isinstance(value, dict)
-                    else {"index": index, "error_type": type(value).__name__, "message": str(value)}
-                    for index, value in results.items()
-                ]
-            }
+            rows = []
+            for index, value in results.items():
+                if isinstance(value, dict):
+                    rows.append({"index": index, "fields": value})
+                    continue
+                error_type, extra = _wire_error(value, analyze.LoudnessUnmeasurable, analyze.LoudnessError)
+                rows.append({"index": index, "error_type": error_type, "message": str(value), **extra})
+            return {"results": rows}
         index, codec, duration_ms = tracks[0]
         fields = analyze.run(
             ffmpeg,
@@ -265,7 +276,8 @@ def loudness_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
             nice_level=nice_level,
         )
     except analyze.LoudnessError as exc:
-        raise _op_error(ctx, exc) from exc
+        error_type, extra = _wire_error(exc, analyze.LoudnessUnmeasurable, analyze.LoudnessError)
+        raise _op_error(ctx, exc, error_type=error_type, **extra) from exc
     return {"fields": fields}
 
 
@@ -296,7 +308,8 @@ def voice_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
             timeout_s=float(params.get("timeout_s", analyze.MIN_TIMEOUT_S)),
         )
     except analyze.VoiceError as exc:
-        raise _op_error(ctx, exc) from exc
+        error_type, extra = _wire_error(exc, analyze.VoiceUnanalysable, analyze.VoiceError)
+        raise _op_error(ctx, exc, error_type=error_type, **extra) from exc
     return {"bits": "".join("1" if bit else "0" for bit in bits)}
 
 

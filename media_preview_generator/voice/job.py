@@ -338,7 +338,7 @@ class _FileRun:
             part.tracks, selected_stream_id=part.selected_stream_id, default_language=part.default_language
         )
         if chosen is None:
-            raise analyze.VoiceError(f"{self.title} has no audio track")
+            raise analyze.VoiceUnanalysable(f"{self.title} has no audio track")
         first, reason = chosen
         seconds = voice_blob.seconds_for(part.duration_ms or 0)
         attempts = [(first, TRACK_WHY[reason]), *fallback_tracks(part.tracks, first)]
@@ -493,9 +493,11 @@ class _FileRun:
                 except (analyze.VoiceCancelled, analyze.VoiceTimeout) as exc:
                     errors.append(str(exc))
                     break
-                except analyze.VoiceError as exc:
+                except analyze.VoiceUnanalysable as exc:
                     errors.append(str(exc))
                     unanalysable = True
+                except analyze.VoiceError as exc:
+                    errors.append(str(exc))
                 except PublishError as exc:
                     if exc.state is Capability.UNREACHABLE:
                         waiting.append(str(exc))

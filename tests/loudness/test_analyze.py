@@ -109,8 +109,26 @@ def test_a_retry_that_fails_is_an_ordinary_failure(monkeypatch):
     monkeypatch.setattr(analyze.subprocess, "Popen", popen)
     with pytest.raises(analyze.LoudnessError, match="ffmpeg exited 1") as raised:
         analyze.run("ffmpeg", "/m/a.mkv", 1, duration_ms=1000)
-    assert type(raised.value) is analyze.LoudnessError
+    assert type(raised.value) is analyze.LoudnessUnmeasurable
     assert popen.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("returncode", "of_the_file"),
+    [
+        (1, True),
+        (183, True),  # AVERROR_INVALIDDATA
+        (-9, False),  # killed for memory
+        (127, False),  # behind nice, a missing ffmpeg
+        (251, False),  # I/O error
+        (255, False),  # FFmpeg handled a SIGTERM
+    ],
+)
+def test_only_an_exit_that_ffmpeg_owes_to_the_file_says_it_cant_be_measured(monkeypatch, returncode, of_the_file):
+    monkeypatch.setattr(analyze.subprocess, "Popen", MagicMock(return_value=fake_proc(returncode, b"failed\n")))
+    with pytest.raises(analyze.LoudnessError) as raised:
+        analyze.run("ffmpeg", "/m/a.mkv", 1, duration_ms=1000)
+    assert type(raised.value) is (analyze.LoudnessUnmeasurable if of_the_file else analyze.LoudnessError)
 
 
 def test_a_job_cancelled_during_the_first_pass_isnt_measured_again(monkeypatch):
@@ -126,7 +144,7 @@ def test_report_maps_to_plexs_fields_verbatim():
 
 
 def test_no_report_is_an_error():
-    with pytest.raises(analyze.LoudnessError, match="no loudnorm report"):
+    with pytest.raises(analyze.LoudnessUnmeasurable, match="no loudnorm report"):
         analyze.parse("Error opening input file")
 
 
