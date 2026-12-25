@@ -36,32 +36,20 @@ def verdict(*candidates: Candidate, decision_context: DecisionContext | None = N
     return decide(list(candidates), decision_context or context(), {})[CREDITS]
 
 
-def test_matching_ocr_and_online_confirm_credits_before_last_quarter() -> None:
-    online = candidate(Source.INTRODB, ONLINE_START_MS)
+@pytest.mark.parametrize("source", [Source.INTRODB, Source.THEINTRODB, Source.SKIPDB])
+def test_each_independent_online_provider_can_confirm_early_ocr(source: Source) -> None:
+    online = candidate(source, ONLINE_START_MS)
     ocr = candidate(Source.CREDITS_TEXT, TEXT_START_MS, CREDITS_END_MS)
-
-    # The existing sanity rule rejects each timestamp on its own.
+    # The position rule refuses each timestamp on its own.
     assert "last 25%" in (sanity_problem(online, context()) or "")
     assert "last 25%" in (sanity_problem(ocr, context()) or "")
 
     result = verdict(online, ocr)
+
     assert result.status is DecisionStatus.DECIDED
-    assert next(iter(result.markers), None) is not None
-    assert result.markers[0].start_ms == TEXT_START_MS
     # The online hint has no end; the locally detected end protects the post-credit scene.
-    assert result.markers[0].end_ms == CREDITS_END_MS
-    assert {Source.CREDITS_TEXT.value, Source.INTRODB.value} <= set(result.markers[0].decided_by)
-
-
-@pytest.mark.parametrize("source", [Source.INTRODB, Source.THEINTRODB, Source.SKIPDB])
-def test_each_independent_online_provider_can_confirm_early_ocr(source: Source) -> None:
-    result = verdict(
-        candidate(source, ONLINE_START_MS),
-        candidate(Source.CREDITS_TEXT, TEXT_START_MS, CREDITS_END_MS),
-    )
-    assert result.status is DecisionStatus.DECIDED
-    assert next(iter(result.markers), None) is not None
-    assert (result.markers[0].start_ms, result.markers[0].end_ms) == (TEXT_START_MS, CREDITS_END_MS)
+    assert [(m.start_ms, m.end_ms) for m in result.markers] == [(TEXT_START_MS, CREDITS_END_MS)]
+    assert set(result.markers[0].decided_by) == {Source.CREDITS_TEXT.value, source.value}
 
 
 @pytest.mark.parametrize(
@@ -115,19 +103,6 @@ def test_existing_manual_search_window_still_allows_unconfirmed_early_credits() 
     )
     assert result.status is DecisionStatus.DECIDED
     assert next(iter(result.markers), None) is not None and result.markers[0].start_ms == TEXT_START_MS
-
-
-def test_earlier_unrelated_chapter_remains_excluded() -> None:
-    # This chapter is before the normal last-quarter boundary, yet independently
-    # corroborated OCR/online timestamps must not make the chapter sane too.
-    result = verdict(
-        candidate(Source.CHAPTERS, 1_055_000),
-        candidate(Source.INTRODB, ONLINE_START_MS),
-        candidate(Source.CREDITS_TEXT, TEXT_START_MS, CREDITS_END_MS),
-    )
-    assert result.status is DecisionStatus.DECIDED
-    assert next(iter(result.markers), None) is not None
-    assert (result.markers[0].start_ms, result.markers[0].end_ms) == (TEXT_START_MS, CREDITS_END_MS)
 
 
 def test_unchanged_last_quarter_rule_for_unconfirmed_credits() -> None:

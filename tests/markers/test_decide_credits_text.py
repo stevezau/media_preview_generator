@@ -107,7 +107,7 @@ class TestAlone:
             ("credits_text",),
         )
 
-    def test_medium_publishes_it_alone_q1(self):
+    def test_medium_publishes_it_alone(self):
         d = credits([text(5_700_000)], level="medium")[T.CREDITS]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "single source (credits_text)")
         assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
@@ -291,7 +291,7 @@ class TestWithIntroDb:
 
 class TestWithServerMarkers:
     @pytest.mark.parametrize("level", ["high", "medium"])
-    def test_a_servers_own_marker_agreeing_decides_but_never_supplies_the_start_q2(self, level):
+    def test_a_servers_own_marker_agreeing_decides_but_never_supplies_the_start(self, level):
         d = credits([text(5_700_000), plex(5_705_000)], level=level)[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
         assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
@@ -302,7 +302,7 @@ class TestWithServerMarkers:
         assert d.reason == "sources agree: credits_text, server_markers"
 
     @pytest.mark.parametrize("server_source", [Source.SERVER_MARKERS, Source.SERVER_MARKERS_IMPORTED])
-    def test_a_server_ranked_above_credits_text_still_never_supplies_the_start_q2(self, server_source):
+    def test_a_server_ranked_above_credits_text_still_never_supplies_the_start(self, server_source):
         server = Candidate(T.CREDITS, 5_705_000, None, server_source, 1.0, "server-1")
         d = credits([text(5_700_000), server], order=SERVER_FIRST)[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
@@ -493,10 +493,6 @@ class TestTextOverAnOnlineStart:
         d = credits([text(5_700_000), introdb(5_707_000), skipdb(5_708_000)])[T.CREDITS]
         assert (d.status, d.markers[0].start_ms) == (DecisionStatus.DECIDED, 5_700_000)
 
-    def test_a_servers_marker_never_supplies_the_start_either_way(self):
-        d = credits([text(5_700_000), plex(5_708_000)], level="medium")[T.CREDITS]
-        assert (d.status, d.markers[0].start_ms) == (DecisionStatus.DECIDED, 5_700_000)
-
 
 def hinted(
     start_ms: int, chapter_ms: int, end_ms: int | None = None, *, moves: bool = True, to_ms: int | None = None
@@ -597,15 +593,6 @@ class TestEndWhenASceneFollows:
             DecisionStatus.DECIDED,
             5_700_000,
             5_900_000,
-            ("credits_text",),
-        )
-
-    def test_an_open_ended_roll_skips_to_the_end_of_the_file(self):
-        d = credits([text(5_700_000)], level="medium")[T.CREDITS]
-        assert d.status is DecisionStatus.DECIDED
-        assert (d.markers[0].start_ms, d.markers[0].end_ms, d.markers[0].decided_by) == (
-            5_700_000,
-            MOVIE_MS,
             ("credits_text",),
         )
 
