@@ -43,7 +43,7 @@ def selected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def test_manifest_selection_retains_libraries_and_target_file_list(selected) -> None:
     _manager, entry, paths, configs = selected
     assert entry.config["file_paths"] == []
-    assert job_library_names(entry, configs) == ["Movies"]
+    assert job_library_names(entry, configs) == ["Movies", "TV"]
     assert [(row["server_id"], row["library_id"]) for row in job_library_scope(entry, configs)] == [
         ("plex", "1"),
         ("plex", "2"),
@@ -99,6 +99,6 @@ def test_jobs_page_reads_manifest_once_for_names_and_scope(selected):
     manager, entry, _paths, configs = selected
     with patch.object(inputs, "read_file_paths", wraps=inputs.read_file_paths) as read:
         (row,) = _job_rows([entry], configs)
-    assert row["library_names"] == ["Movies"]
+    assert row["library_names"] == ["Movies", "TV"]
     assert [pair["library_id"] for pair in row["library_scope"]] == ["1", "2"]
     read.assert_called_once_with(manager.config_dir, entry.config)

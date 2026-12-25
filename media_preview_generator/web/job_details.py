@@ -18,9 +18,6 @@ from ..servers.ownership import OwnershipMatch, apply_path_mappings, webhook_pat
 from ..servers.registry import server_config_from_dict
 from .jobs import Job, JobStatus, is_user_visible_job
 
-# The files of a saved list (over 500) looked up for its library names. The Jobs page works out the job's scope beside
-# them, so naming every file's library would walk a list of thousands twice on every refresh.
-_SAVED_LIST_NAMED_FILES = 20
 LibraryIndex = list[list[tuple[str, OwnershipMatch]]]
 
 
@@ -93,7 +90,10 @@ def saved_server_configs(entries: object) -> list[ServerConfig]:
 
 
 def job_library_names(
-    job: Job, configs: Sequence[ServerConfig], requested_paths: Sequence[str] | None = None
+    job: Job,
+    configs: Sequence[ServerConfig],
+    requested_paths: Sequence[str] | None = None,
+    path_cache: dict[str, list[OwnershipMatch]] | None = None,
 ) -> list[str]:
     """The names of the libraries in a job's :func:`job_library_scope`, for the library tag of its row.
 
@@ -101,15 +101,13 @@ def job_library_names(
         job: The job.
         configs: The saved server configs.
         requested_paths: The job's file paths when the caller already loaded them; read from the job when ``None``.
+        path_cache: Folder lookups shared with :func:`job_library_scope`, so a long file list costs one per folder.
 
     Returns:
         Distinct library names in the order found; empty when the job names neither libraries nor files (a whole-
         server scan) or none of them is in a saved library.
     """
-    paths = job_file_paths(job) if requested_paths is None else requested_paths
-    if (job.config or {}).get("file_paths_ref"):
-        paths = paths[:_SAVED_LIST_NAMED_FILES]
-    return scope_library_names(job_library_scope(job, configs, requested_paths=paths), configs)
+    return scope_library_names(job_library_scope(job, configs, path_cache, requested_paths), configs)
 
 
 def scope_library_names(scope: Iterable[dict[str, str]], configs: Sequence[ServerConfig]) -> list[str]:

@@ -226,7 +226,8 @@ def _job_rows(
         if configs is None:
             configs = saved_server_configs(get_settings_manager().get("media_servers"))
         selections = {j.id: job_file_paths(j) for j in jobs if j.config.get("file_paths_ref")}
-        names = [job_library_names(j, configs, selections.get(j.id)) for j in jobs]
+        path_cache = {} if path_cache is None else path_cache
+        names = [job_library_names(j, configs, selections.get(j.id), path_cache) for j in jobs]
         associations = [
             scopes[j.id]
             if scopes is not None and j.id in scopes
@@ -296,7 +297,7 @@ def _filter_jobs_by_query(
         cfg = job.config or {}
         labels = [job.id, job.library_name, job.server_name, job.server_type, job.kind]
         labels.extend((kind_labels.get(job.kind, ""), _SOURCE_LABELS.get(cast(str, cfg.get("source")), "")))
-        labels.extend(job_library_names(job, configs))
+        labels.extend(job_library_names(job, configs, path_cache=path_cache))
         if job.id not in scopes:
             scopes[job.id] = job_library_scope(job, configs, path_cache)
         for pair in scopes[job.id]:
