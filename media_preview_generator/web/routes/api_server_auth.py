@@ -29,8 +29,7 @@ from ...servers.jellyfin_auth import (
 )
 from ..auth import setup_or_auth_required
 from . import api
-from ._helpers import api_error
-from ._request import json_object
+from ._helpers import api_error, read_json_object
 
 
 def _required_string(payload: dict, key: str) -> tuple[str | None, str]:
@@ -48,7 +47,7 @@ def _sign_in_step(fields: tuple[str, ...], run: Callable[..., Any]) -> Any:
         fields: The required body fields after ``url``.
         run: Called with the body and the keyword arguments every helper takes; returns the route's answer.
     """
-    payload = json_object()
+    payload = read_json_object()
     values: dict[str, str] = {}
     for key in ("url", *fields):
         value, err = _required_string(payload, key)

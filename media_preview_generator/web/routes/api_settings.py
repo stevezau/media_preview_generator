@@ -40,9 +40,10 @@ from ._helpers import (
     PATH_OUTSIDE_MEDIA_ROOT,
     PLEX_DATA_ROOT,
     _safe_resolve_within,
+    read_json_object,
 )
 from ._paths import clean_absolute_path
-from ._request import json_object, json_str
+from ._request import json_str
 
 _FULL_PATH_NEEDED = "Enter the full path, starting with /."
 _INVALID_PATH = f"Invalid path. {_FULL_PATH_NEEDED}"
@@ -277,8 +278,8 @@ _LOG_DEFAULTS = {"log_level": "INFO", "log_rotation_size": "10 MB", "log_retenti
 _ROTATION_SIZE_RE = re.compile(r"\s*([0-9]+)\s*MB\s*", re.IGNORECASE)
 _ROTATION_SIZE_MB_RANGE = (1, 100)  # the limits of the Rotation size box
 
-# Stored values from before these had limits may lie outside them. The Settings page sends every field back on each
-# save, so one of these arriving as stored is left alone.
+# Stored values from before these had limits may lie outside them. A client that reads the settings and posts them all
+# back sends one of these as stored, so it is left alone.
 _KEPT_WHEN_UNCHANGED = ("job_history_days", "log_rotation_size")
 
 
@@ -909,7 +910,7 @@ def save_settings():
     from ..settings_manager import get_settings_manager
 
     settings = get_settings_manager()
-    data = json_object()
+    data = read_json_object()
 
     data = {
         key: value
@@ -950,7 +951,7 @@ def save_settings():
                 updates = _translate_legacy_worker_updates(settings, updates)
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
-            # The page posts the log fields on every autosave, and only the values before the save can tell.
+            # A client may post the log fields unchanged, and only the values before the save can tell.
             log_settings_changed = any(
                 key in updates and updates[key] != settings.get(key, default) for key, default in _LOG_DEFAULTS.items()
             )
@@ -970,7 +971,7 @@ def update_log_level():
     from ...logging_config import setup_logging
     from ..settings_manager import get_settings_manager
 
-    data = json_object()
+    data = read_json_object()
     raw_level = data.get("log_level")
     if raw_level is None or raw_level == "":
         choices = ", ".join(VALID_LOG_LEVELS)
@@ -1008,7 +1009,7 @@ def validate_local_path():
         ``{"exists": bool, "readable": bool, "error": str|null}``
 
     """
-    data = json_object()
+    data = read_json_object()
     raw_path = json_str(data, "path")
     if not raw_path:
         return jsonify({"exists": False, "readable": False, "error": None})
@@ -1158,7 +1159,7 @@ def validate_plex_config_folder():
             }
         )
 
-    data = json_object()
+    data = read_json_object()
     raw_path = json_str(data, "path")
     if not raw_path:
         return _resp()
@@ -1295,7 +1296,7 @@ def validate_jellyfin_config_folder():
             }
         )
 
-    data = json_object()
+    data = read_json_object()
     raw_path = json_str(data, "path")
     if not raw_path:
         return _resp()
@@ -1355,7 +1356,7 @@ def save_setup_state():
     from ..settings_manager import get_settings_manager
 
     settings = get_settings_manager()
-    data = json_object()
+    data = read_json_object()
 
     step = data.get("step", 1)
     step_data = data.get("data", {})
@@ -1411,7 +1412,7 @@ def set_setup_token():
     """Set a custom authentication token during setup."""
     from ..auth import set_auth_token
 
-    data = json_object()
+    data = read_json_object()
     new_token = data.get("token", "")
     confirm_token = data.get("confirm_token", "")
 
@@ -1523,7 +1524,7 @@ def validate_paths():
     """Validate path configuration (path_mappings or legacy plex/local pair)."""
     from ...config import normalize_path_mappings
 
-    data = json_object()
+    data = read_json_object()
     plex_data_path = json_str(data, "plex_config_folder") if "plex_config_folder" in data else "/plex"
     plex_media_path = json_str(data, "plex_videos_path_mapping")
     local_media_path = json_str(data, "plex_local_videos_path_mapping")
@@ -1918,7 +1919,7 @@ def restore_backup():
     For backwards compatibility, ``backup`` is optional — if omitted, the
     newest available backup (timestamped or legacy) is restored.
     """
-    data = json_object()
+    data = read_json_object()
     requested = json_str(data, "file")
     backup_filename = json_str(data, "backup")
 
