@@ -49,7 +49,6 @@ GUIDE_WORDING = {
     "Plex's own loudness analysis is off in this app's libraries": "off in this app's libraries",
     "Plex's own voice activity detection is off in this app's libraries": "off in this app's libraries",
     "No libraries are chosen": "Libraries are chosen",
-    "Jellyfin's daily 'Generate Trickplay Images' task": "Jellyfin's or Emby's daily 'Generate Trickplay Images' task",
     "Emby scan-time extraction": "scan-time extraction rows",
     # Rows about the connection and the version, which the two sections of those names cover.
     "Plex reachable": "## Connection",
