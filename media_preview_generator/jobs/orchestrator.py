@@ -254,7 +254,7 @@ def _publisher_rows_from_result(
 # ``published → failed`` keeps ``published``. Retries fire only for pending
 # publishers, so a published one is never re-evaluated into a failure. If that
 # changes, rank ``published`` below ``failed``
-# (``test_published_then_failed_keeps_published_documents_assumption``).
+# (``test_precedence_published_beats_failed``, both row orders).
 _PUBLISHER_STATUS_PRECEDENCE: dict[str, int] = {
     "published": 0,
     "skipped_output_exists": 1,
