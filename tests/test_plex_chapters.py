@@ -237,6 +237,36 @@ def test_every_image_must_be_valid_before_first_write(backend, tmp_path, bad_ima
     assert rows(backend) == before
 
 
+@pytest.mark.parametrize(
+    "limit, size, message",
+    [
+        pytest.param("bytes", None, "is over the size limit", id="one-byte-over"),
+        pytest.param("width", (8193, 1), "isn't a JPEG this app can read", id="too-wide"),
+        pytest.param("height", (1, 8193), "isn't a JPEG this app can read", id="too-tall"),
+        pytest.param("pixels", (4001, 4000), "isn't a JPEG this app can read", id="too-many-pixels"),
+    ],
+)
+def test_an_oversized_image_is_never_registered(backend, monkeypatch, limit, size, message):
+    target = read(backend)
+    folder, revisions = images(backend)
+    path = folder / "chapter2.jpg"
+    if limit == "bytes":
+        largest = max(len((folder / f"chapter{index}.jpg").read_bytes()) for index in revisions)
+        monkeypatch.setattr(plex_chapters, "MAX_JPEG_BYTES", largest)
+        data = path.read_bytes()
+        path.write_bytes(data + b"\0" * (largest + 1 - len(data)))  # a JPEG decoder ignores trailing bytes
+    else:
+        Image.new("RGB", size).save(path, "JPEG")
+    revisions[2] = hashlib.sha256(path.read_bytes()).hexdigest()
+    before = rows(backend)
+
+    with pytest.raises(ChapterError, match=message) as caught:
+        backend.register(target, revisions, VERSION, deadline=time.monotonic() + 30)
+
+    assert caught.value.code == ChapterCode.REGISTRATION
+    assert rows(backend) == before
+
+
 def test_plex_media_symlink_can_target_a_separate_mounted_disk(backend, tmp_path):
     target = read(backend)
     _, revisions = images(backend)
@@ -738,16 +768,20 @@ def test_images_are_decoded_before_plexs_write_lock_is_taken(backend, monkeypatc
     assert order == ["images", "begin"]
 
 
-def test_an_image_replaced_after_validation_is_refused_inside_the_transaction(backend):
+def test_an_image_replaced_after_validation_is_refused_inside_the_transaction(backend, monkeypatch):
     target = read(backend)
     folder, revisions = images(backend)
-    seen = backend._images(target, revisions, deadline=time.monotonic() + 3)
     before = rows(backend)
+    real_begin = backend.database._begin_write
 
-    (folder / "chapter1.jpg").write_bytes((folder / "chapter1.jpg").read_bytes() + b"\0")
+    def replaced_after_validation(*args, **kwargs):
+        (folder / "chapter1.jpg").write_bytes((folder / "chapter1.jpg").read_bytes() + b"\0")
+        return real_begin(*args, **kwargs)
+
+    monkeypatch.setattr(backend.database, "_begin_write", replaced_after_validation)
 
     with pytest.raises(ChapterError, match="Chapter 1 image"):
-        backend._images_unchanged(target, seen)
+        backend.register(target, revisions, VERSION, deadline=time.monotonic() + 3)
     assert rows(backend) == before
 
 
