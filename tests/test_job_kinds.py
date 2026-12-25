@@ -19,6 +19,10 @@ def test_every_kind_has_a_label():
     assert set(job_kinds.JOB_KIND_LABELS) == set(job_kinds.JOB_KINDS)
 
 
+def test_every_kind_has_a_name_for_a_sentence():
+    assert set(job_kinds.JOB_KIND_SENTENCE_NAMES) == set(job_kinds.JOB_KINDS)
+
+
 def test_the_dashboard_shows_the_same_labels():
     [table] = re.findall(r"^const JOB_KINDS = \{(.*?)^\};", APP_JS, re.MULTILINE | re.DOTALL)
 

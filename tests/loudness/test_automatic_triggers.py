@@ -37,7 +37,7 @@ def automatic(tmp_path, monkeypatch):
 
 def test_recently_added_also_queues_enabled_loudness(automatic):
     manager, preview, _ = automatic
-    orchestrator._queue_intro_credits_follow_ups(preview.id, [ProcessableItem("/media/movies/a.mkv", "plex")], "plex")
+    orchestrator._queue_follow_ups(preview.id, [ProcessableItem("/media/movies/a.mkv", "plex")], "plex")
     loudness = [entry for entry in manager.get_all_jobs() if entry.kind == "loudness"]
     assert len(loudness) == 1
     assert loudness[0].config["file_paths"] == ["/media/movies/a.mkv"]

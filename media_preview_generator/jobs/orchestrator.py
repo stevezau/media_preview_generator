@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
-from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
+from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
 from ..markers.models import utcnow as _utcnow
 from ..processing.generator import ProcessingResult, clear_failures, log_failure_summary
 from ..processing.retry_queue import CHAPTER_PUBLISHER_STATUSES, PENDING_PUBLISHER_STATUSES, publisher_needs_retry
@@ -1151,13 +1151,15 @@ def _run_recently_added_multi_server(
     if job_id and not (cancel_check and cancel_check()):
         listed = [item for _cfg, item in all_items]
         _remember_item_origins(job_id, listed, config, registry)
-        queued_follow_ups = _queue_intro_credits_follow_ups(job_id, listed, server_id_filter, kinds=follow_up_kinds)
+        queued_follow_ups = _queue_follow_ups(job_id, listed, server_id_filter, kinds=follow_up_kinds)
     else:
         queued_follow_ups = {}
 
     if not make_previews:
         queued_names = [
-            f"{name} ({len(queued_follow_ups[kind])})" for kind, name in _FOLLOW_UP_NAMES if queued_follow_ups.get(kind)
+            f"{JOB_KIND_LABELS[kind]} ({len(queued_follow_ups[kind])})"
+            for kind in _FOLLOW_UP_KINDS
+            if queued_follow_ups.get(kind)
         ]
         logger.info(
             "Recently added scan found {} new file(s); previews are off, so it only added {}.",
@@ -1232,14 +1234,11 @@ def _remember_item_origins(job_id: str, items: list, config: "Config", registry:
         )
 
 
-_FOLLOW_UP_NAMES = (
-    (JOB_KIND_INTRO_CREDITS, "Intro & Credits"),
-    (JOB_KIND_LOUDNESS, "Plex loudness"),
-    (JOB_KIND_VOICE, "Plex voice activity"),
-)
+# The job types a preview job is followed by, in the order they are queued.
+_FOLLOW_UP_KINDS = (JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE)
 
 
-def _queue_intro_credits_follow_ups(
+def _queue_follow_ups(
     job_id: str, items: list, pin: str | None, *, kinds: Collection[str] | None = None
 ) -> dict[str, list[str]]:
     """Queue the Intro & Credits, loudness and voice activity jobs for a Recently Added scan's files.
@@ -1270,13 +1269,15 @@ def _queue_intro_credits_follow_ups(
         JOB_KIND_VOICE: lambda: _queue_voice_follow_up(job_id, items, pin, source=RECENTLY_ADDED_SOURCE),
     }
     queued: dict[str, list[str]] = {}
-    for kind, name in _FOLLOW_UP_NAMES:
+    for kind in _FOLLOW_UP_KINDS:
         if kinds is not None and kind not in kinds:
             continue
         try:
             queued[kind] = submit[kind]()
         except Exception:
-            logger.exception("Could not queue the {} jobs for the files Recently added scan {} listed", name, job_id)
+            logger.exception(
+                "Could not queue the {} jobs for the files Recently added scan {} listed", JOB_KIND_LABELS[kind], job_id
+            )
     return queued
 
 
@@ -1352,8 +1353,9 @@ def _queue_audio_follow_up(
             return []
         return submit(job_id, [item.canonical_path for item in items], origin, pin)
     except Exception:
-        name = dict(_FOLLOW_UP_NAMES)[kind]
-        logger.exception("Could not queue the {} job for the files preview job {} listed", name, job_id)
+        logger.exception(
+            "Could not queue the {} job for the files preview job {} listed", JOB_KIND_LABELS[kind], job_id
+        )
         return []
 
 

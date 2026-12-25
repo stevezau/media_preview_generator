@@ -284,7 +284,7 @@ def test_markers_follow_ups_publish_where_each_files_previews_do(tmp_path, monke
     monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
     preview = jm.create_job(library_name="Recently added: TV", config={"source": "scheduled_recently_added"})
 
-    orchestrator._queue_intro_credits_follow_ups(
+    orchestrator._queue_follow_ups(
         preview.id,
         [
             ProcessableItem("/media/tv/S/a.mkv", "plex-1", {"plex-1": "11"}),
@@ -316,6 +316,6 @@ def test_one_follow_up_that_cannot_be_queued_does_not_skip_the_others(monkeypatc
     monkeypatch.setattr(orchestrator, "_queue_loudness_follow_up", queue("loudness"))
     monkeypatch.setattr(orchestrator, "_queue_voice_follow_up", queue("voice"))
 
-    queued = orchestrator._queue_intro_credits_follow_ups("job", [ProcessableItem("/media/a.mkv", "plex")], None)
+    queued = orchestrator._queue_follow_ups("job", [ProcessableItem("/media/a.mkv", "plex")], None)
 
     assert queued == {kind: [f"{kind}-job"] for kind in ("intro_credits", "loudness", "voice") if kind != broken}

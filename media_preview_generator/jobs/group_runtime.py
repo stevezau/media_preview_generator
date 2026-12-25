@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from ..job_kinds import JOB_KIND_SENTENCE_NAMES
+
 if TYPE_CHECKING:
     from ..config import Config
     from ..web.jobs import JobManager
@@ -144,13 +146,7 @@ def admission_capacity(kind: str) -> int | None:
 
 def mark_admission_wait(manager: JobManager, job_id: str, kind: str) -> None:
     """Explain worker-capacity admission separately from the start-up slot limit."""
-    label = {
-        "loudness": "loudness",
-        "voice": "voice activity",
-        "intro_credits": "Intro & Credits",
-        "previews": "preview",
-    }.get(kind, kind)
-    message = f"Queued: waiting for {label} worker capacity"
+    message = f"Queued: waiting for {JOB_KIND_SENTENCE_NAMES.get(kind, kind)} worker capacity"
     manager.update_progress(job_id, current_item=message)
     manager.note_slot_wait(job_id)
     job = manager.get_job(job_id)

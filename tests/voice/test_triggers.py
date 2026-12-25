@@ -128,7 +128,7 @@ def preview(world):
 )
 def test_recently_added_follow_up_kinds(world, preview, kinds, voice_count, loudness_count):
     world.configs[0].loudness = {"enabled": True}
-    queued = orchestrator._queue_intro_credits_follow_ups(preview.id, [ProcessableItem(A, "plex")], "plex", kinds=kinds)
+    queued = orchestrator._queue_follow_ups(preview.id, [ProcessableItem(A, "plex")], "plex", kinds=kinds)
     assert len(_voice(world.manager)) == voice_count
     assert len([e for e in world.manager.get_all_jobs() if e.kind == "loudness"]) == loudness_count
     assert ("voice" in queued) == (kinds is None or "voice" in kinds)

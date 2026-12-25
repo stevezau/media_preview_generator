@@ -120,7 +120,7 @@ class TestScanDispatchPriority:
             patch(f"{MODULE}._build_multi_server_registry", return_value=registry),
             patch(f"{MODULE}._enumerate_items_for_servers", return_value=([("cfg", item)], [])),
             patch(f"{MODULE}._remember_item_origins"),
-            patch(f"{MODULE}._queue_intro_credits_follow_ups"),
+            patch(f"{MODULE}._queue_follow_ups"),
             patch(f"{MODULE}._dispatch_processable_items", return_value={}) as mock_dispatch,
         ):
             orchestrator._run_recently_added_multi_server(
