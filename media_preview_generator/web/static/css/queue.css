@@ -22,9 +22,9 @@
 .dashboard-layout .queue-filter-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .dashboard-layout .queue-filter-group { display: contents; }
 .dashboard-layout .btn.queue-filters-toggle { display: none; }
-.dashboard-layout .queue-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 18px; background: var(--warn-soft, rgba(245, 158, 11, .12)); color: var(--bs-body-color); border-bottom: 1px solid var(--line); font-size: 13px; }
+.dashboard-layout .queue-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 18px; background: var(--warn-soft); color: var(--bs-body-color); border-bottom: 1px solid var(--line); font-size: 13px; }
 .dashboard-layout .queue-notice.d-none { display: none; }
-.dashboard-layout .queue-notice > .bi { color: var(--warn, #f59e0b); }
+.dashboard-layout .queue-notice > .bi { color: var(--warn); }
 .dashboard-layout .seg { display: inline-flex; min-width: 0; max-width: 100%; padding: 3px; gap: 2px; border-radius: 10px; border: 1px solid var(--line); overflow-x: auto; scrollbar-width: none;
     /* Fade edges appear only on the side that still has hidden tabs (local layers cover the scroll layers at the ends). */
     background:

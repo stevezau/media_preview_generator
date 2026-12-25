@@ -23,7 +23,7 @@
 }
 #logsModal #filePaginationFooter { gap: 8px; flex-wrap: wrap; }
 #logsModal #filePaginationControls { flex-wrap: wrap; gap: 2px; }
-#logsModal :focus-visible { outline: 2px solid var(--accent, #e5a00d); outline-offset: 3px; }
+#logsModal :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 #logsModal [hidden] { display: none !important; }
 #logsModal #fileResultsTable[data-view="requested"] th:first-child { width: 100% !important; }
 @media (max-width: 767.98px) {

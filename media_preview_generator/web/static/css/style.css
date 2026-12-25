@@ -1025,7 +1025,7 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
     }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 767.98px) {
     .table-responsive { font-size: 0.875rem; }
 
     /* Tighter card padding on phones. */
@@ -1306,7 +1306,9 @@ main {
 
 /* 44px touch targets for icon buttons on every page; the visual size is unchanged on pointer devices. */
 @media (pointer: coarse), (max-width: 575.98px) {
-    .ibtn, .pm-remove, .ep-remove, .stepper-minus, .stepper-plus, .btn-icon { min-width: 44px; min-height: 44px; }
+    /* .ibtn, .btn-icon and the steppers take this through the icon control rule further down. */
+    :root { --ctl-icon: 44px; }
+    .pm-remove, .ep-remove { min-width: 44px; min-height: 44px; }
     .dash-btn, .dash-btn-sm { min-height: 44px; min-width: 44px; }
     .btn, .nav-link, .log-level-btn, .log-fbtn, .log-nav-btn { min-height: 44px; }
     .log-nav-btn, .log-level-btn { min-width: 44px; }
@@ -1408,13 +1410,8 @@ html[data-bs-theme="light"] .table { --bs-table-border-color: var(--line); }
  * worker bar keeps its own slide. */
 .dashboard-layout .progress-bar-animated:not(.worker-indeterminate) { animation: none; }
 
-/* Icon controls share one size: 32px with a pointer, 44px on a phone. */
+/* Icon controls share one size: 32px with a mouse, 44px on a touch screen or a phone. */
 .ibtn, .btn-icon, .stepper-minus, .stepper-plus { min-width: var(--ctl-icon); min-height: var(--ctl-icon); }
-@media (max-width: 575.98px) {
-    :root { --ctl-icon: 44px; }
-    .info-icon { position: relative; }
-    .info-icon::before { content: ''; position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
-}
 
 /* Numbers that change are tabular so a ticking count does not shimmer. */
 .stat, .queue-progress, .queue-created, .wh-time, .occ-chip, input[type="number"] { font-variant-numeric: tabular-nums; }

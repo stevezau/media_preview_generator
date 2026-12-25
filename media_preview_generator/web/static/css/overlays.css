@@ -322,6 +322,9 @@ body.modal-open .toast-container { top: calc(var(--navbar-h) + 8px); bottom: aut
     #logsModal .modal-footer .btn { flex: 1; }
     #logsModal .ov-live { flex-basis: 100%; }
     .ov-tbar-search { flex-basis: 100%; width: 100%; }
+    #logsModal .modal-footer .ov-sp { display: none; }
+    #logsModal .job-details-facts > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
+    #newScheduleModal .modal-footer .ov-switch { flex-basis: 100%; margin: 0 !important; }
 }
 
 /* ---- dropdown menus ---- */
@@ -388,7 +391,7 @@ html[data-bs-theme="dark"] .dropdown-menu .form-check-label { color: var(--bs-bo
     #navbarNav .offcanvas-body { padding: 8px 10px 0; gap: 2px; }
     #navbarNav .navbar-nav { gap: 2px; }
     #navbarNav .nav-link, #navbarNav .navbar-nav-utility .nav-link { min-height: 48px; display: flex; align-items: center; padding: 0 12px !important; border-radius: 10px; font-size: 15px; font-weight: 600; }
-    #navbarNav .navbar-nav-utility { display: flex; flex-direction: column; margin-top: 0; }
+    #navbarNav .navbar-nav-utility { display: flex; flex-direction: column; flex: 1 1 auto; margin-top: 0; }
     #navbarNav .navbar-nav-utility > .nav-item:not(:first-child):not(:last-child) > .nav-link { background: transparent; border: 0; padding: 0 12px; }
     #navbarNav .navbar-nav-utility > .nav-item:last-child { border-top: 0; padding-top: 0; }
     #navbarNav .navbar-nav-utility .nav-item:last-child .nav-link { opacity: 1; font-size: 15px; }
@@ -403,13 +406,4 @@ html[data-bs-theme="dark"] .dropdown-menu .form-check-label { color: var(--bs-bo
     .offcanvas-version { display: flex; align-items: center; gap: 8px; color: var(--faint); font-size: 12px; }
     .offcanvas-foot .nav-link { justify-content: center; min-height: 44px; border: 1px solid var(--line); }
     .offcanvas-foot form > #navLogoutBtn { width: 100%; }
-}
-@media (max-width: 639.98px) {
-    #logsModal .modal-footer .ov-sp { display: none; }
-    #logsModal .job-details-facts > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
-    #newScheduleModal .modal-footer .ov-switch { flex-basis: 100%; margin: 0 !important; }
-}
-@media (max-width: 1199.98px) {
-    #navbarNav .navbar-nav-utility { flex: 1 1 auto; }
-    .offcanvas-foot { margin-top: auto; }
 }

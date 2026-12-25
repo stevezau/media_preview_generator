@@ -256,6 +256,17 @@ class TestTokenNames:
         }
         assert not undeclared, sorted(undeclared)
 
+    def test_no_stylesheet_gives_a_root_token_a_second_value(self) -> None:
+        # style.css always declares it, so a fallback never paints and only goes stale.
+        root = _block(":root")
+        stale = [
+            f"{path.name}: {name}"
+            for path in CSS.rglob("*.css")
+            for name in re.findall(r"var\((--[\w-]+)\s*,", path.read_text())
+            if name in root
+        ]
+        assert not stale, stale
+
 
 class TestOneAccentForControls:
     def test_checked_controls_use_the_single_accent_fill_when_in_the_global_layer(self) -> None:

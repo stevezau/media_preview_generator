@@ -14,7 +14,7 @@
 .worker-group-window { border-top:1px solid var(--bs-border-color); padding-top:1rem; }
 #workerGroupApplyRow[hidden],#workerGroupEditor[hidden],#workerGroupWarnings[hidden],#workerGroupWindows[hidden],.worker-group-state[hidden] { display:none!important; }
 .worker-group-editor legend.form-label { font-size:1rem; font-weight:500; }
-@media(max-width:575px) {
+@media(max-width:575.98px) {
  .worker-group-row { grid-template-columns:minmax(0,1fr); gap:.625rem; }
  .worker-group-actions { grid-template-columns:auto auto 1fr; align-items:center; justify-items:start; gap:.5rem; }
  .worker-group-edit { align-self:end; }
