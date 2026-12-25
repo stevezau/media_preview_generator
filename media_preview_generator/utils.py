@@ -110,50 +110,6 @@ def to_utc_naive(value: datetime) -> datetime:
     return datetime.fromtimestamp(value.timestamp(), tz=UTC).replace(tzinfo=None)
 
 
-def format_display_title(title: str, media_type: str, title_max_width: int) -> str:
-    """Format and truncate display title based on media type.
-
-    Args:
-        title: The media title to format
-        media_type: 'episode' or 'movie'
-        title_max_width: Maximum width for the title
-
-    Returns:
-        str: Formatted and truncated title
-
-    """
-    if media_type == "episode":
-        # For episodes, ensure S01E01 format is always visible
-        if len(title) > title_max_width:
-            # Simple truncation: keep last 6 chars (S01E01) + show title
-            season_episode = title[-6:]  # Last 6 characters (S01E01)
-            available_space = title_max_width - 6 - 3  # 6 for S01E01, 3 for "..."
-            if available_space > 0:
-                show_title = title[:-6].strip()  # Everything except last 6 chars
-                if len(show_title) > available_space:
-                    show_title = show_title[:available_space]
-                display_title = f"{show_title}...{season_episode}"
-            else:
-                # Not enough space, just show the season/episode
-                display_title = f"...{season_episode}"
-        else:
-            display_title = title
-    else:
-        # For movies, use the title as-is
-        display_title = title
-
-        # Regular truncation for movies
-        if len(display_title) > title_max_width:
-            display_title = display_title[: title_max_width - 3] + "..."  # Leave room for "..."
-
-    # Add padding to prevent progress bar jumping (only if not already truncated)
-    if len(display_title) <= title_max_width:
-        padding_needed = title_max_width - len(display_title)
-        display_title = display_title + " " * padding_needed
-
-    return display_title
-
-
 # The file types treated as video wherever the app looks at files itself rather than at what a server lists.
 VIDEO_EXTENSIONS: frozenset[str] = frozenset(
     {".avi", ".flv", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".ts", ".webm", ".wmv"}

@@ -19,7 +19,6 @@ import pytest
 
 from media_preview_generator.utils import (
     cause_chain,
-    format_display_title,
     get_config_dir,
     is_docker_environment,
     is_windows,
@@ -116,56 +115,6 @@ class TestRedactSecrets:
             text = redacted_traceback(exc)
         assert text.startswith("Traceback (most recent call last):")
         assert "in fetch" in text and "X-Plex-Token=****" in text and "abc123" not in text
-
-
-class TestFormatDisplayTitle:
-    """Test display title formatting."""
-
-    def test_format_display_title_episode_short(self):
-        """Test episode title that fits within width."""
-        title = "Breaking Bad S01E01"
-        result = format_display_title(title, "episode", title_max_width=30)
-
-        # Should not be truncated
-        assert "Breaking Bad" in result
-        assert "S01E01" in result
-        # Should be padded to exact width
-        assert len(result) == 30
-
-    def test_format_display_title_episode_long(self):
-        """Test episode title truncation."""
-        title = "A Very Long Show Name That Exceeds The Width S01E01"
-        result = format_display_title(title, "episode", title_max_width=30)
-
-        assert result == "A Very Long Show Name...S01E01"
-
-    def test_format_display_title_movie(self):
-        """Test movie title formatting.
-
-        Pin the exact padded string. The original ``or`` clause
-        (``"Shawshank" in result or title in result``) was too permissive:
-        a regression that returned ``"Shawshank XXXXXXX..."`` would still
-        satisfy the first arm even though the title was corrupted.
-
-        ``title_max_width=30`` and ``len(title)=24``, so the helper appends
-        6 trailing spaces (utils.py:104-107) — assert the literal output.
-        """
-        title = "The Shawshank Redemption"
-        result = format_display_title(title, "movie", title_max_width=30)
-
-        # 24 chars + 6 padding spaces = 30
-        assert result == "The Shawshank Redemption      ", f"unexpected formatted title: {result!r}"
-        assert len(result) == 30
-
-    def test_format_display_title_movie_long(self):
-        """Test long movie title truncation."""
-        title = "A Very Long Movie Title That Definitely Exceeds The Maximum Width"
-        result = format_display_title(title, "movie", title_max_width=30)
-
-        # Should be truncated
-        assert "..." in result
-        # Should not exceed max
-        assert len(result) <= 30
 
 
 class TestSanitizePath:

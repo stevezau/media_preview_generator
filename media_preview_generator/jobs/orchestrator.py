@@ -626,7 +626,6 @@ def _dispatch_processable_items(
         items=plain_items,
         config=config,
         registry=registry,
-        title_max_width=200,
         library_name=library_name,
         callbacks={
             "progress_callback": progress_callback,
