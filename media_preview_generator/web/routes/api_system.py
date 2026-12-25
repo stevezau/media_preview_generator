@@ -1091,7 +1091,8 @@ def browse_directories():
                 if not show_hidden and entry.name.startswith("."):
                     continue
                 try:
-                    is_dir = entry.is_dir(follow_symlinks=False)
+                    is_dir = entry.is_dir()
+                    is_link = entry.is_symlink()
                 except OSError:
                     continue
                 if not is_dir:
@@ -1104,6 +1105,9 @@ def browse_directories():
                         continue
                 child = os.path.join(canonical, entry.name)
                 if _is_in_denylist(child):
+                    continue
+                # A link is listed only when it leads somewhere browsable.
+                if is_link and (not os.path.exists(child) or _is_in_denylist(os.path.realpath(child))):
                     continue
                 entries.append({"name": entry.name, "path": child, "is_dir": is_dir})
     except PermissionError:
