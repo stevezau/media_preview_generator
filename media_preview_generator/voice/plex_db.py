@@ -78,6 +78,11 @@ class LocalVoiceDb(LocalPlexDb):
     """A Plex library database file with the blobs database beside it (``blobs``), both opened by this process."""
 
     blobs: LocalPlexDb
+    WAL_REFUSAL = "Voice activity writes require Plex's live WAL database"
+
+    def _require_wal(self, conn: sqlite3.Connection) -> None:
+        if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+            raise PublishError(self.WAL_REFUSAL, state=Capability.NEEDS_LOCAL_DB)
 
     def _prove_identity(self) -> None:
         """Prove the files are the connected Plex's before a write (a guarded database overrides this)."""
@@ -102,10 +107,7 @@ class LocalVoiceDb(LocalPlexDb):
             self.blobs._database(read_only=False, deadline=deadline) as blobs,
         ):
             for conn in (library, blobs):
-                if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
-                    raise PublishError(
-                        "Voice activity writes require Plex's live WAL database", state=Capability.NEEDS_LOCAL_DB
-                    )
+                self._require_wal(conn)
             yield library, blobs
 
     @contextmanager
@@ -121,10 +123,7 @@ class LocalVoiceDb(LocalPlexDb):
                 failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
                 raise failure(report.message, state=report.state)
         with self.blobs._database(read_only=read_only, deadline=deadline) as conn:
-            if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
-                raise PublishError(
-                    "Voice activity writes require Plex's live WAL database", state=Capability.NEEDS_LOCAL_DB
-                )
+            self._require_wal(conn)
             yield conn
 
 
@@ -145,9 +144,9 @@ class VoicePart(NamedTuple):
     selected_stream_id: int | None
     default_language: str | None
 
-    def identity(self) -> tuple:
+    def identity(self) -> VoicePart:
         """Everything that ties a result to this file and this track choice: all but the mark."""
-        return self[:9] + self[10:]
+        return self._replace(mark=None)
 
 
 def _optional(value: Any, kind: type, name: str) -> Any:
@@ -382,6 +381,24 @@ def blob_part_ids(db: LocalVoiceDb, *, deadline: float) -> frozenset[int]:
     return frozenset(row[0] for row in rows if isinstance(row[0], int))
 
 
+def _offset_rows(conn: sqlite3.Connection, part_id: int) -> Iterator[tuple[int, dict[str, str], bool]]:
+    """The subtitle stream settings rows of a part that hold a cached shift: row id, fields and whether the row is
+    URL-encoded. They are decoded to be matched, since a URL-encoded row spells the key ``at%3AautoOffset``.
+
+    Raises:
+        PublishError: A row isn't in a form this app knows.
+    """
+    rows = conn.execute(
+        "SELECT mss.id, mss.extra_data FROM media_stream_settings mss "
+        "JOIN media_streams ms ON ms.id = mss.media_stream_id WHERE ms.media_part_id = ? AND ms.stream_type_id = ?",
+        (part_id, SUBTITLE),
+    ).fetchall()
+    for row_id, extra_data in rows:
+        fields, url_form = decode_extra_data(extra_data)
+        if any(key.startswith(OFFSET_PREFIX) for key in fields):
+            yield row_id, fields, url_form
+
+
 def clear_offsets(conn: sqlite3.Connection, part_id: int) -> int:
     """Remove Plex's cached ``at:autoOffset*`` shifts from every account's subtitle streams of a part.
 
@@ -390,16 +407,8 @@ def clear_offsets(conn: sqlite3.Connection, part_id: int) -> int:
     Returns:
         How many rows changed.
     """
-    rows = conn.execute(
-        "SELECT mss.id, mss.extra_data FROM media_stream_settings mss "
-        "JOIN media_streams ms ON ms.id = mss.media_stream_id WHERE ms.media_part_id = ? AND ms.stream_type_id = ?",
-        (part_id, SUBTITLE),
-    ).fetchall()
     changed = 0
-    for row_id, extra_data in rows:
-        fields, url_form = decode_extra_data(extra_data)
-        if not any(key.startswith(OFFSET_PREFIX) for key in fields):
-            continue
+    for row_id, fields, url_form in _offset_rows(conn, part_id):
         kept = {k: v for k, v in fields.items() if k != "url" and not k.startswith(OFFSET_PREFIX)}
         if kept:
             conn.execute(
@@ -579,9 +588,7 @@ def _read_back(db: LocalVoiceDb, part_id: int, blob: bytes, deadline: float) -> 
         mark = conn.execute("SELECT extra_data FROM media_parts WHERE id = ?", (part_id,)).fetchone()
         if mark is None or not mark_done(mark_of(mark[0])):
             return "Plex's database doesn't show the voice activity mark just written"
-        if conn.execute("SELECT 1 FROM media_stream_settings mss JOIN media_streams ms ON ms.id = mss.media_stream_id "
-                        "WHERE ms.media_part_id = ? AND ms.stream_type_id = ? AND mss.extra_data LIKE ?",
-                        (part_id, SUBTITLE, f"%{OFFSET_PREFIX}%")).fetchone():  # fmt: skip
+        if next(_offset_rows(conn, part_id), None) is not None:
             return "Plex's database still holds the cached subtitle shift it should have dropped"
     return None
 

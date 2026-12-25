@@ -23,6 +23,7 @@ from ..markers.publishers.plex_db import (
     publish_error_from_sqlite,
 )
 from .plex_db import (
+    CANCELLED,
     LocalVoiceDb,
     VoicePart,
     WrittenUnconfirmed,
@@ -45,7 +46,6 @@ if TYPE_CHECKING:
 # The Plex database node version that first ran voice activity.
 VOICE_AGENT_VERSION = "1.3.0"
 UNREADABLE = "The Plex database node sent a voice activity answer this app can't read"
-CANCELLED = "Voice activity cancelled before publication"
 
 
 def _voice_wording(message: str) -> str:
@@ -62,7 +62,6 @@ class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
     the connected Plex's before each use."""
 
     FEATURE_NAME = "Voice activity"
-    WAL_REFUSAL = "Voice activity writes require Plex's live WAL database"
 
     def __init__(
         self,

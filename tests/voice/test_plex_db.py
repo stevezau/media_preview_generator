@@ -67,7 +67,14 @@ def test_read_parts_fields(plex):
     assert part.tracks == (AudioTrack(11, 1, "aac", "ja"), AudioTrack(12, 2, "ac3", "en-US"))
     assert part.selected_stream_id == 12
     assert part.default_language == "en"
-    assert part.identity() == part[:9] + part[10:]
+
+
+@pytest.mark.parametrize("field", plex_db.VoicePart._fields)
+def test_identity_is_every_field_but_the_mark(plex, field):
+    part = _read(plex)
+    changed = part._replace(**{field: "something else"})
+
+    assert (changed.identity() == part.identity()) is (field == "mark")
 
 
 def test_read_parts_without_settings_or_mark(plex):
@@ -357,6 +364,15 @@ def test_read_back_mismatch_raises_after_the_write_stands(plex, monkeypatch):
         _write(plex, data)
     assert [r[1] for r in _blob_rows(plex)] == [data]
     assert decode_extra_data(_part_extra(plex))[0][MARK_FIELD] == "2"
+
+
+@pytest.mark.parametrize("url_form", [False, True], ids=["json", "url-encoded"])
+def test_a_shift_left_behind_is_not_confirmed(plex, monkeypatch, url_form):
+    _settings(plex, 21, encode_extra_data({"at:autoOffset": "-500"}, url_form=url_form))
+    monkeypatch.setattr(plex_db, "clear_offsets", lambda conn, part_id: 0)
+
+    with pytest.raises(plex_db.WrittenUnconfirmed, match="subtitle shift"):
+        _write(plex)
 
 
 def _hold_write_lock(path):
