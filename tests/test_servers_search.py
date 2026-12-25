@@ -1,27 +1,9 @@
-"""End-to-end search behaviour tests across all three server types.
+"""Search behaviour on all three server types.
 
-The Preview Inspector search was broken on every vendor pre-fix
-(2026-05-10):
+Each vendor parses the query with :class:`SearchQuery` and filters rows with :func:`rank_score`, because the servers'
+own search matches substrings without ranking: "the boys s01e01" also brings back "Wonder Boys" and "Bad Boys".
 
-* Plex returned 0 results because ``library.search()`` was scoped to
-  the user's enabled-library config; multi-server installs with
-  ``plex_library_ids = []`` got nothing across the entire catalogue.
-* Emby returned ``Wonder Boys, Nickel Boys, Jersey Boys, Bad Boys,
-  Boys State, Good Boys`` for ``"the boys s01e01"`` because
-  ``searchTerm`` is a substring matcher with no relevance ranking.
-* Jellyfin returned 0 results — same code path as Emby, but failures
-  were silently swallowed.
-
-Each vendor now uses the shared :class:`SearchQuery` parser plus the
-:func:`rank_score` filter pass so a 1.0 exact-name match beats a 0.2
-substring hit, and the 0.3 relevance floor drops the noise entirely.
-
-Matrix coverage per .claude/rules/testing.md:
-  * vendor (Plex / Emby / Jellyfin)
-  * query shape (S##E## present / movie-only / nothing matches)
-  * concrete regression: "the boys s01e01" against [The Boys, Wonder
-    Boys, Nickel Boys, Jersey Boys, Bad Boys, Boys State, Good Boys]
-    must return The Boys (or its episode), NOT the Movie noise.
+Matrix (.claude/rules/testing.md): vendor (Plex, Emby, Jellyfin) by query shape (S##E##, movie only, no match).
 """
 
 from __future__ import annotations
@@ -29,34 +11,10 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
-from loguru import logger
 
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
-
-
-@pytest.fixture
-def info_log_sink():
-    """Temporary INFO-level loguru sink — yields captured records list.
-
-    The codebase uses loguru, not stdlib logging — caplog can't see
-    loguru sinks unless we add one explicitly. Mirrors the pattern in
-    ``test_servers_refresh_logging.py``.
-    """
-    records: list[dict] = []
-
-    def _sink(message):
-        records.append(
-            {
-                "level": message.record["level"].name,
-                "message": message.record["message"],
-            }
-        )
-
-    sink_id = logger.add(_sink, level="INFO")
-    yield records
-    logger.remove(sink_id)
 
 
 def _emby() -> EmbyServer:
@@ -220,18 +178,15 @@ class TestEmbyishSearchBoyRegressionMatrix:
         qi.assert_not_called()
         req.assert_not_called()
 
-    def test_no_results_logs_at_info(self, server_factory, info_log_sink):
-        """When BOTH passes return nothing, log INFO so the user can
-        grep for it without enabling debug. Pre-fix the search failed
-        silently — the user typed something and just saw an empty list.
-        """
+    def test_no_results_logs_at_info(self, server_factory, loguru_caplog):
+        """A search with no results logs at INFO, so an empty list can be found in the log without debug."""
         server = server_factory()
         with patch.object(type(server), "query_items", return_value=[]):
             results = server.search_items("totally unknown title", limit=10)
         assert results == []
-        assert any("no results" in r["message"].lower() for r in info_log_sink), (
-            "Zero-result searches MUST log INFO so users can grep for them. "
-            f"Got records: {[r['message'] for r in info_log_sink]}"
+        messages = [r.getMessage() for r in loguru_caplog.records if r.levelname == "INFO"]
+        assert any("no results" in m.lower() for m in messages), (
+            f"Zero-result searches MUST log INFO so users can grep for them. Got records: {messages}"
         )
 
 
