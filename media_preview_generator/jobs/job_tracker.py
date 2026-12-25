@@ -12,7 +12,8 @@ from loguru import logger
 
 from ..config import Config
 from ..job_kinds import JOB_KIND_PREVIEWS, PRIORITY_NORMAL, ItemOutcome, KindHandlers, normalize_outcome
-from ..processing.generator import CodecNotSupportedError, ProcessingResult
+from ..processing.failures import ProcessingResult
+from ..processing.ffmpeg_exits import CodecNotSupportedError
 from .routing import Requirement
 
 if TYPE_CHECKING:

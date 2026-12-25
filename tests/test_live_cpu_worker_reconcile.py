@@ -479,7 +479,7 @@ class TestJobStartReconcilesCpuWorkers:
             ),
             patch("media_preview_generator.config.load_config", return_value=stale_config),
             patch(
-                "media_preview_generator.processing.generator.verify_tmp_folder_health",
+                "media_preview_generator.processing.ffmpeg_output.verify_tmp_folder_health",
                 return_value=(True, []),
             ),
             patch("media_preview_generator.utils.setup_working_directory", return_value=str(tmp_path / "work")),

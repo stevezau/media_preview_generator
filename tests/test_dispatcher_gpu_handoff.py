@@ -15,7 +15,7 @@ from media_preview_generator.jobs.job_tracker import JobTracker, nodes_off
 from media_preview_generator.jobs.worker import Worker
 from media_preview_generator.nodes.executor import FileNotVisibleError, NodeUnavailableError, current_placement
 from media_preview_generator.nodes.registry import set_registry
-from media_preview_generator.processing.generator import (
+from media_preview_generator.processing.ffmpeg_exits import (
     FALLBACK_HWACCEL,
     FALLBACK_IO_ERROR,
     FALLBACK_SIGNAL,

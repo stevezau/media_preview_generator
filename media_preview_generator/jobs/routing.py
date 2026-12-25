@@ -26,8 +26,8 @@ from typing import Any
 
 from loguru import logger
 
-from ..processing.generator import read_media_info
 from ..processing.hdr_detection import track_dynamic_range
+from ..processing.media_details import read_media_info
 
 NEEDS = "needs"
 PREFERS = "prefers"

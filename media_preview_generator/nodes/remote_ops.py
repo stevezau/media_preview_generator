@@ -134,14 +134,14 @@ def generate_images(
         WorkingFolderError: The frames couldn't be unpacked into ``output_folder`` (full, read-only, or not writable by
             this app's user); none are kept.
     """
-    from ..processing.generator import (
+    from ..processing.failures import record_failure
+    from ..processing.ffmpeg_exits import (
         FOLDER_PERMISSION_ERRNOS,
         FOLDER_WRITE_ERRNOS,
         CancellationError,
         WorkingFolderError,
-        clean_output_images,
-        record_failure,
     )
+    from ..processing.ffmpeg_output import clean_output_images
 
     server_name = getattr(config, "server_display_name", None)
     params = {

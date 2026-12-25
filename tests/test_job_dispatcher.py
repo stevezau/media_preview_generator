@@ -13,7 +13,7 @@ import pytest
 
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.job_tracker import JobTracker
-from media_preview_generator.processing.generator import CodecNotSupportedError
+from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 from media_preview_generator.worker_groups import groups_from_legacy
 from tests.conftest import _ms, _pi
 from tests.helpers.pools import counted_pool

@@ -27,7 +27,7 @@ from loguru import logger
 
 from ..freeze import Freeze
 from ..logging_config import per_file_logger
-from ..processing.generator import FALLBACK_CODEC, FALLBACK_HWACCEL, CodecNotSupportedError
+from ..processing.ffmpeg_exits import FALLBACK_CODEC, FALLBACK_HWACCEL, CodecNotSupportedError
 from ..shutdown import is_shutting_down, request_shutdown
 from . import protocol
 from .client import (

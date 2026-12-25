@@ -22,7 +22,7 @@ from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.job_tracker import EXCLUDED_SCAN_LIMIT, JobTracker, nodes_off
 from media_preview_generator.jobs.routing import NEEDS, PREFERS, Requirement, Rule, file_requirement
 from media_preview_generator.jobs.worker import Worker, WorkerPool
-from media_preview_generator.processing.generator import CodecNotSupportedError
+from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
 from tests.helpers import worker_groups as shapes
 from tests.helpers.dispatch_builders import (
@@ -37,7 +37,7 @@ from tests.helpers.dispatch_builders import (
 from tests.helpers.pools import join
 from tests.helpers.waiting import wait_for
 
-MEDIAINFO = "media_preview_generator.processing.generator.MediaInfo"
+MEDIAINFO = "media_preview_generator.processing.media_details.MediaInfo"
 PROCESS = "media_preview_generator.processing.multi_server.process_canonical_path"
 
 

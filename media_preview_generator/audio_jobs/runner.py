@@ -38,7 +38,7 @@ from ..markers.job_runner import (
     wait_for_tracker,
     worker_cards,
 )
-from ..processing.generator import clear_failures, failure_scope
+from ..processing.failures import clear_failures, failure_scope
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
 from ..results_versions import registry as results_registry

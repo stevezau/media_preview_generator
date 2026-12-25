@@ -192,7 +192,7 @@ class TestFileResultCallback:
 
     def test_callback_gets_the_path_outcome_reason_worker_and_servers(self):
         from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
-        from media_preview_generator.processing.generator import ProcessingResult, failure_scope
+        from media_preview_generator.processing.failures import ProcessingResult, failure_scope
 
         captured = []
         servers = [{"server_id": "plex-default", "server_name": "Plex", "status": "failed"}]
@@ -212,7 +212,7 @@ class TestFileResultCallback:
 
     def test_callback_cleared(self):
         from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
-        from media_preview_generator.processing.generator import ProcessingResult, failure_scope
+        from media_preview_generator.processing.failures import ProcessingResult, failure_scope
 
         captured = []
         with failure_scope("job-1"):
@@ -232,7 +232,7 @@ class TestFileResultCallback:
         from unittest.mock import MagicMock
 
         from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
-        from media_preview_generator.processing.generator import ProcessingResult, failure_scope
+        from media_preview_generator.processing.failures import ProcessingResult, failure_scope
 
         mock_cb = MagicMock(side_effect=RuntimeError("boom"))
         set_file_result_callback(mock_cb, job_id="job-1")
@@ -268,7 +268,7 @@ class TestFileResultCallbackConcurrency:
         shared global.
         """
         from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
-        from media_preview_generator.processing.generator import ProcessingResult, failure_scope
+        from media_preview_generator.processing.failures import ProcessingResult, failure_scope
 
         a_received: list[str] = []
         b_received: list[str] = []
@@ -299,7 +299,7 @@ class TestFileResultCallbackConcurrency:
         must still fire for the remainder of job A's run.
         """
         from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
-        from media_preview_generator.processing.generator import ProcessingResult, failure_scope
+        from media_preview_generator.processing.failures import ProcessingResult, failure_scope
 
         a_received: list[str] = []
         b_received: list[str] = []
@@ -327,7 +327,7 @@ class TestFileResultCallbackConcurrency:
         import threading
 
         from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
-        from media_preview_generator.processing.generator import ProcessingResult, failure_scope
+        from media_preview_generator.processing.failures import ProcessingResult, failure_scope
 
         received: dict[str, list[str]] = {"job-a": [], "job-b": []}
         for job_id, rows in received.items():

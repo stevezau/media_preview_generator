@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.processing import generator
+from media_preview_generator.processing import ffmpeg_exits, generator
 from tests.helpers import ffmpeg_runs
 from tests.helpers.ffmpeg_runs import NO_DECODER_EXIT, NO_DECODER_STDERR, UNKNOWN_AUDIO_CODEC
 
@@ -43,7 +43,7 @@ class TestAWarningAboutAnotherStreamIsNotACodecError:
 
         ffmpeg_runs.assert_handed_to_cpu(outcome)
         assert outcome.result.kind == kind
-        assert generator.GPU_LACKS_FORMAT not in str(outcome.result)
+        assert ffmpeg_exits.GPU_LACKS_FORMAT not in str(outcome.result)
 
     def test_a_warning_about_the_video_is_one(self, ffmpeg_run):
         outcome = ffmpeg_run([(UNNAMED_EXIT, 0, VIDEO_WARNING)], gpu="NVIDIA")
@@ -69,6 +69,7 @@ class TestAGpuFailureWithNoKnownCause:
 
     def test_not_while_the_app_is_stopping(self, ffmpeg_run, monkeypatch):
         monkeypatch.setattr(generator, "is_shutting_down", lambda: True)
+        monkeypatch.setattr(ffmpeg_exits, "is_shutting_down", lambda: True)
 
         outcome = ffmpeg_run([(UNNAMED_EXIT, 0, "Conversion failed!")], gpu="NVIDIA")
 

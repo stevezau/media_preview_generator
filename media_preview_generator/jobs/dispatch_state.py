@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from ..processing.generator import ProcessingResult
+from ..processing.failures import ProcessingResult
 from .job_tracker import JobTracker
 from .worker import WorkerPool
 
@@ -49,7 +49,7 @@ class DispatcherState:
             reason: The row's reason.
             node_failure: It failed because its node couldn't run it (``reason`` says how).
         """
-        from ..processing.generator import failure_scope
+        from ..processing.failures import failure_scope
         from .file_results import notify_file_result
 
         failed = ProcessingResult.FAILED.value

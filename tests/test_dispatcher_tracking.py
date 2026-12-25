@@ -15,7 +15,7 @@ from media_preview_generator.jobs import worker as worker_module
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.file_results import set_file_result_callback
 from media_preview_generator.jobs.job_tracker import JobTracker, StartWait
-from media_preview_generator.processing.generator import failure_scope
+from media_preview_generator.processing.failures import failure_scope
 from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
 from tests.helpers.pools import counted_pool

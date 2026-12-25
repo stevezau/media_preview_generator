@@ -126,7 +126,7 @@ class PlexBundleAdapter(OutputAdapter):
         index_bif = output_paths[0]
         # Delegate the actual byte-packing to the existing helper so we keep a
         # single source of truth for the BIF header layout.
-        from ..processing.generator import generate_bif
+        from ..processing.bif_writer import generate_bif
 
         try:
             index_bif.parent.mkdir(parents=True, exist_ok=True)

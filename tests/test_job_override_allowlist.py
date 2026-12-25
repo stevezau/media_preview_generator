@@ -66,7 +66,7 @@ def captured_run(tmp_path):
     with (
         patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=_capture),
         patch("media_preview_generator.config.load_config", return_value=config),
-        patch("media_preview_generator.processing.generator.verify_tmp_folder_health", return_value=(True, [])),
+        patch("media_preview_generator.processing.ffmpeg_output.verify_tmp_folder_health", return_value=(True, [])),
         patch("media_preview_generator.utils.setup_working_directory", return_value=str(tmp_path / "work")),
         patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=[]),
     ):

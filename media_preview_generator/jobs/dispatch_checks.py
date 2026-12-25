@@ -211,7 +211,7 @@ class CheckMixin(DispatcherState):
             self._run_custom_check(tracker, item)
             return
 
-        from ..processing.generator import failure_scope
+        from ..processing.failures import failure_scope
         from ..processing.multi_server import process_canonical_path
         from ..processing.publish_results import MultiServerStatus
         from .worker import register_job_thread, resolve_per_item_pin, resolve_per_item_regenerate
@@ -331,7 +331,7 @@ class CheckMixin(DispatcherState):
             tracker: Tracker of the job the item belongs to (``tracker.handlers`` is set).
             item: The :class:`ProcessableItem` to check.
         """
-        from ..processing.generator import failure_scope
+        from ..processing.failures import failure_scope
         from .worker import register_job_thread
 
         register_job_thread(tracker.job_id)

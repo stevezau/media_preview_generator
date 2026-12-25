@@ -24,7 +24,7 @@ from media_preview_generator.processing.types import ProcessableItem
 from tests.helpers.dv_rows import DV5, HDR, REAL_ROWS
 
 HDR10_FIXTURE = Path(__file__).parent / "fixtures" / "media" / "hdr10_tiny.mkv"
-MEDIAINFO = "media_preview_generator.processing.generator.MediaInfo"
+MEDIAINFO = "media_preview_generator.processing.media_details.MediaInfo"
 PROCESS = "media_preview_generator.processing.multi_server.process_canonical_path"
 FILM = "/m/Film (2020).mkv"
 

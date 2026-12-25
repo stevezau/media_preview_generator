@@ -19,6 +19,7 @@ import pytest
 from loguru import logger
 from PIL import Image, ImageStat
 
+from media_preview_generator.processing.ffmpeg_exits import STRIP_H264_SEI_BSF, h264_side_data_twice
 from media_preview_generator.processing.filter_chain import (
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
@@ -26,7 +27,6 @@ from media_preview_generator.processing.filter_chain import (
     build_dv5_vf,
     build_fps_filter,
 )
-from media_preview_generator.processing.generator import STRIP_H264_SEI_BSF, h264_side_data_twice
 from tests.helpers.ffmpeg_runs import (
     EXPECTED,
     INTERVAL_S,
@@ -255,6 +255,7 @@ class TestA3dVideoIsReadAgainWithoutItsSei:
         assert any(line.startswith("INFO|FFmpeg failed while extracting frames") for line in records), records
 
     def test_a_chapter_grab_is_read_again_without_the_sei(self, tmp_path, mock_config):
+        from media_preview_generator.processing.chapters import ChapterFrameArgs
         from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
 
         calls: list[list[str]] = []
@@ -273,8 +274,7 @@ class TestA3dVideoIsReadAgainWithoutItsSei:
             base_scale="scale=w=320:h=240:force_original_aspect_ratio=decrease",
             fps_filter="null",
             hdr10_zscale_chain="",
-            chapter_output=str(output),
-            chapter_start_ms=60_000,
+            frame_args=ChapterFrameArgs(60_000, str(output)),
         )
         with patch(
             "media_preview_generator.processing.ffmpeg_runner.subprocess.Popen",

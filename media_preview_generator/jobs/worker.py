@@ -22,14 +22,13 @@ from ..markers.credits.textdet_helper import (
     CREDITS_VULKAN_UNKNOWN,
 )
 from ..nodes.executor import FileNotVisibleError, NodeRequeue, NodeUnavailableError, Placement, placed_on, requeue_for
-from ..processing.generator import (
+from ..processing.failures import ProcessingResult, failure_scope
+from ..processing.ffmpeg_exits import (
     FALLBACK_IO_ERROR,
     FALLBACK_STALL,
     GPU_LACKS_FORMAT_REASONS,
     CancellationError,
     CodecNotSupportedError,
-    ProcessingResult,
-    failure_scope,
     gpu_fallback_advice,
 )
 from ..processing.retry_queue import SAVED_PREVIEW_STATUSES

@@ -23,7 +23,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Protocol
 
 from loguru import logger
 
@@ -40,6 +40,28 @@ from ..utils import (
     working_folder_hint,
 )
 from .exit_signals import signal_name
+from .ffmpeg_exits import (
+    FFMPEG_STALL_TIMEOUT_SEC,
+    FOLDER_WRITE_TEXT,
+    GPU_CANT_DECODE_LINE,
+    GPU_CANT_DECODE_VERDICT,
+    NO_DECODER_PHRASE,
+    STALL_WATCHDOG_LINE,
+    STRIP_H264_SEI_BSF,
+    CancellationError,
+    FfmpegStartError,
+    crash_signal,
+    diagnose_ffmpeg_exit_code,
+    folder_write_errno,
+    folder_write_fix,
+    gpu_lacks_the_decoder,
+    h264_side_data_twice,
+    hwaccel_in,
+    io_cut_off,
+    is_signal_killed,
+    without_metadata_tags,
+)
+from .ffmpeg_output import clean_output_images, parse_ffmpeg_progress_line, save_ffmpeg_failure_log
 from .filter_chain import (
     DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
@@ -51,10 +73,6 @@ from .hwaccel import hwaccel_decode_args
 
 if TYPE_CHECKING:
     from ..config import Config
-
-# Added to the stderr lines a run returns when the stall watchdog stopped it: the exit code (-9) alone reads like an OOM
-# kill, and the retry cascade words its CPU hand-off by the real cause (``generator.gpu_hand_off``).
-STALL_WATCHDOG_LINE = "[media_preview_generator] FFmpeg stopped making progress and was stopped by the stall watchdog"
 ACTIVE_TIMEOUT_LINE = "[media_preview_generator] FFmpeg exceeded its active attempt time limit"
 PROCESS_EXIT_PENDING_LINE = "[media_preview_generator] FFmpeg did not exit after termination; cleanup is pending"
 DIAGNOSTIC_LIMIT_LINE = "[media_preview_generator] FFmpeg exceeded the chapter diagnostic output limit"
@@ -107,15 +125,6 @@ def has_hevc_parameter_failure(lines: list[str]) -> bool:
     """
     return {"missing", "pps", "nalu"}.issubset({hevc_parameter_error_kind(line) for line in lines})
 
-
-# Added to the stderr lines of a GPU run stopped at the decoder's own verdict that it can't decode the file on this
-# GPU; the retry cascade hands the file to the CPU as an unsupported codec (``generator.gpu_hand_off``).
-GPU_CANT_DECODE_LINE = "[media_preview_generator] The GPU can't decode this video's codec; the GPU run was stopped"
-
-# Printed by FFmpeg decoders that have no software path (its AV1 decoder for GPUs) when the GPU can't decode the file:
-# once per packet to the end of the file, with no frame ever written. Not the generic "hwaccel initialisation returned
-# error": decoders with a software path print that and carry on, or FFmpeg ends the run itself.
-GPU_CANT_DECODE_VERDICT = "Your platform doesn't support hardware accelerated"
 
 _PROGRESS_FRAME_RE = re.compile(r"^frame=\s*(\d+)")
 
@@ -229,8 +238,6 @@ class _ManagedFfmpeg:
         Raises:
             CancellationError: ``cancel_check`` returned True; the process has been stopped.
         """
-        from .generator import CancellationError
-
         # A node's temp folder can be swept away under a running task; FFmpeg's log must not fail the file for it.
         os.makedirs(scratch_dir(), exist_ok=True)
         self._log_path = os.path.join(
@@ -276,8 +283,6 @@ class _ManagedFfmpeg:
 
     def _follow(self, on_line: Callable[[str], str | None]) -> None:
         """Poll the running process until it exits or is stopped."""
-        from .generator import CancellationError
-
         proc = self._proc
         assert proc is not None
         self._last_progress = time.monotonic()
@@ -465,6 +470,20 @@ class _ManagedFfmpeg:
             threading.Thread(target=proc.wait, name=f"ffmpeg-reap-{proc.pid}", daemon=True).start()
 
 
+class FrameArgs(Protocol):
+    """The arguments of a run that writes one frame from one point of the video, in place of the thumbnail sequence."""
+
+    @property
+    def start_ms(self) -> int:
+        """Where the frame is read."""
+
+    def seek_args(self) -> list[str]:
+        """The arguments before ``-i``."""
+
+    def output_args(self, threads: int) -> list[str]:
+        """The arguments after the filter chain, the output file last. ``threads`` is the run's thread cap."""
+
+
 def create_ffmpeg_runner(
     *,
     video_file: str,
@@ -481,8 +500,7 @@ def create_ffmpeg_runner(
     base_scale: str,
     fps_filter: str,
     hdr10_zscale_chain: str,
-    chapter_start_ms: int | None = None,
-    chapter_output: str | None = None,
+    frame_args: FrameArgs | None = None,
     active_timeout_s: float | None = None,
     stderr_limit_bytes: int | None = None,
     line_limit_chars: int | None = None,
@@ -501,7 +519,7 @@ def create_ffmpeg_runner(
     another ``-hwaccel`` than the worker's GPU (the software Dolby Vision tier has none), and the CPU hand-off judges
     a run by the decoder it asked for.
 
-    ``turn`` is the filters that show the stream as FFmpeg shows it (:func:`generator.display_turn`). FFmpeg turns
+    ``turn`` is the filters that show the stream as FFmpeg shows it (:func:`media_details.display_turn`). FFmpeg turns
     and mirrors frames in memory by itself but not frames that stay on the GPU, so the GPU scale paths turn them after
     download.
 
@@ -515,30 +533,9 @@ def create_ffmpeg_runner(
     prints more than that and keeps only the end of its stderr, plus the lines that decide its verdict.
     ``line_limit_chars`` cuts longer lines. ``save_stopped_run_log`` writes the failure log for a run stopped at a
     limit or by the stall watchdog too. All are off for previews, whose stderr the retry cascade reads whole.
+    ``frame_args`` makes each run grab that one frame; its thread cap holds on the CPU too.
     ``output_folder_info`` names the folder in the message for a refused write; the working folder when None.
     """
-    # Imported here: generator imports this module, so an import at the top would be circular.
-    from .generator import (
-        FFMPEG_STALL_TIMEOUT_SEC,
-        FOLDER_WRITE_TEXT,
-        NO_DECODER_PHRASE,
-        STRIP_H264_SEI_BSF,
-        FfmpegStartError,
-        clean_output_images,
-        crash_signal,
-        diagnose_ffmpeg_exit_code,
-        folder_write_errno,
-        folder_write_fix,
-        gpu_lacks_the_decoder,
-        h264_side_data_twice,
-        hwaccel_in,
-        io_cut_off,
-        is_signal_killed,
-        parse_ffmpeg_progress_line,
-        save_ffmpeg_failure_log,
-        without_metadata_tags,
-    )
-
     # Set once FFmpeg refused the video for carrying its 3D layout twice (``h264_side_data_twice``).
     read_without_sei = False
 
@@ -663,7 +660,7 @@ def create_ffmpeg_runner(
         effective_ffmpeg_threads = (
             ffmpeg_threads_override if ffmpeg_threads_override is not None else config.ffmpeg_threads
         )
-        if (gpu is not None or chapter_start_ms is not None) and effective_ffmpeg_threads > 0:
+        if (gpu is not None or frame_args is not None) and effective_ffmpeg_threads > 0:
             args += [
                 "-threads",
                 str(effective_ffmpeg_threads),
@@ -837,10 +834,8 @@ def create_ffmpeg_runner(
             # The first video stream, the one ``h264_side_data_twice`` read the codec of. FFmpeg maps the largest one,
             # so a file with two real video streams of different codecs could be left as it was and fail again.
             args += ["-bsf:V:0", STRIP_H264_SEI_BSF]
-        # Chapter grabs reuse the managed process lifecycle but seek directly
-        # and stop after one frame rather than decoding an interval sequence.
-        if chapter_start_ms is not None:
-            args += ["-ss", f"{chapter_start_ms / 1000:.3f}"]
+        if frame_args is not None:
+            args += frame_args.seek_args()
         # Add input file and output options
         args += [
             "-i",
@@ -853,9 +848,10 @@ def create_ffmpeg_runner(
             "-vf",
             effective_vf,
         ]
-        if chapter_start_ms is not None:
-            args += ["-map", "0:V:0", "-frames:v", "1", "-threads:v", str(max(1, effective_ffmpeg_threads))]
-        args += [chapter_output or f"{output_folder}/img-%06d.jpg"]
+        if frame_args is not None:
+            args += frame_args.output_args(effective_ffmpeg_threads)
+        else:
+            args += [f"{output_folder}/img-%06d.jpg"]
         if last_command is not None:
             last_command[:] = args
 
@@ -970,16 +966,16 @@ def create_ffmpeg_runner(
             folder_info = output_folder_info
         # A chapter seek past the last video frame fails to open the encoder ("No filtered frames"). That is
         # not a crash: the chapter caller retries just before the end or reports the chapter itself.
-        chapter_without_frame = (
-            chapter_start_ms is not None
+        frame_missing = (
+            frame_args is not None
             and returncode != 0
             and any("No filtered frames" in line for line in ffmpeg_output_lines)
             and not any("File ended prematurely" in line for line in ffmpeg_output_lines)
         )
-        if chapter_without_frame and not stalled:
+        if frame_args is not None and frame_missing and not stalled:
             logger.info(
                 "No video frame at {:.3f}s in {} (exit code {}); the chapter step handles it.",
-                cast(int, chapter_start_ms) / 1000,
+                frame_args.start_ms / 1000,
                 video_file,
                 returncode,
             )
@@ -1010,7 +1006,7 @@ def create_ffmpeg_runner(
             and not gpu_cant_decode
             and not gpu_lacks_decoder
             and not side_data_twice
-            and not chapter_without_frame
+            and not frame_missing
         ):
             exit_diagnosis = diagnose_ffmpeg_exit_code(returncode, ffmpeg_output_lines, output_folder)
             no_decoder = exit_diagnosis == "no_decoder"
@@ -1148,7 +1144,7 @@ def create_ffmpeg_runner(
 
         if side_data_twice:
             read_without_sei = True
-            if chapter_output is None:
+            if frame_args is None:
                 clean_output_images(output_folder)
             return _run_ffmpeg(
                 use_skip,

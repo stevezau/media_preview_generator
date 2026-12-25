@@ -6,7 +6,7 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.jobs.file_results import notify_file_result, set_file_result_callback
-from media_preview_generator.processing.generator import ProcessingResult, failure_scope
+from media_preview_generator.processing.failures import ProcessingResult, failure_scope
 
 
 @pytest.fixture

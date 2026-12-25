@@ -21,15 +21,15 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from media_preview_generator.processing import ffmpeg_runner
-from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
-from media_preview_generator.processing.filter_chain import DV5_PATH_LIBPLACEBO
-from media_preview_generator.processing.generator import (
+from media_preview_generator.processing import ffmpeg_exits
+from media_preview_generator.processing.ffmpeg_exits import (
     GPU_LACKS_FORMAT,
-    _was_interrupted,
     gpu_fallback_announcement,
     gpu_lacks_the_format,
+    was_interrupted,
 )
+from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
+from media_preview_generator.processing.filter_chain import DV5_PATH_LIBPLACEBO
 from media_preview_generator.processing.hwaccel import hwaccel_decode_args
 from tests.helpers.ffmpeg_runs import (
     EXPECTED,
@@ -112,7 +112,7 @@ class TestTheRunnerStopsAtTheVerdict:
         proc.terminate.assert_called_once_with()
         proc.kill.assert_not_called()
         assert rc == FFMPEG_SIGNALLED
-        assert lines == INPUT_DUMP + _av1_block(hwaccel) + [ffmpeg_runner.GPU_CANT_DECODE_LINE]
+        assert lines == INPUT_DUMP + _av1_block(hwaccel) + [ffmpeg_exits.GPU_CANT_DECODE_LINE]
 
     @pytest.mark.parametrize(("gpu", "device", "hwaccel"), RUNNER_GPU_DECODE)
     @pytest.mark.parametrize(
@@ -168,7 +168,7 @@ class TestTheRunnerStopsAtTheVerdict:
         proc.terminate.assert_called_once_with()
         proc.kill.assert_called_once_with()
         assert rc == -9
-        assert lines[-1] == ffmpeg_runner.GPU_CANT_DECODE_LINE
+        assert lines[-1] == ffmpeg_exits.GPU_CANT_DECODE_LINE
 
 
 class TestTheHandOff:
@@ -176,7 +176,7 @@ class TestTheHandOff:
 
     @staticmethod
     def _stopped(rc: int = FFMPEG_SIGNALLED, hwaccel: str = "cuda") -> tuple:
-        return (rc, 0, *_av1_block(hwaccel), ffmpeg_runner.GPU_CANT_DECODE_LINE)
+        return (rc, 0, *_av1_block(hwaccel), ffmpeg_exits.GPU_CANT_DECODE_LINE)
 
     @pytest.mark.parametrize(("gpu", "device", "hwaccel"), GPU_DECODE)
     @pytest.mark.parametrize("rc", [FFMPEG_SIGNALLED, RAW_SIGTERM, STALL_KILLED], ids=["255", "raw-sigterm", "killed"])
@@ -198,8 +198,8 @@ class TestTheHandOff:
 
     @pytest.mark.parametrize("rc", [FFMPEG_SIGNALLED, RAW_SIGTERM, STALL_KILLED], ids=["255", "raw-sigterm", "killed"])
     def test_a_stopped_run_ended_on_the_file_not_from_outside(self, rc):
-        assert _was_interrupted(rc, [ffmpeg_runner.GPU_CANT_DECODE_LINE]) is False
-        assert _was_interrupted(rc, []) is True
+        assert was_interrupted(rc, [ffmpeg_exits.GPU_CANT_DECODE_LINE]) is False
+        assert was_interrupted(rc, []) is True
 
     @pytest.mark.parametrize("gpu", ["AMD", "INTEL"])
     def test_dolby_vision_still_gets_its_software_decode_tier(self, ffmpeg_run, gpu):
@@ -563,14 +563,14 @@ class TestAFormatAWorkingGpuMayLack:
         assert gpu_lacks_the_format(lines, lines) is False
 
     def test_a_run_stopped_at_the_verdict_names_the_format_the_gpu_lacks(self, ffmpeg_run):
-        stopped = (FFMPEG_SIGNALLED, 0, *INPUT_DUMP, *_av1_block("cuda"), ffmpeg_runner.GPU_CANT_DECODE_LINE)
+        stopped = (FFMPEG_SIGNALLED, 0, *INPUT_DUMP, *_av1_block("cuda"), ffmpeg_exits.GPU_CANT_DECODE_LINE)
         outcome = ffmpeg_run([stopped], gpu="NVIDIA")
 
         assert_handed_to_cpu(outcome)
         assert GPU_LACKS_FORMAT in str(outcome.result), outcome.result
 
     def test_the_simpler_chains_retry_names_the_format_the_gpu_lacks_too(self, ffmpeg_run):
-        stopped = (FFMPEG_SIGNALLED, 0, *INPUT_DUMP, *_av1_block("cuda"), ffmpeg_runner.GPU_CANT_DECODE_LINE)
+        stopped = (FFMPEG_SIGNALLED, 0, *INPUT_DUMP, *_av1_block("cuda"), ffmpeg_exits.GPU_CANT_DECODE_LINE)
         outcome = ffmpeg_run([(RAW_SIGSEGV, 0), stopped], gpu="NVIDIA", dv5=True)
 
         assert outcome.tiers == ["primary", "dv-safe"]
@@ -748,7 +748,7 @@ class TestEachGpuDecoderHasItsOwnCodecs:
         ],
     )
     def test_a_codec_is_decoded_in_software_only_where_that_decoder_lacks_it(self, codec, hwaccel, in_software):
-        from media_preview_generator.processing.generator import _decoded_in_software
+        from media_preview_generator.processing.ffmpeg_exits import _decoded_in_software
 
         assert _decoded_in_software(_stream(codec), hwaccel) is in_software
 
@@ -772,7 +772,7 @@ class TestTheHandOffJudgesTheDecoderTheRunAskedFor:
         ],
     )
     def test_the_runner_keeps_the_command_each_run_started(self, tmp_path, mock_config, gpu, device, tier, hwaccel):
-        from media_preview_generator.processing.generator import hwaccel_in
+        from media_preview_generator.processing.ffmpeg_exits import hwaccel_in
 
         last_command: list[str] = []
         runner = _runner(
@@ -799,7 +799,7 @@ class TestTheHandOffJudgesTheDecoderTheRunAskedFor:
     def test_frames_a_run_decoded_in_software_on_purpose_are_refused_by_the_gpu_filters(self):
         """No GPU decoder was asked for, so the GPU can't have lacked one: the hand-off says to check the GPU, not that
         it can't decode the codec."""
-        from media_preview_generator.processing.generator import gpu_hand_off
+        from media_preview_generator.processing.ffmpeg_exits import gpu_hand_off
 
         stderr = [
             *_stream("hevc (Main 10)", "yuv420p10le(tv, bt2020nc), 3840x2160, 23.98 fps"),

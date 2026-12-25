@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.jobs.worker import Worker
-from media_preview_generator.processing.generator import CodecNotSupportedError, gpu_hand_off
+from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError, gpu_hand_off
 from media_preview_generator.processing.types import ProcessableItem
 from tests.conftest import _pi
 
@@ -13,9 +13,9 @@ from tests.conftest import _pi
 @pytest.mark.parametrize("rc", [-15, 143])
 def test_signal_kill_while_shutting_down_is_not_a_gpu_failure(rc):
     args = (rc, ["Conversion failed!"], ["Conversion failed!"])
-    with patch("media_preview_generator.processing.generator.is_shutting_down", return_value=False):
+    with patch("media_preview_generator.processing.ffmpeg_exits.is_shutting_down", return_value=False):
         assert gpu_hand_off(*args, stopped_part_way=False, hwaccel="cuda") is not None
-    with patch("media_preview_generator.processing.generator.is_shutting_down", return_value=True):
+    with patch("media_preview_generator.processing.ffmpeg_exits.is_shutting_down", return_value=True):
         assert gpu_hand_off(*args, stopped_part_way=False, hwaccel="cuda") is None
 
 

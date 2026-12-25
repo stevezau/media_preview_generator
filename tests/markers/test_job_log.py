@@ -658,7 +658,7 @@ class TestFileBlocks:
 
     def test_a_gpu_workers_rerun_on_the_cpu_counts_from_its_first_try(self, store, media, job_log):
         # The GPU try's 4 s and the CPU rerun's 6 s are one file on one worker.
-        from media_preview_generator.processing.generator import CodecNotSupportedError
+        from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 
         ctx = _job(store, media, _plex(media), on_worker=True)
         clock = ctx.monotonic
@@ -695,7 +695,7 @@ class TestFileBlocks:
         # Production: 54 of 718 credit-text reads on the Intel GPU fell back to the CPU, and why 53 of them did was
         # unknown: ffmpeg's lines were logged at DEBUG only.
         from media_preview_generator.markers.credits import frames
-        from media_preview_generator.processing.generator import CodecNotSupportedError
+        from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 
         ctx = _job(store, media, _plex(media), on_worker=True)
         reason = "the GPU's decoder hit a hardware or driver error (ffmpeg exited 251)"

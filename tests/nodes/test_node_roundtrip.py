@@ -338,7 +338,7 @@ class TestATempFolderThatFillsMidTask:
 
         from media_preview_generator.nodes import remote_ops
         from media_preview_generator.nodes.server import ops
-        from media_preview_generator.processing import ffmpeg_runner, generator
+        from media_preview_generator.processing import ffmpeg_runner, generator, media_details
 
         full = "[out#0/image2 @ 0x1] Task finished with error code: -28 (No space left on device)"
 
@@ -355,8 +355,8 @@ class TestATempFolderThatFillsMidTask:
             app.extensions[node_app.EXTENSION].tasks._ops, protocol.OP_PREVIEW_FRAMES, ops.preview_frames
         )
         monkeypatch.setattr(ffmpeg_runner, "create_ffmpeg_runner", full_folder_runner)
-        monkeypatch.setattr(generator, "_probe_max_keyframe_gap", lambda *_a, **_k: None)
-        monkeypatch.setattr(generator, "MediaInfo", MagicMock(**{"parse.return_value": MagicMock(video_tracks=[])}))
+        monkeypatch.setattr(generator, "probe_max_keyframe_gap", lambda *_a, **_k: None)
+        monkeypatch.setattr(media_details, "MediaInfo", MagicMock(**{"parse.return_value": MagicMock(video_tracks=[])}))
         monkeypatch.setattr(tasks, "_free_bytes", lambda path: 4 << 20)
         media = write_file(str(tmp_path / "data" / "Movie.mkv"), b"0123456789")
         frames = tmp_path / "app-frames"

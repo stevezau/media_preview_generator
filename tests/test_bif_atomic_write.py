@@ -19,8 +19,8 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.output.temp_files import bif_temp_path
-from media_preview_generator.processing import generator
-from media_preview_generator.processing.generator import generate_bif
+from media_preview_generator.processing import bif_writer, generator
+from media_preview_generator.processing.bif_writer import generate_bif
 from tests.helpers.skips import posix_not_root
 
 
@@ -135,14 +135,14 @@ class TestCrashLeftovers:
 
     def test_a_temp_from_before_this_process_started_is_removed(self, tmp_path, bif):
         """The interrupted file starts again right after a restart, while its leftover is still young."""
-        _unique_temp(bif, mtime=generator._PROCESS_STARTED - 5)
+        _unique_temp(bif, mtime=bif_writer._PROCESS_STARTED - 5)
 
         self._publish(tmp_path)
 
         assert os.listdir(bif.parent) == ["index-sd.bif"]
 
     def test_a_temp_untouched_for_an_hour_is_removed(self, tmp_path, bif, monkeypatch):
-        monkeypatch.setattr(generator, "_PROCESS_STARTED", time.time() - 3 * 3600)
+        monkeypatch.setattr(bif_writer, "_PROCESS_STARTED", time.time() - 3 * 3600)
         _unique_temp(bif, mtime=time.time() - 3601)
 
         self._publish(tmp_path)
@@ -150,7 +150,7 @@ class TestCrashLeftovers:
         assert os.listdir(bif.parent) == ["index-sd.bif"]
 
     def test_a_temp_another_worker_may_be_writing_is_kept(self, tmp_path, bif, monkeypatch):
-        monkeypatch.setattr(generator, "_PROCESS_STARTED", time.time() - 3 * 3600)
+        monkeypatch.setattr(bif_writer, "_PROCESS_STARTED", time.time() - 3 * 3600)
         writing = _unique_temp(bif, mtime=time.time() - 3500)
 
         self._publish(tmp_path)
@@ -348,7 +348,7 @@ class TestPublication:
             raise OSError("publish failed")
 
         if failure == "missing_image":
-            monkeypatch.setattr(generator, "open", fail_image_read, raising=False)
+            monkeypatch.setattr(bif_writer, "open", fail_image_read, raising=False)
         else:
             monkeypatch.setattr(generator.os, "replace", fail_replace)
 

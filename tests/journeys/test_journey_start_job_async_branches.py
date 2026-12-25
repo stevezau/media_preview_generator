@@ -1525,7 +1525,7 @@ def test_chapter_retry_scan_uses_eligibility_and_dispatches_only_the_affected_pa
 ):
     from media_preview_generator.jobs.file_results import notify_file_result
     from media_preview_generator.jobs.orchestrator import fold_publisher_rows_into_aggregate
-    from media_preview_generator.processing.generator import ProcessingResult
+    from media_preview_generator.processing.failures import ProcessingResult
 
     path = "/data/movies/Chapter movie.mkv"
     calls = []
@@ -1587,7 +1587,7 @@ def test_chapter_retry_scan_uses_eligibility_and_dispatches_only_the_affected_pa
 def _pending_registration_processing(path):
     from media_preview_generator.jobs.file_results import notify_file_result
     from media_preview_generator.jobs.orchestrator import fold_publisher_rows_into_aggregate
-    from media_preview_generator.processing.generator import ProcessingResult
+    from media_preview_generator.processing.failures import ProcessingResult
 
     def processing(config, selected_gpus, **kwargs):
         row = {
@@ -1902,7 +1902,7 @@ class TestRetryRowPastTheFileResultsCap:
 
     def test_a_retrys_result_is_recorded_on_a_full_bucket_and_ends_the_chain(self, app, tmp_path, no_retry_wait):
         from media_preview_generator.jobs.file_results import notify_file_result
-        from media_preview_generator.processing.generator import ProcessingResult
+        from media_preview_generator.processing.failures import ProcessingResult
 
         late = "/data/tv/Dateline/S34E01.mkv"
         run_calls: list[str] = []
@@ -1951,7 +1951,7 @@ class TestRetryRowPastTheFileResultsCap:
     ):
         """The Files panel lists 5,000 rows per outcome; a scan with more failures than that still failed them all."""
         from media_preview_generator.jobs.file_results import notify_file_result
-        from media_preview_generator.processing.generator import ProcessingResult
+        from media_preview_generator.processing.failures import ProcessingResult
 
         late = "/data/tv/Dateline/S34E01.mkv"
         run_calls: list[str] = []
@@ -2099,7 +2099,7 @@ def test_proven_chapter_corruption_settles_with_warning_without_spawning_retry(a
     from media_preview_generator.jobs.file_results import notify_file_result
     from media_preview_generator.jobs.orchestrator import fold_publisher_rows_into_aggregate
     from media_preview_generator.processing.chapters import ChapterSourceCorruptionError, chapter_failure
-    from media_preview_generator.processing.generator import ProcessingResult
+    from media_preview_generator.processing.failures import ProcessingResult
 
     path = "/data/movies/Invalid seek index.mkv"
     chapter = chapter_failure(ChapterSourceCorruptionError("Matroska seek index points to invalid Cues data"), 8, 36)
@@ -2158,7 +2158,7 @@ def _failing_dispatch(record, reason: str, worker: str, *, node_failure: bool):
     writes. ``record(paths, config)`` sees each dispatch; ``node_failure`` reports the files as their node's doing.
     """
     from media_preview_generator.jobs.file_results import notify_file_result
-    from media_preview_generator.processing.generator import ProcessingResult
+    from media_preview_generator.processing.failures import ProcessingResult
 
     def dispatch(pairs, **kwargs):
         paths = [item.canonical_path for _, item in pairs]

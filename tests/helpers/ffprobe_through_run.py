@@ -19,4 +19,4 @@ def _through_run(args: list[str], video_file: str, **_: object) -> str | None:
 @pytest.fixture
 def ffprobe_through_run(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every ffprobe of the preview generator goes through ``subprocess.run``."""
-    monkeypatch.setattr("media_preview_generator.processing.generator._ffprobe_output", _through_run)
+    monkeypatch.setattr("media_preview_generator.processing.media_details.ffprobe_output", _through_run)

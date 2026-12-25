@@ -9,7 +9,7 @@ or every GPU runs with the largest GPU's thread cap.
 from unittest.mock import MagicMock, patch
 
 from media_preview_generator.jobs.worker import Worker
-from media_preview_generator.processing.generator import CodecNotSupportedError
+from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 from tests.conftest import _ms, _pi
 from tests.helpers.pools import counted_groups, counted_pool
 

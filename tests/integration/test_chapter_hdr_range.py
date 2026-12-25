@@ -157,7 +157,7 @@ def test_missing_video_duration_never_turns_empty_output_into_missing_source_ret
     starts = []
 
     def record_real_attempt(**options):
-        starts.append(options["chapter_start_ms"])
+        starts.append(options["frame_args"].start_ms)
         return factory(**options)
 
     monkeypatch.setattr(chapters, "create_ffmpeg_runner", record_real_attempt)

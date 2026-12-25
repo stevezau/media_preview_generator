@@ -29,12 +29,12 @@ from PIL import Image
 from media_preview_generator.bif_reader import read_bif_metadata
 from media_preview_generator.logging_config import _app_sink_filter
 from media_preview_generator.output import EmbyBifAdapter, JellyfinTrickplayAdapter, adapter_for_server
-from media_preview_generator.processing.frame_cache import get_frame_cache, reset_frame_cache
-from media_preview_generator.processing.generator import (
+from media_preview_generator.processing.ffmpeg_exits import (
     NO_DECODER_SUMMARY,
     CancellationError,
     CodecNotSupportedError,
 )
+from media_preview_generator.processing.frame_cache import get_frame_cache, reset_frame_cache
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherStatus
 from media_preview_generator.servers import (
@@ -2146,7 +2146,7 @@ class TestPublisherFailureModes:
                 side_effect=_fake_extract(3),
             ),
             patch(
-                "media_preview_generator.processing.generator.generate_bif",
+                "media_preview_generator.processing.bif_writer.generate_bif",
                 side_effect=OSError(code, text, "/data/movies/Test (2024)-320-10.bif"),
             ),
         ):
@@ -2328,7 +2328,7 @@ class TestNoFrames:
         self, mock_config, tmp_path, keyframe_gap
     ):
         """The real ``generate_images`` over a fake FFmpeg process: what it returns is what ends the file here."""
-        from media_preview_generator.processing.generator import failure_scope
+        from media_preview_generator.processing.failures import failure_scope
 
         media_dir = tmp_path / "data" / "movies"
         media_file = _seed_canonical_file(media_dir)
@@ -2358,10 +2358,8 @@ class TestNoFrames:
         try:
             with (
                 failure_scope("no-decoder-job"),
-                patch("media_preview_generator.processing.generator.MediaInfo") as mediainfo,
-                patch(
-                    "media_preview_generator.processing.generator._probe_max_keyframe_gap", return_value=keyframe_gap
-                ),
+                patch("media_preview_generator.processing.media_details.MediaInfo") as mediainfo,
+                patch("media_preview_generator.processing.generator.probe_max_keyframe_gap", return_value=keyframe_gap),
                 patch("media_preview_generator.processing.ffmpeg_runner.subprocess.Popen", side_effect=popen),
                 # Asked once per process through the same Popen: the first test of a worker would meet the fake here.
                 patch("media_preview_generator.utils._setpriv_checked", return_value=None),
@@ -2477,7 +2475,8 @@ class TestSourceVanishesDuringGeneration:
 
         A node keeps both (its disk may differ from the app's); the app still ends the file as replaced.
         """
-        from media_preview_generator.processing import generator
+        from media_preview_generator.processing import failures as failures_mod
+        from media_preview_generator.processing import generator, media_details
 
         season = self._season(tmp_path)
         source = _video(season / self.OLD)
@@ -2496,18 +2495,18 @@ class TestSourceVanishesDuringGeneration:
 
         def generate(*args, **kwargs):
             with (
-                patch.object(generator, "MediaInfo") as mock_mediainfo,
-                patch.object(generator, "_probe_max_keyframe_gap", return_value=None),
+                patch.object(media_details, "MediaInfo") as mock_mediainfo,
+                patch.object(generator, "probe_max_keyframe_gap", return_value=None),
                 patch("media_preview_generator.processing.ffmpeg_runner.create_ffmpeg_runner", fake_runner),
                 patch.object(generator, "is_node_mode", return_value=node),
             ):
                 mock_mediainfo.parse.return_value = MagicMock(video_tracks=[MagicMock(hdr_format=None)])
                 return generator.generate_images(*args, **kwargs)
 
-        with generator.failure_scope("gone-mid-run"):
+        with failures_mod.failure_scope("gone-mid-run"):
             result, records, _ = self._run(source, mock_config, tmp_path, generate)
-            recorded = generator.get_failures()
-            generator.clear_failures()
+            recorded = failures_mod.get_failures()
+            failures_mod.clear_failures()
 
         assert result.status is MultiServerStatus.SKIPPED_SOURCE_GONE
         assert result.message == f"Skipped: replaced by a newer file ({self.NEW})"
@@ -2572,7 +2571,7 @@ class TestAWorkingFolderThatRefusesTheThumbnails:
         ids=["full", "read-only", "no-permission"],
     )
     def test_the_file_fails_naming_the_folder_and_publishes_nothing(self, mock_config, tmp_path, code, said):
-        from media_preview_generator.processing.generator import WorkingFolderError
+        from media_preview_generator.processing.ffmpeg_exits import WorkingFolderError
 
         season = TestSourceVanishesDuringGeneration._season(tmp_path)
         source = _video(season / TestSourceVanishesDuringGeneration.OLD)
@@ -2593,7 +2592,7 @@ class TestAWorkingFolderThatRefusesTheThumbnails:
         assert errors == [f"{source}: {result.message}"], "no 'corrupt video' traceback"
 
     def test_an_ffmpeg_that_could_not_start_fails_the_file_saying_so(self, mock_config, tmp_path):
-        from media_preview_generator.processing.generator import FfmpegStartError
+        from media_preview_generator.processing.ffmpeg_exits import FfmpegStartError
 
         season = TestSourceVanishesDuringGeneration._season(tmp_path)
         source = _video(season / TestSourceVanishesDuringGeneration.OLD)
@@ -2904,7 +2903,7 @@ class TestGpuHandOffAnnouncementNamesItsCause:
         ],
     )
     def test_the_announcement_words_the_real_cause(self, mock_config, tmp_path, kind, said, not_said):
-        from media_preview_generator.processing.generator import CodecNotSupportedError
+        from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 
         media_file = _seed_canonical_file(tmp_path / "movies" / "Film (2024)")
         registry = ServerRegistry.from_settings(

@@ -18,7 +18,7 @@ from media_preview_generator.markers.models import Candidate, FileIdentity, Mark
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources.online import LookupResult
-from media_preview_generator.processing.generator import CodecNotSupportedError
+from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher, server_config

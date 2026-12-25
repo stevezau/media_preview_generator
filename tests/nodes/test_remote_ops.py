@@ -23,15 +23,15 @@ from media_preview_generator.markers.credits import detector, frames, textdet_he
 from media_preview_generator.nodes import executor, protocol, remote_ops
 from media_preview_generator.nodes.registry import set_registry
 from media_preview_generator.nodes.server import ops
+from media_preview_generator.processing import failures as failures_mod
 from media_preview_generator.processing import generator
-from media_preview_generator.processing.generator import (
+from media_preview_generator.processing.failures import failure_scope, get_failures
+from media_preview_generator.processing.ffmpeg_exits import (
     FALLBACK_HWACCEL,
     FALLBACK_STALL,
     CancellationError,
     CodecNotSupportedError,
     WorkingFolderError,
-    failure_scope,
-    get_failures,
 )
 from media_preview_generator.voice import analyze as voice_analyze
 
@@ -164,7 +164,7 @@ class TestGenerateImages:
             for second in (0, 5):
                 write_file(os.path.join(out, f"{second:010d}.jpg"), f"frame {second}".encode())
             progress(40.0, 4.0, 10.0, "1.5x", 4.0, media_file=video)
-            generator.record_failure(video, 234, "retry on the CPU", "GPU")
+            failures_mod.record_failure(video, 234, "retry on the CPU", "GPU")
             return (True, 2, True, 3.25, "1.5x", "")
 
         monkeypatch.setattr(generator, "generate_images", fake)

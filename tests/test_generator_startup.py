@@ -7,8 +7,9 @@ import sys
 
 import pytest
 from loguru import logger
+from pymediainfo import MediaInfo
 
-from media_preview_generator.processing import generator
+from media_preview_generator.processing import media_details
 
 # pymediainfo's own way of saying the library is missing: ``can_parse`` returns False, it never raises.
 _IMPORT_WITHOUT_THE_LIBRARY = """
@@ -38,13 +39,13 @@ def test_importing_the_generator_ends_the_process():
     ],
 )
 def test_the_error_names_the_install_step_for_the_platform(monkeypatch, platform, step):
-    monkeypatch.setattr(generator.MediaInfo, "can_parse", lambda: False)
-    monkeypatch.setattr(generator.sys, "platform", platform)
+    monkeypatch.setattr(MediaInfo, "can_parse", lambda: False)
+    monkeypatch.setattr(sys, "platform", platform)
     lines: list[str] = []
     sink = logger.add(lines.append, level="ERROR", format="{message}")
     try:
         with pytest.raises(SystemExit) as stopped:
-            generator._exit_without_mediainfo()
+            media_details._exit_without_mediainfo()
     finally:
         logger.remove(sink)
 
@@ -54,6 +55,6 @@ def test_the_error_names_the_install_step_for_the_platform(monkeypatch, platform
 
 
 def test_a_library_that_loads_changes_nothing(monkeypatch):
-    monkeypatch.setattr(generator.MediaInfo, "can_parse", lambda: True)
+    monkeypatch.setattr(MediaInfo, "can_parse", lambda: True)
 
-    assert generator._exit_without_mediainfo() is None
+    assert media_details._exit_without_mediainfo() is None

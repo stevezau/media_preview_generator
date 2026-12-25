@@ -11,7 +11,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.jobs.orchestrator import _run_full_scan_multi_server
-from media_preview_generator.processing.generator import CodecNotSupportedError, ProcessingResult
+from media_preview_generator.processing.failures import ProcessingResult
+from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 from media_preview_generator.processing.publish_results import MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerConfig, ServerType

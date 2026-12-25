@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.processing import chapters, multi_server
-from media_preview_generator.processing.generator import CancellationError
+from media_preview_generator.processing.ffmpeg_exits import CancellationError
 from media_preview_generator.processing.plex_refresh import PlexRefreshQueue
 from media_preview_generator.processing.publish_results import (
     MultiServerResult,

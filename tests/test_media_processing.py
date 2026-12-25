@@ -18,8 +18,24 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.gpu import VulkanProbeResult
+from media_preview_generator.processing import failures as failures_mod
 from media_preview_generator.processing import generator
-from media_preview_generator.processing.ffmpeg_runner import STALL_WATCHDOG_LINE
+from media_preview_generator.processing.bif_writer import generate_bif
+from media_preview_generator.processing.failures import clear_failures, failure_scope, get_failures, record_failure
+from media_preview_generator.processing.ffmpeg_exits import (
+    FFMPEG_STALL_TIMEOUT_SEC,
+    STALL_WATCHDOG_LINE,
+    CancellationError,
+    CodecNotSupportedError,
+    _detect_codec_error,
+    _detect_hwaccel_runtime_error,
+    diagnose_ffmpeg_exit_code,
+)
+from media_preview_generator.processing.ffmpeg_output import (
+    parse_ffmpeg_progress_line,
+    save_ffmpeg_failure_log,
+    verify_tmp_folder_health,
+)
 from media_preview_generator.processing.filter_chain import (
     DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
@@ -28,26 +44,7 @@ from media_preview_generator.processing.filter_chain import (
     DV5_PATH_VAAPI_VULKAN,
     build_dv5_vf,
 )
-from media_preview_generator.processing.generator import (
-    FFMPEG_STALL_TIMEOUT_SEC,
-    CancellationError,
-    CodecNotSupportedError,
-    _detect_codec_error,
-    _detect_hwaccel_runtime_error,
-    _video_details_from_ffprobe,
-    _video_duration_seconds,
-    clear_failures,
-    diagnose_ffmpeg_exit_code,
-    failure_scope,
-    generate_bif,
-    generate_images,
-    get_failures,
-    parse_ffmpeg_progress_line,
-    read_media_info,
-    record_failure,
-    save_ffmpeg_failure_log,
-    verify_tmp_folder_health,
-)
+from media_preview_generator.processing.generator import generate_images
 from media_preview_generator.processing.hdr_detection import (
     detect_dolby_vision_rpu_error as _detect_dolby_vision_rpu_error,
 )
@@ -56,6 +53,8 @@ from media_preview_generator.processing.hdr_detection import (
 )
 from media_preview_generator.processing.hdr_detection import dynamic_range, is_hdr_transfer
 from media_preview_generator.processing.hdr_detection import is_dolby_vision as _is_dolby_vision
+from media_preview_generator.processing.keyframes import video_duration_seconds
+from media_preview_generator.processing.media_details import _video_details_from_ffprobe, read_media_info
 from tests.helpers.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
 from tests.helpers.skips import needs_ffmpeg
 
@@ -81,8 +80,8 @@ def _safe_keyframe_probe(monkeypatch):
     """
     from media_preview_generator.processing import generator as _gen
 
-    monkeypatch.setattr(_gen, "_probe_max_keyframe_gap", lambda *_a, **_kw: 0.5)
-    monkeypatch.setattr(_gen, "_has_duplicate_thumbnails", lambda *_a, **_kw: False)
+    monkeypatch.setattr(_gen, "probe_max_keyframe_gap", lambda *_a, **_kw: 0.5)
+    monkeypatch.setattr(_gen, "has_duplicate_thumbnails", lambda *_a, **_kw: False)
 
 
 _HARDWARE_VULKAN = VulkanProbeResult(device="Quadro P4000 (NVIDIA)", is_software=False)
@@ -197,7 +196,7 @@ def generate(
     try:
         with (
             extra,
-            patch("media_preview_generator.processing.generator.MediaInfo") as mediainfo,
+            patch("media_preview_generator.processing.media_details.MediaInfo") as mediainfo,
             patch("subprocess.Popen", side_effect=popen),
             patch("subprocess.run", side_effect=probe),
             patch("media_preview_generator.gpu.vulkan_probe.get_vulkan_device_info", return_value=vulkan),
@@ -212,7 +211,7 @@ def generate(
             ),
         ):
             for name, value in (patches or {}).items():
-                extra.enter_context(patch(f"media_preview_generator.processing.generator.{name}", return_value=value))
+                extra.enter_context(patch(f"{generator.__name__}.{name}", return_value=value))
             mediainfo.parse.return_value = MagicMock(video_tracks=[track])
             try:
                 result = generate_images(
@@ -794,7 +793,7 @@ class TestDetailsMediaInfoCantReadKeepsHdr:
     )
     def test_side_data_is_mapped_to_mediainfo_fields(self, side_data, expected):
         stream = json.dumps({"streams": [{"color_transfer": "unknown", "side_data_list": side_data}]})
-        with patch("media_preview_generator.processing.generator._ffprobe_output", return_value=stream):
+        with patch("media_preview_generator.processing.media_details.ffprobe_output", return_value=stream):
             assert _video_details_from_ffprobe("x.mkv") == expected
 
     @pytest.mark.parametrize(
@@ -838,7 +837,7 @@ class TestDetailsMediaInfoCantReadKeepsHdr:
         if color_transfer is not None:
             stream["color_transfer"] = color_transfer
         with patch(
-            "media_preview_generator.processing.generator._ffprobe_output",
+            "media_preview_generator.processing.media_details.ffprobe_output",
             return_value=json.dumps({"streams": [stream]}),
         ):
             assert _video_details_from_ffprobe("x.mkv") == expected
@@ -856,7 +855,7 @@ class TestDetailsMediaInfoCantReadKeepsHdr:
     def test_other_sdr_curves_use_mediainfos_names(self, ffprobe_name, mediainfo_name):
         stream = {"color_transfer": ffprobe_name}
         with patch(
-            "media_preview_generator.processing.generator._ffprobe_output",
+            "media_preview_generator.processing.media_details.ffprobe_output",
             return_value=json.dumps({"streams": [stream]}),
         ):
             assert _video_details_from_ffprobe("x.mkv") == {"Transfer_characteristics": mediainfo_name}
@@ -864,7 +863,7 @@ class TestDetailsMediaInfoCantReadKeepsHdr:
     def test_an_av1_stream_gets_an_av1_profile_tag(self):
         stream = {"codec_name": "av1", "side_data_list": [{"dv_profile": 10, "dv_bl_signal_compatibility_id": 0}]}
         with patch(
-            "media_preview_generator.processing.generator._ffprobe_output",
+            "media_preview_generator.processing.media_details.ffprobe_output",
             return_value=json.dumps({"streams": [stream]}),
         ):
             assert _video_details_from_ffprobe("x.mkv") == {
@@ -885,21 +884,21 @@ class TestDetailsMediaInfoCantReadKeepsHdr:
     )
     def test_the_length_is_kept_in_milliseconds(self, stream, container, expected):
         answer = json.dumps({"streams": [stream], "format": container})
-        with patch("media_preview_generator.processing.generator._ffprobe_output", return_value=answer):
+        with patch("media_preview_generator.processing.media_details.ffprobe_output", return_value=answer):
             assert _video_details_from_ffprobe("x.mkv").get("Duration") == expected
 
     def test_a_real_file_keeps_its_length(self, hdr10_video_mediainfo_cant_read):
         """Without it the keyframe probe reads the whole file and a cut-short file isn't noticed."""
-        length_s = _video_duration_seconds(read_media_info(hdr10_video_mediainfo_cant_read))
+        length_s = video_duration_seconds(read_media_info(hdr10_video_mediainfo_cant_read))
 
         assert length_s == pytest.approx(4.0, abs=0.1)
 
     def test_the_profile_tag_reaches_the_video_track(self):
         stream = {"color_transfer": "bt709", "side_data_list": [{"dv_profile": 8, "dv_bl_signal_compatibility_id": 1}]}
         with (
-            patch("media_preview_generator.processing.generator.MediaInfo.parse", side_effect=ET.ParseError),
+            patch("pymediainfo.MediaInfo.parse", side_effect=ET.ParseError),
             patch(
-                "media_preview_generator.processing.generator._ffprobe_output",
+                "media_preview_generator.processing.media_details.ffprobe_output",
                 return_value=json.dumps({"streams": [stream]}),
             ),
         ):
@@ -911,7 +910,7 @@ class TestDetailsMediaInfoCantReadKeepsHdr:
         )
 
     def test_a_file_ffprobe_cant_read_is_one_track_with_no_details(self):
-        with patch("media_preview_generator.processing.generator._ffprobe_output", return_value=None):
+        with patch("media_preview_generator.processing.media_details.ffprobe_output", return_value=None):
             assert _video_details_from_ffprobe("x.mkv") == {}
 
 
@@ -1595,7 +1594,7 @@ class TestDV5NvidiaTonemapCuda:
             tonemap_videotoolbox=tonemap_videotoolbox,
             runs=runs,
             cancel_after_runs=1 if cancel_after_first_run else None,
-            patches={"_thumbnails_lost_their_colour": False, "display_turn": turn, **(generator_patches or {})},
+            patches={"thumbnails_lost_their_colour": False, "display_turn": turn, **(generator_patches or {})},
         )
         result = ran.result if isinstance(ran.result, Exception) else ran.result[0]
         calls = list(zip(ran.commands, ran.popen_kwargs, strict=True))
@@ -2017,7 +2016,7 @@ class TestDV5NvidiaTonemapCuda:
     @pytest.mark.parametrize(
         "generator_patches",
         [
-            {"_was_interrupted": True},
+            {"was_interrupted": True},
             {"video_has_no_decoder": True},
             {"video_input_unreadable": True},
         ],
@@ -2245,7 +2244,7 @@ class TestVerifyTmpFolderHealth:
         assert "not writable" in messages[0].lower()
 
     def test_warns_when_disk_space_low(self, tmp_path) -> None:
-        with patch("media_preview_generator.processing.generator.shutil.disk_usage") as mock_usage:
+        with patch("shutil.disk_usage") as mock_usage:
             mock_usage.return_value = MagicMock(free=0)
             ok, messages = verify_tmp_folder_health(str(tmp_path), min_free_mb=1)
         assert ok is True
@@ -2524,10 +2523,10 @@ class TestDisplayTurn:
     """``generator.display_turn``: one ffprobe of the first video stream's display matrix, None when it can't say."""
 
     def test_asks_ffprobe_for_the_first_pictures_display_matrix_only(self):
-        from media_preview_generator.processing.generator import display_turn
+        from media_preview_generator.processing.media_details import display_turn
 
         answer = _ffprobe_side_data(_matrix(0, -ONE, -ONE, 0))
-        with patch("media_preview_generator.processing.generator._ffprobe_output", return_value=answer) as ffprobe:
+        with patch("media_preview_generator.processing.media_details.ffprobe_output", return_value=answer) as ffprobe:
             assert display_turn("/m/v.mkv") == "transpose=clock_flip"
         assert ffprobe.call_args.args == (
             ["-select_streams", "V:0", "-show_entries", "stream_side_data=displaymatrix", "-of", "json"],
@@ -2540,9 +2539,9 @@ class TestDisplayTurn:
         ids=["no-answer", "not-json", "list", "no-video", "not-a-stream"],
     )
     def test_a_file_ffprobe_cant_read_is_taken_as_stored(self, answer):
-        from media_preview_generator.processing.generator import display_turn
+        from media_preview_generator.processing.media_details import display_turn
 
-        with patch("media_preview_generator.processing.generator._ffprobe_output", return_value=answer):
+        with patch("media_preview_generator.processing.media_details.ffprobe_output", return_value=answer):
             assert display_turn("/m/v.mkv") is None
 
     @needs_ffmpeg
@@ -2558,7 +2557,7 @@ class TestDisplayTurn:
         thumbnail, pixel for pixel and at its size, for MP4 and for Matroska (which MediaInfo reads no angle from)."""
         from PIL import Image, ImageChops
 
-        from media_preview_generator.processing.generator import display_turn
+        from media_preview_generator.processing.media_details import display_turn
 
         ffmpeg = shutil.which("ffmpeg")
         stored = tmp_path / "stored.mp4"
@@ -2833,11 +2832,11 @@ class TestFailureScope:
 
     def test_record_outside_scope_is_dropped(self, loguru_caplog):
         """Records written with no active scope are logged and discarded."""
-        before = {job: list(records) for job, records in generator._failures_by_job.items()}
+        before = {job: list(records) for job, records in failures_mod._failures_by_job.items()}
 
         record_failure("/tmp/stray.mkv", 1, "noise", worker_type="GPU")
 
-        assert generator._failures_by_job == before
+        assert failures_mod._failures_by_job == before
         assert any(r.levelname == "WARNING" and "/tmp/stray.mkv" in r.message for r in loguru_caplog.records)
 
     def test_scope_isolates_records_per_job(self):

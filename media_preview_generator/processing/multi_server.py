@@ -36,9 +36,7 @@ from ..output.plex_hash import SourceFileChangedError, SourceFingerprint, get_so
 from ..rating_key import bare_rating_key
 from ..servers.base import MediaServer, ServerType, chapter_thumbnails_on
 from ..servers.ownership import find_library_matches, only_in_photo_libraries
-from .generator import (
-    CancellationError,
-)
+from .ffmpeg_exits import CancellationError
 from .plex_refresh import wait_for_plex_refresh
 from .preview_publish import (
     is_bulk_scan,

@@ -14,7 +14,7 @@ from media_preview_generator.jobs.worker import (
     register_job_thread,
     unregister_job_thread,
 )
-from media_preview_generator.processing.generator import CancellationError, CodecNotSupportedError
+from media_preview_generator.processing.ffmpeg_exits import CancellationError, CodecNotSupportedError
 from media_preview_generator.processing.types import ProcessableItem
 
 

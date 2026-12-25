@@ -29,7 +29,7 @@ from ..jobs.group_runtime import admission_options, runtime_capacity, wait_for_c
 from ..jobs.orchestrator import build_multi_server_registry
 from ..jobs.parking import JobParked, park_if_unavailable
 from ..jobs.worker import JOB_LOG_SKIP, is_job_thread_for, job_thread, register_job_thread, unregister_job_thread
-from ..processing.generator import clear_failures, failure_scope
+from ..processing.failures import clear_failures, failure_scope
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
 from ..results_versions.registry import REDO_MARKER

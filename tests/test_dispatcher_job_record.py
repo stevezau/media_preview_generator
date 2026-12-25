@@ -14,7 +14,7 @@ from media_preview_generator.nodes.executor import (
     REQUEUE_NOT_VISIBLE,
     NodeRequeue,
 )
-from media_preview_generator.processing.generator import CodecNotSupportedError
+from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 from media_preview_generator.web.jobs import JobManager
 from tests.conftest import _pi
 from tests.helpers.pools import counted_pool

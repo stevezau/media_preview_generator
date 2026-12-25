@@ -16,7 +16,7 @@ from media_preview_generator.jobs.orchestrator import (
     run_processing,
 )
 from media_preview_generator.processing._shared import LibrariesNotListedError
-from media_preview_generator.processing.generator import ProcessingResult
+from media_preview_generator.processing.failures import ProcessingResult
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.web.settings_manager import get_settings_manager
@@ -992,7 +992,7 @@ class TestSummaryAndWarnings:
         from loguru import logger as loguru_logger
 
         from media_preview_generator.jobs.worker import JOB_LOG_SKIP
-        from media_preview_generator.processing import generator
+        from media_preview_generator.processing import failures
 
         failure = {"file": "/data/movies/a.mkv", "exit_code": 234, "reason": "no decoder", "worker_type": "GPU"}
         outcome = {r.value: 0 for r in ProcessingResult}
@@ -1005,8 +1005,8 @@ class TestSummaryAndWarnings:
                     return_value=iter(_processables([("k1", "M1", "movie")])),
                 ),
                 fake_dispatch() as MockPool,
-                patch(f"{MODULE}.log_failure_summary", generator.log_failure_summary),
-                patch.object(generator, "get_failures", return_value=[failure]),
+                patch(f"{MODULE}.log_failure_summary", failures.log_failure_summary),
+                patch.object(failures, "get_failures", return_value=[failure]),
             ):
                 MockPool.return_value.dispatch_items.return_value = _pool_result(failed=1, outcome=outcome)
                 run_processing(config=_make_config(tmp_path), selected_gpus=[])

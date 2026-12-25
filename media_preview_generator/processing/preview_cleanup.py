@@ -16,9 +16,7 @@ from ..output.base import OutputAdapter
 from ..servers.base import ServerConfig
 from ..servers.ownership import find_library_matches
 from ..utils import sanitize_path
-from .generator import (
-    first_in_job,
-)
+from .failures import first_in_job
 from .preview_sources import name_key
 
 if TYPE_CHECKING:

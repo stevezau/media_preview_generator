@@ -19,8 +19,8 @@ from pymediainfo import MediaInfo
 from media_preview_generator.markers.publishers.base import Capability
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.output.plex_hash import calculate_plex_hash, get_source_fingerprint
-from media_preview_generator.processing import chapters, multi_server, preview_publish
-from media_preview_generator.processing.generator import CancellationError
+from media_preview_generator.processing import chapters, ffmpeg_runner, multi_server, preview_publish
+from media_preview_generator.processing.ffmpeg_exits import CancellationError
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherStatus
 from media_preview_generator.servers.base import Library
@@ -328,6 +328,58 @@ def test_bulk_scan_takes_plex_hash_on_size_match_without_reading_the_file(
         assert prepared.target is None
 
 
+def test_timestamp_grab_ffmpeg_command(tmp_path, chapter_config, monkeypatch):
+    """A chapter grab caps threads on the CPU, seeks before the input and writes one frame of the first video stream."""
+    output = tmp_path / "frame.jpg"
+    chapter_config.ffmpeg_path = "/usr/bin/ffmpeg"
+    chapter_config.log_level = "INFO"
+    commands = []
+
+    def popen(args, **_kwargs):
+        commands.append(list(args))
+        write_chapter_image(output)
+        process = MagicMock(returncode=0, pid=4242)
+        process.poll.return_value = 0
+        return process
+
+    monkeypatch.setattr(ffmpeg_runner.subprocess, "Popen", popen)
+    monkeypatch.setattr(ffmpeg_runner, "dies_with_caller", lambda args: (args, None))
+    track = SimpleNamespace(hdr_format=None, transfer_characteristics=None, duration=60000)
+    chapters.extract_chapter_frame(
+        "movie.mkv", 1234, output, chapter_config, media_info=SimpleNamespace(video_tracks=[track])
+    )
+
+    assert commands == [
+        [
+            "/usr/bin/ffmpeg",
+            "-loglevel",
+            "info",
+            "-threads",
+            "2",
+            "-filter_threads",
+            "2",
+            "-ss",
+            "1.234",
+            "-i",
+            "movie.mkv",
+            "-an",
+            "-sn",
+            "-dn",
+            "-q:v",
+            "4",
+            "-vf",
+            "null,scale=w=1280:h=-2",
+            "-map",
+            "0:V:0",
+            "-frames:v",
+            "1",
+            "-threads:v",
+            "2",
+            str(output),
+        ]
+    ]
+
+
 @pytest.mark.parametrize("kind", ["sdr", "pq", "hlg"])
 def test_timestamp_runner_uses_correct_color_path_and_bounded_threads(tmp_path, chapter_config, monkeypatch, kind):
     track = SimpleNamespace(
@@ -342,8 +394,8 @@ def test_timestamp_runner_uses_correct_color_path_and_bounded_threads(tmp_path, 
         "movie.mkv", 1234, output, chapter_config, media_info=SimpleNamespace(video_tracks=[track])
     )
     kwargs = factory.call_args.kwargs
-    assert kwargs["chapter_start_ms"] == 1234
-    assert kwargs["chapter_output"] == str(output)
+    assert kwargs["frame_args"].start_ms == 1234
+    assert kwargs["frame_args"].output == str(output)
     assert kwargs["ffmpeg_threads_override"] == 2
     assert kwargs["gpu"] is None
     expected_scale = "scale=w=1280:h=-2"
@@ -545,7 +597,7 @@ def test_existing_bif_chapter_backfill_does_not_extract_or_pack_bif(
     generate = MagicMock(side_effect=AssertionError("BIF extraction must not run"))
     pack = MagicMock(side_effect=AssertionError("BIF packing must not run"))
     monkeypatch.setattr("media_preview_generator.processing.preview_publish.generate_images", generate)
-    monkeypatch.setattr("media_preview_generator.processing.generator.generate_bif", pack)
+    monkeypatch.setattr("media_preview_generator.processing.bif_writer.generate_bif", pack)
     progress = []
     previews = preview_publish.process_canonical_path_previews
 
@@ -737,7 +789,7 @@ def test_ffmpeg_failure_preserves_existing_bif_and_records_chapter_warning(
 
     assert result.status is MultiServerStatus.SKIPPED
     assert bif.read_bytes() == b"existing BIF"
-    assert [call.kwargs["chapter_start_ms"] for call in factory.call_args_list] == [0, 1000]
+    assert [call.kwargs["frame_args"].start_ms for call in factory.call_args_list] == [0, 1000]
     assert all(call.kwargs["base_scale"] == "scale=w=1280:h=-2" for call in factory.call_args_list)
     assert all(call.kwargs == {"use_skip": False} for call in runner.call_args_list)
     register.assert_not_called()

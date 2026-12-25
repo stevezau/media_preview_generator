@@ -40,13 +40,13 @@ from ...ffprobe import (
     video_packets,
 )
 from ...freeze import Freeze
-from ...processing.ffmpeg_runner import GPU_CANT_DECODE_VERDICT
-from ...processing.generator import (
+from ...processing.ffmpeg_exits import (
     DAMAGED_VIDEO_SUMMARY,
     FALLBACK_CODEC,
     FALLBACK_HWACCEL,
     FALLBACK_IO_ERROR,
     FALLBACK_SIGNAL,
+    GPU_CANT_DECODE_VERDICT,
     GPU_LACKS_FORMAT,
     GPU_LOST_COLORS,
     GPU_MISDECODES_GRAYSCALE,
@@ -55,12 +55,11 @@ from ...processing.generator import (
     gpu_lacks_the_format,
     hwaccel_in,
     input_video_stream,
-    is_greyscale_h264,
-    read_media_info,
     video_has_no_decoder,
     video_is_damaged,
 )
 from ...processing.hwaccel import hwaccel_decode_args
+from ...processing.media_details import is_greyscale_h264, read_media_info
 from ...utils import cause_chain, dies_with_caller, scratch_dir, setpriv_could_not_start
 from ..progress import StepProgress, WorkerProgress
 from .rule_j import FRAME_H, FRAME_W, Box, Row
@@ -160,7 +159,7 @@ class GpuDecodeError(FrameDecodeError):
     Attributes:
         stderr_tail: ffmpeg's last lines that say why (``STDERR_LINES`` of them), for the job log; empty when ffmpeg
             said nothing.
-        fallback_kind: Previews' name for the failure (``processing.generator.FALLBACK_*``: a codec the GPU can't
+        fallback_kind: Previews' name for the failure (``processing.ffmpeg_exits.FALLBACK_*``: a codec the GPU can't
             decode, a hardware accelerator error, an I/O error, a signal), or None when it names none. Only a hardware
             accelerator error or a signal says the GPU itself is in trouble.
     """

@@ -980,7 +980,7 @@ class TestRun:
         assert env.jm.clear_worker_statuses.called is (not others_running)
 
     def test_job_failure_bucket_is_cleared_when_the_job_ends(self, env):
-        from media_preview_generator.processing.generator import failure_scope, get_failures, record_failure
+        from media_preview_generator.processing.failures import failure_scope, get_failures, record_failure
 
         with failure_scope("j1"):
             record_failure("/m/a.mkv", 1, "left over from this job")

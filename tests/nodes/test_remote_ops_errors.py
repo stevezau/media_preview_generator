@@ -9,7 +9,7 @@ from media_preview_generator.markers.audio import end_picture, fingerprint
 from media_preview_generator.markers.credits import frames, textdet_helper
 from media_preview_generator.nodes import protocol, remote_ops
 from media_preview_generator.nodes.executor import NodeTaskCancelledError, NodeTaskError
-from media_preview_generator.processing.generator import CancellationError
+from media_preview_generator.processing.ffmpeg_exits import CancellationError
 from media_preview_generator.voice import analyze as voice
 
 

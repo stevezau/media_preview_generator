@@ -235,7 +235,7 @@ def inspect_seek_index(
     Returns:
         A proven structural defect, or None for a valid or unclassified index.
     """
-    from .generator import CancellationError
+    from .ffmpeg_exits import CancellationError
 
     if not same_source(get_source_fingerprint(path), expected_fingerprint):
         raise SourceFileChangedError("Source changed during seek-index inspection")

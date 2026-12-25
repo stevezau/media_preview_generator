@@ -456,7 +456,7 @@ def test_preview_continuation_uses_only_unfinished_descriptors_and_exact_account
     from media_preview_generator.jobs.dispatcher import reset_dispatcher
     from media_preview_generator.jobs.file_results import set_file_result_callback
     from media_preview_generator.jobs.orchestrator import run_processing
-    from media_preview_generator.processing.generator import ProcessingResult
+    from media_preview_generator.processing.failures import ProcessingResult
     from media_preview_generator.web import settings_manager
 
     # Real settings, registry construction, dispatcher, checker and file-result
@@ -572,7 +572,7 @@ def test_preview_continuation_preserves_follow_up_scope_with_two_owners(tmp_path
     from media_preview_generator.jobs.dispatcher import reset_dispatcher
     from media_preview_generator.loudness import job as loudness_job
     from media_preview_generator.markers import triggers
-    from media_preview_generator.processing.generator import ProcessingResult
+    from media_preview_generator.processing.failures import ProcessingResult
     from media_preview_generator.web import jobs, settings_manager
 
     settings = settings_manager.SettingsManager(tmp_path)

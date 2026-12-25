@@ -274,7 +274,7 @@ class TestTempFolder:
     def test_ffmpeg_refused_the_temp_folder_by_permission_holds_the_node_with_the_puid_advice(
         self, make_table, media, monkeypatch, code
     ):
-        from media_preview_generator.processing.generator import FOLDER_WRITE_TEXT, WorkingFolderError
+        from media_preview_generator.processing.ffmpeg_exits import FOLDER_WRITE_TEXT, WorkingFolderError
 
         def refused(*_args, **_kwargs):
             raise PermissionError(errno.EACCES, "Permission denied")
@@ -299,7 +299,7 @@ class TestTempFolder:
     def test_a_permission_error_in_a_temp_folder_the_node_can_write_is_the_files(self, make_table, media, code):
         """The node's user made the task's folder: a refusal there while the folder takes new files is a security
         policy on one file, or FFmpeg's catch-all error (-1) read as EPERM, not the node's PUID/PGID."""
-        from media_preview_generator.processing.generator import FOLDER_WRITE_TEXT, WorkingFolderError
+        from media_preview_generator.processing.ffmpeg_exits import FOLDER_WRITE_TEXT, WorkingFolderError
 
         def op(ctx, node_path, params):
             raise WorkingFolderError(code, FOLDER_WRITE_TEXT[code][0], os.path.join(ctx.temp_dir, "frames"))

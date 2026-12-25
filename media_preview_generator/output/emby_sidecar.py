@@ -84,7 +84,7 @@ class EmbyBifAdapter(OutputAdapter):
         if not output_paths:
             raise ValueError("EmbyBifAdapter.publish requires at least one output path")
 
-        from ..processing.generator import generate_bif
+        from ..processing.bif_writer import generate_bif
 
         sidecar = output_paths[0]
         # The media folder normally exists, so mkdir succeeds even on a

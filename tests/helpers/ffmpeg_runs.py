@@ -13,17 +13,12 @@ from unittest.mock import MagicMock, patch
 from loguru import logger
 
 from media_preview_generator.logging_config import _app_sink_filter
+from media_preview_generator.processing.failures import clear_failures, failure_scope, get_failures
+from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError, WorkingFolderError
 from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
-from media_preview_generator.processing.generator import (
-    PUBLISH_MIN_FRAME_RATIO,
-    CodecNotSupportedError,
-    WorkingFolderError,
-    clear_failures,
-    failure_scope,
-    generate_images,
-    get_failures,
-)
+from media_preview_generator.processing.generator import generate_images
 from media_preview_generator.processing.hwaccel import hwaccel_decode_args
+from media_preview_generator.processing.keyframes import PUBLISH_MIN_FRAME_RATIO
 
 INTERVAL_S = 10
 DURATION_S = 1000
@@ -221,10 +216,8 @@ def make_ffmpeg_run(mock_config, tmp_path):
         try:
             with (
                 failure_scope(job_id),
-                patch("media_preview_generator.processing.generator.MediaInfo") as mock_mediainfo,
-                patch(
-                    "media_preview_generator.processing.generator._probe_max_keyframe_gap", return_value=keyframe_gap
-                ),
+                patch("media_preview_generator.processing.media_details.MediaInfo") as mock_mediainfo,
+                patch("media_preview_generator.processing.generator.probe_max_keyframe_gap", return_value=keyframe_gap),
                 patch("media_preview_generator.processing.generator.display_turn", return_value=None),
                 patch(
                     "media_preview_generator.gpu.vulkan_probe.get_vulkan_device_info",

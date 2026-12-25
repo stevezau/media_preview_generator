@@ -25,9 +25,7 @@ from ..output.journal import (
 from ..servers.base import MediaServer, ServerConfig
 from ..servers.ownership import find_library_matches
 from ..utils import VIDEO_EXTENSIONS
-from .generator import (
-    clean_output_images,
-)
+from .ffmpeg_output import clean_output_images
 from .publish_results import MultiServerResult, MultiServerStatus
 
 if TYPE_CHECKING:

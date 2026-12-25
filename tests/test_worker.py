@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.jobs.worker import Worker, WorkerPool
-from media_preview_generator.processing.generator import CancellationError, CodecNotSupportedError
+from media_preview_generator.processing.ffmpeg_exits import CancellationError, CodecNotSupportedError
 from tests.conftest import _ms, _pi
 from tests.helpers.pools import counted_groups, counted_pool
 

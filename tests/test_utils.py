@@ -308,7 +308,7 @@ class TestNodeHints:
         from pathlib import Path
 
         from media_preview_generator import utils
-        from media_preview_generator.processing import generator
+        from media_preview_generator.processing import ffmpeg_exits
 
         templates = Path(utils.__file__).parent / "web" / "templates"
         menu = (templates / "_settings_nav.html").read_text()
@@ -323,7 +323,7 @@ class TestNodeHints:
         for text in (
             utils.gpu_settings_hint(),
             utils.gpu_details_hint(),
-            generator.gpu_fallback_advice(generator.FALLBACK_HWACCEL),
+            ffmpeg_exits.gpu_fallback_advice(ffmpeg_exits.FALLBACK_HWACCEL),
         ):
             found = re.search(r"Settings → ([^→]+) → ([^.,)]+)", text)
             assert found is not None, text

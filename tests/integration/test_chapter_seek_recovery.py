@@ -21,7 +21,7 @@ from media_preview_generator.bif_reader import read_bif_frame
 from media_preview_generator.config import resolve_ffmpeg_path
 from media_preview_generator.output.plex_hash import calculate_plex_hash, get_source_fingerprint
 from media_preview_generator.processing import chapters
-from media_preview_generator.processing.generator import generate_bif
+from media_preview_generator.processing.bif_writer import generate_bif
 from media_preview_generator.servers.plex_chapters import Chapter, ChapterTarget
 
 pytestmark = pytest.mark.integration

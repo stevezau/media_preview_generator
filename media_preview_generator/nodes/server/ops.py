@@ -151,16 +151,9 @@ class PreviewConfig:
 def preview_frames(ctx: TaskContext, node_path: str, params: dict) -> dict:
     """``generate_images`` into the task's temp dir; the JPEGs (sorted) become the task's artifact tar."""
     from ...config.validation import VALID_TONEMAP_ALGORITHMS
-    from ...processing.generator import (
-        FALLBACK_HWACCEL,
-        FALLBACK_SIGNAL,
-        CancellationError,
-        CodecNotSupportedError,
-        clear_failures,
-        failure_scope,
-        generate_images,
-        get_failures,
-    )
+    from ...processing.failures import clear_failures, failure_scope, get_failures
+    from ...processing.ffmpeg_exits import FALLBACK_HWACCEL, FALLBACK_SIGNAL, CancellationError, CodecNotSupportedError
+    from ...processing.generator import generate_images
 
     config = PreviewConfig(
         thumbnail_interval=int(params["frame_interval"]),
@@ -447,7 +440,7 @@ def credits_find(ctx: TaskContext, node_path: str, params: dict) -> dict:
         get_textdet_pool,
         set_cpu_limit_source,
     )
-    from ...processing.generator import FALLBACK_HWACCEL, FALLBACK_SIGNAL
+    from ...processing.ffmpeg_exits import FALLBACK_HWACCEL, FALLBACK_SIGNAL
 
     gpu, device = ctx.gpu or (None, None)
     set_cpu_limit_source(_cpu_credits_cap)

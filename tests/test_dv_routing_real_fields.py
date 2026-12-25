@@ -59,7 +59,7 @@ def _run(row: Row, temp_dir: str, mock_config: MagicMock, vulkan: VulkanProbeRes
         return []
 
     with (
-        patch("media_preview_generator.processing.generator.MediaInfo") as mi,
+        patch("media_preview_generator.processing.media_details.MediaInfo") as mi,
         patch("subprocess.Popen", return_value=proc) as popen,
         patch("subprocess.run", return_value=MagicMock(returncode=0)),
         patch("media_preview_generator.processing.generator.os.rename"),
@@ -68,9 +68,9 @@ def _run(row: Row, temp_dir: str, mock_config: MagicMock, vulkan: VulkanProbeRes
         patch("builtins.open", new_callable=mock_open),
         patch("time.sleep"),
         patch("media_preview_generator.processing.generator.glob.glob", side_effect=fake_glob),
-        patch("media_preview_generator.processing.generator._detect_codec_error", return_value=False),
+        patch("media_preview_generator.processing.ffmpeg_exits._detect_codec_error", return_value=False),
         # Keyframes every second: the keyframe-only fast path stays on unless the route forbids it.
-        patch("media_preview_generator.processing.generator._probe_max_keyframe_gap", return_value=1.0),
+        patch("media_preview_generator.processing.generator.probe_max_keyframe_gap", return_value=1.0),
         patch("media_preview_generator.gpu.vulkan_probe.get_vulkan_device_info", return_value=vulkan),
         patch.object(ffmpeg_runner, "create_ffmpeg_runner", wraps=ffmpeg_runner.create_ffmpeg_runner) as runner,
     ):

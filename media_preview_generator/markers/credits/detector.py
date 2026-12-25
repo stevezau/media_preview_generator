@@ -2343,7 +2343,7 @@ def detect_credits_text(
     """
     from ...nodes import remote_ops
     from ...nodes.executor import current_placement
-    from ...processing.generator import FALLBACK_CODEC, CodecNotSupportedError
+    from ...processing.ffmpeg_exits import FALLBACK_CODEC, CodecNotSupportedError
     from ..pipeline import DetectorAnswer, DetectorUnavailableError
 
     reason = _gives_up(rec, ctx)

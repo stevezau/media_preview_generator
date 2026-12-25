@@ -243,7 +243,7 @@ class TestFailedFilesAreListedOnceAtTheEnd:
         return [line for line in _jm().get_logs(job_id) if f"{self.REASON} | {EPISODE}" in line]
 
     def test_a_recently_added_scan(self, app):
-        from media_preview_generator.processing.generator import record_failure
+        from media_preview_generator.processing.failures import record_failure
 
         def scan(config, **kwargs):
             record_failure(EPISODE, 234, self.REASON, "GPU")
@@ -258,7 +258,7 @@ class TestFailedFilesAreListedOnceAtTheEnd:
 
     def test_a_full_scan_of_one_plex_server(self, app):
         """A full scan reaches the orchestrator's own list as well."""
-        from media_preview_generator.processing.generator import record_failure
+        from media_preview_generator.processing.failures import record_failure
         from media_preview_generator.web.routes.job_runner import start_job_async
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -286,7 +286,7 @@ class TestFailedFilesAreListedOnceAtTheEnd:
 class TestFilesAndRetries:
     def test_each_files_result_is_a_row_of_the_job(self, app):
         from media_preview_generator.jobs.file_results import notify_file_result
-        from media_preview_generator.processing.generator import ProcessingResult
+        from media_preview_generator.processing.failures import ProcessingResult
 
         def scan(config, **kwargs):
             notify_file_result(EPISODE, ProcessingResult.GENERATED, "", "[CPU 1]")
@@ -301,7 +301,7 @@ class TestFilesAndRetries:
     def test_a_file_a_server_hasnt_indexed_yet_gets_the_usual_retry(self, app, pin):
         from media_preview_generator.jobs import orchestrator
         from media_preview_generator.jobs.file_results import notify_file_result
-        from media_preview_generator.processing.generator import ProcessingResult
+        from media_preview_generator.processing.failures import ProcessingResult
 
         waiting = [{"server_id": "jf-1", "name": "Jellyfin", "status": "skipped_not_indexed"}]
         retried: list[dict] = []
@@ -349,7 +349,7 @@ class TestFilesAndRetries:
         a path, so the job keeps the file's item ids with the server it came from first, as a vendor webhook's."""
         from media_preview_generator.jobs import orchestrator
         from media_preview_generator.jobs.file_results import notify_file_result
-        from media_preview_generator.processing.generator import ProcessingResult
+        from media_preview_generator.processing.failures import ProcessingResult
         from media_preview_generator.processing.types import ProcessableItem
 
         def processor_for(_server_type):

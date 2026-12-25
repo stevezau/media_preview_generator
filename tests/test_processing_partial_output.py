@@ -39,17 +39,18 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.nodes.temp_problem import TempProblem
-from media_preview_generator.processing.ffmpeg_runner import STALL_WATCHDOG_LINE, create_ffmpeg_runner
-from media_preview_generator.processing.generator import (
+from media_preview_generator.processing.ffmpeg_exits import (
     FFMPEG_STALL_TIMEOUT_SEC,
+    STALL_WATCHDOG_LINE,
     CancellationError,
     FfmpegStartError,
     WorkingFolderError,
-    _was_interrupted,
     diagnose_ffmpeg_exit_code,
     folder_write_errno,
     gpu_fallback_announcement,
+    was_interrupted,
 )
+from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
 from tests.helpers.ffmpeg_runs import (
     AT_RATIO,
     BELOW_RATIO,
@@ -116,7 +117,7 @@ class TestInterruptedOrEndedOnTheFile:
         ids=["raw-sighup", "raw-sigint", "raw-sigkill", "raw-sigterm", "ffmpeg-255", "129", "130", "137", "143"],
     )
     def test_a_signal_from_outside_interrupts(self, rc):
-        assert _was_interrupted(rc, []) is True
+        assert was_interrupted(rc, []) is True
 
     @pytest.mark.parametrize(
         "sig", [signal.SIGSEGV, signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGILL], ids=lambda s: s.name
@@ -124,10 +125,10 @@ class TestInterruptedOrEndedOnTheFile:
     @pytest.mark.parametrize("form", ["raw", "shell"])
     def test_a_crash_ends_on_the_file(self, sig, form):
         rc = -sig if form == "raw" else 128 + sig
-        assert _was_interrupted(rc, []) is False
+        assert was_interrupted(rc, []) is False
 
     def test_the_stall_watchdog_interrupts(self):
-        assert _was_interrupted(STALL_KILLED, ["frame=10", STALL_WATCHDOG_LINE]) is True
+        assert was_interrupted(STALL_KILLED, ["frame=10", STALL_WATCHDOG_LINE]) is True
 
     @pytest.mark.parametrize(
         ("stderr", "interrupted"),
@@ -141,11 +142,11 @@ class TestInterruptedOrEndedOnTheFile:
         ids=["no-stderr", "plain-io", "plain-io-with-opencl-debug-chatter", "gpu-error", "opencl-error"],
     )
     def test_exit_251_interrupts_only_without_a_gpu_error(self, stderr, interrupted):
-        assert _was_interrupted(IO_ERROR, stderr) is interrupted
+        assert was_interrupted(IO_ERROR, stderr) is interrupted
 
     @pytest.mark.parametrize("rc", [0, SELF_EXIT, 234, 69])
     def test_an_exit_of_its_own_ends_on_the_file(self, rc):
-        assert _was_interrupted(rc, []) is False
+        assert was_interrupted(rc, []) is False
 
 
 # (id, rc, frames written, verdict on GPU, verdict on CPU[, stderr]). "publish-warn" = published with a WARNING line.

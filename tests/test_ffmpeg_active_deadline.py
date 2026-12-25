@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.processing import chapters, ffmpeg_runner, generator
+from media_preview_generator.processing import chapters, ffmpeg_exits, ffmpeg_output, ffmpeg_runner
 
 # What a capped run can keep: the tail, the verdict lines besides it, and each of the runner's four marker lines.
 _MOST_KEPT_LINES = ffmpeg_runner._CAPPED_KEPT_LINES + ffmpeg_runner._CAPPED_STICKY_LINES + 4
@@ -38,7 +38,7 @@ def managed_process(tmp_path, monkeypatch):
         finished_after=80,
         stderr=None,
         output=lambda: "[matroska,webm] Invalid data found when processing input\n",
-        save_log=generator.save_ffmpeg_failure_log,
+        save_log=ffmpeg_output.save_ffmpeg_failure_log,
     )
     process = MagicMock(pid=4242, returncode=None)
 
@@ -82,7 +82,7 @@ def managed_process(tmp_path, monkeypatch):
         "time",
         SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now, time_ns=lambda: 1, sleep=sleep),
     )
-    monkeypatch.setattr(generator, "save_ffmpeg_failure_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(ffmpeg_runner, "save_ffmpeg_failure_log", lambda *_args, **_kwargs: None)
     # The fake PID may belong to a real process on this machine.
     monkeypatch.setattr(ffmpeg_runner, "_bytes_read", lambda _pid: None)
     config = SimpleNamespace(
@@ -103,8 +103,7 @@ def managed_process(tmp_path, monkeypatch):
         base_scale="scale=w=1280:h=-2",
         fps_filter="null",
         hdr10_zscale_chain="",
-        chapter_start_ms=4000,
-        chapter_output=str(tmp_path / "frame.jpg"),
+        frame_args=chapters.ChapterFrameArgs(4000, str(tmp_path / "frame.jpg")),
         **_CHAPTER_LIMITS,
     )
     return clock, state, process, kwargs
@@ -118,7 +117,7 @@ def test_noisy_demuxer_is_killed_and_reaped_at_total_active_deadline(managed_pro
 
     assert code == -9
     assert ffmpeg_runner.ACTIVE_TIMEOUT_LINE in stderr
-    assert ffmpeg_runner.STALL_WATCHDOG_LINE not in stderr
+    assert ffmpeg_exits.STALL_WATCHDOG_LINE not in stderr
     assert any("Invalid data" in line for line in stderr)
     assert 2 <= state.killed_at < 3
     assert clock.now < 3
@@ -146,7 +145,7 @@ def test_cancellation_preempts_active_deadline_and_reaps_process(managed_process
     kwargs["cancel_check"] = lambda: state.polls >= 2
     run = ffmpeg_runner.create_ffmpeg_runner(**kwargs, active_timeout_s=2.0)
 
-    with pytest.raises(generator.CancellationError):
+    with pytest.raises(ffmpeg_exits.CancellationError):
         run(use_skip=False)
 
     process.terminate.assert_called_once_with()
@@ -191,7 +190,7 @@ def test_uninterruptible_process_returns_explicit_failure_and_defers_reaping(man
     run = ffmpeg_runner.create_ffmpeg_runner(**kwargs, active_timeout_s=2.0)
 
     if cancel:
-        with pytest.raises(generator.CancellationError):
+        with pytest.raises(ffmpeg_exits.CancellationError):
             run(use_skip=False)
         assert [call.kwargs for call in process.wait.call_args_list] == [{"timeout": 5}, {"timeout": 5}]
     else:
@@ -263,7 +262,7 @@ def test_controller_stop_saves_bounded_hevc_diagnostics_before_temporary_log_is_
     ]
     state.output = lambda: ("\n".join(signature) + "\n" if state.polls == 1 else "") + "noise\n" * 600
     save = MagicMock()
-    monkeypatch.setattr(generator, "save_ffmpeg_failure_log", save)
+    monkeypatch.setattr(ffmpeg_runner, "save_ffmpeg_failure_log", save)
     run = ffmpeg_runner.create_ffmpeg_runner(**kwargs, active_timeout_s=2.0)
 
     code, _elapsed, _speed, stderr = run(use_skip=False)
@@ -280,7 +279,7 @@ def test_pending_process_exit_still_saves_honest_bounded_failure_log(managed_pro
     process.kill.side_effect = lambda: None
     process.wait.side_effect = subprocess.TimeoutExpired("ffmpeg", 5)
     monkeypatch.setattr(ffmpeg_runner, "threading", SimpleNamespace(get_ident=lambda: 1, Thread=MagicMock()))
-    monkeypatch.setattr(generator, "save_ffmpeg_failure_log", state.save_log)
+    monkeypatch.setattr(ffmpeg_runner, "save_ffmpeg_failure_log", state.save_log)
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     run = ffmpeg_runner.create_ffmpeg_runner(**kwargs, active_timeout_s=2.0)
 
@@ -325,10 +324,11 @@ def test_chapter_seek_past_last_frame_is_not_reported_as_a_crash(
     managed_process, monkeypatch, loguru_caplog, chapter_start_ms, stderr, quiet
 ):
     _clock, state, process, kwargs = managed_process
-    kwargs["chapter_start_ms"] = chapter_start_ms
+    output = kwargs["frame_args"].output
+    kwargs["frame_args"] = None if chapter_start_ms is None else chapters.ChapterFrameArgs(chapter_start_ms, output)
     state.output = lambda: ""
     saved = []
-    monkeypatch.setattr(generator, "save_ffmpeg_failure_log", lambda *args, **_kw: saved.append(args))
+    monkeypatch.setattr(ffmpeg_runner, "save_ffmpeg_failure_log", lambda *args, **_kw: saved.append(args))
     first_poll = process.poll.side_effect
 
     def poll():
@@ -359,8 +359,8 @@ def test_chapter_seek_past_last_frame_is_not_reported_as_a_crash(
 def short_stall(managed_process, monkeypatch):
     """A preview run (no chapter limits) with a 5 s stall limit on the fake clock."""
     clock, state, process, kwargs = managed_process
-    monkeypatch.setattr(generator, "FFMPEG_STALL_TIMEOUT_SEC", 5)
-    kwargs.update(_PREVIEW_LIMITS, chapter_start_ms=None, chapter_output=None)
+    monkeypatch.setattr(ffmpeg_runner, "FFMPEG_STALL_TIMEOUT_SEC", 5)
+    kwargs.update(_PREVIEW_LIMITS, frame_args=None)
     state.finished_after = 100  # 25 s of polls: several stall limits
     return clock, state, process, kwargs
 
@@ -372,7 +372,7 @@ def test_status_lines_that_stand_still_are_no_progress(short_stall):
 
     code, _elapsed, _speed, stderr = ffmpeg_runner.create_ffmpeg_runner(**kwargs)(use_skip=False)
 
-    assert code == -9 and ffmpeg_runner.STALL_WATCHDOG_LINE in stderr
+    assert code == -9 and ffmpeg_exits.STALL_WATCHDOG_LINE in stderr
     assert 5 < clock.now < 7
     process.kill.assert_called_once_with()
 
@@ -427,7 +427,7 @@ def test_a_preview_run_never_waits_without_limit_for_a_process_that_cannot_exit(
     run = ffmpeg_runner.create_ffmpeg_runner(**kwargs)
 
     if cancel:
-        with pytest.raises(generator.CancellationError):
+        with pytest.raises(ffmpeg_exits.CancellationError):
             run(use_skip=False)
     else:
         code, _elapsed, _speed, stderr = run(use_skip=False)
@@ -439,7 +439,7 @@ def test_a_preview_run_never_waits_without_limit_for_a_process_that_cannot_exit(
 def test_a_gpu_that_cannot_decode_does_not_wait_without_limit_either(short_stall, monkeypatch):
     _clock, state, process, kwargs = short_stall
     kwargs.update(gpu="NVIDIA", gpu_device_path="cuda:0")
-    state.output = lambda: f"[av1 @ 0x1] {ffmpeg_runner.GPU_CANT_DECODE_VERDICT} AV1 decoding.\n"
+    state.output = lambda: f"[av1 @ 0x1] {ffmpeg_exits.GPU_CANT_DECODE_VERDICT} AV1 decoding.\n"
     process.kill.side_effect = None
     process.terminate.side_effect = None
     process.wait.side_effect = subprocess.TimeoutExpired("ffmpeg", 5)
@@ -448,7 +448,7 @@ def test_a_gpu_that_cannot_decode_does_not_wait_without_limit_either(short_stall
     code, _elapsed, _speed, stderr = ffmpeg_runner.create_ffmpeg_runner(**kwargs)(use_skip=False)
 
     assert code == -signal.SIGKILL
-    assert stderr[-1] == ffmpeg_runner.GPU_CANT_DECODE_LINE
+    assert stderr[-1] == ffmpeg_exits.GPU_CANT_DECODE_LINE
     assert ffmpeg_runner.PROCESS_EXIT_PENDING_LINE in stderr
     assert all(call.kwargs == {"timeout": 5} for call in process.wait.call_args_list)
 

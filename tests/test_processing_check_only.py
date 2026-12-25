@@ -311,7 +311,7 @@ class TestCancellationDuringGeneration:
     """
 
     def test_cancellation_reraises_not_swallowed_as_failed(self, mock_config, tmp_path):
-        from media_preview_generator.processing.generator import CancellationError
+        from media_preview_generator.processing.ffmpeg_exits import CancellationError
 
         registry = emby_registry(tmp_path)
         media_file = _seed_media(tmp_path)

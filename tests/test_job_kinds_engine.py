@@ -16,7 +16,7 @@ from media_preview_generator.jobs.file_results import set_file_result_callback
 from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.markers.credits.textdet_helper import CREDITS_ON_CPU_PREFIX
-from media_preview_generator.processing.generator import CancellationError, CodecNotSupportedError
+from media_preview_generator.processing.ffmpeg_exits import CancellationError, CodecNotSupportedError
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from tests.helpers.pools import counted_pool

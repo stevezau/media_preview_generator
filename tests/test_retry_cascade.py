@@ -7,7 +7,7 @@ classification is unit-testable without spinning up FFmpeg.
 
 import pytest
 
-from media_preview_generator.processing.generator import is_signal_killed
+from media_preview_generator.processing.ffmpeg_exits import is_signal_killed
 from media_preview_generator.processing.retry_cascade import (
     classify_cpu_fallback_reason,
     classify_dv_safe_retry_reason,

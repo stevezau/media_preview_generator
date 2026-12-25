@@ -152,7 +152,7 @@ class PlexRefreshQueue:
         Missing completion evidence fails closed when this publication requested
         Analyze. BIF-only callers never wait.
         """
-        from .generator import CancellationError
+        from .ffmpeg_exits import CancellationError
 
         key = (server_id, canonical_path)
         deadline = time.monotonic() + timeout

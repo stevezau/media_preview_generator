@@ -16,8 +16,8 @@ from media_preview_generator.markers.credits import detector, frames, textdet_he
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.protocol import OpError
 from media_preview_generator.nodes.server import ops
-from media_preview_generator.processing import generator
-from media_preview_generator.processing.generator import FALLBACK_CODEC, FALLBACK_HWACCEL, CodecNotSupportedError
+from media_preview_generator.processing import failures, ffmpeg_exits, generator
+from media_preview_generator.processing.ffmpeg_exits import FALLBACK_CODEC, FALLBACK_HWACCEL, CodecNotSupportedError
 from media_preview_generator.voice import analyze as voice_analyze
 
 from .executor_fakes import FakeTaskContext
@@ -64,7 +64,7 @@ class TestPreviewFrames:
                 with open(os.path.join(out, name), "wb") as fh:
                     fh.write(name.encode())
             progress(50.0, 6.0, 12.0, "2.0x", 3.0, 30, 10.0, 2.0, 100, "00:00:06.00", 1.0, media_file=video)
-            generator.record_failure(video, 1, "first try failed", "GPU")
+            failures.record_failure(video, 1, "first try failed", "GPU")
             return (True, 2, True, 1.5, "2.0x", "")
 
         monkeypatch.setattr(generator, "generate_images", fake)
@@ -93,10 +93,10 @@ class TestPreviewFrames:
         [
             (FALLBACK_CODEC, protocol.KIND_CODEC_NOT_SUPPORTED),
             (FALLBACK_HWACCEL, protocol.KIND_GPU_FAILED),
-            (generator.FALLBACK_SIGNAL, protocol.KIND_GPU_FAILED),
-            (generator.FALLBACK_STALL, protocol.KIND_CODEC_NOT_SUPPORTED),
-            (generator.FALLBACK_IO_ERROR, protocol.KIND_CODEC_NOT_SUPPORTED),
-            (generator.FALLBACK_STOPPED_PART_WAY, protocol.KIND_CODEC_NOT_SUPPORTED),
+            (ffmpeg_exits.FALLBACK_SIGNAL, protocol.KIND_GPU_FAILED),
+            (ffmpeg_exits.FALLBACK_STALL, protocol.KIND_CODEC_NOT_SUPPORTED),
+            (ffmpeg_exits.FALLBACK_IO_ERROR, protocol.KIND_CODEC_NOT_SUPPORTED),
+            (ffmpeg_exits.FALLBACK_STOPPED_PART_WAY, protocol.KIND_CODEC_NOT_SUPPORTED),
         ],
     )
     def test_a_gpu_hand_off_keeps_its_kind(self, ctx, monkeypatch, kind, expected):
@@ -119,7 +119,7 @@ class TestPreviewFrames:
 
     def test_cancellation_is_a_cancelled_task(self, ctx, monkeypatch):
         def fake(*args, **kwargs):
-            raise generator.CancellationError("Cancelled")
+            raise ffmpeg_exits.CancellationError("Cancelled")
 
         monkeypatch.setattr(generator, "generate_images", fake)
         with pytest.raises(OpError) as raised:
@@ -623,11 +623,11 @@ class TestCredits:
         ("fallback_kind", "kind"),
         [
             (FALLBACK_HWACCEL, protocol.KIND_GPU_FAILED),
-            (generator.FALLBACK_SIGNAL, protocol.KIND_GPU_FAILED),
+            (ffmpeg_exits.FALLBACK_SIGNAL, protocol.KIND_GPU_FAILED),
             # A codec the GPU can't decode (AV1 on a Pascal card), an I/O error or an unnamed failure is no reason to
             # test the GPU again: the file only needs the CPU, as preview.frames says for the same file.
             (FALLBACK_CODEC, protocol.KIND_FAILED),
-            (generator.FALLBACK_IO_ERROR, protocol.KIND_FAILED),
+            (ffmpeg_exits.FALLBACK_IO_ERROR, protocol.KIND_FAILED),
             (None, protocol.KIND_FAILED),
         ],
     )

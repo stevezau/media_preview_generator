@@ -17,7 +17,7 @@ from loguru import logger
 from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
 from ..markers.models import utcnow as _utcnow
 from ..processing._shared import LibrariesNotListedError
-from ..processing.generator import ProcessingResult, clear_failures, log_failure_summary
+from ..processing.failures import ProcessingResult, clear_failures, log_failure_summary
 from ..processing.retry_queue import CHAPTER_PUBLISHER_STATUSES, PENDING_PUBLISHER_STATUSES, publisher_needs_retry
 from ..scan_filters import ScanFilters
 from ..servers.ownership import find_owning_servers, webhook_path_candidates

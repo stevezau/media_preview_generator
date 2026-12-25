@@ -14,6 +14,11 @@ import pytest
 
 from media_preview_generator.bif_reader import read_bif_metadata
 from media_preview_generator.output.plex_hash import get_source_fingerprint
+from media_preview_generator.processing.ffmpeg_exits import (
+    CancellationError,
+    CodecNotSupportedError,
+    WorkingFolderError,
+)
 from media_preview_generator.processing.frame_cache import (
     _DEFAULT_MAX_DISK_MB,
     _DEFAULT_TTL_SECONDS,
@@ -22,7 +27,6 @@ from media_preview_generator.processing.frame_cache import (
     get_frame_cache,
     reset_frame_cache,
 )
-from media_preview_generator.processing.generator import CancellationError, CodecNotSupportedError, WorkingFolderError
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.processing.publish_results import MultiServerStatus
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only

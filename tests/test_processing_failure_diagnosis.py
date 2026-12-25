@@ -15,16 +15,16 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.ffmpeg_text import extract_ffmpeg_error_summary
-from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
-from media_preview_generator.processing.generator import (
+from media_preview_generator.processing.ffmpeg_exits import (
     NO_DECODER_SUMMARY,
     diagnose_ffmpeg_exit_code,
     gpu_hand_off,
-    save_ffmpeg_failure_log,
     video_has_no_decoder,
     video_input_unreadable,
     without_metadata_tags,
 )
+from media_preview_generator.processing.ffmpeg_output import save_ffmpeg_failure_log
+from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
 from tests.helpers.ffmpeg_runs import (
     BARE_SKIP_OPTION_UNUSED,
     HWACCEL_LINE,

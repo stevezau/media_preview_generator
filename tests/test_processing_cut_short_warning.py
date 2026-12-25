@@ -12,9 +12,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.ffprobe import ProbeError, ProbeStalledError, ProbeTimeoutError
-from media_preview_generator.processing.generator import (
+from media_preview_generator.processing.keyframes import (
     _probe_video_end_seconds,
-    _warn_if_frame_count_disagrees_with_duration,
+    warn_if_frame_count_disagrees_with_duration,
 )
 
 GENERATOR = "media_preview_generator.processing.generator"
@@ -28,8 +28,10 @@ def _media_info(duration_s: float) -> SimpleNamespace:
 
 
 def _warn(image_count: int, video_end_s: float | None, cut_short_callback=None) -> MagicMock:
-    with patch(f"{GENERATOR}._probe_video_end_seconds", return_value=video_end_s) as probe:
-        _warn_if_frame_count_disagrees_with_duration(
+    with patch(
+        "media_preview_generator.processing.keyframes._probe_video_end_seconds", return_value=video_end_s
+    ) as probe:
+        warn_if_frame_count_disagrees_with_duration(
             VIDEO,
             "/tmp/frames",
             image_count,
@@ -121,7 +123,7 @@ class TestProbeVideoEnd:
 
     @pytest.mark.parametrize(("stated_s", "from_s"), [(STATED_S, STATED_S - 10), (5.0, 0.0)], ids=["film", "short"])
     def test_reads_the_last_ten_seconds_of_the_stated_runtime(self, stated_s, from_s):
-        with patch(f"{GENERATOR}.last_video_time_s", return_value=632.131) as last_time:
+        with patch("media_preview_generator.processing.keyframes.last_video_time_s", return_value=632.131) as last_time:
             assert _probe_video_end_seconds(VIDEO, stated_s) == 632.131
 
         assert last_time.call_args.args == (VIDEO,)
@@ -129,10 +131,12 @@ class TestProbeVideoEnd:
         assert last_time.call_args.kwargs["timeout_s"] == 30
 
     def test_no_packets_is_no_answer(self):
-        with patch(f"{GENERATOR}.last_video_time_s", return_value=None):
+        with patch("media_preview_generator.processing.keyframes.last_video_time_s", return_value=None):
             assert _probe_video_end_seconds(VIDEO, STATED_S) is None
 
     @pytest.mark.parametrize("error", [ProbeError, ProbeTimeoutError, ProbeStalledError])
     def test_an_ffprobe_that_cant_say_is_no_answer(self, error):
-        with patch(f"{GENERATOR}.last_video_time_s", side_effect=error("ffprobe failed")):
+        with patch(
+            "media_preview_generator.processing.keyframes.last_video_time_s", side_effect=error("ffprobe failed")
+        ):
             assert _probe_video_end_seconds(VIDEO, STATED_S) is None

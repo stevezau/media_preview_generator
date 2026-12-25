@@ -7,15 +7,15 @@ import signal
 import pytest
 
 from media_preview_generator.processing.exit_signals import exit_signal
-from media_preview_generator.processing.generator import (
+from media_preview_generator.processing.ffmpeg_exits import (
     FALLBACK_SIGNAL,
     InputVideoStream,
-    _was_interrupted,
     crash_signal,
     diagnose_ffmpeg_exit_code,
     gpu_hand_off,
     input_video_stream,
     is_signal_killed,
+    was_interrupted,
 )
 
 COVER = "  Stream #0:0: Video: mjpeg (Baseline), yuvj420p(pc, bt470bg/unknown/unknown), 600x900, 90k tbr (attached pic)"
@@ -71,7 +71,7 @@ class TestExitSignal:
         assert exit_signal(rc) == sig
         assert diagnose_ffmpeg_exit_code(rc) == f"signal:{sig.name}"
         assert crash_signal(rc) == (sig if sig in CRASHES else None)
-        assert _was_interrupted(rc, []) is (sig in STOPS)
+        assert was_interrupted(rc, []) is (sig in STOPS)
 
     @pytest.mark.parametrize(
         "rc",

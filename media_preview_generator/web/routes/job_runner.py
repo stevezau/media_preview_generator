@@ -1093,12 +1093,8 @@ def start_job_async(job_id: str, config_overrides: dict | None = None):
             from ...jobs.file_results import set_file_result_callback
             from ...jobs.orchestrator import run_processing
             from ...jobs.worker import JOB_LOG_SKIP, is_job_thread_for, register_job_thread
-            from ...processing.generator import (
-                clear_failures,
-                failure_scope,
-                get_failures,
-                verify_tmp_folder_health,
-            )
+            from ...processing.failures import clear_failures, failure_scope, get_failures
+            from ...processing.ffmpeg_output import verify_tmp_folder_health
             from ..settings_manager import get_settings_manager
 
             # Register THIS job's main thread under THIS job's id so the

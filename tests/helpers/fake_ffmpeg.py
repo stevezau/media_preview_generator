@@ -9,6 +9,8 @@ from unittest.mock import MagicMock, mock_open, patch
 
 from media_preview_generator.processing.generator import generate_images
 
+GENERATOR = "media_preview_generator.processing.generator"
+
 
 def make_integration_config(tmp_path):
     """Minimal Config mock matching what generate_images reads."""
@@ -105,18 +107,19 @@ def run_with_fake_ffmpeg(
 
     ``video_format`` and ``container`` are what MediaInfo reports; the rest is as for :func:`_wire_integration_mocks`.
     """
-    generator = "media_preview_generator.processing.generator"
     with (
-        patch(f"{generator}.MediaInfo") as mock_mediainfo,
+        patch("media_preview_generator.processing.media_details.MediaInfo") as mock_mediainfo,
         patch("subprocess.Popen") as mock_popen,
-        patch(f"{generator}.subprocess.run") as mock_run,
-        patch(f"{generator}.os.rename"),
-        patch(f"{generator}.os.remove"),
+        patch("subprocess.run") as mock_run,
+        patch(f"{GENERATOR}.os.rename"),
+        patch(f"{GENERATOR}.os.remove"),
         patch("os.path.exists") as mock_exists,
         patch("builtins.open", new_callable=mock_open) as mock_file,
         patch("time.sleep"),
-        patch(f"{generator}.glob.glob") as mock_glob,
-        patch(f"{generator}._has_duplicate_thumbnails", return_value=has_duplicates) as mock_has_dupes,
+        patch(f"{GENERATOR}.glob.glob") as mock_glob,
+        patch(
+            "media_preview_generator.processing.generator.has_duplicate_thumbnails", return_value=has_duplicates
+        ) as mock_has_dupes,
     ):
         cfg = make_integration_config(tmp_path)
         cfg.thumbnail_interval = interval

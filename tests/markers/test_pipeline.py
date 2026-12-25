@@ -55,7 +55,7 @@ from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.markers.store import EvidenceRow
 from media_preview_generator.plex_db import database
 from media_preview_generator.plex_db import locks as locks_mod
-from media_preview_generator.processing.generator import CodecNotSupportedError
+from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 from media_preview_generator.servers.base import PHOTO_LIBRARY_KIND, Library, ServerType
 from tests.helpers.skips import posix_not_root
 from tests.markers import pipeline_helpers

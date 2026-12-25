@@ -48,7 +48,7 @@ from media_preview_generator.nodes.executor import (
     run_on_node,
 )
 from media_preview_generator.nodes.registry import set_registry
-from media_preview_generator.processing.generator import FALLBACK_HWACCEL, FALLBACK_STALL, CodecNotSupportedError
+from media_preview_generator.processing.ffmpeg_exits import FALLBACK_HWACCEL, FALLBACK_STALL, CodecNotSupportedError
 from tests.helpers.waiting import wait_for
 
 from .broken_answers import broken_answer_server

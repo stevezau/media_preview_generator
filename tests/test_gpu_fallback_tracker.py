@@ -22,7 +22,7 @@ from media_preview_generator.markers.credits.textdet_helper import (
     CREDITS_KEPT_ON_CPU_PREFIX,
     CREDITS_VULKAN_UNKNOWN,
 )
-from media_preview_generator.processing.generator import (
+from media_preview_generator.processing.ffmpeg_exits import (
     FALLBACK_IO_ERROR,
     FALLBACK_STALL,
     GPU_LACKS_FORMAT,

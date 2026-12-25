@@ -62,8 +62,8 @@ def sdr_config(mock_config):
     return mock_config
 
 
-@patch("media_preview_generator.processing.generator._probe_max_keyframe_gap", return_value=None)
-@patch("media_preview_generator.processing.generator.MediaInfo")
+@patch("media_preview_generator.processing.generator.probe_max_keyframe_gap", return_value=None)
+@patch("media_preview_generator.processing.media_details.MediaInfo")
 def test_generate_images_ignores_frames_left_by_a_previous_run(mock_mediainfo, _mock_probe, sdr_config, tmp_path):
     """A previous run at a *different* interval must not inflate this run's
     frame count.
@@ -87,8 +87,8 @@ def test_generate_images_ignores_frames_left_by_a_previous_run(mock_mediainfo, _
     assert len(list(tmp_path.glob("*.jpg"))) == fresh
 
 
-@patch("media_preview_generator.processing.generator._probe_max_keyframe_gap", return_value=None)
-@patch("media_preview_generator.processing.generator.MediaInfo")
+@patch("media_preview_generator.processing.generator.probe_max_keyframe_gap", return_value=None)
+@patch("media_preview_generator.processing.media_details.MediaInfo")
 def test_generate_images_drops_tail_frames_when_source_gets_shorter(mock_mediainfo, _mock_probe, sdr_config, tmp_path):
     """Same interval, but the source was replaced by a shorter cut.
 
@@ -112,9 +112,9 @@ def test_generate_images_drops_tail_frames_when_source_gets_shorter(mock_mediain
     assert image_count == fresh, "tail frames from the previous longer cut survived"
 
 
-@patch("media_preview_generator.processing.generator._probe_video_end_seconds", return_value=6900.4)
-@patch("media_preview_generator.processing.generator._probe_max_keyframe_gap", return_value=None)
-@patch("media_preview_generator.processing.generator.MediaInfo")
+@patch("media_preview_generator.processing.keyframes._probe_video_end_seconds", return_value=6900.4)
+@patch("media_preview_generator.processing.generator.probe_max_keyframe_gap", return_value=None)
+@patch("media_preview_generator.processing.media_details.MediaInfo")
 def test_generate_images_warns_when_thumbnails_do_not_span_the_movie(
     mock_mediainfo, _mock_probe, _mock_end_probe, sdr_config, tmp_path, loguru_caplog
 ):
@@ -145,8 +145,8 @@ def test_generate_images_warns_when_thumbnails_do_not_span_the_movie(
     )
 
 
-@patch("media_preview_generator.processing.generator._probe_max_keyframe_gap", return_value=None)
-@patch("media_preview_generator.processing.generator.MediaInfo")
+@patch("media_preview_generator.processing.generator.probe_max_keyframe_gap", return_value=None)
+@patch("media_preview_generator.processing.media_details.MediaInfo")
 def test_generate_images_stays_quiet_when_thumbnails_span_the_movie(
     mock_mediainfo, _mock_probe, sdr_config, tmp_path, loguru_caplog
 ):

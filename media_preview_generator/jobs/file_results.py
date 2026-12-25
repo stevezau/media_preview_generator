@@ -7,7 +7,7 @@ from typing import Any
 from loguru import logger
 
 from ..job_kinds import PARTLY_FAILED
-from ..processing.generator import ProcessingResult, failure_job_id
+from ..processing.failures import ProcessingResult, failure_job_id
 from ..shutdown import is_shutting_down
 
 # ---------------------------------------------------------------------------

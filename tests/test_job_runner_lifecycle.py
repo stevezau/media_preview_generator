@@ -245,7 +245,7 @@ class TestStartFailures:
 
     def test_an_unhealthy_temp_folder_fails_the_job_logs_why_and_leaves_no_folder(self, app, tmp_path):
         with patch(
-            "media_preview_generator.processing.generator.verify_tmp_folder_health",
+            "media_preview_generator.processing.ffmpeg_output.verify_tmp_folder_health",
             return_value=(False, ["disk full"]),
         ):
             job, configs = _start()
