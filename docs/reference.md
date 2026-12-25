@@ -305,7 +305,7 @@ Processing options → Frame cache across servers**.
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `enabled` | `true` | Turns cross-server frame reuse on or off. |
+| `enabled` | `true` | Turns cross-server frame reuse on or off. Off keeps frames for 10 minutes only, so retries and webhooks that arrive together still share one FFmpeg run. |
 | `ttl_minutes` | `60` | How long frames stay in the cache. Minimum 1. |
 | `max_cache_disk_mb` | `2048` | Disk cap for the cache in MB. Oldest entries go first. Minimum 64. |
 
