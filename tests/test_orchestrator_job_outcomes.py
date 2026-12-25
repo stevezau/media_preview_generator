@@ -6,6 +6,7 @@ nothing has to say so in ``warning``, or the job ends as a plain success.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -73,10 +74,10 @@ class TestARunThatCouldDoNothingSaysSo:
 
         dispatch.assert_not_called()
         listing.assert_not_called()
-        assert "No media servers are set up" in result["warning"]
+        assert "No media servers are set up" in result["error"]
         assert sum(result["outcome"].values()) == 0
 
-    def test_a_plex_listing_that_raises_is_a_warning(self):
+    def test_a_plex_listing_that_raises_fails_the_run(self):
         processor = MagicMock()
         processor.list_canonical_paths.side_effect = ConnectionError("refused")
         with patch("media_preview_generator.processing.get_processor_for", return_value=processor):
@@ -84,6 +85,7 @@ class TestARunThatCouldDoNothingSaysSo:
 
         assert result["warning"].startswith("Couldn't list items on 1 server(s)")
         assert "ConnectionError: refused" in result["warning"]
+        assert "ConnectionError: refused" in result["error"]
 
     def test_a_webhook_job_without_its_file_list_is_a_warning(self):
         result = _run(_config(webhook_source="sonarr"), [PLEX])
@@ -121,6 +123,32 @@ class TestARunThatCouldDoNothingSaysSo:
             orchestrator._run_full_scan_multi_server(_config(), selected_gpus=[], warnings_out=warnings)
 
         assert "Couldn't load the media servers" in warnings[0]
+
+    @pytest.mark.parametrize("recently_added", [False, True], ids=["full-scan", "recently-added"])
+    def test_a_run_with_no_server_to_scan_is_an_error(self, recently_added):
+        overrides = (
+            {"recently_added_since": datetime.now(UTC), "server_id_filter": "gone"}
+            if recently_added
+            else {"server_id_filter": "gone"}
+        )
+
+        result = _run(_config(**overrides), [PLEX])
+
+        assert result["error"] == "No enabled server matches this job's server choice. Nothing was processed."
+
+    def test_one_server_failing_to_list_stays_a_warning(self):
+        def _listing(*args, **kwargs):
+            item = ProcessableItem(canonical_path="/media/a.mkv", server_id="plex-a")
+            return [(MagicMock(), item)], [("Other", "ConnectionError: refused")]
+
+        with (
+            patch(f"{MODULE}._enumerate_items_for_servers", side_effect=_listing),
+            patch(f"{MODULE}._dispatch_processable_items", return_value={}),
+        ):
+            result = _run(_config(), [PLEX])
+
+        assert result["warning"].startswith("Couldn't list items on 1 server(s)")
+        assert "error" not in result
 
 
 def _dispatcher(failed_paths=()):

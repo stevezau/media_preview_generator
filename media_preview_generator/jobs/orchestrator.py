@@ -817,32 +817,43 @@ def _build_multi_server_registry() -> "ServerRegistry | None":
         return None
 
 
+def _cannot_run(message: str, warnings_out: list[str] | None, errors_out: list[str] | None) -> None:
+    """Record why a scan could not go ahead at all, so the job fails instead of ending as a success."""
+    logger.error(message)
+    for out in (warnings_out, errors_out):
+        if out is not None:
+            out.append(message)
+
+
 def _servers_in_scope(
-    config: "Config", server_id_filter: str | None, warnings_out: list[str] | None
+    config: "Config", server_id_filter: str | None, warnings_out: list[str] | None, errors_out: list[str] | None
 ) -> tuple["ServerRegistry", list["ServerConfig"]] | None:
     """The live registry and the enabled servers a scan covers (just the pinned one when the job has a pin).
 
     Args:
         config: The job's config.
         server_id_filter: The job's server pin, or None.
-        warnings_out: Gets the reason when nothing can be scanned, so the job doesn't end as a plain success.
+        warnings_out: Gets the reason when nothing can be scanned.
+        errors_out: Gets it too, which fails the job.
 
     Returns:
         ``(registry, servers)``, or None when there is nothing to scan.
     """
     registry = _build_multi_server_registry()
     if registry is None:
-        if warnings_out is not None:
-            warnings_out.append("Couldn't load the media servers, so nothing was processed. Check the Servers page.")
+        _cannot_run(
+            "Couldn't load the media servers, so nothing was processed. Check the Servers page.",
+            warnings_out,
+            errors_out,
+        )
         return None
     candidates = [
         cfg for cfg in registry.configs() if cfg.enabled and (not server_id_filter or cfg.id == server_id_filter)
     ]
     if not candidates:
-        message = "No enabled server matches this job's server choice. Nothing was processed."
-        logger.warning(message)
-        if warnings_out is not None:
-            warnings_out.append(message)
+        _cannot_run(
+            "No enabled server matches this job's server choice. Nothing was processed.", warnings_out, errors_out
+        )
         return None
     return registry, candidates
 
@@ -882,6 +893,7 @@ def _run_full_scan_multi_server(
     on_dispatch_start: Callable[[], None] | None = None,
     worker_pool_callback: Callable[[WorkerPool], None] | None = None,
     warnings_out: list[str] | None = None,
+    errors_out: list[str] | None = None,
     priority: int | None = None,
     tracker_wait: Callable[..., None] | None = None,
     on_item_complete: Callable[[str, str, bool], None] | None = None,
@@ -911,10 +923,13 @@ def _run_full_scan_multi_server(
     This out-parameter prevents the silent-green-badge case: a Jellyfin
     ``/Items`` timeout skips the library and the job would otherwise end
     as "completed successfully" with zero items processed.
+
+    ``errors_out`` gets the reason when the scan could not go ahead at all (no server to walk, or none of them
+    could be listed): the job then fails.
     """
     counts = {r.value: 0 for r in ProcessingResult}
 
-    scope = _servers_in_scope(config, server_id_filter, warnings_out)
+    scope = _servers_in_scope(config, server_id_filter, warnings_out, errors_out)
     if scope is None:
         return counts
     registry, candidates = scope
@@ -929,10 +944,11 @@ def _run_full_scan_multi_server(
             )
         candidates = [cfg for cfg in candidates if cfg.id in library_ids_by_server]
         if not candidates:
-            message = "None of the servers the scan picked libraries on is enabled. Nothing was processed."
-            logger.warning(message)
-            if warnings_out is not None:
-                warnings_out.append(message)
+            _cannot_run(
+                "None of the servers the scan picked libraries on is enabled. Nothing was processed.",
+                warnings_out,
+                errors_out,
+            )
             return counts
 
     filters = ScanFilters.from_config(config)
@@ -961,6 +977,11 @@ def _run_full_scan_multi_server(
 
     if not all_items and filters.active and not enumeration_errors:
         logger.info("No items matched the selected full-scan filters across {} server(s)", len(candidates))
+        return counts
+
+    if not all_items and enumeration_errors:
+        if errors_out is not None:
+            errors_out.append(_listing_warning(enumeration_errors, any_items=False))
         return counts
 
     if not all_items:
@@ -1019,6 +1040,7 @@ def _run_recently_added_multi_server(
     on_dispatch_start: Callable[[], None] | None = None,
     worker_pool_callback: Callable[[WorkerPool], None] | None = None,
     warnings_out: list[str] | None = None,
+    errors_out: list[str] | None = None,
     priority: int | None = None,
     tracker_wait: Callable[..., None] | None = None,
     on_item_complete: Callable[[str, str, bool], None] | None = None,
@@ -1037,13 +1059,13 @@ def _run_recently_added_multi_server(
     all); ``make_previews=False`` only lists the files and queues those follow-ups, with no preview dispatch.
 
     Returns the aggregated ProcessingResult counts. ``warnings_out``
-    mirrors :func:`_run_full_scan_multi_server` — without this plumbing
+    and ``errors_out`` mirror :func:`_run_full_scan_multi_server` — without this plumbing
     a Sonarr/Radarr-driven recently-added scan whose Jellyfin /Items
     times out would silently report "completed" with zero items.
     """
     counts = {r.value: 0 for r in ProcessingResult}
 
-    scope = _servers_in_scope(config, server_id_filter, warnings_out)
+    scope = _servers_in_scope(config, server_id_filter, warnings_out, errors_out)
     if scope is None:
         return counts
     registry, candidates = scope
@@ -1067,6 +1089,8 @@ def _run_recently_added_multi_server(
         warnings_out.append(f"Recently added scan: {warning}")
 
     if not all_items:
+        if enumeration_errors and errors_out is not None and not (cancel_check and cancel_check()):
+            errors_out.append(_listing_warning(enumeration_errors, any_items=False))
         logger.info(
             "Recently added scan checked {} server(s) but found no items in the lookback window ({}h).",
             len(candidates),
@@ -1971,7 +1995,7 @@ def run_processing(
         if not get_settings_manager().get("media_servers"):
             message = "No media servers are set up. Add one on the Servers page, then run the job again."
             logger.error(message)
-            return {"outcome": {r.value: 0 for r in ProcessingResult}, "warning": message}
+            return {"outcome": {r.value: 0 for r in ProcessingResult}, "error": message, "warning": message}
 
         if mode == "webhook_paths":
             registry = _build_multi_server_registry()
@@ -2019,6 +2043,7 @@ def run_processing(
             return {"webhook_resolution": resolution, "outcome": aggregate_outcome}
 
         scan_warnings: list[str] = []
+        scan_errors: list[str] = []
         if mode == "recently_added":
             outcome_counts = _run_recently_added_multi_server(
                 config,
@@ -2030,6 +2055,7 @@ def run_processing(
                     0.0, (_utcnow() - cast(datetime, config.recently_added_since)).total_seconds() / 3600
                 ),
                 warnings_out=scan_warnings,
+                errors_out=scan_errors,
                 follow_up_kinds=getattr(config, "recently_added_follow_up_kinds", None),
                 make_previews=getattr(config, "recently_added_make_previews", True),
                 **hooks,
@@ -2043,6 +2069,7 @@ def run_processing(
                 library_ids=list(getattr(config, "plex_library_ids", None) or []) or None,
                 library_ids_by_server=getattr(config, "library_ids_by_server", None),
                 warnings_out=scan_warnings,
+                errors_out=scan_errors,
                 **hooks,
             )
         _log_run_summary(
@@ -2056,6 +2083,8 @@ def run_processing(
             # The job runner passes this to ``complete_job(warning=...)``, so a server that couldn't be listed turns
             # the job amber instead of looking successful.
             result["warning"] = " | ".join(scan_warnings)
+        if scan_errors:
+            result["error"] = " | ".join(scan_errors)
         return result
 
     except JobParked:
