@@ -1,8 +1,9 @@
 """Season intro matcher v3: a vectorised port of tests/helpers/season_matcher_reference.py.
 
 For every pair of episodes: the 40 best alignment shifts (inverted index, values within ±2), runs of points whose
-fingerprints differ in ≤ 6 bits with gaps ≤ 3.5 s, at least 8 s long, all non-overlapping runs kept (runs over 120 s are
-dropped per episode). Per episode: cluster its runs within ±4 s, rank by (≥ 15 s, supporting episodes, length), and
+fingerprints differ in ≤ 6 bits with gaps ≤ 3.5 s, at least 8 s long, all non-overlapping runs kept (runs over
+``MAX_INTRO_S`` are dropped per episode).
+Per episode: cluster its runs within ±4 s, rank by (≥ 15 s, supporting episodes, length), and
 require support from half of the other episodes (at least one). Orders that break ties are the reference's; the tests
 compare the two run for run.
 """
@@ -14,6 +15,7 @@ from typing import NamedTuple, cast
 
 import numpy as np
 
+from ..decide import MAX_INTRO_MS
 from . import POINT_S
 
 # Which fingerprint points are alike, what a run and a cluster are, and which cluster wins. Measured together on 118
@@ -22,7 +24,10 @@ from . import POINT_S
 MAX_BIT_DIFF = 6
 MAX_GAP_S = 3.5
 MIN_RUN_S = 8.0
-MAX_INTRO_S = 120.0
+# The longest intro anywhere in the app. It was 120 s, the reference port's, which left out real titles that run longer
+# (Peacemaker's 121 s, 24 Hours in A&E's two-minute opening): at the longer limit 25 of 5,789 episodes gained an intro,
+# 12 got another and none lost one.
+MAX_INTRO_S = MAX_INTRO_MS / 1000
 PREFERRED_MIN_S = 15.0
 CLUSTER_TOLERANCE_S = 4.0
 QUORUM = 0.5
@@ -160,7 +165,7 @@ def file_hits(target: str, files: Sequence[str], runs_between: Callable[[str, st
         runs_between: Runs for ``(earlier, later)``; asked only in that order.
 
     Returns:
-        Each run on the target's side with its partner and the partner's start, runs over 120 s left out.
+        Each run on the target's side with its partner and the partner's start, runs over ``MAX_INTRO_S`` left out.
     """
     k = list(files).index(target)
     hits: list[Hit] = []

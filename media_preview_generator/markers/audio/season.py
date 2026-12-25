@@ -376,9 +376,9 @@ MAX_INLINE_PAIR_MATCHES = 2_000_000
 MAX_INLINE_NEW_PAIRS = MAX_GROUP_EPISODES
 # The matcher indexes values within ±2 of each other (matcher.VALUE_SHIFTS).
 _VALUE_SPREAD = max(VALUE_SHIFTS)
-# holds_no_intro's bounds: a run of 969 points lasts more than 120 s, and a run that starts and ends within a gap's
-# reach of an overlap's edges is at least the overlap minus 55 points long, so an overlap of 1024 points only holds
-# longer ones.
+# holds_no_intro's bounds: a run of ``_TOO_LONG_RUN_PTS`` points lasts longer than any intro, and a run that starts and
+# ends within a gap's reach of an overlap's edges is at least the overlap minus 55 points long, so an overlap of
+# ``_TOO_LONG_OVERLAP_PTS`` points only holds longer ones.
 _TOO_LONG_RUN_PTS = math.floor(MAX_INTRO_S / POINT_S) + 1
 _TOO_LONG_OVERLAP_PTS = _TOO_LONG_RUN_PTS + 2 * (GAP_PTS - 1) + 1
 # An episode's new season audio answer that moved less than this at both ends keeps the times stored with its last
@@ -793,7 +793,8 @@ def _longest_stretch(outside: np.ndarray, width: int) -> int:
 
 
 def holds_no_intro(a: np.ndarray, b: np.ndarray) -> bool:
-    """Whether the v3 matcher provably finds no run of 120 s or less between two openings (a pair it can skip).
+    """Whether the v3 matcher provably finds no run of ``MAX_INTRO_S`` or less between two openings (a pair it can
+    skip).
 
     True for two openings of one constant value with at most short interruptions (a silent or muted file): matching
     them costs up to 1.2 s and can only find runs longer than any intro, which ``file_hits`` drops.
@@ -802,10 +803,10 @@ def holds_no_intro(a: np.ndarray, b: np.ndarray) -> bool:
     points any 28 consecutive points of ``a`` hold plus the same for ``b``, and m the shorter length. With w <= 27,
     every 28 aligned positions hold one where both are v (an exact match), so at any shift the matches have no gap of
     28 points, where the matcher breaks a run, and form one run from within the first 28 to within the last 28 aligned
-    positions: at least the overlap minus 55 points. The 40 shifts closest to full overlap each overlap by at least
-    m - 39 points and so count at least m - 39 - K value matches, while a shift overlapping by 1023 points or fewer
-    counts at most 1023. With K <= m - 1063 the matcher's 40 best shifts all overlap by at least 1024 points, so every
-    run it finds is at least 969 points (just over 120 s) long.
+    positions: at least the overlap minus 55 points. Write T for ``_TOO_LONG_OVERLAP_PTS``. The 40 shifts closest to
+    full overlap each overlap by at least m - 39 points and so count at least m - 39 - K value matches, while a shift
+    overlapping by T - 1 points or fewer counts at most T - 1. With K <= m - 39 - T the matcher's 40 best shifts all
+    overlap by at least T points, so every run it finds is at least ``_TOO_LONG_RUN_PTS`` points long.
 
     Args:
         a: The first episode's points.

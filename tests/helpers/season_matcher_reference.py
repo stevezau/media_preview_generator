@@ -54,7 +54,7 @@ def runs(a, b, min_pts):
     return keep
 
 
-def analyse_points(fps, files, max_len=120):
+def analyse_points(fps, files, max_len=300):
     hits = {f: [] for f in files}
     min_pts = int(MIN_S / POINT_S)
     for i, fa in enumerate(files):
