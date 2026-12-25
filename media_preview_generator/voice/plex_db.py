@@ -84,6 +84,37 @@ class LocalVoiceDb(LocalPlexDb):
         if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
             raise PublishError(self.WAL_REFUSAL, state=Capability.NEEDS_LOCAL_DB)
 
+    def read_parts(self, plex_paths: list[str], *, deadline: float) -> tuple[list[VoicePart], bool]:
+        """``plex_db.read_parts`` on this database."""
+        return read_parts(self, plex_paths, deadline=deadline)
+
+    def blob_part_ids(self, *, deadline: float) -> frozenset[int]:
+        """``plex_db.blob_part_ids`` on this database."""
+        return blob_part_ids(self, deadline=deadline)
+
+    def write_part(
+        self,
+        part_id: int,
+        blob: bytes,
+        *,
+        deadline: float,
+        expected: VoicePart,
+        source: SourceFingerprint | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+        replace_own: str | None = None,
+    ) -> bool:
+        """``plex_db.write_part`` on this database."""
+        return write_part(
+            self,
+            part_id,
+            blob,
+            deadline=deadline,
+            expected=expected,
+            source=source,
+            cancel_check=cancel_check,
+            replace_own=replace_own,
+        )
+
     def _prove_identity(self) -> None:
         """Prove the files are the connected Plex's before a write (a guarded database overrides this)."""
 

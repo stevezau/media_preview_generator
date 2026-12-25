@@ -19,7 +19,7 @@ from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.results_versions import registry
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
-from media_preview_generator.voice import analyze, guard, job, plex_db, written
+from media_preview_generator.voice import analyze, job, plex_db, written
 from media_preview_generator.voice import blob as voice_blob
 from media_preview_generator.voice.plex_db import MARK_FIELD
 from tests.voice.conftest import SECONDS, execute, make_blob, query
@@ -161,8 +161,8 @@ def test_check_one_blob_query_for_many_files(env, monkeypatch):
     _mark(env.plex, {MARK_FIELD: "2"})
     _add_blob(env.plex)
     queries = []
-    real = guard.blob_part_ids
-    monkeypatch.setattr(guard, "blob_part_ids", lambda db, **kw: queries.append(1) or real(db, **kw))
+    real = plex_db.blob_part_ids
+    monkeypatch.setattr(plex_db, "blob_part_ids", lambda db, **kw: queries.append(1) or real(db, **kw))
     assert [env.check().outcome_key for _ in range(5)] == [job.UP_TO_DATE] * 5
     assert len(queries) == 1
     # A minute later the list is read again, so a blob another job wrote shows.
@@ -440,7 +440,7 @@ def test_busy_db_waiting(env, monkeypatch):
     def busy(*args, **kwargs):
         raise DatabaseBusyError("Plex's database is busy", state=Capability.UNREACHABLE)
 
-    monkeypatch.setattr(guard, "write_part", busy)
+    monkeypatch.setattr(plex_db, "write_part", busy)
     assert env.process().outcome_key == job.WAITING
 
 
