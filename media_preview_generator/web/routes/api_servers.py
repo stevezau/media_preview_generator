@@ -31,7 +31,7 @@ from ...servers import (
     server_config_from_dict,
     server_config_to_dict,
 )
-from ...utils import redact_secrets
+from ...utils import parse_bool, redact_secrets
 from ..auth import setup_or_auth_required
 from ..settings_manager import get_settings_manager, saved_server
 from . import api
@@ -551,7 +551,7 @@ def _connection_flags(data: dict, base: dict) -> tuple[bool, bool, int]:
     for key in ("enabled", "verify_ssl"):
         if key in data and not isinstance(data[key], bool):
             raise _InvalidPayload(f"{key} must be true or false")
-        flags[key] = bool(data.get(key, base.get(key, True)))
+        flags[key] = parse_bool(data.get(key, base.get(key, True)), True)
 
     posted = data.get("timeout")
     if posted == "":

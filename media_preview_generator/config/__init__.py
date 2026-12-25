@@ -12,7 +12,7 @@ from typing import Any
 
 from loguru import logger
 
-from ..utils import is_docker_environment
+from ..utils import is_docker_environment, parse_bool
 from .limits import VALID_LOG_LEVELS
 from .paths import (  # noqa: F401
     detect_unhealthy_media_mounts,
@@ -399,7 +399,7 @@ def derive_legacy_plex_view(media_servers: list, server_id: str | None = None) -
     if token:
         view["plex_token"] = token
     if "verify_ssl" in plex_entry:
-        view["plex_verify_ssl"] = bool(plex_entry["verify_ssl"])
+        view["plex_verify_ssl"] = parse_bool(plex_entry["verify_ssl"], True)
     if "timeout" in plex_entry:
         try:
             view["plex_timeout"] = int(plex_entry["timeout"])

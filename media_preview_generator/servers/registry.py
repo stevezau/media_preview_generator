@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from ..utils import parse_bool
 from .base import Library, MediaServer, ServerConfig, ServerType
 from .ownership import OwnershipMatch, find_owning_servers
 
@@ -101,7 +102,7 @@ def server_config_from_dict(data: dict[str, Any]) -> ServerConfig:
         enabled=bool(data.get("enabled", True)),
         url=str(data.get("url") or ""),
         auth=auth,
-        verify_ssl=bool(data.get("verify_ssl", True)),
+        verify_ssl=parse_bool(data.get("verify_ssl", True), True),
         timeout=timeout,
         libraries=libs,
         path_mappings=list(data.get("path_mappings") or []),

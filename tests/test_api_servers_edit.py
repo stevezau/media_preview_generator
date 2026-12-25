@@ -221,6 +221,14 @@ class TestSaveValues:
         assert response.status_code == 400
         assert (_saved()["enabled"], _saved()["verify_ssl"], _saved()["timeout"]) == (True, True, 30)
 
+    def test_a_certificate_check_saved_as_text_stays_off_through_an_edit(self, client, auth_headers):
+        _seed(_entry("emby", verify_ssl="false"))
+
+        response = client.put("/api/servers/s1", headers=auth_headers, json={"name": "New"})
+
+        assert response.status_code == 200, response.get_json()
+        assert _saved()["verify_ssl"] is False
+
     def test_fix_all_refuses_install_plugin_text(self, client, auth_headers, probe):
         _seed(_entry("jellyfin"))
 

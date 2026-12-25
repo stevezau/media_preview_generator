@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from media_preview_generator.config import derive_legacy_plex_view
 from media_preview_generator.servers import (
     Library,
     PlexServer,
@@ -366,3 +367,14 @@ class TestFindOwningServers:
 
         no_match = registry.find_owning_servers("/elsewhere/Foo.mkv")
         assert no_match == []
+
+
+@pytest.mark.parametrize(("stored", "expected"), [("false", False), ("true", True), (False, False), ("ture", True)])
+def test_a_certificate_check_saved_as_text_is_read_as_written(stored, expected):
+    """``bool("false")`` is True: a hand-edited file or an old scripted save must not switch the check back on."""
+    entry = {"id": "p1", "type": "plex", "url": "https://plex:32400", "auth": {"token": "t"}, "verify_ssl": stored}
+
+    (server,) = ServerRegistry.from_settings([entry]).configs()
+
+    assert server.verify_ssl is expected
+    assert derive_legacy_plex_view([entry])["plex_verify_ssl"] is expected
