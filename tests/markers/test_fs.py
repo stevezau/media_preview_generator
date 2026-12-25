@@ -286,7 +286,7 @@ class TestGoneFromDisk:
     @pytest.mark.parametrize(("trust", "gone"), [(False, True), (True, False)], ids=["folder-rule", "trusted-roots"])
     def test_a_dangling_symlink_is_gone_only_to_the_folder_rule(self, disks, tmp_path, trust, gone):
         # A library of symlinks into a remote mount (rclone, zurg) that dropped: the links stay, dangling. Marking a
-        # file missing (trusted roots) takes the link for the file; a Plex version or a cached fingerprint behind it
+        # file missing (``missing.py``: trusted roots, ``follow_links`` left out) takes the link for the file; a Plex version or a cached fingerprint behind it
         # can't be read, so the folder rule counts it gone.
         os.symlink(tmp_path / "rclone" / "ep.mkv", disks[0])
         roots = {disks[0]: (self._root(disks[0]),)}
@@ -306,10 +306,12 @@ class TestGoneFromDiskTrustingTheRoot:
         path = str(root / "Show" / "Season 01" / "ep.mkv")  # the whole series is deleted
         return root, path
 
+    @pytest.mark.parametrize("follow_links", [None, True], ids=["forgetting", "plex-version"])
     @pytest.mark.parametrize(("trust", "gone"), [(True, True), (False, False)], ids=["trusted", "folder-rule"])
-    def test_a_series_deleted_whole_is_gone_only_when_the_root_is_trusted(self, library, trust, gone):
+    def test_a_series_deleted_whole_is_gone_only_when_the_root_is_trusted(self, library, trust, gone, follow_links):
         root, path = library
-        assert gone_from_disk([path], roots={path: (str(root),)}, trust_roots=trust) is gone
+        roots = {path: (str(root),)}
+        assert gone_from_disk([path], roots=roots, trust_roots=trust, follow_links=follow_links) is gone
 
     def test_an_empty_root_is_never_trusted(self, library):
         root, path = library
@@ -317,14 +319,17 @@ class TestGoneFromDiskTrustingTheRoot:
         root.mkdir()  # an unmounted share's mount point
         assert gone_from_disk([path], roots={path: (str(root),)}, trust_roots=True) is False
 
-    def test_an_empty_mount_inside_the_root_is_not_gone(self, library):
+    @pytest.mark.parametrize("follow_links", [None, True], ids=["forgetting", "plex-version"])
+    def test_an_empty_mount_inside_the_root_is_not_gone(self, library, follow_links):
         root, path = library
         (root / "Show").mkdir()  # the series was its own mount, now unmounted
-        assert gone_from_disk([path], roots={path: (str(root),)}, trust_roots=True) is False
+        roots = {path: (str(root),)}
+        assert gone_from_disk([path], roots=roots, trust_roots=True, follow_links=follow_links) is False
 
-    def test_without_roots_the_folder_still_decides(self, library):
+    @pytest.mark.parametrize("follow_links", [None, True], ids=["forgetting", "plex-version"])
+    def test_without_roots_the_folder_still_decides(self, library, follow_links):
         _root, path = library
-        assert gone_from_disk([path], trust_roots=True) is False
+        assert gone_from_disk([path], trust_roots=True, follow_links=follow_links) is False
 
     def test_a_symlinked_series_folder_whose_target_dropped_is_not_gone(self, library, tmp_path):
         root, path = library
@@ -406,17 +411,6 @@ class TestGoneFromDiskAsAPlexVersion:
             mapping_root.mkdir()
         assert self._gone(path, mapping_root, library) is False
 
-    def test_a_series_deleted_whole_is_gone(self, disk):
-        library, path = disk
-        shutil.rmtree(library / "Show")
-        assert self._gone(path, library) is True
-
-    def test_an_empty_mount_point_where_the_series_was_is_not_gone(self, disk):
-        library, path = disk
-        shutil.rmtree(library / "Show")
-        (library / "Show").mkdir()  # the series was its own mount, now unmounted
-        assert self._gone(path, library) is False
-
     def test_the_file_on_another_disk_is_not_gone(self, disk, tmp_path):
         library, path = disk
         other = tmp_path / "disk_b" / "tv" / "Show" / "Season 05" / "ep.mkv"
@@ -424,10 +418,6 @@ class TestGoneFromDiskAsAPlexVersion:
         other.write_bytes(b"x")
         roots = {str(path): (str(library),), str(other): (str(tmp_path / "disk_b" / "tv"),)}
         assert gone_from_disk(list(roots), roots=roots, trust_roots=True, follow_links=True) is False
-
-    def test_without_roots_a_missing_folder_is_still_not_gone(self, disk):
-        _library, path = disk
-        assert gone_from_disk([str(path)], trust_roots=True, follow_links=True) is False
 
     @pytest.mark.parametrize("roots", [("/",), ("//",)], ids=["slash", "slashes"])
     def test_a_root_of_slash_is_never_trusted(self, disk, roots):
@@ -444,13 +434,6 @@ class TestGoneFromDiskAsAPlexVersion:
         shutil.rmtree(library)
         library.mkdir()  # the library's disk dropped
         assert self._gone(path, "/", library) is False
-
-    def test_marking_files_missing_still_takes_a_dangling_link_for_the_file(self, disk, tmp_path):
-        # ``follow_links`` left out: ``trust_roots`` alone keeps its rule (``missing.py``).
-        library, path = disk
-        path.parent.mkdir()
-        os.symlink(tmp_path / "rclone" / "ep.mkv", path)
-        assert gone_from_disk([str(path)], roots={str(path): (str(library),)}, trust_roots=True) is False
 
 
 def test_disk_identity_is_the_size_and_mtime_and_none_for_a_file_that_cannot_be_read(tmp_path):
