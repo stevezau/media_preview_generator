@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import urllib.parse
@@ -50,6 +51,44 @@ _full_refresh_sent_at: dict[str, float] = {}
 _monotonic = time.monotonic
 # Jellyfin re-reads the file (ffprobe, metadata providers) inside this call before answering.
 _REFRESH_IF_CHANGED_TIMEOUT_S = 120
+_PING_TIMEOUT_S = 10
+# An unanswered ping is kept only as long as a ping can take: a hung server then holds a job up at most half the time,
+# and one that comes back is seen within seconds.
+_PING_UNANSWERED_TTL_S = 10.0
+_SCAN_EXTRACTION_FLAG = "ExtractTrickplayImagesDuringLibraryScan"
+
+
+def _safe_trickplay_root(reported: str) -> str | None:
+    """The plugin's trickplay folder as a path inside Jellyfin's config folder.
+
+    Args:
+        reported: The folder as the plugin sent it; a Windows Jellyfin writes it with backslashes.
+
+    Returns:
+        The folder with forward slashes, or None when it is empty, absolute, has a drive letter or leaves the folder
+        with "..": tiles are written under it.
+    """
+    root = reported.strip().replace("\\", "/").rstrip("/")
+    if not root or root.startswith("/") or re.match(r"[A-Za-z]:", root) or ".." in root.split("/"):
+        return None
+    return root
+
+
+def _plugin_error(response: requests.Response) -> str | None:
+    """The error text the Bridge plugin put in an answer; None when the body isn't the plugin's.
+
+    Its own 404 carries ``{"error": ...}``; a bare 404 means the route doesn't exist (no plugin, or an older one).
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return str(body["error"]) if isinstance(body, dict) and "error" in body else None
+
+
+def _record_step(result: dict[str, Any], step: str, ok: bool, detail: str = "") -> None:
+    """Add one row to the step list the UI shows while a fix runs."""
+    result["steps"].append({"step": step, "ok": ok, "detail": detail})
 
 
 def _claim_full_refresh(key: str) -> float | None:
@@ -99,12 +138,11 @@ class JellyfinServer(EmbyishHealthClient):
 
     def __init__(self, config: ServerConfig) -> None:
         super().__init__(config, default_name="Jellyfin")
-        # Per-instance cache of Media Preview Bridge plugin presence —
-        # read by the dispatcher to decide whether an item-id lookup is
-        # worth paying for (plugin ⇒ ~200ms, no plugin ⇒ ~30s cold).
-        # Populated by ``check_plugin_installed`` and refreshed after
-        # ``install_plugin``. ``None`` means "not probed yet".
+        # The last definite answer about the Media Preview Bridge plugin; None until the server has given one. Read
+        # it through ``plugin_installed``.
         self._media_preview_bridge_installed: bool | None = None
+        # When a ping last got no usable answer, and why.
+        self._unanswered_ping: tuple[float, str] | None = None
         # Jellyfin's off-media trickplay folder relative to the config root
         # (e.g. ``data/trickplay``), reported by the plugin's ``Ping``.
         # ``None`` until probed; the off-media adapter falls back to its
@@ -121,10 +159,13 @@ class JellyfinServer(EmbyishHealthClient):
 
         Read by :class:`JellyfinTrickplayAdapter` in off-media mode so the
         on-disk location tracks the running server even if a future Jellyfin
-        version moves it. ``None`` when the plugin hasn't been probed (or
-        an older plugin that doesn't report it) — the adapter then uses its
-        built-in ``data/trickplay`` default.
+        version moves it. Off-media, reading it asks the plugin first, so a
+        publish that already knows its item id uses the same folder as any
+        other. ``None`` when the plugin gave no answer or no usable folder —
+        the adapter then uses its built-in ``data/trickplay`` default.
         """
+        if self._off_media():
+            self.plugin_installed()
         return self._offmedia_trickplay_root
 
     def _off_media(self) -> bool:
@@ -135,8 +176,7 @@ class JellyfinServer(EmbyishHealthClient):
         Jellyfin's data folder and the recommended library options, plugin
         requirement and readiness checks all flip accordingly.
         """
-        output = (self._config.output or {}) if getattr(self, "_config", None) else {}
-        return not bool(output.get("save_with_media", True))
+        return not bool((self._config.output or {}).get("save_with_media", True))
 
     def _trigger_path_refresh(self, server_view_path: str) -> None:
         """Nudge Jellyfin to scan a single server-view path.
@@ -149,8 +189,10 @@ class JellyfinServer(EmbyishHealthClient):
 
         On failure (4xx/5xx), falls back to a rate-limited full
         ``/Library/Refresh`` so we still nudge the server even when
-        the path-based endpoint is unavailable. The base wrapper logs
-        any exception this method raises at warning level.
+        the path-based endpoint is unavailable. A server that gave no
+        answer isn't sent a second request: that error is raised. The
+        base wrapper logs any exception this method raises at warning
+        level.
 
         The base class (see :meth:`MediaServer.trigger_refresh`) calls
         this once per mapped candidate so multi-disk installs nudge
@@ -169,14 +211,17 @@ class JellyfinServer(EmbyishHealthClient):
                 server_view_path,
             )
             return
+        except NO_ANSWER_ERRORS:
+            raise
         except Exception as exc:
             logger.warning(
-                "Jellyfin /Library/Media/Updated failed for {}: {}: falling back to /Library/Refresh",
+                "[{}] /Library/Media/Updated failed for {}: {}: falling back to /Library/Refresh",
+                self.name,
                 server_view_path,
                 exc,
             )
 
-        self._maybe_trigger_full_refresh()
+        self._maybe_trigger_full_refresh("path-based nudge failed")
 
     def _trigger_item_refresh(self, item_id: str) -> None:
         """Refresh metadata + register published trickplay for one item.
@@ -188,40 +233,20 @@ class JellyfinServer(EmbyishHealthClient):
            Registers the trickplay row directly via Jellyfin's
            ``ITrickplayManager.SaveTrickplayInfo`` so the player can
            serve scrubbing previews immediately, no flag flips and no
-           ffmpeg. Returns 404 if the plugin isn't installed —
-           silently swallowed so single-step setups still work.
+           ffmpeg. A missing route means the plugin isn't installed;
+           any other refusal is logged as a warning.
 
         2. ``POST /Items/{id}/Refresh`` — standard metadata refresh.
            On failure, falls back to a rate-limited full
            ``/Library/Refresh``.
 
-        The base wrapper logs any exception this method raises.
+        A server that gave no answer isn't sent the next request: that
+        error is raised. The base wrapper logs any exception this method
+        raises.
         """
-        # 1. Plugin bridge — instant trickplay registration.
-        # width / intervalMs MUST match the JellyfinTrickplayAdapter's
-        # configured values, NOT hardcoded defaults. Without this, a user with a non-default
-        # ``output.width`` (e.g. 480) writes tiles into
-        # ``<basename>.trickplay/480 - 10x10/`` but the plugin gets
-        # asked to register ``<basename>.trickplay/320 - 10x10/`` —
-        # which doesn't exist → 404 → silent registration miss → the
-        # user-visible delay drops from "instant" to "next 3 AM scan".
-        # Plugin's controller verifies the width-specific tile dir
-        # exists before committing the trickplay row.
-        output = (self._config.output or {}) if getattr(self, "_config", None) else {}
-        adapter_width = int(output.get("width") or 320)
-        # Plugin expects intervalMs (milliseconds); the adapter's
-        # ``frame_interval`` is in seconds. Convert here so the two
-        # views agree: tiles named "<width> - 10x10/<index>.jpg"
-        # match the row registered with the matching intervalMs.
-        adapter_interval_ms = resolve_frame_interval(output) * 1000
-        # The plugin asks Jellyfin GetTrickplayDirectory(item, …, saveWithMedia)
-        # to locate the tiles before registering, so it MUST be told the same
-        # storage mode the JellyfinTrickplayAdapter wrote with. Omitting it
-        # let the param default to true on the plugin: an off-media publish
-        # (save_with_media=False) was then checked against the media-adjacent
-        # path, which doesn't exist → 404 → silent registration miss → off-media
-        # trickplay only appeared at the next scheduled scan, never instantly.
-        save_with_media = bool(output.get("save_with_media", True))
+        # The plugin looks for the tiles where these say before it registers them, so they must be what
+        # JellyfinTrickplayAdapter wrote with: width, interval and whether they sit beside the media.
+        geometry = self._adapter_geometry()
         # Quoted: the id arrives from webhook payloads, and "../" or "?" mustn't reach another route.
         quoted_id = urllib.parse.quote(str(item_id), safe="")
         try:
@@ -229,9 +254,9 @@ class JellyfinServer(EmbyishHealthClient):
                 "POST",
                 f"/MediaPreviewBridge/Trickplay/{quoted_id}",
                 params={
-                    "width": adapter_width,
-                    "intervalMs": adapter_interval_ms,
-                    "saveWithMedia": str(save_with_media).lower(),
+                    "width": geometry["width"],
+                    "intervalMs": geometry["interval_ms"],
+                    "saveWithMedia": str(not self._off_media()).lower(),
                 },
             )
             if resp.status_code == 204:
@@ -240,22 +265,26 @@ class JellyfinServer(EmbyishHealthClient):
                     self.name,
                     item_id,
                 )
-            elif resp.status_code == 404:
+            elif resp.status_code == 404 and _plugin_error(resp) is None:
                 logger.debug(
                     "Media Preview Bridge plugin not installed on Jellyfin {!r}: "
                     "trickplay will be picked up by the next library scan instead.",
                     self.name,
                 )
             else:
-                logger.debug(
-                    "Media Preview Bridge plugin returned HTTP {} for {}: {}",
-                    resp.status_code,
+                logger.warning(
+                    "[{}] Media Preview Bridge didn't register trickplay for item {} (HTTP {}): {}",
+                    self.name,
                     item_id,
-                    resp.text[:200] if resp.text else "",
+                    resp.status_code,
+                    _plugin_error(resp) or (resp.text or "")[:200],
                 )
+        except NO_ANSWER_ERRORS:
+            raise
         except Exception as exc:
             logger.warning(
-                "Media Preview Bridge plugin call failed for {}: {}",
+                "[{}] Media Preview Bridge plugin call failed for {}: {}",
+                self.name,
                 item_id,
                 exc,
             )
@@ -270,10 +299,12 @@ class JellyfinServer(EmbyishHealthClient):
                 item_id,
             )
             return
+        except NO_ANSWER_ERRORS:
+            raise
         except Exception as exc:
-            logger.warning("Jellyfin per-item refresh failed for {}: {}", item_id, exc)
+            logger.warning("[{}] Jellyfin per-item refresh failed for {}: {}", self.name, item_id, exc)
 
-        self._maybe_trigger_full_refresh()
+        self._maybe_trigger_full_refresh("item refresh failed")
 
     def refresh_if_file_changed(self, item_id: str, canonical_path: str) -> None:
         """Have Jellyfin finish its own refresh of a changed file before new trickplay is written.
@@ -312,7 +343,7 @@ class JellyfinServer(EmbyishHealthClient):
                 item_id,
             )
 
-    def _maybe_trigger_full_refresh(self) -> None:
+    def _maybe_trigger_full_refresh(self, reason: str) -> None:
         """Last-resort rate-limited full ``/Library/Refresh``.
 
         Without rate-limiting, a webhook burst (Sonarr season-pack
@@ -320,6 +351,9 @@ class JellyfinServer(EmbyishHealthClient):
         Jellyfin for minutes and outpaces what a real scan can cover.
         At most one is sent per server per ``_JELLYFIN_FULL_REFRESH_COOLDOWN_S``,
         across every caller in the process; a request that fails doesn't count.
+
+        Args:
+            reason: What failed, for the log.
         """
         throttle_key = (self._config.url or "").rstrip("/")
         claimed_at = _claim_full_refresh(throttle_key)
@@ -333,13 +367,10 @@ class JellyfinServer(EmbyishHealthClient):
         try:
             response = self._request("POST", "/Library/Refresh")
             response.raise_for_status()
-            logger.info(
-                "[{}] Triggered full library refresh (path-based nudge unavailable)",
-                self.name,
-            )
+            logger.info("[{}] Triggered full library refresh ({})", self.name, reason)
         except Exception as exc:
             _release_full_refresh(throttle_key, claimed_at)
-            logger.debug("Jellyfin /Library/Refresh failed: {}", exc)
+            logger.debug("[{}] Jellyfin /Library/Refresh failed: {}", self.name, exc)
 
     def _uncached_resolve_remote_path_to_item_id(self, remote_path: str) -> str | None:
         """Path → item id with the Media Preview Bridge plugin shortcut.
@@ -352,9 +383,11 @@ class JellyfinServer(EmbyishHealthClient):
         tokens like 4K / HDR / DV / release-group brackets).
 
         Falls back to the library-scoped ``searchTerm`` + enumeration
-        path on the base class when the plugin isn't installed (404)
-        or any other transport error. Caller-side cache wraps both
-        paths so repeat queries within the TTL are free.
+        path on the base class when the plugin isn't installed or answers
+        with an error. The plugin's "no item at this path" is final for a
+        path inside a saved library folder, and a server that gave no answer
+        isn't asked again. Caller-side cache wraps both paths so repeat
+        queries within the TTL are free.
 
         The dispatcher passes the LOCAL canonical path; both the plugin's
         ``FindByPath`` and the base class's library scoping key on the path as
@@ -369,8 +402,7 @@ class JellyfinServer(EmbyishHealthClient):
         # EVERY candidate the path_mappings produce — overlapping mounts can yield
         # more than one, and we mustn't silently drop a valid resolution. No-op
         # (single passthrough candidate) for local==remote setups.
-        mappings = (self._config.path_mappings or []) if getattr(self, "_config", None) else []
-        for server_path in apply_inverse_path_mappings(remote_path, mappings):
+        for server_path in apply_inverse_path_mappings(remote_path, self._config.path_mappings or []):
             result = self._resolve_server_path_to_item_id(server_path)
             if result:
                 return result
@@ -393,9 +425,10 @@ class JellyfinServer(EmbyishHealthClient):
             # slow-backoff retry queue try again later; losing one webhook
             # fire to an overloaded server is far cheaper.
             logger.warning(
-                "Media Preview Bridge ResolvePath unreachable for {!r} ({}: {}): "
+                "[{}] Media Preview Bridge ResolvePath unreachable for {!r} ({}: {}): "
                 "skipping base-resolver fallback to avoid a second timeout against the "
                 "same overloaded server. Slow-backoff retry queue will pick this up.",
+                self.name,
                 remote_path,
                 type(exc).__name__,
                 exc,
@@ -406,7 +439,8 @@ class JellyfinServer(EmbyishHealthClient):
             # is plugin-specific and the base resolver may still find
             # the file via Pass 0/1/2. Fall through.
             logger.debug(
-                "Media Preview Bridge ResolvePath failed for {!r}: {}: falling back to public API",
+                "[{}] Media Preview Bridge ResolvePath failed for {!r}: {}: falling back to public API",
+                self.name,
                 remote_path,
                 exc,
             )
@@ -425,27 +459,28 @@ class JellyfinServer(EmbyishHealthClient):
                 # silently re-paying the Pass-0 cost on every webhook
                 # is visible.
                 logger.debug(
-                    "Media Preview Bridge ResolvePath returned 200 with empty itemId for {!r}: "
+                    "[{}] Media Preview Bridge ResolvePath returned 200 with empty itemId for {!r}: "
                     "falling back to base resolver. Plugin may be misconfigured.",
+                    self.name,
                     remote_path,
                 )
             except (ValueError, AttributeError) as exc:
                 logger.debug(
-                    "Media Preview Bridge ResolvePath returned bad JSON for {!r}: {}",
+                    "[{}] Media Preview Bridge ResolvePath returned bad JSON for {!r}: {}",
+                    self.name,
                     remote_path,
                     exc,
                 )
         elif response.status_code == 404:
-            # Two possible meanings: (a) plugin not installed (no route
-            # registered), or (b) plugin installed and definitively no
-            # item at this path. Either way, fall through to the base
-            # class — its library-prefix short-circuit handles (b)
-            # correctly in microseconds, and its scoped-search handles
-            # (a) without the user seeing a delay.
-            return super()._uncached_resolve_remote_path_to_item_id(remote_path)
+            # The plugin's own 404 means no item has this exact path. Under a saved library folder the path is
+            # written as Jellyfin writes it, so the search behind it could only match a different file. Elsewhere,
+            # and without the plugin, the public search still runs.
+            if _plugin_error(response) is not None and self._find_owning_library_id(remote_path) is not None:
+                return None
         else:
             logger.debug(
-                "Media Preview Bridge ResolvePath returned HTTP {} for {!r}: falling back",
+                "[{}] Media Preview Bridge ResolvePath returned HTTP {} for {!r}: falling back",
+                self.name,
                 response.status_code,
                 remote_path,
             )
@@ -472,6 +507,17 @@ class JellyfinServer(EmbyishHealthClient):
     # the old address keeps working; treat it as ours rather than adding a duplicate.
     LEGACY_PLUGIN_REPO_URLS = ("https://stevezau.github.io/media_preview_generator/jellyfin-plugin/manifest.json",)
 
+    def plugin_installed(self) -> bool | None:
+        """Whether the Media Preview Bridge plugin is installed; asks once and keeps a definite answer.
+
+        Returns:
+            True or False, or None when the server gave no answer to tell by.
+        """
+        if self._media_preview_bridge_installed is not None:
+            return self._media_preview_bridge_installed
+        probe = self.check_plugin_installed()
+        return None if probe.get("unknown") else bool(probe.get("installed"))
+
     def check_plugin_installed(self) -> dict[str, Any]:
         """Probe the plugin's anonymous Ping endpoint.
 
@@ -481,16 +527,21 @@ class JellyfinServer(EmbyishHealthClient):
           * ``version`` — plugin version string when installed, else empty.
           * ``error`` — short description of the failure mode for the UI
             (e.g. ``"timeout"``, ``"404"``, ``"connection refused"``).
+          * ``unknown`` — only present, and True, when the server gave no answer to tell by: no HTTP answer, or a
+            5xx, which Jellyfin sends on every route while it starts up.
 
         Tolerant to all transport failures — connection-test code paths
         call this and the user shouldn't see a stack trace just because
         the plugin isn't installed yet.
         """
+        if self._unanswered_ping is not None and _monotonic() - self._unanswered_ping[0] < _PING_UNANSWERED_TTL_S:
+            return self._unknown_plugin(self._unanswered_ping[1])
         try:
-            response = self._request("GET", "/MediaPreviewBridge/Ping")
+            response = self._request("GET", "/MediaPreviewBridge/Ping", timeout=_PING_TIMEOUT_S)
         except Exception as exc:
-            self._media_preview_bridge_installed = False
-            return {"installed": False, "version": "", "error": f"{type(exc).__name__}: {exc}"[:200]}
+            return self._remember_unanswered_ping(f"{type(exc).__name__}: {exc}"[:200])
+        if response.status_code >= 500:
+            return self._remember_unanswered_ping(f"HTTP {response.status_code}")
         if response.status_code != 200:
             self._media_preview_bridge_installed = False
             return {"installed": False, "version": "", "error": f"HTTP {response.status_code}"}
@@ -498,11 +549,17 @@ class JellyfinServer(EmbyishHealthClient):
             payload = response.json()
             installed = bool(payload.get("ok"))
             self._media_preview_bridge_installed = installed
-            # Cache the off-media trickplay root the plugin reports (added in
-            # 10.11.0.3). Older plugins omit it → stays None and the adapter
-            # uses its built-in default.
-            root = str(payload.get("trickplayRoot") or "").strip()
-            self._offmedia_trickplay_root = root or None
+            # The off-media trickplay root the plugin reports (10.11.0.3+). Older plugins omit it → stays None and
+            # the adapter uses its built-in default.
+            reported = str(payload.get("trickplayRoot") or "")
+            self._offmedia_trickplay_root = _safe_trickplay_root(reported)
+            if reported.strip() and self._offmedia_trickplay_root is None:
+                logger.warning(
+                    "[{}] Ignoring the trickplay folder Jellyfin reported, {!r}: it isn't a folder inside the "
+                    "Jellyfin config folder. Using the default, data/trickplay.",
+                    self.name,
+                    reported,
+                )
             return {
                 "installed": installed,
                 "version": str(payload.get("version") or ""),
@@ -511,6 +568,14 @@ class JellyfinServer(EmbyishHealthClient):
         except (ValueError, AttributeError) as exc:
             self._media_preview_bridge_installed = False
             return {"installed": False, "version": "", "error": f"bad JSON: {exc}"[:200]}
+
+    def _remember_unanswered_ping(self, error: str) -> dict[str, Any]:
+        self._unanswered_ping = (_monotonic(), error)
+        return self._unknown_plugin(error)
+
+    @staticmethod
+    def _unknown_plugin(error: str) -> dict[str, Any]:
+        return {"installed": False, "version": "", "error": error, "unknown": True}
 
     # Ids reach these routes from webhook hints and API callers: quoted, so "../" or "?" can't reach another route.
     @staticmethod
@@ -537,12 +602,7 @@ class JellyfinServer(EmbyishHealthClient):
         try:
             resp = self._request("GET", self._bridge_markers_path(item_id))
             if resp.status_code == 404:
-                try:
-                    body = resp.json()
-                except ValueError:
-                    body = None
-                # The plugin's own 404 carries {"error": ...}; a bare 404 means the route doesn't exist.
-                return None if isinstance(body, dict) and "error" in body else empty
+                return empty if _plugin_error(resp) is None else None
             if resp.status_code != 200:
                 return None
             body = resp.json()
@@ -684,9 +744,6 @@ class JellyfinServer(EmbyishHealthClient):
         """
         result: dict[str, Any] = {"steps": [], "ok": False, "error": ""}
 
-        def _record(step: str, ok: bool, detail: str = "") -> None:
-            result["steps"].append({"step": step, "ok": ok, "detail": detail})
-
         # 1. Read existing repos.
         try:
             response = self._request("GET", "/Repositories")
@@ -694,13 +751,13 @@ class JellyfinServer(EmbyishHealthClient):
             repos = response.json() or []
         except Exception as exc:
             result["error"] = f"could not read repositories: {exc}"
-            _record("read_repositories", False, str(exc))
+            _record_step(result, "read_repositories", False, str(exc))
             return result
         if not isinstance(repos, list):
             result["error"] = f"unexpected /Repositories shape: {type(repos).__name__}"
-            _record("read_repositories", False, result["error"])
+            _record_step(result, "read_repositories", False, result["error"])
             return result
-        _record("read_repositories", True, f"{len(repos)} existing")
+        _record_step(result, "read_repositories", True, f"{len(repos)} existing")
 
         # 2. Append our repo if missing, under the current address. The install below
         # must name the repository that's actually registered.
@@ -715,50 +772,48 @@ class JellyfinServer(EmbyishHealthClient):
             new_repos = list(repos)
             new_repos.append(
                 {
-                    "Name": "Media Preview Bridge",
+                    "Name": self.PLUGIN_NAME,
                     "Url": self.PLUGIN_REPO_URL,
                     "Enabled": True,
                 }
             )
             try:
                 self._request("POST", "/Repositories", json_body=new_repos).raise_for_status()
-                _record("add_repository", True, "appended")
+                _record_step(result, "add_repository", True, "appended")
             except Exception as exc:
                 result["error"] = f"could not add repository: {exc}"
-                _record("add_repository", False, str(exc))
+                _record_step(result, "add_repository", False, str(exc))
                 return result
         else:
-            _record("add_repository", True, f"already present ({registered_url})")
+            _record_step(result, "add_repository", True, f"already present ({registered_url})")
 
         # 3. Trigger install. Jellyfin downloads asynchronously — POST
         # only queues the job. The package name in the URL must match
         # the manifest's ``name`` field exactly.
-        from urllib.parse import quote
-
         try:
             self._request(
                 "POST",
-                f"/Packages/Installed/{quote(self.PLUGIN_NAME)}",
+                f"/Packages/Installed/{urllib.parse.quote(self.PLUGIN_NAME)}",
                 params={
                     "assemblyGuid": self.PLUGIN_GUID,
                     "repositoryUrl": registered_url,
                 },
             ).raise_for_status()
-            _record("queue_install", True, "queued")
+            _record_step(result, "queue_install", True, "queued")
         except Exception as exc:
             result["error"] = f"could not queue install: {exc}"
-            _record("queue_install", False, str(exc))
+            _record_step(result, "queue_install", False, str(exc))
             return result
 
         # 4. Restart so the new plugin loads. Jellyfin's restart endpoint
         # responds 204 immediately and starts the shutdown asynchronously.
         try:
             self._request("POST", "/System/Restart").raise_for_status()
-            _record("restart", True, "restart requested: wait ~30s then poll plugin status")
+            _record_step(result, "restart", True, "restart requested: wait ~30s then poll plugin status")
         except Exception as exc:
             # Restart is the only step that fails benignly — plugin is
             # downloaded, just won't load until next manual restart.
-            _record("restart", False, str(exc))
+            _record_step(result, "restart", False, str(exc))
             result["error"] = f"plugin queued but restart failed: {exc}"
             result["ok"] = True  # install succeeded even if restart didn't
             # Cache is intentionally NOT flipped here — the plugin isn't
@@ -806,37 +861,34 @@ class JellyfinServer(EmbyishHealthClient):
         """
         result: dict[str, Any] = {"steps": [], "ok": False, "error": ""}
 
-        def _record(step: str, ok: bool, detail: str = "") -> None:
-            result["steps"].append({"step": step, "ok": ok, "detail": detail})
-
         try:
             response = self._request("DELETE", f"/Plugins/{self.PLUGIN_GUID}")
         except Exception as exc:
             result["error"] = f"could not send uninstall request: {exc}"
-            _record("uninstall_package", False, str(exc))
+            _record_step(result, "uninstall_package", False, str(exc))
             return result
 
         if response.status_code in (200, 204):
-            _record("uninstall_package", True, "removed")
+            _record_step(result, "uninstall_package", True, "removed")
         elif response.status_code == 404:
             # Already gone — this is the desired end state, treat as success.
-            _record("uninstall_package", True, "already not installed")
+            _record_step(result, "uninstall_package", True, "already not installed")
         else:
             detail = f"HTTP {response.status_code}"
             body = (response.text or "")[:200]
             if body:
                 detail = f"{detail}: {body}"
             result["error"] = f"uninstall failed: {detail}"
-            _record("uninstall_package", False, detail)
+            _record_step(result, "uninstall_package", False, detail)
             return result
 
         try:
             self._request("POST", "/System/Restart").raise_for_status()
-            _record("restart", True, "restart requested: wait ~30s then poll plugin status")
+            _record_step(result, "restart", True, "restart requested: wait ~30s then poll plugin status")
         except Exception as exc:
             # Restart is the only step that fails benignly — plugin is
             # removed, just won't unload until next manual restart.
-            _record("restart", False, str(exc))
+            _record_step(result, "restart", False, str(exc))
             result["error"] = f"plugin removed but restart failed: {exc}"
             result["ok"] = True  # uninstall succeeded even if restart didn't
             return result
@@ -876,11 +928,7 @@ class JellyfinServer(EmbyishHealthClient):
         the UI renders them top-to-bottom and critical issues should
         land first.
         """
-        plugin = getattr(self, "_media_preview_bridge_installed", None)
-        # When plugin state is unknown (never probed), assume "no
-        # plugin" for settings recommendations — safe default, Mode B
-        # works without plugin and survives a later plugin install
-        # without any re-fix needed (extra flag = redundant, not broken).
+        plugin = self.plugin_installed()
         plugin_installed = bool(plugin)
         scan_ext_recommended = not plugin_installed
         scan_ext_severity = "recommended" if plugin_installed else "critical"
@@ -912,7 +960,7 @@ class JellyfinServer(EmbyishHealthClient):
                 "instead of '<config>/data/trickplay/'."
             )
 
-        return (
+        settings = (
             RecommendedSetting(
                 "EnableTrickplayImageExtraction",
                 "Trickplay enabled in Jellyfin",
@@ -929,7 +977,7 @@ class JellyfinServer(EmbyishHealthClient):
                 save_with_media_rationale,
             ),
             RecommendedSetting(
-                "ExtractTrickplayImagesDuringLibraryScan",
+                _SCAN_EXTRACTION_FLAG,
                 "Jellyfin scan-time extraction",
                 scan_ext_recommended,
                 scan_ext_severity,
@@ -944,6 +992,24 @@ class JellyfinServer(EmbyishHealthClient):
                 'so they stay "not in library yet" longer.',
             ),
         )
+        # Which value is right depends on the plugin, so there is no advice while nobody can say whether it is there.
+        return tuple(s for s in settings if plugin is not None or s.flag != _SCAN_EXTRACTION_FLAG)
+
+    def apply_recommended_settings(self, flags: list[str] | None = None) -> dict[str, str]:
+        """``EmbyishHealthClient.apply_recommended_settings``, refused while the plugin's state is unknown.
+
+        Returns:
+            As the base method; a single ``"_global"`` entry and no change when scan-time extraction is asked for and
+            the server didn't say whether the plugin is installed.
+        """
+        if (flags is None or _SCAN_EXTRACTION_FLAG in flags) and self.plugin_installed() is None:
+            return {
+                "_global": (
+                    "Couldn't tell whether the Media Preview Bridge plugin is installed: Jellyfin didn't answer. "
+                    "Nothing was changed. Try again when Jellyfin is running."
+                )
+            }
+        return super().apply_recommended_settings(flags)
 
     # ------------------------------------------------------------------
     # UX metadata for per-check toggles + tooltips
@@ -955,40 +1021,7 @@ class JellyfinServer(EmbyishHealthClient):
     # payload, the tooltip, the doc anchor and the destructive-confirm
     # blob can never drift apart.
 
-    # Destructive-confirm payloads. Each is rendered into the frontend's
-    # confirm modal verbatim — phrase + body come from the server so
-    # unit tests can verify the right copy ships without scraping the JS.
-    # The (flag, False)→phrase map below is also consulted by the
-    # `/health-check/apply` route to enforce the type-to-confirm guard
-    # SERVER-SIDE — the UI modal is UX gloss, not a security boundary,
-    # so a curl/bookmarklet/XHR replay that skips the modal still has
-    # to carry the required phrase in the body or the route returns 400.
-    _CONFIRM_ENABLE_TRICKPLAY_OFF: dict[str, str] = {
-        "kind": "type",
-        "phrase": "disable trickplay",
-        "body": (
-            "Jellyfin will delete the .trickplay/ folders on its next library refresh. "
-            "All previews this app made are removed, and you have to generate them again. "
-            "Type the phrase below to confirm."
-        ),
-    }
-    _CONFIRM_SAVE_TRICKPLAY_OFF: dict[str, str] = {
-        "kind": "button",
-        "phrase": "",
-        "body": (
-            "Jellyfin will stop looking for previews next to your media files. "
-            "The previews stay on disk but Jellyfin can't see them until you turn this back on."
-        ),
-    }
-    _CONFIRM_SCAN_EXTRACTION_OFF: dict[str, str] = {
-        "kind": "button",
-        "phrase": "",
-        "body": (
-            "Without this and without the Media Preview Bridge plugin, Jellyfin "
-            "only picks up this app's previews at 3 AM, when its daily task runs. "
-            "New files have no preview until then."
-        ),
-    }
+    # Confirm dialogs are rendered by the page verbatim: phrase and body come from the server.
     _CONFIRM_UNINSTALL_PLUGIN: dict[str, str] = {
         "kind": "button",
         "phrase": "",
@@ -1000,8 +1033,8 @@ class JellyfinServer(EmbyishHealthClient):
         ),
     }
 
-    # Keys: see ``EmbyishHealthClient._FLAG_METADATA``. ``disable_body_with_plugin`` and ``disable_body_no_plugin``
-    # stand in for ``disable_body`` where the answer depends on the Bridge plugin (``_flag_texts``).
+    # Keys: see ``EmbyishHealthClient._FLAG_METADATA``. A key ending in ``_with_plugin``, ``_no_plugin`` or
+    # ``_off_media`` stands in for the plain one where the text depends on the server's state (``_flag_texts``).
     _FLAG_METADATA: dict[str, dict[str, Any]] = {
         "EnableTrickplayImageExtraction": {
             "check_id": "enable_trickplay",
@@ -1045,6 +1078,22 @@ class JellyfinServer(EmbyishHealthClient):
             "disable_body": (
                 "Jellyfin will stop looking for previews next to your media files. The previews stay "
                 "on disk but Jellyfin can't see them until you turn this back on."
+            ),
+            "tooltip_off_media": "Where Jellyfin looks for trickplay",
+            "explanation_off_media": (
+                "<p>Where Jellyfin looks for previews. Off means in Jellyfin's data folder, "
+                "<code>&lt;config&gt;/data/trickplay/</code>, which is where this app saves them for this server. "
+                "On means next to the video file.</p>"
+                "<p>Keep it off. When it is on, Jellyfin can't find the previews this app saved in its data "
+                "folder. They stay on disk and show again when you turn it off.</p>"
+            ),
+            "enable_body_off_media": (
+                "Jellyfin will look for previews next to each media file. This app saves this server's previews "
+                "in Jellyfin's data folder, so Jellyfin can't see them until you turn this off again."
+            ),
+            "disable_body_off_media": (
+                "Jellyfin will look for previews in its data folder, where this app saves them for this server, "
+                "so they show again."
             ),
         },
         "ExtractTrickplayImagesDuringLibraryScan": {
@@ -1106,27 +1155,23 @@ class JellyfinServer(EmbyishHealthClient):
     def destructive_confirm_phrase(cls, flag: str, value: Any) -> str | None:
         """Return the typed-phrase required to set ``flag`` to ``value``, or None.
 
-        Used by :meth:`_flag_actions` (to emit the confirm payload for
-        the UI) AND by the ``/health-check/apply`` route (to enforce
-        the same guardrail server-side — a curl/bookmarklet that skips
-        the confirm modal still has to carry the phrase in the body or
-        the request 400s). The UI modal is UX gloss; this map is the
-        single source of truth for "which flag flips need a typed ack".
-
-        Currently only ``EnableTrickplayImageExtraction -> False`` is
-        guarded this way because it's the one data-destructive case in
-        the Jellyfin surface (other disable paths are reversible).
+        The ``/health-check/apply`` route asks this to enforce the dialog's guardrail server-side: a request that
+        skips the page still has to carry the phrase. ``_FLAG_METADATA`` marks the changes that delete data with
+        ``disable_kind`` "type"; the dialog shows the same phrase.
         """
-        if flag == "EnableTrickplayImageExtraction" and value is False:
-            return cls._CONFIRM_ENABLE_TRICKPLAY_OFF["phrase"]
+        meta = cls._FLAG_METADATA.get(flag, {})
+        if value is False and meta.get("disable_kind") == "type":
+            return meta["disable_phrase"]
         return None
 
     def _flag_texts(self, flag: str) -> dict[str, Any]:
-        """Adds the scan-extraction confirm text that fits the plugin state: turning it off matters less with it."""
+        """The texts that fit this server: scan extraction depends on the plugin, the location on off-media."""
         texts = super()._flag_texts(flag)
-        if flag == "ExtractTrickplayImagesDuringLibraryScan":
-            plugin = "with_plugin" if self._media_preview_bridge_installed else "no_plugin"
+        if flag == _SCAN_EXTRACTION_FLAG:
+            plugin = "with_plugin" if self.plugin_installed() else "no_plugin"
             return {**texts, "disable_body": texts[f"disable_body_{plugin}"]}
+        if flag == "SaveTrickplayWithMedia" and self._off_media():
+            return {**texts, **{k.removesuffix("_off_media"): v for k, v in texts.items() if k.endswith("_off_media")}}
         return texts
 
     # ------------------------------------------------------------------
@@ -1134,18 +1179,18 @@ class JellyfinServer(EmbyishHealthClient):
     # ------------------------------------------------------------------
 
     def _adapter_geometry(self) -> dict[str, int]:
-        """Our Jellyfin trickplay adapter's geometry (read once).
+        """The trickplay geometry the adapter writes for this server.
 
-        Width + frame_interval come from this server's ``output`` settings
-        (shared shape with the plugin-registration path at line 144 above
-        so the two views can never disagree). Tile dimensions are the
-        adapter's hardcoded 10x10 constants.
+        Width and interval come from the server's ``output`` settings, the tile grid from the adapter.
         """
-        output = (self._config.output or {}) if getattr(self, "_config", None) else {}
+        # Imported here: output.base imports servers.base, and the servers package imports this module.
+        from ..output.jellyfin_trickplay import _TILE_H, _TILE_W
+
+        output = self._config.output or {}
         return {
             "width": int(output.get("width") or 320),
-            "tile_w": 10,
-            "tile_h": 10,
+            "tile_w": _TILE_W,
+            "tile_h": _TILE_H,
             "interval_ms": resolve_frame_interval(output) * 1000,
         }
 
@@ -1265,7 +1310,6 @@ class JellyfinServer(EmbyishHealthClient):
                 "ok": False,
                 "server": None,
                 "ours": ours,
-                "fix_kind": "set_trickplay_options",
                 "reason": "Could not read server TrickplayOptions",
             }
         mismatches: list[str] = []
@@ -1282,7 +1326,6 @@ class JellyfinServer(EmbyishHealthClient):
             "ok": not mismatches,
             "server": server,
             "ours": ours,
-            "fix_kind": "set_trickplay_options" if mismatches else None,
             "reason": "; ".join(mismatches) if mismatches else "",
         }
 
@@ -2133,20 +2176,17 @@ class JellyfinServer(EmbyishHealthClient):
         result: dict[str, Any] = {"steps": [], "ok": True, "error": ""}
 
         def _record(step: str, ok: bool, detail: str = "") -> None:
-            result["steps"].append({"step": step, "ok": ok, "detail": detail})
+            _record_step(result, step, ok, detail)
             if not ok:
                 result["ok"] = False
                 if not result["error"]:
                     result["error"] = detail
 
-        # ALWAYS probe the plugin first so the per-instance cache is
-        # warm before apply_recommended_settings reads it. Without
-        # this, a fresh JellyfinServer instance (every HTTP request
-        # spawns one) sees cache=None and defaults to Mode B
-        # recommendations — which is WRONG for a plugin-installed
-        # setup. Probing here costs ~200ms and unblocks the correct
-        # Mode A settings flips below.
         plugin_state = self.check_plugin_installed()
+        if plugin_state.get("unknown"):
+            # Installing and the recommended settings both depend on the answer.
+            _record("check_plugin", False, f"Jellyfin didn't answer: {plugin_state.get('error')}")
+            return result
 
         if install_plugin:
             if plugin_state.get("installed"):
