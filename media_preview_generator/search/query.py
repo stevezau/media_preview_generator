@@ -22,11 +22,11 @@ import os
 import re
 from dataclasses import dataclass
 
+from ..markers.external_ids import EPISODE_CODE_RE
 from ..utils import VIDEO_EXTENSIONS
 
-# Matches S01E01, s1e1, S01E001, S00E00, etc. Captures season + episode. A file holding several episodes
-# (S01E01E02, S01E01-E02) is one marker; the first episode is the one kept.
-_SEASON_EPISODE_RE = re.compile(r"\b[Ss](\d{1,3})[Ee](\d{1,4})(?:-?[Ee]\d{1,4})*\b")
+# A file holding several episodes (S01E01E02, S01E01-E02) is one marker; the first episode is the one kept.
+_SEASON_EPISODE_RE = re.compile(EPISODE_CODE_RE.pattern + r"(?:-?e\d{1,4})*", re.IGNORECASE)
 # Matches 1x01, 12x345 — alternate notation common in older release names.
 _ALT_SEASON_EPISODE_RE = re.compile(r"\b(\d{1,3})[xX](\d{1,4})\b")
 # Release-style separators that should be treated as spaces when

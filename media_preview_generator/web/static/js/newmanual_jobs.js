@@ -235,7 +235,7 @@ function manualRenderSearchResults(results) {
     // a season/episode yet, hint that they can append one to target a single
     // episode (the search box accepts "Show S01E01" or "Show 1x01").
     const q = (document.getElementById('manualSearchInput') || {}).value || '';
-    const typedEpisode = /\bS\d{1,2}E\d{1,3}\b|\b\d{1,2}x\d{1,3}\b/i.test(q);
+    const typedEpisode = /\bS\d{1,4}E\d{1,4}\b|\b\d{1,2}x\d{1,3}\b/i.test(q);
     if (results.some(r => r.kind === 'show') && !typedEpisode) {
         rows.unshift('<div class="ov-tip"><i class="bi bi-lightbulb" aria-hidden="true"></i>Add <code>S01E01</code> to the search to pick one episode.</div>');
     }

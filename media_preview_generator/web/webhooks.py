@@ -21,6 +21,7 @@ from typing import Any, cast
 from flask import Blueprint, g, jsonify, request
 from loguru import logger
 
+from ..markers.external_ids import EPISODE_CODE_RE
 from ..processing.retry_queue import retry_policy
 from ..shutdown import is_shutting_down
 from ..utils import sanitize_path
@@ -950,7 +951,6 @@ def _remember_queued_import_files(source: str, server_id: str | None, event: Arr
                 _remember_import_file_event(source, server_id, event.download_id, path)
 
 
-_EP_CODE_RE = re.compile(r"\b[Ss](\d{1,3})[Ee](\d{1,3})\b")
 _YEAR_RE = re.compile(r"\((19|20)\d{2}\)")
 
 
@@ -969,7 +969,7 @@ def _clean_title_from_basename(basename: str) -> str:
     if not basename:
         return basename
     stem = basename.rsplit(".", 1)[0] if "." in basename else basename
-    ep_match = _EP_CODE_RE.search(stem)
+    ep_match = EPISODE_CODE_RE.search(stem)
     if ep_match:
         # Drop "(YEAR)" before the SxxEyy, then take everything before
         # the SxxEyy as the show name. " - " separator is the common

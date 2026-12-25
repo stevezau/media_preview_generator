@@ -113,6 +113,8 @@ def test_clean_title_from_basename():
     # Episode with year + dash separators (most common Sonarr layout)
     assert f("Margarita (2024) - S02E01 - TBA [AMZN WEBDL-1080p][EAC3 5.1][ES][h264].mkv") == "Margarita S02E01"
     assert f("The Show - S01E10 - Pilot.mkv") == "The Show S01E10"
+    # A year-numbered season
+    assert f("The Show - S2024E13 - Finale [1080p].mkv") == "The Show S2024E13"
     # Scene-style dot-separated names
     assert f("Some.Show.S04E07.WEBRip.x264-GROUP.mkv") == "Some.Show S04E07"
     # Movies (year present, no SxxEyy)
