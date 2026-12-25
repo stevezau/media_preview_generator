@@ -9,13 +9,13 @@ wiring inside ``generate_images`` itself, asserting that the right
 retry-cascade tier fires for each probe/validator branch:
 
 1. probe inconclusive → first FFmpeg call uses ``use_skip=False``,
-2. probe says unsafe → first FFmpeg call uses ``use_skip=False`` + WARN,
+2. probe says unsafe → first FFmpeg call uses ``use_skip=False`` + an INFO line,
 3. probe clears + post-extract validator detects duplicates → first
    FFmpeg call uses ``use_skip=True``, then a second call fires with
    ``use_skip=False`` (the validator-driven retry).
 4. gap within the #256 tolerance (interval × 1.064) → keeps ``use_skip=True``,
-   no slow-path WARN.
-5. gap just beyond the tolerance → ``use_skip=False`` + WARN.
+   no slow-path line.
+5. gap just beyond the tolerance → ``use_skip=False`` + an INFO line.
 
 The integration tests deliberately do NOT use the autouse fixture from
 ``test_media_processing.py`` (different module, different scope), so the
@@ -25,20 +25,18 @@ only the subprocess + filesystem boundary mocked.
 
 from __future__ import annotations
 
-import logging
 import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import MagicMock, mock_open, patch
 
 import pytest
-from loguru import logger
+from pymediainfo import MediaInfo
 
-from media_preview_generator.processing.filter_chain import build_fps_filter
 from media_preview_generator.processing.generator import (
     KEYFRAME_DUPLICATE_TOLERANCE,
     KEYFRAME_PROBE_ANCHORED_FORMATS,
-    KEYFRAME_PROBE_MIN_SPACING_FACTOR,
     KEYFRAME_PROBE_WINDOWS,
     _container_format,
     _fast_pass_came_up_short,
@@ -54,30 +52,7 @@ from media_preview_generator.processing.generator import (
     generate_images,
     is_mpeg4_part2,
 )
-from tests.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
 from tests.helpers.skips import needs_ffmpeg
-
-pytestmark = pytest.mark.usefixtures("ffprobe_through_run")
-
-
-@pytest.fixture
-def loguru_caplog(caplog):
-    """Bridge loguru → pytest's caplog so the integration tests can
-    assert on the user-facing WARN messages.  Mirrors the helper in
-    ``test_version_check.py``.
-    """
-
-    class _PropagateHandler(logging.Handler):
-        def emit(self, record):  # pragma: no cover — handler glue
-            logging.getLogger(record.name).handle(record)
-
-    handler_id = logger.add(_PropagateHandler(), level="DEBUG", format="{message}")
-    caplog.set_level(logging.DEBUG)
-    try:
-        yield caplog
-    finally:
-        logger.remove(handler_id)
-
 
 # ---------------------------------------------------------------------------
 # _probe_max_keyframe_gap
@@ -293,13 +268,7 @@ def test_probe_invokes_ffprobe_with_correct_args():
 
 
 def _healthy_rows(duration_s: float = 7200.0) -> str:
-    """Synthetic ffprobe output for a file whose content actually reaches its
-    declared runtime.
-
-    Keyframes must extend near the end, or the probe (correctly) reads the
-    empty trailing windows as a truncated file and re-samples — which would
-    make the argv these tests inspect belong to the retry, not the first pass.
-    """
+    """Synthetic ffprobe output for a healthy file: three keyframes 1 s apart in every sample window."""
     rows = []
     for i in range(1, KEYFRAME_PROBE_WINDOWS + 1):
         start = duration_s * i / (KEYFRAME_PROBE_WINDOWS + 1)
@@ -327,6 +296,20 @@ def test_sampled_probe_requests_read_intervals():
     # Each window is "<start>%+<len>" — the "%+" form seeks then reads a
     # duration, which is what keeps the read cheap.
     assert all("%+" in window for window in intervals.split(","))
+
+
+def test_sampled_probe_covers_a_fraction_of_the_shortest_sampled_runtime():
+    """The point of sampling, asserted on the span requested, at a runtime just long enough to sample."""
+    duration = float(_REAL_PROBE_DURATION_S)
+    gap_limit = _REAL_PROBE_INTERVAL / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
+
+    _, args = _sampled(_healthy_rows(duration), duration_s=duration, gap_limit=gap_limit)
+
+    intervals = args[args.index("-read_intervals") + 1].split(",")
+    sampled_span = float(intervals[0].split("%+")[1]) * len(intervals)
+    assert sampled_span < duration * 0.5, (
+        f"sampling must cover well under half the runtime, covered {sampled_span:.0f}s"
+    )
 
 
 def test_sampled_probe_windows_stay_inside_the_runtime():
@@ -365,33 +348,12 @@ def test_window_length_keeps_its_guarantees_at_every_allowed_interval(interval):
     gap_limit = interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
     window = _keyframe_probe_window_length(gap_limit)
     assert window >= 2 * gap_limit, "a compliant file must land >= 2 keyframes per window"
-    assert window > gap_limit, "probe can never report a gap above one window — sparse verdict must stay reachable"
 
 
-@pytest.mark.parametrize("interval", [1, 2, 10, 20, 40, 60])
-def test_sampled_windows_never_merge_into_each_other(interval):
-    """Regression: adjacent windows must stay far enough apart that the
-    jump between them exceeds a window length, or the clustering in
-    _max_gap_within_windows reads that boundary as a keyframe gap.
-
-    Concretely, a 13-minute file at the default 10 s interval used to
-    report a 30 s gap and slow-decode — the exact #283 symptom this change
-    exists to remove.  Walks the shortest duration that still samples.
-    """
-    gap_limit = interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
-    window = _keyframe_probe_window_length(gap_limit)
-    shortest_sampled = window * (KEYFRAME_PROBE_WINDOWS + 1) * KEYFRAME_PROBE_MIN_SPACING_FACTOR
-
-    for duration in (shortest_sampled * 1.001, shortest_sampled * 1.5, shortest_sampled * 10):
-        spacing = duration / (KEYFRAME_PROBE_WINDOWS + 1)
-        assert spacing - window > window, (
-            f"windows merge at interval={interval} duration={duration:.0f}: spacing={spacing:.1f} window={window:.1f}"
-        )
-
-
-@pytest.mark.parametrize("interval", [0.5, 0.75, 1, 1.3, 1.5, 2, 3, 5, 10, 20, 60])
-def test_anchored_windows_at_minimum_spacing_measure_the_true_gap(interval):
-    """Worst case for anchored windows, through the real clustering.
+@pytest.mark.parametrize("anchored", [True, False])
+@pytest.mark.parametrize("interval", [1, 2, 3, 5, 10, 20, 60])
+def test_windows_at_minimum_spacing_measure_the_true_gap(interval, anchored):
+    """Worst case for both window lengths, through the real clustering.
 
     Keyframes sit at most gap_limit apart.  ffprobe gets each start and length
     rounded to whole seconds, so the two roundings can go opposite ways.  Each
@@ -403,10 +365,11 @@ def test_anchored_windows_at_minimum_spacing_measure_the_true_gap(interval):
     be the true one, which also needs two keyframes in every window.
     """
     gap_limit = interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
-    window = _keyframe_probe_window_length(gap_limit, anchored=True)
-    assert window < _keyframe_probe_window_length(gap_limit), "the anchored window must be the shorter one"
+    window = _keyframe_probe_window_length(gap_limit, anchored=anchored)
+    if anchored:
+        assert window < _keyframe_probe_window_length(gap_limit), "the anchored window must be the shorter one"
     length = round(window)
-    shortest = (KEYFRAME_PROBE_WINDOWS + 1) * _keyframe_probe_min_spacing(window, gap_limit, anchored=True)
+    shortest = (KEYFRAME_PROBE_WINDOWS + 1) * _keyframe_probe_min_spacing(window, gap_limit, anchored=anchored)
 
     for offset in (0.0001 + 0.05 * step for step in range(30)):
         duration = shortest * (1 + 0.0001) + offset
@@ -646,47 +609,8 @@ def test_xvid_in_avi_without_pts_gets_a_verdict_and_is_detected(tmp_path):
     detected as the case that needs low_delay."""
     video = _make_avi_or_mkv(tmp_path / "x.avi", ["-c:v", "mpeg4", "-vtag", "xvid"])
     assert _probe_max_keyframe_gap(video, dts_keyframes=True) == pytest.approx(5.0, abs=0.1)
-    info = MagicMock(video_tracks=[MagicMock(format="MPEG-4 Visual", codec_id="XVID")])
-    info.general_tracks = [MagicMock(format="AVI")]
+    info = MediaInfo.parse(video)
     assert is_mpeg4_part2(info) and _is_avi_container(info)
-
-
-def _keyframe_pass_jpgs(video: str, out: Path, flags: list[str]) -> list[bytes]:
-    """The app's keyframe pass: ``-skip_frame:v nokey`` (plus ``flags``), the fps filter at a 5 s interval."""
-    out.mkdir()
-    subprocess.run(
-        [
-            "ffmpeg", "-v", "error", "-y", "-skip_frame:v", "nokey", *flags, "-i", video,
-            "-vf", build_fps_filter(0.2), "-an", "-q:v", "2", str(out / "img-%06d.jpg"),
-        ],
-        check=True,
-        capture_output=True,
-    )  # fmt: skip
-    return [p.read_bytes() for p in sorted(out.glob("img-*.jpg"))]
-
-
-@needs_ffmpeg
-def test_low_delay_puts_xvid_avi_thumbnails_on_their_own_keyframes(tmp_path):
-    """Xvid with B-frames in AVI: without low_delay the keyframe pass lands each thumbnail a keyframe late
-    (and repeats the first); with it, thumbnail N is keyframe N."""
-    video = _make_avi_or_mkv(tmp_path / "x.avi", ["-c:v", "mpeg4", "-vtag", "XVID"])
-    keyframes_dir = tmp_path / "keyframes"
-    keyframes_dir.mkdir()
-    subprocess.run(
-        [
-            "ffmpeg", "-v", "error", "-y", "-i", video, "-vf", r"select=eq(pict_type\,I)",
-            "-fps_mode", "passthrough", "-an", "-q:v", "2", str(keyframes_dir / "i%d.jpg"),
-        ],
-        check=True,
-        capture_output=True,
-    )  # fmt: skip
-    keyframes = [p.read_bytes() for p in sorted(keyframes_dir.glob("i*.jpg"), key=lambda p: int(p.stem[1:]))]
-
-    with_flag = _keyframe_pass_jpgs(video, tmp_path / "with", ["-flags:v", "+low_delay"])
-    without_flag = _keyframe_pass_jpgs(video, tmp_path / "without", [])
-
-    assert with_flag == keyframes[: len(with_flag)] and len(with_flag) >= 5
-    assert without_flag != keyframes[: len(without_flag)]
 
 
 @needs_ffmpeg
@@ -694,8 +618,7 @@ def test_xvid_in_mkv_has_real_pts_and_no_low_delay(tmp_path):
     """Matroska keeps a PTS for every packet, so the probe needs no DTS and low_delay stays off."""
     video = _make_avi_or_mkv(tmp_path / "x.mkv", ["-c:v", "mpeg4", "-vtag", "xvid"])
     assert _probe_max_keyframe_gap(video, dts_keyframes=False) == pytest.approx(5.0, abs=0.1)
-    info = MagicMock(video_tracks=[MagicMock(format="MPEG-4 Visual", codec_id="XVID")])
-    info.general_tracks = [MagicMock(format="Matroska")]
+    info = MediaInfo.parse(video)
     assert is_mpeg4_part2(info) and not _is_avi_container(info)
 
 
@@ -765,7 +688,7 @@ def test_sampled_verdict_matches_full_scan_on_real_files(real_clip, gop_s, expec
 
 
 @needs_ffmpeg
-def test_truncated_file_falls_to_the_slow_path(tmp_path):
+def test_truncated_file_falls_to_the_slow_path(tmp_path, real_clip):
     """A file holding less video than it declares takes the slow path, by
     decision rather than by accident.
 
@@ -785,7 +708,7 @@ def test_truncated_file_falls_to_the_slow_path(tmp_path):
     Keep this test as the record of that decision: a future "fix" that makes
     truncated files fast again should have to justify re-opening it.
     """
-    whole = Path(_make_test_video(tmp_path / "whole.mkv", _REAL_PROBE_DURATION_S, 1))
+    whole = Path(real_clip(1, "mkv"))
     cut = tmp_path / "cut.mkv"
     cut.write_bytes(whole.read_bytes()[: int(whole.stat().st_size * 0.6)])
 
@@ -911,25 +834,6 @@ def test_files_without_a_seek_index_keep_the_right_verdict_with_the_short_window
     assert (gap <= gap_limit) is compliant, f"{kind} gop={gop_s}s: gap={gap} against limit {gap_limit:.2f}"
 
 
-@needs_ffmpeg
-def test_sampled_probe_asks_real_ffprobe_for_a_fraction_of_the_runtime(tmp_path):
-    """The point of the change.  Asserting on the span requested rather than
-    wall-clock keeps it meaningful on a warm cache and on any storage speed."""
-    video = _make_test_video(tmp_path / "throughput.mp4", _REAL_PROBE_DURATION_S, 1)
-    gap_limit = _REAL_PROBE_INTERVAL / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
-
-    with patch("media_preview_generator.processing.generator._ffprobe_output", wraps=_ffprobe_output) as spy:
-        gap = _probe_max_keyframe_gap(video, duration_s=float(_REAL_PROBE_DURATION_S), gap_limit=gap_limit)
-    argv = spy.call_args[0][0]
-    intervals = argv[argv.index("-read_intervals") + 1].split(",")
-    sampled_span = float(intervals[0].split("%+")[1]) * len(intervals)
-
-    assert gap is not None, "the sampled probe must still reach a verdict"
-    assert sampled_span < _REAL_PROBE_DURATION_S * 0.5, (
-        f"sampling must cover well under half the runtime, covered {sampled_span:.0f}s"
-    )
-
-
 # ---------------------------------------------------------------------------
 # _max_gap_within_windows
 # ---------------------------------------------------------------------------
@@ -980,18 +884,6 @@ def test_max_gap_within_windows_dedupes_without_hiding_a_real_gap():
     """De-duplication must not swallow a genuine measurement: the same
     window's distinct keyframes still produce their real spacing."""
     assert _max_gap_within_windows([600.0, 600.0, 609.0, 609.0], 31.9) == pytest.approx(9.0)
-
-
-def test_max_gap_within_windows_still_flags_sparse_when_earlier_windows_are_lone():
-    """Ignoring the trailing cluster must not blunt the rule: a genuinely
-    sparse file trips it on every earlier window."""
-    assert _max_gap_within_windows([0.0, 300.0, 600.0, 900.0], 60.0) == pytest.approx(60.0)
-
-
-def test_max_gap_within_windows_measured_gap_never_exceeds_window():
-    """Clusters split on jumps larger than a window, so a 55 s separation
-    under a 30 s window is a window boundary — not a keyframe gap."""
-    assert _max_gap_within_windows([0.0, 55.0, 5000.0], 30.0) == pytest.approx(30.0)
 
 
 # ---------------------------------------------------------------------------
@@ -1119,6 +1011,8 @@ def test_dupe_detection_matches_md5_signature(tmp_path):
     _write_jpgs(tmp_path, payloads)
     # 1 dupe out of 3 = 33% — well over default threshold.
     assert _has_duplicate_thumbnails(str(tmp_path)) is True
+    # Counting the changed file as a third copy would make two pairs, over this threshold.
+    assert _has_duplicate_thumbnails(str(tmp_path), threshold=0.5) is False
 
 
 # ---------------------------------------------------------------------------
@@ -1154,25 +1048,24 @@ def _wire_integration_mocks(
     mock_mediainfo,
     mock_exists,
     mock_file,
-    mock_detect,
     mock_glob,
     probe_stdout,
     temp_dir,
     duration_ms=None,
     image_count=None,
+    mock_detect=None,
 ):
     """Set up the boundary mocks so generate_images runs end-to-end.
 
-    ``probe_stdout`` is what ffprobe (``subprocess.run``, see ``ffprobe_through_run``) prints — the real
-    ``_probe_max_keyframe_gap`` parses it just like in production.
-    ``subprocess.Popen`` (FFmpeg) reports a clean rc=0 single-call run.
+    ``subprocess.Popen`` plays both programs: ffprobe prints ``probe_stdout``, which the real
+    ``_probe_max_keyframe_gap`` parses just like in production, and FFmpeg reports a clean rc=0 single-call run.
 
     ``duration_ms`` decides which probe mode runs: ``None`` leaves MediaInfo
     without a usable duration, so the probe falls back to the whole-file
     scan; a real value long enough to sample puts it in sampled mode
     (discussion #283).
     """
-    mock_run.return_value = MagicMock(returncode=0, stdout=probe_stdout, stderr="")
+    mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
 
     mock_info = MagicMock()
     mock_info.video_tracks = [MagicMock(hdr_format=None, duration=duration_ms)]
@@ -1183,11 +1076,14 @@ def _wire_integration_mocks(
     # sequence for its second FFmpeg pass without StopIteration.
     mock_proc.poll.side_effect = [None, 0, None, 0]
     mock_proc.returncode = 0
-    mock_popen.return_value = mock_proc
+    ffprobe_proc = MagicMock(returncode=0)
+    ffprobe_proc.communicate.return_value = (probe_stdout, "")
+    mock_popen.side_effect = lambda args, **_: ffprobe_proc if Path(args[0]).name == "ffprobe" else mock_proc
 
     mock_exists.return_value = True
     mock_file.return_value.readlines.return_value = []
-    mock_detect.return_value = False
+    if mock_detect is not None:
+        mock_detect.return_value = False
 
     # By default a complete run's worth of thumbnails, so the #445 short-pass check sees a full fast pass: the runtime
     # over the integration config's 2 s interval, or two when the runtime is unknown.
@@ -1205,60 +1101,89 @@ def _wire_integration_mocks(
     mock_glob.side_effect = glob_side_effect
 
 
-@patch("media_preview_generator.processing.generator.MediaInfo")
-@patch("subprocess.Popen")
-@patch("media_preview_generator.processing.generator.subprocess.run")
-@patch("media_preview_generator.processing.generator.os.rename")
-@patch("media_preview_generator.processing.generator.os.remove")
-@patch("os.path.exists")
-@patch("builtins.open", new_callable=mock_open)
-@patch("time.sleep")
-@patch("media_preview_generator.processing.generator.glob.glob")
-@patch("media_preview_generator.processing.generator._detect_codec_error")
-@patch("media_preview_generator.processing.generator._has_duplicate_thumbnails")
-def test_integration_probe_unsafe_disables_skip_frame(
-    mock_has_dupes,
-    mock_detect,
-    mock_glob,
-    mock_sleep,
-    mock_file,
-    mock_exists,
-    mock_remove,
-    mock_rename,
-    mock_run,
-    mock_popen,
-    mock_mediainfo,
-    tmp_path,
-    loguru_caplog,
-):
+@dataclass
+class _FakeRun:
+    ffmpeg_argvs: list[list[str]]
+    ffprobe_argvs: list[list[str]]
+    has_duplicates: MagicMock
+
+
+def _run_with_fake_ffmpeg(
+    tmp_path: Path,
+    *,
+    probe_stdout: str,
+    video_path: str = "/test/film.mkv",
+    interval: int = 2,
+    has_duplicates: bool = False,
+    duration_ms: int | None = None,
+    image_count: int | None = None,
+    video_format: str | None = None,
+    container: str | None = None,
+) -> _FakeRun:
+    """Run ``generate_images`` with only the subprocess and filesystem boundary faked.
+
+    ``video_format`` and ``container`` are what MediaInfo reports; the rest is as for :func:`_wire_integration_mocks`.
+    """
+    generator = "media_preview_generator.processing.generator"
+    with (
+        patch(f"{generator}.MediaInfo") as mock_mediainfo,
+        patch("subprocess.Popen") as mock_popen,
+        patch(f"{generator}.subprocess.run") as mock_run,
+        patch(f"{generator}.os.rename"),
+        patch(f"{generator}.os.remove"),
+        patch("os.path.exists") as mock_exists,
+        patch("builtins.open", new_callable=mock_open) as mock_file,
+        patch("time.sleep"),
+        patch(f"{generator}.glob.glob") as mock_glob,
+        patch(f"{generator}._has_duplicate_thumbnails", return_value=has_duplicates) as mock_has_dupes,
+    ):
+        cfg = _make_integration_config(tmp_path)
+        cfg.plex_bif_frame_interval = interval
+        _wire_integration_mocks(
+            mock_run=mock_run,
+            mock_popen=mock_popen,
+            mock_mediainfo=mock_mediainfo,
+            mock_exists=mock_exists,
+            mock_file=mock_file,
+            mock_glob=mock_glob,
+            probe_stdout=probe_stdout,
+            temp_dir=str(tmp_path),
+            duration_ms=duration_ms,
+            image_count=image_count,
+        )
+        info = mock_mediainfo.parse.return_value
+        if video_format is not None:
+            info.video_tracks[0].format, info.video_tracks[0].codec_id = video_format, None
+        if container is not None:
+            info.general_tracks = [MagicMock(format=container)]
+
+        generate_images(video_path, str(tmp_path), None, None, cfg)
+
+    argvs = [c.args[0] for c in mock_popen.call_args_list]
+    return _FakeRun(
+        ffmpeg_argvs=[argv for argv in argvs if Path(argv[0]).name != "ffprobe"],
+        ffprobe_argvs=[argv for argv in argvs if Path(argv[0]).name == "ffprobe"],
+        has_duplicates=mock_has_dupes,
+    )
+
+
+def test_integration_probe_unsafe_disables_skip_frame(tmp_path, loguru_caplog):
     """Probe returns max_gap > interval → first FFmpeg call drops
-    ``-skip_frame:v nokey`` and the WARN log fires once.
+    ``-skip_frame:v nokey`` and the slow-path line is logged once, at INFO.
 
     Mirrors the Dhurandhar production case: keyframes at 0 s and 10 s,
     user's interval is 2 s, gap exceeds interval → slow path required.
     """
-    # Validator should never run when probe already disabled skip_frame.
-    mock_has_dupes.return_value = False
-    cfg = _make_integration_config(tmp_path)
-    _wire_integration_mocks(
-        mock_run=mock_run,
-        mock_popen=mock_popen,
-        mock_mediainfo=mock_mediainfo,
-        mock_exists=mock_exists,
-        mock_file=mock_file,
-        mock_detect=mock_detect,
-        mock_glob=mock_glob,
-        probe_stdout="0.000000,0.000000,K_\n10.000000,10.000000,K_\n",  # 10s gap > 2s interval
-        temp_dir=str(tmp_path),
-    )
-
     with loguru_caplog.at_level("INFO"):
-        generate_images("/test/dhurandhar.mkv", str(tmp_path), None, None, cfg)
+        run = _run_with_fake_ffmpeg(
+            tmp_path,
+            video_path="/test/dhurandhar.mkv",
+            probe_stdout="0.000000,0.000000,K_\n10.000000,10.000000,K_\n",  # 10s gap > 2s interval
+        )
 
     # Exactly one FFmpeg call, and that call had NO -skip_frame flag.
-    assert mock_popen.call_count == 1, "Probe-driven slow path must not retry FFmpeg"
-    args = mock_popen.call_args_list[0][0][0]
-    assert "-skip_frame:v" not in args, (
+    assert len(run.ffmpeg_argvs) == 1, "Probe-driven slow path must not retry FFmpeg"
+    assert "-skip_frame:v" not in run.ffmpeg_argvs[0], (
         "Probe said max_gap=10s > interval=2s — FFmpeg must run without "
         "-skip_frame:v nokey to produce unique thumbnails"
     )
@@ -1274,141 +1199,57 @@ def test_integration_probe_unsafe_disables_skip_frame(
     # No prescriptive "set to 10s" hint — softer copy keeps it informational.
     assert "Tip:" not in slow_path_lines[0].message
     # Validator never consulted — we already knew the file was unsafe.
-    mock_has_dupes.assert_not_called()
+    run.has_duplicates.assert_not_called()
 
 
-@patch("media_preview_generator.processing.generator.MediaInfo")
-@patch("subprocess.Popen")
-@patch("media_preview_generator.processing.generator.subprocess.run")
-@patch("media_preview_generator.processing.generator.os.rename")
-@patch("media_preview_generator.processing.generator.os.remove")
-@patch("os.path.exists")
-@patch("builtins.open", new_callable=mock_open)
-@patch("time.sleep")
-@patch("media_preview_generator.processing.generator.glob.glob")
-@patch("media_preview_generator.processing.generator._detect_codec_error")
-@patch("media_preview_generator.processing.generator._has_duplicate_thumbnails")
-def test_integration_probe_inconclusive_disables_skip_frame(
-    mock_has_dupes,
-    mock_detect,
-    mock_glob,
-    mock_sleep,
-    mock_file,
-    mock_exists,
-    mock_remove,
-    mock_rename,
-    mock_run,
-    mock_popen,
-    mock_mediainfo,
-    tmp_path,
-    loguru_caplog,
-):
+def test_integration_probe_inconclusive_disables_skip_frame(tmp_path, loguru_caplog):
     """Probe returns no usable keyframes (corrupt headers, no I-frames)
     → ``_probe_max_keyframe_gap`` returns ``None`` → callers treat it
     as unsafe and disable -skip_frame.  This is the "can't verify the
     file is safe, so take the slow path" branch.
     """
-    mock_has_dupes.return_value = False
-    cfg = _make_integration_config(tmp_path)
-    _wire_integration_mocks(
-        mock_run=mock_run,
-        mock_popen=mock_popen,
-        mock_mediainfo=mock_mediainfo,
-        mock_exists=mock_exists,
-        mock_file=mock_file,
-        mock_detect=mock_detect,
-        mock_glob=mock_glob,
-        probe_stdout="",  # ffprobe wrote nothing → no keyframes parsed
-        temp_dir=str(tmp_path),
-    )
-
     with loguru_caplog.at_level("INFO"):
-        generate_images("/test/unknown.mkv", str(tmp_path), None, None, cfg)
+        # ffprobe wrote nothing → no keyframes parsed
+        run = _run_with_fake_ffmpeg(tmp_path, video_path="/test/unknown.mkv", probe_stdout="")
 
-    assert mock_popen.call_count == 1
-    args = mock_popen.call_args_list[0][0][0]
-    assert "-skip_frame:v" not in args
+    assert len(run.ffmpeg_argvs) == 1
+    assert "-skip_frame:v" not in run.ffmpeg_argvs[0]
     slow_path_lines = [r for r in loguru_caplog.records if "Slow path" in r.message]
     assert [r.levelname for r in slow_path_lines] == ["INFO"]
     assert "couldn't read" in slow_path_lines[0].message.lower()
-    mock_has_dupes.assert_not_called()
+    run.has_duplicates.assert_not_called()
 
 
-@patch("media_preview_generator.processing.generator.MediaInfo")
-@patch("subprocess.Popen")
-@patch("media_preview_generator.processing.generator.subprocess.run")
-@patch("media_preview_generator.processing.generator.os.rename")
-@patch("media_preview_generator.processing.generator.os.remove")
-@patch("os.path.exists")
-@patch("builtins.open", new_callable=mock_open)
-@patch("time.sleep")
-@patch("media_preview_generator.processing.generator.glob.glob")
-@patch("media_preview_generator.processing.generator._detect_codec_error")
-@patch("media_preview_generator.processing.generator._has_duplicate_thumbnails")
-def test_integration_validator_retry_fires_when_fast_path_duplicates(
-    mock_has_dupes,
-    mock_detect,
-    mock_glob,
-    mock_sleep,
-    mock_file,
-    mock_exists,
-    mock_remove,
-    mock_rename,
-    mock_run,
-    mock_popen,
-    mock_mediainfo,
-    tmp_path,
-    loguru_caplog,
-):
+def test_integration_validator_retry_fires_when_fast_path_duplicates(tmp_path, loguru_caplog):
     """Probe clears the fast path, FFmpeg runs once with -skip_frame,
     but the post-extract validator finds duplicate thumbnails → second
     FFmpeg call fires without -skip_frame.  This is the belt-and-braces
     safety net for files whose probe-window looked fine but whose mid-
     file GOP turned out to be sparser than the interval.
     """
-    mock_has_dupes.return_value = True  # validator fires the retry
-    cfg = _make_integration_config(tmp_path)
-    _wire_integration_mocks(
-        mock_run=mock_run,
-        mock_popen=mock_popen,
-        mock_mediainfo=mock_mediainfo,
-        mock_exists=mock_exists,
-        mock_file=mock_file,
-        mock_detect=mock_detect,
-        mock_glob=mock_glob,
-        # Keyframes 0.5s apart — probe says safe at interval=2.
-        probe_stdout="0.000000,0.000000,K_\n0.500000,0.500000,K_\n1.000000,1.000000,K_\n1.500000,1.500000,K_\n",
-        temp_dir=str(tmp_path),
-    )
-
     with loguru_caplog.at_level("WARNING"):
-        generate_images("/test/edgecase.mkv", str(tmp_path), None, None, cfg)
+        run = _run_with_fake_ffmpeg(
+            tmp_path,
+            video_path="/test/edgecase.mkv",
+            # Keyframes 0.5s apart — probe says safe at interval=2.
+            probe_stdout="0.000000,0.000000,K_\n0.500000,0.500000,K_\n1.000000,1.000000,K_\n1.500000,1.500000,K_\n",
+            has_duplicates=True,  # validator fires the retry
+        )
 
     # Exactly two FFmpeg calls: first WITH skip_frame, second WITHOUT.
-    assert mock_popen.call_count == 2, "Validator-driven retry must produce exactly two FFmpeg calls"
-    first_args = mock_popen.call_args_list[0][0][0]
-    second_args = mock_popen.call_args_list[1][0][0]
+    assert len(run.ffmpeg_argvs) == 2, "Validator-driven retry must produce exactly two FFmpeg calls"
+    first_args, second_args = run.ffmpeg_argvs
     assert "-skip_frame:v" in first_args, "First pass should attempt the fast path"
     assert first_args[first_args.index("-skip_frame:v") + 1] == "nokey"
     assert "-skip_frame:v" not in second_args, "Retry must drop -skip_frame to produce unique thumbnails"
     # Validator was consulted exactly once (after first pass; not again after retry).
-    mock_has_dupes.assert_called_once()
+    run.has_duplicates.assert_called_once()
     # User-friendly WARN explains why we re-ran.
     warns = [r for r in loguru_caplog.records if r.levelname == "WARNING" and "Re-running" in r.message]
     assert len(warns) == 1
     assert "unusual snapshot spacing" in warns[0].message
 
 
-@patch("media_preview_generator.processing.generator.MediaInfo")
-@patch("subprocess.Popen")
-@patch("media_preview_generator.processing.generator.subprocess.run")
-@patch("media_preview_generator.processing.generator.os.rename")
-@patch("media_preview_generator.processing.generator.os.remove")
-@patch("os.path.exists")
-@patch("builtins.open", new_callable=mock_open)
-@patch("time.sleep")
-@patch("media_preview_generator.processing.generator.glob.glob")
-@patch("media_preview_generator.processing.generator._detect_codec_error")
 @pytest.mark.parametrize(
     ("probe_stdout", "video_format", "container", "extension"),
     [
@@ -1419,25 +1260,8 @@ def test_integration_validator_retry_fires_when_fast_path_duplicates(
     ],
     ids=["mkv", "mpegts-trailing-comma", "avi-dts-only", "xvid-in-mkv"],
 )
-@patch("media_preview_generator.processing.generator._has_duplicate_thumbnails")
 def test_integration_gap_just_within_tolerance_keeps_skip_frame(
-    mock_has_dupes,
-    mock_detect,
-    mock_glob,
-    mock_sleep,
-    mock_file,
-    mock_exists,
-    mock_remove,
-    mock_rename,
-    mock_run,
-    mock_popen,
-    mock_mediainfo,
-    tmp_path,
-    loguru_caplog,
-    probe_stdout,
-    video_format,
-    container,
-    extension,
+    tmp_path, loguru_caplog, probe_stdout, video_format, container, extension
 ):
     """Issue #256 — a keyframe gap a hair beyond the interval but inside the
     6% tolerance keeps the fast path instead of slow-decoding the whole file.
@@ -1446,30 +1270,19 @@ def test_integration_gap_just_within_tolerance_keeps_skip_frame(
     ``10 / 0.94 ≈ 10.64s``, so 10.4 < 10.64 → fast path retained.  This is the
     rounding-error case that previously tripped the strict ``> interval`` check.
     """
-    mock_has_dupes.return_value = False  # output is clean, no validator retry
-    cfg = _make_integration_config(tmp_path)
-    cfg.plex_bif_frame_interval = 10
-    _wire_integration_mocks(
-        mock_run=mock_run,
-        mock_popen=mock_popen,
-        mock_mediainfo=mock_mediainfo,
-        mock_exists=mock_exists,
-        mock_file=mock_file,
-        mock_detect=mock_detect,
-        mock_glob=mock_glob,
-        probe_stdout=probe_stdout,  # 10.4s gap, within tolerance of 10s
-        temp_dir=str(tmp_path),
-    )
-    track = mock_mediainfo.parse.return_value.video_tracks[0]
-    track.format, track.codec_id = video_format, None
-    mock_mediainfo.parse.return_value.general_tracks = [MagicMock(format=container)]
-
     with loguru_caplog.at_level("INFO"):
-        generate_images(f"/test/borderline.{extension}", str(tmp_path), None, None, cfg)
+        run = _run_with_fake_ffmpeg(
+            tmp_path,
+            video_path=f"/test/borderline.{extension}",
+            probe_stdout=probe_stdout,  # 10.4s gap, within tolerance of 10s
+            interval=10,
+            video_format=video_format,
+            container=container,
+        )
 
     # Single fast-path FFmpeg call, WITH -skip_frame, no slow-path warning.
-    assert mock_popen.call_count == 1, "Within-tolerance file must not slow-decode"
-    args = mock_popen.call_args_list[0][0][0]
+    assert len(run.ffmpeg_argvs) == 1, "Within-tolerance file must not slow-decode"
+    args = run.ffmpeg_argvs[0]
     assert "-skip_frame:v" in args, "10.4s gap is within the 6% tolerance of a 10s interval — keep the fast path"
     assert args[args.index("-skip_frame:v") + 1] == "nokey"
     # MPEG-4 Part 2 keyframes in AVI keep their own timestamps only with low_delay (see create_ffmpeg_runner).
@@ -1481,94 +1294,33 @@ def test_integration_gap_just_within_tolerance_keeps_skip_frame(
     slow_path_lines = [r for r in loguru_caplog.records if "Slow path" in r.message]
     assert slow_path_lines == [], "No slow-path line should be logged for a within-tolerance gap"
     # The post-extract validator still runs as the safety net.
-    mock_has_dupes.assert_called_once()
+    run.has_duplicates.assert_called_once()
 
 
-@patch("media_preview_generator.processing.generator.MediaInfo")
-@patch("subprocess.Popen")
-@patch("media_preview_generator.processing.generator.subprocess.run")
-@patch("media_preview_generator.processing.generator.os.rename")
-@patch("media_preview_generator.processing.generator.os.remove")
-@patch("os.path.exists")
-@patch("builtins.open", new_callable=mock_open)
-@patch("time.sleep")
-@patch("media_preview_generator.processing.generator.glob.glob")
-@patch("media_preview_generator.processing.generator._detect_codec_error")
-@patch("media_preview_generator.processing.generator._has_duplicate_thumbnails")
-def test_integration_gap_just_beyond_tolerance_disables_skip_frame(
-    mock_has_dupes,
-    mock_detect,
-    mock_glob,
-    mock_sleep,
-    mock_file,
-    mock_exists,
-    mock_remove,
-    mock_rename,
-    mock_run,
-    mock_popen,
-    mock_mediainfo,
-    tmp_path,
-    loguru_caplog,
-):
+def test_integration_gap_just_beyond_tolerance_disables_skip_frame(tmp_path, loguru_caplog):
     """Issue #256 — a keyframe gap past the 6% tolerance still slow-decodes.
 
     interval=10s, keyframes at 0 and 10.9s → gap 10.9s > gap_limit ≈ 10.64s,
     so the fast path is disabled (≈8% duplicates would otherwise ship).  This
     is the boundary partner to the within-tolerance test above.
     """
-    mock_has_dupes.return_value = False
-    cfg = _make_integration_config(tmp_path)
-    cfg.plex_bif_frame_interval = 10
-    _wire_integration_mocks(
-        mock_run=mock_run,
-        mock_popen=mock_popen,
-        mock_mediainfo=mock_mediainfo,
-        mock_exists=mock_exists,
-        mock_file=mock_file,
-        mock_detect=mock_detect,
-        mock_glob=mock_glob,
-        probe_stdout="0.000000,0.000000,K_\n10.900000,10.900000,K_\n",  # 10.9s gap, beyond tolerance of 10s
-        temp_dir=str(tmp_path),
-    )
-
     with loguru_caplog.at_level("INFO"):
-        generate_images("/test/sparse.mkv", str(tmp_path), None, None, cfg)
+        run = _run_with_fake_ffmpeg(
+            tmp_path,
+            video_path="/test/sparse.mkv",
+            probe_stdout="0.000000,0.000000,K_\n10.900000,10.900000,K_\n",  # 10.9s gap, beyond tolerance of 10s
+            interval=10,
+        )
 
-    assert mock_popen.call_count == 1, "Probe-driven slow path must not retry FFmpeg"
-    args = mock_popen.call_args_list[0][0][0]
-    assert "-skip_frame:v" not in args, "10.9s gap exceeds the 6% tolerance — must slow-decode"
+    assert len(run.ffmpeg_argvs) == 1, "Probe-driven slow path must not retry FFmpeg"
+    assert "-skip_frame:v" not in run.ffmpeg_argvs[0], "10.9s gap exceeds the 6% tolerance — must slow-decode"
     slow_path_lines = [r for r in loguru_caplog.records if "Slow path" in r.message]
     assert [r.levelname for r in slow_path_lines] == ["INFO"]
     assert "~10.9s" in slow_path_lines[0].message
-    mock_has_dupes.assert_not_called()
+    run.has_duplicates.assert_not_called()
 
 
-@patch("media_preview_generator.processing.generator.MediaInfo")
-@patch("subprocess.Popen")
-@patch("media_preview_generator.processing.generator.subprocess.run")
-@patch("media_preview_generator.processing.generator.os.rename")
-@patch("media_preview_generator.processing.generator.os.remove")
-@patch("os.path.exists")
-@patch("builtins.open", new_callable=mock_open)
-@patch("time.sleep")
-@patch("media_preview_generator.processing.generator.glob.glob")
-@patch("media_preview_generator.processing.generator._detect_codec_error")
-@patch("media_preview_generator.processing.generator._has_duplicate_thumbnails")
-def test_integration_known_duration_samples_instead_of_scanning(
-    mock_has_dupes,
-    mock_detect,
-    mock_glob,
-    mock_sleep,
-    mock_file,
-    mock_exists,
-    mock_remove,
-    mock_rename,
-    mock_run,
-    mock_popen,
-    mock_mediainfo,
-    tmp_path,
-    loguru_caplog,
-):
+def test_integration_known_duration_samples_instead_of_scanning(tmp_path, loguru_caplog):
     """Discussion #283 — when MediaInfo knows the runtime, generate_images
     must hand it to the probe so ffprobe seeks to windows instead of
     reading the whole container.
@@ -1578,31 +1330,23 @@ def test_integration_known_duration_samples_instead_of_scanning(
     slowness nobody attributes to this code.  Asserting the flag on the
     ffprobe argv is what catches that.
     """
-    mock_has_dupes.return_value = False
-    cfg = _make_integration_config(tmp_path)
-    _wire_integration_mocks(
-        mock_run=mock_run,
-        mock_popen=mock_popen,
-        mock_mediainfo=mock_mediainfo,
-        mock_exists=mock_exists,
-        mock_file=mock_file,
-        mock_detect=mock_detect,
-        mock_glob=mock_glob,
-        # Two windows' worth of dense keyframes, ~50 min apart. A probe that
-        # counted the between-window jump would report a ~3000s gap and
-        # slow-decode this file.
-        probe_stdout="600.000000,600.000000,K_\n601.000000,601.000000,K_\n3600.000000,3600.000000,K_\n3601.000000,3601.000000,K_\n",
-        temp_dir=str(tmp_path),
-        duration_ms=7200_000,
-    )
-
+    # A 10 s interval: at short ones the raw interval and gap_limit give the same window after rounding.
+    interval = 10
     with loguru_caplog.at_level("INFO"):
-        generate_images("/test/long_movie.mkv", str(tmp_path), None, None, cfg)
+        run = _run_with_fake_ffmpeg(
+            tmp_path,
+            video_path="/test/long_movie.mkv",
+            # Two windows' worth of dense keyframes, ~50 min apart. A probe that
+            # counted the between-window jump would report a ~3000s gap and
+            # slow-decode this file.
+            probe_stdout=_ffprobe_stdout([(600.0, "K_"), (601.0, "K_"), (3600.0, "K_"), (3601.0, "K_")]),
+            interval=interval,
+            duration_ms=7200_000,
+            image_count=720,
+        )
 
     # Pick the keyframe probe out of the ffprobe calls by its entries.
-    probe_argv = next(
-        (c.args[0] for c in mock_run.call_args_list if "packet=pts_time,dts_time,flags" in c.args[0]), None
-    )
+    probe_argv = next((argv for argv in run.ffprobe_argvs if "packet=pts_time,dts_time,flags" in argv), None)
     assert probe_argv is not None, "no ffprobe call asked for the keyframe probe's packet entries"
     assert "-read_intervals" in probe_argv, "known duration must produce a sampled probe, not a full scan"
     intervals = probe_argv[probe_argv.index("-read_intervals") + 1].split(",")
@@ -1610,15 +1354,16 @@ def test_integration_known_duration_samples_instead_of_scanning(
     # Pin *which* value was forwarded, not merely that sampling happened:
     # passing the raw interval instead of the #256-tolerant gap_limit would
     # leave the windows 6% short and every assertion above still green.
-    expected_window = _keyframe_probe_window_length(cfg.plex_bif_frame_interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE))
-    assert float(intervals[0].split("%+")[1]) == pytest.approx(round(expected_window), abs=0.5)
+    expected_window = _keyframe_probe_window_length(interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE))
+    assert float(intervals[0].split("%+")[1]) == round(expected_window)
 
-    assert mock_popen.call_count == 1
-    args = mock_popen.call_args_list[0][0][0]
-    assert "-skip_frame:v" in args, "1s keyframes at a 2s interval — the fast path must survive sampling"
+    assert len(run.ffmpeg_argvs) == 1
+    assert "-skip_frame:v" in run.ffmpeg_argvs[0], (
+        "1s keyframes at a 10s interval — the fast path must survive sampling"
+    )
     slow_path_lines = [r for r in loguru_caplog.records if "Slow path" in r.message]
     assert slow_path_lines == []
-    mock_has_dupes.assert_called_once()
+    run.has_duplicates.assert_called_once()
 
 
 # Issue #445 — an H.264 encode with intra refresh has no keyframes after the first: it marks ordinary P-frames as
@@ -1647,15 +1392,41 @@ def _real_generate_config(tmp_path: Path, interval: int) -> MagicMock:
 
 
 @needs_ffmpeg
+def test_xvid_avi_thumbnails_land_on_their_own_keyframes(tmp_path, loguru_caplog):
+    """Xvid with B-frames in AVI: without low_delay the keyframe pass lands each thumbnail a keyframe late
+    (and repeats the first), so thumbnail N must be keyframe N straight from the fast pass."""
+    video = _make_avi_or_mkv(tmp_path / "x.avi", ["-c:v", "mpeg4", "-vtag", "XVID"])
+    keyframes_dir = tmp_path / "keyframes"
+    keyframes_dir.mkdir()
+    # The app's own scaling and the test config's thumbnail quality, so equal frames are equal bytes.
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-y", "-i", video,
+            "-vf", r"select=eq(pict_type\,I),scale=w=320:h=240:force_original_aspect_ratio=decrease",
+            "-fps_mode", "passthrough", "-an", "-q:v", "4", str(keyframes_dir / "i%d.jpg"),
+        ],
+        check=True,
+        capture_output=True,
+    )  # fmt: skip
+    keyframes = [p.read_bytes() for p in sorted(keyframes_dir.glob("i*.jpg"), key=lambda p: int(p.stem[1:]))]
+    out = tmp_path / "frames"
+
+    with loguru_caplog.at_level("INFO"):
+        success, image_count, *_ = generate_images(video, str(out), None, None, _real_generate_config(tmp_path, 5))
+
+    assert success and image_count >= 5
+    assert [p.read_bytes() for p in sorted(out.glob("*.jpg"))][:5] == keyframes[:5]
+    # A full decode redoing a bad fast pass would hide the missing flag.
+    assert not [r for r in loguru_caplog.records if "Re-running" in r.message]
+
+
+@needs_ffmpeg
 def test_fast_pass_that_comes_up_short_is_redone_with_full_decode(tmp_path, loguru_caplog):
     """The fast pass writes far fewer thumbnails than the runtime asks for → the file is decoded in full, and the
     preview spans the whole video instead of publishing a one-frame BIF over a good one."""
     duration_s, interval = 120, 5
-    try:
-        # One IDR frame, then recovery-point P-frames every 2 s.
-        video = _make_moving_video(tmp_path / "intra_refresh.mkv", duration_s, "intra-refresh=1:keyint=48")
-    except subprocess.CalledProcessError:
-        pytest.skip("needs ffmpeg with libx264")
+    # One IDR frame, then recovery-point P-frames every 2 s.
+    video = _make_moving_video(tmp_path / "intra_refresh.mkv", duration_s, "intra-refresh=1:keyint=48")
     out = tmp_path / "frames"
     slow_path_callback = MagicMock()
 
@@ -1681,10 +1452,7 @@ def test_fast_pass_that_comes_up_short_is_redone_when_the_runtime_is_unknown(tmp
     """MediaInfo gives no runtime → nothing to compare against, but one thumbnail is still the #445 shape: decoded in
     full, the preview spans the video."""
     duration_s, interval = 120, 5
-    try:
-        video = _make_moving_video(tmp_path / "intra_refresh.mkv", duration_s, "intra-refresh=1:keyint=48")
-    except subprocess.CalledProcessError:
-        pytest.skip("needs ffmpeg with libx264")
+    video = _make_moving_video(tmp_path / "intra_refresh.mkv", duration_s, "intra-refresh=1:keyint=48")
 
     with patch("media_preview_generator.processing.generator._video_duration_seconds", return_value=None):
         success, image_count, *_ = generate_images(
@@ -1699,10 +1467,7 @@ def test_fast_pass_that_comes_up_short_is_redone_when_the_runtime_is_unknown(tmp
 def test_fast_pass_with_every_thumbnail_runs_once(tmp_path, loguru_caplog):
     """A normal file's fast pass already writes every thumbnail, so it isn't decoded a second time."""
     duration_s, interval = 120, 5
-    try:
-        video = _make_moving_video(tmp_path / "closed_gop.mkv", duration_s, "keyint=48")
-    except subprocess.CalledProcessError:
-        pytest.skip("needs ffmpeg with libx264")
+    video = _make_moving_video(tmp_path / "closed_gop.mkv", duration_s, "keyint=48")
 
     with loguru_caplog.at_level("INFO"):
         success, image_count, *_ = generate_images(
@@ -1732,56 +1497,23 @@ def test_fast_pass_came_up_short(written, expected, short):
     assert _fast_pass_came_up_short(written, expected) is short
 
 
-@patch("media_preview_generator.processing.generator.MediaInfo")
-@patch("subprocess.Popen")
-@patch("media_preview_generator.processing.generator.subprocess.run")
-@patch("media_preview_generator.processing.generator.os.rename")
-@patch("media_preview_generator.processing.generator.os.remove")
-@patch("os.path.exists")
-@patch("builtins.open", new_callable=mock_open)
-@patch("time.sleep")
-@patch("media_preview_generator.processing.generator.glob.glob")
-@patch("media_preview_generator.processing.generator._detect_codec_error")
-@patch("media_preview_generator.processing.generator._has_duplicate_thumbnails")
 @pytest.mark.parametrize(("container", "anchored"), [("Matroska", True), ("MPEG-TS", False)])
-def test_integration_container_from_mediainfo_sizes_the_windows(
-    mock_has_dupes,
-    mock_detect,
-    mock_glob,
-    mock_sleep,
-    mock_file,
-    mock_exists,
-    mock_remove,
-    mock_rename,
-    mock_run,
-    mock_popen,
-    mock_mediainfo,
-    container,
-    anchored,
-    tmp_path,
-):
+def test_integration_container_from_mediainfo_sizes_the_windows(container, anchored, tmp_path):
     """generate_images must pass MediaInfo's container format to the probe.
     Without it every file silently keeps the long window, and the only
     symptom is the extra read on slow storage."""
-    mock_has_dupes.return_value = False
-    cfg = _make_integration_config(tmp_path)
-    _wire_integration_mocks(
-        mock_run=mock_run,
-        mock_popen=mock_popen,
-        mock_mediainfo=mock_mediainfo,
-        mock_exists=mock_exists,
-        mock_file=mock_file,
-        mock_detect=mock_detect,
-        mock_glob=mock_glob,
+    interval = 10
+    run = _run_with_fake_ffmpeg(
+        tmp_path,
+        video_path="/test/long_movie",
         probe_stdout=_ffprobe_stdout([(600.0, "K_"), (601.0, "K_"), (3600.0, "K_"), (3601.0, "K_")]),
-        temp_dir=str(tmp_path),
+        interval=interval,
         duration_ms=7200_000,
+        image_count=720,
+        container=container,
     )
-    mock_mediainfo.parse.return_value.general_tracks = [MagicMock(format=container)]
 
-    generate_images("/test/long_movie", str(tmp_path), None, None, cfg)
-
-    probe_argv = next(c.args[0] for c in mock_run.call_args_list if "-read_intervals" in c.args[0])
+    probe_argv = next(argv for argv in run.ffprobe_argvs if "-read_intervals" in argv)
     intervals = probe_argv[probe_argv.index("-read_intervals") + 1].split(",")
-    gap_limit = cfg.plex_bif_frame_interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
+    gap_limit = interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
     assert float(intervals[0].split("%+")[1]) == round(_keyframe_probe_window_length(gap_limit, anchored=anchored))

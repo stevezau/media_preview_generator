@@ -169,7 +169,7 @@ KEYFRAME_PROBE_MIN_SPACING_FACTOR = 2.5
 # that much.  The split needs ``spacing > 2 * window + gap_limit``, which with
 # the 1.5x window (gap_limit = window / 1.5) is 2.67 windows, so 3 keeps a
 # margin (_keyframe_probe_min_spacing adds a rounded term for ffprobe's whole-second
-# starts and lengths, which matters below about a 1.3 s interval).
+# starts and lengths, which matters at a 1 s interval).
 KEYFRAME_PROBE_ANCHORED_MIN_SPACING_FACTOR = 3.0
 
 
@@ -1820,7 +1820,7 @@ def _keyframe_probe_min_spacing(window_len: float, gap_limit: float, anchored: b
     if not anchored:
         return window_len * KEYFRAME_PROBE_MIN_SPACING_FACTOR
     # The 3x term is the algebra above.  -read_intervals rounds each start and
-    # each length to whole seconds, which at intervals under about 1.3 s eats
+    # each length to whole seconds, which at a 1 s interval eats
     # more than that margin, so the rounded term covers both roundings and the
     # one-gap_limit rewind.
     rounded = round(window_len) + window_len + gap_limit + 1.0
