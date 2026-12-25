@@ -592,7 +592,7 @@ class TestCircuit:
         lim = _limiter(c, failure_threshold=2)
         for _ in range(4):
             lim.record(500, None)
-        opened = [r for r in loguru_caplog.records if "circuit" in r.getMessage().lower()]
+        opened = [r for r in loguru_caplog.records if "in a row" in r.getMessage()]
         assert len(opened) == 1 and "theintrodb" in opened[0].getMessage()
 
 
@@ -1047,7 +1047,7 @@ class TestRegistry:
         lim = get_limiter("skipdb")
         assert lim.usage()["used"] == 0
         assert lim.acquire(priority=3) is Acquire.ALLOWED
-        assert "Could not read skipdb usage" in loguru_caplog.text
+        assert "Couldn't read today's SkipDB request count" in loguru_caplog.text
 
     @pytest.mark.parametrize(
         ("seed_day", "requests_first", "expected_used"),

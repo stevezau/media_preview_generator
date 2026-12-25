@@ -348,10 +348,10 @@ class SourceLimiter:
             snapshot = (self._day, self._used, self._limit, self._remaining)
         if circuit_opened:
             logger.warning(
-                "{} circuit open after {} failures in a row; pausing {} for {} minutes",
+                "{} failed {} times in a row (no answer or a server error). {} paused for {} minutes.",
                 self._name,
                 self._failure_threshold,
-                self._paused_work,
+                "Sharing with it is" if self._paused_work == "sharing" else "Lookups there are",
                 round(paused_s / 60),
             )
         self._publish_usage(seq, snapshot)
@@ -523,7 +523,7 @@ def get_limiter(source_id: str) -> SourceLimiter:
             try:
                 stored = _stored_usage(source_id, day)
             except Exception as exc:  # usage is a courtesy to the source; an unreadable store must never block lookups
-                logger.warning("Could not read {} usage: {}", source_id, type(exc).__name__)
+                logger.warning("Couldn't read today's {} request count: {}", name, type(exc).__name__)
                 stored = None
             if stored:
                 limiter.seed_usage(day=day, **stored)
