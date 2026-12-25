@@ -185,6 +185,7 @@ from .publishers.base import (
     LEGACY_NEXT_RUN,
     NEXT_RUN,
     RETRY_SOON,
+    SERVER_MARKERS_OFF,
     Capability,
     CapabilityReport,
     DatabaseBusyError,
@@ -327,7 +328,6 @@ PUBLISH_DEADLINE_MESSAGE = "Couldn't publish to this server in time; the next In
 # Not "that run publishes it": a job that already read the markers publishes the pre-save answer, and the run after
 # it puts the user's marker there (the file's publish basis no longer matches, so it is written again).
 PUBLISH_BUSY_MESSAGE = "Intro & Credits is running for this file; the next job publishes your marker"
-SERVER_MARKERS_OFF = "Intro & Credits is off for this server"
 ITEM_WAIT_CANCELLED = "Stopped waiting to publish this item: the job was cancelled"
 
 LocalDetector = Callable[..., "list[Candidate] | DetectorAnswer"]

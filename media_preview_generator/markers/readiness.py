@@ -28,7 +28,7 @@ from typing import Any
 from loguru import logger
 
 from ..servers.base import ServerConfig, ServerType
-from .publishers.base import Capability
+from .publishers.base import SERVER_MARKERS_OFF, Capability
 
 SECTION_ID = "markers"
 SECTION_TITLE = "Intro & Credits"
@@ -38,7 +38,6 @@ PLUGIN_DOCS_ANCHOR = "plugin"
 CRITICAL = "critical"
 RECOMMENDED = "recommended"
 
-OFF_LABEL = "Intro & Credits is off for this server"
 OFF_REASON = "Nothing here is checked until you switch it on."
 OFF_TOOLTIP = "Turn it on in the Intro & Credits tab to send intro and credits markers to this server."
 
@@ -547,7 +546,7 @@ def off_section() -> dict[str, Any]:
     """
     row = _row(
         "markers_off",
-        OFF_LABEL,
+        SERVER_MARKERS_OFF,
         severity=RECOMMENDED,
         ok=True,
         tooltip=OFF_TOOLTIP,

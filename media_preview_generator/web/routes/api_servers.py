@@ -1569,7 +1569,9 @@ def set_plex_marker_detection_never(server_id: str):
         return refused
     cfg = cast(ServerConfig, cfg)
     if not marker_libraries(cfg):
-        return jsonify({"ok": False, "error": "Intro & Credits is off for this server"}), 400
+        from ...markers.publishers.base import SERVER_MARKERS_OFF
+
+        return jsonify({"ok": False, "error": SERVER_MARKERS_OFF}), 400
 
     live = _instantiate_for_probe(cfg)
     if not hasattr(live, "set_marker_detection_never"):

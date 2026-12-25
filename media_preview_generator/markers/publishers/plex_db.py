@@ -41,6 +41,7 @@ from ..fs import filesystem_type, is_local_filesystem, is_network_filesystem
 from ..models import Candidate, Marker, MarkerType, Source
 from .base import (
     NEXT_RUN,
+    SERVER_MARKERS_OFF,
     UNREADABLE_IN_A_ROW,
     Capability,
     CapabilityReport,
@@ -2520,7 +2521,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         """
         settings = self._live_settings()
         if not settings.enabled:
-            return CapabilityReport(Capability.DISABLED, "Intro & Credits is off for this server")
+            return CapabilityReport(Capability.DISABLED, SERVER_MARKERS_OFF)
         if not settings.db_write_confirmed_at:
             return CapabilityReport(Capability.NEEDS_CONFIRMATION, "Confirm the Plex database write to turn this on")
         key = self._db.trust_key()

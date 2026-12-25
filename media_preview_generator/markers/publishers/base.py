@@ -18,6 +18,9 @@ from ..models import Marker, MarkerType
 if TYPE_CHECKING:
     from ..decide import FileLimits
 
+# Why nothing is read or sent while the server's switch is off: the job row, the readiness card, the Inspector and the
+# publishers' capability all say this.
+SERVER_MARKERS_OFF = "Intro & Credits is off for this server"
 # Versions of one item that decided a type within this of each other show one marker set.
 VERSION_AGREEMENT_MS = 2_000
 
