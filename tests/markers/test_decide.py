@@ -1814,23 +1814,30 @@ class TestShortOpeningAtTheFileStart:
     @pytest.mark.parametrize("starts", [(0, 0), (0, 1_900)])
     def test_an_online_answer_and_another_source_decide_it(self, online, second, starts):
         d = self._decide(intro(online, starts[0], 16_000), intro(second, starts[1], 17_000))
-        assert d.status is DecisionStatus.DECIDED
-        assert set(d.markers[0].decided_by) >= {online.value} and d.markers[0].end_ms in (16_000, 17_000)
+        # Season audio reads this file, so its end is the one published; between two online answers, the source order's.
+        end = 17_000 if second is S.SEASON_AUDIO else 16_000
+        assert (d.status, d.markers) == (
+            DecisionStatus.DECIDED,
+            (Marker(T.INTRO, starts[1], end, (online.value, second.value)),),
+        )
         assert d.reason.startswith("sources agree: ")
 
     @pytest.mark.parametrize(
-        ("online_end", "second", "second_end"),
+        ("online_end", "second", "second_end", "end"),
         [
-            (20_000, S.SEASON_AUDIO, 18_900),  # Bob's Burgers: people time it at 20 s, the sound ends a second sooner
-            (23_900, S.SEASON_AUDIO, 19_000),
-            (20_000, S.SKIPDB, 18_900),
-            (19_000, S.SKIPDB, 21_000),
+            # Bob's Burgers: people time it at 20 s, the sound ends a second sooner
+            (20_000, S.SEASON_AUDIO, 18_900, 18_900),
+            (23_900, S.SEASON_AUDIO, 19_000, 19_000),
+            (20_000, S.SKIPDB, 18_900, 20_000),
+            (19_000, S.SKIPDB, 21_000, 19_000),
         ],
     )
-    def test_the_two_may_lie_on_either_side_of_20s(self, online_end, second, second_end):
+    def test_the_two_may_lie_on_either_side_of_20s(self, online_end, second, second_end, end):
         d = self._decide(intro(S.INTRODB, 0, online_end), intro(second, 0, second_end))
-        assert d.status is DecisionStatus.DECIDED
-        assert d.markers[0].start_ms == 0 and d.markers[0].end_ms in (online_end, second_end)
+        assert (d.status, d.markers) == (
+            DecisionStatus.DECIDED,
+            (Marker(T.INTRO, 0, end, ("introdb", second.value)),),
+        )
 
     @pytest.mark.parametrize(
         "cands",
@@ -5553,7 +5560,14 @@ class TestSeasonAudioChecksAnIntroChapter:
     )
     def test_which_answers_have_season_audio_check_the_chapter(self, online, waits):
         d = decide([self.CHAPTER, online], ctx("medium"), {})[T.INTRO]
-        assert (d.reason == decide_module.AUDIO_CHECKS_CHAPTER_REASON) is waits
+        if waits:
+            assert (d.status, d.markers, d.reason) == (
+                DecisionStatus.NO_EVIDENCE,
+                (),
+                decide_module.AUDIO_CHECKS_CHAPTER_REASON,
+            )
+        else:
+            assert [(m.start_ms, m.end_ms, m.decided_by) for m in d.markers] == [(0, 134_000, ("chapters",))]
 
     def test_an_online_answer_ending_before_the_chapter_starts_is_another_segment(self):
         chapter = intro(S.CHAPTERS, 159_500, 196_500, "Intro")
