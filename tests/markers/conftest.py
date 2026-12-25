@@ -2,6 +2,7 @@
 
 import os
 import threading
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -22,7 +23,13 @@ from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.routes import job_runner as preview_runner
 from media_preview_generator.web.settings_manager import reset_settings_manager
-from tests.markers.fakes import CREDIT_TEXT_START_S, EDITOR_DURATION_MS, editor_server, report_rows
+from tests.markers.fakes import (
+    CREDIT_TEXT_START_S,
+    EDITOR_DURATION_MS,
+    SettableClock,
+    editor_server,
+    report_rows,
+)
 from tests.retry_slot_fakes import retry_slot_of
 
 
@@ -293,6 +300,15 @@ def store(tmp_path):
     s = MarkerStore(str(tmp_path / "markers.db"))
     yield s
     s.close()
+
+
+@pytest.fixture
+def clocked_store(tmp_path):
+    """A marker store and the clock it reads, which a test moves by assigning ``.now``."""
+    clock = SettableClock(datetime(2026, 9, 13, tzinfo=UTC))
+    store = MarkerStore(str(tmp_path / "clocked.db"), clock=clock)
+    yield store, clock
+    store.close()
 
 
 @pytest.fixture

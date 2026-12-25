@@ -51,11 +51,11 @@ from media_preview_generator.markers.publishers.jellyfin import SEGMENT_TYPES
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources import ratelimit
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
-from media_preview_generator.markers.store import EvidenceRow, MarkerStore
+from media_preview_generator.markers.store import EvidenceRow
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import PHOTO_LIBRARY_KIND, Library, ServerType
 from tests.markers import pipeline_helpers
-from tests.markers.fakes import FakeClient, FakeRegistry, SettableClock, ready_publisher, server_config
+from tests.markers.fakes import FakeClient, FakeRegistry, ready_publisher, server_config
 from tests.markers.older_build_rows import forget_frame_rates, forget_item_state, probed_at, stamp_v1, unstamp
 from tests.markers.pipeline_helpers import (
     CHAPTERS_BOTH,
@@ -89,15 +89,6 @@ from tests.markers.test_external_ids import EXTRA_SUFFIXES, EXTRAS_FOLDERS
 
 # Fixtures live in pipeline_helpers; a name bound here is what pytest finds (an import reads as redefined).
 media, ambiguous = pipeline_helpers.media, pipeline_helpers.ambiguous
-
-
-@pytest.fixture
-def clocked_store(tmp_path):
-    """A marker store and the clock it reads, which a test moves by assigning ``.now``."""
-    clock = SettableClock(datetime(2026, 9, 13, tzinfo=UTC))
-    store = MarkerStore(str(tmp_path / "clocked.db"), clock=clock)
-    yield store, clock
-    store.close()
 
 
 @pytest.fixture
