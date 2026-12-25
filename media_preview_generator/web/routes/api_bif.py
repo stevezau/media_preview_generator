@@ -13,6 +13,7 @@ from loguru import logger
 from ...config import resolve_frame_interval
 from ...output.plex_bundle import PlexBundleAdapter
 from ...servers import ServerConfig, ServerRegistry, ServerType
+from ...utils import VIDEO_EXTENSIONS
 from ..auth import api_token_required
 from . import api
 from ._helpers import PLEX_NOT_CONFIGURED, SERVER_CLIENT_FAILED, SERVER_NOT_FOUND, limiter
@@ -21,20 +22,6 @@ from ._paths import path_under_roots, server_library_roots
 _MAX_SEARCH_RESULTS = 15
 
 _SEASON_EP_RE = re.compile(r"\bS(\d{1,2})(?:E(\d{1,3}))?\b", re.IGNORECASE)
-
-_MEDIA_FILE_EXTS = (
-    ".mkv",
-    ".mp4",
-    ".m4v",
-    ".avi",
-    ".mov",
-    ".mpg",
-    ".mpeg",
-    ".webm",
-    ".ts",
-    ".wmv",
-    ".flv",
-)
 
 
 def _rejection_error(user_path: str) -> str:
@@ -46,7 +33,7 @@ def _rejection_error(user_path: str) -> str:
     box instead of the generic "invalid path" string.
     """
     cleaned = (user_path or "").strip()
-    if cleaned.lower().endswith(_MEDIA_FILE_EXTS):
+    if cleaned.lower().endswith(tuple(VIDEO_EXTENSIONS)):
         return (
             "That looks like a media file path. Paste the .bif path, or use the search box above to find it by title."
         )

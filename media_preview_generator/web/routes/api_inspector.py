@@ -390,7 +390,7 @@ def inspector_frames():
         FramesError,
         exact_frames,
     )
-    from ...plex_client import VIDEO_EXTENSIONS
+    from ...utils import VIDEO_EXTENSIONS
 
     registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
     safe = _library_file(request.args.get("path"), registry)
