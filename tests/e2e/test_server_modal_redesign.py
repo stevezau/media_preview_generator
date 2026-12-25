@@ -761,6 +761,36 @@ class TestEditModalBehaviour:
         expect(authed_page.locator(".pm-local").first).to_have_value("/picked")
         expect(authed_page.locator("#editServerSave")).to_be_enabled()
 
+    @pytest.mark.parametrize(
+        ("registered", "schedules", "title"),
+        [
+            (True, [], "Webhook registered"),
+            (
+                False,
+                [{"id": "s1", "enabled": True, "config": {"job_type": "recently_added"}}],
+                "Recently added scan active",
+            ),
+            (False, [], "Nothing set up yet"),
+        ],
+        ids=["webhook", "scan", "neither"],
+    )
+    def test_automation_dot_follows_the_state_of_the_webhook_and_scan_badges(
+        self, authed_page: Page, app_url: str, registered: bool, schedules: list, title: str
+    ) -> None:
+        server = _server("plex")
+        _mock_api(authed_page, [server])
+        authed_page.route(
+            "**/api/settings/plex_webhook/status*",
+            lambda route: _fulfill_json(route, {"registered_in_plex": registered}),
+        )
+        authed_page.route("**/api/schedules", lambda route: _fulfill_json(route, {"schedules": schedules}))
+
+        _open_edit(authed_page, app_url, server["id"])
+
+        expect(authed_page.locator("#recentlyAddedStatusBadge")).not_to_have_attribute("data-state", "checking")
+        expect(authed_page.locator("#plexWebhookStatusBadge")).not_to_have_attribute("data-state", "checking")
+        expect(authed_page.locator("#editAutomationTabDot")).to_have_attribute("title", title)
+
     def test_phone_sheet_is_full_screen_and_usable_when_viewport_is_390(self, authed_page: Page, app_url: str) -> None:
         authed_page.set_viewport_size(PHONE)
         server = _server("plex")

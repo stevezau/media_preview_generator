@@ -294,6 +294,17 @@ class TestSettingsPolish:
             "Windows are saved but not applied while this is off."
         )
 
+    def test_the_sidebar_dot_follows_the_state_of_the_pause_badge(self, settings_page: Page) -> None:
+        dot = settings_page.locator("#settingsNavPauseDot")
+        badge = settings_page.locator("#quietHoursStateBadge")
+        set_state = "(el, state) => { el.dataset.state = state; el.textContent = 'reworded'; }"
+
+        badge.evaluate(set_state, "scheduled")
+        expect(dot).not_to_have_attribute("hidden", "")
+
+        badge.evaluate(set_state, "off")
+        expect(dot).to_have_attribute("hidden", "")
+
     def test_pause_chart_shows_when_quiet_hours_are_on(self, settings_page: Page) -> None:
         enabled = settings_page.locator("#quietHoursEnabled")
         enabled.evaluate("el => { el.checked = true; el.dispatchEvent(new Event('change', { bubbles: true })); }")

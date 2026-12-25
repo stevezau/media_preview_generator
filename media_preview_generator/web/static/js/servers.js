@@ -1612,8 +1612,9 @@
         if (!dot) return;
         // The Plex badge only refreshes for Plex servers, so it can still hold an earlier Plex server's status.
         const isPlex = String((_editState && _editState.server && _editState.server.type) || '').toLowerCase() === 'plex';
-        const registered = isPlex && ((document.getElementById('plexWebhookStatusBadge') || {}).textContent || '').trim() === 'Registered';
-        const scanner = /active/i.test(((document.getElementById('recentlyAddedStatusBadge') || {}).textContent || ''));
+        const stateOf = (id) => (document.getElementById(id) || { dataset: {} }).dataset.state;
+        const registered = isPlex && stateOf('plexWebhookStatusBadge') === 'registered';
+        const scanner = stateOf('recentlyAddedStatusBadge') === 'active';
         const rejected = _vendorWebhookState === 'bad';
         const working = _vendorWebhookState === 'ok';
         dot.className = `sm-nb sm-nb-dot${rejected ? ' bad' : registered || working || scanner ? ' ok' : ''}`;
@@ -1835,15 +1836,7 @@
             }
             if (cfgInput.value) _validateLocalPathInput(cfgInput);
 
-            // Plex-only: load the Plex Direct webhook registration status. An earlier server's URL and status go
-            // first: the panel only fills an empty URL field.
-            const hookUrl = document.getElementById('plexWebhookPublicUrl');
-            if (hookUrl) hookUrl.value = '';
-            const hookBadge = document.getElementById('plexWebhookStatusBadge');
-            if (hookBadge) {
-                hookBadge.className = 'badge badge-status bg-secondary';
-                hookBadge.textContent = 'Checking…';
-            }
+            // Plex-only: load the Plex Direct webhook registration status.
             try {
                 if (typeof loadPlexWebhookStatus === 'function') loadPlexWebhookStatus();
                 const caption = document.getElementById('editPlexWebhookServerCaption');
@@ -3034,7 +3027,7 @@
             const observer = new MutationObserver(updateAutomationDot);
             ['plexWebhookStatusBadge', 'recentlyAddedStatusBadge'].forEach((id) => {
                 const el = document.getElementById(id);
-                if (el) observer.observe(el, { childList: true, characterData: true, subtree: true });
+                if (el) observer.observe(el, { attributeFilter: ['data-state'] });
             });
         }
     }

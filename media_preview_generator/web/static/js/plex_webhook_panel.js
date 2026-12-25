@@ -20,6 +20,7 @@ function setPlexWebhookPanelServerId(serverId) {
     if (input) input.value = '';
     _showWebhookError('');
     _setBadge(document.getElementById('plexWebhookStatusBadge'), 'checking', 'bg-secondary', 'Checking…');
+    _setBadge(document.getElementById('recentlyAddedStatusBadge'), 'checking', 'bg-secondary', 'Loading…');
     const result = document.getElementById('recentlyAddedScanResult');
     if (result) result.textContent = '';
     // The card is shown for Plex servers only.
