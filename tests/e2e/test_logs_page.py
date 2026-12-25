@@ -164,3 +164,39 @@ def test_live_lines_and_reconnects_leave_no_gap_and_no_repeat(authed_page: Page,
     _fulfill_json(pending[2], {"lines": [_line(3), _line(4), _line(5)], "has_more": False})
 
     expect(page.locator(".log-line .log-msg")).to_have_text([f"line {i}" for i in range(1, 7)])
+
+
+@pytest.mark.e2e
+def test_the_follow_pill_says_what_the_viewer_is_doing(authed_page: Page, app_url: str) -> None:
+    page = authed_page
+    _fake_socket(page)
+    page.route(
+        "**/api/logs/history**",
+        lambda r: _fulfill_json(r, {"lines": [_line(i) for i in range(200)], "has_more": False}),
+    )
+    page.goto(f"{app_url}/logs")
+    expect(page.locator(".log-line")).to_have_count(200)
+    pill = page.locator("#liveIndicator")
+    _fire(page, "connect")
+    expect(pill).to_have_text("Live")
+    page.wait_for_timeout(500)
+
+    page.locator("#logScrollTop").click()
+    expect(pill).to_have_text("Follow paused")
+    # Choosing a level and Clear both start following again.
+    page.locator(".log-level-btn[data-level=WARNING]").click()
+    expect(pill).to_have_text("Live")
+    page.wait_for_timeout(900)
+    page.locator("#logScrollTop").click()
+    expect(pill).to_have_text("Follow paused")
+    page.locator("#logClearBtn").click()
+    expect(pill).to_have_text("Live")
+
+    _fire(page, "disconnect")
+    expect(pill).to_have_text("Reconnecting")
+    page.wait_for_timeout(700)
+    page.locator("#logScrollTop").click()
+    expect(pill).to_have_text("Reconnecting")
+    expect(pill).to_have_css("opacity", "1")
+    _fire(page, "connect")
+    expect(pill).to_have_text("Follow paused")

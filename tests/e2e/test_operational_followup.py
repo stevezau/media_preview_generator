@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from playwright.sync_api import expect
 
@@ -94,10 +96,35 @@ def test_activity_filters_compose_and_distinguish_empty_errors(authed_page, app_
     authed_page.locator('#historyServerMenu [data-value="j"]').click()
     expect(authed_page.locator("#historyBody")).to_contain_text("Another movie")
     expect(authed_page.locator("#historyBody")).not_to_contain_text("The Example")
+    # A screen reader hears the chosen server, not only what the button is for.
+    expect(
+        authed_page.get_by_role("button", name=re.compile(r"^Server: Home Jellyfin ?, filter by server$"))
+    ).to_be_visible()
     authed_page.route("**/api/webhooks/history", lambda route: _fulfill_json(route, {"error": "offline"}, status=503))
     authed_page.locator("#historyRefresh").click()
     expect(authed_page.locator("#historyError")).to_be_visible()
     expect(authed_page.locator("#historyRefresh")).to_be_enabled()
+
+
+def test_history_filters_show_names_as_the_table_does(authed_page, app_url):
+    events = [
+        {"timestamp": "2026-12-01T10:00:00Z", "source": "path", "status": "queued", "title": "A",
+         "server_id": "s1", "server_name": "attic plex", "server_type": "plex"},
+        {"timestamp": "2026-12-01T10:01:00Z", "source": "radarr", "status": "queued", "title": "B",
+         "server_type": "emby"},
+    ]  # fmt: skip
+    authed_page.route("**/api/webhooks/history", lambda route: _fulfill_json(route, {"events": events}))
+    authed_page.goto(app_url + "/webhook-activity")
+    expect(authed_page.locator("#historyBody .source-badge")).to_have_text(["File path", "Radarr"])
+    authed_page.get_by_role("button", name="filter by server").click()
+    items = authed_page.locator("#historyServerMenu .dropdown-item")
+    expect(items).to_have_text(["All", "attic plex", "Emby"])
+    # The DOM text was always right; a stylesheet rule changed the capitals on screen.
+    expect(items.nth(1)).to_have_css("text-transform", "none")
+    items.nth(1).click()
+    expect(authed_page.locator("#historyServerLabel")).to_have_text("attic plex")
+    expect(authed_page.locator("#historyServerLabel")).to_have_css("text-transform", "none")
+    expect(authed_page.locator("#historySourceMenu .dropdown-item")).to_have_text(["All", "File path", "Radarr"])
 
 
 def test_logs_raw_structured_group_filter_and_download_keep_facts(authed_page, app_url):
