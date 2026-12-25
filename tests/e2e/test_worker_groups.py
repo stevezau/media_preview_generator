@@ -101,6 +101,55 @@ def test_revision_conflict_preserves_draft_and_discard_reloads(
     expect(page.locator("#workerGroupName")).to_have_value("Overnight loudness")
 
 
+def test_a_rescan_offers_a_new_gpu_to_the_open_editor_and_keeps_the_draft(
+    authed_page: Page, app_url: str, group_api: dict
+) -> None:
+    open_worker_groups_settings(authed_page, app_url)
+    authed_page.locator('[data-edit="cpu-night"]').click()
+    authed_page.locator("#workerGroupName").fill("Renamed")
+    state = group_api["state"]
+    state["hardware"] = state["hardware"] + [
+        {"device": "new0", "name": "Brand new GPU", "type": "intel", "status": "ok"}
+    ]
+    # Someone else saved meanwhile: the draft keeps the revision it was made from.
+    state["revision"] = 99
+
+    authed_page.evaluate("() => window.WorkerGroups.refreshHardware()")
+
+    expect(authed_page.locator("[data-pick] option[value=new0]")).to_have_count(1)
+    expect(authed_page.locator("#workerGroupName")).to_have_value("Renamed")
+    authed_page.locator("#workerGroupEditorApply").click()
+    expect(authed_page.locator("#workerGroupMessage")).to_contain_text("Discard your draft")
+    assert group_api["writes"][-1]["body"]["revision"] == 7
+
+
+def test_a_warning_outlives_a_reload_and_a_reload_error_does_not_outlive_a_good_one(
+    authed_page: Page, app_url: str, group_api: dict
+) -> None:
+    open_worker_groups_settings(authed_page, app_url)
+    authed_page.locator('[data-edit="cpu-night"]').click()
+    authed_page.locator("#workerGroupName").fill("")
+    authed_page.locator("#workerGroupEditorApply").click()
+    message = authed_page.locator("#workerGroupMessage")
+    expect(message).to_contain_text("needs a name")
+
+    authed_page.evaluate("() => window.WorkerGroups.load()")
+    expect(message).to_contain_text("needs a name")
+
+    failing = [True]
+    authed_page.route(
+        "**/api/worker-groups**",
+        lambda route: (
+            route.fulfill(status=500, json={"error": "The app is restarting"}) if failing[0] else route.fallback()
+        ),
+    )
+    authed_page.evaluate("() => window.WorkerGroups.load()")
+    expect(message).to_contain_text("The app is restarting")
+    failing[0] = False
+    authed_page.evaluate("() => window.WorkerGroups.load()")
+    expect(message).to_have_text("")
+
+
 def test_dashboard_group_header_reports_capacity_and_has_no_edit_pencil(
     authed_page: Page, app_url: str, group_api: dict
 ) -> None:
