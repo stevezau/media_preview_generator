@@ -456,6 +456,16 @@ def sanitize_path(path: str) -> str:
     return os.path.normpath(path)
 
 
+def is_inside(path: str, folder: str) -> bool:
+    """Whether ``path`` is ``folder`` or lies under it, compared by name: a caller that must follow links resolves both
+    first. Two Windows drives, or a relative path beside an absolute one, are not inside."""
+    path, root = os.path.normcase(path), os.path.normcase(folder)
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:
+        return False
+
+
 def _fsync_dir(path: str) -> None:
     """Best-effort fsync of a directory so a just-renamed file survives power loss."""
     try:

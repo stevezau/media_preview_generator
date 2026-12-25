@@ -19,6 +19,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..markers.readiness import CRITICAL, RECOMMENDED
+from ..markers.readiness import _envelope as readiness_envelope
 from ..markers.readiness import _row as readiness_row
 from . import protocol
 from .registry import (
@@ -118,17 +119,8 @@ def _note(check_id: str, label: str, *, explanation: str, **extra: Any) -> dict[
 
 
 def _section(section_id: str, title: str, checks: list[dict[str, Any]]) -> dict[str, Any] | None:
-    if not checks:
-        return None
-    failing_critical = any(c["ok"] is False and c["severity"] == CRITICAL for c in checks)
-    return {
-        "id": section_id,
-        "title": title,
-        "docs_anchor": DOCS_ANCHOR,
-        "ok": all(c["ok"] for c in checks),
-        "severity": CRITICAL if failing_critical else RECOMMENDED,
-        "checks": checks,
-    }
+    """A node card's section around its rows; None when there are none."""
+    return readiness_envelope(checks, section_id=section_id, title=title, docs_anchor=DOCS_ANCHOR) if checks else None
 
 
 def _connection(

@@ -22,6 +22,7 @@ from media_preview_generator.utils import (
     format_display_title,
     get_config_dir,
     is_docker_environment,
+    is_inside,
     is_windows,
     niced,
     parse_bool,
@@ -229,6 +230,22 @@ class TestSanitizePath:
         canonical = path_to_canonical_local(server_path, mappings)
         assert canonical == local_path
         assert sanitize_path(canonical) == expected
+
+
+class TestIsInside:
+    @pytest.mark.parametrize(
+        ("path", "folder", "inside"),
+        [
+            ("/media/tv/a.mkv", "/media/tv", True),
+            ("/media/tv", "/media/tv", True),
+            ("/media/tv-4k/a.mkv", "/media/tv", False),
+            ("/media", "/media/tv", False),
+            ("relative/a.mkv", "/media/tv", False),
+        ],
+        ids=["under", "the-folder", "name-prefix", "parent", "relative"],
+    )
+    def test_whether_a_path_lies_in_a_folder(self, path, folder, inside):
+        assert is_inside(path, folder) is inside
 
 
 class TestNodeHints:

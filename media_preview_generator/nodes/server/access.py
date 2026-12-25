@@ -13,6 +13,7 @@ import os
 import stat
 import unicodedata
 
+from ...utils import is_inside
 from ..protocol import (
     NOT_VISIBLE_DIFFERENT_FILE,
     NOT_VISIBLE_MISSING,
@@ -54,14 +55,6 @@ def _closest_first(names: list[str], node_path: str) -> list[str]:
     return sorted(names, key=lambda name: (key(name) not in wanted, name))[:NEARBY_MAX_NAMES]
 
 
-def _within(path: str, root: str) -> bool:
-    path, root = os.path.normcase(path), os.path.normcase(root)
-    try:
-        return os.path.commonpath([path, root]) == root
-    except ValueError:  # different drives on Windows, or a relative path
-        return False
-
-
 def same_mtime(app_mtime_ns: int, node_mtime_ns: int) -> bool:
     """Whether two mtimes can be the same file's, seen through filesystems that keep different precision."""
     return abs(app_mtime_ns - node_mtime_ns) < MTIME_TOLERANCE_NS
@@ -91,7 +84,7 @@ def resolve(app_path: str, size: int | None, mtime_ns: int | None, mappings: lis
     if mapped is None:
         raise NotVisible(NOT_VISIBLE_UNMAPPED, f"No path mapping covers {app_path}")
     real = os.path.realpath(mapped)
-    if not any(_within(real, root) for root in mapped_roots(mappings)):
+    if not any(is_inside(real, root) for root in mapped_roots(mappings)):
         raise NotVisible(
             NOT_VISIBLE_OUTSIDE_ROOTS,
             f"{mapped} resolves to {real}, which no mapping covers. If it's a link, add a row for the folder it points into",
@@ -144,7 +137,7 @@ def nearby(node_path: str, mappings: list[PathMapping]) -> tuple[str, list[str]]
     folder = os.path.dirname(node_path)
     while folder:
         if os.path.isdir(folder):
-            if not any(_within(os.path.realpath(folder), root) for root in roots):
+            if not any(is_inside(os.path.realpath(folder), root) for root in roots):
                 break
             try:
                 names = _closest_first(os.listdir(folder), node_path)
@@ -165,7 +158,7 @@ def _beside_missing_root(node_path: str, mappings: list[PathMapping]) -> tuple[s
     than a row for that parent would; files and anything deeper stay unlisted.
     """
     path = os.path.normpath(node_path)
-    covering = [row for row in mappings if _within(path, os.path.normpath(row.node_prefix))]
+    covering = [row for row in mappings if is_inside(path, os.path.normpath(row.node_prefix))]
     if not covering:
         return None
     prefix = os.path.normpath(max(covering, key=lambda row: len(row.node_prefix)).node_prefix)

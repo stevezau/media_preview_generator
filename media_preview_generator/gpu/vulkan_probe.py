@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from loguru import logger
@@ -307,6 +308,16 @@ def _is_nvidia_vulkan_device(device: str | None) -> bool:
     return any(hint in d for hint in _NVIDIA_DEVICE_NAME_HINTS)
 
 
+def _first_existing(paths: Iterable[str]) -> str | None:
+    """The first of ``paths`` that exists, or None."""
+    return next((path for path in paths if os.path.exists(path)), None)
+
+
+def _first_match(patterns: Iterable[str]) -> str | None:
+    """The first file matching one of the glob ``patterns``, tried in order, or None."""
+    return next((match for pattern in patterns for match in glob.glob(pattern)), None)
+
+
 def _find_nvidia_icd_json() -> str | None:
     """Return the path to ``nvidia_icd.json`` if present at a standard location.
 
@@ -314,10 +325,7 @@ def _find_nvidia_icd_json() -> str | None:
     (``/etc/vulkan/icd.d/``) and the loader's legacy search path
     (``/usr/share/vulkan/icd.d/``). Returns the first match or None.
     """
-    for path in _NVIDIA_ICD_JSON_PATHS:
-        if os.path.exists(path):
-            return path
-    return None
+    return _first_existing(_NVIDIA_ICD_JSON_PATHS)
 
 
 def _find_nvidia_egl_vendor_json() -> str | None:
@@ -327,10 +335,7 @@ def _find_nvidia_egl_vendor_json() -> str | None:
     (``/usr/share/glvnd/egl_vendor.d/``) and the per-host override
     (``/etc/glvnd/egl_vendor.d/``). Returns the first match or None.
     """
-    for path in _NVIDIA_EGL_VENDOR_JSON_PATHS:
-        if os.path.exists(path):
-            return path
-    return None
+    return _first_existing(_NVIDIA_EGL_VENDOR_JSON_PATHS)
 
 
 # Glob patterns for ``libEGL_nvidia.so*``. nvidia-container-toolkit mounts
@@ -357,11 +362,7 @@ def _find_libegl_nvidia() -> str | None:
     library is absent, GLVND would route to a file that doesn't exist
     and the fix would no-op.
     """
-    for pattern in _LIBEGL_NVIDIA_GLOBS:
-        matches = glob.glob(pattern)
-        if matches:
-            return matches[0]
-    return None
+    return _first_match(_LIBEGL_NVIDIA_GLOBS)
 
 
 # Glob patterns for ``libGLX_nvidia.so*``, NVIDIA's Vulkan driver itself (nvidia_icd.json only points the loader at
@@ -376,11 +377,7 @@ _LIBGLX_NVIDIA_GLOBS = (
 
 def _find_libglx_nvidia() -> str | None:
     """Return the first path to ``libGLX_nvidia.so*`` if the library is present, else None."""
-    for pattern in _LIBGLX_NVIDIA_GLOBS:
-        matches = glob.glob(pattern)
-        if matches:
-            return matches[0]
-    return None
+    return _first_match(_LIBGLX_NVIDIA_GLOBS)
 
 
 def _write_scratch_json(filename: str, payload: dict) -> str | None:

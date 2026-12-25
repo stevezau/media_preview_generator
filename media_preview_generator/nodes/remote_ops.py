@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from ..utils import is_inside
 from . import protocol
 from .executor import NodeTaskCancelledError, NodeTaskError, run_on_node
 
@@ -102,8 +103,7 @@ def _written_inside(exc: OSError, folder: str) -> bool:
     """Whether ``exc`` names a file in ``folder``."""
     if not isinstance(exc.filename, str):
         return False
-    path, root = os.path.realpath(exc.filename), os.path.realpath(folder)
-    return os.path.commonpath([path, root]) == root
+    return is_inside(os.path.realpath(exc.filename), os.path.realpath(folder))
 
 
 def generate_images(
