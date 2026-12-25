@@ -625,6 +625,9 @@ class MediaServer(ABC):
 
         Default returns an empty list — concrete server clients
         override when they have settings worth checking.
+
+        Raises:
+            Exception: The settings couldn't be read. An empty list always means "all good".
         """
         return []
 
@@ -646,6 +649,9 @@ class MediaServer(ABC):
             }
 
         Default returns zeros — concrete server clients override.
+
+        Raises:
+            Exception: The libraries couldn't be read. Zeros never stand for a failed read.
         """
         return {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
 

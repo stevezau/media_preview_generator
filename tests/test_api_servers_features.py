@@ -9,9 +9,10 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -512,6 +513,40 @@ class TestServerHealthCheck:
         _seed_jellyfin_server()
         response = client.get("/api/servers/does-not-exist/health-check", headers=auth_headers)
         assert response.status_code == 404
+
+
+class TestUnreadableServerSettings:
+    """A server whose settings can't be read answers 502, never "all good" or zero libraries (the request fails at
+    the HTTP boundary, so the client's own handling is part of what's tested)."""
+
+    @pytest.mark.parametrize("route", ["health-check", "vendor-extraction/status"])
+    def test_jellyfin_answers_502(self, client, auth_headers, route):
+        from media_preview_generator.servers.jellyfin import JellyfinServer
+
+        _seed_jellyfin_server()
+        with patch.object(JellyfinServer, "_request", side_effect=requests.ConnectionError("refused")):
+            response = client.get(f"/api/servers/jelly-1/{route}", headers=auth_headers)
+
+        assert response.status_code == 502, response.get_json()
+        assert "Couldn't read library settings" in response.get_json()["error"]
+
+    @pytest.mark.parametrize("route", ["health-check", "vendor-extraction/status"])
+    def test_plex_answers_502(self, client, auth_headers, route):
+        from media_preview_generator.servers.plex import PlexServer
+
+        _seed_plex_server()
+        refused = requests.ConnectionError("refused")
+        connection = MagicMock()
+        connection.library.sections.side_effect = refused
+        with (
+            patch.object(PlexServer, "_connect", return_value=connection),
+            patch("media_preview_generator.servers.plex.requests.get", side_effect=refused),
+            patch("time.sleep"),
+        ):
+            response = client.get(f"/api/servers/plex-1/{route}", headers=auth_headers)
+
+        assert response.status_code == 502, response.get_json()
+        assert "refused" in response.get_json()["error"]
 
 
 class TestServerHealthCheckApply:

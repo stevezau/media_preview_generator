@@ -1302,21 +1302,15 @@ def undismiss_previews_readiness_check(server_id: str):
 @api.route("/servers/<server_id>/trickplay-fix-all", methods=["POST"])
 @setup_or_auth_required
 def jellyfin_trickplay_fix_all(server_id: str):
-    """Auto-heal every Jellyfin readiness issue in one call.
+    """Apply every recommended Jellyfin preview setting in one call.
 
-    Body: ``{"install_plugin": bool}`` (default true). When true AND the
-    plugin isn't installed, the flow installs + restarts Jellyfin before
-    applying settings. When false, only the non-destructive steps
-    (library flags + server TrickplayOptions geometry) run.
+    Sets the library options and the server's TrickplayOptions geometry. No body; the plugin is installed through
+    ``/install-plugin``.
 
     Returns the same ``{"steps": [...], "ok": bool, "error": str}`` shape
     as ``install_plugin`` so the UI's step-list progress component can
     render both flows identically.
     """
-    install_plugin = read_json_object(may_be_empty=True).get("install_plugin", True)
-    if not isinstance(install_plugin, bool):
-        return jsonify({"ok": False, "error": "install_plugin must be true or false"}), 400
-
     target, cfg, refused = _enabled_target(server_id)
     if refused is not None:
         return refused
@@ -1325,9 +1319,7 @@ def jellyfin_trickplay_fix_all(server_id: str):
         return jsonify({"ok": False, "error": "trickplay-fix-all is Jellyfin-only"}), 400
 
     live = _instantiate_for_probe(cfg)
-    result, failed = _server_action(
-        cfg, "Trickplay fix-all", lambda: live.trickplay_fix_all(install_plugin=install_plugin)
-    )
+    result, failed = _server_action(cfg, "Trickplay fix-all", lambda: live.trickplay_fix_all())
     return failed or jsonify(result)
 
 
@@ -1858,15 +1850,6 @@ def get_vendor_extraction_status(server_id: str):
     return jsonify(payload)
 
 
-def _warm_jellyfin_plugin_cache(cfg: ServerConfig, live: Any) -> None:
-    """Ask a fresh Jellyfin client about the plugin before it works out its recommendations.
-
-    Until asked, it recommends what suits a Jellyfin without the plugin.
-    """
-    if cfg.type is ServerType.JELLYFIN:
-        live.check_plugin_installed()
-
-
 @api.route("/servers/<server_id>/health-check", methods=["GET"])
 @setup_or_auth_required
 def get_server_health_check(server_id: str):
@@ -1901,7 +1884,6 @@ def get_server_health_check(server_id: str):
         return refused
 
     live = _instantiate_for_probe(cfg)
-    _warm_jellyfin_plugin_cache(cfg, live)
     issues, failed = _server_action(
         cfg,
         "Health check",
@@ -1969,8 +1951,6 @@ def apply_server_health_fixes(server_id: str):
         return jsonify({"error": "set must be a list of {flag, value, library_ids?} objects"}), 400
     if flags is not None and not isinstance(flags, list):
         return jsonify({"error": "flags must be a list of strings"}), 400
-
-    _warm_jellyfin_plugin_cache(cfg, live)
 
     try:
         if set_rows is not None:
