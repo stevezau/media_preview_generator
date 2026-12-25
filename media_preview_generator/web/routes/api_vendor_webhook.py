@@ -1,25 +1,15 @@
 """Webhook info endpoints for Emby and Jellyfin servers.
 
-Pre-fix the per-server Edit modal had a "Webhook & Scanner" tab for
-Plex only — Emby and Jellyfin users had no place to find the webhook
-URL their plugin should POST to. The router itself accepts payloads
-from all three vendors at the universal /incoming endpoint and a
-per-server /server/<id> route; the asymmetry was UI-only.
-
 This module exposes:
 
-* ``GET /api/settings/{emby,jellyfin}_webhook/info?server_id=<id>`` —
+* ``GET /api/settings/{emby,jellyfin}_webhook/info?server_id=<id>``:
   returns the per-server webhook URL plus plugin-specific install
   instructions. The secret is never returned; the UI renders a
   ``[YOUR WEBHOOK SECRET]`` placeholder and points the user at
   Automation → Triggers → Settings, where the secret is set.
 
-A previous ``/test`` endpoint that loopback-POSTed at our own
-``/incoming`` route was removed: the only thing it verified was that
-the route + auth token worked locally, which is trivially true when
-the user is already authenticated to the UI. It did NOT prove the
-external media server could reach this app, which was the only
-question worth answering — leaving the button live was misleading.
+There is no "test" endpoint: a request this app sends to itself can't show
+that the media server can reach it.
 """
 
 from __future__ import annotations
@@ -42,7 +32,7 @@ _PLUGIN_INSTRUCTIONS = {
         # accepts. Steps reference [YOUR WEBHOOK SECRET] as a placeholder so
         # the live secret never appears in the surfaced instructions.
         "config_steps": [
-            "In Emby: Settings → Notifications → Add Webhook (Emby 4.6+ ships this built-in; no plugin install required).",
+            "In Emby's settings, under your name's Preferences, open Notifications, click Add Notification and choose Webhooks (Emby 4.7 and older: open Webhooks, then Add Webhook). It's built in, so there is no plugin to install.",
             "Set 'Url' to the Webhook URL shown above.",
             "Expand 'Request Headers' and add a header: Name: 'X-Auth-Token', Value: [YOUR WEBHOOK SECRET] (set or generate it under Automation → Triggers → Settings). No 'Request Headers' option (Emby before 4.9)? Add ?token=[YOUR WEBHOOK SECRET] to the end of the Url instead.",
             "Tick 'New Media Added' under Events. Add any other events you want to forward.",
@@ -135,15 +125,10 @@ def _info_handler(vendor: str):
             "webhook_url_per_server": webhook_url_per_server,
             "auth_header_name": "X-Auth-Token",
             "auth_token_placeholder": "[YOUR WEBHOOK SECRET]",
-            "auth_token_required": True,
             "webhook_secret_set": secret_set,
-            "auth_token_source": "Automation → Triggers → Settings → Webhook Secret",
             "plugin": instructions,
             # The latest accepted / rejected request on this server's URL, for the card's "Working" status.
             "contact": get_server_contact(cast(str, server_id)),
-            # Surfaces the auto-register deferral so the UI can render a
-            # "Coming soon" hint instead of pretending the button does
-            # something it doesn't.
             "auto_register_supported": False,
         }
     )
