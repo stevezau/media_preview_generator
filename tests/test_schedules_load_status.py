@@ -16,7 +16,7 @@ Fix surfaces the load failure in two places:
 Matrix coverage per .claude/rules/testing.md:
   * load_status: ok / permission_denied / corrupt_json / load_failed
   * recover: success / no_backup / backup_unreadable / backup_invalid /
-    write_failed / chown_failed
+    write_failed
 """
 
 from __future__ import annotations
@@ -314,5 +314,64 @@ class TestRecoverFromBackup:
             assert result["status"] == "ok"
             assert result["backup_path"] == str(good)
             assert manager.get_all_schedules()[0]["name"] == "Recovered"
+        finally:
+            manager.stop()
+
+
+class TestRecoverIsSafe:
+    def _backup(self, tmp_path, name, content, age=0):
+        path = tmp_path / name
+        path.write_text(content)
+        os.utime(path, (time.time() - age, time.time() - age))
+        return path
+
+    @pytest.mark.parametrize("wrong", ['{"schedules": []}', '{"schedules": null}', "[]"])
+    def test_a_backup_of_the_wrong_shape_is_passed_over(self, tmp_path, wrong):
+        (tmp_path / "schedules.json").write_text("{not valid json")
+        self._backup(tmp_path, "schedules.json.20260510-070000.bak", wrong)
+        good = self._backup(
+            tmp_path, "schedules.json.20260101-000000.bak", '{"schedules": {"a": {"name": "Kept"}}}', age=86400
+        )
+        manager = _make_manager(tmp_path)
+        try:
+            result = manager.recover_schedules_from_backup()
+
+            assert (result["status"], result["backup_path"]) == ("ok", str(good))
+        finally:
+            manager.stop()
+
+    def test_a_copy_the_user_made_is_not_taken_for_a_backup(self, tmp_path):
+        (tmp_path / "schedules.json").write_text("{not valid json")
+        self._backup(tmp_path, "schedules.json.old-nas.bak", '{"schedules": {}}')
+        manager = _make_manager(tmp_path)
+        try:
+            assert manager.load_status["backup_path"] is None
+            assert manager.recover_schedules_from_backup()["status"] == "no_backup"
+        finally:
+            manager.stop()
+
+    def test_the_restored_file_is_on_disk_before_it_replaces_the_old_one(self, tmp_path):
+        (tmp_path / "schedules.json").write_text("{not valid json")
+        self._backup(tmp_path, "schedules.json.bak", '{"schedules": {}}')
+        manager = _make_manager(tmp_path)
+        calls: list[str] = []
+        real_fsync, real_replace = os.fsync, os.replace
+        try:
+            with (
+                patch("os.fsync", side_effect=lambda fd: calls.append("fsync") or real_fsync(fd)),
+                patch("os.replace", side_effect=lambda a, b: calls.append("replace") or real_replace(a, b)),
+            ):
+                assert manager.recover_schedules_from_backup()["status"] == "ok"
+
+            assert calls.index("fsync") < calls.index("replace")
+        finally:
+            manager.stop()
+
+    def test_a_failure_says_why_where_the_page_reads_it(self, tmp_path):
+        manager = _make_manager(tmp_path)
+        try:
+            result = manager.recover_schedules_from_backup()
+
+            assert result["error"] == "No schedules.json backup file was found in the config directory."
         finally:
             manager.stop()
