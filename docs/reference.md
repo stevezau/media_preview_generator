@@ -224,13 +224,12 @@ These are the top-level keys `POST /api/settings` accepts, besides `frame_reuse`
 `plex_config_folder`, `selected_libraries`, `path_mappings` and `exclude_paths` are written to the first Plex server.
 A `plex_url` with another scheme, host or port than the saved one needs `plex_token` in the same request, or the save
 is refused. `plex_name` names that server when the same save creates it or changes its URL; a blank one is ignored.
-`media_path`, `plex_videos_path_mapping` and `plex_local_videos_path_mapping` are saved as top-level settings.
+`plex_videos_path_mapping` and `plex_local_videos_path_mapping` are saved as top-level settings.
 
 | Setting | Settings page | Default | Description |
 |---------|---------------|---------|-------------|
 | `cpu_threads` | none | `1` | Total CPU workers, 0-64. With worker groups, a post changes the one CPU member; `400` when several groups use CPU workers or the member shares a group. |
 | `gpu_threads` | none | `1` | Total GPU workers. Integer. Same rules as `cpu_threads`. |
-| `ffmpeg_threads` | none | `2` | CPU threads for each GPU worker's FFmpeg. 0-32, `0` = no cap. The Settings page sets this per GPU in `gpu_config`. |
 | `incoming_job_priority` | Processing options → Job execution → Incoming job priority | `high` | Priority of jobs this app creates from webhooks and Recently added scans. `high`, `normal`, `low` (or `1`, `2`, `3`). |
 | `loudness_nice_level` | Processing options → Job execution → Loudness analysis priority | `10` | How far loudness analysis FFmpeg yields the CPU to previews and Intro & Credits detection. 0-19. `0` runs at the same priority. Applies to the next file analysed, on worker nodes too. |
 | `webhook_retry_count` | Processing options → Retry policy → Retry count | `5` | Attempts for files a server hasn't indexed yet. 0-10. `0` turns retries off. |
@@ -416,11 +415,12 @@ environment:
 
 ### Variables copied on the first start
 
-On the first start these variables are copied into settings.json. After that, settings.json is the source:
+On the first start these variables are copied into settings.json. After that, settings.json is the source. The Plex
+variables end up on the Plex server's entry, where you change them on the Servers page:
 
 - `PLEX_URL`, `PLEX_TOKEN`, `PLEX_CONFIG_FOLDER`, `PLEX_VERIFY_SSL`, `PLEX_TIMEOUT`
 - `PLEX_BIF_FRAME_INTERVAL` / `THUMBNAIL_INTERVAL`, `THUMBNAIL_QUALITY`, `TONEMAP_ALGORITHM`, `CPU_THREADS`
-- `MEDIA_PATH`, `TMP_FOLDER`, `LOG_LEVEL`
+- `TMP_FOLDER`, `LOG_LEVEL`
 - `PLEX_VIDEOS_PATH_MAPPING`, `PLEX_LOCAL_VIDEOS_PATH_MAPPING` (see [Path mappings](#path-mappings))
 - `GPU_SELECTION`, `GPU_THREADS`, `FFMPEG_THREADS`, `PLEX_LIBRARIES` seed the saved GPU list, worker groups, per-GPU
   `ffmpeg_threads` and the library selection. They log a warning at startup.
@@ -1238,7 +1238,6 @@ Current settings. Secrets are masked as `"****"`.
   "plex_verify_ssl": true,
   "plex_config_folder": "/plex",
   "selected_libraries": ["1", "2"],
-  "media_path": "/media",
   "path_mappings": [
     {"remote_prefix": "/data", "local_prefix": "/mnt/data", "webhook_prefixes": []}
   ],
@@ -1276,7 +1275,7 @@ Current settings. Secrets are masked as `"****"`.
 
 `plex_url`, `plex_token`, `plex_verify_ssl`, `plex_config_folder`, `selected_libraries`, `path_mappings` and
 `exclude_paths` come from the first Plex server. The response also includes `plex_videos_path_mapping`,
-`plex_local_videos_path_mapping`, `gpu_threads` and `ffmpeg_threads`. `incoming_job_priority`
+`plex_local_videos_path_mapping` and `gpu_threads`. `incoming_job_priority`
 is `1` (high), `2` (normal) or `3` (low). `path_mappings[].remote_prefix` is the key for Plex, Emby and Jellyfin.
 
 On a worker group with exactly one member, `worker_groups` also shows that member's `resource`, `device`, `count` and
