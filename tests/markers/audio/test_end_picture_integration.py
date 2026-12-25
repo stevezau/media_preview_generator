@@ -171,7 +171,7 @@ def _same_frames_as_the_cpu(monkeypatch, detailed_clips, clip_name, gpu, device)
     cpu_times, cpu_planes, cpu_runs = _end_picture_frames(monkeypatch, ffmpeg, paths[clip_name], None, None)
     gpu_times, gpu_planes, gpu_runs = _end_picture_frames(monkeypatch, ffmpeg, paths[clip_name], gpu, device)
     assert (cpu_runs, gpu_runs) == ([False], [True])  # one ffmpeg each: the GPU decode didn't fall back to the CPU
-    assert len(cpu_planes) == 7 and cpu_times == gpu_times
+    assert len(cpu_planes) == int(3.5 * ep.DECODE_FPS) and cpu_times == gpu_times
     assert gpu_planes == cpu_planes
 
 
