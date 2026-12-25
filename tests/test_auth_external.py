@@ -172,28 +172,18 @@ class TestWebhookAuthNotBypassed:
         assert response.status_code == 401
 
     def test_custom_webhook_not_auto_authenticated(self, client):
-        """POST /api/webhooks/custom is not bypassed by external auth.
+        """POST /api/webhooks/custom is not bypassed by external auth: it checks its own webhook secret.
 
-        The acceptable rejection codes are enumerated explicitly: a bare
-        ``!= 200`` would let a 500 crash pass.
-
-        The custom endpoint checks its own webhook secret and needs no
-        CSRF token, so it answers 401; 302 and 403 would reject too.
-        A 500 is NOT.
+        Setup has to be complete: before that, a caller external auth counts as signed in is sent to the wizard.
         """
+        get_settings_manager().set("setup_complete", True)
+
         response = client.post(
             "/api/webhooks/custom",
             data=json.dumps({"eventType": "Test"}),
             content_type="application/json",
         )
-        assert response.status_code in (
-            302,
-            401,
-            403,
-        ), (
-            f"custom webhook must reject unauthenticated POST with 302/401/403; "
-            f"got {response.status_code} (a 500 indicates a crash, not a security boundary)"
-        )
+        assert response.status_code == 401
 
     def test_radarr_webhook_succeeds_with_valid_token(self, client, auth_headers):
         """POST /api/webhooks/radarr succeeds with valid token even when external."""

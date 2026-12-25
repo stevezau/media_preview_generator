@@ -14,13 +14,13 @@ from loguru import logger
 
 
 @pytest.fixture
-def mock_auth_config(tmp_path, monkeypatch):
-    """Point the auth module at a temp config dir."""
-    auth_file = str(tmp_path / "auth.json")
-    monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", auth_file)
+def auth_file(tmp_path, monkeypatch):
+    """Point the auth module at a temp config dir and return the path of its auth.json."""
+    path = str(tmp_path / "auth.json")
+    monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", path)
     monkeypatch.setattr("media_preview_generator.web.auth.CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(tmp_path))
-    return auth_file
+    return path
 
 
 def _capture_banner(func) -> str:
@@ -40,7 +40,7 @@ def _write_saved_token(auth_file: str, token: str) -> None:
 
 
 class TestStartupBanner:
-    def test_env_only_reports_env_source(self, mock_auth_config, monkeypatch):
+    def test_env_only_reports_env_source(self, auth_file, monkeypatch):
         """Env var set, no auth.json: banner names env as the source, not auth.json."""
         monkeypatch.setenv("WEB_AUTH_TOKEN", "env-secret-token-abcd")
         from media_preview_generator.web.auth import log_token_on_startup
@@ -52,9 +52,9 @@ class TestStartupBanner:
         # The misleading hint that caused #263 must NOT appear when env-controlled.
         assert "Read the full token" not in out, "the token isn't in auth.json"
 
-    def test_env_overrides_saved_token_warns(self, mock_auth_config, monkeypatch):
+    def test_env_overrides_saved_token_warns(self, auth_file, monkeypatch):
         """Env var AND a *different* saved token: banner shows the env token and warns the saved one is ignored."""
-        _write_saved_token(mock_auth_config, "saved-token-wxyz")
+        _write_saved_token(auth_file, "saved-token-wxyz")
         monkeypatch.setenv("WEB_AUTH_TOKEN", "env-secret-token-abcd")
         from media_preview_generator.web.auth import log_token_on_startup
 
@@ -62,12 +62,12 @@ class TestStartupBanner:
 
         assert "****abcd" in out, "the env token (not the saved one) is the active token"
         assert "****wxyz" not in out, "the shadowed saved token must not be presented as active"
-        assert mock_auth_config in out, "operator is told which file holds the ignored token"
+        assert auth_file in out, "operator is told which file holds the ignored token"
         assert "ignored" in out.lower() or "overrid" in out.lower()
 
-    def test_env_matches_saved_token_no_warning(self, mock_auth_config, monkeypatch):
+    def test_env_matches_saved_token_no_warning(self, auth_file, monkeypatch):
         """Env var equals the saved token: no 'ignored' noise, just the env source."""
-        _write_saved_token(mock_auth_config, "env-secret-token-abcd")
+        _write_saved_token(auth_file, "env-secret-token-abcd")
         monkeypatch.setenv("WEB_AUTH_TOKEN", "env-secret-token-abcd")
         from media_preview_generator.web.auth import log_token_on_startup
 
@@ -76,10 +76,10 @@ class TestStartupBanner:
         assert "WEB_AUTH_TOKEN environment variable" in out
         assert "ignored" not in out.lower()
 
-    def test_config_only_reports_config_source(self, mock_auth_config, monkeypatch):
+    def test_config_only_reports_config_source(self, auth_file, monkeypatch):
         """No env var, token in auth.json: banner names auth.json and how to read it from the host."""
         monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
-        _write_saved_token(mock_auth_config, "saved-token-wxyz")
+        _write_saved_token(auth_file, "saved-token-wxyz")
         from media_preview_generator.web.auth import log_token_on_startup
 
         out = _capture_banner(log_token_on_startup)
@@ -87,10 +87,10 @@ class TestStartupBanner:
         assert "****wxyz" in out
         assert "saved-token-wxyz" not in out
         # The path exists only in the container, so a bare "cat" of it fails on the host.
-        assert f"docker exec <container name> cat {mock_auth_config}" in out
+        assert f"docker exec <container name> cat {auth_file}" in out
         assert "WEB_AUTH_TOKEN" in out, "should hint at pinning via the env var"
 
-    def test_whitespace_padded_env_token_is_trimmed(self, mock_auth_config, monkeypatch):
+    def test_whitespace_padded_env_token_is_trimmed(self, auth_file, monkeypatch):
         """A trailing newline/space in WEB_AUTH_TOKEN must not break matching.
 
         Headers are stripped on the way in, so the stored token must be too —
@@ -107,16 +107,16 @@ class TestStartupBanner:
         assert is_token_env_controlled() is True
         assert validate_token("padded-token-1234") is True
 
-    def test_whitespace_only_env_token_treated_as_unset(self, mock_auth_config, monkeypatch):
+    def test_whitespace_only_env_token_treated_as_unset(self, auth_file, monkeypatch):
         """A blank/whitespace WEB_AUTH_TOKEN must not lock auth to an unusable token."""
-        _write_saved_token(mock_auth_config, "saved-token-wxyz")
+        _write_saved_token(auth_file, "saved-token-wxyz")
         monkeypatch.setenv("WEB_AUTH_TOKEN", "   ")
         from media_preview_generator.web.auth import get_auth_token, is_token_env_controlled
 
         assert is_token_env_controlled() is False
         assert get_auth_token() == "saved-token-wxyz", "falls back to the saved token"
 
-    def test_external_auth_skips_token(self, mock_auth_config, monkeypatch):
+    def test_external_auth_skips_token(self, auth_file, monkeypatch):
         """AUTH_METHOD=external: no token is printed at all."""
         monkeypatch.setenv("WEB_AUTH_TOKEN", "env-secret-token-abcd")
         monkeypatch.setenv("AUTH_METHOD", "external")
@@ -131,7 +131,7 @@ class TestStartupBanner:
 
 class TestSignInSettingWarnings:
     @pytest.fixture
-    def warnings(self, mock_auth_config, monkeypatch):
+    def warnings(self, auth_file, monkeypatch):
         """Everything the banner logs at WARNING for the given environment."""
 
         def _warnings(**env: str) -> list[str]:
@@ -172,7 +172,7 @@ class TestSignInSettingWarnings:
     def test_an_eight_character_env_token_is_long_enough(self, warnings):
         assert warnings(WEB_AUTH_TOKEN="abc12345") == []
 
-    def test_a_short_env_token_shows_no_characters_in_the_banner(self, mock_auth_config, monkeypatch):
+    def test_a_short_env_token_shows_no_characters_in_the_banner(self, auth_file, monkeypatch):
         monkeypatch.setenv("WEB_AUTH_TOKEN", "abc1234")
         from media_preview_generator.web.auth import log_token_on_startup
 
