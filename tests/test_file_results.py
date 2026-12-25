@@ -958,8 +958,8 @@ class TestFileResultsAPI:
         resp = client.get(f"/api/jobs/{job.id}/files", headers=auth_headers)
         assert resp.status_code == 200
         data = resp.get_json()
-        # 3 generated rows + 1 truncation marker = 4 rows in the JSONL.
-        assert data["total"] == 4
+        # The truncation marker in the JSONL is not a file, so only the 3 capped rows are counted.
+        assert data["total"] == 3
         assert data["list_truncated"] is True
         assert data["truncated_outcomes"] == ["generated"]
         assert data["processed_total"] == 117_981
