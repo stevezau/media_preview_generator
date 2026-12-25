@@ -177,13 +177,8 @@ class TestVendorExtractionToggle:
         the API MUST report ``ok=false`` with the per-library reason
         surfaced in ``error``.
 
-        Pre-fix the route only counted ``error_count``, so a targeted
-        toggle that skipped every requested library still came back as
-        ``ok=true`` — the frontend then showed a green "Setting updated"
-        toast while the re-probe re-rendered the row unchanged (BIF
-        still on, Disable button still there). Exact symptom the user
-        reported on a library called "Sports" that turned out to use a
-        custom agent.
+        A skipped library is not an error, so counting errors alone would
+        show a green "Setting updated" toast over an unchanged row.
         """
         _seed_plex_server()
         from media_preview_generator.servers.plex import PlexServer
