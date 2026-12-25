@@ -802,7 +802,7 @@ class TestFileBlocks:
         # The worker row still hears of it.
         assert shown == ["Credits read on the CPU: the GPU ran out of memory"]
 
-    def test_a_failed_write_logs_the_block_at_warning(self, store, media, job_log):
+    def test_a_failed_writes_final_line_is_a_warning(self, store, media, job_log):
         plex = ready_publisher()
         plex.write.side_effect = PublishError("Plex refused the write")
         ctx = _job(store, media, _plex(media))
@@ -1611,7 +1611,7 @@ class TestDecidedLine:
             ),
         ],
     )  # fmt: skip
-    def test_the_2026_09_27_rules_say_what_they_did(self, decision, chapters, expected):
+    def test_the_phrase_says_which_sources_set_the_times_and_what_they_overruled(self, decision, chapters, expected):
         assert type_phrase(decision, chapters) == expected
 
     def test_a_marker_the_server_shortened_or_kept_through_a_rule_change_says_so(self):
