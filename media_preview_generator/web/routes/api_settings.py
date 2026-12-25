@@ -206,15 +206,18 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
         plex_entry["name"] = name
     if "plex_verify_ssl" in payload:
         plex_entry["verify_ssl"] = bool(payload["plex_verify_ssl"])
-    if "plex_token" in payload:
-        token_val = payload["plex_token"]
-        # The GET endpoint returns "****" as a placeholder; ignore that
-        # so the user's existing token isn't wiped by re-saving the form.
-        if token_val and token_val != "****":
-            server_auth = dict(plex_entry.get("auth") or {})
-            server_auth.setdefault("method", "token")
-            server_auth["token"] = token_val
-            plex_entry["auth"] = server_auth
+    server_auth = dict(plex_entry.get("auth") or {})
+    token = payload.get("plex_token")
+    # The GET endpoint returns "****" as a placeholder; ignore that so re-saving the form keeps the token.
+    if token == "****":
+        token = None
+    # Sign in with Plex saved its token under the flat key, which a client built from this entry doesn't read.
+    if not token and not server_auth.get("token"):
+        token = settings.get("plex_token")
+    if token:
+        server_auth.setdefault("method", "token")
+        server_auth["token"] = token
+        plex_entry["auth"] = server_auth
     if "plex_config_folder" in payload:
         output = dict(plex_entry.get("output") or {})
         output.setdefault("adapter", "plex_bundle")
