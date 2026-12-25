@@ -60,6 +60,7 @@ class TestPreviewProgress:
     def test_ffmpeg_progress_on_the_node_fills_the_workers_progress_fields(self, node, media, tmp_path, monkeypatch):
         def fake(video, out, gpu, device, config, progress, **kwargs):
             write_file(os.path.join(out, "0000000000.jpg"), b"frame")
+            # An older node relays six more values than the app takes.
             progress(40.0, 4.0, 10.0, "1.5x", 6.0, 20, 5.0, 2.0, 10, "00:00:04.00", 9.0, media_file=video)
             return (True, 1, True, 3.25, "1.5x", "")
 
@@ -73,7 +74,6 @@ class TestPreviewProgress:
 
         assert (worker.progress_percent, worker.speed, worker.remaining_time) == (40.0, "1.5x", 6.0)
         assert (worker.current_duration, worker.total_duration) == (4.0, 10.0)
-        assert (worker.frame, worker.fps, worker.time_str) == (20, 5.0, "00:00:04.00")
         assert worker.media_file == media  # the app's path, never the node's
         assert worker.ffmpeg_started is True
 

@@ -155,16 +155,12 @@ class TestWorker:
         worker = Worker(0, "GPU", "NVIDIA", "cuda", 0, "RTX 3080")
         worker.progress_percent = 50
         worker.speed = "2.5x"
-        worker.frame = 1000
-        worker.fps = 30.0
 
         data = worker.get_progress_data()
 
         # Round-trip values
         assert data["progress_percent"] == 50
         assert data["speed"] == "2.5x"
-        assert data["frame"] == 1000
-        assert abs(data["fps"] - 30.0) < 0.1
         assert data["worker_id"] == 0
         assert data["worker_type"] == "GPU"
 

@@ -726,7 +726,7 @@ class TestStallWatchdogThroughTheRealRunner:
 
         # Every clock read is one stall timeout later than the last, so the first check trips the watchdog.
         fake_time = MagicMock(time_ns=time.time_ns)
-        fake_time.time.side_effect = (i * (FFMPEG_STALL_TIMEOUT_SEC + 1) for i in itertools.count())
+        fake_time.monotonic.side_effect = (i * (FFMPEG_STALL_TIMEOUT_SEC + 1) for i in itertools.count())
         with (
             patch("media_preview_generator.processing.ffmpeg_runner.subprocess.Popen", side_effect=popen),
             patch("media_preview_generator.processing.ffmpeg_runner.time", fake_time),

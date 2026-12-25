@@ -313,7 +313,7 @@ class _ManagedFfmpeg:
 
         proc = self._proc
         assert proc is not None
-        self._last_progress = time.time()
+        self._last_progress = time.monotonic()
         self._read_bytes = _bytes_read(proc.pid)
         time.sleep(0.02)
         active_elapsed = 0.0
@@ -339,7 +339,7 @@ class _ManagedFfmpeg:
                     try:
                         proc.send_signal(signal.SIGSTOP)
                         self._paused = True
-                        self._last_progress = time.time()  # freeze stall clock
+                        self._last_progress = time.monotonic()  # freeze stall clock
                         logger.info(
                             "FFmpeg paused for {} (PID {}) because Pause all is active",
                             self._video_file,
@@ -350,7 +350,7 @@ class _ManagedFfmpeg:
                 time.sleep(0.2)
                 continue
             if self._paused and self._resume():
-                self._last_progress = time.time()  # restart stall clock
+                self._last_progress = time.monotonic()  # restart stall clock
                 logger.info("FFmpeg resumed for {} (PID {})", self._video_file, proc.pid)
             if self._active_timeout_s is not None and active_elapsed >= self._active_timeout_s:
                 logger.warning(
@@ -371,7 +371,7 @@ class _ManagedFfmpeg:
             if self._has_read_on():
                 progressed = True
             if progressed:
-                self._last_progress = time.time()
+                self._last_progress = time.monotonic()
             if self._stderr_limit_bytes is not None and os.path.getsize(self._log_path) > self._stderr_limit_bytes:
                 logger.warning("FFmpeg exceeded its chapter diagnostic output limit for {}", self._video_file)
                 self._stop_for("output_limit", DIAGNOSTIC_LIMIT_LINE)
@@ -381,7 +381,7 @@ class _ManagedFfmpeg:
                 self._terminate()
                 self.lines.append(verdict)
                 return
-            if time.time() - self._last_progress > self._stall_limit_s:
+            if time.monotonic() - self._last_progress > self._stall_limit_s:
                 logger.warning(
                     "FFmpeg stopped making progress for {}s on {} and was stopped. " + JOB_CONTINUES + " {}",
                     self._stall_limit_s,
@@ -907,7 +907,7 @@ def create_ffmpeg_runner(
         if last_command is not None:
             last_command[:] = args
 
-        start_local = time.time()
+        start_local = time.monotonic()
         hw_label = "GPU" if gpu else "CPU"
         logger.info("Encoding thumbnails for {} ({})", video_file, hw_label)
         # Full argv at DEBUG only — at INFO with 4-tier retries on a 50K-item
@@ -944,12 +944,6 @@ def create_ffmpeg_runner(
             total_duration_param: float | None,
             speed_value: str | None,
             remaining_time: float | None = None,
-            frame: int = 0,
-            fps: float = 0,
-            q: float = 0,
-            size: int = 0,
-            time_str: str = "00:00:00.00",
-            bitrate: float = 0,
         ) -> None:
             nonlocal speed_local
             if speed_value and speed_value != "0.0x":
@@ -961,12 +955,6 @@ def create_ffmpeg_runner(
                     total_duration_param,
                     speed_value,
                     remaining_time,
-                    frame,
-                    fps,
-                    q,
-                    size,
-                    time_str,
-                    bitrate,
                     media_file=video_file,
                 )
 
@@ -1196,7 +1184,7 @@ def create_ffmpeg_runner(
             # Save full FFmpeg stderr to a per-file log for post-mortem debugging
             _save_ffmpeg_failure_log(video_file, ffmpeg.exit_code_seen, ffmpeg_output_lines)
 
-        end_local = time.time()
+        end_local = time.monotonic()
         seconds_local = round(end_local - start_local, 1)
         # Calculate fallback speed if needed
         if speed_local == "0.0x" and total_duration and total_duration > 0 and seconds_local > 0:

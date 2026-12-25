@@ -318,12 +318,6 @@ class Worker:
         self.chapter_progress: dict | None = None
 
         # FFmpeg data fields for display
-        self.frame = 0
-        self.fps: float = 0
-        self.q: float = 0
-        self.size = 0
-        self.time_str = "00:00:00.00"
-        self.bitrate: float = 0
 
         # Track verbose logging
         self.last_verbose_log_time: float = 0
@@ -580,13 +574,6 @@ class Worker:
         self.process_fn = process_fn
         self.outcome_keys = tuple(outcome_keys or ())
         self.pickup_fn = pickup_fn
-
-        self.frame = 0
-        self.fps = 0
-        self.q = 0
-        self.size = 0
-        self.time_str = "00:00:00.00"
-        self.bitrate = 0
 
         self.last_verbose_log_time = 0
 
@@ -1235,12 +1222,6 @@ class Worker:
             "retiring": self._pending_removal,
             "worker_type": self.worker_type,
             "library_name": self.library_name,
-            "frame": self.frame,
-            "fps": self.fps,
-            "q": self.q,
-            "size": self.size,
-            "time_str": self.time_str,
-            "bitrate": self.bitrate,
             "chapter_progress": self.chapter_progress if self.is_busy else None,
         }
 
@@ -2204,12 +2185,6 @@ class WorkerPool:
         total_duration: float,
         speed: str | None = None,
         remaining_time: float | None = None,
-        frame: int = 0,
-        fps: float = 0,
-        q: float = 0,
-        size: int = 0,
-        time_str: str = "00:00:00.00",
-        bitrate: float = 0,
         media_file: str | None = None,
     ) -> None:
         """Update worker progress data from callback."""
@@ -2226,14 +2201,6 @@ class WorkerPool:
             # Store media file path if provided
             if media_file:
                 worker.media_file = media_file
-
-            # Store FFmpeg data for display
-            worker.frame = frame
-            worker.fps = fps
-            worker.q = q
-            worker.size = size
-            worker.time_str = time_str
-            worker.bitrate = bitrate
 
             # Log when FFmpeg actually starts processing (only once)
             if not worker.start_logged:
