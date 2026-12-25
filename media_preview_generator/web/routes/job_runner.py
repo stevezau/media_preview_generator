@@ -2,18 +2,22 @@
 
 Contains _start_job_async which runs processing jobs in background threads.
 Separated from route handlers for clarity -- this is the bridge between
-the web layer and the CLI processing pipeline.
+the web layer and the processing pipeline.
 """
 
 import math
 import os
 import re
+import shutil
 import threading
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 from loguru import logger
 
+from ...config import derive_legacy_plex_view, normalize_exclude_paths, normalize_path_mappings, split_library_selectors
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
 from ...jobs.orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 from ...jobs.parking import JobParked
@@ -29,6 +33,7 @@ from ..jobs import (
     WorkerStatus,
     get_job_manager,
     incoming_job_priority,
+    is_live_retry_chain,
     parse_priority,
 )
 
@@ -52,20 +57,269 @@ _inflight_lock = threading.Lock()
 _CONFIG_ATTRIBUTE_OVERRIDES = frozenset({"regenerate_thumbnails", "sort_by"}) | FILTER_CONFIG_KEYS
 
 
-def _pins_non_plex_server(media_servers: object, server_id: str) -> bool:
-    """Whether ``server_id`` names a configured Emby or Jellyfin server rather than a Plex one.
+# How many file names a job stores for the UI to list; ``path_count`` keeps the real total.
+_FILE_NAMES_SHOWN = 20
+
+
+def _file_name_fields(paths: list[str]) -> dict:
+    """The job config keys the UI reads to show which files a job runs.
 
     Args:
-        media_servers: The ``media_servers`` setting.
-        server_id: The job's pinned server id.
+        paths: The files the job runs.
 
     Returns:
-        True when the pinned entry exists and is not Plex.
+        ``webhook_basenames`` (the first few names) and ``path_count``.
     """
-    for entry in media_servers if isinstance(media_servers, list) else []:
-        if isinstance(entry, dict) and entry.get("id") == server_id:
-            return (entry.get("type") or "").lower() != "plex"
-    return False
+    return {"webhook_basenames": [os.path.basename(p) for p in paths[:_FILE_NAMES_SHOWN]], "path_count": len(paths)}
+
+
+def _derived_file_name_fields(config: dict) -> dict:
+    """:func:`_file_name_fields` for a job with webhook paths but no names yet, keeping a ``path_count`` it has."""
+    paths = config.get("webhook_paths")
+    if not paths or config.get("webhook_basenames"):
+        return {}
+    fields = _file_name_fields(paths)
+    if config.get("path_count"):
+        del fields["path_count"]
+    return fields
+
+
+class LibrarySelectionError(ValueError):
+    """A job names a library that no saved server has."""
+
+
+def _resolve_library_names(
+    ids: list[str], titles: list[str], media_servers: list, pinned_server_id: str | None
+) -> dict[str, list[str]]:
+    """Turn a job's library names (or unusual ids) into the ids each saved server has for them.
+
+    Args:
+        ids: Library ids picked alongside the names.
+        titles: Library names, lowercased.
+        media_servers: The ``media_servers`` setting.
+        pinned_server_id: The only server to look on, when the job is pinned to one.
+
+    Returns:
+        Server id -> library ids.
+
+    Raises:
+        LibrarySelectionError: A name matches no library. Scanning everything instead would not be what was asked.
+    """
+    from ..job_details import saved_server_configs
+
+    by_server: dict[str, list[str]] = {}
+    found: set[str] = set()
+    for server in saved_server_configs(media_servers):
+        if not server.enabled or (pinned_server_id and server.id != pinned_server_id):
+            continue
+        for library in server.libraries:
+            # An id that doesn't look like one (neither digits nor a UUID) arrives among the names.
+            keys = {library.name.lower(), str(library.id).lower()}
+            if keys & set(titles) or str(library.id) in ids:
+                found |= keys
+                by_server.setdefault(server.id, []).append(str(library.id))
+    missing = [title for title in titles if title not in found]
+    if missing:
+        raise LibrarySelectionError(
+            f"No library named {', '.join(repr(title) for title in missing)} on the server(s) this job runs on, "
+            "so nothing was scanned. Start the job again and pick the libraries from the list."
+        )
+    return by_server
+
+
+def _apply_library_scope(config, overrides: dict, media_servers: list, pinned_server_id: str | None) -> None:
+    """Limit ``config`` to the libraries the job picked, whatever order its keys are in.
+
+    The most exact selection wins: ``libraries`` pairs, else ``selected_library_ids``, else ``selected_libraries``
+    (ids or names; empty means every library). A job with none of them keeps the saved settings' selection.
+
+    Args:
+        config: The job's Config.
+        overrides: The job's config overrides.
+        media_servers: The ``media_servers`` setting.
+        pinned_server_id: The server the job is pinned to, if any.
+
+    Raises:
+        LibrarySelectionError: A library name in a scan matches no saved library.
+    """
+    by_server: dict[str, list[str]] = {}
+    for pair in overrides.get("libraries") or []:
+        ids = by_server.setdefault(str(pair["server_id"]), [])
+        if str(pair["library_id"]) not in ids:
+            ids.append(str(pair["library_id"]))
+    if by_server:
+        config.library_ids_by_server = by_server
+        config.plex_library_ids = None
+        config.plex_libraries = []
+        return
+
+    if not {"selected_library_ids", "selected_libraries"} & overrides.keys():
+        return
+    ids, _ = split_library_selectors(overrides.get("selected_library_ids"))
+    titles: list[str] = []
+    if not ids:
+        ids, titles = split_library_selectors(overrides.get("selected_libraries"))
+    config.plex_library_ids = ids or None
+    config.plex_libraries = titles
+    # Scans only read ids. A webhook job runs its own files, and an install with no saved servers matches titles.
+    if titles and media_servers and not overrides.get("webhook_paths"):
+        config.library_ids_by_server = _resolve_library_names(ids, titles, media_servers, pinned_server_id)
+        config.plex_library_ids = None
+
+
+@contextmanager
+def _working_folder(base: str) -> Iterator[str]:
+    """A job's own scratch folder under ``base``, deleted however the job ends.
+
+    Args:
+        base: The configured temp folder.
+
+    Yields:
+        The new folder's path.
+    """
+    from ...utils import setup_working_directory
+
+    path = setup_working_directory(base)
+    logger.debug("Created working temp folder: {}", path)
+    try:
+        yield path
+    finally:
+        if os.path.isdir(path):
+            try:
+                shutil.rmtree(path)
+                logger.debug("Cleaned up working temp folder: {}", path)
+            except OSError as exc:
+                logger.warning(
+                    "Could not clean up the working temp folder at {} ({}). "
+                    "Leftover scratch files won't affect future jobs but will use disk space: "
+                    "you can safely delete this folder manually if it grows too large.",
+                    path,
+                    exc,
+                )
+
+
+def _apply_job_config(config, job, config_overrides: dict | None, settings) -> None:
+    """Lay the saved Plex view and this job's overrides over a freshly loaded Config.
+
+    Args:
+        config: The Config from ``load_config``.
+        job: The job as saved now.
+        config_overrides: What the start call asked for.
+        settings: The settings manager.
+
+    Raises:
+        LibrarySelectionError: A library name in a scan matches no saved library.
+    """
+    overrides = config_overrides or {}
+    media_servers = settings.get("media_servers") or []
+    # A job pinned to one server takes its URL, token, config folder and path mappings from that entry, not from
+    # whatever media_servers[0] has. The view is layered over the legacy flat keys as load_config does.
+    pinned_server_id = overrides.get("server_id") or None
+    effective = {**settings.get_all(), **derive_legacy_plex_view(media_servers, server_id=pinned_server_id)}
+
+    if effective.get("plex_url"):
+        config.plex_url = effective["plex_url"]
+    if effective.get("plex_token"):
+        config.plex_token = effective["plex_token"]
+    if effective.get("plex_config_folder"):
+        config.plex_config_folder = effective["plex_config_folder"]
+
+    # Log lines are prefixed "[<name>]" so servers can be told apart.
+    server_display_name = effective.get("server_display_name")
+    if pinned_server_id:
+        pinned = next(
+            (e for e in media_servers if isinstance(e, dict) and e.get("id") == pinned_server_id),
+            None,
+        )
+        if pinned:
+            server_display_name = pinned.get("name") or pinned_server_id
+        if not pinned or not pinned.get("enabled", True):
+            logger.warning(
+                "This job is set to a server that isn't set up or is turned off (id {!r}), so its files are "
+                "skipped. Pick another server in the job or schedule.",
+                pinned_server_id,
+            )
+    if server_display_name:
+        config.server_display_name = server_display_name
+
+    selected_libs = effective.get("selected_libraries", [])
+    if selected_libs:
+        selected_ids, selected_titles = split_library_selectors(selected_libs)
+        config.plex_library_ids = selected_ids or None
+        config.plex_libraries = selected_titles
+
+    path_mappings = normalize_path_mappings(effective)
+    if path_mappings:
+        config.path_mappings = path_mappings
+    config.exclude_paths = normalize_exclude_paths(effective.get("exclude_paths"))
+    if effective.get("plex_videos_path_mapping"):
+        config.plex_videos_path_mapping = effective.get("plex_videos_path_mapping")
+    if effective.get("plex_local_videos_path_mapping"):
+        config.plex_local_videos_path_mapping = effective.get("plex_local_videos_path_mapping")
+
+    for key, value in overrides.items():
+        if key == "force_generate":
+            config.regenerate_thumbnails = bool(value)
+        elif key == "redo_older":
+            config.redo_older = frozenset(redo_scope(value))
+            config.redo_previews_since = _previews_since_epoch() if "previews" in config.redo_older else None
+        elif key == "webhook_paths":
+            config.webhook_paths = [str(path).strip() for path in value if str(path).strip()]
+        elif key == "regenerated_paths":
+            if isinstance(value, list | tuple):
+                config.regenerated_paths = frozenset(str(path) for path in value if path) or None
+        elif key == "webhook_deleted_paths":
+            # Radarr/Sonarr deletedFiles[] from upgrade events.
+            # Forwarded to process_canonical_path so cleanup +
+            # deleted-path nudge target the right paths.
+            if isinstance(value, list | tuple):
+                config.webhook_deleted_paths = [str(path).strip() for path in value if str(path).strip()] or None
+        elif key == "source":
+            # Trigger pill (sonarr/radarr/sportarr/plex/…) so
+            # spawned retry-chain rows can render the same
+            # source pill the parent dispatch row carries.
+            if value:
+                config.webhook_source = str(value).strip().lower() or None
+        elif key == "webhook_item_id_hints":
+            # Per-path ``{server_id: item_id}`` hints from vendor
+            # webhooks — passed through to process_canonical_path
+            # so it skips reverse lookups.
+            if isinstance(value, dict) and value:
+                cleaned: dict[str, dict[str, str]] = {}
+                for path, by_server in value.items():
+                    if not isinstance(path, str) or not path:
+                        continue
+                    if not isinstance(by_server, dict):
+                        continue
+                    inner = {str(sid): str(item_id) for sid, item_id in by_server.items() if sid and item_id}
+                    if inner:
+                        cleaned[path] = inner
+                config.webhook_item_id_hints = cleaned or None
+        elif key == "server_id":
+            # Pin downstream dispatchers to publish for this server only.
+            config.server_id_filter = str(value) if value else None
+        elif key in ("lookback_hours", "library_ids") and overrides.get("source") == (RECENTLY_ADDED_JOB_SOURCE):
+            # A scheduled "Recently added" scan (_start_recently_added_job_async).
+            if key == "lookback_hours":
+                # The saved window: a schedule tick while this scan waited may have widened it
+                # (_widen_recently_added_window).
+                hours = (job.config or {}).get("lookback_hours", value)
+                config.recently_added_since = _recently_added_since(job, hours)
+            else:
+                config.recently_added_library_ids = [str(v) for v in value or []] or None
+        elif key in ("follow_up_kinds", "make_previews") and overrides.get("source") == (RECENTLY_ADDED_JOB_SOURCE):
+            if key == "follow_up_kinds":
+                config.recently_added_follow_up_kinds = [str(v) for v in value] if value is not None else None
+            else:
+                config.recently_added_make_previews = bool(value)
+        elif key in _CONFIG_ATTRIBUTE_OVERRIDES:
+            setattr(config, key, value)
+        elif hasattr(config, key):
+            # Every start path replays the saved job config here (revival, resume, Reprocess,
+            # schedules), so only the allow-listed attributes may reach Config.
+            logger.warning("Job {}: ignored config override {!r}, which a job can't set", job.id[:8], str(key))
+
+    _apply_library_scope(config, overrides, media_servers, pinned_server_id)
 
 
 def job_freeze_check(jm, job_id: str):
@@ -178,6 +432,38 @@ def _pending_server_clauses(
         why = _wait_reasons_text(wait_reasons_by_server.get(name))
         clauses.append(f"{name} needs another attempt × {n}" + (f" ({why})" if why else ""))
     return ", ".join(clauses)
+
+
+def _retry_reason_text(
+    *,
+    unresolved: int,
+    failed: int,
+    node_failed: dict[str, str],
+    stale_paths: int,
+    pending_by_server: dict[str, int],
+    wait_reasons_by_server: dict[str, dict[str, int]],
+) -> str:
+    """Why a run queues a retry, as its job log line says it.
+
+    Args:
+        unresolved: Webhook files no server has.
+        failed: Files whose processing failed.
+        node_failed: Path -> why its node couldn't run it.
+        stale_paths: Files that weren't on disk.
+        pending_by_server: Server name -> files that need another attempt there.
+        wait_reasons_by_server: Server name -> reason -> files.
+    """
+    parts = []
+    if unresolved:
+        parts.append(f"{unresolved} not found on any server")
+    if failed:
+        parts.append(f"{failed} failed")
+    parts.extend(_node_failure_clauses(node_failed))
+    if stale_paths:
+        parts.append(f"{stale_paths} stale path(s)")
+    if pending_by_server:
+        parts.append(_pending_server_clauses(pending_by_server, wait_reasons_by_server))
+    return ", ".join(parts) or "issues"
 
 
 def _retry_wait_reasons(retry_config: dict | None) -> str:
@@ -324,13 +610,7 @@ def _classify_job_completion(
         paths, every file missing on disk), or ``"warning"`` for partial
         failures where at least one item succeeded.
 
-    Rule change: the classifier used to start with
-    ``bool(failures)`` — any single FFmpeg crash flipped the badge red
-    regardless of how many items succeeded. On a 128k-item scan with one
-    FFmpeg crash and 128000 successes, the badge reported "Failed".
-    We now treat a non-empty ``failures`` list the same as any other
-    partial failure: red only when the all-failed gate (nothing in the
-    success columns) also trips.
+    One FFmpeg failure among many successes is a partial failure: red needs nothing in the success columns.
     """
     outcome = outcome or {}
     success_total = count_successes(outcome)
@@ -340,13 +620,7 @@ def _classify_job_completion(
     nothing_resolved = total_paths > 0 and resolved_count == 0 and not spawned_retry_id
     retry_exhausted = is_retry and bool(retry_paths) and not spawned_retry_id
 
-    # A retry chain that exhausted is only a *total* failure (red) when nothing
-    # succeeded. If it still produced previews (success_total > 0), it's a
-    # partial failure (amber) — the same rule every other gate already follows
-    # (all_items_failed requires success_total == 0). Without the guard, a retry
-    # job that generated N previews but couldn't register a few genuinely-
-    # missing files showed red "Failed" (generated 11, 0 hard
-    # failures, 26 unregistered missing files → was red, should be amber).
+    # Like every other gate here, an exhausted chain is red only when nothing succeeded.
     if all_items_failed or all_not_found or nothing_resolved or (retry_exhausted and success_total == 0):
         return "error"
     return "warning"
@@ -358,15 +632,11 @@ def _retry_completion_message(
     spawned_retry_id: str | None,
     pending_by_server: dict,
     effective_max: int,
+    wait_reasons_by_server: dict | None = None,
 ) -> tuple[str, str]:
     """Decide what the per-job log line should say when a retry job finishes.
 
-    Pre-fix every retry's tail logged ``"Retry job completed successfully"`` —
-    even when ``retry_paths`` was non-empty and no further retry was spawned
-    (chain exhausted). The parent was being marked FAILED a few lines up with
-    "Source server did not register N file(s)…", so the child's success log
-    contradicted the chain's actual outcome and misled anyone reading
-    per-job logs. Verified on four exhausted chains.
+    A chain that ran out of attempts must not end on a success line.
 
     Returns:
         ``("INFO", "Retry job completed successfully")`` when the chain succeeded.
@@ -376,10 +646,7 @@ def _retry_completion_message(
     """
     if retry_paths and not spawned_retry_id:
         pending_summary = (
-            ", ".join(
-                f"{name} needs another attempt × {n}"
-                for name, n in sorted(pending_by_server.items(), key=lambda kv: -kv[1])
-            )
+            _pending_server_clauses(pending_by_server, wait_reasons_by_server or {})
             or f"{len(retry_paths)} path(s) still incomplete"
         )
         return "WARNING", f"{_gave_up_text(len(retry_paths), effective_max)} ({pending_summary})"
@@ -479,8 +746,7 @@ def _format_retry_wait_server_label(parent_job, run_job_config) -> str:
        (``run_job_config.config["server_id"]``) — but only when it matches
        the retry's top-level ``server_id``. The top-level fields are
        source attribution (who fired the webhook), so naming them when
-       they don't match the pin would re-introduce the same source-vs-
-       target conflation that once shipped.
+       they don't match the pin would name the source as the target.
     3. Otherwise, the generic ``"the media server"`` — accurate for both
        single-server and fan-out topologies.
     """
@@ -679,14 +945,12 @@ def _job_retry_budget(job_config: dict, settings) -> tuple[int, int]:
     """
     from ...processing.retry_queue import retry_policy
 
-    count, delay = retry_policy(settings)
-    own_count = job_config.get("webhook_retry_count")
-    if own_count is not None:
-        count = max(0, int(own_count))
-    own_delay = job_config.get("webhook_retry_delay")
-    if own_delay is not None:
-        delay = max(10, min(300, int(own_delay)))
-    return count, delay
+    def job_then_global(key: str, default: int):
+        own = job_config.get(key)
+        return settings.get(key, default) if own is None else own
+
+    # One policy reads both, so a job's own values get the same limits as the global ones.
+    return retry_policy(SimpleNamespace(get=job_then_global))
 
 
 def _preview_retry_deadline(config: dict, now: datetime) -> datetime:
@@ -728,6 +992,62 @@ def resume_running_and_drain_pending() -> None:
             except Exception:
                 finish_admission(pj.id, None)
                 logger.exception("Could not launch queued job {}; keeping the remaining queue available", pj.id)
+
+
+def settle_failed_retry_chain(job_manager, job_id: str) -> None:
+    """Finish a retry chain's head row when its retry job failed outright.
+
+    The head is normally settled from the retry's results. A retry that ends on an error has none, and the head
+    would otherwise wait for an attempt that never comes, which also makes its schedule skip every later tick.
+
+    Args:
+        job_manager: The job manager.
+        job_id: The job a runner has just finished with. Anything but a failed retry of a live chain is left alone.
+    """
+    child = job_manager.get_job(job_id)
+    if child is None or child.status != JobStatus.FAILED or is_shutting_down():
+        return
+    cfg = child.config or {}
+    head = job_manager.get_job(cfg.get("parent_job_id") or "") if cfg.get("is_retry") else None
+    if head is None or not is_live_retry_chain(head.config):
+        return
+    if any(
+        other.id != job_id
+        and (other.config or {}).get("parent_job_id") == head.id
+        and other.status in (JobStatus.PENDING, JobStatus.RUNNING)
+        for other in job_manager.get_all_jobs()
+    ):
+        return
+    job_manager.upsert_retry_chain_job(
+        canonical_path="",
+        basename=head.library_name or "",
+        attempt=int(cfg.get("retry_attempt", 0)),
+        max_attempts=int(cfg.get("max_retries", 0)),
+        next_run_at=None,
+        wait_seconds=None,
+        outcome="exhausted",
+        originating_job_id=head.id,
+        reason=f"A retry of this job failed: {child.error}",
+        successes=count_successes(head.progress.outcome),
+    )
+
+
+def restart_if_resume_was_missed(job_id: str) -> None:
+    """Start a job that stopped for Pause all, when processing was resumed before its thread had ended.
+
+    That resume found the job still in flight and skipped it, and nothing else would start it.
+
+    Args:
+        job_id: A job whose thread has just given up its in-flight claim.
+    """
+    from ..settings_manager import get_settings_manager
+
+    jm = get_job_manager()
+    job = jm.get_job(job_id)
+    if job is None or job.status != JobStatus.PENDING or jm.is_pause_requested(job_id):
+        return
+    if not get_settings_manager().processing_paused:
+        _start_job_async(job_id, dict(job.config or {}))
 
 
 def _start_job_async(job_id: str, config_overrides: dict | None = None):
@@ -821,7 +1141,10 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
             _inflight_jobs.discard(job_id)
         raise
 
+    skipped_for_pause = False
+
     def run_job_once():
+        nonlocal skipped_for_pause
         log_handler_id = None
         job_manager = None
         # ``_slot["held"]`` tracks whether this thread holds a JobGate start-up slot. It is given back once the
@@ -846,7 +1169,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                 get_failures,
                 set_file_result_callback,
             )
-            from ...utils import setup_working_directory as create_working_directory
             from ..settings_manager import get_settings_manager
 
             # Register THIS job's main thread under THIS job's id so the
@@ -863,15 +1185,11 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
 
             if get_settings_manager().processing_paused:
                 merged = {**(job.config or {}), **(config_overrides or {})}
-                updates = dict(config_overrides or {})
-                wp = merged.get("webhook_paths")
-                if wp and not merged.get("webhook_basenames"):
-                    updates["webhook_basenames"] = [os.path.basename(p) for p in wp][:20]
-                    if not merged.get("path_count"):
-                        updates["path_count"] = len(wp)
+                updates = {**(config_overrides or {}), **_derived_file_name_fields(merged)}
                 # Only these keys: a read-then-replace could put back a key another thread changed meanwhile.
                 job_manager.merge_job_config(job_id, updates)
                 logger.info("Job {} not started: global processing paused; job remains pending", job_id)
+                skipped_for_pause = True
                 return
 
             def job_thread_filter(record: dict) -> bool:
@@ -905,220 +1223,19 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
             # pass config_overrides without basenames, so derive them from
             # webhook_paths when missing.
             job = job_manager.get_job(job_id)
-            if job:
-                cfg = job.config or {}
-                wp = cfg.get("webhook_paths")
-                if wp and not cfg.get("webhook_basenames"):
-                    derived = {"webhook_basenames": [os.path.basename(p) for p in wp][:20]}
-                    if not cfg.get("path_count"):
-                        derived["path_count"] = len(wp)
-                    job_manager.merge_job_config(job_id, derived)
+            if job and (derived := _derived_file_name_fields(job.config or {})):
+                job_manager.merge_job_config(job_id, derived)
 
-            # Job stays PENDING until _on_dispatch_start fires (the
-            # moment the shared dispatcher actually pulls the first
-            # item for this job from the worker pool). Before this
-            # gate existed we flipped to RUNNING as soon as the job
-            # thread woke up, which painted a misleading picture:
-            # during webhook bursts 30+ threads would all show
-            # ``running`` while only the one holding the worker pool
-            # was actually processing.
-            #
-            # To keep the UI informative while still PENDING, push a
-            # user-visible status message — the dashboard reads
-            # ``current_item`` regardless of job status, so this shows
-            # in the progress strip without claiming the job is
-            # actually running yet.
+            # The job stays PENDING until it holds a start-up slot, so a burst of queued jobs doesn't all read as
+            # running. The dashboard shows current_item whatever the status.
             if not parked_reference:
                 job_manager.update_progress(
                     job_id,
                     percent=0,
                     processed_items=0,
                     total_items=0,
-                    current_item="Starting: loading configuration...",
+                    current_item="Starting...",
                 )
-
-            try:
-                config = load_config()
-            except ConfigValidationError as exc:
-                detail = "; ".join(exc.errors)
-                job_manager.complete_job(
-                    job_id,
-                    error=f"Configuration validation failed: {detail}",
-                )
-                return
-
-            settings = get_settings_manager()
-
-            from ...config import (
-                derive_legacy_plex_view,
-                normalize_exclude_paths,
-                normalize_path_mappings,
-                split_library_selectors,
-            )
-
-            # Layer the per-server Plex view over legacy global keys so reads
-            # here match what load_config does. Without this, a settings.json
-            # that only has media_servers[N] (no legacy plex_url/plex_token/etc)
-            # would miss them at job-start time.
-            #
-            # Multi-Plex support: when this job is pinned to a specific server
-            # via config_overrides["server_id"], project from THAT entry so the
-            # legacy orchestrator path uses the right Plex URL, token, config
-            # folder, and path mappings — not whatever media_servers[0] has.
-            pinned_server_id = (config_overrides or {}).get("server_id") or None
-            plex_view = derive_legacy_plex_view(
-                settings.get("media_servers") or [],
-                server_id=pinned_server_id,
-            )
-            effective = {**settings.get_all(), **plex_view}
-
-            plex_url = effective.get("plex_url")
-            plex_token = effective.get("plex_token")
-            plex_config_folder = effective.get("plex_config_folder")
-            server_display_name = effective.get("server_display_name")
-            if plex_url:
-                config.plex_url = plex_url
-            if plex_token:
-                config.plex_token = plex_token
-            if plex_config_folder:
-                config.plex_config_folder = plex_config_folder
-            # Thread the per-server display name so log emitters in the
-            # legacy resolver/worker path prefix lines as "[<name>] ...".
-            # Critical when this job is pinned to a specific server in a
-            # multi-Plex install — without this every log line would just
-            # say "Plex" with no disambiguation.
-            if server_display_name:
-                config.server_display_name = server_display_name
-            elif pinned_server_id and not _pins_non_plex_server(settings.get("media_servers"), pinned_server_id):
-                # Caller asked for a specific Plex server but derive_legacy_plex_view didn't find it — log a WARN so
-                # misuse is easy to spot. A job pinned to an Emby or Jellyfin server has no Plex view by design.
-                logger.warning(
-                    "Job pinned to server_id={!r} but no matching Plex entry was found; "
-                    "falling back to the first-enabled Plex view. "
-                    "Check that the configured server still exists.",
-                    pinned_server_id,
-                )
-
-            selected_libs = effective.get("selected_libraries", [])
-            if selected_libs:
-                selected_ids, selected_titles = split_library_selectors(selected_libs)
-                config.plex_library_ids = selected_ids or None
-                config.plex_libraries = selected_titles
-
-            path_mappings = normalize_path_mappings(effective)
-            if path_mappings:
-                config.path_mappings = path_mappings
-            config.exclude_paths = normalize_exclude_paths(effective.get("exclude_paths"))
-            if effective.get("plex_videos_path_mapping"):
-                config.plex_videos_path_mapping = effective.get("plex_videos_path_mapping")
-            if effective.get("plex_local_videos_path_mapping"):
-                config.plex_local_videos_path_mapping = effective.get("plex_local_videos_path_mapping")
-
-            if config_overrides:
-                for key, value in config_overrides.items():
-                    if key == "selected_libraries":
-                        selected_ids, selected_titles = split_library_selectors(value)
-                        config.plex_library_ids = selected_ids or None
-                        config.plex_libraries = selected_titles
-                    elif key == "selected_library_ids":
-                        selected_ids, _ = split_library_selectors(value)
-                        config.plex_library_ids = selected_ids or None
-                    elif key == "libraries":
-                        by_server: dict[str, list[str]] = {}
-                        for pair in value or []:
-                            ids = by_server.setdefault(str(pair["server_id"]), [])
-                            if str(pair["library_id"]) not in ids:
-                                ids.append(str(pair["library_id"]))
-                        config.library_ids_by_server = by_server or None
-                    elif key == "force_generate":
-                        config.regenerate_thumbnails = bool(value)
-                    elif key == "redo_older":
-                        config.redo_older = frozenset(redo_scope(value))
-                        config.redo_previews_since = (
-                            _previews_since_epoch() if "previews" in config.redo_older else None
-                        )
-                    elif key == "webhook_paths":
-                        config.webhook_paths = [str(path).strip() for path in value if str(path).strip()]
-                    elif key == "regenerated_paths":
-                        if isinstance(value, list | tuple):
-                            config.regenerated_paths = frozenset(str(path) for path in value if path) or None
-                    elif key == "webhook_deleted_paths":
-                        # Radarr/Sonarr deletedFiles[] from upgrade events.
-                        # Forwarded to process_canonical_path so cleanup +
-                        # deleted-path nudge target the right paths.
-                        if isinstance(value, list | tuple):
-                            config.webhook_deleted_paths = [
-                                str(path).strip() for path in value if str(path).strip()
-                            ] or None
-                    elif key == "source":
-                        # Trigger pill (sonarr/radarr/sportarr/plex/…) so
-                        # spawned retry-chain rows can render the same
-                        # source pill the parent dispatch row carries.
-                        if value:
-                            config.webhook_source = str(value).strip().lower() or None
-                    elif key == "webhook_item_id_hints":
-                        # Per-path ``{server_id: item_id}`` hints from vendor
-                        # webhooks — passed through to process_canonical_path
-                        # so it skips reverse lookups.
-                        if isinstance(value, dict) and value:
-                            cleaned: dict[str, dict[str, str]] = {}
-                            for path, by_server in value.items():
-                                if not isinstance(path, str) or not path:
-                                    continue
-                                if not isinstance(by_server, dict):
-                                    continue
-                                inner = {
-                                    str(sid): str(item_id) for sid, item_id in by_server.items() if sid and item_id
-                                }
-                                if inner:
-                                    cleaned[path] = inner
-                            config.webhook_item_id_hints = cleaned or None
-                    elif key == "server_id":
-                        # Pin downstream dispatchers to publish for this server only.
-                        config.server_id_filter = str(value) if value else None
-                    elif key in ("lookback_hours", "library_ids") and config_overrides.get("source") == (
-                        RECENTLY_ADDED_JOB_SOURCE
-                    ):
-                        # A scheduled "Recently added" scan (_start_recently_added_job_async).
-                        if key == "lookback_hours":
-                            config.recently_added_since = _recently_added_since(job, value)
-                        else:
-                            config.recently_added_library_ids = [str(v) for v in value or []] or None
-                    elif key in ("follow_up_kinds", "make_previews") and config_overrides.get("source") == (
-                        RECENTLY_ADDED_JOB_SOURCE
-                    ):
-                        if key == "follow_up_kinds":
-                            config.recently_added_follow_up_kinds = (
-                                [str(v) for v in value] if value is not None else None
-                            )
-                        else:
-                            config.recently_added_make_previews = bool(value)
-                    elif key in _CONFIG_ATTRIBUTE_OVERRIDES:
-                        setattr(config, key, value)
-                    elif hasattr(config, key):
-                        # Every start path replays the saved job config here (revival, resume, Reprocess,
-                        # schedules), so only the allow-listed attributes may reach Config.
-                        logger.warning(
-                            "Job {}: ignored config override {!r}, which a job can't set", job_id[:8], str(key)
-                        )
-
-            config.working_tmp_folder = create_working_directory(config.tmp_folder)
-            logger.debug("Created working temp folder: {}", config.working_tmp_folder)
-
-            tmp_ok, tmp_messages = _verify_tmp_folder_health(config.working_tmp_folder)
-            for message in tmp_messages:
-                logger.warning(
-                    "Working temp folder health check on {}: {}. "
-                    "If the message above mentions disk space or permissions, fix that and the next job "
-                    "should succeed; otherwise jobs may fail. The current job will still attempt to run.",
-                    config.working_tmp_folder,
-                    message,
-                )
-                job_manager.add_log(job_id, f"WARNING - {message}")
-            if not tmp_ok:
-                raise RuntimeError(f"Working temp folder is not healthy: {config.working_tmp_folder}")
-
-            selected_gpus = _build_selected_gpus(settings)
 
             def progress_callback(
                 current: int,
@@ -1220,6 +1337,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     retry_wait_total=delay_sec,
                 )
                 elapsed = 0
+                was_paused = False
                 while elapsed < delay_sec:
                     if job_manager.is_cancellation_requested(job_id):
                         _retry_cancelled = True
@@ -1236,8 +1354,17 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         )
                         break
                     if get_settings_manager().processing_paused:
+                        was_paused = True
+                        paused_from = datetime.now(UTC)
                         _time.sleep(0.5)
+                        retry_due += datetime.now(UTC) - paused_from
                         continue
+                    if was_paused:
+                        # The countdown stood still, so the due time moved: show it, and keep it over a restart.
+                        was_paused = False
+                        retry_eta = retry_due.isoformat()
+                        job_manager.merge_job_config(job_id, {"scheduled_at": retry_eta})
+                        job_manager.update_progress(job_id, retry_eta=retry_eta)
                     sleep_chunk = min(2, delay_sec - elapsed)
                     _time.sleep(sleep_chunk)
                     elapsed += sleep_chunk
@@ -1332,15 +1459,34 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         from ...jobs.checkpoints import read_checkpoint
 
                         continuation = read_checkpoint(job_manager.config_dir, job_id, parked_reference)
-                    if isinstance(getattr(config, "recently_added_since", None), datetime):
-                        # Read the window again now: a schedule tick while this scan waited for its slot widens the
-                        # waiting scan's saved lookback instead of queueing another (_widen_recently_added_window).
-                        saved = job_manager.get_job(job_id)
-                        since = (
-                            _recently_added_since(saved, (saved.config or {}).get("lookback_hours")) if saved else None
+                    # Loaded only now: settings saved while the job waited are the ones it runs with.
+                    try:
+                        config = load_config()
+                        settings = get_settings_manager()
+                        _apply_job_config(config, job_manager.get_job(job_id) or job, config_overrides, settings)
+                    except ConfigValidationError as exc:
+                        detail = "; ".join(exc.errors)
+                        job_manager.complete_job(job_id, error=f"Configuration validation failed: {detail}")
+                        return
+                    except LibrarySelectionError as exc:
+                        job_manager.add_log(job_id, f"ERROR - {exc}")
+                        job_manager.complete_job(job_id, error=str(exc))
+                        return
+
+                    config.working_tmp_folder = _job_scope.enter_context(_working_folder(config.tmp_folder))
+                    tmp_ok, tmp_messages = _verify_tmp_folder_health(config.working_tmp_folder)
+                    for message in tmp_messages:
+                        logger.warning(
+                            "Working temp folder health check on {}: {}. Free up disk space or fix the folder's "
+                            "permissions, or later jobs may fail.",
+                            config.working_tmp_folder,
+                            message,
                         )
-                        if since is not None:
-                            config.recently_added_since = since
+                    if not tmp_ok:
+                        raise RuntimeError(f"Working temp folder is not healthy: {config.working_tmp_folder}")
+
+                    selected_gpus = _build_selected_gpus(settings)
+
                     # Flip to RUNNING the moment the slot is acquired —
                     # library enumeration / webhook resolution IS
                     # active work (real API calls that can take a while) and
@@ -1439,8 +1585,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # mid-run would overwrite the long-running job's
                     # callback, and its `finally: set_file_result_callback(None)`
                     # would silence every subsequent file result on the
-                    # long-running job. It happened: a job's
-                    # JSONL stopped growing after 6 seconds of a ~13min run.
+                    # long-running job.
                     set_file_result_callback(_file_result_cb, job_id=job_id)
 
                     def _on_dispatch_start():
@@ -1522,6 +1667,16 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         return
 
                     result = result or {}
+                    if result.get("error"):
+                        # The orchestrator has logged why it refused the job.
+                        job_manager.complete_job(
+                            job_id,
+                            error=(
+                                "This job came from a webhook but lost its file list, which a restart can cause, "
+                                "so nothing was processed. Send the webhook again."
+                            ),
+                        )
+                        return
                     failures = (continuation or {}).get("bookkeeping", {}).get("failures", []) + get_failures()
 
                     outcome = result.get("outcome")
@@ -1541,23 +1696,14 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     total_paths = resolution.get("total_paths", 0)
                     resolved_count = resolution.get("resolved_count", 0)
                     path_hints = resolution.get("path_hints") or []
-                    # Per-path hint map. Fallback to the flat
-                    # ``path_hints`` list (legacy callers may still
-                    # produce it) when the map isn't present, but this
-                    # is the canonical source post-unification.
+                    # Path -> the hint that fits it.
                     path_hint_map: dict[str, str] = resolution.get("path_hint_map") or {}
 
                     if path_hints:
                         for hint in path_hints:
                             job_manager.add_log(job_id, f"INFO - {hint}")
 
-                    # Unified-dispatch payload: the orchestrator already
-                    # walked every configured server's ownership and
-                    # fanned out per-server publishers. Anything left in
-                    # ``unresolved_paths`` is owned by no enabled
-                    # server. Per-server outcome counters in ``outcome``
-                    # carry the precise breakdown \u2014 this row is the
-                    # job-level summary line.
+                    # Anything left in ``unresolved_paths`` is owned by no enabled server.
                     generic_detail = "file may not be scanned yet, or the server's path mappings (Edit server, Path mappings tab) may need adjusting"
                     # Legacy fallback: when ``path_hint_map`` isn't
                     # populated (older payloads, single-path callers
@@ -1576,11 +1722,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         job_config.get("parent_job_id") if job_config.get("is_retry") else None
                     ) or job_id
                     for upath in unresolved_paths:
-                        # Pick THIS path's hint, not slot 0
-                        # of the flat list. Multi-path webhooks with
-                        # different mismatches now show the right hint
-                        # on each row instead of borrowing the first
-                        # hint for everything.
+                        # This path's own hint: paths in one webhook can have different mismatches.
                         per_path_detail = path_hint_map.get(upath) or legacy_single_hint or generic_detail
                         job_manager.record_file_result(
                             _unresolved_target,
@@ -1608,15 +1750,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     #      indexed it yet, so per-item registration didn't
                     #      fire. Source: per-publisher status on JSONL rows.
                     #
-                    # Pre-2026-05-13 (3) was handled by an entirely separate
-                    # per-file retry chain in processing/retry_queue.py that
-                    # spawned one Timer per pending file — for a 333-path
-                    # Sonarr batch where 61 were pending this produced 191
-                    # per-attempt child Jobs collapsed onto the dispatcher
-                    # row. Routing all three
-                    # failure classes through one job-level retry path
-                    # collapses N timers into one and gives the user a single
-                    # row per dispatch.
+                    # All three go through one job-level retry, so a dispatch stays one row however many files wait.
                     not_found_on_disk: list[str] = []
                     pending_registration_paths: list[str] = []
 
@@ -1632,9 +1766,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # When THIS run is a retry, the retry-decision scan must
                     # read the parent's JSONL too — otherwise we'd see an
                     # empty list and incorrectly mark the chain "completed"
-                    # even when files are still pending. Verified live:
-                    # one chain was marked COMPLETED while a Jellyfin server still
-                    # reported published_pending_registration × 4.
+                    # even when files are still pending.
                     _retry_scan_target = job_config.get("parent_job_id") if job_config.get("is_retry") else None
                     _retry_scan_target = _retry_scan_target or job_id
                     # While scanning for retry-eligible paths, also tally a
@@ -1684,15 +1816,11 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # on disk; the fast path in process_canonical_path skips
                     # files whose outputs+sidecars are fresh).
                     #
-                    # A not-found file this job didn't dispatch has no webhook
-                    # path and isn't resubmitted: a scan's own not-found files,
-                    # which its retry reads in the chain head's rows, used to
-                    # make that retry resubmit every path it had.
+                    # A not-found file this job didn't dispatch has no webhook path and isn't resubmitted, so a retry
+                    # reading the chain head's rows doesn't pick up a scan's own not-found files.
                     #
-                    # webhook_paths lives on the JOB's config dict, not on
-                    # global settings — older code read settings.get(...)
-                    # which would silently inherit stale paths from any
-                    # past job that ever wrote the key globally.
+                    # webhook_paths is read from the job's config: a global setting of that name would be another
+                    # job's paths.
                     input_by_canonical: dict[str, str] = resolution.get("input_by_canonical") or {}
                     webhook_inputs = job_config.get("webhook_paths") or []
                     stale_inputs: list[str] = []
@@ -1729,43 +1857,21 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         the modal's "Retried Nx because…" banner survives
                         chain success — the live ``publishers`` snapshot
                         gets refreshed by ``merge_chain_publishers_best_per_path``
-                        once the chain succeeds (the
-                        chain completed but the modal banner
-                        was blank because every snapshot showed
-                        ``published``/``skipped_output_exists``).
+                        once the chain succeeds, and no longer shows what was pending.
                         """
-                        # Drop the legacy "Sonarr: " / "Radarr: " prefix from the
-                        # parent name — the source chip on the row carries the
-                        # trigger label now, so the prefix is duplicate noise.
-                        # The "Retry:" prefix stays — it tells the user this row
-                        # is a retry, not the original.
-                        #
-                        # Inherit the parent job's library_name so retry rows
-                        # read identically to their parent (e.g. parent
-                        # "Chelsea vs Nottingham Forest" → retry
-                        # "Retry: Chelsea vs Nottingham Forest"). Webhooks
-                        # build the parent's library_name from the structured
-                        # payload (Sonarr series + episode title, Radarr movie
-                        # title) which is the human-readable form; the legacy
-                        # raw-basename fallback only applies when no parent
-                        # title can be recovered. Strips any existing "Retry: "
-                        # to avoid stacking on a retry-of-a-retry.
+                        # A retry is named after its parent's title ("Retry: <title>"), or its file names when the
+                        # parent has none. An existing "Retry: " is dropped first so it never stacks.
                         parent_id = job_config.get("parent_job_id") or job_id
-                        basenames = [os.path.basename(p) for p in paths]
+                        name_fields = _file_name_fields(paths)
+                        basenames = name_fields["webhook_basenames"]
                         parent_library = (current_job.library_name or "") if current_job else ""
                         if parent_library.startswith("Retry: "):
                             parent_library = parent_library[len("Retry: ") :]
                         if not parent_library:
                             parent_library = basenames[0] if len(paths) == 1 else f"{len(paths)} files"
                         retry_library_name = _retry_job_label(parent_library, paths)
-                        # the slow backoff schedule (1m, 2m, 5m, 15m, 60m).
-                        # The old formula `30 * 2^(n-1)` capped at 5min spaced
-                        # 3 attempts inside ~3.5 minutes — far too tight for
-                        # "Plex hasn't scanned the file yet", which routinely
-                        # takes minutes. Users would see 4 retry jobs in the
-                        # History, all failing for the same reason. The user-
-                        # tunable webhook_retry_delay (default 30) scales
-                        # the schedule so manual tuning still works.
+                        # The slow backoff schedule, scaled by the retry delay setting: a server that hasn't scanned a
+                        # file yet often takes minutes, so attempts must not be seconds apart.
                         backoff_delay = scaled_backoff_delay(attempt, retry_delay_sec)
                         scheduled_at = (datetime.now(UTC) + timedelta(seconds=backoff_delay)).isoformat()
                         parent_priority = current_job.priority if current_job else 2
@@ -1788,14 +1894,8 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         # Manual reprocess and multi-Plex pinned jobs DO
                         # set config.server_id — those should keep the pin
                         # on retry so the user-targeted server is the only
-                        # one re-attempted. Live evidence the
-                        # distinction matters: one chain (Plex
-                        # source webhook) had Jellyfin
-                        # ``published_pending_registration`` on the initial
-                        # dispatch; the old code inherited ``parent_server_id``
-                        # straight into the retry's config which pinned the
-                        # worker to Plex (already done) and never re-attempted
-                        # Jellyfin's registration.
+                        # one re-attempted. Inheriting the source server instead would pin an unpinned retry to it and
+                        # never re-attempt the other servers.
                         parent_explicit_pin = (current_job.config or {}).get("server_id") if current_job else None
                         retry_child_config = {
                             "is_retry": True,
@@ -1804,8 +1904,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                             "max_retries": effective_max,
                             "retry_delay": backoff_delay,
                             "scheduled_at": scheduled_at,
-                            "path_count": len(paths),
-                            "webhook_basenames": basenames[:20],
+                            **name_fields,
                         }
                         if retry_reason is not None:
                             retry_child_config["retry_reason"] = retry_reason
@@ -1897,8 +1996,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         # ``source`` comes from the chain head (``parent_id``)
                         # not from ``current_job`` — when this spawner runs
                         # inside an already-active retry continuation,
-                        # current_job is the retry child; older retry children
-                        # may not carry the trigger label in their config.
+                        # current_job is the retry child, which may not carry the trigger label.
                         _chain_head_for_source = job_manager.get_job(parent_id) if parent_id != job_id else current_job
                         _chain_head_source = (
                             (_chain_head_for_source.config or {}).get("source") if _chain_head_for_source else None
@@ -1962,29 +2060,21 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                             retry_reason["failed"] = len(failed_paths)
                         if node_failed:
                             retry_reason["node_failed"] = len(node_failed)
+                        reason_inputs = {
+                            "unresolved": len(unresolved_paths),
+                            "failed": len(failed_paths),
+                            "node_failed": node_failed,
+                            "stale_paths": len(stale_inputs),
+                            "pending_by_server": pending_by_server,
+                            "wait_reasons_by_server": wait_reasons_by_server,
+                        }
 
                         if is_retry and retry_attempt < effective_max:
                             next_attempt = retry_attempt + 1
                             spawned_retry_id = _spawn_retry_job(retry_paths, next_attempt, retry_reason=retry_reason)
                             next_delay = scaled_backoff_delay(next_attempt, retry_delay_sec)
-                            reason_parts = []
-                            if unresolved_paths:
-                                reason_parts.append(f"{len(unresolved_paths)} unresolved")
-                            if failed_paths:
-                                reason_parts.append(f"{len(failed_paths)} failed")
-                            reason_parts.extend(_node_failure_clauses(node_failed))
-                            if stale_inputs:
-                                reason_parts.append(f"{len(stale_inputs)} stale path(s)")
-                            if pending_by_server:
-                                reason_parts.append(_pending_server_clauses(pending_by_server, wait_reasons_by_server))
-                            reason = " + ".join(reason_parts) or "issues"
-                            # WARNING (not INFO): a retry being scheduled
-                            # means something on this run didn't resolve.
-                            # Bumped from INFO so the Job log viewer
-                            # surfaces it in warn color — chains that need
-                            # 3 retries on Jellyfin indexing are now
-                            # visually distinct from routine dispatch
-                            # progress lines.
+                            reason = _retry_reason_text(**reason_inputs)
+                            # WARNING (not INFO): something on this run didn't resolve.
                             job_manager.add_log(
                                 job_id,
                                 f"WARNING - Retry {retry_attempt}/{effective_max}: {reason}, next retry in {next_delay}s",
@@ -1992,17 +2082,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         elif not is_retry and effective_max > 0:
                             spawned_retry_id = _spawn_retry_job(retry_paths, 1, retry_reason=retry_reason)
                             first_delay = scaled_backoff_delay(1, retry_delay_sec)
-                            reason_parts = []
-                            if unresolved_paths:
-                                reason_parts.append(f"{len(unresolved_paths)} not found on any server")
-                            if failed_paths:
-                                reason_parts.append(f"{len(failed_paths)} failed")
-                            reason_parts.extend(_node_failure_clauses(node_failed))
-                            if stale_inputs:
-                                reason_parts.append(f"{len(stale_inputs)} stale path(s)")
-                            if pending_by_server:
-                                reason_parts.append(_pending_server_clauses(pending_by_server, wait_reasons_by_server))
-                            reason = ", ".join(reason_parts) or "issues"
+                            reason = _retry_reason_text(**reason_inputs)
                             # WARNING (not INFO): same rationale as the
                             # is_retry branch above — the original dispatch
                             # didn't fully resolve and a retry is now
@@ -2052,15 +2132,8 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                                 # Refresh the chain head's publishers snapshot
                                 # from the parent's JSONL. Walks every attempt
                                 # (not just the latest) and picks the BEST
-                                # status per (server, path) — see
-                                # ``merge_chain_publishers_best_per_path`` for
-                                # the precedence table + the bug it fixes.
-                                # Pre-fix this used ``dedup_by_path=True`` and
-                                # took the latest row, which silently
-                                # overwrote Plex/Emby ``published`` with the
-                                # retry's no-op ``skipped_output_exists`` and
-                                # the modal displayed "already existed"
-                                # everywhere for freshly-generated previews.
+                                # status per (server, path), so a retry's "already existed" doesn't replace the
+                                # "published" of the attempt that made the preview.
                                 _chain_publishers = None
                                 _chapter_rows_truncated = False
                                 try:
@@ -2224,6 +2297,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                                     spawned_retry_id=spawned_retry_id,
                                     pending_by_server=pending_by_server,
                                     effective_max=effective_max,
+                                    wait_reasons_by_server=wait_reasons_by_server,
                                 )
                                 job_manager.add_log(job_id, f"{_level} - {_msg}")
                                 if _level == "WARNING":
@@ -2260,24 +2334,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                 if not job_manager.get_running_jobs():
                     job_manager.clear_worker_statuses()
 
-                import shutil
-
-                if config.working_tmp_folder and os.path.isdir(config.working_tmp_folder):
-                    try:
-                        logger.debug("Cleaning up working temp folder: {}", config.working_tmp_folder)
-                        shutil.rmtree(config.working_tmp_folder)
-                        logger.debug("Cleaned up working temp folder: {}", config.working_tmp_folder)
-                    except Exception as cleanup_error:
-                        logger.warning(
-                            "Could not clean up the working temp folder at {} ({}). "
-                            "Leftover scratch files won't affect future jobs but will use disk space: "
-                            "you can safely delete this folder manually if it grows too large.",
-                            config.working_tmp_folder,
-                            cleanup_error,
-                        )
-                elif config.working_tmp_folder:
-                    logger.debug("Working temp folder already absent, skipping cleanup: {}", config.working_tmp_folder)
-
         except JobParked:
             return True
         except Exception as e:
@@ -2296,6 +2352,8 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
             # A run that never reached the dispatcher (early failure, nothing to dispatch) still holds its start-up
             # slot; release_slot is a no-op once ``_on_dispatch_start`` has given it back.
             _give_back_slot()
+            if job_manager is not None:
+                settle_failed_retry_chain(job_manager, job_id)
             set_file_result_callback(None, job_id=job_id)
             from ...jobs.worker import unregister_job_thread
 
@@ -2321,6 +2379,8 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
             finish_admission(job_id, admission_owner)
             with _inflight_lock:
                 _inflight_jobs.discard(job_id)
+        if skipped_for_pause:
+            restart_if_resume_was_missed(job_id)
 
     try:
         thread = threading.Thread(target=run_job, daemon=True)
@@ -2413,10 +2473,6 @@ def _create_recently_added_job(
     yet, and is revived after a restart. ``run_processing`` runs it as a Recently Added scan
     (:func:`~media_preview_generator.jobs.orchestrator._run_recently_added_multi_server`) because its config carries
     ``lookback_hours``; the Intro & Credits follow-ups for its files are queued from there.
-
-    Before, it ran inline on the APScheduler thread (no gate, no Job row), then on a thread of its own with no file
-    rows or retries; a restart revived it through the preview runner, which refused it as a webhook job without paths,
-    so it ended green having done nothing.
 
     A tick while the schedule's last scan hasn't started yet queues nothing: that scan lists up to when it starts, so it
     already covers this tick's window (widened to it when this tick looks further back).
