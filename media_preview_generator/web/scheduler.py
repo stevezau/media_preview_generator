@@ -29,6 +29,7 @@ from loguru import logger
 
 from ..quiet_hours import DAYS
 from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs, parse_time
+from .state_files import newest_readable_backup
 
 if TYPE_CHECKING:
     from ..audio_jobs.kind import AudioJobKind
@@ -1284,7 +1285,7 @@ class ScheduleManager:
                 self._reregister_loaded_schedules()
             except (OSError, ValueError) as e:
                 self._schedules = {}
-                backup_path = self._latest_schedules_backup()
+                backup_path = newest_readable_backup(self.schedules_file)
                 bak_hint = (
                     f" A backup is at {backup_path}: `mv` it to {self.schedules_file} and restart to recover."
                     if backup_path
@@ -1405,15 +1406,6 @@ class ScheduleManager:
                 continue
         candidates.sort(reverse=True)
         return [path for _mtime, path in candidates]
-
-    def _latest_schedules_backup(self) -> str | None:
-        """Newest ``.bak`` file or None — used for the load-status hint.
-
-        Doesn't filter by readability; the recovery flow does that
-        per-candidate (see :meth:`recover_schedules_from_backup`).
-        """
-        backups = self._enumerate_schedules_backups()
-        return backups[0] if backups else None
 
     @property
     def load_status(self) -> dict[str, object]:

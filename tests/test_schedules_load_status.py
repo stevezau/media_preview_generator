@@ -65,6 +65,19 @@ def _write_schedules_file(tmp_path, payload, mode=0o600):
     return path
 
 
+def _unreadable(*paths):
+    """``open`` refuses these files, as for files another user owns."""
+    real_open = open
+    refused = {str(path) for path in paths}
+
+    def selective_open(path, *args, **kwargs):
+        if str(path) in refused:
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, *args, **kwargs)
+
+    return patch("builtins.open", side_effect=selective_open)
+
+
 class TestLoadStatusOk:
     def test_no_file_yields_ok_status(self, tmp_path):
         manager = _make_manager(tmp_path)
@@ -121,13 +134,27 @@ class TestLoadStatusPermissionDenied:
         _write_schedules_file(tmp_path, {"schedules": {}})
         bak = tmp_path / "schedules.json.bak"
         bak.write_text(json.dumps({"schedules": {"a": {"name": "Old", "enabled": True}}}))
-        with patch("builtins.open", side_effect=PermissionError(13, "Permission denied")):
+        with _unreadable(tmp_path / "schedules.json"):
             manager = _make_manager(tmp_path)
         try:
             assert manager.load_status["backup_path"] == str(bak)
             assert "Recover from backup" in manager.load_status["recovery_hint"], (
                 "When a .bak exists, the hint MUST mention the recovery action."
             )
+        finally:
+            manager.stop()
+
+    def test_the_hint_names_the_newest_backup_that_can_be_read(self, tmp_path):
+        _write_schedules_file(tmp_path, {"schedules": {}})
+        older = tmp_path / "schedules.json.20260101-000000.bak"
+        older.write_text(json.dumps({"schedules": {}}))
+        newest = tmp_path / "schedules.json.20260510-000000.bak"
+        newest.write_text(json.dumps({"schedules": {}}))
+        with _unreadable(tmp_path / "schedules.json", newest):
+            manager = _make_manager(tmp_path)
+        try:
+            assert manager.load_status["backup_path"] == str(older)
+            assert str(older) in manager.load_status["recovery_hint"]
         finally:
             manager.stop()
 
