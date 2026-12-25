@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from tests.docs_toolchain import DOCS_DIR, run_bundle
-from tests.test_docs_site import site  # noqa: F401
 
 pytestmark = pytest.mark.tooling
 
@@ -22,7 +21,7 @@ def _analytics_state(root: Path) -> dict[str, bool]:
     }
 
 
-def test_jekyll_analytics_gates(tmp_path: Path, site: Path) -> None:  # noqa: F811
+def test_jekyll_analytics_gates(tmp_path: Path, site: Path) -> None:
     # The session build (production, the site's own endpoint and URL) is the "analytics on" case; the builds here
     # each switch one gate off.
     code = """require 'jekyll'; require 'json'

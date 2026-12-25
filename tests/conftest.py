@@ -6,18 +6,21 @@ temporary directories, and helper functions for mocking FFmpeg and Plex.
 """
 
 import atexit
+import functools
+import io
 import os
 import shutil
 import socket
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from tests import module_app
-from tests.docs_toolchain import DOCS_BUILD_TIMEOUT_S
+from tests.docs_toolchain import DOCS_BUILD_TIMEOUT_S, build_site
 from tests.helpers.app_state import reset_app_state
 from tests.helpers.ram_temp import ram_temp_root
 from tests.helpers.vcr_scrub import _scrub_request_uri, _scrub_response_body
@@ -228,7 +231,7 @@ def _grouped_by_folder(args: list[str], invocation_dir: Path) -> list[str]:
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Give every test that needs the built docs site the time a Jekyll build may take.
 
-    The build runs inside whichever test asks first (tests/test_docs_site.py ``site``), and a Docker build installs
+    The build runs inside whichever test asks first (the ``site`` fixture), and a Docker build installs
     the gems first; under the 30 s default a slow one ends the whole run.
     """
     for item in items:
@@ -1093,6 +1096,114 @@ def make_gate(monkeypatch):
         return job_gate.JobGate(kind_capacity_provider)
 
     return build
+
+
+@pytest.fixture(autouse=True)
+def _no_seek_index_subprocess(monkeypatch):
+    """``publish_chapters`` checks the video's seek index in a new Python process (5 s limit); on a test's stand-in
+    file the answer is "nothing wrong" anyway. ``tests/test_chapter_recovery.py`` covers the real function, under its
+    own name in ``chapter_recovery``."""
+    from media_preview_generator.processing import chapters
+
+    monkeypatch.setattr(chapters, "inspect_seek_index", lambda *args, **kwargs: None)
+
+
+@functools.cache
+def _chapter_jpeg(color: str) -> bytes:
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (1280, 720), color).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+def write_chapter_image(path, color: str = "red") -> None:
+    """Write a 1280x720 JPEG of one colour, the size of a chapter thumbnail."""
+    Path(path).write_bytes(_chapter_jpeg(color))
+
+
+@pytest.fixture
+def chapter_config():
+    """The settings ``publish_chapters`` reads."""
+    return SimpleNamespace(
+        tonemap_algorithm="hable", ffmpeg_threads=2, thumbnail_quality=2, ffmpeg_path="ffmpeg", log_level="INFO"
+    )
+
+
+@pytest.fixture
+def chapter_plan(tmp_path):
+    """A queued two-chapter plan for a small stand-in video, on a server that is a mock."""
+    from media_preview_generator.output.plex_hash import calculate_plex_hash, get_source_fingerprint
+    from media_preview_generator.processing import chapters
+    from media_preview_generator.servers.plex_chapters import Chapter, ChapterTarget
+
+    source = tmp_path / "movie.mkv"
+    source.write_bytes(b"stable video bytes")
+    target = ChapterTarget(
+        1,
+        2,
+        3,
+        calculate_plex_hash(source),
+        str(source),
+        source.stat().st_size,
+        100,
+        (Chapter(1, 0, 1000, "", 10, 20), Chapter(2, 1000, 2000, "", 11, 21)),
+        "machine",
+    )
+    return chapters.ChapterPlan(
+        MagicMock(),
+        str(source),
+        get_source_fingerprint(source),
+        tmp_path / "Chapters",
+        {"version": 1, "width": 1280, "quality": 4, "tonemap": "hable"},
+        target,
+        chapters.ChapterOutcome("queued", total=2),
+    )
+
+
+@pytest.fixture
+def chapter_extraction(monkeypatch):
+    """Stand-ins for decoding a chapter frame and registering the images with Plex.
+
+    Returns:
+        The two mocks, ``(extract_frame, register)``.
+    """
+    from pymediainfo import MediaInfo
+
+    from media_preview_generator.processing import chapters
+
+    monkeypatch.setattr(MediaInfo, "parse", lambda _path: object())
+    run = MagicMock(side_effect=lambda _source, _start, path, *_args, **_kw: write_chapter_image(path))
+    monkeypatch.setattr(chapters, "extract_chapter_frame", run)
+    register = MagicMock()
+    monkeypatch.setattr("media_preview_generator.servers.plex_chapters.register_chapters", register)
+    return run, register
+
+
+@pytest.fixture(scope="session")
+def site(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> Path:
+    """The docs site, built once per test run and shared by every xdist worker (tooling tests of docs/)."""
+    from filelock import FileLock
+
+    shared = tmp_path_factory.getbasetemp()
+    if worker_id != "master":
+        shared = shared.parent  # one folder for every xdist worker, so the site is built once
+    out = shared / "docs-site"
+    log = shared / "docs-site.log"
+    with FileLock(str(shared / "docs-site.lock")):
+        if not log.exists():
+            result = build_site(out)
+            log.write_text(result.stdout + result.stderr, encoding="utf-8")
+            if result.returncode != 0:
+                pytest.fail(f"jekyll build failed:\n{result.stdout}\n{result.stderr}")
+        elif not (out / "index.html").is_file():
+            pytest.fail(f"an earlier jekyll build failed; its output is in {log}")
+    return out
+
+
+@pytest.fixture(scope="session")
+def build_output(site: Path) -> str:
+    return (site.parent / "docs-site.log").read_text(encoding="utf-8")
 
 
 def tls_error(handshake_message: str, *, verify_message: str | None = None):

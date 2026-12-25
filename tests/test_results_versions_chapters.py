@@ -1,4 +1,3 @@
-# ruff: noqa: F401, F811
 """Chapter thumbnails redo only the ones an earlier version made, and only when a job asks."""
 
 import json
@@ -14,9 +13,6 @@ from tests.test_processing_chapters import (
     _prepare_for,
     _registry,
     _with_thumbs,
-    config,
-    extraction,
-    plan,
 )
 
 
@@ -34,26 +30,26 @@ def _write_version(plan, version: int | None, **changes) -> None:
 
 
 @pytest.fixture
-def made(plan, config, extraction):
+def made(chapter_plan, chapter_config, chapter_extraction):
     """A plan whose chapter images were made and registered by the current build."""
-    chapters.publish_chapters(plan, config)
-    images = chapters._fresh_images(plan)
-    plan.target = replace(
-        plan.target,
+    chapters.publish_chapters(chapter_plan, chapter_config)
+    images = chapters._fresh_images(chapter_plan)
+    chapter_plan.target = replace(
+        chapter_plan.target,
         chapters=tuple(
             replace(
                 c, thumb_url=f"/library/media/2/chapterImages/{c.index}?mpgChapter={images[str(c.index)]['sha256']}"
             )
-            for c in plan.target.chapters
+            for c in chapter_plan.target.chapters
         ),
     )
-    return plan
+    return chapter_plan
 
 
-def test_prepared_plan_carries_the_current_chapter_version(plan, config, monkeypatch):
+def test_prepared_plan_carries_the_current_chapter_version(chapter_plan, chapter_config, monkeypatch):
     monkeypatch.setattr(chapters, "CHAPTER_THUMBNAILS_VERSION", 7)
 
-    prepared = _prepare_for(plan, config, monkeypatch)
+    prepared = _prepare_for(chapter_plan, chapter_config, monkeypatch)
 
     assert prepared.profile["version"] == 7
 
@@ -91,14 +87,14 @@ def test_manifest_without_a_version_counts_as_version_1(made, monkeypatch):
     assert chapters.chapters_older(made) is True
 
 
-def test_plex_made_chapters_never_older(plan):
-    _with_thumbs(plan, PLEX_THUMB.format(1), PLEX_THUMB.format(2))
+def test_plex_made_chapters_never_older(chapter_plan):
+    _with_thumbs(chapter_plan, PLEX_THUMB.format(1), PLEX_THUMB.format(2))
 
-    assert chapters.chapters_older(plan) is False
+    assert chapters.chapters_older(chapter_plan) is False
 
 
-def test_no_manifest_is_not_older(plan):
-    assert chapters.chapters_older(plan) is False
+def test_no_manifest_is_not_older(chapter_plan):
+    assert chapters.chapters_older(chapter_plan) is False
 
 
 @pytest.mark.parametrize("flag", ["failed", "unsupported"])

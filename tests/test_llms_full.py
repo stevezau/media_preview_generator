@@ -26,10 +26,6 @@ from scripts.generate_llms_full import (
     site_root,
 )
 
-# Session fixtures reused from test_docs_site.py (one Jekyll build per run). A test parameter
-# named `site` requests the fixture; the per-line noqa silences the "redefinition" warning.
-from tests.test_docs_site import build_output, site  # noqa: F401
-
 pytestmark = [pytest.mark.tooling, pytest.mark.timeout(900)]
 
 COMMITTED = DOCS_DIR / OUTPUT_NAME
@@ -219,7 +215,7 @@ class TestContent:
     def test_every_site_url_is_a_built_file(
         self,
         generated: str,
-        site: Path,  # noqa: F811
+        site: Path,
     ) -> None:
         urls = {match.rstrip(".,;:") for match in re.findall(re.escape(ROOT) + r"[^\s)\"'<>]*", generated)}
         assert urls
