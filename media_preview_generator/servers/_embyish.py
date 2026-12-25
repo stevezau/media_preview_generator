@@ -1217,6 +1217,11 @@ class EmbyApiClient(MediaServer):
             if pass0_id is not None:
                 return pass0_id
             if definitive_miss:
+                # Not asked again by folder. Jellyfin's ``/Items`` has no ``Path`` filter (its OpenAPI spec lists
+                # none), so finding a show by its folder means reading the library's whole list of shows. Emby
+                # filters by ``Path``, and has already been asked for the file's own path before this search
+                # (``EmbyServer``), which finds it whatever its title is. Jellyfin with the Media Preview Bridge plugin
+                # looks the path up exactly (``JellyfinServer``).
                 logger.debug(
                     "{} reverse-lookup for {!r}: the file is in none of the items whose title starts like it "
                     "in library {}; not searching further.",
