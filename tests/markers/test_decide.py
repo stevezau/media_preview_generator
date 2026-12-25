@@ -3315,6 +3315,7 @@ _EVERY_REASON = (
     _REF_TEXT_MOVES,
     SHARED_PART_REASON,
     LATEST_START_REASON,
+    UNCONFIRMED_OPENING_REASON,
 )
 
 
@@ -3378,7 +3379,185 @@ def _random_candidates(rng, mtype, duration, anchor):
     return out
 
 
-def _random_file(rng):
+# Each shape a rule needs that the base draws rarely or never make: a function from the file so far to the file with the
+# shape, or None where the file has nothing to give it to. ``_random_file`` draws them in this order.
+def _shape_intro_chapter_limit(rng, cands, x, locked):
+    """The season's intro-chapter limit, inside the 2-60 s spread of generated intro lengths."""
+    return cands, replace(x, intro_chapter_limit_ms=rng.choice((20_000, 35_000, 50_000))), locked
+
+
+def _shape_importer_database(rng, cands, x, locked):
+    """The database an importer plugin's copy names (rule 8). A copy that appears twice gets one name."""
+    named = {}
+    for c in cands:
+        if c.source is S.SERVER_MARKERS_IMPORTED and id(c) not in named:
+            named[id(c)] = replace(c, copied_from=rng.choice(("", "introdb", "skipdb", "aniskip")))
+    return ([named.get(id(c), c) for c in cands], x, locked) if named else None
+
+
+def _shape_intros_at_the_start(rng, cands, x, locked):
+    """Intros in the first seconds of the file, where an online one shorter than 20 s is a logo and is left out."""
+    moved = {}
+    for c in cands:
+        if c.type is T.INTRO and id(c) not in moved:
+            start = rng.choice((0, 1_999, 2_000))
+            end = start + rng.choice((7_000, 15_000, 19_999, 20_000, 22_000))
+            moved[id(c)] = replace(c, start_ms=start, end_ms=end)
+    return ([moved.get(id(c), c) for c in cands], x, locked) if moved else None
+
+
+def _shape_credit_text_hint(rng, cands, x, locked):
+    """Credit text read with the credits chapter as its hint, on both sides of the 10 s agreement tolerance, sometimes
+    read with another chapter's start, sometimes beside another source agreeing with the chapter (rule 3's move)."""
+    chapters = [c for c in cands if c.type is T.CREDITS and c.source is S.CHAPTERS]
+    if not chapters:
+        return None
+    chosen = max(chapters, key=lambda c: c.start_ms)
+    hint_ms = chosen.start_ms if rng.random() < 0.8 else chosen.start_ms + 5_000
+    offset = rng.choice((-60_000, -10_001, -10_000, 10_000, 10_001, 30_000))
+    cands = [c for c in cands if c.source is not S.CREDITS_TEXT or c.type is not T.CREDITS]
+    verdict = rng.choice(("move", "move", "keep"))
+    words = f"the frames {verdict} the credits chapter at {hint_ms} ms"
+    cands.append(Candidate(T.CREDITS, chosen.start_ms + offset, None, S.CREDITS_TEXT, 1.0, words))
+    if rng.random() < 0.3:
+        other = rng.choice((S.SKIPDB, S.SERVER_MARKERS))
+        cands.append(Candidate(T.CREDITS, chosen.start_ms + 2_000, None, other, origin="server-1"))
+    return cands, x, locked
+
+
+def _shape_online_intro_inside_the_chapter(rng, cands, x, locked):
+    """An online intro ending inside the intro chapter, 5-5.001 s or more before its end, often with season audio
+    agreeing with that answer or with the chapter (rule 3's season audio check)."""
+    chapters = [c for c in cands if c.type is T.INTRO and c.source is S.CHAPTERS and c.end_ms is not None]
+    if not chapters:
+        return None
+    chosen = min(chapters, key=lambda c: c.start_ms)
+    end = chosen.end_ms - rng.choice((5_000, 5_001, max(5_001, (chosen.end_ms - chosen.start_ms) // 2)))
+    crowd = rng.choice((S.INTRODB, S.SKIPDB, S.SERVER_MARKERS_IMPORTED))
+    cands = [*cands, Candidate(T.INTRO, chosen.start_ms, end, crowd, 1.0, "jellyfin-1")]
+    if rng.random() < 0.6:
+        cands = [c for c in cands if c.source not in _REF_AUDIO]
+        audio_end = rng.choice((end + 2_000, end - 1_000, chosen.end_ms - 1_000))
+        cands.append(Candidate(T.INTRO, chosen.start_ms + 1_000, audio_end, S.SEASON_AUDIO, 1.0, "4/5"))
+    return cands, x, locked
+
+
+def _shape_partial_season_match(rng, cands, x, locked):
+    """Season audio one other episode supports, starting 15-15.001 s or more after an online intro that agrees on the
+    end (rule 4: a partial match doesn't set the start)."""
+    online = [c for c in cands if c.type is T.INTRO and c.source in (S.INTRODB, S.SKIPDB) and c.end_ms is not None]
+    if not online:
+        return None
+    o = rng.choice(online)
+    shift = rng.choice((15_000, 15_001, 40_000))
+    cands = [c for c in cands if not (c.type is T.INTRO and c.source in _REF_AUDIO)]
+    end = o.end_ms + rng.choice((-1_000, 2_000))
+    support = rng.choice(("1/1", "1/2", "2/2"))
+    cands.append(Candidate(T.INTRO, o.start_ms + shift, end, S.SEASON_AUDIO, 1.0, support))
+    return cands, x, locked
+
+
+def _shape_ends_past_the_file(rng, cands, x, locked):
+    """Credits and previews ending just past the file, on both sides of the 5 s an online answer may overshoot by
+    (rule 2)."""
+    ended = {}
+    for c in cands:
+        if c.type in (T.CREDITS, T.PREVIEW) and id(c) not in ended and rng.random() < 0.5:
+            ended[id(c)] = replace(c, end_ms=x.duration_ms + rng.choice((2_001, 4_999, 5_000, 5_001)))
+    return ([ended.get(id(c), c) for c in cands], x, locked) if ended else None
+
+
+def _shape_another_releases_intro(rng, cands, x, locked):
+    """An IntroDB or TheIntroDB intro of a season audio answer's length (or 5-5.001 s off it) shifted 10-80 s
+    (rule 14)."""
+    audio = [c for c in cands if c.type is T.INTRO and c.source is S.SEASON_AUDIO and c.end_ms is not None]
+    if not audio:
+        return None
+    a = rng.choice(audio)
+    shift = rng.choice((-80_000, -40_000, -15_001, -15_000, -10_000, 15_001, 40_000))
+    length = a.end_ms - a.start_ms + rng.choice((-5_001, -5_000, 0, 3_000, 5_000, 5_001))
+    start = max(0, a.start_ms + shift)
+    crowd = rng.choice((S.INTRODB, S.THEINTRODB))
+    return [*cands, Candidate(T.INTRO, start, start + length, crowd, rng.choice((0.9, 1.0)))], x, locked
+
+
+def _shape_contradicted_credits_chapter(rng, cands, x, locked):
+    """Credits replaced by a chapter SkipDB contradicts (Somebody Somewhere S03), with credit text agreeing with
+    SkipDB, with the chapter, or not yet answered, and sometimes a server's marker (rule 3)."""
+    end_anchor = x.duration_ms * rng.choice((80, 86, 93)) // 100 // 5_000 * 5_000
+    early = end_anchor - rng.choice((15_000, 60_000))
+    scene = [
+        Candidate(T.CREDITS, end_anchor, None, S.CHAPTERS),
+        Candidate(T.CREDITS, early, x.duration_ms, S.SKIPDB),
+    ]
+    text_at = rng.choice((None, early + 2_000, end_anchor + 1_000))
+    if text_at is not None:
+        scene.append(Candidate(T.CREDITS, text_at, None, S.CREDITS_TEXT))
+    if rng.random() < 0.3:
+        at = rng.choice((early + 3_000, end_anchor))
+        scene.append(Candidate(T.CREDITS, at, None, S.SERVER_MARKERS, origin="server-1"))
+    return [c for c in cands if c.type is not T.CREDITS] + scene, x, locked
+
+
+def _shape_two_audio_intros(rng, cands, x, locked):
+    """Two season audio intros agreeing on the end, one starting 2 s before it, so one source's own answers leave too
+    short a skip once composed (rule 6)."""
+    start = rng.randrange(50_000, min(150_000, x.duration_ms // 2), 5_000)
+    end = start + 30_000
+    pair = [
+        Candidate(T.INTRO, start, end, S.SEASON_AUDIO, 1.0, "3/5"),
+        Candidate(T.INTRO, end - 2_000, end + 1_000, S.SEASON_AUDIO, 1.0, "2/5"),
+    ]
+    return [c for c in cands if c.type is not T.INTRO] + pair, x, locked
+
+
+def _shape_conflicting_credit_clusters(rng, cands, x, locked):
+    """Credits replaced by two agreeing clusters that conflict, credit text in one of them (in both, a fifth of the
+    time): only credit text wins such a conflict."""
+    near = x.duration_ms * rng.choice((80, 86, 93)) // 100 // 5_000 * 5_000
+    far = near + rng.choice((-30_000, 30_000))
+    scene = [
+        Candidate(T.CREDITS, near, None, S.CREDITS_TEXT),
+        Candidate(T.CREDITS, near + 1_000, None, S.SKIPDB),
+        Candidate(T.CREDITS, far, None, S.THEINTRODB),
+        Candidate(T.CREDITS, far + 2_000, None, S.SERVER_MARKERS, origin="server-1"),
+    ]
+    if rng.random() < 0.2:
+        scene.append(Candidate(T.CREDITS, far + 1_000, None, S.CREDITS_TEXT))
+    return [c for c in cands if c.type is not T.CREDITS] + scene, x, locked
+
+
+def _shape_shared_part(rng, cands, x, locked):
+    """Season audio and one online intro whose edges lie too far apart to agree, with 20 s or more in common (rules 5
+    and 13): only the part they share counts."""
+    start = rng.randrange(20_000, min(60_000, x.duration_ms // 5), 1_000)
+    online = rng.choice((S.INTRODB, S.THEINTRODB, S.SKIPDB))
+    pair = [
+        Candidate(T.INTRO, start, start + 40_000, S.SEASON_AUDIO, 1.0, "4/5"),
+        Candidate(T.INTRO, start + 8_000, start + 50_000, online),
+    ]
+    return [c for c in cands if c.type is not T.INTRO] + pair, x, locked
+
+
+# (shape, the share of files it is drawn for).
+_SHAPES = (
+    (_shape_intro_chapter_limit, 0.5),
+    (_shape_importer_database, 1.0),
+    (_shape_intros_at_the_start, 0.1),
+    (_shape_credit_text_hint, 0.2),
+    (_shape_online_intro_inside_the_chapter, 0.3),
+    (_shape_partial_season_match, 0.1),
+    (_shape_ends_past_the_file, 0.2),
+    (_shape_another_releases_intro, 0.2),
+    (_shape_contradicted_credits_chapter, 0.05),
+    (_shape_two_audio_intros, 0.03),
+    (_shape_conflicting_credit_clusters, 0.025),
+    (_shape_shared_part, 0.02),
+)
+
+
+def _random_file(rng, drawn=None):
+    """One file's candidates, context and locks. ``drawn`` counts the shapes the file got, by function."""
     duration = rng.choice((240_000, 1_320_000, 1_320_000, 2_700_000, 6_000_000))
     is_movie = rng.random() < (0.8 if duration == 6_000_000 else 0.1)
     order = ORDER if rng.random() < 0.4 else tuple(rng.sample(ORDER, rng.randint(2, len(ORDER))))
@@ -3402,149 +3581,22 @@ def _random_file(rng):
         elif roll < 0.08:
             wrong_type = T.CREDITS if t is T.INTRO else T.INTRO
             locked[t] = (Marker(wrong_type, start, start + 40_000, ("user",)),)
-    # The season's intro-chapter limit lands inside the 2-60 s spread of generated intro lengths half of the time. Drawn
-    # last, so every other draw of a seed stays what it was before the limit existed.
-    if rng.random() < 0.5:
-        x = replace(x, intro_chapter_limit_ms=rng.choice((20_000, 35_000, 50_000)))
-    # The database an importer plugin's copy names (rule 8), drawn after everything else for the same reason. A copy
-    # that appears twice (the same object) gets one name.
-    named = {}
-    for c in cands:
-        if c.source is S.SERVER_MARKERS_IMPORTED and id(c) not in named:
-            named[id(c)] = replace(c, copied_from=rng.choice(("", "introdb", "skipdb", "aniskip")))
-    cands = [named.get(id(c), c) for c in cands]
-    # A tenth of the files have their intros moved into the first seconds of the file, where an online one shorter than
-    # 20 s is a logo and is left out; drawn last for the same reason.
-    if rng.random() < 0.1:
-        moved = {}
-        for c in cands:
-            if c.type is T.INTRO and id(c) not in moved:
-                start = rng.choice((0, 1_999, 2_000))
-                moved[id(c)] = replace(
-                    c, start_ms=start, end_ms=start + rng.choice((7_000, 15_000, 19_999, 20_000, 22_000))
-                )
-        cands = [moved.get(id(c), c) for c in cands]
-    cands, x, locked = _draws_for_the_newer_rules(
-        *_draws_for_rules_2_3_6_14(cands, x, locked, start_anchor, end_anchor)
-    )
+    for shape, share in _SHAPES:
+        if rng.random() < share and (shaped := shape(rng, cands, x, locked)) is not None:
+            cands, x, locked = shaped
+            if drawn is not None:
+                drawn[shape] += 1
+    # Credit text only ever answers credits.
+    cands = [c for c in cands if c.source is not S.CREDITS_TEXT or c.type is T.CREDITS]
     return [_without_words(c) for c in cands], x, locked
-
-
-def _drawn_from(*drawn):
-    """The seed of a file's own draws. Without the fields added since that these files don't set, so a new one leaves
-    every seed's files as they were."""
-    return repr(drawn).replace(", shows_name=None", "")
 
 
 def _without_words(c):
     """Credit text as a reader that proved no words answers. A credit text answer carrying words is a credits section
-    (``test_decide_sections.py``), and the draws name a server in every origin. Applied after the draws, which seed
-    from the candidates as drawn."""
+    (``test_decide_sections.py``), and the draws name a server in every origin."""
     if c.source is S.CREDITS_TEXT and not c.origin.startswith("the frames "):
         return replace(c, origin="")
     return c
-
-
-def _draws_for_the_newer_rules(cands, x, locked):
-    """The shapes the newer rules need, from a generator seeded by the file itself, as the other draws are.
-
-    A fifth of the files with a credits chapter get credit text read with it as the hint, on both sides of the 10 s
-    agreement tolerance, sometimes read with another chapter's start, sometimes beside another source agreeing with the
-    chapter (rule 3's move). A fifth of the files with an intro chapter get an online intro ending inside it, 5-5.001 s
-    or more before its end, and half of those season audio agreeing with that answer or with the chapter (rule 3's
-    season audio check).
-    """
-    rng = random.Random(_drawn_from("newer-rules", cands, x.duration_ms, x.publish_when, x.source_order))
-    credits_chapters = [c for c in cands if c.type is T.CREDITS and c.source is S.CHAPTERS]
-    if credits_chapters and rng.random() < 0.2:
-        chosen = max(credits_chapters, key=lambda c: c.start_ms)
-        hint_ms = chosen.start_ms if rng.random() < 0.8 else chosen.start_ms + 5_000
-        offset = rng.choice((-60_000, -10_001, -10_000, 10_000, 10_001, 30_000))
-        cands = [c for c in cands if c.source is not S.CREDITS_TEXT or c.type is not T.CREDITS]
-        verdict = rng.choice(("move", "move", "keep"))
-        cands.append(Candidate(T.CREDITS, chosen.start_ms + offset, None, S.CREDITS_TEXT, 1.0,
-                               f"the frames {verdict} the credits chapter at {hint_ms} ms"))  # fmt: skip
-        if rng.random() < 0.3:
-            cands.append(Candidate(T.CREDITS, chosen.start_ms + 2_000, None, rng.choice((S.SKIPDB, S.SERVER_MARKERS)),
-                                   origin="server-1"))  # fmt: skip
-    intro_chapters = [c for c in cands if c.type is T.INTRO and c.source is S.CHAPTERS and c.end_ms is not None]
-    if intro_chapters and rng.random() < 0.3:
-        chosen = min(intro_chapters, key=lambda c: c.start_ms)
-        # The online answer ends 5-5.001 s before the chapter or half-way through it.
-        end = chosen.end_ms - rng.choice((5_000, 5_001, max(5_001, (chosen.end_ms - chosen.start_ms) // 2)))
-        crowd = rng.choice((S.INTRODB, S.SKIPDB, S.SERVER_MARKERS_IMPORTED))
-        cands.append(Candidate(T.INTRO, chosen.start_ms, end, crowd, 1.0, "jellyfin-1"))
-        if rng.random() < 0.6:
-            cands = [c for c in cands if c.source not in _REF_AUDIO]
-            audio_end = rng.choice((end + 2_000, end - 1_000, chosen.end_ms - 1_000))
-            cands.append(Candidate(T.INTRO, chosen.start_ms + 1_000, audio_end, S.SEASON_AUDIO, 1.0, "4/5"))
-    # A tenth of the files get season audio one other episode supports, starting 15-15.001 s or more after an online
-    # intro that agrees on the end (rule 4: a partial match doesn't set the start).
-    online = [c for c in cands if c.type is T.INTRO and c.source in (S.INTRODB, S.SKIPDB) and c.end_ms is not None]
-    if online and rng.random() < 0.1:
-        o = rng.choice(online)
-        shift = rng.choice((15_000, 15_001, 40_000))
-        cands = [c for c in cands if not (c.type is T.INTRO and c.source in _REF_AUDIO)]
-        cands.append(Candidate(T.INTRO, o.start_ms + shift, o.end_ms + rng.choice((-1_000, 2_000)), S.SEASON_AUDIO,
-                               1.0, rng.choice(("1/1", "1/2", "2/2"))))  # fmt: skip
-    return cands, x, locked
-
-
-def _draws_for_rules_2_3_6_14(cands, x, locked, start_anchor, end_anchor):
-    """The shapes rules 2, 3, 6 and 14 need, from a generator seeded by the file itself, so the
-    shared stream -- and every file the seeds drew before -- stays as it was.
-
-    A fifth of the files have credits and previews ending just past the file, on both sides of the 5 s an online answer
-    may overshoot by (rule 2); a fifth get an IntroDB/TheIntroDB intro of a season audio answer's length (or 5-5.001 s
-    off it) shifted 10-80 s (rule 14).
-    """
-    # Not the frozenset of enabled types: its order follows string hashing, which changes from run to run.
-    rng = random.Random(_drawn_from(cands, x.duration_ms, x.publish_when, x.source_order))
-    duration = x.duration_ms
-    if rng.random() < 0.2:
-        ended = {}
-        for c in cands:
-            if c.type in (T.CREDITS, T.PREVIEW) and id(c) not in ended and rng.random() < 0.5:
-                ended[id(c)] = replace(c, end_ms=duration + rng.choice((2_001, 4_999, 5_000, 5_001)))
-        cands = [ended.get(id(c), c) for c in cands]
-    audio = [c for c in cands if c.type is T.INTRO and c.source is S.SEASON_AUDIO and c.end_ms is not None]
-    if audio and rng.random() < 0.2:
-        a = rng.choice(audio)
-        shift = rng.choice((-80_000, -40_000, -15_001, -15_000, -10_000, 15_001, 40_000))
-        length = a.end_ms - a.start_ms + rng.choice((-5_001, -5_000, 0, 3_000, 5_000, 5_001))
-        start = max(0, a.start_ms + shift)
-        crowd = rng.choice((S.INTRODB, S.THEINTRODB))
-        cands.append(Candidate(T.INTRO, start, start + length, crowd, rng.choice((0.9, 1.0))))
-    # And a twentieth have their credits replaced by a credits chapter SkipDB contradicts (Somebody Somewhere S03), with
-    # credit text agreeing with SkipDB, with the chapter, or not yet answered, and sometimes a server's marker (rule 3).
-    if rng.random() < 0.05:
-        early = end_anchor - rng.choice((15_000, 60_000))
-        scene = [Candidate(T.CREDITS, end_anchor, None, S.CHAPTERS), Candidate(T.CREDITS, early, duration, S.SKIPDB)]
-        text_at = rng.choice((None, early + 2_000, end_anchor + 1_000))
-        if text_at is not None:
-            scene.append(Candidate(T.CREDITS, text_at, None, S.CREDITS_TEXT))
-        if rng.random() < 0.3:
-            scene.append(Candidate(T.CREDITS, rng.choice((early + 3_000, end_anchor)), None, S.SERVER_MARKERS,
-                                   origin="server-1"))  # fmt: skip
-        cands = [c for c in cands if c.type is not T.CREDITS] + scene
-    # SkipDB no longer decides alone, so one source's own answers leaving too short a skip once composed (rule 6) come
-    # up less: a thirtieth of the files get two season audio intros agreeing on the end, one starting 2 s before it.
-    if rng.random() < 0.03:
-        end = start_anchor + 30_000
-        pair = [Candidate(T.INTRO, start_anchor, end, S.SEASON_AUDIO, 1.0, "3/5"),
-                Candidate(T.INTRO, end - 2_000, end + 1_000, S.SEASON_AUDIO, 1.0, "2/5")]  # fmt: skip
-        cands = [c for c in cands if c.type is not T.INTRO] + pair
-    # Only credit text wins a conflict between agreeing clusters: a fortieth of the files have their credits
-    # replaced by two clusters that conflict, credit text in one of them (in both, a fifth of the time).
-    if rng.random() < 0.025:
-        near, far = end_anchor, end_anchor + rng.choice((-30_000, 30_000))
-        scene = [Candidate(T.CREDITS, near, None, S.CREDITS_TEXT), Candidate(T.CREDITS, near + 1_000, None, S.SKIPDB),
-                 Candidate(T.CREDITS, far, None, S.THEINTRODB),
-                 Candidate(T.CREDITS, far + 2_000, None, S.SERVER_MARKERS, origin="server-1")]  # fmt: skip
-        if rng.random() < 0.2:
-            scene.append(Candidate(T.CREDITS, far + 1_000, None, S.CREDITS_TEXT))
-        cands = [c for c in cands if c.type is not T.CREDITS] + scene
-    return cands, x, locked
 
 
 # One seed of dense random files reaches every reason (the reference test asserts it); more seeds repeat the branches.
@@ -3563,17 +3615,21 @@ class TestMatchesReference:
     @pytest.mark.parametrize("seed", [20260913])
     def test_decide_matches_reference_and_ignores_input_order(self, seed):
         rng = random.Random(seed)
+        # A generator of its own, so shuffling doesn't change which files the seed draws.
+        shuffler = random.Random(seed)
         seen = set()
+        drawn = collections.Counter()
         for _ in range(FILES):
-            cands, x, locked = _random_file(rng)
+            cands, x, locked = _random_file(rng, drawn)
             got = decide(cands, x, locked)
             assert got == _ref_decide(cands, x, locked), (cands, x, locked)
             shuffled = cands[:]
-            rng.shuffle(shuffled)
+            shuffler.shuffle(shuffled)
             assert decide(shuffled, x, locked) == got, (cands, shuffled, x, locked)
             seen.update(_reason_kind(dec.reason) for dec in got.values())
         # A generator that stopped reaching a rule would make this test pass vacuously.
         assert seen == set(_EVERY_REASON)
+        assert all(drawn[shape] for shape, _share in _SHAPES), drawn
 
     def test_short_openings_match_the_reference(self):
         """Files whose intros sit at the very start, 9-25 s long, beside a few longer ones, a chapter or a recap."""
@@ -3832,9 +3888,13 @@ class TestProperties:
                 if mtype is T.INTRO and _ref_short_opening(cands, x) is not None:
                     continue  # a short opening is tried last, so what Medium alone decides comes before it
                 if high[mtype].status is DecisionStatus.DECIDED:
-                    # Only an intro or recap decision Medium adds can take the other of the two back (rule 9).
+                    # Only an intro or recap decision Medium adds can take the other of the two back (rule 9): both are
+                    # left out as overlapping, or the other's settled contradiction isn't applied over it.
                     assert medium[mtype].status is DecisionStatus.NO_EVIDENCE, (cands, x)
-                    assert medium[mtype].reason == "intro and recap overlap"
+                    other = T.RECAP if mtype is T.INTRO else T.INTRO
+                    assert medium[mtype].reason == "intro and recap overlap" or (
+                        mtype in _REF_START_TYPES and medium[other] != high[other] and _unlocked_decided(medium[other])
+                    ), (cands, x)
                 elif medium[mtype].status is DecisionStatus.DECIDED:
                     assert medium[mtype].reason.startswith(
                         ("single source (", SHARED_PART_REASON, LATEST_START_REASON)
