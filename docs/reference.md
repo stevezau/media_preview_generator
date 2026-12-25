@@ -1534,8 +1534,8 @@ Other accepted fields:
   `redo_older` (a list of `previews` and `chapter_thumbnails`: redo only what an earlier version of this app made) and
   the [media filters](#per-job-media-filters). Other keys are dropped with a warning and aren't saved with the job.
 
-**Response:** `201` with the created job object (the shape of `GET /api/jobs/{id}`). `400` for an invalid filter, before a
-job is created. `503` when the config folder isn't writable.
+**Response:** `201` with the created job object (the shape of `GET /api/jobs/{id}`). `400` for an invalid filter or a
+library name that no server the job runs on has, before a job is created. `503` when the config folder isn't writable.
 
 For example, process movies added in the last 30 days and released in 2020 or later:
 

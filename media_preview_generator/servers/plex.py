@@ -252,8 +252,7 @@ def _synthesize_legacy_config(cfg: ServerConfig) -> SimpleNamespace:
 
     The ``plex_client`` helpers all key off ``config.plex_*`` attributes
     (``plex_url`` / ``plex_token`` / ``plex_verify_ssl`` / ``plex_timeout``
-    / ``path_mappings`` / ``exclude_paths`` / ``plex_libraries`` /
-    ``plex_library_ids`` / ``plex_config_folder`` /
+    / ``path_mappings`` / ``plex_library_ids`` / ``plex_config_folder`` /
     ``plex_bif_frame_interval`` / ``server_display_name``). Rather than
     refactor every caller, the wrapper synthesizes a SimpleNamespace with
     those fields from a ServerConfig — single point of translation.
@@ -266,9 +265,7 @@ def _synthesize_legacy_config(cfg: ServerConfig) -> SimpleNamespace:
         plex_timeout=int(cfg.timeout) if cfg.timeout else 10,
         server_display_name=cfg.name,
         path_mappings=list(cfg.path_mappings or []),
-        exclude_paths=list(cfg.exclude_paths or []),
         plex_library_ids=enabled_lib_ids,
-        plex_libraries=[],  # legacy name-based selector — superseded by ids
         plex_config_folder=str((cfg.output or {}).get("plex_config_folder") or ""),
         plex_bif_frame_interval=resolve_frame_interval(cfg.output),
     )
@@ -530,7 +527,7 @@ class PlexServer(MediaServer):
         """Enumerate libraries from Plex, applying the user's enabled-list filter.
 
         A saved ``ServerConfig`` decides with each library's ``enabled`` flag, so unticking every library means none
-        is enabled. The ``plex_library_ids`` / ``plex_libraries`` selectors are the fallback for a client without one.
+        is enabled. The ``plex_library_ids`` selector is the fallback for a client without one.
 
         Raises:
             Exception: Plex couldn't be reached, or refused.
@@ -544,13 +541,8 @@ class PlexServer(MediaServer):
         sc = self._server_config
         saved = {str(lib.id): lib for lib in sc.libraries} if sc is not None else {}
 
-        # Legacy path (tests + duck-typed Config): fall back to ID/title filters.
+        # Legacy path (tests + duck-typed Config): fall back to the id filter.
         selected_ids = {str(s).strip() for s in (getattr(self._config, "plex_library_ids", None) or [])}
-        selected_titles = {
-            str(name).strip().lower()
-            for name in (getattr(self._config, "plex_libraries", None) or [])
-            if str(name).strip()
-        }
 
         libraries: list[Library] = []
         for section in sections:
@@ -565,8 +557,6 @@ class PlexServer(MediaServer):
                 enabled = section_key in saved and saved[section_key].enabled_as(kind)
             elif selected_ids:
                 enabled = section_key in selected_ids
-            elif selected_titles:
-                enabled = section_title.lower() in selected_titles
             else:
                 # A photo library can hold thousands of phone videos, so the user switches it on.
                 enabled = kind != PHOTO_LIBRARY_KIND
@@ -1716,9 +1706,6 @@ class PlexServer(MediaServer):
         selected_library_ids: set[str] = {
             str(s).strip() for s in (getattr(self._config, "plex_library_ids", None) or []) if str(s).strip()
         }
-        selected_library_titles: set[str] = {
-            str(n).strip().lower() for n in (getattr(self._config, "plex_libraries", None) or []) if str(n).strip()
-        }
         scoped_library_ids = None if library_ids is None else {str(s).strip() for s in library_ids}
 
         def _is_selected(section) -> bool:
@@ -1726,8 +1713,6 @@ class PlexServer(MediaServer):
                 return str(getattr(section, "key", "")).strip() in scoped_library_ids
             if selected_library_ids:
                 return str(getattr(section, "key", "")).strip() in selected_library_ids
-            if selected_library_titles:
-                return str(getattr(section, "title", "")).strip().lower() in selected_library_titles
             return True
 
         found_exactly = False

@@ -22,8 +22,20 @@ def client(shared_flask_app):
     get_settings_manager().set(
         "media_servers",
         [
-            {"id": "plex", "type": "plex", "name": "Plex", "enabled": True, "libraries": [{"id": "1", "name": "TV"}]},
-            {"id": "jf", "type": "jellyfin", "name": "Jellyfin", "enabled": True, "libraries": []},
+            {
+                "id": "plex",
+                "type": "plex",
+                "name": "Plex",
+                "enabled": True,
+                "libraries": [{"id": "1", "name": "TV"}, {"id": "2", "name": "Movies"}],
+            },
+            {
+                "id": "jf",
+                "type": "jellyfin",
+                "name": "Jellyfin",
+                "enabled": True,
+                "libraries": [{"id": "9", "name": "TV"}],
+            },
         ],
     )
     client = shared_flask_app.test_client()
@@ -78,6 +90,41 @@ def test_a_new_job_that_cant_be_started_is_failed_with_the_reason(client, path, 
     job = manager.get_job(response.get_json()["id"])
     assert job.status == JobStatus.FAILED
     assert job.error == "Couldn't start this job: RuntimeError: can't start new thread. Reprocess the job."
+
+
+class TestLibraryNames:
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"library_names": ["Films"]},
+            {"library_names": ["TV", "Films"]},
+            {"config": {"selected_libraries": ["Films"]}},
+            {"library_names": ["Movies"], "server_id": "jf"},
+        ],
+        ids=["unknown", "one-unknown", "in-config", "not-on-the-pinned-server"],
+    )
+    def test_a_name_no_server_of_the_job_has_is_refused(self, client, started, body):
+        response = client.post("/api/jobs", json=body)
+
+        assert response.status_code == 400
+        assert response.get_json()["error"].startswith("No library named ")
+        assert started == []
+        assert get_job_manager().get_all_jobs() == []
+
+    def test_names_given_in_config_limit_the_job(self, client, started):
+        response = client.post("/api/jobs", json={"config": {"selected_libraries": ["TV"]}})
+
+        assert response.status_code == 201
+        ((_job_id, overrides),) = started
+        assert overrides["selected_libraries"] == ["TV"]
+
+    @pytest.mark.parametrize("key", ["selected_libraries", "selected_library_ids"])
+    def test_a_selection_in_config_that_isnt_a_list_is_refused(self, client, started, key):
+        response = client.post("/api/jobs", json={"config": {key: "TV"}})
+
+        assert response.status_code == 400
+        assert response.get_json() == {"error": f"{key} must be a list of text values"}
+        assert started == []
 
 
 class TestTheServerARequestNames:

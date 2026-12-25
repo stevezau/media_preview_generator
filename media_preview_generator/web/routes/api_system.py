@@ -537,8 +537,6 @@ def get_config():
             "plex_token": "****" if config.plex_token else "",
             "plex_config_folder": config.plex_config_folder or "",
             "plex_verify_ssl": config.plex_verify_ssl,
-            "plex_local_videos_path_mapping": config.plex_local_videos_path_mapping or "",
-            "plex_videos_path_mapping": config.plex_videos_path_mapping or "",
             "thumbnail_interval": config.plex_bif_frame_interval,
             "thumbnail_quality": config.thumbnail_quality,
             "regenerate_thumbnails": config.regenerate_thumbnails,

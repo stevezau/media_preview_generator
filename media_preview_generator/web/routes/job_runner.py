@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 from loguru import logger
 
-from ...config import derive_legacy_plex_view, normalize_exclude_paths, normalize_path_mappings, split_library_selectors
+from ...config import derive_legacy_plex_view, normalize_path_mappings, split_library_selectors
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
 from ...jobs.orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 from ...jobs.parking import JobParked
@@ -251,7 +251,6 @@ def _apply_job_config(config, job, config_overrides: dict | None, settings) -> N
     path_mappings = normalize_path_mappings(effective)
     if path_mappings:
         config.path_mappings = path_mappings
-    config.exclude_paths = normalize_exclude_paths(effective.get("exclude_paths"))
     if effective.get("plex_videos_path_mapping"):
         config.plex_videos_path_mapping = effective.get("plex_videos_path_mapping")
     if effective.get("plex_local_videos_path_mapping"):

@@ -240,32 +240,6 @@ class TestListLibraries:
         assert by_name["Movies"].remote_paths == ("/media/movies",)
         assert by_name["Movies"].kind == "movie"
 
-    def test_returns_library_objects_with_enabled_filter_by_title(self, mock_config):
-        mock_config.plex_libraries = ["movies"]
-        mock_config.plex_library_ids = None
-        wrapper = PlexServer(mock_config)
-
-        section_movies = MagicMock()
-        section_movies.key = 1
-        section_movies.title = "Movies"
-        section_movies.locations = ["/m"]
-        section_movies.METADATA_TYPE = "movie"
-
-        section_tv = MagicMock()
-        section_tv.key = 2
-        section_tv.title = "TV Shows"
-        section_tv.locations = ["/tv"]
-        section_tv.METADATA_TYPE = "episode"
-
-        plex = MagicMock()
-        plex.library.sections.return_value = [section_movies, section_tv]
-        wrapper._plex = plex
-
-        libs = wrapper.list_libraries()
-        by_name = {lib.name: lib for lib in libs}
-        assert by_name["Movies"].enabled is True
-        assert by_name["TV Shows"].enabled is False
-
     def test_no_filter_means_all_enabled(self, mock_config):
         mock_config.plex_libraries = []
         mock_config.plex_library_ids = None

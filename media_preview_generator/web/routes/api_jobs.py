@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 from flask import Response, jsonify, request, session
 from loguru import logger
 
-from ...config import MAX_CPU_THREADS
+from ...config import MAX_CPU_THREADS, split_library_selectors
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KINDS
 from ...results_versions.registry import redo_scope
 from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config
@@ -51,7 +51,7 @@ from ._helpers import (
     require_writable_config,
     user_path_within,
 )
-from .job_runner import _start_job_async
+from .job_runner import LibrarySelectionError, _resolve_library_names, _start_job_async
 
 if TYPE_CHECKING:
     from ...markers.reconcile import ReconcileQueued
@@ -891,6 +891,27 @@ def _text_list(data: dict, field: str) -> list[str]:
     return values
 
 
+def _refuse_unknown_library_names(scope: dict, server_id: str | None) -> None:
+    """A JSON 400 for a library name no saved server has; the job would fail on it once started.
+
+    Args:
+        scope: The new job's config, whose library ids win over its names.
+        server_id: The server the job is pinned to, if any.
+    """
+    from ..settings_manager import get_settings_manager
+
+    ids, _ = split_library_selectors(scope.get("selected_library_ids"))
+    if ids:
+        return
+    ids, titles = split_library_selectors(scope.get("selected_libraries"))
+    servers = get_settings_manager().get("media_servers") or []
+    if titles and servers:
+        try:
+            _resolve_library_names(ids, titles, servers, server_id)
+        except LibrarySelectionError as e:
+            refuse(str(e))
+
+
 def _create_scan_job(
     data: dict,
     raw_config: dict,
@@ -946,10 +967,15 @@ def _create_scan_job(
     elif library_names:
         config_overrides["selected_libraries"] = library_names
     else:
-        config_overrides["selected_libraries"] = []
+        for key in ("selected_libraries", "selected_library_ids"):
+            _text_list(config_overrides, key)
+        config_overrides.setdefault("selected_libraries", [])
     if server_id:
         # Pin the dispatcher to this server only — handled in job_runner.
         config_overrides["server_id"] = server_id
+
+    if not picks:
+        _refuse_unknown_library_names(config_overrides, server_id)
 
     job_manager = get_job_manager()
     job = job_manager.create_job(
