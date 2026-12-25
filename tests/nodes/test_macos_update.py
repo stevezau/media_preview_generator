@@ -4,21 +4,20 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import stat
 import sys
 from pathlib import Path
 
 import pytest
 
-from tests.nodes.macos_sh import MACOS, function_source, run_bash
+from tests.nodes.macos_sh import MACOS, function_source, needs_bash, run_bash
 
 INSTALLER = MACOS / "install-worker.sh"
 TEXT = INSTALLER.read_text(encoding="utf-8")
 # The assignments finish reads, as the installer makes them before its recovery block.
 INSTALLER_EARLY_INIT = TEXT[TEXT.index('src_dir=""\n') : TEXT.index("# Set before the recovery")]
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="needs a POSIX bash")
+pytestmark = needs_bash
 
 
 def _settle(tmp_path: Path, *, marker: bool, previous_env: bool, previous_site: bool, copying: bool = False):

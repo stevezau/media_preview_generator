@@ -8,19 +8,16 @@ from __future__ import annotations
 
 import plistlib
 import re
-import shutil
 import socket
 import subprocess
-import sys
 
 import pytest
 
-from tests.nodes.macos_sh import MACOS, run_bash
+from tests.nodes.macos_sh import MACOS, needs_bash, run_bash
 
 INSTALLERS = ("install.sh", "install-worker.sh", "uninstall.sh", "uninstall-worker.sh")
 
-# On Windows "bash" may be WSL's, which can't see this checkout; Linux and macOS CI run these.
-pytestmark = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="needs a POSIX bash")
+pytestmark = needs_bash
 
 
 def _installer_globals() -> set[str]:

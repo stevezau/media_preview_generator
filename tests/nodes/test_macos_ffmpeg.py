@@ -7,17 +7,15 @@ from __future__ import annotations
 
 import plistlib
 import re
-import shutil
-import sys
 from pathlib import Path
 
 import pytest
 
-from tests.nodes.macos_sh import MACOS, function_source, run_bash
+from tests.nodes.macos_sh import MACOS, function_source, needs_bash, run_bash
 
 INSTALLER = MACOS / "install-worker.sh"
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="needs a POSIX bash")
+pytestmark = needs_bash
 
 
 def _text() -> str:
