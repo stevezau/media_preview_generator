@@ -25,7 +25,7 @@ from media_preview_generator.markers.decide import (
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.nodes import remote_ops
 from media_preview_generator.nodes.executor import Placement, placed_on
-from tests.markers.audio.helpers import N_POINTS, SEASON_RAW, Audio, Plant, noise
+from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, Audio, Plant, noise
 from tests.markers.audio.season_helpers import episode_files, season_context
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _run
@@ -323,9 +323,9 @@ class TestTheDetector:
             raise frames.DecodeTimeoutError("timed out")
 
         with Audio(points=_points(14.0), words=NAME) as audio:
-            _publish(store, episodes[0])
+            before = _publish(store, episodes[0])
             audio.words = unreadable
-            assert _publish(store, episodes[0], force=True) == (True, _publish(store, episodes[0])[1])
+            assert before[0] is True and _publish(store, episodes[0], force=True) == before
             assert len(audio.read) == 2
         assert _opening(store, episodes[0]).shows_name is True
 
@@ -369,6 +369,29 @@ class TestTheDetector:
 
         with Audio(points=_points(14.0), words=cancelled):
             _run(season_context(store, episodes[0]), episodes[0], {"plex-1": ready_publisher()}, stage="process")
+        assert store.get_detector_run(store.get_file(episodes[0]).id, Source.SEASON_AUDIO) is None
+
+    @pytest.mark.parametrize(
+        "error", [frames.DecodeTimeoutError("timed out"), textdet_helper.TextDetUnavailableError("no helper")]
+    )
+    def test_a_read_that_fails_as_the_job_is_cancelled_stores_no_answer(self, store, episodes, error):
+        """A cancel can surface as an ordinary failure, which would otherwise hold the opening for a day."""
+
+        def fails(_path):
+            raise error
+
+        stat = os.stat(episodes[0])
+        rec = store.upsert_file(
+            FileIdentity(episodes[0], stat.st_size, stat.st_mtime_ns),
+            duration_ms=DUR,
+            season_key=os.path.dirname(episodes[0]),
+            is_movie=False,
+        )
+        with Audio(points=_points(14.0), words=fails) as audio, pytest.raises(pipeline.DetectorUnavailableError):
+            season.detect_season_audio(
+                rec, ctx=season_context(store, episodes[0]), cancel_check=lambda: bool(audio.read)
+            )
+        assert len(audio.read) == 1
         assert store.get_detector_run(store.get_file(episodes[0]).id, Source.SEASON_AUDIO) is None
 
     @pytest.mark.parametrize(("gpu", "gpu_worker"), [("INTEL", True), (None, True), (None, False)])
