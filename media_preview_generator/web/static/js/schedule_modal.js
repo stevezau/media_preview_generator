@@ -1,23 +1,6 @@
 // =========================================================================
-// Schedule create/edit modal + lifecycle actions
-//
-// All the UI for the modal that opens from the Schedules page when a user
-// clicks "Add Schedule" or the edit icon next to a schedule row, plus the
-// per-schedule lifecycle endpoints (toggle enabled/disabled, run-now,
-// delete). Previously lived inline in app.js (lines 2631-2980).
-//
-// Functions exported on window:
-//   - onScheduleTypeChange / onScheduleFilesChange — radio-group change handlers
-//   - showNewScheduleModal / showEditScheduleModal — modal open
-//   - saveSchedule — form submit (POST /api/schedules or PUT /<id>)
-//   - toggleSchedule, runScheduleNow, deleteSchedule — row actions
-//   plus three private helpers: _getSelectedScheduleType, _resetScheduleForm
-//
-// External dependencies (defined in app.js, available as window globals):
-//   showToast, escapeHtml, updateScheduleList, plus bootstrap.Modal and the
-//   prefix-keyed dialog helpers shared with Start new job (_jobKinds,
-//   _renderJobLibraryList, _libraryCheckboxes, _showJobKindControls, ...). Loaded AFTER app.js in base.html so those refs
-//   resolve.
+// The schedule create/edit dialog of the Schedules page, and a schedule row's actions (enable or disable, run now,
+// delete). Loaded after app.js (base.html), whose dialog helpers it shares with Start new job.
 // =========================================================================
 
 // The cron expression for the ticked days at ``time`` ("HH:MM"). The checkboxes count Sunday as 0 like Unix cron;
@@ -59,7 +42,7 @@ function _updateScheduleSummary() {
     if (label) label.textContent = text;
 }
 
-// Inline copy of a failed check beside its field; the toast stays for the flows that read it.
+// A failed check is written beside its field.
 const _SCHEDULE_ERROR_IDS = ['scheduleNameError', 'scheduleLibrariesError', 'scheduleTimeError', 'scheduleDaysError', 'scheduleIntervalError', 'scheduleCronError'];
 
 function _setScheduleFieldError(id, message) {

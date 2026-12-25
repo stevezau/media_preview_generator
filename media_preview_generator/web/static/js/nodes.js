@@ -450,7 +450,6 @@
         return !!pre && (p === pre || p.startsWith(`${pre}/`));
     }
 
-    // One editor for Add node step 2 and the node dialog's Media tab.
     // What to do first when there is no library to map, from media_setup ({servers, libraries}).
     function noLibrariesHtml(setup) {
         const servers = setup && Number(setup.servers);
@@ -460,6 +459,7 @@
         return 'No server yet. <a href="/servers">Add a server</a> first.';
     }
 
+    // One editor for Add node step 2 and the node dialog's Media tab.
     function createMappingEditor(root, { getNodeId, onChange, onTested }) {
         root.innerHTML = `
             <div class="nd-map">
