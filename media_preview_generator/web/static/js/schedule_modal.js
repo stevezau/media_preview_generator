@@ -191,7 +191,6 @@ function _resetScheduleForm() {
     MediaScanFilters.setLoading('schedule', false);
     document.getElementById('scheduleLibraryAll').checked = true;
     document.getElementById('scheduleName').value = '';
-    document.getElementById('scheduleCron').value = '';
     document.getElementById('scheduleEditId').value = '';
     document.getElementById('scheduleEnabled').checked = true;
     // '' = Default (inherit). Seeding '2' here was why no schedule ever

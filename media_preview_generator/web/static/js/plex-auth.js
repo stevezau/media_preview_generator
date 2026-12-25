@@ -164,14 +164,6 @@ class PlexAuth {
             throw error;
         }
     }
-
-    /**
-     * Cancel the current authentication attempt.
-     */
-    cancel() {
-        this.cleanup();
-        this.onCancel();
-    }
 }
 
 /**
