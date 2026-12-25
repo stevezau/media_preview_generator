@@ -986,6 +986,27 @@ class TestContradictionsAreSettledLast:
 
         assert intro == [(60_000, 100_000)], reason
 
+    @pytest.mark.parametrize(
+        ("listings", "server", "expected"),
+        [
+            ({Source.SKIPDB: [(155_000, 231_700)]}, (152_000, 237_700), [(157_000, 237_800)]),
+            ({Source.SKIPDB: [(155_000, 231_700)]}, (152_000, 260_000), []),  # the server has other titles
+            (
+                {Source.SKIPDB: [(155_000, 231_700)], Source.INTRODB: [(100_000, 180_000)]},
+                (152_000, 237_700),
+                [],
+            ),  # two databases answer
+        ],
+        ids=["one-near-miss", "server-elsewhere", "two-databases"],
+    )
+    def test_one_listing_doesnt_count_against_titles_a_server_has_too(self, store, media, listings, server, expected):
+        titles = Candidate(T.INTRO, 157_000, 237_800, Source.SEASON_AUDIO, 0.9, "9/10")
+        ctx, rec = self._answered(store, media, {**listings, Source.SERVER_MARKERS: [server]}, titles)
+
+        decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
+
+        assert [(m.start_ms, m.end_ms) for m in decided.markers] == expected, decided.reason
+
     def test_a_listing_and_its_copy_dont_contradict_the_shows_own_intros_together(self, store, media, monkeypatch):
         titles = Candidate(T.INTRO, 60_000, 100_000, Source.SEASON_AUDIO, 1.0, "2/2")
         copy = Candidate(

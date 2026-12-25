@@ -1672,9 +1672,10 @@ def _decide_over_other_listings(
 ) -> dict[MarkerType, TypeDecision] | None:
     """:func:`_decide` without the intros listed online, where season audio heard the titles elsewhere: people also list
     the recap or a scene, and no two sources agree on one here. The titles show the show's name; or neither they nor
-    what is listed do, or a server has the same titles, and enough other episodes play them after a scene. None for a
-    short opening (a promo names the show too), where an answer that isn't online contradicts them, or with an intro
-    chapter: one that doesn't decide is contradicted by listings that agree."""
+    what is listed do, or a server has the same titles, and enough other episodes play them after a scene; or a server
+    has the same titles and only one database answers, with times that overlap them (one timed on another release can
+    miss by a few seconds). None for a short opening (a promo names the show too), where an answer that isn't online
+    contradicts them, or with an intro chapter: one that doesn't decide is contradicted by listings that agree."""
     order = _decision_order(ctx.settings)
     enabled = [c for c in evidence if c.source.value in order]
     duration_ms = rec.duration_ms or 0
@@ -1682,10 +1683,15 @@ def _decide_over_other_listings(
     if not online:
         return None  # nothing to leave out: the answers here already left the intro undecided
     on_a_server = _heard_where_a_server_has_it(enabled, duration_ms)
+    alone = _one_database(online)
     if any(c.type is MarkerType.INTRO and c.source is Source.CHAPTERS for c in enabled) or not any(
         c.source is Source.SEASON_AUDIO
         and not is_short_opening(c, duration_ms)
-        and (c.shows_name or heard_after_a_scene(c, online, duration_ms, on_a_server=c in on_a_server))
+        and (
+            c.shows_name
+            or heard_after_a_scene(c, online, duration_ms, on_a_server=c in on_a_server)
+            or (alone and c in on_a_server and all(_overlap(c, o, duration_ms) for o in online))
+        )
         for c in enabled
     ):
         return None
@@ -1695,6 +1701,15 @@ def _decide_over_other_listings(
     if intro.status is not DecisionStatus.DECIDED:
         return None
     return {**decisions, MarkerType.INTRO: replace(intro, reason=f"{HEARD_OVER_LISTED_REASON}; {intro.reason}")}
+
+
+def _one_database(listings: list[Candidate]) -> bool:
+    """Whether one database alone gave these listings; an importer plugin's copy is one answer with it."""
+    return len({c.copied_from if c.source is Source.SERVER_MARKERS_IMPORTED else c.source.value for c in listings}) == 1
+
+
+def _overlap(first: Candidate, second: Candidate, duration_ms: int) -> bool:
+    return first.start_ms < resolve_end_ms(second, duration_ms) and second.start_ms < resolve_end_ms(first, duration_ms)
 
 
 def _heard_where_a_server_has_it(evidence: Iterable[Candidate], duration_ms: int) -> list[Candidate]:
@@ -1736,9 +1751,7 @@ def _decide_by_other_episodes(
     heard = _heard_where_a_server_has_it((c for c in evidence if c.source.value in enabled), duration_ms)
     listings = [c for c in others if c.type is MarkerType.INTRO]
     without_listing = [c for c in others if c.type is not MarkerType.INTRO]
-    # An importer plugin's copy is one answer with the database it imports.
-    answering = {c.copied_from if c.source is Source.SERVER_MARKERS_IMPORTED else c.source.value for c in listings}
-    alone = len(answering) == 1 and all(is_online(c) for c in listings)
+    alone = _one_database(listings) and all(is_online(c) for c in listings)
     over_a_listing = (others, without_listing) if alone else (others,)
     for told_by, tell, against, from_their_intros in (
         (LISTED_TITLES_REASON, lambda: listed_titles(ctx, rec, others), (others,), False),
