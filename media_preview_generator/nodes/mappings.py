@@ -237,13 +237,9 @@ def _interleave(lists: list[list[dict]], limit: int) -> list[dict]:
 
 
 def _covering_row(app_root: str, mappings: list[PathMapping]) -> PathMapping | None:
-    best: PathMapping | None = None
-    for row in mappings:
-        prefix = row.app_prefix.rstrip("/") or "/"
-        covers = app_root == prefix or app_root.startswith(prefix.rstrip("/") + "/")
-        if covers and (best is None or len(prefix) > len(best.app_prefix.rstrip("/"))):
-            best = row
-    return best
+    """The row ``map_app_path`` maps ``app_root`` by, or None."""
+    covering = [row for row in mappings if map_app_path(app_root, [row]) is not None]
+    return max(covering, key=lambda row: len(row.app_prefix), default=None)
 
 
 def _node_sep(path: str) -> str:
@@ -534,8 +530,8 @@ def quick_access_check(client: NodeClient, mappings: list[PathMapping], servers:
     Every library a row covers, as Test access samples them: one file per mapping row passes while a library under
     the same row is out of the node's sight. A library holding rows inside it is checked through those rows' folders,
     and fails as in Test access when this app can't open one of them or reads no file from it in time. Reading this
-    app's folders has the same budget as Test access, so a stalled mount fails the check instead of holding up the
-    node's check.
+    app's folders has the same budget as Test access; a covered library folder that doesn't answer in it is left out,
+    as Test access leaves it out, and the files sampled are judged.
 
     Args:
         client: The node.
@@ -552,13 +548,11 @@ def quick_access_check(client: NodeClient, mappings: list[PathMapping], servers:
     folders = list(dict.fromkeys(whole + inner))
     samplings = _sample_folders(folders, SAMPLE_BUDGET_S, limit=1)
     by_folder = dict(zip(folders, samplings, strict=True))
-    if any(by_folder[folder].timed_out for folder in whole):
-        logger.debug("Quick access check gave up: this app's own library folder didn't answer")
-        return False
     if any(_inner_row_problem(folder, by_folder[folder]) for folder in inner):
         logger.debug("Quick access check failed: a mapped folder inside a library can't be read here")
         return False
-    files = [f for sampling in samplings for f in sampling.found]
+    # A copy: a thread that timed out may still be adding to its list.
+    files = [f for sampling in samplings for f in list(sampling.found)]
     if not files:
         return False
     try:
