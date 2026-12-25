@@ -433,13 +433,6 @@ function _renderScheduleSummary() {
         '<i class="bi bi-play-fill me-1" aria-hidden="true"></i>Run now</button>';
 }
 
-const _SCHEDULE_KIND_CHIPS = {
-    previews: { icon: 'bi-film', name: 'Previews' },
-    intro_credits: { icon: 'bi-skip-forward', name: 'Intro &amp; Credits' },
-    loudness: { icon: 'bi-soundwave', name: 'Plex loudness' },
-    voice: { icon: 'bi-chat-quote', name: 'Plex voice activity' },
-};
-
 // 0.25 -> "last 15 minutes", 1 -> "last 1 hour", 72 -> "last 3 days".
 function _lookbackLabel(hours) {
     const minutes = Math.round(hours * 60);
@@ -501,8 +494,8 @@ function updateScheduleList() {
         const schedPriBadge = priIsDefault ? 'bg-secondary' : (PRIORITY_BADGE_CLASS[rawPri] || 'bg-primary');
         const schedPriTitle = priIsDefault ? SCHEDULE_DEFAULT_PRIORITY_HINT : '';
         const kindChips = kinds.map(kind => {
-            const chip = _SCHEDULE_KIND_CHIPS[kind];
-            return chip ? '<span class="ov-task schedule-kind-badge" data-kind="' + kind + '"><i class="bi ' + chip.icon + '" aria-hidden="true"></i>' + chip.name + '</span>' : '';
+            const spec = JOB_KINDS[kind];
+            return spec ? '<span class="ov-task schedule-kind-badge" data-kind="' + kind + '"><i class="bi ' + spec.icon + '" aria-hidden="true"></i>' + escapeHtml(spec.label) + '</span>' : '';
         }).join('');
         const filesText = isRecentlyAdded ? 'Recently added, ' + _lookbackLabel(cfg.lookback_hours || 1) : 'Whole library';
         const typeBadge = '<div class="sched-kinds">' + kindChips + '</div>';

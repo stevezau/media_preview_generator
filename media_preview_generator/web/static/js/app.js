@@ -1604,8 +1604,9 @@ window._hasOwnRunner = _hasOwnRunner;
 // job_kinds.parse_job_kind defaults a missing/unknown kind to previews server-side, so this mirrors that default.
 const JOB_KIND_PREVIEWS = 'previews';
 
-// What each job type is called, how it looks and where it is started, for every place that names one. `force` and
-// `sorted` say which of the dialog's options that type's library job takes.
+// What each job type is called, how it looks and where it is started, for every place that names one, in the order
+// they are listed. `force` and `sorted` say which of the dialog's options that type's library job takes. `cpuOnly`
+// mirrors job_kinds.CPU_ONLY_KINDS; `noun` is how a message names one of those.
 const JOB_KINDS = {
     [JOB_KIND_PREVIEWS]: {
         label: 'Previews', icon: 'bi-film', tone: 'previews', start: 'Start previews job', defaultPriority: '2',
@@ -1618,10 +1619,12 @@ const JOB_KINDS = {
     [JOB_KIND_LOUDNESS]: {
         label: 'Plex loudness', icon: 'bi-soundwave', tone: 'loud', start: 'Start loudness job',
         defaultPriority: '3', endpoint: '/api/loudness/jobs', started: 'Started the loudness job.', sorted: true,
+        cpuOnly: true, noun: 'loudness',
     },
     [JOB_KIND_VOICE]: {
         label: 'Plex voice activity', icon: 'bi-chat-quote', tone: 'voice', start: 'Start voice activity job',
         defaultPriority: '3', endpoint: '/api/voice/jobs', started: 'Started the voice activity job.', sorted: true,
+        cpuOnly: true, noun: 'voice activity',
     },
 };
 const JOB_KIND_LABELS = Object.fromEntries(Object.entries(JOB_KINDS).map(([kind, spec]) => [kind, spec.label]));
