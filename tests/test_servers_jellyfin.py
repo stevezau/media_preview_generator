@@ -24,6 +24,7 @@ from media_preview_generator.servers import (
     ServerType,
     WebhookEvent,
 )
+from tests.helpers.skips import posix_not_root
 
 _DEFAULT_AUTH = {"method": "quick_connect", "access_token": "tok", "user_id": "u"}
 _SENTINEL = object()
@@ -2368,10 +2369,7 @@ class TestOffMediaReadiness:
         _section, check = self._find_check(payload, "config_folder_writable")
         assert check is None
 
-    @pytest.mark.skipif(
-        hasattr(os, "geteuid") and os.geteuid() == 0,
-        reason="root bypasses filesystem write permission checks (os.access W_OK always True)",
-    )
+    @posix_not_root
     def test_config_folder_read_only_mount_is_critical(self, tmp_path, wire):
         """A :ro Docker mount is the most common real failure for this feature —
         the probe must catch it as read-only/critical without a test write."""

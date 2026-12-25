@@ -91,6 +91,7 @@ from tests.helpers.ffmpeg_runs import (
     assert_published_with_warning,
     assert_refused,
 )
+from tests.helpers.skips import needs_ffmpeg, posix_not_root
 
 
 class TestInterruptedOrEndedOnTheFile:
@@ -365,11 +366,8 @@ class TestAFolderThatRefusesTheThumbnails:
         assert outcome.result.kind == "io_error"
         assert os.listdir(tmp_path / "frames") == [], "the check leaves no file behind"
 
-    @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
-    @pytest.mark.skipif(
-        os.name == "nt" or os.geteuid() == 0,
-        reason="a folder without write permission stops only a POSIX non-root user",
-    )
+    @needs_ffmpeg
+    @posix_not_root
     def test_real_ffmpeg_that_could_not_create_a_frame_file_in_a_full_folder_ends_on_the_folder(
         self, ffmpeg_run, tmp_path, mock_config
     ):
@@ -396,11 +394,8 @@ class TestAFolderThatRefusesTheThumbnails:
         # Nor is it put down to the video's disk as well.
         assert not any("hit an I/O error" in line for line in outcome.warnings), outcome.warnings
 
-    @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
-    @pytest.mark.skipif(
-        os.name == "nt" or os.geteuid() == 0,
-        reason="a folder without write permission stops only a POSIX non-root user",
-    )
+    @needs_ffmpeg
+    @posix_not_root
     def test_real_ffmpeg_into_a_folder_this_user_may_not_write_ends_on_the_folder(
         self, ffmpeg_run, tmp_path, mock_config
     ):
@@ -425,11 +420,8 @@ class TestAFolderThatRefusesTheThumbnails:
         assert len(refused) == 1 and "Permission denied (exit code" in refused[0], outcome.warnings
         assert "check PUID and PGID" in refused[0] and "Free up space" not in refused[0], refused[0]
 
-    @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
-    @pytest.mark.skipif(
-        os.name == "nt" or os.geteuid() == 0,
-        reason="a file without read permission stops only a POSIX non-root user",
-    )
+    @needs_ffmpeg
+    @posix_not_root
     def test_real_ffmpeg_on_a_video_this_user_may_not_read_is_not_the_folders(self, ffmpeg_run, tmp_path, mock_config):
         from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
 

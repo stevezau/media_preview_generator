@@ -41,6 +41,7 @@ from media_preview_generator.markers.publishers.plex_db import (
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.nodes.server import winplatform
 from media_preview_generator.servers.base import ServerConfig, ServerType
+from tests.helpers.skips import not_root
 
 T = MarkerType
 FIX = Path(__file__).resolve().parents[1] / "fixtures" / "markers"
@@ -2230,7 +2231,7 @@ class TestSqliteErrors:
         assert message == says
         assert never_says not in message
 
-    @pytest.mark.skipif(sys.platform != "win32" and os.geteuid() == 0, reason="root bypasses file permissions")
+    @not_root
     @pytest.mark.parametrize("target", ["db", "folder", "shm"])
     def test_files_this_app_cannot_write_are_misconfigured(self, tmp_path, target):
         folder = tmp_path / "Plex Media Server"

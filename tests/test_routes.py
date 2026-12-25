@@ -21,6 +21,7 @@ from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.conftest import tls_error
+from tests.helpers.skips import posix_not_root
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -6003,10 +6004,7 @@ class TestValidateJellyfinConfigFolder:
         assert body["exists"] is False
         assert body["error"] is None  # neutral — no nag on an empty field
 
-    @pytest.mark.skipif(
-        hasattr(os, "geteuid") and os.geteuid() == 0,
-        reason="root bypasses W_OK, so a read-only dir still reports writable",
-    )
+    @posix_not_root
     def test_valid_structure_but_read_only_is_flagged(self, client, tmp_path):
         """The '/config mounted :ro' mistake: structure is right but not writable.
         Must report valid_structure=True, writable=False with a clear error."""

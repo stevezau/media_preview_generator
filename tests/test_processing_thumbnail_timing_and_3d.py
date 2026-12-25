@@ -36,9 +36,9 @@ from tests.helpers.ffmpeg_runs import (
     assert_failed,
     assert_published,
 )
+from tests.helpers.skips import needs_ffmpeg
 
 FFMPEG = shutil.which("ffmpeg")
-needs_ffmpeg = pytest.mark.skipif(FFMPEG is None or shutil.which("ffprobe") is None, reason="needs ffmpeg and ffprobe")
 
 # FFmpeg 8.1.2 (the app image) on a 3D side-by-side H.264 MKV with a frame-packing SEI, CPU decode.
 H264_3D_STREAM = (

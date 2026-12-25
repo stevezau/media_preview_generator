@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import sys
 
-import pytest
+from tests.nodes.macos_sh import MACOS, needs_bash
 
-from tests.nodes.macos_sh import MACOS
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="needs a POSIX bash")
+pytestmark = needs_bash
 
 
 def _run(home, *, uid: str = "501"):
