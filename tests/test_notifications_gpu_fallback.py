@@ -13,6 +13,7 @@ from media_preview_generator.web.notifications import (
     is_session_only_dismissal,
     reset_session,
 )
+from tests.bell import silence_bell_sources
 
 KEY = "/dev/dri/renderD128"
 
@@ -75,13 +76,7 @@ class TestGpuKeepsFailingNotification:
         assert _build_gpu_keeps_failing_notifications() == []
 
     def test_it_is_in_the_active_list_and_hidden_only_for_the_session(self, monkeypatch):
-        for name in (
-            "_build_vulkan_software_fallback_notification",
-            "_build_timezone_misconfigured_notification",
-            "_build_schema_migration_notification",
-            "_build_unhealthy_media_mounts_notification",
-        ):
-            monkeypatch.setattr(notif_mod, name, lambda: None)
+        silence_bell_sources(monkeypatch, "_build_gpu_keeps_failing_notifications")
         _flag()
         card_id = notification_id(KEY)
         (card,) = build_active_notifications()
@@ -92,13 +87,7 @@ class TestGpuKeepsFailingNotification:
         assert build_active_notifications() == []
 
     def test_a_recovered_gpu_that_fails_again_shows_its_card_again(self, monkeypatch):
-        for name in (
-            "_build_vulkan_software_fallback_notification",
-            "_build_timezone_misconfigured_notification",
-            "_build_schema_migration_notification",
-            "_build_unhealthy_media_mounts_notification",
-        ):
-            monkeypatch.setattr(notif_mod, name, lambda: None)
+        silence_bell_sources(monkeypatch, "_build_gpu_keeps_failing_notifications")
         _flag()
         dismiss_session(notification_id(KEY))
         get_gpu_fallback_tracker().record(KEY, "GPU A", fell_back=False, reason=None)

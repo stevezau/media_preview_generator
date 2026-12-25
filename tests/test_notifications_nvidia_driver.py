@@ -12,6 +12,7 @@ from media_preview_generator.web.notifications import (
     build_active_notifications,
     reset_session,
 )
+from tests.bell import silence_bell_sources
 
 VULKAN_CARD = {"id": "vulkan_software_fallback", "severity": "warning", "title": "t", "body_html": "b"}
 
@@ -19,17 +20,7 @@ VULKAN_CARD = {"id": "vulkan_software_fallback", "severity": "warning", "title":
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
     reset_session()
-    for name in (
-        "_build_timezone_misconfigured_notification",
-        "_build_schema_migration_notification",
-        "_build_unhealthy_media_mounts_notification",
-        "_build_library_health_not_showing_notification",
-        "_build_library_health_check_failed_notification",
-    ):
-        monkeypatch.setattr(notif_mod, name, lambda: None)
-    for name in ("_build_credits_on_cpu_notifications", "_build_gpu_keeps_failing_notifications"):
-        monkeypatch.setattr(notif_mod, name, lambda: [])
-    monkeypatch.setattr(notif_mod, "_build_node_notifications", lambda: [])
+    silence_bell_sources(monkeypatch, "_build_nvidia_driver_missing_notification")
     monkeypatch.setattr(notif_mod, "_build_vulkan_software_fallback_notification", lambda: dict(VULKAN_CARD))
     yield
     reset_session()

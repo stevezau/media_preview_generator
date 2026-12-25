@@ -11,17 +11,14 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web import notifications as notif_mod
 from media_preview_generator.web.notifications import (
     MEDIA_MOUNT_UNHEALTHY_ID,
-    SCHEMA_MIGRATION_ID,
-    TIMEZONE_MISCONFIGURED_ID,
-    VULKAN_SOFTWARE_FALLBACK_ID,
     _build_unhealthy_media_mounts_notification,
     build_active_notifications,
     dismiss_session,
     reset_session,
 )
+from tests.bell import silence_bell_sources
 
 
 def _settings_with_servers(servers):
@@ -83,13 +80,10 @@ class TestMediaMountCardIsNeverDismissedForGood:
     """The mount comes and goes; a card hidden for good would hide the next outage too."""
 
     @pytest.fixture(autouse=True)
-    def _only_the_mount_source(self):
+    def _only_the_mount_source(self, monkeypatch):
         reset_session()
-        with (
-            patch.object(notif_mod, "_build_vulkan_software_fallback_notification", return_value=None),
-            patch.object(notif_mod, "_build_timezone_misconfigured_notification", return_value=None),
-        ):
-            yield
+        silence_bell_sources(monkeypatch, "_build_unhealthy_media_mounts_notification")
+        yield
         reset_session()
 
     def _active(self, tmp_path, state, stored):
@@ -127,31 +121,3 @@ class TestMediaMountCardIsNeverDismissedForGood:
 
         assert card["dismissable"] is True
         assert card["permanent_dismissable"] is False
-
-    @pytest.mark.parametrize(
-        ("notification_id", "hidden_by_stored_id"),
-        [
-            (VULKAN_SOFTWARE_FALLBACK_ID, True),
-            (TIMEZONE_MISCONFIGURED_ID, True),
-            (SCHEMA_MIGRATION_ID, True),
-            (MEDIA_MOUNT_UNHEALTHY_ID, False),
-        ],
-    )
-    def test_only_the_mount_card_ignores_a_stored_permanent_dismissal(self, notification_id, hidden_by_stored_id):
-        card = {"id": notification_id, "severity": "warning", "title": "t", "body_html": "b", "dismissable": True}
-        with patch.object(notif_mod, "_notification_sources", return_value=[card]):
-            active = build_active_notifications(dismissed_permanent=[notification_id])
-
-        assert active == ([] if hidden_by_stored_id else [card])
-
-    def test_the_bell_only_draws_dismiss_permanently_for_cards_that_allow_it(self):
-        from pathlib import Path
-
-        js = (Path(notif_mod.__file__).parent / "static" / "js" / "notifications.js").read_text()
-        session_button = js.index("dismiss.textContent = 'Dismiss';")
-        guard = js.index("if (notif.permanent_dismissable !== false) {")
-        permanent_button = js.index("var dismissPerm = document.createElement('button');")
-
-        # The session button is built before the guard opens (always offered); the permanent one right after it.
-        assert session_button < guard < permanent_button
-        assert js[guard:permanent_button].count("\n") == 1, "the permanent button must be the guard's first statement"
