@@ -10,6 +10,7 @@ import re
 import zlib
 from dataclasses import replace
 from datetime import timedelta
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -1058,9 +1059,11 @@ class _Late:
         """Season audio's run of an episode, its answer stored as the pipeline stores it."""
         path = self.paths[number - 1]
         rec = self.store.get_file(path)
-        cancel = context.pop("cancel_check", None)
+        cancel, pause = context.pop("cancel_check", None), context.pop("pause_check", None)
         with audio or self.audio() as used:
-            answer = season.detect_season_audio(rec, ctx=_context(self.store, path, **context), cancel_check=cancel)
+            answer = season.detect_season_audio(
+                rec, ctx=_context(self.store, path, **context), cancel_check=cancel, pause_check=pause
+            )
         self.store.replace_detector_answer(
             rec.id,
             {Source.SEASON_AUDIO: list(answer.candidates), Source.SEASON_AUDIO_PREVIOUS: []},
@@ -1198,9 +1201,9 @@ class TestIntroListedAfter35Percent:
 class TestAShortTitleSoundMostOfTheSeasonPlays:
     """The League S06E12's 5 s card, and Scorpion S04E09's 8 s one in a listing that holds the scene before it."""
 
-    def _answer(self, late, playing, listed, length_s, at_s=300.0, after_35_percent=False):
-        at = {n: at_s if n == 1 else 200.0 + 40 * n if n <= playing + 1 else None for n in range(1, 7)}
-        season_ = late(_whole(at, length_s), SIX)
+    def _answer(self, late, playing, listed, length_s, at_s=300.0, after_35_percent=False, episodes=6):
+        at = {n: at_s if n == 1 else 200.0 + 40 * n if n <= playing + 1 else None for n in range(1, episodes + 1)}
+        season_ = late(_whole(at, length_s), tuple(f"S01E{n:02d}" for n in range(1, episodes + 1)))
         season_.lists(1, at_s=listed, source="theintrodb")
         season_.detect()
         rec = season_.store.get_file(season_.paths[0])
@@ -1214,8 +1217,16 @@ class TestAShortTitleSoundMostOfTheSeasonPlays:
         found = self._answer(late, 5, listed, length_s)
         assert (found.start_ms / 1000, found.end_ms / 1000) == pytest.approx((300.0, 300.0 + length_s), abs=1.0)
 
-    def test_is_not_enough_from_fewer_than_most(self, late):
-        assert self._answer(late, 2, (290.0, 309.0), 8.0) is None
+    @pytest.mark.parametrize(("others_playing", "told"), [(3, False), (5, True)], ids=["3-of-8", "5-of-8"])
+    def test_takes_most_of_the_other_episodes(self, late, others_playing, told):
+        """Three would do in a season of six; of eight others it takes five."""
+        found = self._answer(late, others_playing, (290.0, 309.0), 8.0, episodes=9)
+        assert (found is not None) is told
+
+    def test_another_season_playing_it_says_nothing_about_this_one(self, late):
+        other = late(_whole(dict.fromkeys(range(1, 5), 300.0), 8.0), tuple(f"S02E{n:02d}" for n in range(1, 5)))
+        other.detect()
+        assert self._answer(late, 0, (290.0, 309.0), 8.0, episodes=3) is None
 
     @pytest.mark.parametrize("listed", [(280.0, 308.0), (322.0, 350.0)], ids=["listed-early", "listed-late"])
     def test_the_whole_titles_are_heard_where_the_listing_is_of_another_release(self, late, listed):
@@ -1459,7 +1470,7 @@ class TestListeningWhereListed:
         season_.detect()
         assert needs() is False
 
-    def test_a_cancel_reads_no_stretch(self, late):
+    def test_a_cancel_stops_before_the_next_stretch(self, late):
         season_ = late()
         season_.lists(1, 2, 3, at_s=(603.0, 690.0))
         audio = season_.audio()
@@ -1557,6 +1568,7 @@ class TestPipelineLateIntro:
     def test_the_pause_reaches_each_stretch(self, late):
         season_ = late()
         season_.lists(1, 2, at_s=(603.0, 690.0))
-        audio = season_.detect()
-        assert len(audio.worker) == len(audio.stretches) == 2
-        assert all("pause_check" in run for run in audio.worker)
+        paused = MagicMock(return_value=False)
+        audio = season_.detect(pause_check=paused)
+        assert len(audio.stretches) == 2
+        assert [run["pause_check"] for run in audio.worker] == [paused] * 2
