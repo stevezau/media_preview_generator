@@ -2018,7 +2018,7 @@ def _shared(
     sound = points[round((start_s - base_s) / POINT_S) : round((span[1] / 1000 - base_s) / POINT_S)]
     speed = playback_speed(ctx.store.get_frame_rate(rec.id)[1])
 
-    def runs_with(path: str) -> list[Run] | None:
+    def runs_with(path: str) -> tuple[FileRecord, list[Run]] | None:
         member = _current_record(ctx, path)
         if member is None or not play_alike(playback_speed(ctx.store.get_frame_rate(member.id)[1]), speed):
             return None
@@ -2029,7 +2029,7 @@ def _shared(
         if stretch is not None:
             sounds += [(s.start_s, points_of(s)) for s in cached_stretches(ctx.store, member)]
         # One per sound: the opening and a stretch can overlap, and the same sound mustn't count twice.
-        return max(
+        return member, max(
             (runs_in(start, theirs) for start, theirs in sounds),
             key=lambda runs: sum(r.a_end_s - r.a_start_s for r in _longest_in_step(runs)),
         )
@@ -2047,7 +2047,8 @@ def _shared(
         ]
 
     key = f"shared {span}" if stretch is None else f"shared past the opening {span}"
-    memo: dict[str, list[Run] | None] = ctx.run_memo(rec.canonical_path).setdefault(key, {})
+    # Each file's record stays beside its runs: its row can be moved or removed while the run lasts.
+    memo: dict[str, tuple[FileRecord, list[Run]] | None] = ctx.run_memo(rec.canonical_path).setdefault(key, {})
     shared = []
     for path in _season_view(ctx, rec.canonical_path).group().episodes if paths is None else paths:
         episode = season_and_episode(path)
@@ -2055,8 +2056,9 @@ def _shared(
             continue
         if path not in memo:
             memo[path] = runs_with(path)
-        if (runs := memo[path]) is not None:
-            counts = not as_their_intro or _is_their_intro(ctx, cast("FileRecord", ctx.store.get_file(path)), runs)
+        if (compared := memo[path]) is not None:
+            member, runs = compared
+            counts = not as_their_intro or _is_their_intro(ctx, member, runs)
             shared.append((episode, runs if counts else []))
     return shared
 
