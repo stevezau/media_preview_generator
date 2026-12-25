@@ -7,11 +7,11 @@ from typing import Any
 from loguru import logger
 
 from ..markers.credits.textdet import ModelError, verify_pinned
+from ..worker_groups import WORKERS_URL
 from .base import NATIVE_MODES, MediaServer, ServerConfig
-from .plex_native_job_row import PlexNativeJob, plex_native_job_row
+from .plex_native_job_row import PlexNativeJob, configured_workers, plex_native_job_row
 
 DOCS_ANCHOR = "plex-voice-activity"
-_WORKERS_URL = "/settings#section-workers"
 # Plex's own server-wide "Generate voice activity data" and its per-library switch.
 PLEX_VOICE_PREF = "GenerateVADBehavior"
 _PLEX_VOICE_JOB = PlexNativeJob(
@@ -129,12 +129,7 @@ def voice_readiness_section(
         ready = False
         reason = "Couldn't check voice activity. Check the Plex connection, then check Setup Health again."
 
-    from ..web.settings_manager import peek_settings_manager
-    from ..worker_groups import effective_worker_groups, future_capacity
-
-    settings = peek_settings_manager()
-    saved = settings.get_all() if settings is not None else {}
-    workers = future_capacity(effective_worker_groups(saved), saved.get("quiet_hours"), "voice")
+    workers = configured_workers("voice")
     libraries = voice_libraries(server_config)
     model_problem = _model_problem()
 
@@ -171,7 +166,7 @@ def voice_readiness_section(
             "recommended",
             "Turn on Plex voice activity for a CPU device in a worker group with hours outside the Pause schedule.",
             fix_where="app",
-            help_url=None if workers else _WORKERS_URL,
+            help_url=None if workers else WORKERS_URL,
             help_label=None if workers else "Configure CPU workers",
         ),
         _check(

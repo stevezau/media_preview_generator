@@ -20,6 +20,7 @@ from typing import Any
 
 from ..markers.readiness import CRITICAL, RECOMMENDED
 from ..markers.readiness import _row as readiness_row
+from ..worker_groups import WORKERS_URL
 from . import protocol
 from .registry import (
     ACCESS_EMPTY,
@@ -62,7 +63,6 @@ FIELD_URL = "url"
 FIELD_KEY = "key"
 # The severity of a row that is neither a problem nor a pass of the node (:func:`_note`).
 INFO = "info"
-WORKERS_URL = "/settings#section-workers"
 # Where this app's own path mappings and library checks live.
 SERVERS_URL = "/servers"
 # The docs section with the steps to update a node to this app's version.

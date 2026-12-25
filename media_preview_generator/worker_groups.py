@@ -34,6 +34,9 @@ _CPU_ONLY_WHY = {
     JOB_KIND_VOICE: "voice activity on Plex",
 }
 
+# The Settings section where worker groups are edited.
+WORKERS_URL = "/settings#section-workers"
+
 
 def application_timezone() -> tzinfo:
     """Return the application's local timezone with its daylight-saving rules."""
