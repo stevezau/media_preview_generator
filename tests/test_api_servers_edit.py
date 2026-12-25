@@ -179,7 +179,7 @@ class TestDeleteAndSwitch:
         response = client.delete("/api/servers/s1", headers=auth_headers)
 
         assert response.status_code == 200
-        unregister.assert_called_once_with("SECRET-STORED", "http://app/hook", keep=[])
+        unregister.assert_called_once_with("SECRET-STORED", "http://app/hook", keep=[], auth_token="")
         assert get_settings_manager().get("media_servers") == []
 
     @pytest.mark.parametrize("enabled", [True, False])
