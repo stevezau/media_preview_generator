@@ -1634,10 +1634,7 @@ class MarkerStore:
     def files_decided_by_online_and_server_markers(self) -> list[str]:
         """Canonical paths of the files with an unlocked intro or credits decided by an IntroDB or TheIntroDB answer
         together with a server's own marker, and by no source that reads the file (chapters, season audio, credit
-        text), sorted; files missing from disk are left out. Settings v18 decides them again: on a 25 fps file the
-        pair can be online times from the film-rate release and a marker made for an earlier file of the item. On that
-        run the server's answer is read again and flagged when Plex says so, or, from a Plex server that shows our
-        markers now (so can't be read again), stops counting."""
+        text), sorted; files missing from disk are left out."""
         with self._reading() as conn:
             rows = conn.execute(
                 "SELECT DISTINCT f.canonical_path FROM markers m JOIN files f ON f.id = m.file_id "
@@ -1826,7 +1823,7 @@ class MarkerStore:
             return
         marks = ",".join("?" * len(SERVER_SOURCES))
         stored, typed = conn.execute(
-            f"SELECT COUNT(*), COUNT(type) FROM evidence WHERE file_id=? AND origin=? AND source IN ({marks})",  # noqa: S608
+            f"SELECT COUNT(*), COUNT(type) FROM evidence WHERE file_id=? AND origin=? AND source IN ({marks})",
             (file_id, server_id, *_SERVER_SOURCE_VALUES),
         ).fetchone()
         if stored and not typed:
@@ -1903,7 +1900,7 @@ class MarkerStore:
     @staticmethod
     def _delete_credits_text_answers(conn: sqlite3.Connection, file_id: int) -> None:
         for table in ("evidence", "evidence_versions", "detector_runs", "detector_failures"):
-            conn.execute(f"DELETE FROM {table} WHERE file_id=? AND source=?", (file_id, Source.CREDITS_TEXT.value))  # noqa: S608
+            conn.execute(f"DELETE FROM {table} WHERE file_id=? AND source=?", (file_id, Source.CREDITS_TEXT.value))
 
     def mark_duration_remeasured(self, file_id: int) -> None:
         """Record that the file's stored length was measured again, whatever the answer was. Kept as a version row
@@ -2470,7 +2467,8 @@ class MarkerStore:
         """Up to ``limit`` rows of ``files`` matching ``where``, in id order from after the cursor, wrapping round."""
         if limit <= 0:
             return []
-        query = f"SELECT * FROM files WHERE {where} AND id {{}} ? ORDER BY id LIMIT ?"  # noqa: S608 - fixed clauses
+        # ``where`` is put into the SQL as it is: callers pass fixed clauses only.
+        query = f"SELECT * FROM files WHERE {where} AND id {{}} ? ORDER BY id LIMIT ?"
         after = int(_meta(conn, cursor_key) or 0)
         batch = conn.execute(query.format(">"), (after, limit)).fetchall()
         if len(batch) < limit:
@@ -2771,7 +2769,8 @@ class MarkerStore:
             ready_at=r["ready_at"],
             checked_at=r["checked_at"],
             updated_at=r["updated_at"],
-            canonical_path=r["canonical_path"] if "canonical_path" in r.keys() else "",  # noqa: SIM118
+            # ``in`` on a sqlite3.Row looks through its values, so the column names are asked for.
+            canonical_path=r["canonical_path"] if "canonical_path" in r.keys() else "",
             episode_tvdb=r["episode_tvdb"],
             mapping=r["mapping"],
             tidb_tvdb=r["tidb_tvdb"],
@@ -2946,7 +2945,7 @@ class MarkerStore:
             return []
         with self._reading() as conn:
             rows = conn.execute(
-                f"SELECT type, start_ms, end_ms FROM theintrodb_shares WHERE status=? AND {where}",  # noqa: S608
+                f"SELECT type, start_ms, end_ms FROM theintrodb_shares WHERE status=? AND {where}",
                 (SHARE_SENT, *args),
             ).fetchall()
         return [(MarkerType(r["type"]), r["start_ms"], r["end_ms"]) for r in rows]
@@ -3032,7 +3031,7 @@ class MarkerStore:
         if row is not None:
             where += " AND start_ms IS ? AND end_ms IS ?"
             args += [row.start_ms, row.end_ms]
-        sql = f"UPDATE theintrodb_shares SET {', '.join(sets)} WHERE {where}"  # noqa: S608
+        sql = f"UPDATE theintrodb_shares SET {', '.join(sets)} WHERE {where}"
         with self._tx() as conn:
             cur = conn.execute(sql, args)
             if cur.rowcount == 0 and row is not None and status == SHARE_SENT:
@@ -3125,12 +3124,12 @@ class MarkerStore:
             if row is None:
                 return
             for table in (*_PER_FILE_ANSWER_TABLES, "markers", "replaced_decisions", "replaced_versions"):
-                conn.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))  # noqa: S608
+                conn.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))
             self._clear_unsent_shares(conn, file_id)
             for table in _PAIR_TABLES:
-                conn.execute(f"DELETE FROM {table} WHERE file_a=? OR file_b=?", (file_id, file_id))  # noqa: S608
+                conn.execute(f"DELETE FROM {table} WHERE file_a=? OR file_b=?", (file_id, file_id))
             for table in _IDENTITY_FAILURE_TABLES:
-                conn.execute(f"DELETE FROM {table} WHERE canonical_path=?", (row["canonical_path"],))  # noqa: S608
+                conn.execute(f"DELETE FROM {table} WHERE canonical_path=?", (row["canonical_path"],))
 
     def _record_identity_failure(
         self, table: str, identity: FileIdentity, failed_at: datetime, forget_before: datetime
@@ -3143,9 +3142,9 @@ class MarkerStore:
         if table not in _IDENTITY_FAILURE_TABLES:
             raise ValueError(table)
         with self._tx() as conn:
-            conn.execute(f"DELETE FROM {table} WHERE failed_at < ?", (forget_before.isoformat(),))  # noqa: S608
+            conn.execute(f"DELETE FROM {table} WHERE failed_at < ?", (forget_before.isoformat(),))
             conn.execute(
-                f"INSERT OR REPLACE INTO {table} (canonical_path, size, mtime_ns, failed_at) VALUES (?,?,?,?)",  # noqa: S608
+                f"INSERT OR REPLACE INTO {table} (canonical_path, size, mtime_ns, failed_at) VALUES (?,?,?,?)",
                 (identity.canonical_path, identity.size, identity.mtime_ns, failed_at.isoformat()),
             )
 
@@ -3156,7 +3155,7 @@ class MarkerStore:
             raise ValueError(table)
         with self._reading() as conn:
             r = conn.execute(
-                f"SELECT failed_at FROM {table} WHERE canonical_path=? AND size=? AND mtime_ns=?",  # noqa: S608
+                f"SELECT failed_at FROM {table} WHERE canonical_path=? AND size=? AND mtime_ns=?",
                 (identity.canonical_path, identity.size, identity.mtime_ns),
             ).fetchone()
         return datetime.fromisoformat(r["failed_at"]) if r else None
@@ -3419,7 +3418,7 @@ class MarkerStore:
                 "SELECT i.server_id, i.item_id, i.updated_at, r.retries, r.retried_at FROM item_publish_state i "
                 "LEFT JOIN failed_item_retries r ON r.server_id = i.server_id AND r.item_id = i.item_id "
                 "AND r.item_version = i.version "
-                f"WHERE i.status = 'failed' AND i.server_id IN ({marks})",  # noqa: S608 - placeholders only
+                f"WHERE i.status = 'failed' AND i.server_id IN ({marks})",
                 ids,
             ).fetchall()
         due = []
@@ -3491,7 +3490,7 @@ class MarkerStore:
             rows = conn.execute(
                 "SELECT DISTINCT f.canonical_path, p.server_id FROM markers m "
                 "JOIN files f ON f.id = m.file_id JOIN publish_state p ON p.file_id = m.file_id "
-                f"WHERE m.locked=1 AND p.status IN ('failed','skipped') AND p.server_id IN ({marks}) "  # noqa: S608
+                f"WHERE m.locked=1 AND p.status IN ('failed','skipped') AND p.server_id IN ({marks}) "
                 "AND f.missing_since IS NULL ORDER BY f.canonical_path, p.server_id",
                 ids,
             ).fetchall()
@@ -3528,14 +3527,14 @@ class MarkerStore:
             rows = conn.execute(
                 "WITH answers AS ("
                 "  SELECT file_id, origin AS server_id, MAX(fetched_at) AS fetched_at FROM evidence"
-                f"  WHERE source IN (?, ?) AND origin IN ({marks})"  # noqa: S608 - placeholders only
+                f"  WHERE source IN (?, ?) AND origin IN ({marks})"
                 "  GROUP BY origin, file_id HAVING COUNT(type) = 0"
                 ") "
                 "SELECT a.file_id, a.server_id, f.canonical_path FROM answers a "
                 "JOIN files f ON f.id = a.file_id "
                 "LEFT JOIN server_marker_rereads r ON r.file_id = a.file_id AND r.server_id = a.server_id "
                 "WHERE f.missing_since IS NULL AND MAX(a.fetched_at, COALESCE(r.failed_reread_at, '')) "
-                f"< (CASE COALESCE(r.rereads, 0) {steps} END) "  # noqa: S608 - placeholders only
+                f"< (CASE COALESCE(r.rereads, 0) {steps} END) "
                 "AND (r.taken_at IS NULL OR r.taken_at < ?) "
                 "AND EXISTS (SELECT 1 FROM decisions d WHERE d.file_id = a.file_id AND d.status = ? "
                 "            AND d.type IN (?, ?)) "
@@ -3574,7 +3573,7 @@ class MarkerStore:
                 "INSERT INTO server_marker_rereads (file_id, server_id, taken_at) "
                 "SELECT f.id, ?, ? FROM files f WHERE f.canonical_path = ? AND ("
                 "  SELECT COUNT(*) > 0 AND COUNT(e.type) = 0 FROM evidence e"
-                f"  WHERE e.file_id = f.id AND e.origin = ? AND e.source IN ({marks})"  # noqa: S608 - placeholders only
+                f"  WHERE e.file_id = f.id AND e.origin = ? AND e.source IN ({marks})"
                 ") ON CONFLICT(file_id, server_id) DO UPDATE SET taken_at = excluded.taken_at",
                 [(server_id, now, path, server_id, *_SERVER_SOURCE_VALUES) for path, server_id in pairs],
             )
@@ -3596,7 +3595,7 @@ class MarkerStore:
         with self._reading(snapshot=True) as conn:
             stored, typed, fetched = conn.execute(
                 "SELECT COUNT(*), COUNT(type), MAX(fetched_at) FROM evidence "
-                f"WHERE file_id=? AND origin=? AND source IN ({marks})",  # noqa: S608 - placeholders only
+                f"WHERE file_id=? AND origin=? AND source IN ({marks})",
                 (file_id, server_id, *_SERVER_SOURCE_VALUES),
             ).fetchone()
             row = conn.execute(
