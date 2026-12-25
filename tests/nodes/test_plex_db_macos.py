@@ -415,6 +415,12 @@ class TestTheInstaller:
         launchctl.parent.mkdir()
         launchctl.write_text('#!/bin/sh\n[ "$1" != print ]\n')
         launchctl.chmod(0o755)
+        # The script runs only on an Apple silicon Mac, as a user that isn't root.
+        fakes = {"uname": 'if [ "$1" = -m ]; then echo arm64; else echo Darwin; fi', "id": "echo 501"}
+        for name, body in fakes.items():
+            fake = launchctl.parent / name
+            fake.write_text(f"#!/bin/sh\n{body}\n")
+            fake.chmod(0o755)
         env = {**os.environ, "HOME": str(tmp_path), "PATH": f"{launchctl.parent}{os.pathsep}{os.environ['PATH']}"}
 
         result = run_bash(f'"$BASH" ./uninstall.sh {" ".join(flags)}', env=env)
