@@ -97,6 +97,21 @@ def decode_bif(path: Path) -> dict:
     return {"image_count": image_count, "interval_ms": interval_ms, "size_bytes": len(raw)}
 
 
+# Real FFmpeg and live servers need longer than the repo's 30 s, and reaching that limit ends the whole run
+# (timeout_method = thread).
+LIVE_TEST_TIMEOUT = 300
+
+
+def pytest_collection_modifyitems(items) -> None:
+    """Give every test in this folder ``LIVE_TEST_TIMEOUT``, unless it sets a limit of its own.
+
+    pytest passes every collected test to this hook, so it filters by path.
+    """
+    for item in items:
+        if item.path.is_relative_to(HERE) and item.get_closest_marker("timeout") is None:
+            item.add_marker(pytest.mark.timeout(LIVE_TEST_TIMEOUT))
+
+
 def _parse_env(path: Path) -> dict[str, str]:
     """Read a tiny KEY=VALUE file (no quoting) into a dict."""
     out: dict[str, str] = {}

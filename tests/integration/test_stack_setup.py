@@ -18,7 +18,7 @@ import pytest
 import yaml
 
 from tests.integration import setup_servers
-from tests.integration.conftest import server_credentials
+from tests.integration.conftest import LIVE_TEST_TIMEOUT, pytest_collection_modifyitems, server_credentials
 
 pytestmark = pytest.mark.tooling
 
@@ -242,6 +242,24 @@ class TestMissingServer:
         monkeypatch.setenv("REQUIRE_LIVE_SERVERS", "1")
 
         assert server_credentials(self.ENV, "PLEX", "URL", "SERVER_ID") == self.ENV
+
+
+class TestLiveTestTimeout:
+    def test_a_test_in_this_folder_gets_the_long_limit(self, request):
+        assert request.node.get_closest_marker("timeout").args == (LIVE_TEST_TIMEOUT,)
+
+    @pytest.mark.parametrize(
+        ("path", "own_limit", "added"),
+        [(HERE / "test_x.py", None, 1), (HERE / "test_x.py", MagicMock(), 0), (HERE.parent / "test_x.py", None, 0)],
+        ids=["this folder", "sets its own", "another folder"],
+    )
+    def test_the_limit_is_added_only_where_it_belongs(self, path, own_limit, added):
+        item = MagicMock(path=path)
+        item.get_closest_marker.return_value = own_limit
+
+        pytest_collection_modifyitems([item])
+
+        assert item.add_marker.call_count == added
 
 
 @pytest.mark.parametrize("server", ["emby", "jellyfin", "plex"])
