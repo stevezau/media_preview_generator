@@ -137,19 +137,19 @@ class _ProcessorContractTests:
 class TestEmbyProcessor(_ProcessorContractTests):
     vendor = EmbyProcessor
     server_type = ServerType.EMBY
-    client_class_path = "media_preview_generator.processing.emby.EmbyServer"
+    client_class_path = "media_preview_generator.servers.emby.EmbyServer"
 
 
 class TestJellyfinProcessor(_ProcessorContractTests):
     vendor = JellyfinProcessor
     server_type = ServerType.JELLYFIN
-    client_class_path = "media_preview_generator.processing.jellyfin.JellyfinServer"
+    client_class_path = "media_preview_generator.servers.jellyfin.JellyfinServer"
 
 
 class TestPlexProcessor(_ProcessorContractTests):
     vendor = PlexProcessor
     server_type = ServerType.PLEX
-    client_class_path = "media_preview_generator.processing.plex.PlexServer"
+    client_class_path = "media_preview_generator.servers.plex.PlexServer"
 
 
 class TestEmbyishRecentlyAdded:
@@ -213,7 +213,7 @@ class TestEmbyishRecentlyAdded:
         recent_iso = now.isoformat().replace("+00:00", "Z")
         old_iso = (now - timedelta(hours=72)).isoformat().replace("+00:00", "Z")
 
-        with patch("media_preview_generator.processing.emby.EmbyServer") as klass:
+        with patch("media_preview_generator.servers.emby.EmbyServer") as klass:
             instance = MagicMock()
             klass.return_value = instance
             instance.query_items.return_value = [
@@ -248,7 +248,7 @@ class TestEmbyishRecentlyAdded:
         )
         recent_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
-        with patch("media_preview_generator.processing.emby.EmbyServer") as klass:
+        with patch("media_preview_generator.servers.emby.EmbyServer") as klass:
             instance = MagicMock()
             klass.return_value = instance
             instance.query_items.return_value = [
@@ -283,7 +283,7 @@ class TestEmbyishRecentlyAdded:
             ("3", "Episode", "Pilot", "Pilote"),
         ]
 
-        with patch("media_preview_generator.processing.emby.EmbyServer") as klass:
+        with patch("media_preview_generator.servers.emby.EmbyServer") as klass:
             instance = MagicMock()
             klass.return_value = instance
             instance.query_items.return_value = [
@@ -540,8 +540,8 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
     @pytest.mark.parametrize(
         ("processor", "client_path"),
         [
-            (EmbyProcessor, "media_preview_generator.processing.emby.EmbyServer"),
-            (JellyfinProcessor, "media_preview_generator.processing.jellyfin.JellyfinServer"),
+            (EmbyProcessor, "media_preview_generator.servers.emby.EmbyServer"),
+            (JellyfinProcessor, "media_preview_generator.servers.jellyfin.JellyfinServer"),
         ],
         ids=["emby", "jellyfin"],
     )
@@ -581,7 +581,7 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
             "1": [{"Id": "ep", "Name": "Ep", "Path": "/r/tv/ep.mkv", "DateCreated": now}],
             "2": [{"Id": "film", "Name": "Film", "Path": "/r/movies/film.mkv", "DateCreated": now}],
         }
-        with patch("media_preview_generator.processing.emby.EmbyServer") as klass:
+        with patch("media_preview_generator.servers.emby.EmbyServer") as klass:
             client = klass.return_value
             client.query_items.side_effect = lambda params: rows[params["ParentId"]]
             client.media_item_versions.side_effect = lambda raw: [(raw["Id"], raw["Path"])]
@@ -593,7 +593,7 @@ class TestRecentlyAddedSkipsPreviewsOffLibraries:
         from dataclasses import replace
 
         cfg = replace(_config("srv-x", ServerType.EMBY), libraries=self._LIBS)
-        with patch("media_preview_generator.processing.emby.EmbyServer") as klass:
+        with patch("media_preview_generator.servers.emby.EmbyServer") as klass:
             items = list(EmbyProcessor().scan_recently_added(cfg, lookback_hours=24, library_ids=["1"]))
 
         assert items == []

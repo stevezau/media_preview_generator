@@ -141,7 +141,7 @@ def test_missing_body_means_the_defaults_when_the_body_is_optional(client, metho
     server.apply_recommended_settings.return_value = {}
     server.trickplay_fix_all.return_value = {"ok": True}
     with (
-        patch("media_preview_generator.web.routes.api_servers._instantiate_for_probe", return_value=server),
+        patch("media_preview_generator.servers.registry.ServerRegistry.build_server", return_value=server),
         patch("media_preview_generator.web.routes.api_nodes.run_test_access", return_value={"libraries": []}),
         patch("media_preview_generator.markers.triggers.create_intro_credits_job", return_value=job),
         patch("media_preview_generator.loudness.job.create_loudness_job", return_value=job),

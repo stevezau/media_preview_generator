@@ -11,7 +11,6 @@ from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web import plex_webhook_registration
-from media_preview_generator.web.routes import api_servers
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 SHARED_FLASK_APP = True
@@ -47,7 +46,7 @@ def probe(monkeypatch):
     live = MagicMock()
     live.test_connection.return_value = ConnectionResult(ok=True, server_id="new-id", message="ok")
     build = MagicMock(return_value=live)
-    monkeypatch.setattr(api_servers, "_instantiate_for_probe", build)
+    monkeypatch.setattr(ServerRegistry, "build_server", build)
     build.live = live
     return build
 
@@ -403,11 +402,3 @@ class TestJellyfinOutputStatus:
 
         assert status["needs_item_id"] is False
         assert "jellyfin_config_folder" in status["message"]
-
-
-def test_probe_clients_come_from_the_registry_factory(monkeypatch):
-    build = MagicMock(return_value="client")
-    monkeypatch.setattr(ServerRegistry, "_build_server", build)
-
-    assert api_servers._instantiate_for_probe("cfg") == "client"
-    build.assert_called_once_with("cfg")

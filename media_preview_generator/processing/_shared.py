@@ -23,6 +23,7 @@ from loguru import logger
 from ..scan_filters import ScanFilters
 from ..servers.base import Library, MediaServer, ServerConfig
 from ..servers.ownership import apply_path_mappings
+from ..servers.registry import ServerRegistry
 from ..utils import redact_secrets
 from .types import ProcessableItem
 
@@ -72,9 +73,9 @@ class _MediaServerProcessor:
 
     vendor_name: str = "Media server"
 
-    def _make_client(self, server_config: ServerConfig) -> MediaServer:  # pragma: no cover - overridden
+    def _make_client(self, server_config: ServerConfig) -> MediaServer:
         """Construct the live :class:`MediaServer` for this config."""
-        raise NotImplementedError
+        return ServerRegistry.build_server(server_config)
 
     # --------------------------------------------------------------- helpers
     def _canonical_paths_for(self, remote_path: str, server_config: ServerConfig) -> list[str]:

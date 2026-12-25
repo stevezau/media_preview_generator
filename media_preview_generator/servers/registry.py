@@ -169,7 +169,7 @@ class ServerRegistry:
 
             registry._configs[cfg.id] = cfg
             try:
-                server = registry._build_server(cfg)
+                server = registry.build_server(cfg)
             except Exception as exc:
                 logger.warning(
                     "Skipping media server {!r} (id={}): could not initialize: {}. "
@@ -233,8 +233,12 @@ class ServerRegistry:
 
     # ----------------------------------------------------------- helpers
     @staticmethod
-    def _build_server(config: ServerConfig) -> MediaServer:
-        """Construct the right :class:`MediaServer` subclass for ``config.type``."""
+    def build_server(config: ServerConfig) -> MediaServer:
+        """Construct the live client for ``config.type``: the one place a server type becomes a class.
+
+        Raises:
+            UnsupportedServerTypeError: No client is written for this type.
+        """
         if config.type is ServerType.PLEX:
             from .plex import PlexServer
 

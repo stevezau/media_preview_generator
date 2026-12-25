@@ -371,9 +371,8 @@ def _probe_media_server_entry(entry: dict) -> dict:
     "disabled" | "misconfigured"). Errors are caught and surfaced via
     ``status`` + ``error`` so a single bad server can't break the dashboard.
     """
-    from ...servers import server_config_from_dict
+    from ...servers import ServerRegistry, server_config_from_dict
     from ...utils import redact_secrets
-    from .api_servers import _instantiate_for_probe
 
     summary = {
         "id": str(entry.get("id") or ""),
@@ -395,7 +394,7 @@ def _probe_media_server_entry(entry: dict) -> dict:
         return summary
 
     try:
-        live = _instantiate_for_probe(cfg)
+        live = ServerRegistry.build_server(cfg)
     except Exception as exc:
         summary["status"] = "misconfigured"
         summary["error"] = redact_secrets(str(exc))

@@ -2186,7 +2186,7 @@ class TestDisabledServerGates:
     bookmarked URL, or a third-party automation can wake a paused
     server.
 
-    Bug-blind guard: each test asserts that ``_instantiate_for_probe``
+    Bug-blind guard: each test asserts that ``build_server``
     is NEVER called, not just that the response shape looks right. A
     future change that removes the gate but happens to return the same
     JSON shape would still fail these tests.
@@ -2226,7 +2226,7 @@ class TestDisabledServerGates:
 
     @pytest.fixture
     def probe_spy(self, monkeypatch):
-        """Replace _instantiate_for_probe with a recording spy.
+        """Replace build_server with a recording spy.
 
         Any call to the spy is a regression — the disabled gate must
         run before any live client is built. Tests assert ``spy.calls``
@@ -2240,13 +2240,13 @@ class TestDisabledServerGates:
             def __call__(self, cfg):
                 self.calls.append(cfg)
                 raise AssertionError(
-                    "_instantiate_for_probe was called for a disabled server — "
+                    "build_server was called for a disabled server — "
                     "the disabled-gate short-circuit is missing on this route."
                 )
 
         spy = Spy()
         monkeypatch.setattr(
-            "media_preview_generator.web.routes.api_servers._instantiate_for_probe",
+            "media_preview_generator.servers.registry.ServerRegistry.build_server",
             spy,
         )
         return spy
@@ -2372,7 +2372,7 @@ class TestDisabledServerGates:
         """Sanity-check the opposite cell: enabled servers DO get probed.
 
         Without this, a regression that gates regardless of state would
-        pass every test above. Asserts ``_instantiate_for_probe`` IS
+        pass every test above. Asserts ``build_server`` IS
         called when the server is enabled.
         """
         _seed_media_servers(

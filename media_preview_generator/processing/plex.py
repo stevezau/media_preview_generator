@@ -19,7 +19,7 @@ from functools import partial
 from loguru import logger
 
 from ..plex_client import _build_episode_title, _extract_item_locations, retry_plex_call
-from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig, ServerType, different_title
+from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType, different_title
 from ..servers.plex import PlexServer, _listed_original_title, _plex_item_id, photo_videos_key
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .registry import register_processor
@@ -28,10 +28,6 @@ from .types import ProcessableItem
 
 class PlexProcessor(_MediaServerProcessor):
     vendor_name = "Plex"
-
-    def _make_client(self, server_config: ServerConfig) -> MediaServer:
-        """Return a :class:`PlexServer` instance bound to ``server_config``."""
-        return PlexServer(server_config)
 
     def scan_recently_added(
         self,

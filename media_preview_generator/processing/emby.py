@@ -8,18 +8,13 @@ on import.
 
 from __future__ import annotations
 
-from ..servers._embyish import EmbyApiClient
-from ..servers.base import ServerConfig, ServerType
-from ..servers.emby import EmbyServer
+from ..servers.base import ServerType
 from ._embyish import _EmbyishProcessor
 from .registry import register_processor
 
 
 class EmbyProcessor(_EmbyishProcessor):
     vendor_name = "Emby"
-
-    def _make_client(self, server_config: ServerConfig) -> EmbyApiClient:
-        return EmbyServer(server_config)
 
 
 register_processor(ServerType.EMBY, EmbyProcessor())

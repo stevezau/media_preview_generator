@@ -2845,7 +2845,7 @@ class TestSystemAPI:
         live = MagicMock()
         live.test_connection.return_value = ConnectionResult(ok=True, server_id="srv-uuid-1")
 
-        with patch("media_preview_generator.web.routes.api_servers._instantiate_for_probe", return_value=live):
+        with patch("media_preview_generator.servers.registry.ServerRegistry.build_server", return_value=live):
             resp = client.get("/api/system/media-servers", headers=_api_headers())
 
         assert resp.status_code == 200
@@ -2893,7 +2893,7 @@ class TestSystemAPI:
         live = MagicMock()
         live.test_connection.return_value = ConnectionResult(ok=False, message="HTTP 401 Unauthorized — token rejected")
 
-        with patch("media_preview_generator.web.routes.api_servers._instantiate_for_probe", return_value=live):
+        with patch("media_preview_generator.servers.registry.ServerRegistry.build_server", return_value=live):
             resp = client.get("/api/system/media-servers", headers=_api_headers())
 
         row = resp.get_json()["servers"][0]
