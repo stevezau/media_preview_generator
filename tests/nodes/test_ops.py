@@ -590,7 +590,7 @@ class TestCredits:
         def run() -> None:
             try:
                 ops.credits_find(FakeTaskContext(str(tmp_path), None), NODE_PATH, params)
-            except BaseException as exc:  # noqa: BLE001 - reported by the assert below
+            except BaseException as exc:  # reported by the assert below
                 errors.append(exc)
 
         threads = [threading.Thread(target=run) for _ in range(2)]

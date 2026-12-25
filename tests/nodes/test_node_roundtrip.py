@@ -247,7 +247,7 @@ class TestAppStop:
             try:
                 with executor.placed_on(executor.Placement(NODE_ID, NODE_NAME)):
                     executor.run_on_node("test.watched", str(media / "a.mkv"), {}, gpu=None, cancel_check=None)
-            except BaseException as exc:  # noqa: BLE001 - the test reads how the worker's file ended
+            except BaseException as exc:  # the test reads how the worker's file ended
                 ended.append(exc)
 
         worker = threading.Thread(target=work, daemon=True)
@@ -434,7 +434,7 @@ class TestANodeThatIsStopping:
             try:
                 with placed_on(Placement(NODE_ID, "NAS")):
                     run_on_node("test.watched", media, {}, gpu=None, cancel_check=None)
-            except BaseException as exc:  # noqa: BLE001 - the test reads how the worker's file ended
+            except BaseException as exc:  # the test reads how the worker's file ended
                 ended.append(exc)
 
         worker = threading.Thread(target=work, daemon=True)
@@ -497,7 +497,7 @@ class TestANodeRecreatedWithANewKeyMidJob:
             try:
                 with placed_on(Placement(NODE_ID, "gpu-box")):
                     run_on_node("test.slow", media, {}, gpu=None, cancel_check=None)
-            except BaseException as exc:  # noqa: BLE001 - the test reads how each file ended
+            except BaseException as exc:  # the test reads how each file ended
                 ended.append(exc)
 
         workers = [threading.Thread(target=work, daemon=True) for _ in range(2)]
