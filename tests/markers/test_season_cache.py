@@ -6,6 +6,7 @@ import errno
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
@@ -110,8 +111,15 @@ class TestListing:
         cache = SeasonCache(ttl_s=60.0, clock=lambda: 0.0)
         _settled(tmp_path)
         missing = str(tmp_path / "gone")
-        with pytest.raises(FileNotFoundError):
-            cache.listing(missing, lambda: os.listdir(missing))
+        unstatted = []
+
+        def read_missing():
+            unstatted.append(1)
+            return ["Show A"]
+
+        assert cache.listing(missing, read_missing) == ["Show A"]
+        assert cache.listing(missing, read_missing) == ["Show A"]
+        assert len(unstatted) == 2  # nothing to stamp it with, so nothing is kept
         reads = []
 
         def flaky():
@@ -259,7 +267,7 @@ class TestSeasonSharedBetweenEpisodes:
     def test_a_sibling_replaced_on_disk_is_seen_when_the_time_is_up_not_before(self, cached):
         e1, e2 = cached.paths[:2]
         assert cached.due(e1) is False
-        _replace(e2)
+        _replace(e2)  # same name: the folder's mtime does not move
         assert cached.due(e1) is False  # within the time: the season is as it was listed
         cached.now[0] = SEASON_CACHE_TTL_S + 1
         assert cached.due(e1) is True
@@ -284,14 +292,6 @@ class TestSeasonSharedBetweenEpisodes:
         assert cached.ctx.seasons.entry(folder) is listed
         with patch.object(os, "stat", side_effect=OSError("stale handle")):
             assert cached.ctx.seasons.entry(folder) is not listed
-
-    def test_an_overwrite_in_place_is_seen_after_the_time_is_up(self, cached):
-        e1, e2 = cached.paths[:2]
-        assert cached.due(e1) is False
-        _replace(e2)  # same name: the folder's mtime does not move
-        assert cached.due(e1) is False
-        cached.now[0] = SEASON_CACHE_TTL_S + 1
-        assert cached.due(e1) is True
 
     def test_the_file_checked_is_always_read_as_it_is_on_disk(self, cached):
         e3 = cached.paths[2]
@@ -432,17 +432,6 @@ class TestUpsertOfAFileAlreadyStored:
         assert store.data_generation == generation
         store.close()
 
-    def test_a_file_marked_missing_is_marked_present_again_by_the_same_call(self, tmp_path):
-        store = MarkerStore(str(tmp_path / "missing.db"))
-        path = str(tmp_path / "a.mkv")
-        first = self._upsert(store, path)
-        with store._tx() as conn:
-            conn.execute("UPDATE files SET missing_since=? WHERE id=?", ("2026-10-01T00:00:00", first.id))
-        assert self._upsert(store, path) == first
-        row = store._conn.execute("SELECT missing_since FROM files WHERE id=?", (first.id,)).fetchone()
-        assert row[0] is None
-        store.close()
-
     @pytest.mark.parametrize(
         "change",
         [{"duration_ms": 2000}, {"season_key": "/other"}, {"is_movie": True}],
@@ -452,15 +441,19 @@ class TestUpsertOfAFileAlreadyStored:
         path = str(tmp_path / "a.mkv")
         self._upsert(store, path)
         generation = store.data_generation
-        self._upsert(store, path, **change)
+        written = self._upsert(store, path, **change)
         assert store.data_generation == generation + 1
+        ((field, value),) = change.items()
+        assert getattr(written, field) == value
+        assert getattr(store.get_file(path), field) == value
 
     def test_a_file_marked_missing_is_marked_present_again(self, store, tmp_path):
         path = str(tmp_path / "a.mkv")
         rec = self._upsert(store, path)
         assert store.mark_missing(rec)
         again = self._upsert(store, path)
-        assert again.missing_since is None
+        assert again == rec
+        assert store.get_file(path).missing_since is None
 
 
 class TestSeasonGeneration:
@@ -548,7 +541,7 @@ class TestSeasonReadsSurviveAServersAnswer:
 
 class TestSeasonReadAhead:
     @pytest.fixture
-    def two_seasons(self, store, show):
+    def three_seasons(self, store, show):
         s1, s2, s3 = show(1, 3), show(2, 3), show(3, 3)
         ctx = _season_ctx(store, s1[0])
         ctx.seasons = SeasonCache(ttl_s=SEASON_CACHE_TTL_S)
@@ -560,8 +553,8 @@ class TestSeasonReadAhead:
         for thread in ahead._threads:
             thread.join(5)
 
-    def test_the_next_seasons_are_listed_before_their_first_episode_is_checked(self, two_seasons, monkeypatch):
-        ctx, s1, s2, s3 = two_seasons
+    def test_the_next_seasons_are_listed_before_their_first_episode_is_checked(self, three_seasons, monkeypatch):
+        ctx, s1, s2, s3 = three_seasons
         monkeypatch.setattr(season, "READ_AHEAD_SEASONS", 1)
         ahead = season.SeasonReadAhead(ctx, s1 + s2 + s3)
         with patch.object(season, "folder_videos", wraps=season.folder_videos) as listed:
@@ -573,8 +566,8 @@ class TestSeasonReadAhead:
         assert listed.call_count == 0
         assert sorted(v.path for v in view.videos) == s2
 
-    def test_a_season_listed_ahead_is_listed_again_once_its_folder_changed(self, two_seasons):
-        ctx, s1, s2, _s3 = two_seasons
+    def test_a_season_listed_ahead_is_listed_again_once_its_folder_changed(self, three_seasons):
+        ctx, s1, s2, _s3 = three_seasons
         ahead = season.SeasonReadAhead(ctx, s1 + s2)
         ahead.reached(s1[0])
         self._settle(ahead)
@@ -586,8 +579,8 @@ class TestSeasonReadAhead:
         view = season._SeasonView(ctx, s2[0])
         assert added in [v.path for v in view.videos]
 
-    def test_each_season_is_asked_for_once_however_often_its_episodes_are_reached(self, two_seasons):
-        ctx, s1, s2, s3 = two_seasons
+    def test_each_season_is_asked_for_once_however_often_its_episodes_are_reached(self, three_seasons):
+        ctx, s1, s2, s3 = three_seasons
         ahead = season.SeasonReadAhead(ctx, s1 + s2 + s3)
         with patch.object(ahead._queue, "put", wraps=ahead._queue.put) as queued:
             for path in s1 + s2:
@@ -595,8 +588,8 @@ class TestSeasonReadAhead:
             self._settle(ahead)
         assert [c.args[0] for c in queued.call_args_list if c.args[0]] == [s2[0], s3[0]]
 
-    def test_nothing_is_listed_for_the_last_season_a_file_outside_the_job_or_once_closed(self, two_seasons):
-        ctx, s1, s2, s3 = two_seasons
+    def test_nothing_is_listed_for_the_last_season_a_file_outside_the_job_or_once_closed(self, three_seasons):
+        ctx, s1, s2, s3 = three_seasons
         ahead = season.SeasonReadAhead(ctx, s1 + s2)
         with patch.object(ahead._queue, "put") as queued:
             ahead.reached(s2[0])
@@ -606,8 +599,8 @@ class TestSeasonReadAhead:
         queued.assert_not_called()
         assert ahead._threads == []
 
-    def test_a_listing_that_fails_is_left_to_the_seasons_first_episode(self, two_seasons):
-        ctx, s1, s2, _s3 = two_seasons
+    def test_a_listing_that_fails_is_left_to_the_seasons_first_episode(self, three_seasons):
+        ctx, s1, s2, _s3 = three_seasons
         ahead = season.SeasonReadAhead(ctx, s1 + s2)
         with patch.object(season, "season_folders", side_effect=RuntimeError("boom")):
             ahead.reached(s1[0])
@@ -617,14 +610,15 @@ class TestSeasonReadAhead:
         assert listed.call_count == 1
         assert sorted(v.path for v in view.videos) == s2
 
-    def test_each_listing_logs_to_the_job_for_its_time_only(self, two_seasons):
-        ctx, s1, s2, _s3 = two_seasons
+    def test_each_listing_logs_to_the_job_for_its_time_only(self, three_seasons):
+        ctx, s1, s2, _s3 = three_seasons
         seen = []
         real = season.season_folders
 
         def listing(*args, **kwargs):
-            seen.append(threading.get_ident())
-            assert is_job_thread_for(threading.get_ident(), "job-1")
+            # Only recorded here: the read-ahead swallows whatever a listing raises, a failed assert included.
+            ident = threading.get_ident()
+            seen.append((ident, is_job_thread_for(ident, "job-1")))
             return real(*args, **kwargs)
 
         ahead = season.SeasonReadAhead(ctx, s1 + s2, scope=lambda: job_thread("job-1"))
@@ -632,10 +626,11 @@ class TestSeasonReadAhead:
             ahead.reached(s1[0])
             self._settle(ahead)
         assert seen
-        assert not any(is_job_thread_for(ident, "job-1") for ident in seen)
+        assert all(tied for _ident, tied in seen)
+        assert not any(is_job_thread_for(ident, "job-1") for ident, _tied in seen)
 
-    def test_its_threads_never_hold_up_the_apps_exit(self, two_seasons):
-        ctx, s1, s2, _s3 = two_seasons
+    def test_its_threads_never_hold_up_the_apps_exit(self, three_seasons):
+        ctx, s1, s2, _s3 = three_seasons
         ahead = season.SeasonReadAhead(ctx, s1 + s2)
         ahead.reached(s1[0])
         assert ahead._threads
@@ -643,8 +638,8 @@ class TestSeasonReadAhead:
         self._settle(ahead)
         assert not any(thread.is_alive() for thread in ahead._threads)
 
-    def test_a_read_ahead_that_cant_start_a_thread_never_fails_the_check(self, two_seasons):
-        ctx, s1, s2, _s3 = two_seasons
+    def test_a_read_ahead_that_cant_start_a_thread_never_fails_the_check(self, three_seasons):
+        ctx, s1, s2, _s3 = three_seasons
         ctx.season_read_ahead = ahead = season.SeasonReadAhead(ctx, s1 + s2)
         with patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
             with ctx._running(s1[0]):
@@ -655,8 +650,8 @@ class TestSeasonReadAhead:
             ahead.reached(s1[0])
         queued.assert_not_called()
 
-    def test_a_check_reaching_a_season_asks_the_read_ahead_once_per_run(self, two_seasons):
-        ctx, s1, _s2, _s3 = two_seasons
+    def test_a_check_reaching_a_season_asks_the_read_ahead_once_per_run(self, three_seasons):
+        ctx, s1, _s2, _s3 = three_seasons
         ctx.season_read_ahead = ahead = season.SeasonReadAhead(ctx, s1)
         with patch.object(ahead, "reached") as reached, ctx._running(s1[0]):
             season._season_view(ctx, s1[0])
@@ -672,22 +667,22 @@ class TestSiblingsArrivingTogether:
     @staticmethod
     def _together(ctx, paths, ask):
         ctx.seasons = SeasonCache(ttl_s=SEASON_CACHE_TTL_S)
-        barrier = threading.Barrier(len(paths))
-        answers = {}
+        # The timeout frees the others when one of them raises before reaching the barrier.
+        barrier = threading.Barrier(len(paths), timeout=10)
 
         def one(path):
             with ctx._running(path):
                 season._season_view(ctx, path)
                 barrier.wait()
-                answers[path] = ask(path)
+                return ask(path)
 
-        threads = [threading.Thread(target=one, args=(path,)) for path in paths]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(10)
-        assert not any(thread.is_alive() for thread in threads)
-        return answers
+        with ThreadPoolExecutor(len(paths)) as pool:
+            running = {path: pool.submit(one, path) for path in paths}
+        errors = [e for e in (future.exception() for future in running.values()) if e is not None]
+        # The thread that failed first leaves the others a broken barrier, which says nothing about why.
+        for error in sorted(errors, key=lambda e: isinstance(e, threading.BrokenBarrierError)):
+            raise error
+        return {path: future.result() for path, future in running.items()}
 
     @staticmethod
     def _alone(ctx, paths, ask):
