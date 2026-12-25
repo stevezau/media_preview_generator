@@ -619,108 +619,62 @@ class PlexServer(MediaServer):
         return results
 
     def get_vendor_extraction_status(self) -> dict[str, Any]:
-        """Audit per-section ``enableBIFGeneration`` to drive the Edit modal CTA.
+        """Audit each movie and TV library's ``enableBIFGeneration``, the setting ``set_vendor_extraction`` writes.
 
-        Reads the same field ``set_vendor_extraction`` writes — for each
-        section we treat ``enableBIFGeneration == False`` as the
-        recommended/stopped state (Plex isn't generating its own BIFs).
-        Custom-agent sections often fail the audit the same way they fail
-        ``set_vendor_extraction`` (HTTP 400 from plexapi's editAdvanced
-        because Plex's section-edit endpoint validates the agent against
-        a built-in registry); we count those as ``skipped`` so the UI can
-        render the same "1 skipped (custom agent — toggle in Plex UI)"
-        footnote that ``set_vendor_extraction`` does.
+        Returns:
+            Aggregate counts plus ``libraries``, one ``{key, name, state}`` per library. ``state`` is ``"extracting"``,
+            ``"stopped"`` or ``"unreadable"`` (counted in ``skipped_count``; ``reason`` then says why).
 
-        Returns a dict with aggregate counts plus a per-library
-        ``libraries`` list (``[{key, name, state}]``, where ``state`` is
-        one of ``"extracting"`` / ``"stopped"`` / ``"skipped"``). The
-        readiness probe uses the per-library detail to emit one
-        actionable row per library; older callers using only the
-        aggregate counts continue to work unchanged.
+        Raises:
+            Exception: Plex's library list couldn't be read.
         """
         from ..plex_client import retry_plex_call
 
-        try:
-            sections = retry_plex_call(self._connect().library.sections)
-        except Exception as exc:
-            logger.debug("Plex preview-generation status probe failed for {!r}: {}", self.name, exc)
-            return {
-                "extracting_count": 0,
-                "stopped_count": 0,
-                "skipped_count": 0,
-                "total": 0,
-                "libraries": [],
-            }
+        sections = retry_plex_call(self._connect().library.sections)
 
-        extracting = stopped = skipped = 0
+        extracting = stopped = unreadable = 0
         libraries: list[dict[str, Any]] = []
         for section in sections:
-            # Issue #237: skip music/photo libraries entirely. The
-            # ``enableBIFGeneration`` setting only exists for video
-            # libraries — for music/photo it's either absent (would land
-            # in "skipped" with a misleading "Change in Plex UI" row that
-            # tells the user to disable a toggle that doesn't exist) or
-            # present but irrelevant. ``section.type`` is plexapi's raw
-            # type string (movie/show/artist/photo) — same field
-            # ``api_libraries.py`` uses to gate the library picker, so
-            # this filter is consistent with what users see elsewhere
-            # in the UI. ``METADATA_TYPE`` is intentionally not used: it
-            # resolves to "episode" for TV (item-level type, not
-            # section-level).
-            section_type = str(getattr(section, "type", "") or "")
-            if section_type not in ("movie", "show"):
+            # ``section.type``, not ``METADATA_TYPE``, which is "episode" for a TV library. Music and photo libraries
+            # have no preview setting (#237).
+            if str(getattr(section, "type", "") or "") not in ("movie", "show"):
                 continue
             section_key = str(getattr(section, "key", "") or "")
             section_title = str(getattr(section, "title", "") or section_key or "Unknown library")
+            library: dict[str, Any] = {"key": section_key, "name": section_title}
+            libraries.append(library)
             try:
-                # plexapi exposes per-section settings (the "Advanced"
-                # tab in Plex web UI) via ``section.settings()`` —
-                # NOT ``section.advanced``/``section.preferences`` which
-                # don't exist. The relevant entry is enableBIFGeneration
-                # (a Bool-typed Setting). The GET that reads settings
-                # works for every library type (built-in OR custom
-                # agent) — it doesn't validate the agent like the
-                # full-section edit PUT does.
+                # ``settings()`` is the library's Advanced tab; reading it works whatever the library's agent.
                 settings = retry_plex_call(section.settings)
                 bif_setting = next(
                     (s for s in settings if str(getattr(s, "id", "")) == "enableBIFGeneration"),
                     None,
                 )
                 if bif_setting is None:
-                    skipped += 1
-                    libraries.append({"key": section_key, "name": section_title, "state": "skipped"})
-                    continue
-                # Setting.value is True/False for bool settings.
-                # No edit-probe needed at audit time: every library
-                # (including custom-agent ones) is writable via the
-                # ``/library/sections/{id}/prefs`` subpath that
-                # ``set_vendor_extraction`` falls back to. Pre-fix the
-                # audit did a no-op ``section.edit()`` to detect
-                # custom-agent rejection and demoted those libraries
-                # to "skipped" so the UI hid the Apply button. With
-                # the /prefs fallback in place, that demotion was
-                # wrong — Sports IS auto-fixable. Drop the probe.
-                if bool(getattr(bif_setting, "value", False)):
-                    extracting += 1
-                    libraries.append({"key": section_key, "name": section_title, "state": "extracting"})
-                else:
-                    stopped += 1
-                    libraries.append({"key": section_key, "name": section_title, "state": "stopped"})
+                    raise ValueError("Plex didn't list this library's setting")
             except Exception as exc:
+                unreadable += 1
+                library["state"] = "unreadable"
+                library["reason"] = redact_secrets(str(exc))
                 logger.debug(
                     "Could not audit Plex section {} BIF-generation on {!r}: {}",
                     section_key or "?",
                     self.name,
-                    exc,
+                    library["reason"],
                 )
-                skipped += 1
-                libraries.append({"key": section_key, "name": section_title, "state": "skipped"})
+                continue
+            if bool(getattr(bif_setting, "value", False)):
+                extracting += 1
+                library["state"] = "extracting"
+            else:
+                stopped += 1
+                library["state"] = "stopped"
 
         return {
             "extracting_count": extracting,
             "stopped_count": stopped,
-            "skipped_count": skipped,
-            "total": extracting + stopped + skipped,
+            "skipped_count": unreadable,
+            "total": extracting + stopped + unreadable,
             "libraries": libraries,
         }
 
@@ -1276,15 +1230,13 @@ class PlexServer(MediaServer):
                 "libraries": [],
             }
             vendor_probe_ok = False
-            vendor_probe_reason = f"Could not read library extraction state: {exc}"
+            vendor_probe_reason = f"Could not read library extraction state: {redact_secrets(str(exc))}"
 
         vendor_explanation = (
             "<p>When this is on, Plex makes its own previews while it analyzes a library. This app makes the "
             "same previews.</p>"
             "<p>Turn it off. If both write previews, Plex's pass can overwrite this app's with a "
             "lower-quality or differently-spaced version.</p>"
-            "<p>Libraries that use a custom agent (XBMCnfoMovieImporter and similar) can't be changed from "
-            'here. Turn off "Generate video preview thumbnails" for them in Plex.</p>'
         )
 
         vendor_checks: list[dict[str, Any]] = []
@@ -1316,7 +1268,7 @@ class PlexServer(MediaServer):
         else:
             libs = extraction_status.get("libraries") or []
             auditable = [lib for lib in libs if lib.get("state") in ("extracting", "stopped")]
-            skipped = [lib for lib in libs if lib.get("state") == "skipped"]
+            unreadable = [lib for lib in libs if lib.get("state") == "unreadable"]
 
             for lib in auditable:
                 section_key = str(lib.get("key") or "")
@@ -1375,58 +1327,22 @@ class PlexServer(MediaServer):
                     }
                 )
 
-            # Custom-agent libraries can't be toggled via the API. Emit
-            # one Manual row per library so each appears in the
-            # Recommended bucket as its own to-do — pre-fix this was a
-            # single aggregate "1 library/libraries can't be toggled via
-            # API" row at info severity, which the frontend's new info
-            # filter would drop entirely. Per-library rows match how
-            # auditable libraries are rendered (one row each) and let
-            # the user check them off in their head as they toggle each
-            # one in Plex web UI.
-            for lib in skipped:
+            for lib in unreadable:
                 section_key = str(lib.get("key") or "")
                 section_name = str(lib.get("name") or section_key or "library")
                 vendor_checks.append(
                     {
-                        "id": f"vendor_extraction_skipped:{section_key}"
-                        if section_key
-                        else "vendor_extraction_skipped",
-                        # Label matches the auditable-row format
-                        # exactly — the "Manual fix needed" badge that
-                        # the frontend stamps on actionless rows
-                        # carries the "this is a manual fix" signal, so
-                        # no "(manual)" suffix is needed in the label.
+                        "id": f"vendor_extraction_unreadable:{section_key}",
                         "label": f"{section_name}: Plex's own previews",
                         "docs_anchor": "vendor-extraction",
-                        "tooltip": "Custom-agent library: change it in Plex",
+                        "tooltip": "This app couldn't read this library's setting",
                         "explanation": vendor_explanation,
-                        # ok=False so the row surfaces in the Recommended
-                        # bucket; severity=recommended so it doesn't gate
-                        # overall_ok (which only critical does).
                         "ok": False,
                         "severity": "recommended",
-                        # Bool current/recommended so the side-by-side
-                        # diff renders the same "On → Off" pills as the
-                        # auditable rows. The "Manual fix needed" badge
-                        # (stamped by the frontend when actions is
-                        # empty) and the reason text below carry the
-                        # manual-fix signal.
-                        "current": True,
-                        "recommended": False,
+                        "current": "unknown",
+                        "recommended": "stopped",
                         "actions": {},
-                        # Action-first reason so the user reads what to
-                        # DO before any technical explanation. The "why
-                        # this app can't do it for you" is one short
-                        # parenthetical at the end — Plex rejects API
-                        # writes for custom-agent libraries, but the
-                        # user doesn't need to know that to take
-                        # action.
-                        "reason": (
-                            f"In Plex, open {section_name}, then Edit, Advanced, and untick "
-                            f'"Generate video preview thumbnails". Plex only allows this change in its own '
-                            f"web app for custom-agent libraries."
-                        ),
+                        "reason": f"Couldn't read this library's setting: {lib.get('reason')}. Click Check again.",
                         "meta": {"library_id": section_key, "library_name": section_name},
                     }
                 )
