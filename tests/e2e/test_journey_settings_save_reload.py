@@ -100,25 +100,29 @@ class TestSettingsSaveAndReloadPersists:
         expect(row.locator('[aria-label="Configured workers"]')).to_have_text("3")
         expect(shared_backend_page.locator("#tonemapAlgorithm")).to_have_value("mobius")
 
-    def test_apply_now_applies_the_chosen_log_level(
+    def test_choosing_a_log_level_applies_it_without_a_restart(
         self,
         shared_backend_page: Page,
         shared_backend_app: tuple[str, str],
     ) -> None:
-        """The button's own request. Choosing the level also auto-saves it, so settings.json alone proves nothing."""
-        app_url, _ = shared_backend_app
+        """settings.json alone proves nothing: the running app has to start writing DEBUG lines to its log."""
+        app_url, config_dir = shared_backend_app
         page = shared_backend_page
+        app_log = Path(config_dir) / "logs" / "app.log"
+
+        def debug_lines() -> int:
+            return app_log.read_text().count('"DEBUG"')
 
         page.goto(f"{app_url}/settings")
         expect(page.locator("#thumbnailInterval")).to_have_value("5", timeout=5000)  # the form is loaded
-        page.locator("#logLevel").select_option("DEBUG")
-        with page.expect_response(
-            lambda r: r.url.endswith("/api/settings/log-level") and r.request.method == "PUT"
-        ) as applied:
-            page.get_by_role("button", name="Apply now").click()
-        assert applied.value.ok
-        assert applied.value.json()["log_level"] == "DEBUG"
-        expect(page.locator(".toast", has_text="Log level set to DEBUG")).to_be_visible()
+        before = debug_lines()
+        with page.expect_response(lambda r: r.url.endswith("/api/settings") and r.request.method == "POST") as saved:
+            page.locator("#logLevel").select_option("DEBUG")
+        assert saved.value.ok
+        assert saved.value.request.post_data_json["log_level"] == "DEBUG"
+        # Any later save writes a DEBUG line, which the old level would have dropped.
+        assert api("POST", app_url, "/api/settings", json={"thumbnail_quality": 3}).ok
+        assert wait_for(lambda: debug_lines() > before), "the app kept logging at the old level"
 
         page.reload()
         expect(page.locator("#logLevel")).to_have_value("DEBUG", timeout=5000)

@@ -46,11 +46,14 @@ def test_settings_draft_apply_payload_and_no_legacy_counts(authed_page: Page, ap
     expect(page.locator("#gpuConfigList .gpu-tuning-threads")).to_have_count(2)
     posted_before = len(saved_settings)
     page.evaluate("saveAllSettings()")
+    assert len(saved_settings) == posted_before, "nothing on the form changed, so nothing is posted"
+    page.locator("#gpuConfigList .gpu-tuning-threads").first.fill("4")
+    page.evaluate("saveAllSettings()")
     # Worker counts belong to the groups: Save all settings sends device tuning only.
-    assert len(saved_settings) == posted_before + 1
+    assert len(saved_settings) > posted_before
     saved = saved_settings[-1]
     assert "cpu_threads" not in saved
-    assert saved["gpu_config"], saved
+    assert saved["gpu_config"][0]["ffmpeg_threads"] == 4, saved
     assert not [key for gpu in saved["gpu_config"] for key in ("workers", "enabled") if key in gpu]
     assert page.evaluate("window.injected") is None
 
