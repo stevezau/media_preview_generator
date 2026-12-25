@@ -1282,7 +1282,7 @@ class TestRequestedChecks:
             started = time.monotonic()
             view = h.registry.request_check("n1")
 
-            assert time.monotonic() - started < 0.5  # its attempts are 4 s apart
+            assert time.monotonic() - started < reg.ATTEMPT_GAP_S  # it didn't sit out the gap between attempts
             assert view.checking is True
             assert _wait_for(lambda: client.info_calls == 1)
             assert h.registry.view("n1").checking is True
