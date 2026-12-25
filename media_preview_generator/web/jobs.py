@@ -193,9 +193,7 @@ LIVENESS_FILE = "last_alive"
 # open Jobs page (which then reloads the whole list) that often took CPU from the scan itself. Progress events carry
 # the live counts, and finishing, cancelling, parking or stopping the app saves the last ones.
 PUBLISHERS_SAVE_INTERVAL_S = 1.0
-# The most days of history that is honoured (100 years). A larger stored value would put the retention cut-off before
-# the first date Python can represent.
-MAX_JOB_HISTORY_DAYS = 36500
+DEFAULT_JOB_HISTORY_DAYS = 30
 
 
 def _storable_text(text: str) -> str:
@@ -1253,15 +1251,15 @@ class JobManager:
         self._persist_delete(job_id, input_reference=(removed.config or {}).get("file_paths_ref"))
 
     def _get_job_history_days(self) -> int:
-        """Read job_history_days from settings, defaulting to 30."""
+        """Read job_history_days from settings; unreadable, not a number or below 1 reads as the default."""
         try:
             from .settings_manager import get_settings_manager
 
-            sm = get_settings_manager()
-            return max(1, min(int(sm.get("job_history_days", 30)), MAX_JOB_HISTORY_DAYS))
+            days = int(get_settings_manager().get("job_history_days", DEFAULT_JOB_HISTORY_DAYS))
         except Exception:
             logger.debug("Could not read job_history_days from settings", exc_info=True)
-            return 30
+            return DEFAULT_JOB_HISTORY_DAYS
+        return days if days >= 1 else DEFAULT_JOB_HISTORY_DAYS
 
     def _enforce_log_retention(self) -> None:
         """Delete terminal jobs and their log files older than job_history_days.
@@ -1270,8 +1268,10 @@ class JobManager:
         Caller must hold _lock.
         """
         days = self._get_job_history_days()
-        cutoff = datetime.now(UTC) - timedelta(days=days)
-        cutoff_iso = cutoff.isoformat()
+        try:
+            cutoff_iso = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+        except OverflowError:
+            cutoff_iso = ""  # Before the first date Python can hold: nothing is that old.
 
         expired_ids = []
         for job_id, job in self._jobs.items():
