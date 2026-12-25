@@ -12,8 +12,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
-from media_preview_generator.jobs import dispatcher as dispatcher_mod
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker, StartWait
+from media_preview_generator.jobs import dispatch_claim, dispatch_progress, job_tracker
+from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.job_tracker import JobTracker, StartWait
 from media_preview_generator.jobs.node_members import NodeHardware
 from media_preview_generator.jobs.worker import Worker, WorkerPool
 from media_preview_generator.nodes import registry as reg
@@ -67,7 +68,7 @@ def registry():
 def _quick_start_retries(monkeypatch):
     # A file whose start a node failed waits a second (doubling) before it goes back there; tests that don't look at
     # that wait keep it short.
-    monkeypatch.setattr(dispatcher_mod, "NODE_START_RETRY_S", 0.01)
+    monkeypatch.setattr(dispatch_claim, "NODE_START_RETRY_S", 0.01)
 
 
 def _pool(*nodes: tuple[str | None, str], gpu_on: frozenset[str] = frozenset()) -> WorkerPool:
@@ -341,7 +342,7 @@ class TestNodeDrops:
         assert (job.successful, job.failed) == (1, 0)
 
     def test_a_dropped_file_waiting_for_its_node_to_check_ready_says_so(self, registry, monkeypatch):
-        monkeypatch.setattr(dispatcher_mod, "PROGRESS_EMIT_INTERVAL_S", 0.2)
+        monkeypatch.setattr(dispatch_progress, "PROGRESS_EMIT_INTERVAL_S", 0.2)
         registry.fresh = False
         tries: list[str | None] = []
         messages: list[str] = []
@@ -527,7 +528,7 @@ class TestNodeDrops:
         assert tracker.get_result()["node_failures"] == {}
 
     def test_starts_the_node_never_takes_dont_count_as_drops_but_are_capped(self, monkeypatch):
-        monkeypatch.setattr(dispatcher_mod, "MAX_NODE_START_FAILURES", 3)
+        monkeypatch.setattr(dispatch_claim, "MAX_NODE_START_FAILURES", 3)
         calls = []
 
         def process(item, **_kwargs):
@@ -551,7 +552,7 @@ class TestNodeDrops:
     ):
         """Its check reads only /v1/info, which answered while its starts failed (out of threads, a gateway's 5xx):
         the check vouched for it within milliseconds, and the file's five starts were spent in ~70 ms."""
-        monkeypatch.setattr(dispatcher_mod, "NODE_START_RETRY_S", 0.1)
+        monkeypatch.setattr(dispatch_claim, "NODE_START_RETRY_S", 0.1)
         waits = [0.1, 0.2, 0.4]
         tries: list[tuple[str | None, float]] = []
 
@@ -573,7 +574,7 @@ class TestNodeDrops:
     ):
         """This app's one worker is busy with the job's other file for a moment; the node answers its check while
         every start fails. The file waited for neither and failed on the node within milliseconds."""
-        monkeypatch.setattr(dispatcher_mod, "NODE_START_RETRY_S", 0.3)
+        monkeypatch.setattr(dispatch_claim, "NODE_START_RETRY_S", 0.3)
         done: list[tuple[str, str | None]] = []
         node_starts: list[str] = []
         lock = threading.Lock()
@@ -593,11 +594,11 @@ class TestNodeDrops:
 
         assert (tracker.successful, tracker.failed) == (2, 0), rows
         assert sorted(done) == [("/m/a.mkv", None), ("/m/b.mkv", None)]
-        assert len(node_starts) < dispatcher_mod.MAX_NODE_START_FAILURES
+        assert len(node_starts) < dispatch_claim.MAX_NODE_START_FAILURES
         assert tracker.active_processing == 0
 
     def test_a_file_the_node_cant_start_goes_to_a_free_worker_elsewhere_without_waiting(self, monkeypatch):
-        monkeypatch.setattr(dispatcher_mod, "NODE_START_RETRY_S", 10.0)
+        monkeypatch.setattr(dispatch_claim, "NODE_START_RETRY_S", 10.0)
         calls = []
 
         def process(item, **_kwargs):
@@ -615,7 +616,7 @@ class TestNodeDrops:
 
     def test_a_file_that_keeps_filling_a_nodes_temp_folder_fails_naming_it(self, monkeypatch):
         # It failed as only "it couldn't start the file 5 times": nothing said the temp folder was too small for it.
-        monkeypatch.setattr(dispatcher_mod, "MAX_NODE_START_FAILURES", 2)
+        monkeypatch.setattr(dispatch_claim, "MAX_NODE_START_FAILURES", 2)
         said = (
             "NAS couldn't finish the task: The node's temp folder /scratch is full (No space left on device); a "
             "preview needs about twice its frames' size there"
@@ -659,8 +660,8 @@ class TestNodeDrops:
     def test_a_file_survives_a_short_start_outage_on_every_node_not_only_on_one(self, monkeypatch, nodes):
         """Its waits (0.1 + 0.2 s) outlast the 0.25 s outage; with two nodes the file went n1 -> n2 -> n1 -> n2 -> n1
         within milliseconds, so all five starts were spent before either wait ran out."""
-        monkeypatch.setattr(dispatcher_mod, "NODE_START_RETRY_S", 0.1)
-        monkeypatch.setattr(dispatcher_mod, "NODE_START_RETRY_MAX_S", 30.0)
+        monkeypatch.setattr(dispatch_claim, "NODE_START_RETRY_S", 0.1)
+        monkeypatch.setattr(dispatch_claim, "NODE_START_RETRY_MAX_S", 30.0)
         tries: list = []
 
         tracker, rows = run_dispatch(_pool(*nodes), self._starts_fail_for(0.25, tries), "/m/a.mkv")
@@ -671,7 +672,7 @@ class TestNodeDrops:
     def test_a_start_outage_on_the_node_fails_no_file_while_this_apps_worker_takes_them_one_by_one(self, monkeypatch):
         """One node and this app's one worker, 20 files, the node's starts failing for longer than five waits: 12 of
         20 files failed on the node although nothing ran and this app's worker would have taken them."""
-        monkeypatch.setattr(dispatcher_mod, "NODE_START_RETRY_S", 0.02)  # five failures in 0.02+0.04+0.08+0.16 s
+        monkeypatch.setattr(dispatch_claim, "NODE_START_RETRY_S", 0.02)  # five failures in 0.02+0.04+0.08+0.16 s
         tries: list = []
         paths = [f"/m/{n:02}.mkv" for n in range(20)]
 
@@ -693,7 +694,7 @@ class TestNodeDrops:
         tracker, rows = run_dispatch(_pool(("a", "A"), ("b", "B")), self._starts_fail_for(3600.0, tries), "/m/a.mkv")
 
         assert time.monotonic() - started < 5.0
-        assert len(tries) == dispatcher_mod.MAX_NODE_START_FAILURES + 1
+        assert len(tries) == dispatch_claim.MAX_NODE_START_FAILURES + 1
         assert {node for node, _ in tries} == {"a", "b"}
         (row,) = rows
         names = " and ".join(node.upper() for node in dict.fromkeys(node for node, _ in tries))
@@ -862,8 +863,8 @@ class TestClaimWorker:
     def test_each_start_a_node_fails_doubles_the_files_wait_there_up_to_the_cap_and_leaves_other_nodes_waits(
         self, monkeypatch
     ):
-        monkeypatch.setattr(dispatcher_mod, "NODE_START_RETRY_S", 1.0)
-        monkeypatch.setattr(dispatcher_mod, "NODE_START_RETRY_MAX_S", 3.0)
+        monkeypatch.setattr(dispatch_claim, "NODE_START_RETRY_S", 1.0)
+        monkeypatch.setattr(dispatch_claim, "NODE_START_RETRY_MAX_S", 3.0)
         pool = _pool(("a", "A"), ("b", "B"), ("c", "C"))
         tracker = self._tracker()
         dispatcher = JobDispatcher(pool)
@@ -1029,7 +1030,7 @@ class TestClaimWorker:
 
         queue = AppendedDuringFirstCopy(["/m/1.mkv", "/m/2.mkv"])
 
-        assert dispatcher_mod._queue_head(queue) == ["/m/1.mkv", "/m/2.mkv"]
+        assert job_tracker.queue_head(queue) == ["/m/1.mkv", "/m/2.mkv"]
         assert AppendedDuringFirstCopy.copies == 2
 
 

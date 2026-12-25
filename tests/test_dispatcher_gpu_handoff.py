@@ -9,12 +9,9 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
-from media_preview_generator.jobs import dispatcher as dispatcher_module
-from media_preview_generator.jobs.dispatcher import (
-    JobDispatcher,
-    JobTracker,
-    _nodes_off,
-)
+from media_preview_generator.jobs import dispatch_claim
+from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.job_tracker import JobTracker, nodes_off
 from media_preview_generator.jobs.worker import Worker
 from media_preview_generator.nodes.executor import FileNotVisibleError, NodeUnavailableError, current_placement
 from media_preview_generator.nodes.registry import set_registry
@@ -581,13 +578,13 @@ class TestClaimCost:
 
         with (
             patch.object(pool, "runs_kind_on_other_gpu", wraps=pool.runs_kind_on_other_gpu) as check,
-            patch("media_preview_generator.jobs.dispatcher._nodes_off", wraps=_nodes_off) as nodes_off,
+            patch("media_preview_generator.jobs.dispatch_claim.nodes_off", wraps=nodes_off) as off_calls,
         ):
             worker, item = dispatcher._claim_worker(tracker, [])
 
         assert (worker, item.canonical_path) == (pool.workers[0], "/m/h264.mkv")
         assert check.call_args_list == [call("intro_credits", frozenset({f"gpu:{QUADRO}"}), (), ())]
-        assert nodes_off.call_count == 0  # the 2,000 waiting files are swept past in one go
+        assert off_calls.call_count == 0  # the 2,000 waiting files are swept past in one go
         assert len(tracker.item_queue) == 2000
 
     def test_the_banner_counts_files_waiting_for_the_same_gpu(self):
@@ -633,7 +630,7 @@ class TestClaimCost:
         return dispatcher, tracker
 
     def test_a_gpu_freeing_up_is_seen_on_the_next_pass(self, monkeypatch):
-        monkeypatch.setattr(dispatcher_module, "GPU_WAIT_RECHECK_S", 3600)
+        monkeypatch.setattr(dispatch_claim, "GPU_WAIT_RECHECK_S", 3600)
         pool = named_pool("quadro", "intel")
         intel = pool.workers[1]
         intel.is_busy = True
@@ -649,7 +646,7 @@ class TestClaimCost:
         assert (worker, item.canonical_path) == (intel, "/m/a.mkv")
 
     def test_a_gpu_removed_while_nothing_else_changes_is_seen_within_the_recheck(self, monkeypatch):
-        monkeypatch.setattr(dispatcher_module, "GPU_WAIT_RECHECK_S", 3600)
+        monkeypatch.setattr(dispatch_claim, "GPU_WAIT_RECHECK_S", 3600)
         pool = named_pool("quadro", "intel")
         intel = pool.workers[1]
         intel.is_busy = True
@@ -658,7 +655,7 @@ class TestClaimCost:
 
         intel._pending_removal = True
         assert dispatcher._claim_worker(tracker, []) is None  # within GPU_WAIT_RECHECK_S of the last sweep
-        tracker.all_waiting[False].at -= dispatcher_module.GPU_WAIT_RECHECK_S
+        tracker.all_waiting[False].at -= dispatch_claim.GPU_WAIT_RECHECK_S
         worker, item = dispatcher._claim_worker(tracker, [])
 
         assert (worker, item.canonical_path) == (pool.workers[0], "/m/a.mkv")  # the Quadro, for its CPU rerun

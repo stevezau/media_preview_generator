@@ -17,15 +17,9 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
-from media_preview_generator.jobs import dispatcher as dispatcher_module
-from media_preview_generator.jobs import routing
-from media_preview_generator.jobs.dispatcher import (
-    EXCLUDED_SCAN_LIMIT,
-    JobDispatcher,
-    JobTracker,
-    _forget_file_limits,
-    _nodes_off,
-)
+from media_preview_generator.jobs import dispatch_claim, routing
+from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.job_tracker import EXCLUDED_SCAN_LIMIT, JobTracker, forget_file_limits, nodes_off
 from media_preview_generator.jobs.routing import NEEDS, PREFERS, Requirement, Rule, file_requirement
 from media_preview_generator.jobs.worker import Worker, WorkerPool
 from media_preview_generator.processing.generator import CodecNotSupportedError
@@ -219,7 +213,7 @@ class TestClaim:
         assert [i.canonical_path for i in tracker.item_queue] == ["/m/dune.mkv"]
 
     def test_a_gpu_freeing_up_is_seen_on_the_next_pass(self, monkeypatch):
-        monkeypatch.setattr(dispatcher_module, "GPU_WAIT_RECHECK_S", 3600)
+        monkeypatch.setattr(dispatch_claim, "GPU_WAIT_RECHECK_S", 3600)
         pool = named_pool("quadro", "cpu")
         quadro = pool.workers[0]
         quadro.is_busy = True
@@ -620,13 +614,13 @@ class TestClaimCost:
 
         with (
             patch.object(pool, "runs_kind_on_other_gpu", wraps=pool.runs_kind_on_other_gpu) as check,
-            patch("media_preview_generator.jobs.dispatcher._nodes_off", wraps=_nodes_off) as nodes_off,
+            patch("media_preview_generator.jobs.dispatch_claim.nodes_off", wraps=nodes_off) as off_calls,
         ):
             worker, item = dispatcher._claim_worker(tracker, [])
 
         assert (worker, item.canonical_path) == (pool.workers[1], "/m/news.mkv")
         assert check.call_args_list == [call("previews", frozenset(), (), ())]
-        assert nodes_off.call_count == 0  # the 2,000 waiting files are swept past in one go
+        assert off_calls.call_count == 0  # the 2,000 waiting files are swept past in one go
         assert len(tracker.item_queue) == 2000
 
     def test_a_job_whose_labelled_files_finished_takes_the_fast_path_again(self):
@@ -634,7 +628,7 @@ class TestClaimCost:
         dispatcher = JobDispatcher(pool)
         tracker = _job("/m/news.mkv", labelled=("/m/dune.mkv",))
         with dispatcher._trackers_lock:
-            _forget_file_limits(tracker, "/m/dune.mkv")
+            forget_file_limits(tracker, "/m/dune.mkv")
 
         with patch.object(dispatcher, "_first_free_file") as sweep:
             worker, item = dispatcher._claim_worker(tracker, [])
@@ -861,13 +855,13 @@ class TestNodeLimits:
 
         with (
             patch.object(pool, "runs_kind_on_other_gpu", wraps=pool.runs_kind_on_other_gpu) as check,
-            patch("media_preview_generator.jobs.dispatcher._nodes_off", wraps=_nodes_off) as nodes_off,
+            patch("media_preview_generator.jobs.dispatch_claim.nodes_off", wraps=nodes_off) as off_calls,
         ):
             worker, item = dispatcher._claim_worker(tracker, [])
 
         assert (worker, item.canonical_path) == (pool.workers[1], "/m/hidden.mkv")  # this app's CPU can see it
         assert check.call_args_list == [call("previews", frozenset(), (), ())]
-        assert nodes_off.call_count == 0  # the 2,000 waiting files are swept past in one go
+        assert off_calls.call_count == 0  # the 2,000 waiting files are swept past in one go
 
     def test_with_no_free_worker_a_file_no_worker_can_see_still_fails(self):
         pool = WorkerPool(selected_gpus=[])
@@ -1089,7 +1083,7 @@ class TestPrefers:
         assert self._assign(self._busy_gpu_pool(), tracker) == {}
 
     def test_the_idle_pass_remembers_that_every_queued_file_still_waits(self, monkeypatch):
-        monkeypatch.setattr(dispatcher_module, "GPU_WAIT_RECHECK_S", 3600)
+        monkeypatch.setattr(dispatch_claim, "GPU_WAIT_RECHECK_S", 3600)
         pool = self._busy_gpu_pool()
         tracker = self._tracker(
             "j1", *(f"/m/av1-{n}.mkv" for n in range(50)), needs=tuple(f"/m/av1-{n}.mkv" for n in range(50))
@@ -1123,7 +1117,7 @@ class TestPrefers:
     def test_a_finished_file_drops_its_needed_entry_too(self):
         tracker = self._tracker("j1", "/m/av1.mkv", needs=("/m/av1.mkv",))
 
-        _forget_file_limits(tracker, "/m/av1.mkv")
+        forget_file_limits(tracker, "/m/av1.mkv")
 
         assert (tracker.requirements, tracker.needed) == ({}, {})
 

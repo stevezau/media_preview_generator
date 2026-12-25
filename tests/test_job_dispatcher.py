@@ -11,10 +11,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.jobs.dispatcher import (
-    JobDispatcher,
-    JobTracker,
-)
+from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.worker_groups import groups_from_legacy
 from tests.conftest import _ms, _pi
@@ -732,7 +730,7 @@ class TestEmitWorkerUpdatesStateChangeBypass:
         return dispatcher, pool
 
     def _make_tracker(self, dispatcher, callback):
-        from media_preview_generator.jobs.dispatcher import JobTracker
+        from media_preview_generator.jobs.job_tracker import JobTracker
 
         tracker = JobTracker(
             job_id="d34-job",
@@ -995,7 +993,7 @@ class TestProgressNeverEndsOnAStaleCount:
                 dispatcher._emit_progress_updates()
 
         # Every clock read is 10 s later than the last, so neither emit path is ever throttled.
-        with patch("media_preview_generator.jobs.dispatcher.time") as fake_time:
+        with patch("media_preview_generator.jobs.job_tracker.time") as fake_time:
             fake_time.monotonic.side_effect = lambda: next(ticks)
             completers = [threading.Thread(target=complete, args=(total // 8,)) for _ in range(8)]
             ticker = threading.Thread(target=periodic)
@@ -1119,7 +1117,10 @@ class TestDispatcherProgressLogSkipsRepeats:
         tracker.progress_callback = lambda *args, **kwargs: emitted.append(args)
         wall = [1_000_000.0]
         mono = [500.0]
-        with patch("media_preview_generator.jobs.dispatcher.time") as clock:
+        with (
+            patch("media_preview_generator.jobs.job_tracker.time") as clock,
+            patch("media_preview_generator.jobs.dispatch_progress.time", clock),
+        ):
             clock.time.side_effect = lambda: wall[0]
             clock.monotonic.side_effect = lambda: mono[0]
             tracker.emit_progress(1.0)

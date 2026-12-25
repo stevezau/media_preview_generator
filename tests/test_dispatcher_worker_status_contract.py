@@ -10,10 +10,8 @@ import time
 
 import pytest
 
-from media_preview_generator.jobs.dispatcher import (
-    FALLBACK_SHOWN_AFTER_S,
-    JobDispatcher,
-)
+from media_preview_generator.jobs.dispatch_progress import FALLBACK_SHOWN_AFTER_S
+from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.jobs.worker_naming import cpu_worker_label
 from media_preview_generator.web.jobs import JobManager, WorkerStatus
