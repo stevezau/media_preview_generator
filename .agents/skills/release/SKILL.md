@@ -86,6 +86,20 @@ python scripts/node_release_check.py --ref dev
 - Exit 1, "AGENT_VERSION is X but the last node release is Y": dev was bumped and never tagged. Release X with it.
 - Exit 2: stop and report.
 
+### 2c. Refresh the image's system packages
+
+CI caches the image's apt layer by its text, and Dependabot raises neither an apt pin nor the base image's `-lsNN`
+suffix. So on every release, in one branch with its own PR to `dev` (`chore(docker): refresh system packages`):
+
+- Set `ARG APT_PACKAGES_DATE` in the `Dockerfile` to today. That rebuilds the layer with current packages.
+- Look for a newer `linuxserver/ffmpeg:8.1.2-cli-lsNN` (`docker manifest inspect` on the next numbers). If there is
+  one, raise both `FROM` lines, and check its labels (`docker image inspect`) against `_BASE_IMAGE_LABELS` in
+  `tests/test_dockerfile_runtime.py`.
+- Look for a newer `jellyfin-ffmpeg8` release. If there is one, raise `ARG JELLYFIN_FFMPEG_VERSION` in the
+  `Dockerfile`, and `ffmpeg_version` with its sha256 in `nodes/macos/install-worker.sh` (a test keeps the two equal).
+
+The owner merges it; then restart from step 1.
+
 ### 3. Suggest the next version
 
 Parse the commit subjects from step 2 against `$LAST_TAG` (MAJOR.MINOR.PATCH):

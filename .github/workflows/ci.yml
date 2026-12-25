@@ -411,14 +411,17 @@ jobs:
 
       - name: Install jellyfin-ffmpeg8 (the FFmpeg the image ships)
         # Ubuntu's FFmpeg 6.1 lacks options the app relies on (per-stream -bsf:v:0 for keyframe reads),
-        # so the frame tests failed here while passing on the image's 8.1.2.
+        # so the frame tests failed here while passing on the image's.
+        # The version is the Dockerfile's pin.
         run: |
           curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --retry-connrefused \
             https://repo.jellyfin.org/jellyfin_team.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/jellyfin.gpg
           printf 'Types: deb\nURIs: https://repo.jellyfin.org/ubuntu\nSuites: noble\nComponents: main\nArchitectures: amd64\nSigned-By: /usr/share/keyrings/jellyfin.gpg\n' \
             | sudo tee /etc/apt/sources.list.d/jellyfin.sources >/dev/null
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends jellyfin-ffmpeg8
+          version=$(sed -n 's/^ARG JELLYFIN_FFMPEG_VERSION=//p' Dockerfile)
+          [[ -n "$version" ]] || { echo "::error::no JELLYFIN_FFMPEG_VERSION in the Dockerfile"; exit 1; }
+          sudo apt-get install -y --no-install-recommends "jellyfin-ffmpeg8=${version}-noble"
           echo /usr/lib/jellyfin-ffmpeg >> "$GITHUB_PATH"
           /usr/lib/jellyfin-ffmpeg/ffmpeg -version | head -1
 
@@ -776,7 +779,6 @@ jobs:
             GIT_BRANCH=${{ needs.context.outputs.head_branch }}
             GIT_SHA=${{ needs.context.outputs.head_sha }}
             BUILD_DATE=${{ steps.built.outputs.date }}
-            DOCKER_IMAGE_NAME=${{ steps.image.outputs.name }}
             SETUPTOOLS_SCM_PRETEND_VERSION=${{ steps.pkgver.outputs.version }}
           outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
           # A registry cache, not the Actions cache: any run on dev (a write token's merge included) can write the
