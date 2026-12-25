@@ -18,8 +18,8 @@ interactions:
     uri: http://fake-server/MediaSegments/0badc0de0badc0de0badc0de0badc0de
   response:
     body:
-      string: '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.5","title":"Not
-        Found","status":404,"traceId":"00-0ae64a8bee284fc6aa073ccbbe61b298-065d86e3a5d8c16f-00"}'
+      string: '{"type": "https://tools.ietf.org/html/rfc9110#section-15.5.5", "title":
+        "FAKE", "status": 404, "traceId": "00-0ae64a8bee284fc6aa073ccbbe61b298-065d86e3a5d8c16f-00"}'
     headers:
       Content-Type:
       - application/json; charset=utf-8
@@ -95,8 +95,8 @@ interactions:
     uri: http://fake-server/MediaSegments/0badc0de0badc0de0badc0de0badc0de
   response:
     body:
-      string: '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.5","title":"Not
-        Found","status":404,"traceId":"00-0ae64a8bee284fc6aa073ccbbe61b298-065d86e3a5d8c16f-00"}'
+      string: '{"type": "https://tools.ietf.org/html/rfc9110#section-15.5.5", "title":
+        "FAKE", "status": 404, "traceId": "00-0ae64a8bee284fc6aa073ccbbe61b298-065d86e3a5d8c16f-00"}'
     headers:
       Content-Type:
       - application/json; charset=utf-8

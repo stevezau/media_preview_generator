@@ -50,9 +50,9 @@ interactions:
     uri: http://fake-server/Items/MPG_FAKE_ITEM_ID_99999/Refresh
   response:
     body:
-      string: '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One
-        or more validation errors occurred.","status":400,"errors":{"itemId":["The
-        value \u0027MPG_FAKE_ITEM_ID_99999\u0027 is not valid."]},"traceId":"00-518a0bcaaed974a88ebc2f153966b9bc-ef03e79a7d5bf7be-00"}'
+      string: '{"type": "https://tools.ietf.org/html/rfc9110#section-15.5.1", "title":
+        "FAKE", "status": 400, "errors": {"itemId": ["The value ''MPG_FAKE_ITEM_ID_99999''
+        is not valid."]}, "traceId": "00-518a0bcaaed974a88ebc2f153966b9bc-ef03e79a7d5bf7be-00"}'
     headers:
       Content-Type:
       - application/json; charset=utf-8

@@ -173,7 +173,7 @@ interactions:
 
         <MediaContainer size="3" allowSync="0" art="/:/resources/library-art.png"
         content="" identifier="com.plexapp.plugins.library" mediaTagPrefix="/system/bundle/media/flags/"
-        mediaTagVersion="1786914632" title1="Plex Library" title2="">
+        mediaTagVersion="1786914632" title1="FAKE" title2="">
 
         <Directory title="FAKE" />
 
@@ -247,16 +247,9 @@ interactions:
     body:
       string: '<?xml version="1.0" encoding="UTF-8"?>
 
-        <MediaContainer size="3" allowSync="0" title1="Plex Library">
+        <MediaContainer size="3" allowSync="0" title1="FAKE">
 
-        <Directory allowSync="1" filters="1" refreshing="0" key="2" type="movie" title="movies"
-        agent="tv.plex.agents.movie" scanner="Plex Movie" language="en-US" metadataAgentProviderGroupId="1"
-        createdAt="1789242723" scannedAt="1789377419" content="1" directory="1" contentChangedAt="1873"
-        hidden="0">
-
-        <Location id="2" path="/media/movies" />
-
-        </Directory>
+        <Directory title="FAKE" />
 
         <Directory allowSync="1" filters="1" refreshing="0" key="3" type="show" title="Synth
         Chapters" agent="tv.plex.agents.series" scanner="Plex TV Series" language="en-US"
@@ -267,14 +260,7 @@ interactions:
 
         </Directory>
 
-        <Directory allowSync="1" filters="1" refreshing="0" key="1" type="show" title="tv"
-        agent="tv.plex.agents.series" scanner="Plex TV Series" language="en-US" metadataAgentProviderGroupId="2"
-        createdAt="1789242723" scannedAt="1789377534" content="1" directory="1" contentChangedAt="5554"
-        hidden="0">
-
-        <Location id="1" path="/media/tv" />
-
-        </Directory>
+        <Directory title="FAKE" />
 
         </MediaContainer>
 
@@ -347,10 +333,10 @@ interactions:
       string: '<?xml version="1.0" encoding="UTF-8"?>
 
         <MediaContainer size="0" totalSize="0" offset="0" allowSync="1" art="/:/resources/movie-fanart.jpg"
-        identifier="com.plexapp.plugins.library" librarySectionID="2" librarySectionTitle="movies"
+        identifier="com.plexapp.plugins.library" librarySectionID="2" librarySectionTitle="FAKE"
         librarySectionUUID="FAKE_LIBRARY_UUID" mediaTagPrefix="/system/bundle/media/flags/"
-        mediaTagVersion="1786914632" thumb="/:/resources/movie.png" title1="movies"
-        title2="All movies" viewGroup="movie" viewMode="65592">
+        mediaTagVersion="1786914632" thumb="/:/resources/movie.png" title1="FAKE"
+        title2="FAKE" viewGroup="movie" viewMode="65592">
 
         </MediaContainer>
 

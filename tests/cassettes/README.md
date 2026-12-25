@@ -75,15 +75,19 @@ values while recording:
 - the host and port of every request;
 - the user id: the value of every environment variable whose name ends in `_USER_ID`, recorded as `FAKE_USER_ID`;
 - server ids, names and addresses, the Plex account's email, country and library UUIDs in the answers, and every item
-  that isn't one of the synthetic files.
+  that isn't one of the synthetic files;
+- the name or title of an answer that has no path to judge it by, such as an error.
 
 If you add a new vendor or auth mechanism, extend the `filter_headers` and `filter_query_parameters` lists in
 `tests/conftest.py` before you record.
 
-**If a cassette is recorded with an empty or placeholder body**, the scrubber didn't recognise its media path. It keeps
-bodies only for the synthetic paths listed in `tests/helpers/vcr_scrub.py`. Add a new one there, in both the XML check
-(`xml_synthetic`) and the JSON one (`_SYNTHETIC_PREFIXES`). The recording run still passes, because it sees the real
+**If a cassette is recorded with an empty or placeholder body**, the scrubber didn't take the item for one of the
+synthetic files. It keeps a listed item only when every path in it is one of the library folders in `_STACK_FOLDERS`
+(`tests/helpers/vcr_scrub.py`) or a `Test ...` or `Synth ...` file inside one. An item with no path at all is dropped
+from a listing too. Add a new folder to `_STACK_FOLDERS`. The recording run still passes, because it sees the real
 answer; only the replay fails.
+
+The scrubber also runs when a cassette is loaded, so after changing it, run all the `test_servers_*_vcr.py` modules.
 
 ## Recording against servers of your own
 

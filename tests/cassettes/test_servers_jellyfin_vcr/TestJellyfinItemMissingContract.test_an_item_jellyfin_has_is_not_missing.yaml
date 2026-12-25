@@ -18,7 +18,8 @@ interactions:
     uri: http://fake-server/MediaPreviewBridge/ResolvePath?path=%2Fmedia%2Fsynth-chapters%2FSynth+Chapters+%282021%29%2FSeason+01%2FSynth+Chapters+%282021%29+-+S01E02.webm
   response:
     body:
-      string: '{"itemId":"3d92521f038415bcb3b6fb8229cfa7a8","name":"Synth Chapters","type":"Episode"}'
+      string: '{"itemId": "3d92521f038415bcb3b6fb8229cfa7a8", "name": "FAKE", "type":
+        "Episode"}'
     headers:
       Content-Type:
       - application/json; charset=utf-8

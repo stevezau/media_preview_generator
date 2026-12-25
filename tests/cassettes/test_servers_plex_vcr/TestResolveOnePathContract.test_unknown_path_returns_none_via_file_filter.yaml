@@ -173,7 +173,7 @@ interactions:
 
         <MediaContainer size="3" allowSync="0" art="/:/resources/library-art.png"
         content="" identifier="com.plexapp.plugins.library" mediaTagPrefix="/system/bundle/media/flags/"
-        mediaTagVersion="1775731696" title1="Plex Library" title2="">
+        mediaTagVersion="1775731696" title1="FAKE" title2="">
 
         <Directory title="FAKE" />
 
@@ -329,10 +329,10 @@ interactions:
       string: '<?xml version="1.0" encoding="UTF-8"?>
 
         <MediaContainer size="0" totalSize="0" offset="0" allowSync="1" art="/:/resources/movie-fanart.jpg"
-        identifier="com.plexapp.plugins.library" librarySectionID="1" librarySectionTitle="Movies"
+        identifier="com.plexapp.plugins.library" librarySectionID="1" librarySectionTitle="FAKE"
         librarySectionUUID="FAKE_LIBRARY_UUID" mediaTagPrefix="/system/bundle/media/flags/"
-        mediaTagVersion="1775731696" thumb="/:/resources/movie.png" title1="Movies"
-        title2="All Movies" viewGroup="movie" viewMode="65592">
+        mediaTagVersion="1775731696" thumb="/:/resources/movie.png" title1="FAKE"
+        title2="FAKE" viewGroup="movie" viewMode="65592">
 
         </MediaContainer>
 

@@ -46,9 +46,9 @@ interactions:
     uri: http://fake-server/Items?Fields=Path&IncludeItemTypes=Movie&Limit=500&NameStartsWith=Movies&ParentId=1&Recursive=true
   response:
     body:
-      string: '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One
-        or more validation errors occurred.","status":400,"errors":{"parentId":["The
-        value \u00271\u0027 is not valid."]},"traceId":"00-3a38a5f2210384bf306d75458112f92a-45036d5fcf1c9e9c-00"}'
+      string: '{"type": "https://tools.ietf.org/html/rfc9110#section-15.5.1", "title":
+        "FAKE", "status": 400, "errors": {"parentId": ["The value ''1'' is not valid."]},
+        "traceId": "00-3a38a5f2210384bf306d75458112f92a-45036d5fcf1c9e9c-00"}'
     headers:
       Content-Type:
       - application/json; charset=utf-8
@@ -84,9 +84,9 @@ interactions:
     uri: http://fake-server/Items?Fields=Path&IncludeItemTypes=Movie%2CEpisode&Limit=50&ParentId=1&Recursive=true&searchTerm=MPG_Cassette_Sentinel_DoesNotExist_99999
   response:
     body:
-      string: '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One
-        or more validation errors occurred.","status":400,"errors":{"parentId":["The
-        value \u00271\u0027 is not valid."]},"traceId":"00-913ae7af8e608a86874497b0534c885f-9fdf29b10fc4c68f-00"}'
+      string: '{"type": "https://tools.ietf.org/html/rfc9110#section-15.5.1", "title":
+        "FAKE", "status": 400, "errors": {"parentId": ["The value ''1'' is not valid."]},
+        "traceId": "00-913ae7af8e608a86874497b0534c885f-9fdf29b10fc4c68f-00"}'
     headers:
       Content-Type:
       - application/json; charset=utf-8
@@ -122,9 +122,9 @@ interactions:
     uri: http://fake-server/Items?Fields=Path&IncludeItemTypes=Movie%2CEpisode&Limit=1000&ParentId=1&Recursive=true
   response:
     body:
-      string: '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One
-        or more validation errors occurred.","status":400,"errors":{"parentId":["The
-        value \u00271\u0027 is not valid."]},"traceId":"00-d9e6b394e5a7fa8a6d53280a51319008-581db52caedb6180-00"}'
+      string: '{"type": "https://tools.ietf.org/html/rfc9110#section-15.5.1", "title":
+        "FAKE", "status": 400, "errors": {"parentId": ["The value ''1'' is not valid."]},
+        "traceId": "00-d9e6b394e5a7fa8a6d53280a51319008-581db52caedb6180-00"}'
     headers:
       Content-Type:
       - application/json; charset=utf-8

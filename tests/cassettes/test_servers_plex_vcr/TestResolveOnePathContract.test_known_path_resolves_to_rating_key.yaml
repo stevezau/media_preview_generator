@@ -173,7 +173,7 @@ interactions:
 
         <MediaContainer size="3" allowSync="0" art="/:/resources/library-art.png"
         content="" identifier="com.plexapp.plugins.library" mediaTagPrefix="/system/bundle/media/flags/"
-        mediaTagVersion="1775731696" title1="Plex Library" title2="">
+        mediaTagVersion="1775731696" title1="FAKE" title2="">
 
         <Directory title="FAKE" />
 

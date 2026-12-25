@@ -149,3 +149,104 @@ class TestIdLookupScrub:
     )
     def test_any_other_items_answer_is_dropped(self, uri):
         assert self._items(uri) == []
+
+
+STACK_FILE = "/media/Movies/Test Movie H264 (2024)/Test Movie H264 (2024).mkv"
+
+
+def _scrub(path, body):
+    _scrub_request_uri(SimpleNamespace(uri=f"http://fake-server{path}"))
+    return _scrub_response_body({"headers": {}, "body": {"string": body}})["body"]["string"]
+
+
+def _plex_xml(children, attributes=""):
+    return f'<?xml version="1.0" encoding="UTF-8"?>\n<MediaContainer size="1"{attributes}>{children}</MediaContainer>'
+
+
+class TestPlexXmlScrub:
+    """A child of a Plex ``MediaContainer`` is recorded only when every path in it is the test stack's."""
+
+    @pytest.mark.parametrize(
+        "child",
+        [
+            f'<Video title="Test Movie"><Media><Part file="{STACK_FILE}" /></Media></Video>',
+            '<Video title="Show"><Part file="/media/TV Shows/Test Show/Season 01/Test Show - S01E01.mkv" /></Video>',
+            f'<Video title="Synth"><Part file="{SYNTH_E01}" /></Video>',
+            '<Directory title="Movies" key="1"><Location path="/media/Movies" /></Directory>',
+            f'<MetadataItem title="Test Movie"><MediaItem><MediaPart file="{STACK_FILE}" /></MediaItem></MetadataItem>',
+        ],
+        ids=["movie", "tv-shows", "synth", "library", "tree"],
+    )
+    def test_the_test_stacks_items_are_recorded(self, child):
+        body = _plex_xml(child, ' librarySectionTitle="Movies" title1="Movies"')
+        assert _scrub("/library/sections/1/all", body) == body
+
+    @pytest.mark.parametrize(
+        "child",
+        [
+            '<Video title="Private"><Part file="/media/Movies/Private (2020)/Private.mkv" /></Video>',
+            '<Video ratingKey="5" key="/library/metadata/5" title="Private" />',
+            '<Directory key="/library/metadata/1/children" title="Private" />',
+            '<Directory key="1" title="Private"><Location path="/media/Movies" /><Location path="/mnt/a" /></Directory>',
+            '<Directory key="2" title="Private"><Location path="/mnt/secret" /></Directory>',
+            '<MetadataItem title="Private"><MediaItem><MediaPart file="/mnt/Private.mkv" /></MediaItem></MetadataItem>',
+            '<Track key="/library/metadata/9" title="Private"><Media><Part file="/srv/Private.flac" /></Media></Track>',
+            '<Photo title="Private"><Media><Part file="/srv/Private.jpg" /></Media></Photo>',
+        ],
+        ids=["common-mount", "no-path", "slash-key", "one-of-two", "other-library", "tree", "track", "photo"],
+    )
+    def test_anything_else_becomes_a_stub_and_the_library_name_goes(self, child):
+        body = _plex_xml(child, ' librarySectionTitle="Private Lib" title1="Private Lib" title2="Private Lib"')
+        scrubbed = _scrub("/library/sections/1/all", body)
+        assert "Private" not in scrubbed
+        assert "/srv/" not in scrubbed and "/mnt/" not in scrubbed
+        assert scrubbed.count('title="FAKE"') == 1
+
+    def test_an_item_is_judged_on_its_own(self):
+        kept = f'<Video title="Test Movie"><Part file="{STACK_FILE}" /></Video>'
+        scrubbed = _scrub("/", _plex_xml(kept + '<Video title="Private"><Part file="/mnt/p.mkv" /></Video>'))
+        assert kept in scrubbed
+        assert "Private" not in scrubbed
+
+    def test_an_empty_listing_keeps_no_library_name(self):
+        assert "Private" not in _scrub("/", _plex_xml("", ' librarySectionTitle="Private Lib"'))
+
+    def test_scrubbing_twice_changes_nothing_more(self):
+        once = _scrub("/", _plex_xml('<Video title="Private" />', ' title1="Private"'))
+        assert _scrub("/", once) == once
+
+
+class TestJsonItemScrub:
+    """The same rule for JSON: listings, top-level lists, Plex containers and single answers."""
+
+    PRIVATE = {"Name": "Private", "Path": "/mnt/Private.mkv"}
+    STACK = {"Name": "Test Movie", "Path": STACK_FILE}
+
+    def test_a_listing_keeps_the_test_stacks_items_and_counts_them(self):
+        body = json.dumps({"Items": [self.STACK, self.PRIVATE], "TotalRecordCount": 2})
+        assert json.loads(_scrub("/Items", body)) == {"Items": [self.STACK], "TotalRecordCount": 1}
+
+    def test_a_top_level_list_is_filtered_item_by_item(self):
+        libraries = [
+            {"Name": "Movies", "Locations": ["/jf-media/Movies"]},
+            {"Name": "Private", "Locations": ["/jf-media/Movies", "/mnt/films"]},
+        ]
+        assert json.loads(_scrub("/Library/VirtualFolders", json.dumps(libraries))) == libraries[:1]
+
+    def test_a_plex_container_drops_the_item_and_the_library_name(self):
+        container = {"size": 2, "librarySectionTitle": "Private Lib", "Metadata": []}
+        container["Metadata"] = [{"title": "Private", "Media": [{"Part": [{"file": "/mnt/Private.mkv"}]}]}]
+        scrubbed = json.loads(_scrub("/library", json.dumps({"MediaContainer": container})))["MediaContainer"]
+        assert scrubbed == {"size": 0, "librarySectionTitle": "FAKE", "Metadata": []}
+
+    def test_a_single_item_outside_the_test_stack_is_replaced(self):
+        assert json.loads(_scrub("/Users/u/Items/5", json.dumps(self.PRIVATE))) == {"Name": "FAKE"}
+
+    @pytest.mark.parametrize("key", ["Name", "name", "Title", "title"])
+    def test_an_answer_with_no_path_loses_only_its_name(self, key):
+        body = json.dumps({"itemId": "7", key: "Private", "type": "Movie"})
+        assert json.loads(_scrub("/MediaPreviewBridge/ResolvePath", body)) == {
+            "itemId": "7",
+            key: "FAKE",
+            "type": "Movie",
+        }

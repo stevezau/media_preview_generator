@@ -18,7 +18,8 @@ interactions:
     uri: http://fake-server/MediaPreviewBridge/ResolvePath?path=%2Fmedia%2Fsynth-movies%2FSynth+Movie+%282023%29%2FSynth+Movie+%282023%29+-+720p.webm
   response:
     body:
-      string: '{"itemId":"716e924eee84072fafa25787742e4fef","name":"Synth Movie","type":"Movie"}'
+      string: '{"itemId": "716e924eee84072fafa25787742e4fef", "name": "FAKE", "type":
+        "Movie"}'
     headers:
       Content-Language:
       - en-US

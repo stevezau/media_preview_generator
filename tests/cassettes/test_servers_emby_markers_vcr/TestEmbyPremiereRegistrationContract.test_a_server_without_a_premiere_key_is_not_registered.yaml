@@ -18,7 +18,7 @@ interactions:
     uri: http://fake-server/Registrations/dvr
   response:
     body:
-      string: '{"Name":"dvr","IsTrial":false,"IsRegistered":false}'
+      string: '{"Name": "FAKE", "IsTrial": false, "IsRegistered": false}'
     headers:
       Access-Control-Allow-Headers:
       - Accept, Accept-Language, Authorization, Cache-Control, Content-Disposition,
