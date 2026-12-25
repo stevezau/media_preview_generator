@@ -231,7 +231,7 @@ class TestLogsPage:
         }""")
 
         authed_page.locator("#logCopyBtn").click()
-        expect(authed_page.locator(".toast")).to_contain_text("Select the text and copy it yourself.")
+        expect(authed_page.locator("#toastBody")).to_have_text("Use Download logs instead.")
         expect(authed_page.locator("#logCopyBtn")).to_have_attribute("title", "Copy visible logs to clipboard")
 
     def test_no_match_state_resets_filters_when_search_matches_nothing(self, authed_page: Page, app_url: str) -> None:

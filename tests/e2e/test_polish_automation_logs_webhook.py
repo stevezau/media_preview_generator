@@ -64,7 +64,8 @@ class TestWebhookActivityPolish:
         self, authed_page: Page, app_url: str
     ) -> None:
         self._open(authed_page, app_url)
-        options = authed_page.locator("#historyServer option")
+        # The first option is the menu's own "All servers", which filters nothing.
+        options = authed_page.locator("#historyServer option:not(:first-child)")
         expect(options.filter(has_text="Not recorded")).to_have_count(1)
         expect(options.filter(has_text="Sent to every server")).to_have_count(1)
         expect(options.filter(has_text="All servers")).to_have_count(0)

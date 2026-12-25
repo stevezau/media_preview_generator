@@ -863,7 +863,7 @@
         dirty = true;
         const id = newId('group-');
         draft.push({ id, name: loudness ? 'CPU loudness' : 'New worker group', enabled: true, availability: { mode: 'always', windows: [] },
-            members: [{ id: newId('m'), resource: 'cpu', device: null, count: 1, job_types: loudness ? ['loudness'] : allJobs() }] });
+            members: [{ id: newId('m'), resource: 'cpu', device: null, count: 1, job_types: loudness ? ['loudness'] : ALL_JOBS.slice() }] });
         edit(id);
     }
 
@@ -883,18 +883,18 @@
     // Member id → the CPU-only types a switch to a GPU took away, so a switch back to a CPU restores them.
     const cpuOnlyRemoved = new Map();
     // "Loudness and voice activity", to start a sentence.
-    const jobNouns = kinds => kinds.map(kind => CPU_ONLY_NOUNS[kind]).join(' and ').replace(/^./, c => c.toUpperCase());
+    const jobNouns = kinds => kinds.map(kind => JOBS[kind].noun).join(' and ').replace(/^./, c => c.toUpperCase());
 
     // The first unused device: this app's GPUs, its CPU, then each ready node's GPUs and CPU; null when all are used.
     function nextDevice(group) {
         const used = new Set(group.members.map(deviceKeyOf));
         const gpu = (snapshot.hardware || []).find(item => item.device && item.status !== 'failed' && !used.has(item.device));
-        if (gpu) return { resource: 'gpu', device: gpu.device, job_types: gpuJobs() };
-        if (!used.has('cpu')) return { resource: 'cpu', device: null, job_types: allJobs() };
+        if (gpu) return { resource: 'gpu', device: gpu.device, job_types: GPU_JOBS.slice() };
+        if (!used.has('cpu')) return { resource: 'cpu', device: null, job_types: ALL_JOBS.slice() };
         for (const node of nodesList().filter(item => item.state === 'ready' && runsWorkers(item))) {
             const nodeGpu = (node.devices || []).find(item => item.status !== 'failed' && !used.has(`node:${node.id}:gpu:${item.device}`));
-            if (nodeGpu) return { resource: 'gpu', device: nodeGpu.device, node: node.id, job_types: gpuJobs() };
-            if (!used.has(`node:${node.id}:cpu`)) return { resource: 'cpu', device: null, node: node.id, job_types: allJobs() };
+            if (nodeGpu) return { resource: 'gpu', device: nodeGpu.device, node: node.id, job_types: GPU_JOBS.slice() };
+            if (!used.has(`node:${node.id}:cpu`)) return { resource: 'cpu', device: null, node: node.id, job_types: ALL_JOBS.slice() };
         }
         return null;
     }
@@ -961,7 +961,7 @@
         if (!Number.isInteger(member.count) || member.count < 1 || member.count > memberLimit(member)) issues.push(['err', `${name}: enter 1 to ${memberLimit(member)} workers. Remove the device to use zero.`]);
         if (!member.job_types.length) issues.push(['err', `${name}: choose at least one job type.`]);
         if (group.members.findIndex(other => deviceKeyOf(other) === deviceKeyOf(member)) !== group.members.indexOf(member)) issues.push(['err', `${name} is already in this group.`]);
-        if (member.resource === 'gpu') CPU_ONLY.filter(kind => member.job_types.includes(kind)).forEach(kind => issues.push(['err', `${name}: ${CPU_ONLY_NOUNS[kind]} runs on CPU only.`]));
+        if (member.resource === 'gpu') CPU_ONLY.filter(kind => member.job_types.includes(kind)).forEach(kind => issues.push(['err', `${name}: ${JOBS[kind].noun} runs on CPU only.`]));
         if (deviceMissing(member)) issues.push(['warn', `Not detected. Its jobs wait${othersKeepWorking(group, member)}.`]);
         const issue = nodeIssue(member);
         if (issue) issues.push(['warn', `${nodeName(member)}: ${issue} · 0 workers now. Its jobs wait for the node${othersKeepWorking(group, member)}.`]);
@@ -1144,7 +1144,7 @@
         container.querySelectorAll('[data-member] .jchip[data-kind]').forEach(chip => chip.onclick = () => {
             const member = memberOf(chip);
             const on = !member.job_types.includes(chip.dataset.kind);
-            member.job_types = allJobs().filter(kind => kind === chip.dataset.kind ? on : member.job_types.includes(kind));
+            member.job_types = ALL_JOBS.filter(kind => kind === chip.dataset.kind ? on : member.job_types.includes(kind));
             chip.setAttribute('aria-pressed', String(on));
             memberNotes.delete(member.id);
             changed(); refreshMembers(container, group);

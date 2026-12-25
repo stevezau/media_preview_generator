@@ -19,6 +19,7 @@ from playwright.sync_api import Page, Route, expect
 
 from ._helpers import (
     CONFIRMED_AT,
+    MORE,
     PLEX_DB,
     _mock_server_page,
     _open_tab,
@@ -928,7 +929,7 @@ class TestEmbyTab:
         tooltip = _tooltip(can_show.locator(".info-icon"))
         assert tooltip == (
             "Emby before 4.11.0.14 has no credits end: Skip Credits skips to the end of the file, past any scene after "
-            "the credits."
+            f"the credits. {MORE}"
         )
         assert "the newest plugin sends the credits end" in can_show.locator(".info-icon").get_attribute(
             "data-explain-html"

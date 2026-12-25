@@ -137,9 +137,7 @@ class TestPathMappingRows:
         saved = capture_settings_save(wizard_page)
         drive_wizard_to(wizard_page, app_url_wizard, 3)
         rows = wizard_page.locator("#setupPathMappingsContainer .pm-row")
-        advanced = wizard_page.locator("#setupAdvancedDetails")
-        if advanced.get_attribute("open") is None:
-            advanced.locator("summary").first.click()
+        # A saved mapping opens Advanced by itself. Clicking the summary before it loads would close it again.
         expect(rows.first.get_by_label("Path on the server")).to_have_value("/a")
 
         rows.first.get_by_role("button", name="Remove mapping").click()
