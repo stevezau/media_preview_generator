@@ -448,13 +448,16 @@
         unreadable: "the node can't read it",
     };
 
+    // A mapping row's app folder as protocol.py app_folder reads it: no trailing separators, "/" stays "/".
+    function appFolder(prefix) {
+        const raw = String(prefix || '');
+        return raw.replace(/[/\\]+$/, '') || (raw ? '/' : '');
+    }
+
     function isUnder(path, prefix) {
         const p = String(path || '');
-        const raw = String(prefix || '');
-        // Trimming the trailing slash would leave nothing of a "/" row, which covers every path.
-        if (/^\/+$/.test(raw)) return p.startsWith('/');
-        const pre = raw.replace(/\/+$/, '');
-        return !!pre && (p === pre || p.startsWith(`${pre}/`));
+        const folder = appFolder(prefix);
+        return !!folder && (p === folder || p.startsWith(folder === '/' ? '/' : `${folder}/`));
     }
 
     // One editor for Add node step 2 and the node dialog's Media tab.
@@ -589,7 +592,7 @@
             let best = null;
             let bestLen = -1;
             $$('.nd-map-row', rows).forEach((row) => {
-                const prefix = $('.nd-app', row).value.trim();
+                const prefix = appFolder($('.nd-app', row).value.trim());
                 if (isUnder(appRoot, prefix) && prefix.length > bestLen) {
                     best = row;
                     bestLen = prefix.length;

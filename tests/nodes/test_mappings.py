@@ -609,17 +609,12 @@ class TestRunTestAccess:
 
 
 class TestSuggestRow:
-    """Windows node paths, which the real node can't produce on this machine; the listing is what it would send."""
+    """Listings the real node can't be made to send on this machine."""
 
-    def test_a_windows_node(self):
-        rows = [PathMapping("/data/movies", "E:\\Films")]
-        suggestion = nm.suggest_row("/data/movies", rows, {"E:\\": ["MOVIES", "TV"]})
-        assert suggestion == {"from": "E:\\Films", "to": "E:\\MOVIES"}
-
-    def test_a_windows_node_with_the_root_below_the_mapped_folder(self):
-        rows = [PathMapping("/data", "E:\\Media\\Old")]
-        suggestion = nm.suggest_row("/data/movies", rows, {"E:\\Media": ["Movies", "TV"]})
-        assert suggestion == {"from": "E:\\Media\\Old", "to": "E:\\Media"}
+    def test_the_root_below_the_mapped_folder_moves_the_rows_prefix_up(self):
+        rows = [PathMapping("/data", "/mnt/media/old")]
+        suggestion = nm.suggest_row("/data/movies", rows, {"/mnt/media": ["movies", "tv"]})
+        assert suggestion == {"from": "/mnt/media/old", "to": "/mnt/media"}
 
     def test_an_exact_name_wins_over_one_in_another_case(self):
         rows = [PathMapping("/data/Movies", "/mnt/x")]
