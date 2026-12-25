@@ -10,7 +10,7 @@ expressions") shipped a real off-by-one bug to users for an unknown
 duration: APScheduler uses ISO weekday numbers (0=Mon..6=Sun) but the
 UI checkboxes used Unix cron numbering (0=Sun..6=Sat), so every weekly
 schedule fired one day late. Pure JS day arithmetic with no
-``test_static_app_js.py`` coverage was the hindsight-flagged gap.
+coverage was the hindsight-flagged gap.
 
 The functions involved are pure arithmetic on strings and numbers — no
 real DOM behaviour is required to exercise the bug shape — so we run
@@ -447,6 +447,36 @@ class TestDescribeScheduleCronFallback:
     def test_empty_value_returns_dash(self) -> None:
         out = _eval_js("describeSchedule('cron', '')")
         assert out["result"] == "-", out["result"]
+
+
+# ---------------------------------------------------------------------------
+# _formatRelativeToNow — how far off the next run is
+# ---------------------------------------------------------------------------
+
+
+class TestRelativeTimeAroundMidnight:
+    @pytest.mark.parametrize(
+        ("now", "run", "words"),
+        [
+            # Over 23.5 hours away, but still the same day: not "in 0 days".
+            ((14, 0, 10), (14, 23, 50), "in about 24 hours"),
+            # Another day, but minutes away: not "tomorrow".
+            ((14, 23, 50), (15, 0, 10), "in 20 minutes"),
+        ],
+        ids=["late-the-same-day", "just-past-midnight"],
+    )
+    def test_the_distance_decides_before_the_calendar_day(self, now, run, words):
+        call = (
+            "(() => { const Real = Date;"
+            f" const now = new Real(2026, 0, {now[0]}, {now[1]}, {now[2]}).getTime();"
+            f" const run = new Real(2026, 0, {run[0]}, {run[1]}, {run[2]});"
+            " Date = class extends Real {"
+            " constructor(...args) { super(...(args.length ? args : [now])); }"
+            " static now() { return now; } };"
+            " return _formatRelativeToNow(run); })()"
+        )
+
+        assert _eval_js(call)["result"] == words
 
 
 # ---------------------------------------------------------------------------
