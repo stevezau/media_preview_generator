@@ -28,6 +28,7 @@ from typing import Any
 from loguru import logger
 from PIL import Image
 
+from ...plex_versions import not_optimized_copy_sql
 from ..fs import PROC_MOUNTINFO
 from ..settings import load_server
 from .base import Capability, CapabilityReport, DatabaseBusyError, PublishError
@@ -446,7 +447,7 @@ class LocalChapters:
             "AND ms.stream_type_id IN (1, 2)) "
             "FROM media_parts mp JOIN media_items mi ON mi.id=mp.media_item_id "
             "WHERE mp.file=? AND mp.deleted_at IS NULL AND mi.deleted_at IS NULL "
-            "AND (mi.proxy_type IS NULL OR mi.proxy_type=0)",
+            "AND " + not_optimized_copy_sql(),
             (source_path,),
         ).fetchall()
         if item_id_hint is not None:
@@ -460,7 +461,7 @@ class LocalChapters:
         live_parts = conn.execute(
             "SELECT mi.id, mp.id FROM media_parts mp JOIN media_items mi ON mi.id=mp.media_item_id "
             "WHERE mi.metadata_item_id=? AND mp.deleted_at IS NULL AND mi.deleted_at IS NULL "
-            "AND (mi.proxy_type IS NULL OR mi.proxy_type=0)",
+            "AND " + not_optimized_copy_sql(),
             (row[0],),
         ).fetchall()
         if sum(1 for media_id, _ in live_parts if media_id == row[1]) != 1:

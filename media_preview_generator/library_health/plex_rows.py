@@ -11,6 +11,8 @@ import sqlite3
 from collections.abc import Iterator
 from typing import NamedTuple
 
+from ..plex_versions import not_optimized_copy_sql
+
 # What a Plex database node advertises when it can run these queries.
 LIBRARY_HEALTH_CAPABILITY = "library_health_v1"
 # What it advertises when they also count a Photo library's videos.
@@ -51,7 +53,7 @@ JOIN media_parts mp ON mp.media_item_id = mdi.id AND mp.deleted_at IS NULL
 LEFT JOIN metadata_items parent ON parent.id = mi.parent_id
 LEFT JOIN metadata_items grand ON grand.id = parent.parent_id
 WHERE mi.library_section_id IN ({{ids}}) AND {_VIDEO_ITEMS} AND mi.deleted_at IS NULL
-  AND COALESCE(mdi.proxy_type, 0) = 0
+  AND {not_optimized_copy_sql("mdi", "mp")}
 """
 AUDIO_COUNT_SQL = """
 SELECT ms.media_part_id, COUNT(*) FROM media_streams ms JOIN media_parts mp ON mp.id = ms.media_part_id
@@ -91,8 +93,10 @@ FROM (
     FROM taggings t JOIN tags ON tags.id = t.tag_id AND tags.tag_type = 9
     JOIN metadata_items mi ON mi.id = t.metadata_item_id
     WHERE mi.library_section_id IN ({{ids}}) AND {_VIDEO_ITEMS} AND mi.deleted_at IS NULL
-      AND (SELECT COUNT(*) FROM media_items mdi WHERE mdi.metadata_item_id = mi.id AND mdi.deleted_at IS NULL
-           AND COALESCE(mdi.proxy_type, 0) = 0) > 1
+      AND (SELECT COUNT(DISTINCT mdi.id) FROM media_items mdi
+           JOIN media_parts mp ON mp.media_item_id = mdi.id AND mp.deleted_at IS NULL
+           WHERE mdi.metadata_item_id = mi.id AND mdi.deleted_at IS NULL
+           AND {not_optimized_copy_sql("mdi", "mp")}) > 1
     ORDER BY t.metadata_item_id, t."index", t.id
 )
 GROUP BY metadata_item_id

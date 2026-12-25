@@ -40,8 +40,7 @@ def _rows(path, hide: str | None) -> dict:
     conn = sqlite3.connect(path)
     try:
         if hide is not None:
-            with conn:
-                conn.execute(hide)
+            conn.executescript(hide)
         return read_rows(conn, [1], want_markers=False, want_chapters=True)
     finally:
         conn.close()
@@ -70,7 +69,8 @@ def test_a_trashed_title_is_not_counted(tmp_path):
     "hide",
     [
         "UPDATE media_items SET deleted_at = 1 WHERE id = 2",
-        "UPDATE media_items SET proxy_type = 42 WHERE id = 2",
+        "UPDATE media_items SET proxy_type = 42 WHERE id = 2; "
+        "UPDATE media_parts SET file = '/movies/Plex Versions/Optimized for TV/a.mp4' WHERE id = 2",
     ],
     ids=["trashed", "optimised"],
 )
@@ -79,6 +79,13 @@ def test_a_hidden_version_is_not_counted_and_leaves_a_single_version_title(tmp_p
 
     assert _part_ids(rows) == [1]
     assert rows["chapter_versions"] == []
+
+
+def test_a_version_marked_a_proxy_outside_a_plex_versions_folder_is_still_counted(tmp_path):
+    rows = _rows(tmp_path / "plex.db", "UPDATE media_items SET proxy_type = 42 WHERE id = 2")
+
+    assert _part_ids(rows) == [1, 2]
+    assert [row[0] for row in rows["chapter_versions"]] == [1]
 
 
 def test_a_trashed_versions_duration_is_ignored(tmp_path):

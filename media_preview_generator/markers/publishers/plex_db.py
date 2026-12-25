@@ -36,6 +36,7 @@ from loguru import logger
 
 from ...media_length import is_cut_short
 from ...nodes.protocol import relayed_text
+from ...plex_versions import is_optimized_copy
 from ...rating_key import bare_rating_key
 from ...utils import log_swallowed
 from ..decide import FileLimits, fit_markers_to_end, unusable_server_marker
@@ -1147,15 +1148,9 @@ def same_extra_data(a: str | None, b: str | None) -> bool:
     return {k: v for k, v in da.items() if k != "url"} == {k: v for k, v in db.items() if k != "url"}
 
 
-def _is_optimized_copy(part: Part) -> bool:
-    # Plex's "Optimize" transcodes carry media_items.proxy_type and live under a "Plex Versions" folder. Both must hold:
-    # an unknown proxy_type on an ordinary file still takes part in the version agreement.
-    return bool(part.proxy_type) and "Plex Versions" in part.file.replace("\\", "/").split("/")
-
-
 def _version_files(parts: list[Part]) -> tuple[str, ...]:
     """The item's versions as sorted part files, without Plex's optimized copies (they take no part in agreement)."""
-    return tuple(sorted(p.file for p in parts if not _is_optimized_copy(p)))
+    return tuple(sorted(p.file for p in parts if not is_optimized_copy(p.proxy_type, p.file)))
 
 
 def _same_files(a: list[Part], b: list[Part]) -> bool:
@@ -2667,7 +2662,7 @@ class PlexMarkerPublisher(MarkerPublisher):
             raise PublishError("Plex item uses stacked multi-part files; markers for those are not supported")
         # Plex's optimized copies are transcodes we never decide: they share the item's markers but take no part in
         # choosing them.
-        versions = [p for p in parts if not _is_optimized_copy(p)]
+        versions = [p for p in parts if not is_optimized_copy(p.proxy_type, p.file)]
         mine = [p for p in versions if canonical_path in self._local_candidates(p.file)]
         if not mine:
             # The markers were decided for a file this item doesn't hold: never write them onto another file.
