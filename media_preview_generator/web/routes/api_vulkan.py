@@ -66,12 +66,9 @@ def gpus_with_vulkan(gpus: list[dict]) -> list[dict]:
             exc,
         )
         checks = [None] * len(gpus)
-    from ...gpu.ffmpeg_capabilities import dv5_uses_cuda
+    from ...gpu.vulkan_check import shown_check
 
-    return [
-        {**gpu, "vulkan": {**check.to_dict(), "dv5_uses_cuda": dv5_uses_cuda(gpu.get("type"))} if check else None}
-        for gpu, check in zip(gpus, checks, strict=True)
-    ]
+    return [{**gpu, "vulkan": shown_check(gpu, check)} for gpu, check in zip(gpus, checks, strict=True)]
 
 
 def _in_icd_regression_range(driver_version: str) -> bool:

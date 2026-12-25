@@ -22,7 +22,7 @@ from typing import Any
 from loguru import logger
 
 from ...gpu import vulkan_check
-from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError, dv5_uses_cuda
+from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError
 from ...gpu.vulkan_check import clear_vulkan_check_cache, diagnose_nvidia_environment, log_vulkan_warnings
 from . import nodelog
 from .tasks import probe_temp_folder
@@ -60,17 +60,14 @@ def _gpu_entry(raw: object) -> dict[str, Any]:
 
 
 def _vulkan_checks(gpus: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
-    """Each GPU's Vulkan check (``VulkanCheck.to_dict()``, plus ``dv5_uses_cuda`` from this node's FFmpeg) from this
-    node's own probe, None where unknown.
+    """Each GPU's Vulkan check (``vulkan_check.shown_check``) from this node's own probe and FFmpeg, None where
+    unknown.
 
     Never raises: the check is a detail on the GPU list, which must still answer.
     """
     try:
         checks = vulkan_check.get_vulkan_checks(gpus, diagnose_nvidia_environment)
-        return [
-            {**check.to_dict(), "dv5_uses_cuda": dv5_uses_cuda(gpu.get("type"))} if check else None
-            for gpu, check in zip(gpus, checks, strict=True)
-        ]
+        return [vulkan_check.shown_check(gpu, check) for gpu, check in zip(gpus, checks, strict=True)]
     except Exception as exc:  # noqa: BLE001 - see docstring
         logger.debug("Couldn't check why Vulkan is unavailable on this node: {}", exc)
         return [None] * len(gpus)

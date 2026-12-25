@@ -272,6 +272,16 @@ class TestOtherCauses:
         data = _only(vc.check_gpus([INTEL], SOFTWARE)).to_dict()
         assert set(data) == {"ok", "cause", "title", "why", "fix"}
 
+    @pytest.mark.parametrize("uses_cuda", [True, False])
+    def test_the_pages_also_get_which_way_profile_5_is_tone_mapped(self, monkeypatch, uses_cuda):
+        from media_preview_generator.gpu import ffmpeg_capabilities
+
+        monkeypatch.setattr(ffmpeg_capabilities, "dv5_uses_cuda", lambda gpu_type: uses_cuda)
+        check = vc.VulkanCheck(False, "x", "Title", "Why.", "Fix.")
+
+        assert vc.shown_check(NVIDIA, check) == {**check.to_dict(), "dv5_uses_cuda": uses_cuda}
+        assert vc.shown_check(NVIDIA, None) is None
+
 
 class TestHardwareProbe:
     @pytest.mark.parametrize(
