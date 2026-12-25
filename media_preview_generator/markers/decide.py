@@ -94,8 +94,13 @@ INTRO_START_BACKED_MS = 5_000
 # How much further from another source's start an intro may end up when its times are read at the other speed
 # (:func:`_on_file_clock`): an early intro's start hardly moves, and may be a second or two off for other reasons.
 SCALED_START_SLACK_MS = 2_000
-# Season audio and an online listing with the same titles at another time are this close in length.
+# Season audio and an online listing with the same titles at another time are this close in length, where a shift is
+# worked out from the two (:func:`listing_shift_ms`). Tighter than the end tolerance rule 14 only drops an answer on: a
+# shift is the middle of the start's and the end's, so a 5 s length difference leaves it 2.5 s uncertain, more than two
+# episodes' shifts may differ by (``audio.season.SAME_SHIFT_MS``).
 SAME_TITLES_LENGTH_MS = 3_000
+# How near a moved listing's start and end have to be to what season audio hears here (:func:`_moved_listings`).
+MOVED_LISTING_HEARD_WITHIN_MS = 3_000
 # How far apart two answers for credits or a preview may start and still agree (rule 4): what counted as right when
 # credit text was measured on 80 files (its version 3: 66 right, 1 early, 5 late).
 CREDITS_START_TOLERANCE_MS = 10_000
@@ -1972,17 +1977,14 @@ def _without_another_releases_intro(sane: list[Candidate], ctx: DecisionContext)
         return sane
     d = ctx.duration_ms
 
-    def length(c: Candidate) -> int:
-        return resolve_end_ms(c, d) - c.start_ms
-
     def on_another_clock(c: Candidate) -> bool:
         if c.type not in _START_SEGMENTS or not timed_on_any_release(c):
             return False
         if any(_group(o) != _group(c) and _agree(c, o, d) for o in sane):
             return False
         return any(
-            (a.shows_name or min(length(c), length(a)) >= OTHER_RELEASE_MIN_LENGTH_MS)
-            and abs(length(c) - length(a)) <= INTRO_END_TOLERANCE_MS
+            (a.shows_name or min(_length_ms(c, d), _length_ms(a, d)) >= OTHER_RELEASE_MIN_LENGTH_MS)
+            and _same_titles(c, a, d, within_ms=INTRO_END_TOLERANCE_MS)
             and abs(c.start_ms - a.start_ms) > OTHER_RELEASE_MIN_SHIFT_MS
             for a in audio
         )
@@ -2659,12 +2661,22 @@ def _usable_lock(mtype: MarkerType, lock: object) -> bool:
     )
 
 
+def _length_ms(candidate: Candidate, duration_ms: int) -> int:
+    return resolve_end_ms(candidate, duration_ms) - candidate.start_ms
+
+
+def _same_titles(a: Candidate, b: Candidate, duration_ms: int, *, within_ms: int) -> bool:
+    """Whether two answers, wherever they lie, can be the same titles: their lengths are within ``within_ms``."""
+    return abs(_length_ms(a, duration_ms) - _length_ms(b, duration_ms)) <= within_ms
+
+
 def listing_shift_ms(listed: Candidate, audio: Candidate, duration_ms: int) -> int | None:
     """How much later season audio hears the titles than an online listing of the same length has them (negative:
     earlier). None when the two aren't the same length: then they don't have the same titles."""
     start = audio.start_ms - listed.start_ms
     end = resolve_end_ms(audio, duration_ms) - resolve_end_ms(listed, duration_ms)
-    return None if abs(end - start) > SAME_TITLES_LENGTH_MS else round((start + end) / 2)
+    same = _same_titles(listed, audio, duration_ms, within_ms=SAME_TITLES_LENGTH_MS)
+    return round((start + end) / 2) if same else None
 
 
 def _decided_unlocked(decision: TypeDecision) -> bool:
@@ -2693,8 +2705,8 @@ def _moved_listings(candidates: list[Candidate], ctx: DecisionContext) -> list[C
         shift = ctx.listing_shifts_ms.get(c.source, 0)
         shifted = replace(c, start_ms=c.start_ms + shift, end_ms=resolve_end_ms(c, d) + shift)
         heard = any(
-            abs(a.start_ms - shifted.start_ms) <= SAME_TITLES_LENGTH_MS
-            and abs(resolve_end_ms(a, d) - resolve_end_ms(shifted, d)) <= SAME_TITLES_LENGTH_MS
+            abs(a.start_ms - shifted.start_ms) <= MOVED_LISTING_HEARD_WITHIN_MS
+            and abs(resolve_end_ms(a, d) - resolve_end_ms(shifted, d)) <= MOVED_LISTING_HEARD_WITHIN_MS
             for a in audio
         )
         return shifted if shift and heard else c
