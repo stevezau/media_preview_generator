@@ -792,7 +792,8 @@ processes only the imported files, after a delay that gives your media server ti
 
 Webhooks authenticate with your access token by default. You can set a separate **webhook secret** instead:
 
-1. On **Automation → Triggers**, click **Generate** next to **Webhook secret**. It saves automatically.
+1. On **Automation → Triggers**, click **Generate** next to **Webhook secret**, which saves it. To choose your own, type
+   it and click **Save secret**. When a secret is already set, the app asks before replacing it.
 2. Use the secret wherever these steps say token.
 
 In Radarr and Sonarr, leave **Username** empty and put the token or webhook secret in **Password**, which works in all
