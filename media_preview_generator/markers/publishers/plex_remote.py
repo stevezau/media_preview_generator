@@ -17,10 +17,11 @@ import codecs
 import json
 import re
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import requests
 from loguru import logger
@@ -55,6 +56,9 @@ from .plex_db import (
     WriteResult,
     report_of_failure,
 )
+
+if TYPE_CHECKING:
+    from ..settings import ServerMarkersSettings
 
 # The wire contract. Bumped only when a request or answer changes shape; an agent says which protocols it implements
 # and refuses the others, so a skew in either direction is a refusal with both versions named, never a wrong write.
@@ -599,36 +603,35 @@ def _relayed_detail(value: Any) -> Any:
     return value
 
 
-# Refusal kinds an answer names, per exception type; anything else is a plain ``PublishError``. An app older than a kind
-# reads it as "publish": the same message and state, only not retried as busy.
-_ERROR_KINDS: dict[type[PublishError], str] = {ItemNotFoundError: "item_not_found", DatabaseBusyError: "busy"}
+def _error_kinds() -> tuple[tuple[type[PublishError], str, dict[str, Callable[[Any], Any]]], ...]:
+    """The refusals that cross the wire as themselves: the type, the name an answer gives it, and the attributes that
+    travel with it (each with the reader that raises ValueError on a value the type can't take).
+
+    Any other refusal travels as "publish" and comes back a plain ``PublishError``, which is also how an app older than
+    a kind reads it: the same message and state, only not retried as busy. Built on each call because the loudness and
+    chapter modules import from this package.
+    """
+    from ...loudness.plex_db import NotAnalysedError, SourceChangedError
+    from .plex_chapters import ChapterCode, ChapterError
+
+    return (
+        # Loudness retries a changed source later, and skips an item Plex lists as an extra, instead of failing them.
+        (SourceChangedError, "source_changed", {}),
+        (NotAnalysedError, "not_analysed", {"plex_type": _as_int}),
+        (ChapterError, "chapter", {"code": ChapterCode.from_wire}),
+        (ItemNotFoundError, "item_not_found", {}),
+        (DatabaseBusyError, "busy", {}),
+    )
 
 
 def error_to_json(exc: PublishError) -> dict:
     """Serialise a refusal so the app can raise the very same exception."""
-    from ...loudness.plex_db import NotAnalysedError, SourceChangedError
-    from .plex_chapters import ChapterError
-
-    if isinstance(exc, SourceChangedError):
-        # Loudness retries a changed source later instead of failing it, so the type has to survive the trip.
-        return {"kind": "source_changed", "message": str(exc), "state": exc.state.value if exc.state else None}
-    if isinstance(exc, NotAnalysedError):
-        # Loudness skips an item Plex lists as an extra instead of failing it: its type has to survive the trip too.
-        return {
-            "kind": "not_analysed",
-            "plex_type": exc.plex_type,
-            "message": str(exc),
-            "state": exc.state.value if exc.state else None,
-        }
-    if isinstance(exc, ChapterError):
-        return {
-            "kind": "chapter",
-            "code": exc.code,
-            "message": str(exc),
-            "state": exc.state.value if exc.state else None,
-        }
+    kind, fields = next(
+        ((name, fields) for cls, name, fields in _error_kinds() if isinstance(exc, cls)), ("publish", {})
+    )
     answer: dict[str, Any] = {
-        "kind": next((name for cls, name in _ERROR_KINDS.items() if isinstance(exc, cls)), "publish"),
+        "kind": kind,
+        **{field: getattr(exc, field) for field in fields},
         "message": str(exc),
         "state": exc.state.value if exc.state else None,
     }
@@ -638,13 +641,13 @@ def error_to_json(exc: PublishError) -> dict:
 
 
 def error_from_json(raw: Any) -> PublishError:
-    """Rebuild the refusal the agent raised, so a remote failure reads exactly like a local one.
+    """Rebuild the refusal the node raised, so a remote failure reads exactly like a local one.
 
     Args:
         raw: The ``error`` object of a refused answer.
 
     Returns:
-        The same exception type, message and capability state the agent's ``LocalPlexDb`` raised.
+        The same exception type, message and capability state the node's ``LocalPlexDb`` raised.
     """
     if not isinstance(raw, dict):
         return PublishError("The Plex database node refused this write without saying why")
@@ -656,23 +659,17 @@ def error_from_json(raw: Any) -> PublishError:
             state = Capability(str(with_state))
         except ValueError:
             state = None
-    if raw.get("kind") == "chapter":
-        from .plex_chapters import ChapterCode, ChapterError
-
-        return ChapterError(message, code=ChapterCode.from_wire(raw.get("code")), state=state)
-    if raw.get("kind") == "source_changed":
-        from ...loudness.plex_db import SourceChangedError
-
-        return SourceChangedError(message, state=state)
-    plex_type = raw.get("plex_type")
-    if raw.get("kind") == "not_analysed" and type(plex_type) is int:
-        from ...loudness.plex_db import NotAnalysedError
-
-        return NotAnalysedError(message, plex_type=plex_type, state=state)
     if raw.get("kind") == "busy" and raw.get("node_full") is True:
         return NodeFullError(message, state=state)
-    kind = next((cls for cls, name in _ERROR_KINDS.items() if raw.get("kind") == name), PublishError)
-    return kind(message, state=state)
+    for cls, name, fields in _error_kinds():
+        if raw.get("kind") != name:
+            continue
+        try:
+            extra = {field: read(raw.get(field)) for field, read in fields.items()}
+        except ValueError:
+            break
+        return cls(message, state=state, **extra)
+    return PublishError(message, state=state)
 
 
 def _time_left(body: dict) -> float:
@@ -868,15 +865,15 @@ REPOINTED_REFUSAL = NodeRefusal(
 )
 
 
-def node_in_use(settings: Any) -> str | None:
+def node_in_use(settings: ServerMarkersSettings) -> str | None:
     """The id of the Plex database node these settings send the server's database work to, or None for none.
 
     Args:
         settings: That server's ``ServerMarkersSettings``.
     """
-    if not getattr(settings, "agent_enabled", False):
+    if not settings.agent_enabled:
         return None
-    return str(getattr(settings, "agent_node_id", None) or "") or None
+    return settings.agent_node_id or None
 
 
 def saved_server_node_id(server_id: str) -> str | None:
@@ -890,11 +887,13 @@ def saved_server_node_id(server_id: str) -> str | None:
 
     for entry in get_settings_manager().get("media_servers") or []:
         if isinstance(entry, dict) and str(entry.get("id") or "") == server_id:
-            return node_in_use(load_server(entry.get("markers"), str(entry.get("type") or "")))
+            return node_in_use(load_server(entry.get("markers"), str(entry.get("type") or "").strip().lower()))
     return None
 
 
-def node_refusal(settings: Any, live_node_id: Callable[[], str | None] | None = None) -> NodeRefusal | None:
+def node_refusal(
+    settings: ServerMarkersSettings, live_node_id: Callable[[], str | None] | None = None
+) -> NodeRefusal | None:
     """Why the server's Plex database node mustn't be used now, or None when it may.
 
     A node turned off on the Nodes page gets nothing, and neither does one that reports a new id this app can't tie
@@ -914,11 +913,11 @@ def node_refusal(settings: Any, live_node_id: Callable[[], str | None] | None = 
     """
     if live_node_id is not None and live_node_id() != node_in_use(settings):
         return REPOINTED_REFUSAL
-    if not getattr(settings, "agent_url", ""):
+    if not settings.agent_url:
         return NO_NODE_REFUSAL
-    name = getattr(settings, "agent_node_name", "")
-    enabled = getattr(settings, "agent_node_enabled", True)
-    node_id = getattr(settings, "agent_node_id", None)
+    name = settings.agent_node_name
+    enabled = settings.agent_node_enabled
+    node_id = settings.agent_node_id
     if node_id:
         from ...nodes.settings import node_record
 
@@ -945,7 +944,7 @@ def node_refusal(settings: Any, live_node_id: Callable[[], str | None] | None = 
     return None
 
 
-def saved_node_uid(settings: Any) -> str:
+def saved_node_uid(settings: ServerMarkersSettings) -> str:
     """The id this app saved for the server's Plex database node, read now ("" before first contact, or for an old
     Plex helper, which has none). The node is the one ``settings`` name; ``node_refusal`` stops a job whose server was
     re-pointed since.
@@ -953,7 +952,7 @@ def saved_node_uid(settings: Any) -> str:
     Args:
         settings: That server's ``ServerMarkersSettings``.
     """
-    node_id = getattr(settings, "agent_node_id", None)
+    node_id = settings.agent_node_id
     if not node_id:
         return ""
     from ...nodes.settings import node_record
@@ -962,7 +961,7 @@ def saved_node_uid(settings: Any) -> str:
     return str((record or {}).get("node_uid") or "")
 
 
-def saved_node_address(settings: Any) -> tuple[str, str]:
+def saved_node_address(settings: ServerMarkersSettings) -> tuple[str, str]:
     """The address and key saved for the server's Plex database node, read now. The node is the one ``settings`` name;
     ``node_refusal`` stops a job whose server was re-pointed since.
 
@@ -972,26 +971,46 @@ def saved_node_address(settings: Any) -> tuple[str, str]:
     Returns:
         ``(url, key)`` from the node's record; the settings' own copy for a server with no node id.
     """
-    node_id = getattr(settings, "agent_node_id", None)
+    node_id = settings.agent_node_id
     if not node_id:
-        return str(getattr(settings, "agent_url", "") or ""), str(getattr(settings, "agent_token", "") or "")
+        return settings.agent_url, settings.agent_token
     from ...nodes.settings import node_address
 
     url, key, _name = node_address(str(node_id))
     return url, key
 
 
-def report_wrong_node(settings: Any) -> None:
+def report_wrong_node(settings: ServerMarkersSettings) -> None:
     """Hold the server's Plex database node's work until a check hears which machine answers at its address now.
 
     Args:
         settings: That server's ``ServerMarkersSettings``.
     """
-    node_id = getattr(settings, "agent_node_id", None)
+    node_id = settings.agent_node_id
     if node_id:
         from ...nodes.registry import get_registry
 
         get_registry().report_unavailable(str(node_id))
+
+
+class _SessionPerThread:
+    """A ``requests.Session`` for each thread that calls, as ``nodes.client.NodeClient`` keeps them: a loudness or voice
+    activity job calls one client from many threads, and ``requests`` doesn't promise a ``Session`` is safe to share."""
+
+    def __init__(self) -> None:
+        self._local = threading.local()
+
+    def _own(self) -> requests.Session:
+        session = getattr(self._local, "session", None)
+        if session is None:
+            session = self._local.session = new_session()
+        return session
+
+    def get(self, url: str, **kwargs: Any) -> requests.Response:
+        return self._own().get(url, **kwargs)
+
+    def post(self, url: str, **kwargs: Any) -> requests.Response:
+        return self._own().post(url, **kwargs)
 
 
 def _parsed(pieces: Iterator[bytes], limit: int, *, rows: bool) -> Any:
@@ -1034,7 +1053,7 @@ class AgentClient:
             url: The agent's base address, e.g. ``http://plex-host.lan:9494``.
             token: The key both sides share. Never logged, never in an error message.
             name: The node's name on the Nodes page, which messages call it by ("" names it by its address).
-            session: A ``requests.Session`` to use (tests pass their own).
+            session: A ``requests.Session`` every thread uses (tests pass their own). None: one per thread.
             refusal: Asked before every request why nothing may be sent to this node now (``node_refusal``); a
                 refusal fails that request.
             node_uid: Asked before every request for the id this app saved for the node (``saved_node_uid``; ""
@@ -1047,7 +1066,7 @@ class AgentClient:
         """
         self._set_address(url, token)
         self.name = str(name or "").strip()
-        self._session = session or new_session()
+        self._session = session or _SessionPerThread()
         self._refusal_check = refusal
         self._node_uid = node_uid
         self._wrong_node = wrong_node
@@ -1060,8 +1079,17 @@ class AgentClient:
         self.capabilities: list[str] = []
 
     def _set_address(self, url: str, token: str) -> None:
-        self.url = str(url or "").strip().rstrip("/")
-        self._token = str(token or "")
+        # One assignment: a thread sending meanwhile gets the old pair or the new one, never one address's key.
+        self._target = (str(url or "").strip().rstrip("/"), str(token or ""))
+
+    @property
+    def url(self) -> str:
+        """The node's base address."""
+        return self._target[0]
+
+    @property
+    def _token(self) -> str:
+        return self._target[1]
 
     def describe(self, *, address: bool = False) -> str:
         """The node in a message the user reads, after "The Plex database node": its name, with its address too when
@@ -1150,15 +1178,16 @@ class AgentClient:
             # Read after the id: an edit of the address clears the id, so the other order could send a request with
             # no id to the old address.
             self._set_address(*self._address())
+        url, token = self._target
         sent = AGENT_PROTOCOL_NODE_UID if uid else AGENT_PROTOCOL
-        headers = {"Authorization": f"Bearer {self._token}", PROTOCOL_HEADER: str(sent), "Accept-Encoding": "identity"}
+        headers = {"Authorization": f"Bearer {token}", PROTOCOL_HEADER: str(sent), "Accept-Encoding": "identity"}
         if uid:
             headers[NODE_UID_HEADER] = uid
         timeout = max(1.0, timeout)
         sent_at = time.monotonic()
         try:
             response = method(
-                f"{self.url}{path}",
+                f"{url}{path}",
                 headers=headers,
                 timeout=(CONNECT_TIMEOUT_S, timeout),
                 # A redirect would carry the key and the request to wherever the node pointed.
@@ -1248,7 +1277,8 @@ class AgentClient:
     ) -> None:
         """Make sure the helper advertises an optional capability before sending its requests.
 
-        Every answer refreshes ``capabilities``, so this asks ``/v1/ping`` only when the last answer didn't list it.
+        Every answer of the node's refreshes ``capabilities``, so this asks ``/v1/ping`` only when the last one didn't
+        list it.
 
         Args:
             capability: The capability name, e.g. ``loudness_v1``.
@@ -1327,8 +1357,12 @@ class AgentClient:
         advertised_agent = payload.get("agent")
         agent = advertised_agent if isinstance(advertised_agent, dict) else {}
         advertised = agent.get("capabilities")
-        self.capabilities = advertised if isinstance(advertised, list) else []
-        self.version = relayed_text(str(agent.get("version") or ""), AGENT_FIELD_MAX)
+        version = relayed_text(str(agent.get("version") or ""), AGENT_FIELD_MAX)
+        # The node puts its block on every answer it builds, refusals included. An answer without one (a proxy's 502,
+        # an unhandled 500) says nothing about the node, and other threads of the job read what it last did say.
+        if isinstance(advertised_agent, dict):
+            self.capabilities = advertised if isinstance(advertised, list) else []
+            self.version = version
         advertised_protocols = agent.get("protocols")
         protocols = advertised_protocols if isinstance(advertised_protocols, list) else []
         if status_code == 401:
@@ -1352,15 +1386,15 @@ class AgentClient:
                 state=Capability.AGENT_UNAVAILABLE,
             )
         speaks_ours = sent in protocols if protocols else True
-        if not speaks_ours or (self.version and agent_too_old(self.version)):
+        if not speaks_ours or (version and agent_too_old(version)):
             self.state = AGENT_INCOMPATIBLE
-            named = self.version or "unknown"
+            named = version or "unknown"
             spoken = relayed_text(", ".join(str(p) for p in protocols), AGENT_FIELD_MAX) or "another protocol"
             # Which side has to move. An agent this app knows to be too old is updated, and so is one that speaks
             # only older protocols than the one sent (from before the node id check); anything else that doesn't
             # speak it has moved past us, and telling the user to update it again would send them in a circle --
             # including an agent that reports no version at all.
-            if agent_too_old(self.version):
+            if agent_too_old(version):
                 advice = f"this app needs {MIN_AGENT_VERSION} or newer. Update the node."
             elif protocols and all(type(p) is int and p < sent for p in protocols):
                 advice = f"it speaks protocol {spoken} and this app needs {sent}. Update the node."
@@ -1501,13 +1535,7 @@ class RemotePlexDb(PlexDatabase):
         except PublishError as exc:
             return self._failed_check(exc)
         except ValueError as exc:
-            logger.debug("Plex marker agent {}: unreadable answer: {}", self._client.describe(), exc)
-            return self._with_agent(
-                CapabilityReport(
-                    Capability.AGENT_UNAVAILABLE,
-                    f"The Plex database node {self._client.describe()} sent an answer this app can't read.",
-                )
-            )
+            return self._failed_check(self._unreadable(exc))
 
     def db_checks(self, *, deadline: float) -> CapabilityReport:
         """Ask the agent to check the schema, the marker data and Plex's marker tag row.
@@ -1525,13 +1553,7 @@ class RemotePlexDb(PlexDatabase):
         except PublishError as exc:
             return self._failed_check(exc)
         except ValueError as exc:
-            logger.debug("Plex marker agent {}: unreadable answer: {}", self._client.describe(), exc)
-            return self._with_agent(
-                CapabilityReport(
-                    Capability.AGENT_UNAVAILABLE,
-                    f"The Plex database node {self._client.describe()} sent an answer this app can't read.",
-                )
-            )
+            return self._failed_check(self._unreadable(exc))
 
     def read_item(self, rating_key: int, *, deadline: float) -> ItemRead:
         """Read one item's live parts through the agent.
@@ -1638,7 +1660,7 @@ class RemotePlexDb(PlexDatabase):
                 result = self._client.post("/v1/items/shown", body, timeout=READ_BACK_BUDGET_S + ANSWER_GRACE_S)
                 batch = shown_batch_from_json(result.get("batch"))
             except (PublishError, ValueError) as exc:
-                logger.debug("Plex marker agent {}: read-back stopped: {}", self._client.describe(), exc)
+                logger.debug("Plex database node {}: read-back stopped: {}", self._client.describe(), exc)
                 return ShownBatch(answers, True)
             answers.extend(batch.answers)
             # The agent stopped early: either the database went unreadable (its own flag) or its budget ran out,
@@ -1834,14 +1856,14 @@ class RemotePlexDb(PlexDatabase):
         return result["rows"]
 
     def _unreadable(self, exc: Exception) -> AgentError:
-        logger.debug("Plex marker agent {}: unreadable answer: {}", self._client.describe(), exc)
+        logger.debug("Plex database node {}: unreadable answer: {}", self._client.describe(), exc)
         return AgentError(
             f"The Plex database node {self._client.describe()} sent an answer this app can't read.",
             state=Capability.AGENT_UNAVAILABLE,
         )
 
 
-def node_connection(settings: Any, live_node_id: Callable[[], str | None] | None) -> dict[str, Any]:
+def node_connection(settings: ServerMarkersSettings, live_node_id: Callable[[], str | None] | None) -> dict[str, Any]:
     """What an ``AgentClient`` of a server's Plex database node takes besides its address and key.
 
     Args:
@@ -1852,7 +1874,7 @@ def node_connection(settings: Any, live_node_id: Callable[[], str | None] | None
         The keyword arguments ``name``, ``refusal``, ``node_uid``, ``wrong_node`` and ``address``.
     """
     return {
-        "name": getattr(settings, "agent_node_name", ""),
+        "name": settings.agent_node_name,
         "refusal": lambda: node_refusal(settings, live_node_id),
         "node_uid": lambda: saved_node_uid(settings),
         "wrong_node": lambda: report_wrong_node(settings),
@@ -1861,7 +1883,7 @@ def node_connection(settings: Any, live_node_id: Callable[[], str | None] | None
 
 
 def plex_database(
-    settings: Any,
+    settings: ServerMarkersSettings,
     *,
     path_provider: Callable[[], str | None],
     label: str,
@@ -1886,10 +1908,10 @@ def plex_database(
         ``RemotePlexDb``, which refuses every call: falling back to this app's own copy of the
         folder would write a database Plex isn't reading.
     """
-    if getattr(settings, "agent_enabled", False):
+    if settings.agent_enabled:
         return RemotePlexDb(
             settings.agent_url,
-            getattr(settings, "agent_token", ""),
+            settings.agent_token,
             session=session,
             **node_connection(settings, live_node_id),
         )

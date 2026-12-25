@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import tracemalloc
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -315,6 +317,103 @@ class TestCodec:
     def test_a_write_request_that_isnt_one_is_refused(self, raw):
         with pytest.raises(ValueError):
             plex_remote.write_request_from_json(raw)
+
+
+def _every_refusal() -> list[PublishError]:
+    from media_preview_generator.loudness.plex_db import NotAnalysedError, SourceChangedError
+    from media_preview_generator.markers.publishers.plex_chapters import ChapterCode, ChapterError
+
+    state = Capability.UNREACHABLE
+    return [
+        SourceChangedError("the file changed", state=state),
+        NotAnalysedError("an extra", plex_type=12, state=state),
+        ChapterError("no chapters", code=ChapterCode.UNSUPPORTED, state=state),
+        ItemNotFoundError("gone", state=state),
+        DatabaseBusyError("busy", state=state),
+        plex_remote.NodeFullError("full", state=state),
+    ]
+
+
+@pytest.mark.parametrize("error", _every_refusal(), ids=lambda error: type(error).__name__)
+def test_every_kind_of_refusal_keeps_its_type_and_fields_over_the_wire(error):
+    wire = json.loads(json.dumps(plex_remote.error_to_json(error)))
+    rebuilt = plex_remote.error_from_json(wire)
+    assert type(rebuilt) is type(error)
+    assert (str(rebuilt), vars(rebuilt)) == (str(error), vars(error))
+
+
+def test_the_wire_table_has_no_refusal_the_round_trip_misses():
+    tested = {type(error) for error in _every_refusal()}
+    assert {cls for cls, _name, _fields in plex_remote._error_kinds()} <= tested
+
+
+@pytest.mark.parametrize("plex_type", [None, "12", True], ids=["missing", "text", "bool"])
+def test_a_not_analysed_refusal_without_a_whole_number_type_is_a_plain_one(plex_type):
+    rebuilt = plex_remote.error_from_json({"kind": "not_analysed", "plex_type": plex_type, "message": "an extra"})
+    assert type(rebuilt) is PublishError
+
+
+def test_a_saved_server_type_in_any_case_names_its_node(monkeypatch):
+    agent = {"enabled": True, "node_id": "n1"}
+    plex = {"db_write_confirmed_at": "2026-01-01", "on_plex_redetect": "restore", "agent": agent}
+    entry = {"id": "p1", "type": " Plex ", "markers": {"enabled": True, "library_ids": None, "plex": plex}}
+    settings = {"media_servers": [entry], "nodes": []}
+    monkeypatch.setattr(
+        "media_preview_generator.web.settings_manager.get_settings_manager",
+        lambda *_a: SimpleNamespace(get=lambda key, default=None: settings.get(key, default)),
+    )
+    assert plex_remote.saved_server_node_id("p1") == "n1"
+
+
+class TestOneClientForAJobsThreads:
+    """Loudness and voice activity jobs call one client from many threads."""
+
+    def test_an_answer_that_isnt_the_nodes_keeps_what_the_node_last_said(self):
+        node = _envelope({}, version="1.2.0")
+        remote, session = _remote(
+            FakeResponse(200, {**json.loads(node._body), "agent": {"version": "1.2.0", "capabilities": ["x_v1"]}}),
+            FakeResponse(502, {}),
+        )
+        remote._client.ping(timeout=1)
+        with pytest.raises(AgentError):
+            remote._client.ping(timeout=1)
+        remote._client.require("x_v1", feature="x", needs="1.0.0")
+        assert remote._client.version == "1.2.0" and len(session.calls) == 2
+
+    def test_a_request_never_sends_one_addresss_key_to_another(self, monkeypatch):
+        remote, session = _remote(_envelope({}))
+        client = remote._client
+
+        real_monotonic = time.monotonic
+
+        def edited_meanwhile() -> float:
+            client._set_address("http://new:9494", "new-key")
+            return real_monotonic()
+
+        monkeypatch.setattr(plex_remote, "time", SimpleNamespace(monotonic=edited_meanwhile))
+        client.ping(timeout=1)
+
+        sent = session.calls[0]
+        assert (sent["url"], sent["headers"]["Authorization"]) == (f"{URL}/v1/ping", f"Bearer {TOKEN}")
+
+    def test_each_thread_has_its_own_session(self, monkeypatch):
+        sessions: list[tuple[FakeSession, int]] = []
+
+        def session_for_this_thread() -> FakeSession:
+            session = FakeSession(_envelope({}), _envelope({}))
+            sessions.append((session, threading.get_ident()))
+            return session
+
+        monkeypatch.setattr(plex_remote, "new_session", session_for_this_thread)
+        client = plex_remote.AgentClient(URL, TOKEN)
+        client.ping(timeout=1)
+        client.ping(timeout=1)
+        other = threading.Thread(target=client.ping, kwargs={"timeout": 1})
+        other.start()
+        other.join(5)
+
+        assert [len(session.calls) for session, _ in sessions] == [2, 1]
+        assert len({thread for _, thread in sessions}) == 2
 
 
 class TestVersionSkew:

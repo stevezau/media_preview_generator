@@ -29,6 +29,7 @@ from media_preview_generator.markers.publishers.plex_chapters import (
     verify_chapters,
 )
 from media_preview_generator.markers.publishers.plex_remote import AgentClient, error_from_json, error_to_json
+from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.processing.chapters import _failure
 
 VERSION = "1.43.4.10903-e5521bd8c"
@@ -918,7 +919,15 @@ class TestThroughANodeTheAppsFolderMustBeThisPlexs:
     def _context(folder, monkeypatch):
         from media_preview_generator.markers.publishers import plex_chapters
 
-        settings = SimpleNamespace(agent_enabled=True, agent_url="http://plex-host:9494", agent_token="k" * 32)
+        settings = ServerMarkersSettings(
+            enabled=False,
+            library_ids=None,
+            db_write_confirmed_at=None,
+            on_plex_redetect="restore",
+            agent_enabled=True,
+            agent_url="http://plex-host:9494",
+            agent_token="k" * 32,
+        )
         monkeypatch.setattr(plex_chapters, "load_server", lambda *_a: settings)
         monkeypatch.setattr(plex_chapters, "node_refusal", lambda *_a: None)
         server = MagicMock()
@@ -1083,3 +1092,10 @@ def test_a_local_check_failure_isnt_blamed_on_a_node(backend, monkeypatch):
     # It reaches the caller's own handler, which words it without a node (servers/chapter_readiness.py).
     with pytest.raises(KeyError):
         plex_chapters.chapter_capability(MagicMock())
+
+
+def test_the_version_chapter_thumbnails_ask_a_node_for_is_one_that_exists():
+    from media_preview_generator.markers.publishers.plex_remote import agent_older_than
+    from media_preview_generator.nodes.server import plex_db as plex_db_role
+
+    assert not agent_older_than(plex_db_role.AGENT_VERSION, plex_chapters.CHAPTERS_AGENT_VERSION)
