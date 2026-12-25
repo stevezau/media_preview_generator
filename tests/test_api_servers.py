@@ -816,6 +816,19 @@ class TestUpdateServer:
         servers = get_settings_manager().get("media_servers")
         assert servers[0]["exclude_paths"] == rules
 
+    @pytest.mark.parametrize("value", ["/", "//", " / "])
+    def test_400_when_an_exclude_path_is_the_whole_disk(self, client, auth_headers, value):
+        _seed_media_servers(
+            [{"id": "s1", "type": "emby", "name": "Emby", "enabled": True, "url": "http://emby", "auth": {}}]
+        )
+
+        response = client.put(
+            "/api/servers/s1", headers=auth_headers, json={"exclude_paths": [{"value": value, "type": "path"}]}
+        )
+
+        assert response.status_code == 400
+        assert "turn it off" in response.get_json()["error"]
+
     def test_400_when_exclude_paths_regex_invalid(self, client, auth_headers):
         _seed_media_servers(
             [

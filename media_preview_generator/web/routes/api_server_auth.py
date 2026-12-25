@@ -58,7 +58,8 @@ def _sign_in_step(fields: tuple[str, ...], run: Callable[..., Any]) -> Any:
     verify_ssl = payload.get("verify_ssl", True)
     if not isinstance(verify_ssl, bool):
         # bool("false") is True and bool(None) is False: either would silently flip the certificate check.
-        return jsonify({"ok": False, "message": "verify_ssl must be true or false"}), 400
+        message = "verify_ssl must be true or false"
+        return api_error(message, 400, ok=False, message=message)
     return run(payload, base_url=url, verify_ssl=verify_ssl, **values)
 
 

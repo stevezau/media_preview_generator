@@ -22,6 +22,7 @@ from flask import jsonify
 from loguru import logger
 
 from ...config.limits import DEFAULT_SERVER_TIMEOUT
+from ...config.paths import normalize_prefix
 from ...markers.settings import chosen_node_error, mask_server
 from ...servers import (
     ServerConfig,
@@ -33,7 +34,7 @@ from ...servers import (
 )
 from ...servers.base import scan_unsupported_note
 from ...setting_values import UNREAD_OUTPUT_KEYS
-from ...utils import parse_bool, redact_secrets
+from ...utils import normalise_server_path, parse_bool, redact_secrets
 from ..auth import setup_or_auth_required
 from ..settings_manager import get_settings_manager, saved_server
 from . import api
@@ -335,6 +336,9 @@ def _validate_exclude_paths(rows: list) -> str:
                 re.compile(value)
             except re.error as exc:
                 return f"exclude_paths[{idx}] regex {value!r} is not valid: {exc}"
+        elif normalize_prefix(normalise_server_path(value)) == "/":
+            # ``is_path_excluded`` matches nothing with it, so saving it would look like it worked.
+            return f"exclude_paths[{idx}] {value!r} would exclude every file. To stop using this server, turn it off."
     return ""
 
 
@@ -419,8 +423,8 @@ def _merge_markers_update(base_markers: object, posted: object) -> object:
     # silently discarding it and keeping the stored value.
     if isinstance(base.get("plex"), dict) and isinstance(posted.get("plex"), dict):
         merged["plex"] = {**base["plex"], **posted["plex"]}
-        # The Plex marker agent block is the same story one level down: a client that sends only
-        # ``plex.on_plex_redetect`` must not switch the agent off by omission.
+        # The Plex database node's block is the same story one level down: a client that sends only
+        # ``plex.on_plex_redetect`` must not switch the node off by omission.
         if isinstance(base["plex"].get("agent"), dict) and isinstance(posted["plex"].get("agent"), dict):
             merged["plex"]["agent"] = {**base["plex"]["agent"], **posted["plex"]["agent"]}
     return merged

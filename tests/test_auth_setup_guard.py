@@ -359,3 +359,9 @@ class TestASetUpAppNeverOpensAgain:
         assert anonymous.get("/api/settings").status_code == 200
         assert anonymous.post("/api/setup/state", json={"step": 2, "data": {}}).status_code == 200
         assert get_settings_manager().get("setup_complete") is None
+
+
+def test_the_wizard_compares_the_tokens_without_the_spaces_around_them(client):
+    response = client.post("/api/setup/set-token", json={"token": "abcdefgh1234 ", "confirm_token": "abcdefgh1234"})
+
+    assert response.status_code == 200, response.get_json()

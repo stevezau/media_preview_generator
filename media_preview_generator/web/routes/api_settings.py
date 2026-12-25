@@ -922,8 +922,7 @@ def save_settings():
             updates.pop("webhook_secret", None)
 
         # Route Plex-flavoured legacy fields into media_servers[0] instead of
-        # writing them as top-level keys. Readers already prefer the
-        # per-server view; this is the write half of the same flip.
+        # writing them as top-level keys. Readers use the per-server view.
         # Capture which fields the *caller* tried to update before we strip
         # them, so the post-save hooks (cache invalidation, webhook re-register)
         # still fire even though the keys ended up nested under media_servers.
@@ -1101,7 +1100,7 @@ def preview_file_path():
 
 
 def _plex_layout(folder: str) -> PlexFolderLayout | None:
-    """``plex_folder_layout`` for both Plex config folder checks; None when Media/localhost can't be listed."""
+    """``plex_folder_layout`` for the Plex config folder check; None when Media/localhost can't be listed."""
     try:
         return plex_folder_layout(folder)
     except OSError:
@@ -1407,6 +1406,8 @@ def set_setup_token():
 
     if not isinstance(new_token, str) or not isinstance(confirm_token, str):
         return jsonify({"success": False, "error": "The access token must be text."}), 400
+    # Compared without the spaces around them, which the saved token loses (as ``/api/token/set`` does).
+    new_token, confirm_token = new_token.strip(), confirm_token.strip()
     if new_token != confirm_token:
         return jsonify({"success": False, "error": "Access tokens do not match."}), 400
 
