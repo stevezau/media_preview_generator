@@ -47,7 +47,9 @@ def _config():
     ],
     ids=["cancelled-before-retry", "retry-cancelled", "retry-raises"],
 )
-def test_preview_cpu_retry_that_never_finishes_counts_once_as_failed(cancel_requested, effects, devices, reason):
+def test_preview_cpu_retry_that_never_finishes_counts_once_as_failed(
+    cancel_requested, effects, devices, reason, loguru_caplog
+):
     worker = Worker(1, "GPU", gpu="NVIDIA", gpu_device="cuda:0", gpu_index=0)
     ran: list[str | None] = []
     remaining = list(effects)
@@ -70,6 +72,9 @@ def test_preview_cpu_retry_that_never_finishes_counts_once_as_failed(cancel_requ
         worker.current_thread.join(timeout=10)
 
     assert ran == devices
+    retries = [r.getMessage() for r in loguru_caplog.records if "is retrying on CPU" in r.getMessage()]
+    # Only a preview's retry line goes on to say what to check.
+    assert ["The file still gets a preview" in line for line in retries] == [True] * (len(devices) - 1)
     assert (worker.completed, worker.failed) == (0, 1)
     assert worker.last_task_outcome_delta()["failed"] == 1
     assert sum(worker.last_task_outcome_delta().values()) == 1

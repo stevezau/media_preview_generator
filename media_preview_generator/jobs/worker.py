@@ -869,13 +869,18 @@ class Worker:
         self.rerunning_on_cpu = True
         self.fallback_reason = reason
         self._blame_gpu_for(reason)
+        note = self._no_other_gpu_note()
+        if self.process_fn is None:
+            after_reason = f". {gpu_fallback_advice(exc.kind)}{note}"
+        else:
+            # The advice speaks of previews, so another job kind's line ends at the reason.
+            after_reason = f".{note}" if note else ""
         log.warning(
-            "{} couldn't process {} on the GPU and is retrying on CPU. Reason: {}. {}{}",
+            "{} couldn't process {} on the GPU and is retrying on CPU. Reason: {}{}",
             self.display_name,
             display_name,
             reason,
-            gpu_fallback_advice(exc.kind),
-            self._no_other_gpu_note(),
+            after_reason,
         )
         try:
             return _Attempt(run(None, None))
