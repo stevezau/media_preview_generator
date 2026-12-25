@@ -17,7 +17,7 @@ from ._helpers import (
     expect_modal_shown,
     watch_modal_shown,
 )
-from ._mocks import _fulfill_json
+from ._mocks import _fulfill_json, mock_servers_list
 
 
 def _tick_library(page: Page, server_id: str) -> None:
@@ -339,6 +339,8 @@ class TestScheduleListAndEditRoundTrip:
         _save_schedule(authed_page, "/api/schedules/sch-ic", method="PUT")
 
         assert [method for method, _ in captured] == ["PUT"]
+        # Saved unchanged: the weekday survives the trip through the dialog's checkboxes.
+        assert captured[0][1]["cron_expression"] == "0 3 * * 6"
         assert captured[0][1]["config"] == {
             "job_kinds": ["intro_credits"],
             "job_type": "full_library",
@@ -492,6 +494,128 @@ class TestScheduleListAndEditRoundTrip:
         expect(authed_page.locator("#scheduleKindLoudness")).not_to_be_checked()
         expect(authed_page.locator("#scheduleFilesAll")).to_be_checked()
         expect(authed_page.locator("#scheduleLookbackGroup")).to_be_hidden()
+
+
+@pytest.mark.e2e
+class TestScheduleKeepsWhatItCannotList:
+    """Editing a schedule sends back what the dialog has no ready-made row or option for."""
+
+    def test_libraries_of_an_off_server_and_a_turned_off_library_are_kept_until_unticked(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _seed_servers_for_schedule_modal(authed_page)
+        servers = [
+            {
+                "id": "plex-1",
+                "name": "Home Plex",
+                "type": "plex",
+                "enabled": True,
+                "libraries": [{"id": "off-1", "name": "Old shows", "enabled": False}],
+            },
+            {
+                "id": "emby-9",
+                "name": "Cellar Emby",
+                "type": "emby",
+                "enabled": False,
+                "libraries": [{"id": "lib-9", "name": "Cartoons", "enabled": True}],
+            },
+        ]
+        mock_servers_list(authed_page, servers=servers)
+        pairs = [
+            {"server_id": "plex-1", "library_id": "1"},
+            {"server_id": "plex-1", "library_id": "off-1"},
+            {"server_id": "emby-9", "library_id": "lib-9"},
+        ]
+        schedule = {
+            **_INTRO_SCHEDULE,
+            "library_ids": ["1", "off-1", "lib-9"],
+            "config": {"job_kinds": ["intro_credits"], "job_type": "full_library", "libraries": pairs},
+        }
+        captured = _capture_schedule_writes(authed_page, [schedule])
+        authed_page.goto(f"{app_url}/automation#schedules")
+        authed_page.wait_for_load_state("domcontentloaded")
+        edit = authed_page.locator("#scheduleList tr", has_text="Weekly Intro & Credits").locator(
+            'button[aria-label="Edit schedule"]'
+        )
+        watch_modal_shown(authed_page, "newScheduleModal")
+        edit.click()
+        kept = authed_page.locator("#scheduleLibraryList [data-kept-libraries]")
+        expect(kept).to_contain_text("Saved in this schedule")
+        expect(kept).to_contain_text("Old shows on Home Plex")
+        expect(kept).to_contain_text("Cartoons on Cellar Emby")
+        expect(kept).to_contain_text("Server disabled")
+        expect(kept).to_contain_text("Turned off")
+        expect(kept.locator("input:checked")).to_have_count(2)
+        expect_modal_shown(authed_page, "newScheduleModal")
+
+        _save_schedule(authed_page, "/api/schedules/sch-ic", method="PUT")
+
+        assert captured[0][1]["config"]["libraries"] == pairs
+        assert captured[0][1]["library_ids"] == ["1", "off-1", "lib-9"]
+
+        expect(authed_page.locator("#newScheduleModal")).to_be_hidden()
+        edit.click()
+        expect(kept.locator("input:checked")).to_have_count(2)
+        kept.locator('input[data-server-id="emby-9"]').uncheck()
+        _save_schedule(authed_page, "/api/schedules/sch-ic", method="PUT")
+
+        assert captured[1][1]["config"]["libraries"] == pairs[:2]
+
+    def test_a_look_back_the_picker_does_not_offer_is_saved_as_it_was(self, authed_page: Page, app_url: str) -> None:
+        _seed_servers_for_schedule_modal(authed_page)
+        schedule = {
+            **_INTRO_SCHEDULE,
+            "config": {"job_kinds": ["previews"], "job_type": "recently_added", "lookback_hours": 48},
+        }
+        captured = _capture_schedule_writes(authed_page, [schedule])
+        authed_page.goto(f"{app_url}/automation#schedules")
+        authed_page.wait_for_load_state("domcontentloaded")
+        watch_modal_shown(authed_page, "newScheduleModal")
+        authed_page.locator("#scheduleList tr", has_text="Weekly Intro & Credits").locator(
+            'button[aria-label="Edit schedule"]'
+        ).click()
+        expect(authed_page.locator("#scheduleLookback option:checked")).to_have_text("Last 2 days")
+        expect_modal_shown(authed_page, "newScheduleModal")
+
+        _save_schedule(authed_page, "/api/schedules/sch-ic", method="PUT")
+
+        assert captured[0][1]["config"]["lookback_hours"] == 48
+        expect(authed_page.locator("#newScheduleModal")).to_be_hidden()
+        authed_page.locator('button:has-text("Add schedule")').first.click()
+        expect(authed_page.locator("#scheduleLookback")).to_have_value("1")
+        expect(authed_page.locator("#scheduleLookback option[data-stored]")).to_have_count(0)
+
+
+@pytest.mark.e2e
+class TestScheduleSavesOnce:
+    def _open_named(self, page: Page, app_url: str) -> list[tuple[str, dict]]:
+        _seed_servers_for_schedule_modal(page)
+        captured = _capture_schedule_writes(page, [])
+        page.goto(f"{app_url}/automation#schedules")
+        page.wait_for_load_state("domcontentloaded")
+        watch_modal_shown(page, "newScheduleModal")
+        page.locator('button:has-text("Add schedule")').first.click()
+        expect_modal_shown(page, "newScheduleModal")
+        page.locator("#scheduleName").fill("Nightly")
+        return captured
+
+    def test_a_second_save_while_the_first_runs_is_ignored(self, authed_page: Page, app_url: str) -> None:
+        captured = self._open_named(authed_page, app_url)
+
+        authed_page.evaluate("() => Promise.all([saveSchedule(), saveSchedule()])")
+
+        assert [method for method, _ in captured] == ["POST"]
+
+    def test_a_save_while_the_dialog_fades_out_is_ignored(self, authed_page: Page, app_url: str) -> None:
+        captured = self._open_named(authed_page, app_url)
+
+        authed_page.evaluate(
+            "() => { bootstrap.Modal.getInstance(document.getElementById('newScheduleModal')).hide();"
+            " return saveSchedule(); }"
+        )
+
+        expect(authed_page.locator("#newScheduleModal")).to_be_hidden()
+        assert captured == []
 
 
 @pytest.mark.e2e
