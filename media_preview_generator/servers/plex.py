@@ -27,6 +27,7 @@ from loguru import logger
 from ..config import resolve_frame_interval
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..utils import redact_secrets
+from ._flag_targets import flag_refusal
 from .base import (
     PHOTO_LIBRARY_KIND,
     ConnectionResult,
@@ -1012,12 +1013,11 @@ class PlexServer(MediaServer):
             if not pref_id:
                 continue
             want = target.get("value")
-            if isinstance(want, bool):
-                value_str = "true" if want else "false"
-            elif isinstance(want, str):
-                value_str = want.lower() if want.lower() in ("true", "false") else str(want)
-            else:
-                value_str = str(want)
+            refusal = flag_refusal(pref_id, want, self._PLEX_FLAG_METADATA)
+            if refusal:
+                results[f":{pref_id}"] = refusal
+                continue
+            value_str = "true" if want else "false"
             try:
                 self._plex_http("put", "/:/prefs", params={pref_id: value_str})
                 results[f":{pref_id}"] = "ok"

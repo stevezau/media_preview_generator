@@ -15,6 +15,7 @@ import requests
 from loguru import logger
 
 from ._embyish import EmbyApiClient
+from ._flag_targets import flag_refusal
 from .base import FlagTarget, HealthCheckIssue
 
 
@@ -201,15 +202,23 @@ class EmbyishHealthClient(EmbyApiClient):
                 that names a library wins over it there.
 
         Returns:
-            ``"ok"`` or an error per ``"<library_id>:<flag>"``, as in :meth:`apply_recommended_settings`.
+            ``"ok"`` or an error per ``"<library_id>:<flag>"``, as in :meth:`apply_recommended_settings`. A row that
+            names a setting this server type doesn't offer, or a value that isn't a boolean, is an error keyed
+            ``":<flag>"`` and writes nothing.
         """
+        refused: dict[str, str] = {}
         rows_by_flag: dict[str, list[FlagTarget]] = {}
         for target in targets:
             flag = str(target.get("flag") or "")
-            if flag:
+            if not flag:
+                continue
+            refusal = flag_refusal(flag, target.get("value"), self._FLAG_METADATA)
+            if refusal:
+                refused[f":{flag}"] = refusal
+            else:
                 rows_by_flag.setdefault(flag, []).append(target)
         if not rows_by_flag:
-            return {}
+            return refused
 
         def edit(lib_id: str, options: dict) -> list[str]:
             changed: list[str] = []
@@ -220,16 +229,14 @@ class EmbyishHealthClient(EmbyApiClient):
                 row = for_this or next((r for r in rows if r.get("library_ids") is None), None)
                 if row is None:
                     continue
-                want = row.get("value")
-                if isinstance(want, str):
-                    want = want.lower() in ("true", "1", "yes", "on")
-                if bool(options.get(flag, False)) == bool(want):
+                want = row["value"]
+                if bool(options.get(flag, False)) == want:
                     continue
-                options[flag] = bool(want)
+                options[flag] = want
                 changed.append(flag)
             return changed
 
-        return self._update_video_library_options(edit)
+        return {**refused, **self._update_video_library_options(edit)}
 
     # ------------------------------------------------------------------
     # Setup Health sections
