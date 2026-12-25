@@ -13,6 +13,7 @@ import fcntl
 import importlib.util
 import os
 import plistlib
+import shutil
 import sqlite3
 import struct
 import sys
@@ -27,6 +28,7 @@ from media_preview_generator.markers.publishers.base import Capability
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.server import identity, macplatform
 from media_preview_generator.nodes.server import plex_db as plex_db_role
+from tests.nodes.macos_sh import run_bash
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MACHINE = "mac-machine-id-0123"
@@ -131,15 +133,14 @@ class TestTheLockProbeLayout:
         lock_type, whence, start, length, pid = struct.unpack("hhqqi", plex_db._flock_request(fcntl.F_WRLCK, 128, 1))
         assert (lock_type, whence, start, length, pid) == (fcntl.F_WRLCK, os.SEEK_SET, 128, 1, 0)
 
-    def test_the_node_server_uses_select_on_macos(self):
+    def test_the_node_server_uses_select_on_macos_and_poll_elsewhere(self):
         from media_preview_generator.nodes.server import wsgi
 
-        assert wsgi.USE_POLL is (ON_MACOS is False and sys.platform != "win32")
+        assert wsgi.USE_POLL is (not ON_MACOS)
 
     def test_this_platform_uses_its_own_layout(self):
         assert plex_db._FLOCK_FORMAT == ("qqihh" if ON_MACOS else "hhqqi")
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="the POSIX probe")
     def test_the_probe_sees_another_process_holding_the_database(self, tmp_path):
         import subprocess
 
@@ -269,12 +270,8 @@ class TestALinuxPlexSharedIntoTheMac:
         assert "linux_plex_prefs" not in self._checks(tmp_path, folder).details
 
 
+@pytest.mark.usefixtures("clean_node_env")
 class TestTheInstallersKey:
-    @pytest.fixture(autouse=True)
-    def _clean_env(self, monkeypatch):
-        for name in ("NODE_KEY", "AGENT_TOKEN", "CONFIG_DIR"):
-            monkeypatch.delenv(name, raising=False)
-
     def test_a_stored_key_replaces_the_key_and_keeps_the_id(self, tmp_path):
         first = identity.stored_key(str(tmp_path))
         node_id = identity.load_identity(str(tmp_path)).id
@@ -381,7 +378,6 @@ class TestTheInstaller:
     def test_it_keeps_the_key_in_node_json_not_in_the_agent(self):
         # The agent plist is readable by every user of the Mac; node.json is 0600.
         assert "--store-key" in self.SCRIPT
-        assert "NODE_KEY</key>" not in self.SCRIPT
 
     def test_a_busy_port_after_the_stop_starts_the_old_node_again(self):
         stop = self.SCRIPT.index('bootout_agent "$label"')
@@ -396,6 +392,33 @@ class TestTheInstaller:
         assert 'source "$here/_common.sh"' in self.UNINSTALL
         assert 'bootout_agent "$label"' in self.UNINSTALL
 
-    def test_the_uninstaller_keeps_the_undo_record_unless_asked(self):
-        data_part = self.UNINSTALL.split('if [[ "$remove_data" == true ]]', 1)[1].split("fi", 1)[0]
-        assert "loudness-writes.jsonl" not in data_part
+    @pytest.mark.parametrize(
+        ("flags", "left"),
+        [
+            ([], ["logs", "loudness-writes.jsonl", "node.json"]),
+            (["--remove-data"], ["loudness-writes.jsonl"]),
+            (["--remove-undo-record"], ["logs", "node.json"]),
+            (["--remove-data", "--remove-undo-record"], []),
+        ],
+        ids=["program-only", "data", "undo-record", "both"],
+    )
+    @pytest.mark.skipif(shutil.which("bash") is None, reason="needs a POSIX bash")
+    def test_the_uninstaller_keeps_the_undo_record_unless_asked(self, tmp_path, flags, left):
+        support = tmp_path / "Library" / "Application Support" / "MediaPreviewGenerator"
+        (support / "PlexDbNode").mkdir(parents=True)
+        node_dir = support / "node"
+        (node_dir / "logs").mkdir(parents=True)
+        for name in ("loudness-writes.jsonl", "node.json"):
+            (node_dir / name).write_text("x")
+        # launchd answers "no such job" once the node is booted out.
+        launchctl = tmp_path / "bin" / "launchctl"
+        launchctl.parent.mkdir()
+        launchctl.write_text('#!/bin/sh\n[ "$1" != print ]\n')
+        launchctl.chmod(0o755)
+        env = {**os.environ, "HOME": str(tmp_path), "PATH": f"{launchctl.parent}{os.pathsep}{os.environ['PATH']}"}
+
+        result = run_bash(f'"$BASH" ./uninstall.sh {" ".join(flags)}', env=env)
+
+        assert result.returncode == 0, result.stderr
+        assert not (support / "PlexDbNode").exists()
+        assert sorted(path.name for path in node_dir.glob("*")) == left

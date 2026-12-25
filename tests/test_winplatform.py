@@ -1,7 +1,8 @@
 """winplatform: the Windows answers the Plex database role needs, against the real Windows APIs.
 
-Everything here but ``TestOffWindows`` runs on Windows only (``.github/workflows/windows-node.yml``); a real SQLite
-WAL database held open by another process stands in for Plex.
+Classes marked ``windows_only`` call the real Windows APIs and run only on Windows
+(``.github/workflows/windows-node.yml``); the others need no Windows. A real SQLite WAL database held open by another
+process stands in for Plex.
 """
 
 from __future__ import annotations
