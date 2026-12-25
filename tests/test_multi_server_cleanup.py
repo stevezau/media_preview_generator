@@ -84,42 +84,34 @@ def _make_registry_with_servers(
 class TestTargetedCleanup:
     def test_removes_jellyfin_trickplay_for_named_deleted_path(self, tmp_path, mock_config):
         """Radarr deletedFiles=[/path/Old.mkv] → Old.trickplay/ is removed."""
-        # Sidecars from the OLD release (basename "Movie-OLD")
-        old_trickplay = _mkdir(tmp_path / "Movie-OLD.trickplay")
-        # The NEW file lives next to it (basename "Movie-NEW")
-        _touch(tmp_path / "Movie-NEW.mkv")
-
-        registry = _make_registry_with_servers(["jellyfin"])
-        old_path = str(tmp_path / "Movie-OLD.mkv")  # no longer on disk
-        new_canonical = str(tmp_path / "Movie-NEW.mkv")
+        # The old file's folder is not the new one's, so only the targeted pass can reach it.
+        old_trickplay = _mkdir(tmp_path / "old" / "Movie-OLD.trickplay")
+        new_file = _touch(tmp_path / "new" / "Movie-NEW.mkv")
 
         removed = cleanup_orphaned_outputs(
-            new_canonical,
-            deleted_paths=[old_path],
-            registry=registry,
+            str(new_file),
+            deleted_paths=[str(tmp_path / "old" / "Movie-OLD.mkv")],
+            registry=_make_registry_with_servers(["jellyfin"], library=tmp_path),
             config=mock_config,
         )
 
-        assert old_trickplay in removed
+        assert removed == [old_trickplay]
         assert not old_trickplay.exists()
 
     def test_removes_emby_bif_and_meta_for_named_deleted_path(self, tmp_path, mock_config):
-        old_bif = _touch(tmp_path / "Movie-OLD-320-10.bif")
-        old_meta = _touch(tmp_path / "Movie-OLD-320-10.bif.meta")
-        _touch(tmp_path / "Movie-NEW.mkv")
-        new_bif = _touch(tmp_path / "Movie-NEW-320-10.bif")
+        old_bif = _touch(tmp_path / "old" / "Movie-OLD-320-10.bif")
+        old_meta = _touch(tmp_path / "old" / "Movie-OLD-320-10.bif.meta")
+        new_file = _touch(tmp_path / "new" / "Movie-NEW.mkv")
+        new_bif = _touch(tmp_path / "new" / "Movie-NEW-320-10.bif")
 
-        registry = _make_registry_with_servers(["emby"])
         removed = cleanup_orphaned_outputs(
-            str(tmp_path / "Movie-NEW.mkv"),
-            deleted_paths=[str(tmp_path / "Movie-OLD.mkv")],
-            registry=registry,
+            str(new_file),
+            deleted_paths=[str(tmp_path / "old" / "Movie-OLD.mkv")],
+            registry=_make_registry_with_servers(["emby"], library=tmp_path),
             config=mock_config,
         )
 
-        assert old_bif in removed
-        assert old_meta in removed
-        assert new_bif not in removed
+        assert sorted(removed) == sorted([old_bif, old_meta])
         assert not old_bif.exists()
         assert not old_meta.exists()
         assert new_bif.exists()  # live sidecar protected
@@ -187,25 +179,19 @@ class TestTargetedCleanup:
         assert bif.exists() and meta.exists()
 
     def test_targeted_pass_skips_unrelated_orphans(self, tmp_path, mock_config):
-        """Only the named deleted basename is touched in pass 1."""
-        named_orphan = _mkdir(tmp_path / "Movie-A.trickplay")
-        unrelated_orphan = _mkdir(tmp_path / "Movie-B.trickplay")
-        # Note: pass 2 (sweep) WOULD remove unrelated_orphan too, but we
-        # need to test pass 1 in isolation. Drop a video file with the
-        # same stem as the unrelated orphan so the sweep treats it as live.
-        _touch(tmp_path / "Movie-B.mkv")
+        """Only the named file's previews go: a folder with no videos is otherwise left as it is."""
+        named_orphan = _mkdir(tmp_path / "old" / "Movie-A.trickplay")
+        unrelated_orphan = _mkdir(tmp_path / "old" / "Movie-B.trickplay")
+        new_file = _touch(tmp_path / "new" / "Movie-C.mkv")
 
-        registry = _make_registry_with_servers(["jellyfin"])
         removed = cleanup_orphaned_outputs(
-            str(tmp_path / "Movie-B.mkv"),
-            deleted_paths=[str(tmp_path / "Movie-A.mkv")],
-            registry=registry,
+            str(new_file),
+            deleted_paths=[str(tmp_path / "old" / "Movie-A.mkv")],
+            registry=_make_registry_with_servers(["jellyfin"], library=tmp_path),
             config=mock_config,
         )
 
-        assert named_orphan in removed
-        assert unrelated_orphan not in removed
-        assert not named_orphan.exists()
+        assert removed == [named_orphan]
         assert unrelated_orphan.exists()
 
 
@@ -393,16 +379,18 @@ class TestCleanupIdempotency:
         assert removed == []
 
     def test_empty_string_in_deleted_paths_is_ignored(self, tmp_path, mock_config):
-        """Defensive: empty / falsy entries don't crash the pass."""
-        _touch(tmp_path / "Movie.mkv")
-        registry = _make_registry_with_servers(["jellyfin"])
+        """An empty entry is passed over and the entries after it are still handled."""
+        orphan = _mkdir(tmp_path / "old" / "Gone.trickplay")
+        new_file = _touch(tmp_path / "new" / "Movie.mkv")
+
         removed = cleanup_orphaned_outputs(
-            str(tmp_path / "Movie.mkv"),
-            deleted_paths=["", str(tmp_path / "missing.mkv")],
-            registry=registry,
+            str(new_file),
+            deleted_paths=["", str(tmp_path / "old" / "Gone.mkv")],
+            registry=_make_registry_with_servers(["jellyfin"], library=tmp_path),
             config=mock_config,
         )
-        assert removed == []
+
+        assert removed == [orphan]
 
 
 # ---------------------------------------------------------------------------
@@ -411,23 +399,9 @@ class TestCleanupIdempotency:
 
 
 class TestInPlaceUpgradeSafety:
-    """Regression: Radarr's ``Download`` webhook for an in-place upgrade
-    (same filename overwritten with new content) lists the path of the
-    OLD file in ``deletedFiles[]`` — but that path now hosts the NEW
-    file. Pre-fix, cleanup happily deleted the new file's sidecars
-    because the basename matched. The retry's regenerate eventually
-    restored them, hiding the data loss in the slow path.
-
-    Reproduced live: Radarr fired
-    ``deletedFiles=[/disk/.../Gary HDSWEB.mkv]`` for an in-place
-    upgrade; cleanup deleted the live ``.trickplay/`` + ``.bif`` until
-    the retry restored them.
-
-    The protections: nothing is removed while the deleted path, in any
-    local form, is still on disk or a video of that name is in its
-    folder, nor from a folder that is the new file's own seen through
-    another mount.
-    """
+    """Radarr lists an overwritten file's path under ``deletedFiles``, and that path now holds the new file, so
+    nothing is removed while the deleted path or a video of its name is still there, or for the new file's own folder
+    seen through another mount."""
 
     def test_in_place_upgrade_same_path_preserves_live_artifacts(self, tmp_path, mock_config):
         """deletedFiles=[same path as canonical] → live sidecars preserved."""
@@ -453,55 +427,20 @@ class TestInPlaceUpgradeSafety:
         assert live_bif.exists()
 
     def test_in_place_upgrade_different_mount_same_basename(self, tmp_path, mock_config):
-        """deletedFiles=[different mount path, same basename] → still preserved.
+        """A folder of the same name holding a same-named preview and no video may be the new file's folder seen
+        through another mount, so the preview is kept."""
+        new_file = _touch(tmp_path / "mount1" / "Movies" / "Movie.mkv")
+        other_view = _mkdir(tmp_path / "mount2" / "Movies" / "Movie.trickplay")
 
-        Path-mapping edge case: Radarr might surface ``/data/Movies/X.mkv``
-        while the canonical path is ``/disk/Movies/X.mkv``. Both
-        resolve to the same file via path mapping; the basename equality
-        check protects against this even when ``os.path.exists`` for
-        the foreign mount returns False.
-        """
-        live_mkv = _touch(tmp_path / "Movie.mkv")
-        live_trickplay = _mkdir(tmp_path / "Movie.trickplay")
-
-        registry = _make_registry_with_servers(["jellyfin"])
-        # Different folder, same basename — simulates Radarr giving a
-        # different mount path.
-        foreign_mount_path = "/never_existed/Movies/Movie.mkv"
         removed = cleanup_orphaned_outputs(
-            str(live_mkv),
-            deleted_paths=[foreign_mount_path],
-            registry=registry,
+            str(new_file),
+            deleted_paths=[str(tmp_path / "mount2" / "Movies" / "Movie.mkv")],
+            registry=_make_registry_with_servers(["jellyfin"], library=tmp_path),
             config=mock_config,
         )
 
-        assert removed == [], (
-            "Same basename as canonical_path MUST trigger the safety "
-            "skip even when the deleted_paths entry references a "
-            "different mount."
-        )
-        assert live_trickplay.exists()
-
-    def test_genuine_upgrade_with_different_basename_still_cleans(self, tmp_path, mock_config):
-        """Sanity: when the upgrade ACTUALLY changed basenames (different
-        release group), cleanup still removes the orphan. The safety
-        guards above must not be so broad they break the happy path.
-        """
-        # Simulate a real upgrade: -OLD.mkv was replaced by -NEW.mkv.
-        new_mkv = _touch(tmp_path / "Movie-NEW.mkv")
-        old_orphan = _mkdir(tmp_path / "Movie-OLD.trickplay")
-        # The OLD .mkv is gone (Radarr deleted it after import).
-
-        registry = _make_registry_with_servers(["jellyfin"])
-        removed = cleanup_orphaned_outputs(
-            str(new_mkv),
-            deleted_paths=[str(tmp_path / "Movie-OLD.mkv")],
-            registry=registry,
-            config=mock_config,
-        )
-
-        assert old_orphan in removed
-        assert not old_orphan.exists()
+        assert removed == []
+        assert other_view.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -510,26 +449,10 @@ class TestInPlaceUpgradeSafety:
 
 
 class TestCleanupOnAllFreshFastPath:
-    """Smoke-test regression: the all-fresh fast path in
-    ``process_canonical_path`` (``All publishers' outputs already fresh —
-    skipping FFmpeg``) MUST still invoke cleanup. Pre-fix the fast path
-    returned without calling ``cleanup_orphaned_outputs``, so an upgrade
-    webhook arriving for a file whose outputs were already on disk
-    silently dropped the deletion signal — orphan ``.trickplay/`` /
-    ``.bif`` sidecars from the old release lingered forever.
-
-    Reproduced in a production smoke test with a Radarr upgrade payload. First dispatch ran the cleanup
-    code path, second hit the all-fresh fast path and orphans survived
-    until this fix landed.
-    """
+    """A file whose previews are all current skips FFmpeg but still cleans up after the files an upgrade deleted."""
 
     def test_fast_path_invokes_cleanup_with_deleted_paths(self, tmp_path, mock_config):
-        """End-to-end: process_canonical_path → all-fresh path → orphan removed.
-
-        Builds a real ServerRegistry + on-disk artifacts so the all-fresh
-        check actually fires. The fake orphan should be gone after dispatch
-        even though FFmpeg never ran.
-        """
+        """With a real registry and previews on disk, the orphan is removed although FFmpeg never runs."""
         from media_preview_generator.processing.multi_server import process_canonical_path
         from media_preview_generator.servers import ServerRegistry
 
@@ -589,15 +512,14 @@ class TestCleanupOnAllFreshFastPath:
                 schedule_retry_on_not_indexed=False,
             )
 
-        # Orphan removed (the regression: pre-fix it survived).
+        # Orphan removed.
         assert not old_trickplay.exists(), (
-            "All-fresh fast path failed to run cleanup_orphaned_outputs — "
-            "orphan trickplay dir from previous release survived the dispatch."
+            "All-current fast path must run cleanup_orphaned_outputs: the old release's trickplay folder survived."
         )
         # Live artifact preserved.
         assert live_trickplay_dir.exists()
-        # The deleted-path nudge fired on the fast path too —
-        # boundary-kwargs assertion per .claude/rules/testing.md.
+        # The server was also nudged on the fast path,
+        # with the deleted paths.
         assert refresh_mock.called, "trigger_refresh was never invoked on the fast path"
         deleted_calls = [c for c in refresh_mock.call_args_list if c.kwargs.get("deleted_paths")]
         assert deleted_calls, (
