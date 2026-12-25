@@ -23,6 +23,7 @@ from ..loudness.guard import (
     plex_identity,
     unconfirmed,
 )
+from ..markers.fs import PROC_MOUNTINFO
 from ..markers.publishers.base import Capability, CapabilityReport, PublishError
 from ..markers.publishers.plex_db import (
     BUSY_TIMEOUT_S,
@@ -65,7 +66,7 @@ class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
         *,
         label: str,
         identity: Callable[[], tuple[object, object]],
-        mountinfo_path: str = "/proc/self/mountinfo",
+        mountinfo_path: str = PROC_MOUNTINFO,
     ) -> None:
         super().__init__(folder, label=label, identity=identity, mountinfo_path=mountinfo_path)
         self.blobs = LocalPlexDb(lambda: plex_blobs_db_path(folder), label=label, mountinfo_path=mountinfo_path)

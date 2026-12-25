@@ -16,6 +16,7 @@ from xml.etree import ElementTree
 
 from loguru import logger
 
+from ..markers.fs import PROC_MOUNTINFO
 from ..markers.publishers.base import Capability, CapabilityReport, DatabaseBusyError, PublishError
 from ..markers.publishers.plex_db import (
     BUSY_TIMEOUT_S,
@@ -97,7 +98,7 @@ class LoudnessPlexDb(LocalPlexDb):
         *,
         label: str,
         identity: Callable[[], tuple[object, object]],
-        mountinfo_path: str = "/proc/self/mountinfo",
+        mountinfo_path: str = PROC_MOUNTINFO,
         undo_problem: str = "",
     ) -> None:
         """Create the database.

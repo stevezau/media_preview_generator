@@ -37,7 +37,7 @@ from loguru import logger
 from ...media_length import is_cut_short
 from ...nodes.protocol import relayed_text
 from ..decide import FileLimits, fit_markers_to_end, unusable_server_marker
-from ..fs import filesystem_type, is_local_filesystem, is_network_filesystem
+from ..fs import PROC_MOUNTINFO, filesystem_type, is_local_filesystem, is_network_filesystem
 from ..models import Candidate, Marker, MarkerType, Source
 from .base import (
     NEXT_RUN,
@@ -1589,7 +1589,7 @@ class LocalPlexDb(PlexDatabase):
         path_provider: Callable[[], str | None],
         *,
         label: str = "",
-        mountinfo_path: str = "/proc/self/mountinfo",
+        mountinfo_path: str = PROC_MOUNTINFO,
     ) -> None:
         """Create the local database.
 
@@ -2427,7 +2427,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         sibling_markers: Callable[[str], dict[MarkerType, tuple[Marker, ...]] | None] | None = None,
         item_record: Callable[[str], ItemRecord | None] | None = None,
         settings_provider: Callable[[], ServerMarkersSettings] | None = None,
-        mountinfo_path: str = "/proc/self/mountinfo",
+        mountinfo_path: str = PROC_MOUNTINFO,
         ui_details: bool = True,
         db_timeout_s: float | None = None,
         db: PlexDatabase | None = None,

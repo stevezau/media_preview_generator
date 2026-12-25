@@ -32,6 +32,7 @@ from loguru import logger
 from ...nodes.client import answer_pieces, new_session
 from ...nodes.protocol import KIND_PROTOCOL, KIND_WRONG_NODE, NODE_UID_HEADER, relayed_text
 from ..decide import FileLimits
+from ..fs import PROC_MOUNTINFO
 from ..models import Marker, MarkerType
 from .base import (
     Capability,
@@ -1890,7 +1891,7 @@ def plex_database(
     *,
     path_provider: Callable[[], str | None],
     label: str,
-    mountinfo_path: str = "/proc/self/mountinfo",
+    mountinfo_path: str = PROC_MOUNTINFO,
     session: Any = None,
     live_node_id: Callable[[], str | None] | None = None,
 ) -> LocalPlexDb | RemotePlexDb:

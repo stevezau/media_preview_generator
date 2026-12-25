@@ -28,6 +28,7 @@ from typing import Any
 from loguru import logger
 from PIL import Image
 
+from ..fs import PROC_MOUNTINFO
 from ..settings import load_server
 from .base import Capability, CapabilityReport, DatabaseBusyError, PublishError
 from .plex_db import (
@@ -328,7 +329,7 @@ class LocalChapters:
             (``node_wording``), as markers and loudness say it, rather than about this app.
     """
 
-    def __init__(self, config_dir: str, *, mountinfo_path: str = "/proc/self/mountinfo", on_node: bool = False) -> None:
+    def __init__(self, config_dir: str, *, mountinfo_path: str = PROC_MOUNTINFO, on_node: bool = False) -> None:
         self.folder = Path(config_dir)
         self.database = LocalPlexDb(lambda: plex_db_path(config_dir), mountinfo_path=mountinfo_path)
         self._on_node = on_node

@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 import requests
 from flask import Flask, jsonify
 
+from media_preview_generator.markers.fs import PROC_MOUNTINFO
 from media_preview_generator.markers.publishers import plex_remote
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 
@@ -15,9 +16,7 @@ AUTH = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: str(ple
 NODE_URL = "http://plex-host.lan:9494"
 
 
-def node_app(
-    config_dir: str, *, key: str = TOKEN, node_uid: str = "", mountinfo_path: str = "/proc/self/mountinfo"
-) -> Flask:
+def node_app(config_dir: str, *, key: str = TOKEN, node_uid: str = "", mountinfo_path: str = PROC_MOUNTINFO) -> Flask:
     """A bare node app with the Plex database role on, and a stand-in for the node server's own ``/v1/health``."""
     app = Flask(__name__)
 
