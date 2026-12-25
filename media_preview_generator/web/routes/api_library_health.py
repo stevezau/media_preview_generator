@@ -5,7 +5,7 @@ from __future__ import annotations
 from flask import jsonify, request
 
 from ...library_health.models import Feature, ServerResult
-from ...library_health.runner import get_runner
+from ...library_health.runner import FILES_PER_JOB, get_runner
 from ...library_health.store import default_store
 from ...servers.base import ServerType
 from ..auth import api_token_required
@@ -15,8 +15,6 @@ from . import api
 from ._helpers import SERVER_NOT_FOUND, log_failure, require_writable_config
 from ._request import int_arg, json_object
 
-# Above this many files the page runs a library job instead of a path job.
-PATH_JOB_LIMIT = 1000
 _TYPE_ORDER = {"plex": 0, "emby": 1, "jellyfin": 2}
 _MAX_QUERY_LENGTH = 200
 _MAX_LIMIT = 500
@@ -67,7 +65,7 @@ def get_library_health():
             "last_error": runner.last_error(),
             "next_nightly_at": _next_nightly_iso(),
             "nightly_enabled": load_builtin_jobs()[LIBRARY_HEALTH_ID]["enabled"],
-            "path_job_limit": PATH_JOB_LIMIT,
+            "path_job_limit": FILES_PER_JOB,
         }
     )
 
