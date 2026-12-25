@@ -60,7 +60,7 @@ class TestSonarrWebhook:
         _seed_servers([_server("emby-1", "emby", "/data/tv")])
 
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job",
             return_value="job-fake-12345678",
         ) as proc:
             response = client.post(
@@ -89,7 +89,7 @@ class TestSonarrWebhook:
 class TestRadarrWebhook:
     def test_radarr_payload_classified_correctly(self, client, auth_headers):
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job",
             return_value="job-fake-12345678",
         ) as proc:
             response = client.post(
@@ -196,7 +196,7 @@ def test_a_jellyfin_or_emby_item_id_webhook_dispatches_the_resolved_path(client,
     )
 
     with patch(
-        "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+        "media_preview_generator.web.webhooks.create_vendor_webhook_job",
         return_value="job-fake-12345678",
     ) as proc:
         response = client.post(
@@ -246,7 +246,7 @@ class TestVendorWebhookAcceptedWithoutADispatch:
 
     @staticmethod
     def _post(client, auth_headers, payload):
-        with patch("media_preview_generator.web.webhook_router.create_vendor_webhook_job") as proc:
+        with patch("media_preview_generator.web.webhooks.create_vendor_webhook_job") as proc:
             response = client.post(
                 "/api/webhooks/incoming",
                 headers={**auth_headers, "Content-Type": "application/json"},
@@ -307,8 +307,8 @@ class TestPlexWebhook:
         # The stub hands back the id it was given, so what parse_webhook produced reaches the assertion.
         monkeypatch.setattr(
             PlexServer,
-            "resolve_item_to_remote_paths",
-            lambda self, item_id: [(item_id, "/data/movies/Foo.mkv")],
+            "webhook_item_files",
+            lambda self, item_id: ([(item_id, "/data/movies/Foo.mkv")], {}),
         )
 
         plex_payload = {
@@ -320,7 +320,7 @@ class TestPlexWebhook:
             },
         }
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job",
             return_value="job-fake-12345678",
         ) as proc:
             response = client.post(
@@ -350,16 +350,16 @@ class TestPlexWebhook:
         # Two versions resolved for the one ratingKey (1080p + 4K), bare id each.
         monkeypatch.setattr(
             PlexServer,
-            "resolve_item_to_remote_paths",
-            lambda self, item_id: [
-                ("557676", "/data/movies/Foo-1080p.mkv"),
-                ("557676", "/data/movies/Foo-2160p.mkv"),
-            ],
+            "webhook_item_files",
+            lambda self, item_id: (
+                [("557676", "/data/movies/Foo-1080p.mkv"), ("557676", "/data/movies/Foo-2160p.mkv")],
+                {},
+            ),
         )
         plex_payload = {"event": "library.new", "Metadata": {"ratingKey": "557676", "title": "Foo", "type": "movie"}}
 
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job",
             side_effect=["job-aaaa1111", "job-bbbb2222"],
         ) as proc:
             response = client.post(
@@ -388,7 +388,7 @@ class TestPlexWebhook:
         self._seed_plex_server()
         plex_payload = {"event": "media.play", "Metadata": {"ratingKey": "1"}}
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job",
             return_value="job-fake-12345678",
         ) as proc:
             response = client.post(
@@ -406,7 +406,7 @@ class TestPlexWebhook:
 class TestPathFirstWebhook:
     def test_simple_path_dispatch(self, client, auth_headers):
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job",
             return_value="job-fake-12345678",
         ) as proc:
             response = client.post(
@@ -462,7 +462,7 @@ class TestWebhookPrefixTranslationReachesOwnerCheck:
         )
 
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job",
             return_value="job-fake-87654321",
         ) as proc:
             response = client.post(
@@ -546,7 +546,7 @@ class TestPerServerFallback:
         _seed_servers([_server("plex-A", "plex", "/data/movies"), _server("jelly-1", "jellyfin", "/data/movies")])
 
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job",
             return_value="job-fake-12345678",
         ) as proc:
             response = client.post(
@@ -568,16 +568,16 @@ class TestPerServerFallback:
         _seed_servers([_server("plex-A", "plex", "/data/movies")])
         monkeypatch.setattr(
             PlexServer,
-            "resolve_item_to_remote_paths",
-            lambda self, item_id: [
-                ("557676", "/data/movies/Foo-1080p.mkv"),
-                ("557676", "/data/movies/Foo-2160p.mkv"),
-            ],
+            "webhook_item_files",
+            lambda self, item_id: (
+                [("557676", "/data/movies/Foo-1080p.mkv"), ("557676", "/data/movies/Foo-2160p.mkv")],
+                {},
+            ),
         )
         plex_payload = {"event": "library.new", "Metadata": {"ratingKey": "557676", "title": "Foo", "type": "movie"}}
 
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job",
             side_effect=["job-a", "job-b"],
         ) as proc:
             response = client.post(
@@ -606,7 +606,7 @@ class TestPerServerFallback:
         payload = {"NotificationType": "ItemAdded", "ItemId": "9895", "ItemType": "Movie"}
 
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job",
             side_effect=["job-a", "job-b"],
         ) as proc:
             response = client.post(
@@ -627,7 +627,7 @@ class TestPerServerFallback:
         _seed_servers([_server("plex-A", "plex", "/data/movies")])
 
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job",
             return_value="job-fake-12345678",
         ) as proc:
             response = client.post(
@@ -667,7 +667,7 @@ class TestServerIdentityRouting:
         )
 
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job",
             return_value="job-fake-12345678",
         ) as proc:
             response = client.post(
@@ -703,7 +703,7 @@ class TestServerIdentityRouting:
             [_server(f"uuid-jelly-{n}", "jellyfin", server_identity=identity) for n, identity in enumerate(identities)]
         )
 
-        with patch("media_preview_generator.web.webhook_router.create_vendor_webhook_job") as proc:
+        with patch("media_preview_generator.web.webhooks.create_vendor_webhook_job") as proc:
             response = client.post(
                 "/api/webhooks/incoming",
                 headers={**auth_headers, "Content-Type": "application/json"},
@@ -762,7 +762,7 @@ class TestPayloadSizeLimit:
         """
         normal = json.dumps({"path": "/data/movies/Test/Test.mkv"})
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job",
             return_value="job-fake-12345678",
         ):
             response = client.post(
@@ -822,7 +822,7 @@ class TestDisabledServerWebhooks:
         url = f"/api/webhooks/server/{server_id}" if per_server_url else "/api/webhooks/incoming"
 
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job",
             return_value="job-should-not-be-created",
         ) as proc:
             if is_multipart:
@@ -886,7 +886,7 @@ class TestMasterSwitchGatesRouter:
         )
 
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job", return_value="job-must-not-exist"
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job", return_value="job-must-not-exist"
         ) as proc:
             response = client.post(url, headers=auth_headers, json=payload)
 
@@ -925,7 +925,7 @@ class TestMasterSwitchGatesRouter:
         get_settings_manager().set("webhook_enabled", True)
 
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job", return_value="job-fake-12345678"
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job", return_value="job-fake-12345678"
         ) as proc:
             response = client.post(
                 "/api/webhooks/server/emby-1", headers=auth_headers, json={"path": "/data/tv/Show/S01E01.mkv"}
@@ -964,10 +964,11 @@ def _resolve_every_vendor_item(monkeypatch):
     from media_preview_generator.servers.jellyfin import JellyfinServer
     from media_preview_generator.servers.plex import PlexServer
 
-    for server_class in (PlexServer, EmbyServer, JellyfinServer):
+    for server_class in (EmbyServer, JellyfinServer):
         monkeypatch.setattr(
             server_class, "resolve_item_to_remote_paths", lambda self, item_id: [(item_id, "/em/movies/Foo.mkv")]
         )
+    monkeypatch.setattr(PlexServer, "webhook_item_files", lambda self, item_id: ([(item_id, "/em/movies/Foo.mkv")], {}))
 
 
 @pytest.mark.usefixtures("_resolve_every_vendor_item")
@@ -980,7 +981,7 @@ class TestPerServerUrlMatrix:
         _seed_servers([_vendor_server(vendor, f"{vendor}-1", "/one"), _vendor_server(vendor, f"{vendor}-2", "/two")])
 
         with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job", return_value="job-fake-12345678"
+            "media_preview_generator.web.webhooks.create_vendor_webhook_job", return_value="job-fake-12345678"
         ) as proc:
             response = _post_vendor_payload(client, auth_headers, f"/api/webhooks/server/{vendor}-2", vendor)
 
@@ -996,7 +997,7 @@ class TestPerServerUrlMatrix:
     def test_ignores_a_payload_from_another_vendor(self, client, auth_headers, payload_vendor, url_vendor):
         _seed_servers([_vendor_server(url_vendor, "target", "/one")])
 
-        with patch("media_preview_generator.web.webhook_router.create_vendor_webhook_job") as proc:
+        with patch("media_preview_generator.web.webhooks.create_vendor_webhook_job") as proc:
             response = _post_vendor_payload(client, auth_headers, "/api/webhooks/server/target", payload_vendor)
 
         assert response.status_code == 202, response.get_data(as_text=True)
@@ -1148,7 +1149,7 @@ class TestPlexOnTheRouterUrls:
         assert job["webhook_item_id_hints"] == {path: {"plex-1": key} for key, path in episodes}
 
     def test_an_item_from_another_plex_server_is_ignored(self, client, auth_headers, url):
-        with patch("media_preview_generator.servers.plex.PlexServer.resolve_item_to_remote_paths") as resolve:
+        with patch("media_preview_generator.servers.plex.PlexServer.webhook_item_files") as resolve:
             response = client.post(url, headers=auth_headers, data=_plex_new("9", "movie", uuid="mid-friend"))
 
         assert response.status_code == 202
@@ -1228,7 +1229,7 @@ def test_the_answer_for_several_versions_sums_up_their_results(client, auth_head
     )
     body = {"NotificationType": "ItemAdded", "ItemId": "v1", "ItemType": "Movie", "ServerId": "jelly-own-id"}
 
-    with patch("media_preview_generator.web.webhook_router.create_vendor_webhook_job", side_effect=results):
+    with patch("media_preview_generator.web.webhooks.create_vendor_webhook_job", side_effect=results):
         answer = _post(client, auth_headers, "/api/webhooks/incoming", body).get_json()
 
     assert answer["status"] == status

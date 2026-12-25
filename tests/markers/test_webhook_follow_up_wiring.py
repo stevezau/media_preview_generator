@@ -51,7 +51,7 @@ def _schedule(source, path, **kwargs):
         patch.object(wh, "_check_and_record_dedup", return_value=None),
         patch("media_preview_generator.web.webhooks.threading.Timer", MagicMock()),
     ):
-        return wh._schedule_webhook_job(source, "Show S02E04", path, early_scan=False, **kwargs)
+        return wh._schedule_webhook_job(source, "Show S02E04", path, **kwargs)
 
 
 @pytest.mark.parametrize(
@@ -89,7 +89,7 @@ def test_a_duplicate_sender_webhook_queues_nothing():
         patch.object(wh, "_check_and_record_dedup", return_value=12),
         patch(SUBMIT_JOBS) as submit,
     ):
-        assert wh._schedule_webhook_job("sonarr", "Show", SONARR_PATH, early_scan=False) is False
+        assert wh._schedule_webhook_job("sonarr", "Show", SONARR_PATH) is False
     submit.assert_not_called()
 
 

@@ -95,7 +95,7 @@ def _sonarr(path, server_id=None):
     from media_preview_generator.web import webhooks as wh
 
     with patch.object(wh.threading, "Timer", MagicMock()):
-        return wh._schedule_webhook_job("sonarr", "Show S01E01", path, server_id=server_id, early_scan=False)
+        return wh._schedule_webhook_job("sonarr", "Show S01E01", path, server_id=server_id)
 
 
 def _starts_in(job) -> float:
@@ -237,11 +237,13 @@ class TestLibraryOffInTheApp:
         assert wh._pending_batches == {}
 
     def test_the_incoming_route_says_the_file_was_ignored(self, app):
-        from media_preview_generator.web.webhook_router import _create_webhook_job
+        from media_preview_generator.web import webhooks as wh
+        from media_preview_generator.web.webhook_router import _dispatch_resolved
 
-        with app.app_context():
-            result = _create_webhook_job(MOVIE_4K, {"plex-1": "77"}, kind="plex")
-        assert result["status"] == "ignored"
+        with app.test_request_context():
+            found = wh.Resolution(files=[(MOVIE_4K, {"plex-1": "77"})])
+            response, _status = _dispatch_resolved(found, kind="plex")
+        assert response.get_json()["status"] == "ignored"
         assert _jobs(JOB_KIND_PREVIEWS) == []
 
 
@@ -340,8 +342,8 @@ class TestABatchStaysOneJobOfEachKind:
         from media_preview_generator.web import webhooks as wh
 
         with app.app_context(), patch.object(wh.threading, "Timer", MagicMock()):
-            assert wh._schedule_webhook_job("radarr", "Film A", self.MOVIE_A, early_scan=False)
-            assert wh._schedule_webhook_job("radarr", "Film B", self.MOVIE_B, early_scan=False)
+            assert wh._schedule_webhook_job("radarr", "Film A", self.MOVIE_A)
+            assert wh._schedule_webhook_job("radarr", "Film B", self.MOVIE_B)
         (markers,) = _jobs(JOB_KIND_INTRO_CREDITS)
         (loudness,) = _jobs(JOB_KIND_LOUDNESS)
         assert markers.config["file_paths"] == [self.MOVIE_A, self.MOVIE_B]
@@ -351,10 +353,10 @@ class TestABatchStaysOneJobOfEachKind:
         from media_preview_generator.web import webhooks as wh
 
         with app.app_context(), patch.object(wh.threading, "Timer", MagicMock()):
-            assert wh._schedule_webhook_job("radarr", "Film A", self.MOVIE_A, early_scan=False)
-            assert wh._schedule_webhook_job("custom", "Film B", self.MOVIE_B, early_scan=False)
+            assert wh._schedule_webhook_job("radarr", "Film A", self.MOVIE_A)
+            assert wh._schedule_webhook_job("custom", "Film B", self.MOVIE_B)
             film_c = self.MOVIE_B.replace("Film B (2021)", "Film C (2022)")
-            assert wh._schedule_webhook_job("radarr", "Film C", film_c, server_id="plex-1", early_scan=False)
+            assert wh._schedule_webhook_job("radarr", "Film C", film_c, server_id="plex-1")
         assert len(_jobs(JOB_KIND_LOUDNESS)) == 3
         assert len(_jobs(JOB_KIND_INTRO_CREDITS)) == 3
 

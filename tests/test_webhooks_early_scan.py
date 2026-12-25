@@ -25,6 +25,12 @@ pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = pytest.mark.usefixtures("clean_webhook_state", "previews_on_for_every_path")
 
 
+def _deliver(wh, source: str, title: str, path: str) -> list[str | None]:
+    """One delivery of one file to a batching address."""
+    found = wh.Resolution(files=[(path, {})], title=title)
+    return wh.queue_webhook_files(source, found, grouping=wh.Grouping.BATCHED)
+
+
 # ---------------------------------------------------------------------------
 # Job-at-batch-open behavior
 # ---------------------------------------------------------------------------
@@ -64,8 +70,8 @@ def test_kick_early_scan_called_per_webhook_with_job_id(webhook_mocks):
     """Each webhook refreshes its own path, and both log to the batch's one Job."""
     from media_preview_generator.web import webhooks as wh
 
-    wh._schedule_webhook_job("sonarr", "Show S01E01", "/tv/s01e01.mkv")
-    wh._schedule_webhook_job("sonarr", "Show S01E02", "/tv/s01e02.mkv")
+    _deliver(wh, "sonarr", "Show S01E01", "/tv/s01e01.mkv")
+    _deliver(wh, "sonarr", "Show S01E02", "/tv/s01e02.mkv")
 
     assert webhook_mocks.kick.call_count == 2
     paths = sorted(c.args[0] for c in webhook_mocks.kick.call_args_list)
@@ -77,11 +83,11 @@ def test_dedup_skip_does_not_create_job_or_fire_scan(webhook_mocks):
     """A duplicate webhook within dedup TTL must not produce a second Job or early refresh."""
     from media_preview_generator.web import webhooks as wh
 
-    accepted = wh._schedule_webhook_job("radarr", "Movie", "/m/x.mkv")
-    deduped = wh._schedule_webhook_job("radarr", "Movie", "/m/x.mkv")
+    accepted = _deliver(wh, "radarr", "Movie", "/m/x.mkv")
+    deduped = _deliver(wh, "radarr", "Movie", "/m/x.mkv")
 
-    assert accepted is True
-    assert deduped is False
+    assert accepted == ["/m/x.mkv"]
+    assert deduped == []
     webhook_mocks.jobs.create_job.assert_called_once()
     webhook_mocks.kick.assert_called_once()
 

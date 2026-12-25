@@ -83,8 +83,9 @@ def vendor_flow(delay_flow, monkeypatch):
             },
         ],
     )
-    for server_type in (PlexServer, EmbyServer, JellyfinServer):
+    for server_type in (EmbyServer, JellyfinServer):
         monkeypatch.setattr(server_type, "resolve_item_to_remote_paths", lambda self, item_id: [(item_id, _PATH)])
+    monkeypatch.setattr(PlexServer, "webhook_item_files", lambda self, item_id: ([(item_id, _PATH)], {}))
     return delay_flow
 
 
@@ -132,8 +133,9 @@ def test_all_router_payloads_wait_then_forward_real_config(vendor_flow, provider
 def test_validation_precedes_vendor_resolution_and_test_events(vendor_flow, monkeypatch, provider, scoped):
     flow = vendor_flow
     resolver = MagicMock(return_value=[])
-    for server_type in (PlexServer, EmbyServer, JellyfinServer):
+    for server_type in (EmbyServer, JellyfinServer):
         monkeypatch.setattr(server_type, "resolve_item_to_remote_paths", resolver)
+    monkeypatch.setattr(PlexServer, "webhook_item_files", resolver)
     for query in (
         "delay=3601",
         "delay=0",
@@ -179,11 +181,16 @@ def test_multi_version_jobs_wait_independently_and_preserve_hints_and_regenerati
     vendor_flow, monkeypatch, provider, scoped
 ):
     flow = vendor_flow
-    server_class = {"plex": PlexServer, "emby": EmbyServer, "jellyfin": JellyfinServer}[provider]
     paths = ["/data/movie-1080p.mkv", "/data/movie-2160p.mkv"]
-    monkeypatch.setattr(
-        server_class, "resolve_item_to_remote_paths", lambda self, item_id: [(item_id, p) for p in paths]
-    )
+
+    def versions(self, item_id):
+        return [(item_id, p) for p in paths]
+
+    if provider == "plex":
+        monkeypatch.setattr(PlexServer, "webhook_item_files", lambda self, item_id: (versions(self, item_id), {}))
+    else:
+        server_class = {"emby": EmbyServer, "jellyfin": JellyfinServer}[provider]
+        monkeypatch.setattr(server_class, "resolve_item_to_remote_paths", versions)
     response = _post(flow, provider, scoped, "?delay=30&regenerate=true")
     assert response.status_code == 202
     body = response.get_json()
