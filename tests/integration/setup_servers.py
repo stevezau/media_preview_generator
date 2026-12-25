@@ -449,16 +449,21 @@ def setup_jellyfin(*, base_url: str = JELLYFIN_URL) -> ServerCredentials:
     _wait_for_http(f"{base_url}/System/Info/Public")
 
     # Verify the token works + capture identity. After a restart the public endpoint answers while Jellyfin still
-    # returns 503 to signed-in requests, so wait for this one too.
+    # returns 503 to signed-in requests, then drops connections as its start-up server hands over, so wait for this
+    # one too.
     deadline = time.time() + 180
     while True:
-        info = requests.get(
-            f"{base_url}/System/Info",
-            headers={"X-Emby-Token": token, "Accept": "application/json"},
-            timeout=30,
-        )
-        if info.status_code != 503 or time.time() > deadline:
-            break
+        try:
+            info = requests.get(
+                f"{base_url}/System/Info",
+                headers={"X-Emby-Token": token, "Accept": "application/json"},
+                timeout=30,
+            )
+            if info.status_code != 503 or time.time() > deadline:
+                break
+        except requests.ConnectionError:
+            if time.time() > deadline:
+                raise
         time.sleep(2)
     info.raise_for_status()
     system = info.json()
