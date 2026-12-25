@@ -452,6 +452,8 @@ SETTINGS_DEFAULTS: dict = {
     "log_rotation_size": "10 MB",
     "log_retention_count": 5,
     "job_history_days": 30,
+    "config_backup_keep": 10,
+    "config_backup_max_age_days": 0,
     "gpu_config": [],
     "path_mappings": [],
     "exclude_paths": [],

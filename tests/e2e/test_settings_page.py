@@ -5,9 +5,10 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import DESKTOP
+from ._helpers import DESKTOP, open_settings
 from ._mocks import (
     NEW_ACCESS_TOKEN,
+    SETTINGS_DEFAULTS,
     capture_settings_backups_restore,
     capture_settings_save,
     mock_full_backup_restore,
@@ -225,6 +226,25 @@ class TestSettingsBackupsPanel:
         # Newest entry is the timestamped one.
         assert "20260201-100000" in (captured[0].get("backup") or "")
 
+    def test_after_a_restore_the_page_shows_the_restored_values_and_saves_nothing(self, settings_page: Page) -> None:
+        capture_settings_backups_restore(settings_page)
+        interval = settings_page.locator("#thumbnailInterval")
+        expect(interval).to_have_value("2")
+        # From here on the server answers with what the backup holds.
+        mock_settings_get(settings_page, {**SETTINGS_DEFAULTS, "thumbnail_interval": 9})
+        saved = capture_settings_save(settings_page)
+
+        settings_page.locator("#backupRestorePanel button:has-text('Restore')").first.click()
+        accept_app_confirm(settings_page)
+
+        expect(settings_page.locator("#toastNotification")).to_contain_text("settings.json restored from")
+        expect(interval).to_have_value("9")
+        # Leaving a field would auto-save anything the page still held from before the restore.
+        interval.focus()
+        interval.blur()
+        settings_page.wait_for_timeout(1500)
+        assert saved == []
+
     def test_a_backup_that_cant_be_read_cant_be_picked(self, authed_page: Page, app_url: str) -> None:
         """The server refuses it (cut short, say), so it is marked and skipped, and a file with no other is left
         without a Restore button to press."""
@@ -283,6 +303,38 @@ class TestSettingsBackupsPanel:
             accept_app_confirm(authed_page)
         req_info.value  # noqa: B018 — waiting for the response, not the request, means the mock has recorded the body
         assert captured == [{"file": "settings.json", "backup": "settings.json.20260101-100000.bak"}]
+
+
+@pytest.mark.e2e
+class TestSettingsPauseScheduleLoad:
+    def test_a_failed_load_leaves_the_card_read_only_until_check_again_works(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        failing = [True]
+
+        def quiet_hours(route: Route) -> None:
+            if failing[0]:
+                route.fulfill(status=500, json={"error": "The app is restarting"})
+            else:
+                window = {"start": "09:00", "end": "17:00", "days": ["mon"]}
+                route.fulfill(json={"enabled": True, "windows": [window]})
+
+        authed_page.route("**/api/quiet-hours", quiet_hours)
+        open_settings(authed_page, app_url)
+        ids = ("quietHoursEnabled", "quietHoursAddWindowBtn", "quietHoursSaveBtn")
+        controls = [authed_page.locator(f"#{control_id}") for control_id in ids]
+        error = authed_page.locator("#quietHoursLoadError")
+        expect(error).to_contain_text("The app is restarting")
+        for control in controls:
+            expect(control).to_be_disabled()
+
+        failing[0] = False
+        error.get_by_role("button", name="Check again").click()
+
+        expect(error).to_have_count(0)
+        for control in controls:
+            expect(control).to_be_enabled()
+        expect(authed_page.locator(".qh-window-start")).to_have_value("09:00")
 
 
 @pytest.mark.e2e
