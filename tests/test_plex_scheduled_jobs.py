@@ -91,7 +91,7 @@ def test_window_text():
 def _plex_server(prefs, sections, server_id="plex-1"):
     server = MagicMock()
     server.id = server_id
-    server._fetch_prefs.return_value = [{"id": k, "value": v} for k, v in prefs.items()]
+    server.server_prefs.return_value = dict(prefs)
     server.connect.return_value.library.sections.return_value = sections
     return server
 
@@ -117,7 +117,7 @@ def test_read_settings_reads_prefs_and_library_switches_once_then_caches():
         window_start=2,
         window_end=5,
     )
-    server._fetch_prefs.assert_called_once()
+    server.server_prefs.assert_called_once()
 
 
 def test_cache_expires_after_fifteen_minutes_and_invalidate_drops_it(monkeypatch):
@@ -127,19 +127,19 @@ def test_cache_expires_after_fifteen_minutes_and_invalidate_drops_it(monkeypatch
     jobs.read_settings(server)
     clock[0] += 899
     jobs.read_settings(server)
-    assert server._fetch_prefs.call_count == 1
+    assert server.server_prefs.call_count == 1
     clock[0] += 2
     jobs.read_settings(server)
-    assert server._fetch_prefs.call_count == 2
+    assert server.server_prefs.call_count == 2
     jobs.invalidate("plex-1")
     assert jobs.cached_settings("plex-1") is None
     jobs.read_settings(server)
-    assert server._fetch_prefs.call_count == 3
+    assert server.server_prefs.call_count == 3
 
 
 def test_unreadable_plex_gives_none_and_is_not_cached():
     server = _plex_server({}, [])
-    server._fetch_prefs.side_effect = ConnectionError("offline")
+    server.server_prefs.side_effect = ConnectionError("offline")
     assert jobs.read_settings(server) is None
     assert jobs.cached_settings("plex-1") is None
     assert jobs.should_hold(server, "1") is False
@@ -148,7 +148,7 @@ def test_unreadable_plex_gives_none_and_is_not_cached():
 def test_fresh_read_replaces_the_cache():
     server = _plex_server({"ButlerStartHour": 1}, [])
     jobs.read_settings(server)
-    server._fetch_prefs.return_value = [{"id": "ButlerStartHour", "value": 3}]
+    server.server_prefs.return_value = {"ButlerStartHour": 3}
     assert jobs.read_settings(server).window_start == 1
     assert jobs.read_settings(server, fresh=True).window_start == 3
     assert jobs.read_settings(server).window_start == 3
@@ -157,7 +157,7 @@ def test_fresh_read_replaces_the_cache():
 def test_failed_fresh_read_keeps_the_older_cached_value():
     server = _plex_server({"ButlerStartHour": 1}, [])
     older = jobs.read_settings(server)
-    server._fetch_prefs.side_effect = ConnectionError("offline")
+    server.server_prefs.side_effect = ConnectionError("offline")
     assert jobs.read_settings(server, fresh=True) is None
     assert jobs.read_settings(server) is older
     assert jobs.cached_settings("plex-1") is older
