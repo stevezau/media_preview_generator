@@ -26,11 +26,9 @@ from ..loudness.guard import (
     unconfirmed,
 )
 from ..markers.publishers.base import Capability, CapabilityReport, PublishError
-from ..markers.publishers.plex_db import (
-    LocalPlexDb,
-    plex_blobs_db_path,
-    publish_error_from_sqlite,
-)
+from ..plex_db.database import LocalPlexDb
+from ..plex_db.errors import publish_error_from_sqlite
+from ..plex_db.locks import plex_blobs_db_path
 from .plex_db import (
     CANCELLED,
     LocalVoiceDb,

@@ -14,6 +14,7 @@ on:
       - "!nodes/macos/lock-worker-env.sh"
       - "media_preview_generator/nodes/**"
       - "media_preview_generator/markers/publishers/plex_*.py"
+      - "media_preview_generator/plex_db/**"
       - "media_preview_generator/loudness/**"
       # Every other module the node loads (tests/test_workflow_triggers.py asks scripts/node_release_check.py).
       - "media_preview_generator/__init__.py"

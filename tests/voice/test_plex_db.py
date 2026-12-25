@@ -11,7 +11,7 @@ import pytest
 
 from media_preview_generator.loudness.plex_db import SourceChangedError
 from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
-from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
+from media_preview_generator.plex_db.codec import decode_extra_data, encode_extra_data
 from media_preview_generator.voice import plex_db
 from media_preview_generator.voice.plex_db import MARK_FIELD
 from media_preview_generator.voice.tracks import AudioTrack
@@ -540,7 +540,8 @@ def test_a_busy_library_is_worded_as_plex_busy_to_another_task(plex, monkeypatch
     """While the writer waits for Plex's library lock, the library lock (not blobs.db's) is the one marked waiting."""
     import threading
 
-    from media_preview_generator.markers.publishers.plex_db import PLEX_BUSY_PREFIX, _DatabaseLock, _holding_db_lock
+    from media_preview_generator.plex_db.errors import PLEX_BUSY_PREFIX
+    from media_preview_generator.plex_db.locks import _DatabaseLock, holding_db_lock
 
     waiting = threading.Event()
     start_waiting = _DatabaseLock.start_waiting_for_plex
@@ -565,7 +566,7 @@ def test_a_busy_library_is_worded_as_plex_busy_to_another_task(plex, monkeypatch
     try:
         assert waiting.wait(30)
         with pytest.raises(DatabaseBusyError) as caught:
-            with _holding_db_lock(str(plex.lib), time.monotonic() + 0.3):
+            with holding_db_lock(str(plex.lib), time.monotonic() + 0.3):
                 pass
     finally:
         holder.close()

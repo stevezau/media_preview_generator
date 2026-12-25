@@ -1261,8 +1261,8 @@ class TestRealPlexDatabase:
     @pytest.mark.parametrize("kind", ["movie", "episode"])
     def test_an_undecided_type_writes_the_item_byte_for_byte_as_before(self, tmp_path, monkeypatch, request, kind):
         from media_preview_generator.ffprobe import Chapter
-        from media_preview_generator.markers.publishers import plex_db
         from media_preview_generator.markers.store import MarkerStore
+        from media_preview_generator.plex_db import codec, locks
         from tests.markers.plex_db_fixture import (
             CREDITS_ROW_EXTRA,
             NATIVE_CREDITS,
@@ -1272,7 +1272,7 @@ class TestRealPlexDatabase:
             _rows,
         )
 
-        monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)  # Plex has its DB open
+        monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: True)  # Plex has its DB open
         path = request.getfixturevalue("media" if kind == "episode" else "movie")
         # An episode's intro is decided by its chapter and written; the credits are left to Plex either way.
         chapters = (Chapter(0, 126_771, "Chapter 1"), Chapter(126_771, 157_068, "Intro"), Chapter(157_068, None, "B"))
@@ -1282,7 +1282,7 @@ class TestRealPlexDatabase:
             store = MarkerStore(str(tmp_path / f"{name}.db"))
             _stored_text_answer(store, path, (), episode=kind == "episode")  # credit text found nothing
             folder = tmp_path / name / "Plex Media Server"
-            db = _make_db(folder, parts=((path, plex_db.encode_extra_data({"pv:credits": NATIVE_CREDITS})),))
+            db = _make_db(folder, parts=((path, codec.encode_extra_data({"pv:credits": NATIVE_CREDITS})),))
             _insert_taggings(db, (7, 563, 0, "credits", 1_154_521, 1_188_521, CREDITS_ROW_EXTRA))
             publisher = _publisher(tmp_path / name, folder, redetect="keep_plex")
             del publisher.write  # the pipeline takes the whole PublishResult
@@ -1312,7 +1312,7 @@ class TestRealPlexDatabase:
         assert kept_plex == undecided_plex  # Plex's database, byte for byte
         taggings, parts = kept_plex
         assert (0, "credits", 1_154_521, 1_188_521, CREDITS_ROW_EXTRA) in taggings  # Plex's own row, untouched
-        assert plex_db.decode_extra_data(parts[0][2])[0]["pv:credits"] == NATIVE_CREDITS
+        assert codec.decode_extra_data(parts[0][2])[0]["pv:credits"] == NATIVE_CREDITS
         if kind == "episode":
             assert [t[1] for t in taggings] == ["credits", "intro"]
             assert kept_item == undecided_item and kept_item[1] == frozenset()

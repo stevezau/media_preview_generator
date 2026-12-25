@@ -53,6 +53,6 @@ def no_container_marker(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def plex_holds_the_database(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stand in for Plex having its databases open through these very paths (the role's lock proof). Not autouse."""
-    from media_preview_generator.markers.publishers import plex_db
+    from media_preview_generator.plex_db import locks
 
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
+    monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: True)

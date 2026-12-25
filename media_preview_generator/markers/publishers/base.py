@@ -292,7 +292,7 @@ _cancel_check_failure_logged = False
 def cancellable_waits(cancel_check: Callable[[], bool] | None) -> Iterator[None]:
     """Let a publisher's lock waits on this thread stop early once ``cancel_check`` says the job was cancelled.
 
-    Plex's publisher waits minutes for a busy database, in short slices (``plex_db.WAIT_SLICE_S``) that ask
+    Plex's publisher waits minutes for a busy database, in short slices (``plex_db.locks.WAIT_SLICE_S``) that ask
     ``wait_cancelled`` in between; a cancelled job's threads are then free again within a slice.
 
     Args:

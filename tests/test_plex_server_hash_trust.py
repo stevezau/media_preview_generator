@@ -131,8 +131,8 @@ def _plex_with_database(
     from xml.etree import ElementTree as ET
 
     from media_preview_generator import filesystem as fs_mod
-    from media_preview_generator.markers.publishers import plex_db
-    from media_preview_generator.markers.publishers.plex_db import plex_db_path
+    from media_preview_generator.plex_db import locks
+    from media_preview_generator.plex_db.locks import plex_db_path
     from media_preview_generator.servers.base import ServerConfig, ServerType
     from media_preview_generator.servers.plex import PlexServer
 
@@ -160,7 +160,7 @@ def _plex_with_database(
     read_type = fs_mod.filesystem_type
     monkeypatch.setattr(fs_mod, "filesystem_type", lambda path: read_type(path, mountinfo_path=str(mountinfo)))
     # Plex holding the database open through this same file (no Plex process here to hold it).
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda path, deadline=None: plex_holds_it)
+    monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda path, deadline=None: plex_holds_it)
     cfg = ServerConfig(
         id="plex-1", type=ServerType.PLEX, name="Plex", enabled=True, url="http://plex.local:32400",
         auth={"token": "t", "method": "token"}, libraries=[],
@@ -230,9 +230,9 @@ class TestBundlePartsFromPlexDatabase:
             plex_holds_it=why != "plex holds another path",
         )
         if why == "no database there":
-            from media_preview_generator.markers.publishers import plex_db
+            from media_preview_generator.plex_db import locks
 
-            Path(plex_db.plex_db_path(str(tmp_path / "plex"))).unlink()
+            Path(locks.plex_db_path(str(tmp_path / "plex"))).unlink()
         opened = MagicMock(side_effect=AssertionError("must not open Plex's database"))
         monkeypatch.setattr(sqlite3, "connect", opened)
         assert server.get_bundle_parts("7", quiet=True) == TREE_PARTS
@@ -258,12 +258,12 @@ class TestBundlePartsFromPlexDatabase:
     def test_a_busy_database_falls_back_to_tree_within_the_short_deadline(self, tmp_path, monkeypatch):
         import time as real_time
 
-        from media_preview_generator.markers.publishers import plex_db
+        from media_preview_generator.plex_db import database, locks
         from media_preview_generator.servers import plex as plex_mod
 
         server, tree = _plex_with_database(tmp_path, monkeypatch, [(7, DB_HASH, "/m/a.mkv", 100)])
         monkeypatch.setattr(plex_mod, "_BUNDLE_PARTS_READ_DEADLINE_S", 0.2)
-        holder = plex_db.LocalPlexDb(lambda: plex_db.plex_db_path(str(tmp_path / "plex")))
+        holder = database.LocalPlexDb(lambda: locks.plex_db_path(str(tmp_path / "plex")))
         result = {}
 
         def look_up():
@@ -311,7 +311,7 @@ class TestBundlePartsFromPlexDatabase:
     def test_the_read_is_made_again_once_older_than_its_ttl(self, tmp_path, monkeypatch):
         import sqlite3
 
-        from media_preview_generator.markers.publishers.plex_db import plex_db_path
+        from media_preview_generator.plex_db.locks import plex_db_path
         from media_preview_generator.servers import plex as plex_mod
 
         server, tree = _plex_with_database(tmp_path, monkeypatch, [(7, DB_HASH, "/m/a.mkv", 100)])

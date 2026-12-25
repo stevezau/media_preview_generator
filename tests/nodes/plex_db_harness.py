@@ -18,11 +18,12 @@ from flask import Flask, jsonify
 from media_preview_generator.filesystem import PROC_MOUNTINFO
 from media_preview_generator.loudness.guard import RemoteLoudnessDb
 from media_preview_generator.markers.models import Marker, MarkerType
-from media_preview_generator.markers.publishers import plex_db, plex_remote
+from media_preview_generator.markers.publishers import plex_remote
 from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.nodes.server import plex_db as plex_db_role
+from media_preview_generator.plex_db import locks
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.loudness.plex_fixture import BEFORE, FILE, FIX, PLEX_ITEM_TRIGGERS
 from tests.markers.plex_db_fixture import _make_db, _mountinfo
@@ -110,7 +111,7 @@ VERSION = "1.43.4.12345-abc123"
 def folder(tmp_path, monkeypatch):
     """The node's view of Plex's config folder: a 1.43 WAL database with one episode, and Plex's Preferences.xml."""
     folder = tmp_path / "node" / "Plex Media Server"
-    path = Path(plex_db.plex_db_path(str(folder)))
+    path = Path(locks.plex_db_path(str(folder)))
     path.parent.mkdir(parents=True)
     conn = sqlite3.connect(path)
     conn.execute("PRAGMA journal_mode=WAL")
@@ -144,7 +145,7 @@ def _remote(node, server=None) -> tuple[RemoteLoudnessDb, FlaskSession]:
 
 
 def _extra(folder: Path, table: str, row_id: int) -> str | None:
-    conn = sqlite3.connect(plex_db.plex_db_path(str(folder)))
+    conn = sqlite3.connect(locks.plex_db_path(str(folder)))
     try:
         return conn.execute(f"SELECT extra_data FROM {table} WHERE id = ?", (row_id,)).fetchone()[0]
     finally:
@@ -167,7 +168,7 @@ def plex_config(tmp_path):
 
 
 def _db_file(plex_config: Path) -> Path:
-    return Path(plex_db.plex_db_path(str(plex_config)))
+    return Path(locks.plex_db_path(str(plex_config)))
 
 
 def _served(plex_config: Path, item: int = 7) -> list[tuple]:
@@ -184,7 +185,7 @@ def _served(plex_config: Path, item: int = 7) -> list[tuple]:
 
 
 def _write_body(*, rating_key: int, wanted: list[Marker], prior=(), keep_plex=False, kept_types=()) -> dict:
-    from media_preview_generator.markers.publishers.plex_db import Part, WriteRequest
+    from media_preview_generator.plex_db.plan import Part, WriteRequest
 
     request = WriteRequest(
         rating_key=rating_key,

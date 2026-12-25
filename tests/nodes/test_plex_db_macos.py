@@ -24,11 +24,12 @@ from pathlib import Path
 import pytest
 
 from media_preview_generator import filesystem
-from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.server import identity, macplatform
 from media_preview_generator.nodes.server import plex_db as plex_db_role
+from media_preview_generator.plex_db import database as database_mod
+from media_preview_generator.plex_db import locks
 from tests.nodes.macos_sh import needs_bash, run_bash
 from tests.nodes.plex_db_harness import entry_point
 
@@ -121,18 +122,18 @@ class TestMacFilesystems:
 class TestTheLockProbeLayout:
     @pytest.mark.parametrize("layout", ["hhqqi", "qqihh"])
     def test_a_request_reads_back_as_the_lock_type_it_asked_about(self, monkeypatch, layout):
-        monkeypatch.setattr(plex_db, "_FLOCK_FORMAT", layout)
-        request = plex_db._flock_request(fcntl.F_WRLCK, 128, 1)
-        assert plex_db._flock_type(request) == fcntl.F_WRLCK
+        monkeypatch.setattr(locks, "_FLOCK_FORMAT", layout)
+        request = locks._flock_request(fcntl.F_WRLCK, 128, 1)
+        assert locks._flock_type(request) == fcntl.F_WRLCK
 
     def test_macos_puts_start_length_and_pid_first(self, monkeypatch):
-        monkeypatch.setattr(plex_db, "_FLOCK_FORMAT", "qqihh")
-        start, length, pid, lock_type, whence = struct.unpack("qqihh", plex_db._flock_request(fcntl.F_WRLCK, 128, 1))
+        monkeypatch.setattr(locks, "_FLOCK_FORMAT", "qqihh")
+        start, length, pid, lock_type, whence = struct.unpack("qqihh", locks._flock_request(fcntl.F_WRLCK, 128, 1))
         assert (start, length, pid, lock_type, whence) == (128, 1, 0, fcntl.F_WRLCK, os.SEEK_SET)
 
     def test_linux_puts_type_and_whence_first(self, monkeypatch):
-        monkeypatch.setattr(plex_db, "_FLOCK_FORMAT", "hhqqi")
-        lock_type, whence, start, length, pid = struct.unpack("hhqqi", plex_db._flock_request(fcntl.F_WRLCK, 128, 1))
+        monkeypatch.setattr(locks, "_FLOCK_FORMAT", "hhqqi")
+        lock_type, whence, start, length, pid = struct.unpack("hhqqi", locks._flock_request(fcntl.F_WRLCK, 128, 1))
         assert (lock_type, whence, start, length, pid) == (fcntl.F_WRLCK, os.SEEK_SET, 128, 1, 0)
 
     def test_the_node_server_uses_select_on_macos_and_poll_elsewhere(self):
@@ -141,7 +142,7 @@ class TestTheLockProbeLayout:
         assert wsgi.USE_POLL is (not ON_MACOS)
 
     def test_this_platform_uses_its_own_layout(self):
-        assert plex_db._FLOCK_FORMAT == ("qqihh" if ON_MACOS else "hhqqi")
+        assert locks._FLOCK_FORMAT == ("qqihh" if ON_MACOS else "hhqqi")
 
     def test_the_probe_sees_another_process_holding_the_database(self, tmp_path):
         db = tmp_path / "com.plexapp.plugins.library.db"
@@ -163,11 +164,11 @@ class TestTheLockProbeLayout:
         )
         try:
             assert holder.stdout.readline().strip() == b"ready"
-            assert plex_db._shm_dms_locked_elsewhere(str(db)) is True
+            assert locks._shm_dms_locked_elsewhere(str(db)) is True
         finally:
             holder.stdin.close()
             holder.wait(timeout=10)
-        assert plex_db._shm_dms_locked_elsewhere(str(db)) is False
+        assert locks._shm_dms_locked_elsewhere(str(db)) is False
 
 
 class TestPlexsPreferences:
@@ -223,14 +224,14 @@ class TestPlexsPreferences:
 
     def test_the_publisher_asks_the_plist_on_macos(self, home, monkeypatch):
         _write_prefs(home, {"ProcessedMachineIdentifier": MACHINE})
-        monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_REGISTRY", False)
-        monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_PLIST", True)
+        monkeypatch.setattr(locks, "_PLEX_PREFS_IN_REGISTRY", False)
+        monkeypatch.setattr(locks, "_PLEX_PREFS_IN_PLIST", True)
         assert plex_db_role.plex_machine_identifier(macplatform.default_plex_config_dir()) == MACHINE
 
     def test_off_macos_the_plist_is_never_read(self, home, monkeypatch):
         _write_prefs(home, {"ProcessedMachineIdentifier": MACHINE})
-        monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_REGISTRY", False)
-        monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_PLIST", False)
+        monkeypatch.setattr(locks, "_PLEX_PREFS_IN_REGISTRY", False)
+        monkeypatch.setattr(locks, "_PLEX_PREFS_IN_PLIST", False)
         assert plex_db_role.plex_machine_identifier(macplatform.default_plex_config_dir()) == ""
 
 
@@ -241,7 +242,7 @@ class TestALinuxPlexSharedIntoTheMac:
     def folder(self, tmp_path, monkeypatch) -> Path:
         from tests.markers.plex_db_fixture import _make_db
 
-        monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_PLIST", True)
+        monkeypatch.setattr(locks, "_PLEX_PREFS_IN_PLIST", True)
         folder = tmp_path / "Plex Media Server"
         _make_db(folder)
         return folder
@@ -249,7 +250,9 @@ class TestALinuxPlexSharedIntoTheMac:
     def _checks(self, tmp_path, folder):
         from tests.markers.plex_db_fixture import _mountinfo
 
-        database = plex_db.LocalPlexDb(lambda: plex_db.plex_db_path(str(folder)), mountinfo_path=_mountinfo(tmp_path))
+        database = database_mod.LocalPlexDb(
+            lambda: locks.plex_db_path(str(folder)), mountinfo_path=_mountinfo(tmp_path)
+        )
         return database.file_checks(deadline=time.monotonic() + 5)
 
     def test_a_folder_with_a_preferences_xml_is_refused(self, tmp_path, folder):
@@ -265,7 +268,7 @@ class TestALinuxPlexSharedIntoTheMac:
         assert report.details["lock_holder"] is False
 
     def test_off_macos_a_preferences_xml_is_plexs_own(self, tmp_path, folder, monkeypatch):
-        monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_PLIST", False)
+        monkeypatch.setattr(locks, "_PLEX_PREFS_IN_PLIST", False)
         (folder / "Preferences.xml").write_text('<Preferences ProcessedMachineIdentifier="linux"/>')
         assert "linux_plex_prefs" not in self._checks(tmp_path, folder).details
 

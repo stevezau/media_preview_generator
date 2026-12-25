@@ -15,9 +15,9 @@ import pytest
 import requests
 
 from media_preview_generator.loudness import guard as loudness_guard
-from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability, PublishError
 from media_preview_generator.markers.publishers.plex_remote import AGENT_UNREACHABLE, RemotePlexDb
+from media_preview_generator.plex_db import locks
 from media_preview_generator.voice import guard as voice_guard
 from media_preview_generator.voice.guard import RemoteVoiceDb, create_voice_db, voice_capability
 from media_preview_generator.voice.plex_db import VoicePart
@@ -173,7 +173,7 @@ def test_settings_that_dont_load_keep_their_node_and_never_open_the_local_folder
 
 
 def test_voice_through_a_node_beside_another_plex_says_so(monkeypatch, tmp_path):
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
+    monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
     folder = build_plex_folder(tmp_path / "Plex Media Server")
     node_client = node_app(str(folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
     remote = RemotePlexDb(NODE_URL, TOKEN, session=FlaskSession(node_client))

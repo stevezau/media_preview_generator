@@ -27,9 +27,10 @@ from media_preview_generator.library_health.models import CellState, Feature
 from media_preview_generator.loudness.guard import RemoteLoudnessDb
 from media_preview_generator.markers.publishers import plex_remote
 from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
-from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, plex_db_path
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
+from media_preview_generator.plex_db.database import LocalPlexDb
+from media_preview_generator.plex_db.locks import plex_db_path
 from tests.helpers.plex_rows import read_rows
 from tests.library_health.plex_fixture import (
     _FULL_LOUDNESS,
@@ -203,8 +204,8 @@ class TestADatabaseThatCantBeReadIsRefusedAsItIs:
         )
 
     def test_a_database_plex_is_writing_is_busy_and_lets_go_of_the_slot(self, journal_folder, tmp_path):
-        from media_preview_generator.markers.publishers import plex_db
         from media_preview_generator.nodes.server import app as app_module
+        from media_preview_generator.plex_db import locks
 
         app = node_app(str(journal_folder), mountinfo_path=_mountinfo(tmp_path))
         app.config[app_module.SERVER_THREADS] = 2  # one slot for the role
@@ -219,20 +220,20 @@ class TestADatabaseThatCantBeReadIsRefusedAsItIs:
 
         assert busy.value.state == Capability.UNREACHABLE
         assert str(busy.value).startswith("Plex is busy writing its database; ")
-        assert not plex_db._db_lock(plex_db_path(str(journal_folder))).locked()
+        assert not locks.db_lock(plex_db_path(str(journal_folder))).locked()
         assert len(self._rows(session)["parts"]) == 4  # the slot was given back: the next run counts
 
     def test_a_database_another_node_task_holds_is_busy_without_naming_intro_and_credits(
         self, journal_folder, tmp_path
     ):
-        from media_preview_generator.markers.publishers import plex_db
+        from media_preview_generator.plex_db import locks
 
         db = plex_db_path(str(journal_folder))
         entered, release = threading.Event(), threading.Event()
 
         def loudness_write_running() -> None:
             # The node's own lock, held alone as its loudness or marker write holds it.
-            with plex_db._holding_db_lock(db, time.monotonic() + 5):
+            with locks.holding_db_lock(db, time.monotonic() + 5):
                 entered.set()
                 release.wait(10)
 
@@ -507,14 +508,14 @@ class TestABigLibraryIsKeptCompressedUntilSent:
     def test_the_node_stops_reading_past_what_the_app_reads_and_the_app_refuses_it_as_too_large(
         self, big_folder, tmp_path, monkeypatch
     ):
-        from media_preview_generator.markers.publishers import plex_db
+        from media_preview_generator.plex_db import locks
 
         monkeypatch.setattr(plex_remote, "MAX_ANSWER_BYTES", 100_000)
         monkeypatch.setattr(plex_db_role, "ROWS_CHUNK_CHARS", 512)
         node = node_app(str(big_folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
         sent = node.post("/v1/library-health/rows", json=self.BODY, headers=AUTH).get_data()
         assert 100_000 < len(sent) < 100_000 + 2 * 512 + 1000  # one piece past the cap, of a 4 MB library
-        assert not plex_db._db_lock(plex_db_path(str(big_folder))).locked()
+        assert not locks.db_lock(plex_db_path(str(big_folder))).locked()
 
         with pytest.raises(plex_remote.AgentError, match="too large"):
             self._rows(big_folder, tmp_path)
@@ -523,8 +524,8 @@ class TestABigLibraryIsKeptCompressedUntilSent:
     def test_an_answer_the_app_hung_up_on_lets_go_of_the_database_and_its_slot(
         self, big_folder, tmp_path, monkeypatch, pieces_read
     ):
-        from media_preview_generator.markers.publishers import plex_db
         from media_preview_generator.nodes.server import app as app_module
+        from media_preview_generator.plex_db import locks
 
         monkeypatch.setattr(plex_db_role, "ROWS_KEEPALIVE_S", 0.0)  # a space after the first piece read
         monkeypatch.setattr(plex_db_role, "ROWS_CHUNK_CHARS", 512)
@@ -536,7 +537,7 @@ class TestABigLibraryIsKeptCompressedUntilSent:
         assert [next(pieces) for _ in range(pieces_read)] == [b" "] * pieces_read
         abandoned.close()
 
-        assert not plex_db._db_lock(plex_db_path(str(big_folder))).locked()
+        assert not locks.db_lock(plex_db_path(str(big_folder))).locked()
         again = node.post("/v1/library-health/rows", json=self.BODY, headers=AUTH)
         assert again.status_code == 200
         assert again.get_json()["result"]["capability"] == plex_rows.LIBRARY_HEALTH_CAPABILITY
@@ -554,9 +555,9 @@ class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
     @pytest.fixture(autouse=True)
     def plex_holds_the_database(self, monkeypatch):
         """The real lock probe runs, taking the node's lock; only its answer (Plex has the file open) is stubbed."""
-        from media_preview_generator.markers.publishers import plex_db
+        from media_preview_generator.plex_db import locks
 
-        monkeypatch.setattr(plex_db, "_shm_dms_locked_elsewhere", lambda _db: True)
+        monkeypatch.setattr(locks, "_shm_dms_locked_elsewhere", lambda _db: True)
 
     @staticmethod
     def _ask(app, asked: str):

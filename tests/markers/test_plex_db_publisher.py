@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import fcntl
 import json
 import os
 import sqlite3
@@ -32,15 +33,15 @@ from media_preview_generator.markers.publishers.base import (
     cancellable_waits,
     stopped_unreadable,
 )
-from media_preview_generator.markers.publishers.plex_db import (
-    LocalPlexDb,
-    PlexMarkerPublisher,
-    encode_extra_data,
-    merge_part_extra_data,
-    plex_db_path,
-)
+from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.nodes.server import winplatform
+from media_preview_generator.plex_db import codec, errors, locks
+from media_preview_generator.plex_db import database as database_mod
+from media_preview_generator.plex_db import plan as plan_mod
+from media_preview_generator.plex_db.codec import encode_extra_data, merge_part_extra_data
+from media_preview_generator.plex_db.database import LocalPlexDb
+from media_preview_generator.plex_db.locks import plex_db_path
 from tests.helpers.skips import not_root
 from tests.markers.plex_db_fixture import (
     CREDITS_FINAL_ROW_EXTRA,
@@ -97,7 +98,7 @@ LOCAL_FS = "ntfs" if ON_WINDOWS else "ext4"
 @pytest.fixture(autouse=True)
 def short_wait_slice(monkeypatch):
     """Lock waits poll every 50 ms, not 1 s: a timeout or cancel is noticed that much sooner, so tests can wait less."""
-    monkeypatch.setattr(plex_db, "WAIT_SLICE_S", 0.05)
+    monkeypatch.setattr(locks, "WAIT_SLICE_S", 0.05)
 
 
 # TestLockDomain overrides plex_holds_the_database and uses the real probe.
@@ -229,7 +230,7 @@ class TestUrlFormExtraData:
     is."""
 
     def test_rebuilding_plex_s_url_form_is_byte_identical(self):
-        fields, url_form = plex_db.decode_extra_data(URL_FORM_PART)
+        fields, url_form = codec.decode_extra_data(URL_FORM_PART)
         assert url_form is True
         assert fields["pv:credits"] == (
             '{"MediaPartMarkersArray":{"attributeName":"credits","version":4,'
@@ -240,7 +241,7 @@ class TestUrlFormExtraData:
 
     def test_json_form_keeps_its_url_field_and_is_not_url_form(self):
         native = (FIX / "plex_part_extra_data_native.json").read_text().strip()
-        fields, url_form = plex_db.decode_extra_data(native)
+        fields, url_form = codec.decode_extra_data(native)
         assert url_form is False and fields == json.loads(native)
 
     def test_our_changed_credits_are_written_back_in_the_part_s_url_form(self):
@@ -268,7 +269,7 @@ class TestUrlFormExtraData:
             },
             separators=(",", ":"),
         )
-        assert plex_db._part_entries(T.CREDITS, value) == [(1_299_000, DUR, True)]
+        assert codec._part_entries(T.CREDITS, value) == [(1_299_000, DUR, True)]
 
     @pytest.mark.parametrize("url_form", [False, True], ids=["json", "url-form"])
     @pytest.mark.parametrize("other_keys", [True, False], ids=["other-keys", "no-other-keys"])
@@ -348,7 +349,7 @@ class TestUrlFormExtraData:
         ids=["json-final", "json-not-final", "url-final", "url-not-final", "none", "unreadable", "json-final-zero"],
     )
     def test_taggings_final_flag_in_either_form(self, extra, final):
-        assert plex_db._row_is_final(extra) is final
+        assert codec._row_is_final(extra) is final
 
 
 class TestWrite:
@@ -675,7 +676,7 @@ class TestCapability:
 
 
 def _part_payload_for(marker):
-    return json.loads(merge_part_extra_data(None, [marker], {marker.type}, DUR))[plex_db._PART_KEY[marker.type]]
+    return json.loads(merge_part_extra_data(None, [marker], {marker.type}, DUR))[codec.PART_KEY[marker.type]]
 
 
 class TestCreditsTimes:
@@ -1079,7 +1080,7 @@ class TestLockDomain:
         _folder, db = self._db(tmp_path)
         checker = (
             "import fcntl, os, sys\n"
-            "from media_preview_generator.markers.publishers.plex_db import _flock_request, _flock_type\n"
+            "from media_preview_generator.plex_db.locks import _flock_request, _flock_type\n"
             "fd = os.open(sys.argv[1], os.O_RDONLY)\n"
             "req = _flock_request(fcntl.F_WRLCK, 128, 1)\n"
             "print(_flock_type(fcntl.fcntl(fd, fcntl.F_GETLK, req)) != fcntl.F_UNLCK)\n"
@@ -1565,23 +1566,25 @@ class TestKeepPlexs:
     SANE_PLEX_CREDITS = (7, 563, 0, "credits", 2_466_000, BONES_DUR, CREDITS_FINAL_ROW_EXTRA)
 
     @staticmethod
-    def _tagging(row: tuple) -> plex_db._TaggingRow:
+    def _tagging(row: tuple) -> codec.TaggingRow:
         _item, _tag, index, text, start, end, extra = row
-        return plex_db._TaggingRow(1, index, text, start, end, None, extra)
+        return codec.TaggingRow(1, index, text, start, end, None, extra)
 
     @pytest.mark.parametrize("kept_before", [frozenset(), frozenset({T.CREDITS})], ids=["first-write", "kept-before"])
     def test_plexs_marker_that_cant_be_right_is_not_kept(self, kept_before):
         rows = [self._tagging(self.BONES_PLEX_CREDITS)]
         wanted = [self.OUR_BONES_CREDITS]
 
-        kept = plex_db._kept_types(rows, wanted, [], [], kept_before, True, limits=self.BONES_LIMITS)
+        kept = plan_mod.types_to_keep(rows, wanted, [], [], kept_before, True, limits=self.BONES_LIMITS)
 
         assert kept == frozenset()
 
     def test_plexs_marker_that_can_be_right_is_still_kept(self):
         rows = [self._tagging(self.SANE_PLEX_CREDITS)]
 
-        kept = plex_db._kept_types(rows, [self.OUR_BONES_CREDITS], [], [], frozenset(), True, limits=self.BONES_LIMITS)
+        kept = plan_mod.types_to_keep(
+            rows, [self.OUR_BONES_CREDITS], [], [], frozenset(), True, limits=self.BONES_LIMITS
+        )
 
         assert kept == frozenset({T.CREDITS})
 
@@ -1591,21 +1594,23 @@ class TestKeepPlexs:
         row = self._tagging((7, 563, 0, "credits", movie_dur - 1_202_000, movie_dur, CREDITS_FINAL_ROW_EXTRA))
         ours = Marker(T.CREDITS, movie_dur - 600_000, movie_dur, ("credits_text",))
 
-        kept = plex_db._kept_types([row], [ours], [], [], frozenset(), True, limits=FileLimits(movie_dur))
+        kept = plan_mod.types_to_keep([row], [ours], [], [], frozenset(), True, limits=FileLimits(movie_dur))
 
         assert kept == frozenset({T.CREDITS})
 
     def test_one_sane_row_keeps_the_type_beside_an_impossible_one(self):
         rows = [self._tagging(self.SANE_PLEX_CREDITS), self._tagging(self.BONES_PLEX_CREDITS)]
 
-        kept = plex_db._kept_types(rows, [self.OUR_BONES_CREDITS], [], [], frozenset(), True, limits=self.BONES_LIMITS)
+        kept = plan_mod.types_to_keep(
+            rows, [self.OUR_BONES_CREDITS], [], [], frozenset(), True, limits=self.BONES_LIMITS
+        )
 
         assert kept == frozenset({T.CREDITS})
 
     def test_without_the_files_limits_plexs_marker_is_kept_as_before(self):
         # An app older than its agent sends no limits: nothing to check against.
         rows = [self._tagging(self.BONES_PLEX_CREDITS)]
-        assert plex_db._kept_types(rows, [self.OUR_BONES_CREDITS], [], [], frozenset(), True) == {T.CREDITS}
+        assert plan_mod.types_to_keep(rows, [self.OUR_BONES_CREDITS], [], [], frozenset(), True) == {T.CREDITS}
 
     @pytest.mark.parametrize(
         ("plex_row", "ours", "kept", "served"),
@@ -1705,7 +1710,7 @@ class TestNotMadeForThisFile:
         return folder, db
 
     def _read(self, db) -> frozenset:
-        return plex_db.LocalPlexDb(lambda: str(db)).read_item(7, deadline=time.monotonic() + 5).stale_types
+        return database_mod.LocalPlexDb(lambda: str(db)).read_item(7, deadline=time.monotonic() + 5).stale_types
 
     @pytest.mark.parametrize(
         ("changes", "stale"),
@@ -1777,14 +1782,14 @@ class TestNotMadeForThisFile:
         # An agent older than ``stale_types`` reads the item without it: the pipeline stops asking it for the job.
         folder, _db = self._item(tmp_path, self.BONES_INTRO)
         pub = _publisher(tmp_path, folder, redetect="keep_plex")
-        monkeypatch.setattr(pub._db, "read_item", lambda key, *, deadline: plex_db.ItemRead(True, [], stale))
+        monkeypatch.setattr(pub._db, "read_item", lambda key, *, deadline: plan_mod.ItemRead(True, [], stale))
         assert pub.types_not_made_for_file("7") == answer
 
     def test_a_busy_database_isnt_a_setup_that_can_never_tell(self, tmp_path, monkeypatch):
         monkeypatch.setattr(plex_db, "STALE_READ_WAIT_S", 0.3)
         folder, db = self._item(tmp_path, self.BONES_INTRO)
         pub = _publisher(tmp_path, folder, redetect="keep_plex")
-        lock = plex_db._db_lock(str(db))
+        lock = locks.db_lock(str(db))
         lock.acquire()
         try:
             assert pub.types_not_made_for_file("7") is None  # not StaleAnswer.NEVER_KNOWN
@@ -1796,7 +1801,7 @@ class TestNotMadeForThisFile:
         monkeypatch.setattr(plex_db, "STALE_READ_WAIT_S", 0.5)
         folder, db = self._item(tmp_path, self.BONES_INTRO)
         pub = _publisher(tmp_path, folder, redetect="keep_plex")
-        lock = plex_db._db_lock(str(db))
+        lock = locks.db_lock(str(db))
         lock.acquire()  # another task of ours holds the database
         start = time.monotonic()
         try:
@@ -1812,7 +1817,7 @@ class TestNotMadeForThisFile:
         folder, db = self._item(tmp_path, self.BONES_INTRO)
         pub = _publisher(tmp_path, folder, redetect="keep_plex")
         pub._db_timeout_s = 0.3
-        lock = plex_db._db_lock(str(db))
+        lock = locks.db_lock(str(db))
         lock.acquire()
         start = time.monotonic()
         try:
@@ -1832,7 +1837,7 @@ class TestNotMadeForThisFile:
             with cancellable_waits(cancelled.is_set):
                 answers.append(pub.types_not_made_for_file("7"))
 
-        lock = plex_db._db_lock(str(db))
+        lock = locks.db_lock(str(db))
         lock.acquire()
         try:
             reader = threading.Thread(target=ask)
@@ -1868,17 +1873,17 @@ class TestNotMadeForThisFile:
         ids=["ours-decided", "kept-before-and-ours-decided", "no-answer-of-ours"],
     )
     def test_kept_types_give_up_a_stale_type_only_for_an_answer_of_ours(self, wanted, kept_before, kept):
-        row = plex_db._TaggingRow(1, 0, "intro", 322_622, 354_901, None, INTRO_ROW_EXTRA, self.MARKERS_AT)
+        row = codec.TaggingRow(1, 0, "intro", 322_622, 354_901, None, INTRO_ROW_EXTRA, self.MARKERS_AT)
 
-        answer = plex_db._kept_types(
+        answer = plan_mod.types_to_keep(
             [row], wanted, [], [], kept_before, True, limits=FileLimits(self.BONES_DUR), stale=frozenset({T.INTRO})
         )
 
         assert answer == kept
 
     def test_kept_types_keep_a_fresh_type(self):
-        row = plex_db._TaggingRow(1, 0, "intro", 322_622, 354_901, None, INTRO_ROW_EXTRA, self.MARKERS_AT)
-        kept = plex_db._kept_types(
+        row = codec.TaggingRow(1, 0, "intro", 322_622, 354_901, None, INTRO_ROW_EXTRA, self.MARKERS_AT)
+        kept = plan_mod.types_to_keep(
             [row], [self.OUR_INTRO], [], [], frozenset(), True, limits=FileLimits(self.BONES_DUR)
         )
         assert kept == frozenset({T.INTRO})
@@ -2037,7 +2042,7 @@ class TestSqliteErrors:
     def test_plex_holding_the_write_lock_past_the_timeout_is_unreachable(self, tmp_path, monkeypatch):
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder)
-        monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 0.2)
+        monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 0.2)
         locker = sqlite3.connect(db, isolation_level=None)
         locker.execute("BEGIN IMMEDIATE")
         try:
@@ -2069,7 +2074,7 @@ class TestSqliteErrors:
     def test_an_unwritable_database_names_the_fix_that_is_still_missing(self, owner, says, never_says):
         """A writer that already is the database's owner can't be fixed by running it as that user: the folder is
         read-only (a ``:ro`` mount)."""
-        from media_preview_generator.markers.publishers.plex_db import unwritable_message
+        from media_preview_generator.plex_db.errors import unwritable_message
 
         details = {"unwritable": ["/plex/db"], "writer_uid": "1000", "db_owner_uid": owner}
         message = unwritable_message(details)
@@ -2133,7 +2138,7 @@ class TestSqliteErrors:
         exc = sqlite3.OperationalError(message)
         if code is not None:
             exc.sqlite_errorcode = code
-        err = plex_db.publish_error_from_sqlite(exc)
+        err = errors.publish_error_from_sqlite(exc)
         assert isinstance(err, PublishError) and err.state is state and message in str(err)
         assert labels.get(message, "") in str(err)
         # Busy and locked (and the transient WAL race) are waits that ran out: a job tries the file again soon.
@@ -2145,7 +2150,7 @@ class TestSqliteErrors:
         exc = sqlite3.DatabaseError("database disk image is malformed")
         if code is not None:
             exc.sqlite_errorcode = code
-        assert str(plex_db.publish_error_from_sqlite(exc)) == (
+        assert str(errors.publish_error_from_sqlite(exc)) == (
             "Database damaged: Plex's database needs repairing before this app can use it "
             "(database disk image is malformed)"
         )
@@ -2292,7 +2297,7 @@ class TestLockTimeouts:
         db = _make_db(folder)
         pub = _publisher(tmp_path, folder)
         inside, release = threading.Event(), threading.Event()
-        real_begin = plex_db.LocalPlexDb.begin_write
+        real_begin = database_mod.LocalPlexDb.begin_write
 
         # Only the write connection is exclusive; the read before it is shared and wouldn't keep a second writer out.
         def paused_begin(conn, deadline):
@@ -2300,7 +2305,7 @@ class TestLockTimeouts:
             inside.set()
             release.wait(10)
 
-        monkeypatch.setattr(plex_db.LocalPlexDb, "begin_write", staticmethod(paused_begin))
+        monkeypatch.setattr(database_mod.LocalPlexDb, "begin_write", staticmethod(paused_begin))
         writer = threading.Thread(target=_write_one, args=(pub, [INTRO]))
         writer.start()
         assert inside.wait(5)
@@ -2310,7 +2315,7 @@ class TestLockTimeouts:
     def _deadlines_passed_on(monkeypatch):
         """Every (thread, deadline) handed to a wait for this process's lock or for Plex's write lock."""
         passed: list[tuple[str, float]] = []
-        real_hold, real_begin = plex_db._holding_db_lock, LocalPlexDb.begin_write
+        real_hold, real_begin = locks.holding_db_lock, LocalPlexDb.begin_write
 
         def holding(db_path, deadline, **kwargs):
             passed.append((threading.current_thread().name, deadline))
@@ -2320,12 +2325,12 @@ class TestLockTimeouts:
             passed.append((threading.current_thread().name, deadline))
             real_begin(conn, deadline)
 
-        monkeypatch.setattr(plex_db, "_holding_db_lock", holding)
+        monkeypatch.setattr(locks, "holding_db_lock", holding)
         monkeypatch.setattr(LocalPlexDb, "begin_write", staticmethod(begin))
         return passed
 
     def test_calls_waiting_on_the_database_lock_give_up_after_the_timeout(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 0.5)
+        monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 0.5)
         db, pub, writer, release = self._paused_writer(tmp_path, monkeypatch)
         try:
             start = time.monotonic()
@@ -2343,7 +2348,7 @@ class TestLockTimeouts:
 
     def test_no_convoy_behind_plex_s_write_lock(self, tmp_path, monkeypatch):
         # Every call waits at most BUSY_TIMEOUT_S in total, however many threads queue on the same database.
-        monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 0.5)
+        monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 0.5)
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder)
         pub = _publisher(tmp_path, folder)
@@ -2380,16 +2385,16 @@ class TestLockTimeouts:
 
     def test_one_deadline_covers_both_the_lock_wait_and_plex_s_write_lock(self, tmp_path, monkeypatch, sql_log):
         # A write that gets this process's lock late must not then wait a full BUSY_TIMEOUT_S on Plex.
-        monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 0.8)
+        monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 0.8)
         # One slice longer than the deadline: each busy_timeout set is all the time the write has left.
-        monkeypatch.setattr(plex_db, "WAIT_SLICE_S", 30.0)
+        monkeypatch.setattr(locks, "WAIT_SLICE_S", 30.0)
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder)
         pub = _publisher(tmp_path, folder)
         passed = self._deadlines_passed_on(monkeypatch)
         locker = sqlite3.connect(db, isolation_level=None, check_same_thread=False)
         locker.execute("BEGIN IMMEDIATE")  # Plex writing for longer than we wait
-        lock = plex_db._db_lock(str(db))
+        lock = locks.db_lock(str(db))
         lock.acquire()
         real_deadline = pub._db_deadline
 
@@ -2452,7 +2457,7 @@ class TestLockTimeouts:
     def test_every_file_queued_behind_a_write_blocked_by_plex_names_plex_as_the_cause(self, tmp_path, monkeypatch):
         # The holder waits in BEGIN IMMEDIATE; the three behind it wait for this process's lock. None of them may
         # blame "another Intro & Credits task": that task is only waiting for Plex too.
-        monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 0.3)
+        monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 0.3)
         db, results = self._write_all_while_plex_holds_its_write_lock(tmp_path)
         assert len(results) == 4
         for result in results.values():
@@ -2462,11 +2467,11 @@ class TestLockTimeouts:
         assert _rows(db, "SELECT COUNT(*) FROM taggings")[0][0] == 0
 
     def test_a_write_that_gives_up_leaves_the_busy_stretch_open_until_one_gets_the_lock(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 0.3)
+        monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 0.3)
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder)
         pub = _publisher(tmp_path, folder)
-        lock = plex_db._db_lock(str(db))
+        lock = locks.db_lock(str(db))
         locker = sqlite3.connect(db, isolation_level=None, check_same_thread=False)
         locker.execute("BEGIN IMMEDIATE")
         try:
@@ -2475,7 +2480,7 @@ class TestLockTimeouts:
         finally:
             locker.execute("ROLLBACK")
             locker.close()
-        assert str(ei.value).startswith(plex_db.PLEX_BUSY_PREFIX)
+        assert str(ei.value).startswith(errors.PLEX_BUSY_PREFIX)
         assert lock.plex_busy_for(time.monotonic()) is not None
         _write_one(pub, [INTRO])  # Plex let go: the stretch is over
         assert lock.plex_busy_for(time.monotonic()) is None
@@ -2486,7 +2491,7 @@ class TestLockTimeouts:
         seen = []
 
         def sibling(path):
-            seen.append((plex_db._db_lock(str(db)).locked(), set(getattr(plex_db._thread_state, "open", set()))))
+            seen.append((locks.db_lock(str(db)).locked(), set(getattr(locks.thread_state, "open", set()))))
             return {T.INTRO: INTRO}
 
         _write_one(_publisher(tmp_path, folder, sibling_markers=sibling), [INTRO], path="/data/tv/A.mkv")
@@ -2519,13 +2524,13 @@ class TestBusyThroughTheRealLockProbe:
     @pytest.fixture(autouse=True)
     def plex_holds_the_database(self, monkeypatch):
         """Overrides the module fixture: the real probe runs; only the fcntl answer (Plex holds it) is stubbed."""
-        monkeypatch.setattr(plex_db, "_shm_dms_locked_elsewhere", lambda _db: True)
+        monkeypatch.setattr(locks, "_shm_dms_locked_elsewhere", lambda _db: True)
 
     def test_files_that_give_up_in_the_lock_probe_are_retried_as_busy(self, tmp_path, monkeypatch):
         # The first write waits in BEGIN IMMEDIATE holding this process's lock; the three that
         # arrive later give up in the lock probe (file_checks), whose report used to lose the busy type. The first
         # waits longer than the others, so they all give up in the probe, whatever the threads' timing.
-        monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 0.3)
+        monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 0.3)
         folder = tmp_path / "Plex Media Server"
         db, items = TestLockTimeouts._four_items(folder)
         publishers = [_publisher(tmp_path, folder) for _ in items]
@@ -2578,7 +2583,7 @@ class TestBusyThroughTheRealLockProbe:
         assert sorted(state.value for state in probed) == ["ready", "unreachable", "unreachable", "unreachable"]
 
     def test_a_cancelled_job_stops_waiting_for_this_process_s_lock_within_a_slice(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 30.0)
+        monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 30.0)
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder, journal_mode="wal")
         pub = _publisher(tmp_path, folder)
@@ -2591,7 +2596,7 @@ class TestBusyThroughTheRealLockProbe:
                 except PublishError as exc:
                     outcome.append(exc)
 
-        lock = plex_db._db_lock(str(db))
+        lock = locks.db_lock(str(db))
         lock.acquire()  # another task of ours holds the database
         try:
             writer = threading.Thread(target=publish)
@@ -2604,7 +2609,7 @@ class TestBusyThroughTheRealLockProbe:
             lock.release()
         [error] = outcome
         # Not busy: a cancelled job queues no retry for it.
-        assert type(error) is PublishError and str(error) == plex_db.WAIT_CANCELLED
+        assert type(error) is PublishError and str(error) == locks.WAIT_CANCELLED
         assert _rows(db, "SELECT COUNT(*) FROM taggings")[0][0] == 0
 
 
@@ -2622,7 +2627,7 @@ class TestLockSerialisation:
         pub = _publisher(tmp_path, folder)
         inside, release, probed = threading.Event(), threading.Event(), threading.Event()
         pause_in = {"capability": "_check_library_marker_versions", "write": "_plan"}[holder]
-        real_pause, real_probe = getattr(LocalPlexDb, pause_in), plex_db._shm_dms_locked_elsewhere
+        real_pause, real_probe = getattr(LocalPlexDb, pause_in), locks._shm_dms_locked_elsewhere
         paused = []
 
         def pausing(*args, **kwargs):
@@ -2633,7 +2638,7 @@ class TestLockSerialisation:
             return real_pause(*args, **kwargs)
 
         monkeypatch.setattr(LocalPlexDb, pause_in, staticmethod(pausing) if pause_in != "_plan" else pausing)
-        monkeypatch.setattr(plex_db, "_shm_dms_locked_elsewhere", lambda path: (probed.set(), real_probe(path))[1])
+        monkeypatch.setattr(locks, "_shm_dms_locked_elsewhere", lambda path: (probed.set(), real_probe(path))[1])
         operation = {
             "capability": pub.capability,
             "write": lambda: _write_one(pub, [INTRO]),
@@ -2682,7 +2687,7 @@ class TestLockSerialisation:
             raise OSError("no locks here")
 
         with _another_process_holding(db):
-            monkeypatch.setattr(plex_db.fcntl, "fcntl", failing_fcntl)
+            monkeypatch.setattr(fcntl, "fcntl", failing_fcntl)
             assert _publisher(tmp_path, folder).capability().state is Capability.NEEDS_LOCAL_DB
 
     @windows_only
@@ -2697,21 +2702,21 @@ class TestLockSerialisation:
     def test_probe_takes_the_database_lock_itself(self, tmp_path):
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder, journal_mode="wal")
-        lock = plex_db._db_lock(str(db))
+        lock = locks.db_lock(str(db))
         lock.acquire()
         try:
             start = time.monotonic()
             with pytest.raises(PublishError) as ei:
-                plex_db.shm_lock_held_elsewhere(str(db), deadline=time.monotonic() + 0.2)
+                locks.shm_lock_held_elsewhere(str(db), deadline=time.monotonic() + 0.2)
             assert ei.value.state is Capability.UNREACHABLE and time.monotonic() - start < 30  # not the 120 s default
         finally:
             lock.release()
 
     def test_capability_reports_a_busy_database_lock_instead_of_raising(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 0.3)
+        monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 0.3)
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder, journal_mode="wal")
-        lock = plex_db._db_lock(str(db))
+        lock = locks.db_lock(str(db))
         lock.acquire()
         try:
             report = _publisher(tmp_path, folder).capability()
@@ -2735,14 +2740,14 @@ class TestLockSerialisation:
         monkeypatch.setattr(LocalPlexDb, "_connect", failing_once)
         with pytest.raises(sqlite3.OperationalError), database.database(read_only=True, deadline=time.monotonic() + 5):
             pass
-        assert plex_db.shm_lock_held_elsewhere(str(db)) is False  # runs; no holder in this test
+        assert locks.shm_lock_held_elsewhere(str(db)) is False  # runs; no holder in this test
 
     def test_probe_inside_our_own_open_connection_is_refused(self, tmp_path):
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder, journal_mode="wal")
         with LocalPlexDb(lambda: str(db)).database(read_only=True, deadline=time.monotonic() + 5):
             with pytest.raises(RuntimeError, match="open connection"):
-                plex_db.shm_lock_held_elsewhere(str(db))
+                locks.shm_lock_held_elsewhere(str(db))
 
     def test_one_lock_for_every_path_to_the_same_database(self, tmp_path):
         folder = tmp_path / "Plex Media Server"
@@ -2752,11 +2757,11 @@ class TestLockSerialisation:
         via_symlink = tmp_path / "symlinked" / "Plug-in Support" / "Databases" / db.name
         hardlink = tmp_path / "second-mount.db"  # same inode, like a second bind mount of the folder
         os.link(db, hardlink)
-        lock = plex_db._db_lock(str(db))
-        assert all(plex_db._db_lock(str(p)) is lock for p in (dotted, via_symlink, hardlink))
+        lock = locks.db_lock(str(db))
+        assert all(locks.db_lock(str(p)) is lock for p in (dotted, via_symlink, hardlink))
         missing = tmp_path / "missing" / "x.db"
-        assert plex_db._db_lock(f"{tmp_path}/missing/../missing/x.db") is plex_db._db_lock(str(missing))
-        assert plex_db._db_lock(str(missing)) is not lock
+        assert locks.db_lock(f"{tmp_path}/missing/../missing/x.db") is locks.db_lock(str(missing))
+        assert locks.db_lock(str(missing)) is not lock
 
 
 class TestPlexVersionDetail:
@@ -2838,7 +2843,7 @@ class TestItemDesiredSet:
         item_row = _write_one(pub, [INTRO, CREDITS_FINAL], path=self.A)
         before = self._rows_and_parts(db)
         # A transient Plex failure on the next run: atomic, so nothing changed and the caller keeps the item row.
-        monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 0.2)
+        monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 0.2)
         locker = sqlite3.connect(db, isolation_level=None)
         locker.execute("BEGIN IMMEDIATE")
         try:
@@ -2850,7 +2855,7 @@ class TestItemDesiredSet:
         assert ei.value.state is Capability.UNREACHABLE and pub.atomic_writes is True
         assert self._rows_and_parts(db) == before
         # The next run passes the kept item row: credits are no longer wanted and our old rows go.
-        monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 30.0)
+        monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 30.0)
         assert _write_one(pub, [INTRO], previous=item_row, path=self.A) == [INTRO]
         rows, parts = self._rows_and_parts(db)
         assert [r[2] for r in rows] == ["intro"] and "pv:credits" not in parts[0]
@@ -3127,7 +3132,7 @@ class TestServedTimesDecideWhatIsAlreadyThere:
         pub = _publisher(tmp_path, folder)
         item_row = _write_one(pub, [INTRO, CREDITS_FINAL])
         sql_log.clear()
-        monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 0.5)
+        monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 0.5)
         locker = sqlite3.connect(db, isolation_level=None)
         locker.execute("BEGIN IMMEDIATE")  # Plex writing for longer than our deadline
         try:
@@ -3141,7 +3146,7 @@ class TestServedTimesDecideWhatIsAlreadyThere:
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder)
         pub = _publisher(tmp_path, folder)
-        monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 0.5)
+        monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 0.5)
         locker = sqlite3.connect(db, isolation_level=None)
         locker.execute("BEGIN IMMEDIATE")
         try:
@@ -3345,7 +3350,7 @@ class TestReadBackMany:
             return real_shown_many(self, items[:1], **kwargs)._replace(unreadable=True)
 
         if fails == "before-the-first-item":
-            monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
+            monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
             plex_db._ready_file_checks.clear()
         else:
             monkeypatch.setattr(LocalPlexDb, "shown_many", stops_after_the_first)
@@ -3365,7 +3370,7 @@ class TestReadBackMany:
         db = _make_db(folder)
         pub = _publisher(tmp_path, folder, enabled=problem != "settings-off")
         if problem == "no-lock-holder":
-            monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
+            monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
         elif problem == "schema":
             _exec(db, "CREATE TRIGGER t AFTER INSERT ON taggings BEGIN SELECT 1; END")
         connected = []
@@ -3384,7 +3389,7 @@ class TestReadBackMany:
         pub = _publisher(tmp_path, folder)
         item_id = {"item-deleted": "8", "not-a-rating-key": "x"}.get(case, "7")
         if case == "plex-stopped":
-            monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
+            monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
         elif case == "database-busy":
 
             def busy(self, **kwargs):
@@ -3434,16 +3439,18 @@ class TestReadBackMany:
         pauses = []
         real_sleep = time.sleep
         monkeypatch.setattr(
-            plex_db.time,
+            time,
             "sleep",
             lambda s: (
-                pauses.append((s, plex_db._db_lock(str(db)).locked()))
-                if s == plex_db.READ_BACK_PAUSE_S
+                pauses.append((s, locks.db_lock(str(db)).locked()))
+                if s == database_mod.READ_BACK_PAUSE_S
                 else real_sleep(s)
             ),
         )
         pub.shows_many(self._items([7, "x", 8, 9]))
-        assert pauses == [(plex_db.READ_BACK_PAUSE_S, False)] * 2  # before items 8 and 9; none before the first read
+        assert (
+            pauses == [(database_mod.READ_BACK_PAUSE_S, False)] * 2
+        )  # before items 8 and 9; none before the first read
 
     def test_a_cancel_stops_before_the_next_item(self, tmp_path):
         folder = tmp_path / "Plex Media Server"
@@ -3494,7 +3501,7 @@ class TestMarkerRowsUseTheItemIndex:
         _write_one(pub, [INTRO])
         _write_one(pub, [Marker(T.INTRO, 12_000, 37_000, ("chapters",))], previous=[INTRO])
         pub.shows_many([("7", [INTRO], frozenset(), None)])
-        plex_db.LocalPlexDb(lambda: str(db)).read_item(7, deadline=time.monotonic() + 5)
+        database_mod.LocalPlexDb(lambda: str(db)).read_item(7, deadline=time.monotonic() + 5)
 
         item_queries = [s for s in sql_log if "FROM taggings WHERE metadata_item_id" in s]
         assert any(s.startswith("DELETE") for s in item_queries)
@@ -3592,9 +3599,9 @@ class _Records:
     ``PublishResult.siblings``."""
 
     def __init__(self) -> None:
-        self.rows: dict[str, plex_db.ItemRecord] = {}
+        self.rows: dict[str, plan_mod.ItemRecord] = {}
 
-    def lookup(self, item_id: str) -> plex_db.ItemRecord | None:
+    def lookup(self, item_id: str) -> plan_mod.ItemRecord | None:
         return self.rows.get(item_id)
 
     def write(self, pub, markers, *, previous=(), kept_types=None):
@@ -3608,9 +3615,9 @@ class _Records:
             canonical_path=SHARED_FILE,
             kept_types=kept,
         )
-        self.rows["7"] = plex_db.ItemRecord(list(ours), pub.result.kept_types, pub.result.item_files)
+        self.rows["7"] = plan_mod.ItemRecord(list(ours), pub.result.kept_types, pub.result.item_files)
         for other, (other_ours, other_kept) in pub.result.siblings.items():
-            self.rows[other] = plex_db.ItemRecord(list(other_ours), other_kept, pub.result.item_files)
+            self.rows[other] = plan_mod.ItemRecord(list(other_ours), other_kept, pub.result.item_files)
         return ours
 
     def shown(self, pub):
@@ -3635,7 +3642,7 @@ class TestMultiEpisodeFile:
         assert pub.items_sharing_files("7") == ("8",)
         assert pub.items_sharing_files("8") == ("7",)
         assert pub.items_sharing_files("not-a-rating-key") == ()
-        monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: False)  # Plex is stopped
+        monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: False)  # Plex is stopped
         plex_db._ready_file_checks.clear()  # as after the trusted minute
         assert _publisher(tmp_path, folder).items_sharing_files("7") == ()
 
@@ -3785,9 +3792,9 @@ class TestMultiEpisodeFile:
                 canonical_path=SHARED_FILE,
                 kept_types=record.kept_types,
             )
-            records.rows["8"] = plex_db.ItemRecord(list(ours), pub.result.kept_types, pub.result.item_files)
+            records.rows["8"] = plan_mod.ItemRecord(list(ours), pub.result.kept_types, pub.result.item_files)
             for other, (other_ours, other_kept) in pub.result.siblings.items():
-                records.rows[other] = plex_db.ItemRecord(list(other_ours), other_kept, pub.result.item_files)
+                records.rows[other] = plan_mod.ItemRecord(list(other_ours), other_kept, pub.result.item_files)
 
         for _ in range(2):
             write_second_episode()
@@ -4010,7 +4017,7 @@ class TestPlexVersionRules:
         ],
     )
     def test_version_refusal_names_what_to_do(self, version, expected):
-        from media_preview_generator.markers.publishers.plex_db import pms_version_refusal
+        from media_preview_generator.plex_db.errors import pms_version_refusal
 
         assert pms_version_refusal("Loudness analysis", version) == expected
 
@@ -4109,7 +4116,7 @@ class TestRemoveServerMarkers:
         parts = pub._db.read_item(7, deadline=time.monotonic() + 5).parts
         with pytest.raises(PublishError, match="no record of what it sent Plex") as ei:
             pub._db.remove_own_rows(
-                plex_db.RemoveOwnRequest(7, parts, frozenset({T.INTRO}), None), deadline=time.monotonic() + 5
+                plan_mod.RemoveOwnRequest(7, parts, frozenset({T.INTRO}), None), deadline=time.monotonic() + 5
             )
 
         assert "Nothing was removed." in str(ei.value)
@@ -4130,7 +4137,7 @@ class TestRemoveServerMarkers:
 
         with pytest.raises(PublishError):
             pub._db.remove_own_rows(
-                plex_db.RemoveOwnRequest(7, item.parts, frozenset({T.INTRO}), None), deadline=time.monotonic() + 5
+                plan_mod.RemoveOwnRequest(7, item.parts, frozenset({T.INTRO}), None), deadline=time.monotonic() + 5
             )
 
         assert _rows(db, "SELECT * FROM taggings") == before
@@ -4145,10 +4152,10 @@ class TestRemoveServerMarkers:
         )
         mine = _rows(db, "SELECT id FROM taggings WHERE metadata_item_id=7 AND text='intro' AND tag_id=563")[0][0]
         others = _rows(db, "SELECT * FROM taggings WHERE id IN (?,?,?)", other_item, other_tag, ad)
-        plan = plex_db._Plan([], [], [], [], [], frozenset(), frozenset(), deleted_ids=(mine, other_item, other_tag))
+        plan = plan_mod.Plan([], [], [], [], [], frozenset(), frozenset(), deleted_ids=(mine, other_item, other_tag))
         with sqlite3.connect(db, isolation_level=None) as conn:
             conn.execute("BEGIN")
-            plex_db.LocalPlexDb._apply_plan(conn, 7, 563, plan, 0)
+            database_mod.LocalPlexDb._apply_plan(conn, 7, 563, plan, 0)
             conn.execute("COMMIT")
 
         assert _rows(db, "SELECT id FROM taggings WHERE id=?", mine) == []
@@ -4242,7 +4249,7 @@ class TestRemoveServerMarkers:
 
         with pytest.raises(PublishError):
             pub._db.remove_own_rows(
-                plex_db.RemoveOwnRequest(7, item.parts, frozenset({T.INTRO}), []), deadline=time.monotonic() + 5
+                plan_mod.RemoveOwnRequest(7, item.parts, frozenset({T.INTRO}), []), deadline=time.monotonic() + 5
             )
 
         assert _served(db)[0] == self.PLEX_INTRO
@@ -4386,11 +4393,11 @@ class TestCutShortServerLength:
 
 class TestPartsFromAnOlderApp:
     def test_parts_without_a_length_or_size_are_the_same_files(self):
-        fresh = [plex_db.Part(1, 1, "/a.mkv", None, None, 5, 1_129_000, 123)]
-        old = [plex_db.Part(1, 1, "/a.mkv", None, None, None, None, None)]
+        fresh = [plan_mod.Part(1, 1, "/a.mkv", None, None, 5, 1_129_000, 123)]
+        old = [plan_mod.Part(1, 1, "/a.mkv", None, None, None, None, None)]
 
-        assert plex_db._same_files(old, fresh)
-        assert plex_db._same_files(fresh, old)
+        assert plan_mod.same_files_listed(old, fresh)
+        assert plan_mod.same_files_listed(fresh, old)
 
     def test_a_write_from_an_older_app_goes_through(self, tmp_path):
         folder = tmp_path / "Plex Media Server"
@@ -4401,7 +4408,7 @@ class TestPartsFromAnOlderApp:
         pub = _publisher(tmp_path, folder)
         item = pub._db.read_item(7, deadline=time.monotonic() + 5)
         old_parts = [p._replace(duration_ms=None, size=None, updated_at=None) for p in item.parts]
-        request = plex_db.WriteRequest(
+        request = plan_mod.WriteRequest(
             rating_key=7,
             parts=old_parts,
             wanted=[INTRO],

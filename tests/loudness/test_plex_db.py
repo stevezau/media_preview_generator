@@ -11,7 +11,7 @@ import pytest
 
 from media_preview_generator.loudness import plex_db
 from media_preview_generator.markers.publishers.base import DatabaseBusyError, PublishError
-from media_preview_generator.markers.publishers.plex_db import encode_extra_data
+from media_preview_generator.plex_db.codec import encode_extra_data
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
 from tests.loudness import plex_fixture
 from tests.loudness.plex_fixture import BEFORE, FIELDS, FILE, PLEX_ANALYSED, SILENT

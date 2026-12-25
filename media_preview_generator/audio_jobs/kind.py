@@ -20,7 +20,7 @@ from ..markers.job_log import display_name, write_line
 from ..markers.outcomes import FileOutcome
 from ..markers.ownership import owning_servers
 from ..markers.publishers.base import Capability
-from ..markers.publishers.plex_db import BUSY_TIMEOUT_S
+from ..plex_db.locks import BUSY_TIMEOUT_S
 from ..processing.preview_sources import source_replaced_reason
 from ..servers.base import ServerConfig, ServerType
 

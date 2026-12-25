@@ -8,9 +8,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.markers.publishers import plex_chapters
-from media_preview_generator.markers.publishers.plex_db import LocalPlexDb
 from media_preview_generator.markers.publishers.plex_remote import AgentClient, RemotePlexDb, plex_database
 from media_preview_generator.markers.settings import load_server
+from media_preview_generator.plex_db.database import LocalPlexDb
 
 NODE = {
     "id": "n1",

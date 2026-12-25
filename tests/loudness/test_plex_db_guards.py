@@ -9,7 +9,7 @@ import pytest
 
 from media_preview_generator.loudness import plex_db
 from media_preview_generator.markers.publishers.base import PublishError
-from media_preview_generator.markers.publishers.plex_db import encode_extra_data
+from media_preview_generator.plex_db.codec import encode_extra_data
 from tests.loudness.plex_fixture import BEFORE, FIELDS, FILE
 
 

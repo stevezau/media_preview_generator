@@ -10,8 +10,8 @@ from unittest.mock import create_autospec
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.plex_db import database, locks
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.servers.plex import PlexServer
@@ -66,7 +66,7 @@ class PlexItem:
         self.chapters: dict[str, tuple[Chapter, ...]] = {}
         self.durations: dict[str, int] = {}
         self.commits = 0
-        real_write_item = plex_db.LocalPlexDb._write_item
+        real_write_item = database.LocalPlexDb._write_item
         commit_guard = threading.Lock()
 
         def counting_write_item(publisher, *args, **kwargs):
@@ -76,9 +76,9 @@ class PlexItem:
             return changed, *planned
 
         # Patched once for the whole test: runs on several threads must not patch and unpatch over each other.
-        monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
-        monkeypatch.setattr(plex_db, "filesystem_type", lambda *_a, **_kw: "ext4")
-        monkeypatch.setattr(plex_db.LocalPlexDb, "_write_item", counting_write_item)
+        monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
+        monkeypatch.setattr(database, "filesystem_type", lambda *_a, **_kw: "ext4")
+        monkeypatch.setattr(database.LocalPlexDb, "_write_item", counting_write_item)
         monkeypatch.setattr(
             pipeline,
             "probe_media",

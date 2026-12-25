@@ -15,11 +15,11 @@ from pathlib import Path
 import pytest
 
 from media_preview_generator.loudness.plex_db import SourceChangedError
-from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.nodes.server.app import MAX_REQUEST_BODY_BYTES
+from media_preview_generator.plex_db import locks
 from media_preview_generator.voice import blob as voice_blob
 from media_preview_generator.voice import plex_db as voice_db
 from media_preview_generator.voice.guard import RemoteVoiceDb, VoicePlexDb
@@ -83,11 +83,11 @@ def test_each_operation_round_trip(node, folder, tmp_path):
     blob = make_blob()
     assert db.write_part(1, blob, deadline=_deadline(), expected=parts[0]) is True
     assert db.blob_part_ids(deadline=_deadline()) == frozenset({1})
-    assert query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT blob FROM blobs") == [(blob,)]
+    assert query(Path(locks.plex_blobs_db_path(str(folder))), "SELECT blob FROM blobs") == [(blob,)]
     # A second write finds the part done and changes nothing.
     done = db.read_parts([FILE], deadline=_deadline())
     assert db.write_part(1, make_blob(speech=(5,)), deadline=_deadline(), expected=done[0]) is False
-    assert query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT blob FROM blobs") == [(blob,)]
+    assert query(Path(locks.plex_blobs_db_path(str(folder))), "SELECT blob FROM blobs") == [(blob,)]
     assert {
         "/v1/voice/file_checks",
         "/v1/voice/check",
@@ -105,14 +105,14 @@ def test_unknown_operation_400(node):
 def test_a_changed_source_is_refused_with_its_own_type(node, folder):
     db, _ = _remote(node)
     parts = db.read_parts([FILE], deadline=_deadline())
-    conn = sqlite3.connect(plex_db.plex_db_path(str(folder)))
+    conn = sqlite3.connect(locks.plex_db_path(str(folder)))
     conn.execute("UPDATE media_parts SET hash = 'replaced' WHERE id = 1")
     conn.commit()
     conn.close()
     # The type survives the trip: the job retries a changed source later instead of failing the file.
     with pytest.raises(SourceChangedError):
         db.write_part(1, make_blob(), deadline=_deadline(), expected=parts[0])
-    assert query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT count(*) FROM blobs") == [(0,)]
+    assert query(Path(locks.plex_blobs_db_path(str(folder))), "SELECT count(*) FROM blobs") == [(0,)]
 
 
 def test_identity_mismatch_refused(node):
@@ -128,7 +128,7 @@ def test_identity_mismatch_refused(node):
 def test_a_write_for_another_plex_is_refused(node, folder):
     answer = _post(node, "write", _write_body(node, machine_identifier="plex-b"))
     assert answer.status_code == 409 and answer.get_json()["error"]["state"] == Capability.MISCONFIGURED.value
-    assert query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT count(*) FROM blobs") == [(0,)]
+    assert query(Path(locks.plex_blobs_db_path(str(folder))), "SELECT count(*) FROM blobs") == [(0,)]
 
 
 def _write_body(node, **changes) -> dict:
@@ -148,7 +148,7 @@ def test_oversize_blob_refused(node, folder):
         body = _write_body(node, blob_b64=base64.b64encode(b"\0" * size).decode())
         answer = _post(node, "write", body)
         assert answer.status_code == status, size
-    assert query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT count(*) FROM blobs") == [(0,)]
+    assert query(Path(locks.plex_blobs_db_path(str(folder))), "SELECT count(*) FROM blobs") == [(0,)]
 
 
 def test_the_largest_map_fits_in_a_request():
@@ -193,7 +193,7 @@ def test_bad_types_400(node, folder, operation, changes):
     body = _write_body(node, **changes) if operation == "write" else changes
     answer = _post(node, operation, body)
     assert answer.status_code == 400
-    assert query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT count(*) FROM blobs") == [(0,)]
+    assert query(Path(locks.plex_blobs_db_path(str(folder))), "SELECT count(*) FROM blobs") == [(0,)]
 
 
 def test_a_part_that_is_not_a_part_is_refused_by_the_codec():
@@ -208,7 +208,7 @@ def test_write_order_same_as_local(node, folder, tmp_path):
     """The node's write leaves exactly what the in-process write leaves: blob, mark and cleared subtitle shifts."""
     other = _plex_folder(tmp_path / "local")
     for path in (folder, other):
-        conn = sqlite3.connect(plex_db.plex_db_path(str(path)))
+        conn = sqlite3.connect(locks.plex_db_path(str(path)))
         conn.execute(
             "INSERT INTO media_stream_settings (media_stream_id, account_id, extra_data) VALUES (21, 1, ?)",
             ('{"at:autoOffset":"-500","at:autoOffsetVersion":"4"}',),
@@ -224,7 +224,7 @@ def test_write_order_same_as_local(node, folder, tmp_path):
     assert voice_db.write_part(local, 1, blob, deadline=_deadline(), expected=local_parts[0]) is True
 
     def state(path: Path) -> tuple:
-        lib, blobs = Path(plex_db.plex_db_path(str(path))), Path(plex_db.plex_blobs_db_path(str(path)))
+        lib, blobs = Path(locks.plex_db_path(str(path))), Path(locks.plex_blobs_db_path(str(path)))
         return (
             query(lib, "SELECT extra_data FROM media_parts"),
             query(lib, "SELECT media_stream_id, extra_data FROM media_stream_settings ORDER BY media_stream_id"),
@@ -232,7 +232,7 @@ def test_write_order_same_as_local(node, folder, tmp_path):
         )
 
     assert state(folder) == state(other)
-    assert query(Path(plex_db.plex_db_path(str(folder))), "SELECT count(*) FROM media_stream_settings") == [(0,)]
+    assert query(Path(locks.plex_db_path(str(folder))), "SELECT count(*) FROM media_stream_settings") == [(0,)]
 
 
 def test_a_read_back_problem_reaches_the_app_as_written_but_unconfirmed(node, folder, monkeypatch):
@@ -241,18 +241,18 @@ def test_a_read_back_problem_reaches_the_app_as_written_but_unconfirmed(node, fo
     parts = remote.read_parts([FILE], deadline=_deadline())
     with pytest.raises(voice_db.WrittenUnconfirmed, match="doesn't show the mark"):
         remote.write_part(1, make_blob(), deadline=_deadline(), expected=parts[0])
-    assert len(query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT blob FROM blobs")) == 1
+    assert len(query(Path(locks.plex_blobs_db_path(str(folder))), "SELECT blob FROM blobs")) == 1
 
 
 def test_a_busy_slice_leaves_plex_databases_unchanged(node, folder, monkeypatch):
     monkeypatch.setattr(voice_db, "_swap_blob", lambda *a, **k: pytest.fail("blobs.db written while busy"))
     remote, _ = _remote(node)
     parts = remote.read_parts([FILE], deadline=_deadline())
-    holder = sqlite3.connect(plex_db.plex_db_path(str(folder)), isolation_level=None)
+    holder = sqlite3.connect(locks.plex_db_path(str(folder)), isolation_level=None)
     holder.execute("BEGIN IMMEDIATE")
     try:
         with pytest.raises(DatabaseBusyError):
             remote.write_part(1, make_blob(), deadline=time.monotonic() + 1.5, expected=parts[0])
     finally:
         holder.close()
-    assert query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT blob FROM blobs") == []
+    assert query(Path(locks.plex_blobs_db_path(str(folder))), "SELECT blob FROM blobs") == []

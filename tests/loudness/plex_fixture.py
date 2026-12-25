@@ -8,7 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, encode_extra_data, plex_db_path
+from media_preview_generator.plex_db.codec import encode_extra_data
+from media_preview_generator.plex_db.database import LocalPlexDb
+from media_preview_generator.plex_db.locks import plex_db_path
 
 FIX = Path(__file__).resolve().parents[1] / "fixtures" / "markers"
 

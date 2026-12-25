@@ -15,8 +15,8 @@ import pytest
 
 from media_preview_generator import utils
 from media_preview_generator.loudness import job, measured, undecodable
-from media_preview_generator.markers.publishers import plex_db as shared_db
 from media_preview_generator.output.plex_hash import calculate_plex_hash
+from media_preview_generator.plex_db import codec, locks
 from media_preview_generator.results_versions import registry
 from media_preview_generator.web.jobs import Job
 from tests.audio_jobs import lifecycle as audio_lifecycle
@@ -106,7 +106,7 @@ class Lifecycle(AudioLifecycle):
                         attrs.update(
                             {
                                 key[3:]: value
-                                for key, value in shared_db.decode_extra_data(extra)[0].items()
+                                for key, value in codec.decode_extra_data(extra)[0].items()
                                 if key.startswith("ln:")
                             }
                         )
@@ -146,7 +146,7 @@ class Lifecycle(AudioLifecycle):
 @pytest.fixture
 def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     folder = tmp_path / "Plex Media Server"
-    database = Path(shared_db.plex_db_path(str(folder)))
+    database = Path(locks.plex_db_path(str(folder)))
     database.parent.mkdir(parents=True)
     (folder / "Preferences.xml").write_text('<Preferences ProcessedMachineIdentifier="lifecycle-plex"/>')
     with sqlite3.connect(database) as conn:
@@ -162,7 +162,7 @@ def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             loudness={"enabled": True, "library_ids": None},
         )
         monkeypatch.setattr(job, "get_settings_manager", lambda: settings)
-        monkeypatch.setattr(shared_db, "shm_lock_held_elsewhere", lambda *args, **kwargs: True)
+        monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda *args, **kwargs: True)
         monkeypatch.setattr(job.analyze.subprocess, "Popen", env.popen)
         yield env
 

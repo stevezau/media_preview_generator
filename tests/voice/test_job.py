@@ -15,8 +15,8 @@ from media_preview_generator.audio_jobs import kind as audio_kind
 from media_preview_generator.library_health.models import Feature
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
-from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
 from media_preview_generator.output.plex_hash import calculate_plex_hash
+from media_preview_generator.plex_db.codec import decode_extra_data, encode_extra_data
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.results_versions import registry
 from media_preview_generator.voice import analyze, job, plex_db, written
@@ -311,7 +311,7 @@ def _clone_server(env, tmp_path, server_id: str, *, selected_stream: int | None 
             "INSERT INTO media_part_settings (account_id, media_part_id, selected_audio_stream_id) VALUES (1, 1, ?)",
             (selected_stream,),
         )
-    from media_preview_generator.markers.publishers.plex_db import LocalPlexDb
+    from media_preview_generator.plex_db.database import LocalPlexDb
     from tests.voice.conftest import ReadyVoiceDb
 
     db = ReadyVoiceDb(lambda: str(lib), label=server_id)

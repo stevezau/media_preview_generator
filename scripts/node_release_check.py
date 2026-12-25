@@ -54,7 +54,7 @@ ENTRY_MODULES = (
     "media_preview_generator.loudness.undo",
     "media_preview_generator.loudness.plex_db",
     "media_preview_generator.markers.publishers.plex_chapters",
-    "media_preview_generator.markers.publishers.plex_db",
+    "media_preview_generator.plex_db.database",
 )
 
 

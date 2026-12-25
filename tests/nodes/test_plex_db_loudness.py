@@ -21,10 +21,11 @@ import pytest
 from media_preview_generator import utils
 from media_preview_generator.loudness import plex_db as loudness_db
 from media_preview_generator.loudness.guard import LoudnessPlexDb, RemoteLoudnessDb
-from media_preview_generator.markers.publishers import plex_db, plex_remote
-from media_preview_generator.markers.publishers.base import Capability, PublishError
+from media_preview_generator.markers.publishers import plex_remote
+from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
+from media_preview_generator.plex_db import codec, locks
 from tests.loudness.plex_fixture import BEFORE, FIELDS, FILE, PLEX_ANALYSED
 from tests.markers.plex_db_fixture import _mountinfo, linux_mount_table
 from tests.nodes import plex_db_harness
@@ -47,7 +48,7 @@ node = plex_db_harness.node
 pytestmark = pytest.mark.usefixtures("plex_holds_the_database")
 
 # Taken before the autouse fixture below stands in for it.
-_REAL_LOCK_PROBE = plex_db.shm_lock_held_elsewhere
+_REAL_LOCK_PROBE = locks.shm_lock_held_elsewhere
 
 
 def _deadline() -> float:
@@ -95,7 +96,7 @@ class TestWritesAreTheLocalWrites:
             json.loads(line) for line in (tmp_path / "node-config" / "loudness-writes.jsonl").read_text().splitlines()
         ]
         assert (record["stream_id"], record["before"], record["after"]) == (11, BEFORE, PLEX_ANALYSED)
-        assert record["database"] == loudness_db.database_identity(plex_db.plex_db_path(str(folder)))
+        assert record["database"] == loudness_db.database_identity(locks.plex_db_path(str(folder)))
         assert receipt["transaction_id"] == record["transaction_id"]
 
     def test_a_second_write_changes_nothing(self, node, folder):
@@ -110,7 +111,7 @@ class TestWritesAreTheLocalWrites:
     def test_a_stream_that_changed_after_the_snapshot_is_refused_as_a_changed_source(self, node, folder):
         db, _ = _remote(node)
         stream = loudness_db.read_streams(db, [FILE], deadline=_deadline())[0][0]
-        with sqlite3.connect(plex_db.plex_db_path(str(folder))) as conn:
+        with sqlite3.connect(locks.plex_db_path(str(folder))) as conn:
             conn.execute("UPDATE media_parts SET hash = 'replaced' WHERE id = 1")
         conn.close()
         # The type survives the trip: the job retries a changed source later instead of failing the file.
@@ -129,7 +130,7 @@ class TestWritesAreTheLocalWrites:
 
     def test_a_stream_known_undecodable_doesnt_hold_the_mark_back(self, node, folder):
         db, _ = _remote(node)
-        with sqlite3.connect(plex_db.plex_db_path(str(folder))) as conn:
+        with sqlite3.connect(locks.plex_db_path(str(folder))) as conn:
             conn.execute("UPDATE media_parts SET hash = 'h1' WHERE id = 1")
         conn.close()
         loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
@@ -140,7 +141,7 @@ class TestWritesAreTheLocalWrites:
         snapshot = loudness_db.read_item_snapshot(db, 1, deadline=_deadline())
         for stream_id in (11, 12):
             loudness_db.write_stream(db, stream_id, FIELDS, deadline=_deadline())
-        with sqlite3.connect(plex_db.plex_db_path(str(folder))) as conn:
+        with sqlite3.connect(locks.plex_db_path(str(folder))) as conn:
             conn.execute("INSERT INTO media_items (id, metadata_item_id, duration) VALUES (2, 1, 1)")
             conn.execute("INSERT INTO media_parts (id, media_item_id, file) VALUES (2, 2, '/data/kids/new.mkv')")
             conn.execute(
@@ -180,7 +181,7 @@ def _plex_serving_the_node(folder: Path) -> MagicMock:
     def query(path: str):
         if path == "/identity":
             return Element("MediaContainer", machineIdentifier=MACHINE, version=VERSION)
-        conn = sqlite3.connect(plex_db.plex_db_path(str(folder)))
+        conn = sqlite3.connect(locks.plex_db_path(str(folder)))
         try:
             rows = conn.execute(
                 'SELECT ms.id, ms."index", ms.extra_data FROM media_streams ms WHERE ms.stream_type_id = 2'
@@ -190,7 +191,7 @@ def _plex_serving_the_node(folder: Path) -> MagicMock:
         container = Element("MediaContainer")
         part = Element("Part", id="1", file=FILE)
         for stream_id, index, extra in rows:
-            fields = plex_db.decode_extra_data(extra)[0]
+            fields = codec.decode_extra_data(extra)[0]
             served = {key[3:]: value for key, value in fields.items() if key.startswith("ln:")}
             part.append(
                 Element(
@@ -220,7 +221,7 @@ class TestTheLoudnessJobThroughTheNode:
         media = tmp_path / "media" / Path(FILE).name
         media.parent.mkdir()
         media.write_bytes(b"x")
-        with sqlite3.connect(plex_db.plex_db_path(str(folder))) as conn:
+        with sqlite3.connect(locks.plex_db_path(str(folder))) as conn:
             conn.execute("UPDATE media_parts SET hash = ?, size = ? WHERE id = 1", (calculate_plex_hash(str(media)), 1))
         conn.close()
         cfg = ServerConfig(
@@ -294,7 +295,7 @@ class TestTheNodeProvesWhichPlexItWrites:
         assert _extra(folder, "media_streams", 11) == BEFORE
 
     def test_a_newer_plex_with_a_changed_database_writes_nothing(self, node, folder):
-        conn = sqlite3.connect(plex_db.plex_db_path(str(folder)))
+        conn = sqlite3.connect(locks.plex_db_path(str(folder)))
         conn.execute("CREATE TRIGGER newer AFTER UPDATE ON media_streams BEGIN SELECT 1; END")
         conn.commit()
         conn.close()
@@ -507,7 +508,7 @@ class TestTheUndoRecordSurvivesAnUpdate:
         assert ei.value.state is Capability.MISCONFIGURED
         assert _extra(folder, "media_streams", 11) == BEFORE
         # Every stream measured (by Plex itself), so only the refusal stops the mark.
-        with sqlite3.connect(plex_db.plex_db_path(str(folder))) as conn:
+        with sqlite3.connect(locks.plex_db_path(str(folder))) as conn:
             conn.execute("UPDATE media_streams SET extra_data = ? WHERE id IN (11, 12)", (PLEX_ANALYSED,))
         conn.close()
         with pytest.raises(PublishError, match="undo record survives updates") as ei:
@@ -633,13 +634,13 @@ class TestAWriteWaitsForPlexInSlices:
         # The slices are what the tests wait out; their length isn't what they prove.
         from media_preview_generator.loudness import guard
 
-        monkeypatch.setattr(plex_db, "WAIT_SLICE_S", 0.25)
+        monkeypatch.setattr(locks, "WAIT_SLICE_S", 0.25)
         monkeypatch.setattr(guard, "WAIT_SLICE_S", 0.25)
         monkeypatch.setattr(guard, "BUSY_SLICE_PAUSE_S", 0.1)
 
     @staticmethod
     def _plex_holds_the_write_lock(folder: Path) -> sqlite3.Connection:
-        conn = sqlite3.connect(plex_db.plex_db_path(str(folder)), isolation_level=None)
+        conn = sqlite3.connect(locks.plex_db_path(str(folder)), isolation_level=None)
         conn.execute("BEGIN IMMEDIATE")
         return conn
 
@@ -659,7 +660,7 @@ class TestAWriteWaitsForPlexInSlices:
         finally:
             plex.rollback()
             plex.close()
-        assert time.monotonic() - started < plex_db.WAIT_SLICE_S + 2.0
+        assert time.monotonic() - started < locks.WAIT_SLICE_S + 2.0
         assert session.paths.count("/v1/loudness/write") == 1
         assert _extra(folder, "media_streams", 11) == BEFORE
 
@@ -708,13 +709,13 @@ class TestAWriteWaitsForPlexInSlices:
         db, session = _remote(node)
         plex = self._plex_holds_the_write_lock(folder)
         try:
-            with pytest.raises(plex_db.DatabaseBusyError) as caught:
+            with pytest.raises(DatabaseBusyError) as caught:
                 loudness_db.mark_item(db, 1, deadline=time.monotonic() + 1.0)
         finally:
             plex.rollback()
             plex.close()
         assert session.paths.count("/v1/loudness/mark") >= 2
-        assert session.bodies["/v1/loudness/mark"]["deadline_s"] <= plex_db.WAIT_SLICE_S
+        assert session.bodies["/v1/loudness/mark"]["deadline_s"] <= locks.WAIT_SLICE_S
         # The message counts the whole wait, not the last slice.
         assert "for 1 s" in str(caught.value)
         assert _extra(folder, "metadata_items", 1) is None
@@ -722,20 +723,20 @@ class TestAWriteWaitsForPlexInSlices:
     def test_a_write_waits_out_another_writer_holding_the_nodes_lock(self, node, folder, monkeypatch):
         # The real lock probe, which takes this process's per-database lock first; only "Plex has it open" is
         # stood in for. Another worker's write holds that lock for longer than one slice.
-        monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", _REAL_LOCK_PROBE)
-        monkeypatch.setattr(plex_db, "_shm_dms_locked_elsewhere", lambda _db: True)
+        monkeypatch.setattr(locks, "shm_lock_held_elsewhere", _REAL_LOCK_PROBE)
+        monkeypatch.setattr(locks, "_shm_dms_locked_elsewhere", lambda _db: True)
         db, session = _remote(node)
         holding, release = threading.Event(), threading.Event()
 
         def other_writer() -> None:
-            with plex_db._holding_db_lock(plex_db.plex_db_path(str(folder)), time.monotonic() + 10):
+            with locks.holding_db_lock(locks.plex_db_path(str(folder)), time.monotonic() + 10):
                 holding.set()
                 release.wait(10)
 
         thread = threading.Thread(target=other_writer, daemon=True)
         thread.start()
         assert holding.wait(5)
-        threading.Timer(2.5 * plex_db.WAIT_SLICE_S, release.set).start()
+        threading.Timer(2.5 * locks.WAIT_SLICE_S, release.set).start()
         try:
             assert loudness_db.write_stream(db, 11, FIELDS, deadline=time.monotonic() + 20) is True
         finally:

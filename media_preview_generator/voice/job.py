@@ -48,11 +48,11 @@ from ..loudness.plex_db import (
 from ..markers.external_ids import is_extra
 from ..markers.job_log import display_name, titled, write_line
 from ..markers.publishers.base import Capability, DatabaseBusyError, PublishError, cancellable_waits
-from ..markers.publishers.plex_db import BUSY_TIMEOUT_S
 from ..markers.publishers.plex_remote import saved_server_node_id
 from ..nodes import remote_ops
 from ..nodes.executor import current_placement
 from ..output.plex_hash import calculate_plex_hash
+from ..plex_db.locks import BUSY_TIMEOUT_S
 from ..processing.types import ProcessableItem
 from ..results_versions import registry
 from ..servers.base import ServerConfig, ServerType

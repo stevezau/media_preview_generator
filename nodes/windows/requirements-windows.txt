@@ -1,5 +1,5 @@
 # What the Windows Plex database node runs on, and what builds it. The runtime lines are the Plex database role's
-# imports (markers/publishers/plex_db.py, plex_chapters.py, plex_remote.py and the node server), at the versions the
+# imports (plex_db/, markers/publishers/, plex_chapters.py, plex_remote.py and the node server), at the versions the
 # app itself is tested with; gunicorn is replaced by waitress, which runs on Windows. Nothing of the worker role
 # (numpy, FFmpeg bindings, GPU libraries) belongs here: the build bundles whatever this file installs.
 # Keep pillow at or above the app's own floor in pyproject.toml: it decodes untrusted images.

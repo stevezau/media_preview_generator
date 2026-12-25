@@ -704,6 +704,7 @@ def test_only_the_edit_tab_asks_plex_for_its_own_detection_settings(stage, detec
     # The Inspector's row shows only the capability state; Plex's detection settings are one more Plex request.
     from media_preview_generator.markers.publishers import plex_db
     from media_preview_generator.markers.publishers.base import PublishError
+    from media_preview_generator.plex_db import database
 
     monkeypatch.setattr(
         plex_db.PlexMarkerPublisher,
@@ -714,7 +715,7 @@ def test_only_the_edit_tab_asks_plex_for_its_own_detection_settings(stage, detec
     def no_database(self, *, read_only, deadline):
         raise PublishError("stop before the schema checks", state=Capability.MISCONFIGURED)
 
-    monkeypatch.setattr(plex_db.LocalPlexDb, "database", no_database)
+    monkeypatch.setattr(database.LocalPlexDb, "database", no_database)
     server = MagicMock(name="plex-client")
     server.get_server_status.return_value = {"plex_pass": True, "version": "1.43.0"}
     cfg = server_config("plex", ServerType.PLEX, markers=_plex_markers(enabled=True))
@@ -2495,7 +2496,7 @@ def test_fingerprint_change_computes_that_key_again():
 class TestAUiCheckIsBounded:
     """A Servers-page or Inspector load must not wait a job's lock budget.
 
-    ``capability()`` spends ``plex_db.BUSY_TIMEOUT_S`` twice (the lock probe, then the read-only checks), and a
+    ``capability()`` spends ``plex_db.locks.BUSY_TIMEOUT_S`` twice (the lock probe, then the read-only checks), and a
     not-ready answer is cached only ``NOT_READY_TTL_S``, so an unhealthy Plex re-probed on nearly every load.
     """
 
@@ -2511,9 +2512,9 @@ class TestAUiCheckIsBounded:
         assert factory.calls[0]["db_timeout_s"] == inspect.UI_DB_WAIT_S
 
     def test_it_is_shorter_than_a_jobs_budget(self):
-        from media_preview_generator.markers.publishers import plex_db
+        from media_preview_generator.plex_db import locks
 
-        assert 0 < inspect.UI_DB_WAIT_S < plex_db.BUSY_TIMEOUT_S
+        assert 0 < inspect.UI_DB_WAIT_S < locks.BUSY_TIMEOUT_S
 
     def test_a_second_load_is_served_the_stale_answer_rather_than_queueing(self):
         """The queueing this fixes: 8 gunicorn threads all waiting on one slow server's check."""

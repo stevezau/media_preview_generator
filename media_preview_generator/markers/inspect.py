@@ -18,6 +18,7 @@ from typing import Any, cast
 from loguru import logger
 
 from ..filesystem import is_network_filesystem
+from ..plex_db.codec import shown_by_plex
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
 from ..utils import log_swallowed
@@ -48,7 +49,6 @@ from .ownership import allowed_matches, owning_servers
 from .publishers.base import SERVER_MARKERS_OFF, Capability, versions_agree
 from .publishers.emby import credits_note, native_credits_supported
 from .publishers.factory import publisher_for
-from .publishers.plex_db import shown_by_plex
 from .settings import ServerMarkersSettings, get_global_settings, is_sports_library, load_server
 from .sources.server_markers import SAME_CUT_MS, read_server_markers
 from .store import DecisionRow, EvidenceRow, FileRecord, MarkerStore, PublishStateRow
@@ -73,10 +73,10 @@ _SAME_TOLERANCE_MS = 1_000
 CAPABILITY_TTL_S = 60.0
 # Problems (plugin missing, server restarting after a plugin install) usually clear up soon.
 NOT_READY_TTL_S = 5.0
-# The longest a UI capability check waits for Plex's SQLite locks, per check. ``plex_db.BUSY_TIMEOUT_S`` (120 s) is a
-# job's budget and ``capability()`` spends it twice, so an unhealthy Plex would cost a Servers-page load minutes — and,
-# through a Plex database node that accepts but never answers, the same again. A job keeps the full wait; a page must
-# answer.
+# The longest a UI capability check waits for Plex's SQLite locks, per check. ``plex_db.locks.BUSY_TIMEOUT_S`` (120 s)
+# is a job's budget and ``capability()`` spends it twice, so an unhealthy Plex would cost a Servers-page load minutes,
+# and through a Plex database node that accepts but never answers the same again. A job keeps the full wait; a page
+# must answer.
 UI_DB_WAIT_S = 5.0
 # How long a page load waits for Plex's database to say which of its markers were made for an earlier file. Only a
 # label hangs on the answer, so a busy database or a slow Plex database node costs the page this much at most and the
@@ -647,12 +647,12 @@ def _kept_on_server(
     """The types a server set to keep its own markers ("Keep Plex's", "Keep Emby's") leaves as its own on the next run.
 
     Kept on an earlier run, or a decided (or recorded) type the server shows markers of that are neither what we'd
-    write nor what we left there, while the server still shows markers of the type (``plex_db._kept_types``; Emby's
-    plugin leaves such a type alone). A recorded type no longer decided whose markers aren't ours is left alone by the
-    job, so it is left out here too.
+    write nor what we left there, while the server still shows markers of the type (``plex_db.plan.types_to_keep``;
+    Emby's plugin leaves such a type alone). A recorded type no longer decided whose markers aren't ours is left
+    alone by the job, so it is left out here too.
 
-    Locks are not read here, as in ``plex_db._kept_types``: this answers only what the **setting** would keep, and
-    ``_plan`` takes the locked types back out and says so instead.
+    Locks are not read here, as in ``plex_db.plan.types_to_keep``: this answers only what the **setting** would keep,
+    and ``_plan`` takes the locked types back out and says so instead.
     """
     kept = set()
     for mtype in MarkerType:

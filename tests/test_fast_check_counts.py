@@ -16,10 +16,10 @@ from PIL import Image, ImageFile
 from pymediainfo import MediaInfo
 
 from media_preview_generator.markers.publishers import plex_chapters as plex_chapters_module
-from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.plex_chapters import LocalChapters
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.output.plex_hash import calculate_plex_hash, get_source_fingerprint
+from media_preview_generator.plex_db import database, locks
 from media_preview_generator.processing import chapters
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.processing.publish_results import MultiServerStatus
@@ -58,7 +58,7 @@ def steady_state(tmp_path, mock_config, monkeypatch):
     source.write_bytes(b"stable video bytes" * 5000)
     bundle_hash = calculate_plex_hash(source)
     plex_folder = tmp_path / "Plex Media Server"
-    db = Path(plex_db.plex_db_path(str(plex_folder)))
+    db = Path(locks.plex_db_path(str(plex_folder)))
     db.parent.mkdir(parents=True)
     (plex_folder / "Preferences.xml").write_text(f'<Preferences ProcessedMachineIdentifier="{MACHINE}"/>')
     with contextlib.closing(sqlite3.connect(db)) as conn:
@@ -83,7 +83,7 @@ def steady_state(tmp_path, mock_config, monkeypatch):
         conn.commit()
     mountinfo = tmp_path / "mountinfo"
     mountinfo.write_text("36 25 0:32 / / rw,relatime - ext4 /dev/sda1 rw\n")
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda *_a, **_k: True)
+    monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda *_a, **_k: True)
     monkeypatch.setattr(
         plex_chapters_module,
         "LocalChapters",
@@ -163,13 +163,13 @@ def steady_state(tmp_path, mock_config, monkeypatch):
 
     monkeypatch.setattr(os, "stat", counting_stat)
 
-    real_connect = plex_db.LocalPlexDb._connect
+    real_connect = database.LocalPlexDb._connect
 
     def counting_connect(self, **kwargs):
         counts.db_connects += 1
         return real_connect(self, **kwargs)
 
-    monkeypatch.setattr(plex_db.LocalPlexDb, "_connect", counting_connect)
+    monkeypatch.setattr(database.LocalPlexDb, "_connect", counting_connect)
     real_guard = LocalChapters._guard
     monkeypatch.setattr(
         LocalChapters, "_guard", lambda self, *a, **k: (setattr(counts, "guards", counts.guards + 1), real_guard(self, *a, **k))[1]

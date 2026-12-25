@@ -21,11 +21,11 @@ import pytest
 
 from media_preview_generator.loudness import plex_db as loudness_db
 from media_preview_generator.loudness.guard import LoudnessPlexDb
-from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability
 from media_preview_generator.markers.publishers.plex_chapters import ChapterError, LocalChapters
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.nodes.server import winplatform, wsgi
+from media_preview_generator.plex_db import locks
 from media_preview_generator.servers.ownership import apply_inverse_path_mappings
 from tests.loudness.plex_fixture import BEFORE, FIELDS, FIX, PLEX_ANALYSED, PLEX_ITEM_TRIGGERS
 from tests.markers.plex_db_fixture import _mountinfo
@@ -71,7 +71,7 @@ def registry(monkeypatch, tmp_path) -> dict:
     winreg.OpenKey, winreg.QueryValueEx = open_key, query_value
     monkeypatch.setitem(sys.modules, "winreg", winreg)
     monkeypatch.setattr(winplatform, "IS_WINDOWS", True)
-    monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_REGISTRY", True)
+    monkeypatch.setattr(locks, "_PLEX_PREFS_IN_REGISTRY", True)
     monkeypatch.setattr(plex_db_role, "_ON_WINDOWS", True)
     monkeypatch.setattr(winplatform, "is_local_drive", lambda _p: True)
     monkeypatch.setattr(winplatform, "filesystem_label", lambda _p: "ntfs")
@@ -84,7 +84,7 @@ def registry(monkeypatch, tmp_path) -> dict:
 def folder(registry, tmp_path) -> Path:
     """Plex's Windows data folder: a 1.43 WAL database with one episode at a ``D:\\`` path, and no Preferences.xml."""
     folder = tmp_path / "AppData" / "Plex Media Server"
-    path = Path(plex_db.plex_db_path(str(folder)))
+    path = Path(locks.plex_db_path(str(folder)))
     path.parent.mkdir(parents=True)
     conn = sqlite3.connect(path)
     conn.execute("PRAGMA journal_mode=WAL")
@@ -383,7 +383,7 @@ class TestTheWindowsEntryPoint:
         assert calls == [
             [
                 "--db",
-                plex_db.plex_db_path(str(plex_dir)),
+                locks.plex_db_path(str(plex_dir)),
                 "--log",
                 str(node_dir / "loudness-writes.jsonl"),
                 "--dry-run",
@@ -419,7 +419,7 @@ class TestTheWindowsEntryPoint:
         code, calls = self._undo_with_record(
             tmp_path, monkeypatch, ["/recorded.db"], "--plex-config-dir", str(plex_dir)
         )
-        assert code == 0 and calls[0][:2] == ["--db", plex_db.plex_db_path(str(plex_dir))]
+        assert code == 0 and calls[0][:2] == ["--db", locks.plex_db_path(str(plex_dir))]
 
     def test_a_record_of_two_databases_asks_which_one(self, tmp_path, monkeypatch, capsys):
         code, calls = self._undo_with_record(tmp_path, monkeypatch, ["/a.db", "/b.db"])
@@ -569,7 +569,7 @@ def test_off_windows_the_preferences_file_beside_the_database_names_plex(tmp_pat
     folder = tmp_path / "Plex Media Server"
     folder.mkdir()
     (folder / "Preferences.xml").write_text(f'<Preferences ProcessedMachineIdentifier="{MACHINE}"/>')
-    monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_REGISTRY", False)
+    monkeypatch.setattr(locks, "_PLEX_PREFS_IN_REGISTRY", False)
     assert plex_db_role.plex_machine_identifier(str(folder)) == MACHINE
     (folder / "Preferences.xml").write_text(json.dumps({"not": "xml"}))
     assert plex_db_role.plex_machine_identifier(str(folder)) == ""

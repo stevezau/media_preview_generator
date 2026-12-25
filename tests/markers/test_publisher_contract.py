@@ -24,10 +24,18 @@ from media_preview_generator.markers.decide import NO_EVIDENCE_REASON, DecisionS
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import PLEX_DB_BUSY, FileOutcome, kept_own_reason
 from media_preview_generator.markers.publishers import plex_db
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, PublishError, Shown
+from media_preview_generator.markers.publishers.base import (
+    Capability,
+    CapabilityReport,
+    PublishError,
+    Shown,
+    wait_cancelled,
+)
 from media_preview_generator.markers.publishers.factory import publisher_for
 from media_preview_generator.markers.publishers.jellyfin import TICKS_PER_MS
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.plex_db import codec, database, locks
+from media_preview_generator.plex_db import plan as plan_mod
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.servers.jellyfin import JellyfinServer
@@ -65,8 +73,8 @@ def _resp(status: int):
 @pytest.fixture
 def plex(tmp_path, monkeypatch):
     # Plex holding its database and a local filesystem are proven by the lock tests; here they are given.
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
-    monkeypatch.setattr(plex_db, "filesystem_type", lambda *_a, **_kw: "ext4")
+    monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
+    monkeypatch.setattr(database, "filesystem_type", lambda *_a, **_kw: "ext4")
     path = _media(tmp_path)
     folder = tmp_path / "Plex Media Server"
     db = _make_db(folder, parts=((path, None),))
@@ -483,14 +491,14 @@ def test_a_move_whose_write_fails_takes_the_old_copy_off_on_the_retry(plex_item)
 @contextlib.contextmanager
 def _plex_db_busy_for_writes():
     """Every write to Plex's database fails as busy; reads still work."""
-    real_database = plex_db.LocalPlexDb.database
+    real_database = database.LocalPlexDb.database
 
     def busy(publisher, *, read_only, deadline):
         if not read_only:
             raise PublishError("Plex is busy", state=Capability.UNREACHABLE)
         return real_database(publisher, read_only=read_only, deadline=deadline)
 
-    with patch.object(plex_db.LocalPlexDb, "database", busy):
+    with patch.object(database.LocalPlexDb, "database", busy):
         yield
 
 
@@ -629,20 +637,20 @@ def _another_program_writing(db: str):
 def _on_each_busy_slice(monkeypatch, then) -> None:
     """Call ``then(slices_so_far)`` each time a wait for Plex's database finds it still held, before it asks whether
     the job was cancelled; the slices are short so no test sits through real ones."""
-    monkeypatch.setattr(plex_db, "WAIT_SLICE_S", 0.01)
-    real_wait_cancelled, slices = plex_db.wait_cancelled, []
+    monkeypatch.setattr(locks, "WAIT_SLICE_S", 0.01)
+    real_wait_cancelled, slices = wait_cancelled, []
 
     def asked():
         slices.append(None)
         then(len(slices))
         return real_wait_cancelled()
 
-    monkeypatch.setattr(plex_db, "wait_cancelled", asked)
+    monkeypatch.setattr(database, "wait_cancelled", asked)
 
 
 def test_a_publish_waits_out_another_program_holding_plex_s_database_past_the_old_wait(plex_item, monkeypatch):
     # Production saw a 30.8 s hold, which beat the old 30 s wait.
-    assert plex_db.BUSY_TIMEOUT_S >= 2 * 30.8
+    assert locks.BUSY_TIMEOUT_S >= 2 * 30.8
     item = plex_item(versions=("1080p",))
     item.chapters[item.paths["1080p"]] = chapters(intro=INTRO_X, credits=CREDITS_AT)
     with _another_program_writing(item.db) as locker:
@@ -661,7 +669,7 @@ def test_a_publish_waits_out_another_program_holding_plex_s_database_past_the_ol
 def test_a_publish_plex_s_busy_database_refuses_fails_with_the_cause_and_its_retry_writes_it(
     plex_item, monkeypatch, retried, then
 ):
-    monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 0.3)
     item = plex_item(versions=("1080p",))
     item.chapters[item.paths["1080p"]] = chapters(intro=INTRO_X, credits=CREDITS_AT)
     with _another_program_writing(item.db):
@@ -684,13 +692,13 @@ def test_a_publish_plex_s_busy_database_refuses_fails_with_the_cause_and_its_ret
 def test_a_busy_database_during_the_capability_check_fails_the_file_for_a_retry_and_isnt_reused(plex_item, monkeypatch):
     # The check's lock wait gave up, the file was Skipped with no retry, and the UNREACHABLE
     # answer was reused for 5 minutes, skipping the job's next files too.
-    monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 0.3)
     item = plex_item(versions=("1080p",))
     item.chapters[item.paths["1080p"]] = chapters(intro=INTRO_X, credits=CREDITS_AT)
     ctx = _ctx(item.store, item.registry, settings_raw=NO_ONLINE)
     ctx.busy_writes_retried = True
     run = ProcessableItem(canonical_path=item.paths["1080p"], server_id="plex-1")
-    lock = plex_db._db_lock(item.db)
+    lock = locks.db_lock(item.db)
     lock.acquire()  # another task of ours holds Plex's database through the whole check
     try:
         out = pipeline.check_item(run, ctx=ctx)
@@ -719,7 +727,7 @@ def test_no_more_files_are_promised_a_busy_retry_than_one_retry_job_takes(plex_i
 
 def test_a_cancelled_job_stops_waiting_for_plex_s_busy_database_within_a_slice(plex_item, monkeypatch):
     # A job's wait is 120 s; its threads must not sit it out once the user cancels the job.
-    monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 5.0)  # ends the test if the cancel is never asked about
+    monkeypatch.setattr(locks, "BUSY_TIMEOUT_S", 5.0)  # ends the test if the cancel is never asked about
     item = plex_item(versions=("1080p",))
     item.chapters[item.paths["1080p"]] = chapters(intro=INTRO_X, credits=CREDITS_AT)
     cancelled, asked = threading.Event(), []
@@ -1043,7 +1051,7 @@ class TestReadBackVerify:
         item._sql(("DELETE FROM taggings WHERE metadata_item_id=7",))
         # Plex stopped holding its database over a minute ago: the read-back can't be trusted, so nothing is decided
         # from it.
-        monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
+        monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
         plex_db._ready_file_checks.clear()
 
         out = pipeline.check_item(path, ctx=ctx)
@@ -1059,7 +1067,7 @@ class TestReadBackVerify:
         assert pipeline.check_item(path, ctx=ctx).outcome_key == "markers_published"
         item._sql(("DELETE FROM taggings WHERE metadata_item_id=7",))
         # Reads trust the READY check for a minute; the write proves Plex holds the database again and refuses.
-        monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
+        monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
 
         out = pipeline.check_item(path, ctx=ctx)
 
@@ -1072,14 +1080,14 @@ class TestReadBackVerify:
         item = plex_item(versions=("1080p",))
         item.chapters[item.paths["1080p"]] = chapters(intro=INTRO_X, credits=CREDITS_AT)
         item.run("1080p")
-        real = plex_db._nothing_to_write
+        real = plan_mod.nothing_to_write
         calls = []
 
         def stale_snapshot(plan):
             calls.append(plan)
             return False if len(calls) == 1 else real(plan)
 
-        monkeypatch.setattr(plex_db, "_nothing_to_write", stale_snapshot)
+        monkeypatch.setattr(database, "nothing_to_write", stale_snapshot)
         assert _outcomes(item.run("1080p", force=True)) == ["up_to_date"]
         assert len(calls) == 2 and item.commits == 1
 
@@ -1254,26 +1262,26 @@ def _published_then_replaced(plex_item, setting: str, versions=("1080p",)) -> Pl
 
 
 def _plex_restarting(item: PlexItem, monkeypatch) -> None:
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
+    monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
     item.server.get_server_status.return_value = None
 
 
 def _plex_back(item: PlexItem, monkeypatch) -> None:
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
+    monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
     item.server.get_server_status.return_value = {"plex_pass": True, "version": PLEX_VERSION}
 
 
 def _plex_statements(monkeypatch) -> list[str]:
     """Every statement run on Plex's database from now on."""
     log: list[str] = []
-    original = plex_db.LocalPlexDb._connect
+    original = database.LocalPlexDb._connect
 
     def connect(publisher, *, read_only, **kwargs):
         conn = original(publisher, read_only=read_only, **kwargs)
         conn.set_trace_callback(log.append)
         return conn
 
-    monkeypatch.setattr(plex_db.LocalPlexDb, "_connect", connect)
+    monkeypatch.setattr(database.LocalPlexDb, "_connect", connect)
     return log
 
 
@@ -1718,7 +1726,7 @@ class TestKeepPlexsPerType:
             {
                 "MediaPartMarkersArray": {
                     "attributeName": "intros",
-                    "version": plex_db.INTRO_JSON_VERSION,
+                    "version": codec.INTRO_JSON_VERSION,
                     "MediaPartMarker": [{"startTimeOffset": 60_000, "endTimeOffset": 90_000}],
                 }
             }

@@ -17,7 +17,7 @@ class TestTheNodesFootprint:
     def test_it_holds_the_modules_the_node_runs_and_not_the_web_app(self):
         files = check.node_module_files()
         assert "media_preview_generator/nodes/server/wsgi.py" in files
-        assert "media_preview_generator/markers/publishers/plex_db.py" in files
+        assert "media_preview_generator/plex_db/database.py" in files
         assert "media_preview_generator/filesystem.py" in files
         assert not [f for f in files if f.startswith(("media_preview_generator/web/", "media_preview_generator/jobs/"))]
 

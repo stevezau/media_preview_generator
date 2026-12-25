@@ -30,8 +30,8 @@ import requests
 
 from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.publishers.base import Capability
-from media_preview_generator.markers.publishers.plex_db import WriteRequest
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
+from media_preview_generator.plex_db.plan import WriteRequest
 
 INTRO = Marker(MarkerType.INTRO, 5_000, 35_000, ("proof",))
 # Every request to Plex; main() adds the token when there is one.

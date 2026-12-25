@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.plex_chapters import LocalChapters
+from media_preview_generator.plex_db import locks
 
 VERSION = "1.43.4.10903-e5521bd8c"
 
@@ -27,7 +27,7 @@ SOURCE = "/media/synthetic.mkv"
 def backend(tmp_path, monkeypatch):
     """Actual SQLite and image files; only the external Plex lock holder is simulated."""
     folder = tmp_path / "Plex Media Server"
-    db = Path(plex_db.plex_db_path(str(folder)))
+    db = Path(locks.plex_db_path(str(folder)))
     db.parent.mkdir(parents=True)
     (folder / "Preferences.xml").write_text(f'<Preferences ProcessedMachineIdentifier="{MACHINE}"/>')
     with contextlib.closing(sqlite3.connect(db)) as conn:
@@ -54,7 +54,7 @@ def backend(tmp_path, monkeypatch):
         conn.commit()
     mountinfo = tmp_path / "mountinfo"
     mountinfo.write_text("36 25 0:32 / / rw,relatime - ext4 /dev/sda1 rw\n")
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda *_a, **_k: True)
+    monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda *_a, **_k: True)
     return LocalChapters(str(folder), mountinfo_path=str(mountinfo))
 
 
@@ -74,10 +74,10 @@ def images(backend):
 
 
 def rows(backend):
-    with contextlib.closing(sqlite3.connect(plex_db.plex_db_path(str(backend.folder)), isolation_level=None)) as conn:
+    with contextlib.closing(sqlite3.connect(locks.plex_db_path(str(backend.folder)), isolation_level=None)) as conn:
         return conn.execute("SELECT * FROM taggings ORDER BY id").fetchall()
 
 
 def mutate(backend, sql, args=()):
-    with contextlib.closing(sqlite3.connect(plex_db.plex_db_path(str(backend.folder)), isolation_level=None)) as conn:
+    with contextlib.closing(sqlite3.connect(locks.plex_db_path(str(backend.folder)), isolation_level=None)) as conn:
         conn.execute(sql, args)

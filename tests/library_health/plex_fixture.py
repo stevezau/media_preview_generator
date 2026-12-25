@@ -10,8 +10,8 @@ from typing import Any
 
 from media_preview_generator.loudness.analyze import ANALYSIS_VERSION, ln_fields
 from media_preview_generator.loudness.plex_db import VERSION_FIELD
-from media_preview_generator.markers.publishers.plex_db import encode_extra_data
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
+from media_preview_generator.plex_db.codec import encode_extra_data
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
 _SCHEMA = """

@@ -7,7 +7,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
 from media_preview_generator.markers.publishers.plex_remote import (
     AGENT_DISABLED,
@@ -18,6 +17,7 @@ from media_preview_generator.markers.publishers.plex_remote import (
 from media_preview_generator.markers.settings import load_server
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.registry import PlexDbHold, set_registry
+from media_preview_generator.plex_db import locks
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.markers.plex_db_fixture import _make_db, _mountinfo
 from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app
@@ -105,7 +105,7 @@ REPOINTED = "This server's Plex database node was changed in Edit → Connection
 def held(tmp_path, monkeypatch):
     from media_preview_generator.web.settings_manager import get_settings_manager
 
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
+    monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
     folder = tmp_path / "Plex Media Server"
     _make_db(folder, journal_mode="wal")
     node_client = node_app(str(folder), node_uid="uid-1", mountinfo_path=_mountinfo(tmp_path)).test_client()

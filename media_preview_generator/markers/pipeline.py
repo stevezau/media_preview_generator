@@ -40,6 +40,9 @@ from ..job_kinds import PRIORITY_LOW, ItemOutcome, KindHandlers
 from ..jobs.worker import JOB_LOG_SKIP
 from ..library_health.failures import NO_DURATION_MESSAGE, clear_failure, record_failure
 from ..library_health.models import Feature
+from ..plex_db.database import PART_LENGTH_AGENT_VERSION
+from ..plex_db.locks import WAIT_CANCELLED, WAIT_SLICE_S, WORKER_BUSY_TIMEOUT_S
+from ..plex_db.plan import ItemRecord
 from ..processing.preview_sources import source_replaced_reason
 from ..processing.types import ProcessableItem
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType, different_title
@@ -213,14 +216,7 @@ from .publishers.base import (
     wait_cancelled,
 )
 from .publishers.factory import publisher_for, supported_types_for
-from .publishers.plex_db import (
-    PART_LENGTH_AGENT_VERSION,
-    STALE_READ_WAIT_S,
-    WAIT_CANCELLED,
-    WAIT_SLICE_S,
-    WORKER_BUSY_TIMEOUT_S,
-    ItemRecord,
-)
+from .publishers.plex_db import STALE_READ_WAIT_S
 from .publishers.plex_remote import agent_older_than
 from .season_cache import SeasonCache
 from .settings import GlobalMarkersSettings, ServerMarkersSettings, SourceSetting, get_global_settings, load_server
@@ -321,7 +317,7 @@ _SETTINGS_ANSWERS = frozenset({Capability.DISABLED, Capability.NEEDS_CONFIRMATIO
 # bounded. Each server's own HTTP calls are capped by ``ServerConfig.timeout``, which the route shortens
 # to this.
 PUBLISH_NOW_SERVER_TIMEOUT_S = 8
-# Plex waits on locks, not on HTTP, so its own bound is separate: ``publishers/plex_db.BUSY_TIMEOUT_S`` is a job's
+# Plex waits on locks, not on HTTP, so its own bound is separate: ``plex_db.locks.BUSY_TIMEOUT_S`` is a job's
 # 120 s wait, which alone outlasts the gate below. The publish-now path gives the database locks the same bound the
 # servers' HTTP calls get, so one busy Plex can't hold a web thread for minutes.
 PUBLISH_NOW_DB_WAIT_S = float(PUBLISH_NOW_SERVER_TIMEOUT_S)
@@ -516,8 +512,8 @@ class PipelineContext:
         decided_by: Files per marker type and source group this job decided; a file counts once its run reaches
             publishing and doesn't fail (the job summary's "Decided by" counts).
         db_timeout_s: The longest Plex's publisher waits for the database locks in one check or write; None leaves it
-            at ``plex_db.BUSY_TIMEOUT_S``. ``publish_now`` shortens it, since that wait alone outlasts the deadline a
-            web request may take.
+            at ``plex_db.locks.BUSY_TIMEOUT_S``. ``publish_now`` shortens it, since that wait alone outlasts the
+            deadline a web request may take.
         busy_writes_retried: The job queues a retry for a file whose write gave up on a busy database, or that another
             job kept running past a worker's wait for it, so its row says this job tries again in a few minutes rather
             than on the next run (``job_runner``), for up to ``retry_file_cap`` files (``promise_busy_retry``).
@@ -3289,8 +3285,8 @@ def _publish_to(
             and the file is recorded on its item even with nothing to send; what is sent is exactly what an undecided
             type sends.
         brief_db_wait: A worker whose job retries a busy write waits for Plex's database only
-            ``plex_db.WORKER_BUSY_TIMEOUT_S`` (the retry comes a few minutes later), also for another thread's check of
-            it.
+            ``plex_db.locks.WORKER_BUSY_TIMEOUT_S`` (the retry comes a few minutes later), also for another thread's
+            check of it.
         notes: So the job log's "Sent to" line can say "our last sent" (``RunNotes.sent_before``); None: unknown, the
             manual "publish now" path logs nothing.
         cancellable: The caller's job can be cancelled (``cancellable_waits``), which ends the wait for the item's
@@ -3746,7 +3742,7 @@ def publish_now(
     the same server item is bounded by ``PUBLISH_NOW_DB_WAIT_S`` too). On top of that, ``deadline_s``
     is a start gate: a server the fan-out hasn't started by then isn't started at all, its row says so and its publish
     basis is cleared, so the next run publishes it. So N slow servers can't multiply, and one server already under way
-    runs to a small multiple of the shortened wait instead of a small multiple of ``plex_db.BUSY_TIMEOUT_S``.
+    runs to a small multiple of the shortened wait instead of a small multiple of ``plex_db.locks.BUSY_TIMEOUT_S``.
 
     Args:
         canonical_path: Local path of the file (already validated by the caller).
@@ -4607,7 +4603,7 @@ class _FileRun:
         brief_db_wait = self.local and ctx.may_promise_busy_retry(path)
         for owner in owners:
             # Per-server publish state already tolerates a partial fan-out; a busy Plex DB can hold a write for 120 s
-            # (``plex_db.WORKER_BUSY_TIMEOUT_S`` with brief_db_wait).
+            # (``plex_db.locks.WORKER_BUSY_TIMEOUT_S`` with brief_db_wait).
             if self._cancelled():
                 return self._cancelled_outcome()
             with cancellable_waits(self.cancel_check):  # a cancelled job stops waiting for a busy database

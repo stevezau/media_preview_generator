@@ -73,6 +73,8 @@ Inside `media_preview_generator/`:
 - `gpu/`: GPU discovery for NVIDIA, AMD, Intel and Apple, VAAPI and Vulkan probes, FFmpeg capabilities.
 - `markers/`: Intro & Credits detection (`sources/`, `credits/`, `audio/`), the decision (`decide.py`) and one
   publisher per server (`publishers/`).
+- `plex_db/`: reading and writing Plex's own database safely (locks, value encoding, what to write). Markers, loudness
+  and voice activity all go through it, in the app and on a Plex database node.
 - `loudness/`, `voice/`: loudness analysis and voice activity for Plex. `audio_jobs/` is the job runner they share;
   its `file_fault.py` says whether a failure is about the file.
 - `library_health/`, `inspector/`, `search/`: the Library Health checks, the Inspector page's per-file status, and

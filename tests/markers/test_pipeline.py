@@ -41,7 +41,6 @@ from media_preview_generator.markers.outcomes import (
     file_outcome,
 )
 from media_preview_generator.markers.pipeline import LocalDetectorSpec, PipelineContext, check_item, process_item
-from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import (
     Capability,
     CapabilityReport,
@@ -54,6 +53,8 @@ from media_preview_generator.markers.settings import load_global, validate_globa
 from media_preview_generator.markers.sources import ratelimit
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.markers.store import EvidenceRow
+from media_preview_generator.plex_db import database
+from media_preview_generator.plex_db import locks as locks_mod
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import PHOTO_LIBRARY_KIND, Library, ServerType
 from tests.helpers.skips import posix_not_root
@@ -5596,7 +5597,7 @@ class TestWorkerStageWaits:
         [
             ("check", True, None),
             ("check", False, None),
-            ("process", True, plex_db.WORKER_BUSY_TIMEOUT_S),
+            ("process", True, locks_mod.WORKER_BUSY_TIMEOUT_S),
             # Nothing retries the file soon: a short wait would leave the write to the next run, maybe a week away.
             ("process", False, None),
         ],
@@ -5704,7 +5705,7 @@ class TestWorkerStageWaits:
             cancel_check=cancelled.is_set,
         )
         row = _rows(out)["plex-1"]
-        assert (row["status"], row["message"]) == (ServerStatus.FAILED.value, plex_db.WAIT_CANCELLED)
+        assert (row["status"], row["message"]) == (ServerStatus.FAILED.value, locks_mod.WAIT_CANCELLED)
         assert "reason_code" not in row  # nothing to retry
 
 
@@ -5849,7 +5850,7 @@ class TestRealPlexPublisher:
 
         folder = tmp_path / "Plex Media Server"
         db = str(_make_db(folder, parts=((media, None),)))
-        monkeypatch.setattr(plex_db, "filesystem_type", lambda _path, **_kw: "ext4")
+        monkeypatch.setattr(database, "filesystem_type", lambda _path, **_kw: "ext4")
         reg = _registry(media, ServerType.PLEX)
         cfg = reg.configs_by_id["plex-1"]
         cfg.output = {"plex_config_folder": str(folder)}
@@ -5905,7 +5906,7 @@ class TestRealPlexPublisher:
     def test_plexs_own_intro_kept_on_the_second_episode_only_goes_back_to_ours_when_released(
         self, store, media, real_plex, release
     ):
-        from media_preview_generator.markers.publishers.plex_db import encode_extra_data
+        from media_preview_generator.plex_db.codec import encode_extra_data
         from tests.markers.plex_db_fixture import (
             INTRO_ROW_EXTRA,
             NATIVE_INTROS,

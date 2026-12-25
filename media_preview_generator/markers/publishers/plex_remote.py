@@ -2,8 +2,8 @@
 
 Plex's database can only be written from the machine Plex runs on (SQLite's WAL locks are not shared over a network
 filesystem), so an app on another machine has no way in. The **Plex database node** is a small container the user runs
-beside Plex with Plex's config folder mounted: it runs ``plex_db.LocalPlexDb`` there, and this module is how the app
-asks it to. Both sides use the codec below, so a remote write is the same code as a local one — the node is a
+beside Plex with Plex's config folder mounted: it runs ``plex_db.database.LocalPlexDb`` there, and this module is how
+the app asks it to. Both sides use the codec below, so a remote write is the same code as a local one — the node is a
 transport for arguments, never a second implementation of the rules.
 
 What the node will not do: it takes no database path from the app (its own ``PLEX_CONFIG_DIR`` decides), it exposes
@@ -32,6 +32,20 @@ from loguru import logger
 from ...filesystem import PROC_MOUNTINFO
 from ...nodes.client import answer_pieces, new_session
 from ...nodes.protocol import KIND_PROTOCOL, KIND_WRONG_NODE, NODE_UID_HEADER, only_older, relayed_text
+from ...plex_db.database import LocalPlexDb, PlexDatabase
+from ...plex_db.errors import report_of_failure
+from ...plex_db.plan import (
+    ItemRead,
+    Part,
+    RemoveOwnRequest,
+    ShownAnswer,
+    ShownAsk,
+    ShownBatch,
+    SiblingResult,
+    SiblingState,
+    WriteRequest,
+    WriteResult,
+)
 from ..decide import FileLimits
 from ..models import Marker, MarkerType
 from .base import (
@@ -42,21 +56,6 @@ from .base import (
     PublishError,
     Shown,
     wait_cancelled,
-)
-from .plex_db import (
-    ItemRead,
-    LocalPlexDb,
-    Part,
-    PlexDatabase,
-    RemoveOwnRequest,
-    ShownAnswer,
-    ShownAsk,
-    ShownBatch,
-    SiblingResult,
-    SiblingState,
-    WriteRequest,
-    WriteResult,
-    report_of_failure,
 )
 
 if TYPE_CHECKING:

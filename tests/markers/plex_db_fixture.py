@@ -11,12 +11,10 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.markers.models import MarkerType
-from media_preview_generator.markers.publishers import plex_db
-from media_preview_generator.markers.publishers.plex_db import (
-    PlexMarkerPublisher,
-    plex_db_path,
-)
+from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
 from media_preview_generator.markers.settings import ServerMarkersSettings
+from media_preview_generator.plex_db import codec
+from media_preview_generator.plex_db.locks import plex_db_path
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.nodes.recording import recording
 
@@ -166,7 +164,7 @@ def _served(db, item=7):
     out = []
     for text, start, end, extra in rows:
         mtype = MarkerType.INTRO if text == "intro" else MarkerType.CREDITS
-        out.append((mtype, *plex_db._served_times(mtype, int(start), int(end), plex_db._row_is_final(extra))))
+        out.append((mtype, *codec._served_times(mtype, int(start), int(end), codec._row_is_final(extra))))
     return out
 
 

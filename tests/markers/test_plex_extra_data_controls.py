@@ -5,7 +5,7 @@ import json
 import pytest
 
 from media_preview_generator.markers.publishers.base import Capability, PublishError
-from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
+from media_preview_generator.plex_db.codec import decode_extra_data, encode_extra_data
 
 
 def native_title(control="\x16"):

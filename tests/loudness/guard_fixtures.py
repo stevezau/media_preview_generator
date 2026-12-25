@@ -12,7 +12,7 @@ import pytest
 
 from media_preview_generator.loudness import guard
 from media_preview_generator.loudness.guard import create_loudness_db
-from media_preview_generator.markers.publishers.plex_db import plex_db_path
+from media_preview_generator.plex_db.locks import plex_db_path
 from media_preview_generator.servers.base import ServerType
 
 
@@ -37,7 +37,7 @@ def served(guarded):
     from xml.etree.ElementTree import SubElement
 
     from media_preview_generator.loudness.plex_db import AudioStream
-    from media_preview_generator.markers.publishers.plex_db import encode_extra_data
+    from media_preview_generator.plex_db.codec import encode_extra_data
     from tests.loudness.plex_fixture import FIELDS
 
     db, _, server = guarded

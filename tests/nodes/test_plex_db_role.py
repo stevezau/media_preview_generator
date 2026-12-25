@@ -27,7 +27,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from media_preview_generator.markers.models import Marker
-from media_preview_generator.markers.publishers import plex_db, plex_remote
+from media_preview_generator.markers.publishers import plex_remote
 from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError, Shown
 from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
@@ -36,6 +36,7 @@ from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.server import app as app_module
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.nodes.server import winplatform
+from media_preview_generator.plex_db import database, locks, plan
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.helpers.waiting import wait_for
 from tests.markers.plex_db_fixture import _make_db, _mountinfo, linux_mount_table, windows_only
@@ -440,7 +441,7 @@ class TestItRefusesWhatTheInProcessWriterRefuses:
         assert "network share (network drive)" in report["message"]
 
     def test_plex_not_holding_the_database_is_refused_here_too(self, agent, monkeypatch):
-        monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
+        monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
         report = agent.post("/v1/checks/file", json={}, headers=AUTH).get_json()["result"]["report"]
         assert report["state"] == Capability.UNREACHABLE.value
 
@@ -464,7 +465,7 @@ class TestItRefusesWhatTheInProcessWriterRefuses:
         )
         assert response.status_code == 409
         assert response.get_json()["error"]["state"] == Capability.NEEDS_PLEX_DETECTION_ONCE.value
-        conn = sqlite3.connect(Path(plex_db.plex_db_path(str(folder))))
+        conn = sqlite3.connect(Path(locks.plex_db_path(str(folder))))
         try:
             assert conn.execute("SELECT COUNT(*) FROM tags WHERE tag_type=12").fetchone()[0] == 0
         finally:
@@ -503,7 +504,7 @@ class TestTheAppWritesPlexThroughTheAgent:
         conn.execute("INSERT INTO media_parts (id, media_item_id, file) VALUES (2, 2, '/data/tv/S01E01.mkv')")
         conn.commit()
         conn.close()
-        records: dict[str, plex_db.ItemRecord] = {}
+        records: dict[str, plan.ItemRecord] = {}
         publisher = _publisher_through(FlaskSession(agent), keep_plex=True, item_record=records.get)
 
         ours = publisher.write("7", [INTRO], previous=[], duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv")
@@ -511,7 +512,7 @@ class TestTheAppWritesPlexThroughTheAgent:
         assert _served(plex_config, 8) == _served(plex_config, 7) == [("intro", 11_000, 37_000)]
         assert publisher.result.siblings == {"8": ([INTRO], frozenset())}
         files = publisher.result.item_files
-        records["8"] = plex_db.ItemRecord([INTRO], frozenset(), files)
+        records["8"] = plan.ItemRecord([INTRO], frozenset(), files)
         assert publisher.shows_many([("7", ours, frozenset(), files)]) == {"7": Shown.OURS}
         conn = sqlite3.connect(_db_file(plex_config))
         conn.execute("DELETE FROM taggings WHERE metadata_item_id=8")
@@ -633,14 +634,14 @@ class TestABusyPlexLeavesTheNodeAnswering:
         monkeypatch.setattr(plex_db_role, "SLOT_WAIT_S", 0.2)
         slots = _keep_request_slots(monkeypatch)
         entered, release = threading.Event(), threading.Event()
-        exists = plex_db.LocalPlexDb.item_exists
+        exists = database.LocalPlexDb.item_exists
 
         def waits_for_release(self, rating_key, *, deadline):
             entered.set()
             release.wait(10)
             return exists(self, rating_key, deadline=deadline)
 
-        monkeypatch.setattr(plex_db.LocalPlexDb, "item_exists", waits_for_release)
+        monkeypatch.setattr(database.LocalPlexDb, "item_exists", waits_for_release)
         app = node_app(str(plex_config), mountinfo_path=_mountinfo(tmp_path))
         app.config[app_module.SERVER_THREADS] = 3
         app.extensions["test_request_slots"] = slots[0]
@@ -756,13 +757,13 @@ class TestABusyPlexLeavesTheNodeAnswering:
         # with half-second requests).
         from media_preview_generator.nodes.server import wsgi
 
-        exists = plex_db.LocalPlexDb.item_exists
+        exists = database.LocalPlexDb.item_exists
 
         def slow(self, rating_key, *, deadline):
             time.sleep(1.0)
             return exists(self, rating_key, deadline=deadline)
 
-        monkeypatch.setattr(plex_db.LocalPlexDb, "item_exists", slow)
+        monkeypatch.setattr(database.LocalPlexDb, "item_exists", slow)
         slots = _keep_request_slots(monkeypatch)
         server = wsgi.create_node_server(
             node_app(str(plex_config), mountinfo_path=_mountinfo(tmp_path)), host="127.0.0.1", port=0, threads=4
@@ -1010,7 +1011,7 @@ class TestChapterFileCheckRefusalsAreSaidAboutTheNode:
         report = self._chapter_check(folder, tmp_path, monkeypatch)
         assert (report.state, report.message) == (
             Capability.MISCONFIGURED,
-            f"The Plex database node doesn't find Plex's database at {plex_db.plex_db_path(str(folder))} on its "
+            f"The Plex database node doesn't find Plex's database at {locks.plex_db_path(str(folder))} on its "
             "machine. Give the node Plex's own config folder.",
         )
 
@@ -1025,9 +1026,9 @@ class TestChapterFileCheckRefusalsAreSaidAboutTheNode:
 
     def test_a_database_the_node_can_t_write(self, plex_config, tmp_path, monkeypatch):
         db = str(_db_file(plex_config))
-        monkeypatch.setattr(plex_db.LocalPlexDb, "_unwritable_paths", staticmethod(lambda _db: [db]))
-        monkeypatch.setattr(plex_db, "_file_owner", lambda _p: "999")
-        monkeypatch.setattr(plex_db, "_this_user", lambda: "1000")
+        monkeypatch.setattr(database.LocalPlexDb, "_unwritable_paths", staticmethod(lambda _db: [db]))
+        monkeypatch.setattr(locks, "file_owner", lambda _p: "999")
+        monkeypatch.setattr(locks, "this_user", lambda: "1000")
         report = self._chapter_check(plex_config, tmp_path, monkeypatch)
         assert (report.state, report.message) == (
             Capability.MISCONFIGURED,
@@ -1036,7 +1037,7 @@ class TestChapterFileCheckRefusalsAreSaidAboutTheNode:
         )
 
     def test_a_database_plex_doesn_t_hold_open_through_the_node_s_folder(self, plex_config, tmp_path, monkeypatch):
-        monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
+        monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
         report = self._chapter_check(plex_config, tmp_path, monkeypatch)
         assert (report.state, report.message) == (
             Capability.UNREACHABLE,
@@ -1055,7 +1056,7 @@ class TestADatabaseTheNodeDoesntFindIsSaidToBeOnTheNode:
         folder = tmp_path / "node" / "Plex Media Server"
         folder.mkdir(parents=True)
         node = node_app(str(folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
-        missing = plex_db.plex_db_path(str(folder))
+        missing = locks.plex_db_path(str(folder))
         return lambda name: RemotePlexDb(NODE_URL, TOKEN, name=name, session=FlaskSession(node)), missing
 
     @staticmethod
@@ -1122,7 +1123,7 @@ class TestTheAgentBlock:
 
         # The app names these versions in "update the node" messages, so each must be a build that exists: the
         # build that first shipped the feature, never newer than this one.
-        from media_preview_generator.markers.publishers.plex_db import PART_LENGTH_AGENT_VERSION
+        from media_preview_generator.plex_db.database import PART_LENGTH_AGENT_VERSION
 
         named = [plex_remote.MIN_AGENT_VERSION, PHOTO_LIBRARY_AGENT_VERSION, PART_LENGTH_AGENT_VERSION]
         assert all(not plex_remote.agent_older_than(plex_db_role.AGENT_VERSION, v) for v in named)

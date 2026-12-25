@@ -2,7 +2,7 @@
 
 Each analysed stream gets ``ln:*`` fields in ``media_streams.extra_data``; an item whose streams all have them gets
 ``ln:loudnessAnalysisVersion`` in ``metadata_items.extra_data``, the mark Plex checks before analysing an item (without
-it Plex analyses the item again). It reuses the Intro & Credits Plex database plumbing (``markers.publishers.plex_db``):
+it Plex analyses the item again). It uses the shared Plex database code (``media_preview_generator.plex_db``):
 this process's lock on the file, ``BEGIN IMMEDIATE`` with busy waits, and Plex's own extra_data encoding. Its schema
 check is its own, so a loudness table change never stops Intro & Credits.
 """
@@ -20,14 +20,10 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from ..markers.publishers.base import Capability, PublishError
-from ..markers.publishers.plex_db import (
-    NEWER_PLEX_HINT,
-    LocalPlexDb,
-    decode_extra_data,
-    encode_extra_data,
-    publish_error_from_sqlite,
-    same_extra_data,
-)
+from ..plex_db.codec import decode_extra_data, encode_extra_data
+from ..plex_db.database import LocalPlexDb
+from ..plex_db.errors import NEWER_PLEX_HINT, publish_error_from_sqlite
+from ..plex_db.plan import same_extra_data
 from ..plex_versions import not_optimized_copy_sql
 from ..utils import get_config_dir
 from .analyze import ANALYSIS_VERSION, LoudnessError, ln_fields

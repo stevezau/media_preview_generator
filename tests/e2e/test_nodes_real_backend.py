@@ -128,8 +128,8 @@ def node_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
 @pytest.fixture
 def plex_db_node_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     """A real Plex database node on 127.0.0.1 over a tmp Plex folder whose database file exists."""
-    from media_preview_generator.markers.publishers.plex_db import plex_db_path
     from media_preview_generator.nodes.server.app import EXTENSION, create_node_app
+    from media_preview_generator.plex_db.locks import plex_db_path
 
     plex_dir = tmp_path / "Plex Media Server"
     database = Path(plex_db_path(str(plex_dir)))

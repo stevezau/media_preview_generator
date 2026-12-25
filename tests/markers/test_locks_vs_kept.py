@@ -21,10 +21,10 @@ from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import REPLACED_OWN, ServerStatus
 from media_preview_generator.markers.pipeline import check_item
-from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import PublishError, Shown
-from media_preview_generator.markers.publishers.plex_db import encode_extra_data
 from media_preview_generator.markers.settings import load_global, validate_global
+from media_preview_generator.plex_db import locks
+from media_preview_generator.plex_db.codec import encode_extra_data
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
@@ -660,7 +660,7 @@ class TestTheInspectorSaysItBeforeTheSave:
 
 class TestPublishNowBoundsPlexsDatabaseWait:
     def test_the_plex_publisher_is_built_with_the_requests_own_database_deadline(self, store, media, monkeypatch):
-        # plex_db.BUSY_TIMEOUT_S is a job's 120 s wait on the database locks -- longer than the whole bounded request.
+        # plex_db.locks.BUSY_TIMEOUT_S is a job's 120 s wait on the database locks, longer than the whole request.
         reg = _registry(media, ServerType.PLEX, setting="restore")
         _known(store, media, [JOB_INTRO])
         built = {}
@@ -676,7 +676,7 @@ class TestPublishNowBoundsPlexsDatabaseWait:
 
         assert built["db_timeout_s"] == pipeline.PUBLISH_NOW_DB_WAIT_S
         # The Inspector's bound stays 8 s when a job's wait grows: a web request must answer.
-        assert pipeline.PUBLISH_NOW_DB_WAIT_S == 8.0 < plex_db.BUSY_TIMEOUT_S
+        assert pipeline.PUBLISH_NOW_DB_WAIT_S == 8.0 < locks.BUSY_TIMEOUT_S
 
     def test_a_job_leaves_the_database_wait_where_it_was(self, tmp_path):
         from media_preview_generator.markers.publishers.factory import publisher_for
@@ -689,7 +689,7 @@ class TestPublishNowBoundsPlexsDatabaseWait:
         pub = publisher_for(MagicMock(), cfg, ui_details=False)
         shortened = publisher_for(MagicMock(), cfg, ui_details=False, db_timeout_s=3.0)
 
-        assert (pub._db_timeout(), shortened._db_timeout()) == (plex_db.BUSY_TIMEOUT_S, 3.0)
+        assert (pub._db_timeout(), shortened._db_timeout()) == (locks.BUSY_TIMEOUT_S, 3.0)
         before = time.monotonic()
         deadline = shortened._db_deadline()
         assert before + 3.0 <= deadline <= time.monotonic() + 3.0

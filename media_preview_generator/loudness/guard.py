@@ -19,21 +19,18 @@ from loguru import logger
 
 from ..filesystem import PROC_MOUNTINFO
 from ..markers.publishers.base import Capability, CapabilityReport, DatabaseBusyError, PublishError
-from ..markers.publishers.plex_db import (
-    BUSY_TIMEOUT_S,
+from ..plex_db.codec import decode_extra_data
+from ..plex_db.database import LocalPlexDb
+from ..plex_db.errors import (
     PLEX_BUSY_PREFIX,
-    WAIT_SLICE_S,
-    LocalPlexDb,
     beside_another_plex,
-    decode_extra_data,
     is_supported_pms_version,
     node_wording,
     plex_busy_error,
-    plex_db_path,
-    plex_machine_identifier,
     pms_version_refusal,
     publish_error_from_sqlite,
 )
+from ..plex_db.locks import BUSY_TIMEOUT_S, WAIT_SLICE_S, plex_db_path, plex_machine_identifier
 from .analyze import ANALYSIS_VERSION
 from .plex_db import (
     check_schema,

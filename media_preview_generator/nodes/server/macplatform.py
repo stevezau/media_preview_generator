@@ -1,7 +1,7 @@
 """macOS answers for the Plex database role: where Plex keeps its data and its server id.
 
 The rest of the role runs as it does on Linux: the POSIX lock probe (``fcntl``, with the BSD ``struct flock`` layout,
-``markers/publishers/plex_db.py``), the filesystem type from statfs(2) instead of ``/proc/self/mountinfo``
+``plex_db/locks.py``), the filesystem type from statfs(2) instead of ``/proc/self/mountinfo``
 (``filesystem.py``), and users by uid. Plex on macOS writes no ``Preferences.xml``: its preferences, the server id among
 them, are a property list in the user's ``Library/Preferences`` (support.plex.tv/articles/201105343).
 

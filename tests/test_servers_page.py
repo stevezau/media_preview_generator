@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from media_preview_generator.markers.publishers.plex_db import MIN_PMS_LABEL
 from media_preview_generator.markers.publishers.plex_remote import MIN_AGENT_VERSION
+from media_preview_generator.plex_db.errors import MIN_PMS_LABEL
 
 SHARED_FLASK_APP = "signed_in"
 

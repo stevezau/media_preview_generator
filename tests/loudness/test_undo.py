@@ -13,7 +13,7 @@ from media_preview_generator.loudness import plex_db
 from media_preview_generator.loudness.undo import main as undo
 from media_preview_generator.loudness.undo import restored
 from media_preview_generator.markers.publishers.base import PublishError
-from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
+from media_preview_generator.plex_db.codec import decode_extra_data, encode_extra_data
 from tests.loudness.job_helpers import _extra
 from tests.loudness.plex_fixture import BEFORE, FIELDS, PLEX_ANALYSED
 
@@ -170,7 +170,7 @@ def test_record_for_another_database_cannot_remove_native_analysis(db, tmp_path)
 
 
 def test_shared_log_restores_only_requested_database(db, tmp_path):
-    from media_preview_generator.markers.publishers.plex_db import LocalPlexDb
+    from media_preview_generator.plex_db.database import LocalPlexDb
 
     another = tmp_path / "another-plex.db"
     shutil.copyfile(db._path(), another)
@@ -352,7 +352,7 @@ def test_one_item_plex_changed_leaves_the_rest_of_the_undo_to_run(db, tmp_path, 
 
 
 def test_the_summary_counts_changed_other_database_and_unconfirmed_writes_apart(db, tmp_path, capsys):
-    from media_preview_generator.markers.publishers.plex_db import LocalPlexDb
+    from media_preview_generator.plex_db.database import LocalPlexDb
 
     another = tmp_path / "another-plex.db"
     shutil.copyfile(db._path(), another)

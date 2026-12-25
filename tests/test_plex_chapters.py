@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 from PIL import Image
 
-from media_preview_generator.markers.publishers import plex_chapters, plex_db
+from media_preview_generator.markers.publishers import plex_chapters
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, DatabaseBusyError
 from media_preview_generator.markers.publishers.plex_chapters import (
     ChapterCode,
@@ -30,6 +30,7 @@ from media_preview_generator.markers.publishers.plex_chapters import (
 )
 from media_preview_generator.markers.publishers.plex_remote import AgentClient, error_from_json, error_to_json
 from media_preview_generator.markers.settings import ServerMarkersSettings
+from media_preview_generator.plex_db import locks
 from media_preview_generator.processing.chapters import chapter_failure
 from tests.helpers.plex_chapter_db import (
     HASH,
@@ -76,7 +77,7 @@ def test_a_busy_lock_check_stays_a_busy_database(backend, monkeypatch):
     def gave_up(*_a, **_kw):
         raise DatabaseBusyError(busy, state=Capability.UNREACHABLE)
 
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", gave_up)
+    monkeypatch.setattr(locks, "shm_lock_held_elsewhere", gave_up)
     with pytest.raises(DatabaseBusyError) as caught:
         read(backend)
     assert (str(caught.value), caught.value.state) == (busy, Capability.UNREACHABLE)

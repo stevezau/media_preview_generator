@@ -10,10 +10,10 @@ from ..settings import load_server
 from .base import MarkerPublisher
 
 if TYPE_CHECKING:
+    from ...plex_db.plan import ItemRecord
     from ...servers.base import ServerConfig
     from ..models import Marker, MarkerType
     from ..settings import ServerMarkersSettings
-    from .plex_db import ItemRecord
 
 
 def publisher_for(
@@ -44,7 +44,7 @@ def publisher_for(
         ui_details: Include details only the Edit dialog shows in ``capability()`` (Plex's own detection settings, one
             more Plex request).
         db_timeout_s: The longest Plex's publisher waits for the database locks in one check or write; None leaves it
-            at ``plex_db.BUSY_TIMEOUT_S``. Other server types don't take a database lock and ignore it.
+            at ``plex_db.locks.BUSY_TIMEOUT_S``. Other server types don't take a database lock and ignore it.
 
     Returns:
         The publisher.

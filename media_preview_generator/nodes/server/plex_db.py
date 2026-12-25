@@ -4,7 +4,7 @@ This is the Plex database node's database half (once the separate Plex helper), 
 no API for intro/credits markers or loudness, so the app writes them into Plex's own database — and SQLite's WAL locks
 only work between processes on the same machine. An app that runs elsewhere therefore can't write them at all. This
 role closes that gap: run a node beside Plex with Plex's config folder mounted, point the app at it, and the app asks
-it to run the very same code it would have run itself (``markers.publishers.plex_db.LocalPlexDb``, ``loudness.plex_db``,
+it to run the very same code it would have run itself (``plex_db.database.LocalPlexDb``, ``loudness.plex_db``,
 ``library_health.plex_rows``).
 
 What it is not: it is not a remote-control API for Plex. Its routes are fixed operations, and:
@@ -69,13 +69,9 @@ from ...markers.publishers.plex_chapters import (
     target_from_json,
     target_to_json,
 )
-from ...markers.publishers.plex_db import (
-    REMOVE_OWN_CAPABILITY,
-    LocalPlexDb,
-    plex_db_path,
-    plex_machine_identifier,
-    publish_error_from_sqlite,
-)
+from ...plex_db.database import REMOVE_OWN_CAPABILITY, LocalPlexDb
+from ...plex_db.errors import publish_error_from_sqlite
+from ...plex_db.locks import plex_db_path, plex_machine_identifier
 from ...utils import is_docker_environment
 from ...voice import plex_db as voice_db
 from ...voice.guard import VoicePlexDb

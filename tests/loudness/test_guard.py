@@ -293,7 +293,7 @@ def test_a_programming_error_in_the_request_is_not_blamed_on_plex(served, error)
 @pytest.mark.parametrize("flag", ["0", "1"])
 def test_readback_accepts_either_normalization_flag_on_a_silent_track(served, flag):
     """Plex 1.43.6 serves canNormalizeLoudness="0" for a track whose loudness is -inf: it can't level silence."""
-    from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
+    from media_preview_generator.plex_db.codec import decode_extra_data, encode_extra_data
 
     db, _, expected, _, audio = served
     fields = decode_extra_data(expected.extra_data)[0]
@@ -315,7 +315,7 @@ def test_readback_requires_measurements_and_stream_to_be_present(served):
 
 
 def test_readback_accepts_native_silence_values(served):
-    from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
+    from media_preview_generator.plex_db.codec import decode_extra_data, encode_extra_data
 
     db, _, expected, _, audio = served
     fields = decode_extra_data(expected.extra_data)[0]

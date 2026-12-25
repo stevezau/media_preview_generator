@@ -28,10 +28,11 @@ from ..markers.publishers.plex_chapters import (
     other_version_refusal,
     own_chapter_starts,
 )
-from ..markers.publishers.plex_db import LocalPlexDb, PlexMarkerPublisher
+from ..markers.publishers.plex_db import PlexMarkerPublisher
 from ..markers.publishers.plex_remote import RemotePlexDb, plex_database
 from ..markers.settings import load_server
 from ..output.plex_bundle import PlexBundleAdapter
+from ..plex_db.database import LocalPlexDb
 from ..processing import plex_held_rereads
 from ..processing.plex_refresh import queued_plex_refresh_paths
 from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig

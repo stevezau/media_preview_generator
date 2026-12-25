@@ -29,24 +29,22 @@ from loguru import logger
 from PIL import Image
 
 from ...filesystem import PROC_MOUNTINFO
-from ...plex_versions import not_optimized_copy_sql
-from ..settings import load_server
-from .base import Capability, CapabilityReport, DatabaseBusyError, PublishError
-from .plex_db import (
+from ...plex_db.database import LocalPlexDb
+from ...plex_db.errors import (
     MIN_PMS_LABEL,
     NEWER_PLEX_HINT,
-    WORKER_BUSY_TIMEOUT_S,
-    LocalPlexDb,
     beside_another_plex,
     is_supported_pms_version,
     node_wording,
-    plex_db_path,
-    plex_machine_identifier,
     pms_version_refusal,
     publish_error_from_sqlite,
     raise_unless_ready,
     report_of_failure,
 )
+from ...plex_db.locks import WORKER_BUSY_TIMEOUT_S, plex_db_path, plex_machine_identifier
+from ...plex_versions import not_optimized_copy_sql
+from ..settings import load_server
+from .base import Capability, CapabilityReport, DatabaseBusyError, PublishError
 from .plex_remote import (
     ANSWER_GRACE_S,
     CHAPTERS_WAIT_FOR_THE_NODE,

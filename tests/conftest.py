@@ -99,11 +99,12 @@ if sys.platform == "darwin":
     @pytest.fixture(autouse=True)
     def _plex_folders_are_linux_plex(monkeypatch):
         """The fixtures build Linux Plex folders, Preferences.xml beside the database. On a Mac, read them as that
-        rather than as a Linux Plex shared into macOS, which the publisher refuses (``plex_db._linux_plex_on_a_mac``).
+        rather than as a Linux Plex shared into macOS, which the publisher refuses
+        (``plex_db.locks.linux_plex_on_a_mac``).
         tests/nodes/test_plex_db_macos.py switches it back on where it tests the Mac's own Plex."""
-        from media_preview_generator.markers.publishers import plex_db
+        from media_preview_generator.plex_db import locks
 
-        monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_PLIST", False)
+        monkeypatch.setattr(locks, "_PLEX_PREFS_IN_PLIST", False)
 
     @pytest.fixture(autouse=True)
     def _profile_5_off_a_mac(monkeypatch):
@@ -179,6 +180,7 @@ def _reset_process_state():
     from media_preview_generator.inspector import lookups
     from media_preview_generator.jobs.gpu_fallback import get_gpu_fallback_tracker
     from media_preview_generator.markers.publishers import plex_db
+    from media_preview_generator.plex_db import database
     from media_preview_generator.processing.frame_cache import reset_frame_cache
     from media_preview_generator.servers import jellyfin, plex_scheduled_jobs
 
@@ -195,7 +197,7 @@ def _reset_process_state():
         jellyfin._full_refresh_sent_at.clear()
         jellyfin._timeouts.clear()
         plex_db._ready_file_checks.clear()
-        plex_db._schema_read_ok_at.clear()
+        database._schema_read_ok_at.clear()
         # Unlinked by name, without looking first: a test's stand-in for os.stat can still be in place here.
         Path(_TEST_CONFIG_DIR, "settings.json").unlink(missing_ok=True)
 

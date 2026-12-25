@@ -15,10 +15,10 @@ from media_preview_generator.markers import job_runner, pipeline, triggers
 from media_preview_generator.markers.credits import detector
 from media_preview_generator.markers.inspect import clear_capability_cache
 from media_preview_generator.markers.models import FileIdentity
-from media_preview_generator.markers.publishers import plex_db
-from media_preview_generator.markers.publishers.plex_db import LocalPlexDb
 from media_preview_generator.markers.sources.ratelimit import reset_limiters
 from media_preview_generator.markers.store import MarkerStore, get_marker_store, reset_marker_store
+from media_preview_generator.plex_db import locks
+from media_preview_generator.plex_db.database import LocalPlexDb
 from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.routes import job_runner as preview_runner
@@ -321,7 +321,7 @@ def sql_log(monkeypatch):
 @pytest.fixture
 def plex_holds_the_database(monkeypatch):
     """Stand in for Plex having its DB open, which every write proves before it opens the file. Not autouse."""
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
+    monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
 
 
 @pytest.fixture

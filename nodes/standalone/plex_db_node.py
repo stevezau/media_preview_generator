@@ -198,7 +198,7 @@ def undo_loudness(args: argparse.Namespace) -> int:
     """
     from media_preview_generator.loudness import undo
     from media_preview_generator.loudness.plex_db import write_log_path
-    from media_preview_generator.markers.publishers.plex_db import plex_db_path
+    from media_preview_generator.plex_db.locks import plex_db_path
 
     log = write_log_path()
     if not os.path.isfile(log):

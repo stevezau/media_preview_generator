@@ -1,6 +1,6 @@
 """Windows answers to the Linux-only questions the Plex database role asks before it opens Plex's database.
 
-On Linux, ``markers/publishers/plex_db.py`` proves Plex has its database open with a POSIX lock query (``fcntl``), tells
+On Linux, ``plex_db/locks.py`` proves Plex has its database open with a POSIX lock query (``fcntl``), tells
 a local disk from a network share with ``/proc/self/mountinfo`` (``filesystem.py``) and names users by uid. None of
 those exist on Windows. Here the same answers come from Restart Manager and ``LockFileEx`` (who has the database
 open), ``GetDriveTypeW`` (where it sits) and the file's own access check and owner (who may write it).

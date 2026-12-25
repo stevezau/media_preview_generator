@@ -23,9 +23,10 @@ from media_preview_generator.loudness import job, undecodable
 from media_preview_generator.loudness.analyze import ANALYSIS_VERSION
 from media_preview_generator.loudness.guard import create_loudness_db
 from media_preview_generator.loudness.plex_db import VERSION_FIELD
-from media_preview_generator.markers.publishers.plex_db import encode_extra_data, plex_db_path
 from media_preview_generator.output import plex_hash
 from media_preview_generator.output.plex_hash import calculate_plex_hash
+from media_preview_generator.plex_db.codec import encode_extra_data
+from media_preview_generator.plex_db.locks import plex_db_path
 from media_preview_generator.processing.types import ProcessableItem
 from tests.loudness.job_helpers import _cfg
 from tests.loudness.plex_fixture import FIELDS, FIX, PLEX_ITEM_TRIGGERS

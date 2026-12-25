@@ -3,7 +3,7 @@
 Plex's Auto-Sync Subtitles reads a part's speech map from ``blobs.db`` (``blob_type`` 8, linked to the part) and trusts
 the part's ``pv:voiceActivityDetectionVersion`` mark. Plex caches the shift it computed for each subtitle in
 ``media_stream_settings``, so a written map also clears those cached shifts. This is the only module that writes any
-of the three. It reuses the Intro & Credits Plex database plumbing (``markers.publishers.plex_db``): this process's
+of the three. It uses the shared Plex database code (``media_preview_generator.plex_db``): this process's
 lock on each file, ``BEGIN IMMEDIATE`` with busy waits, and Plex's own extra_data encoding.
 
 A write takes the library's write lock first and holds it while the blob is swapped and committed in ``blobs.db``,
@@ -32,15 +32,11 @@ from ..loudness.plex_db import (
     WrittenUnconfirmed,
 )
 from ..markers.publishers.base import Capability, DatabaseBusyError, PublishError
-from ..markers.publishers.plex_db import (
-    NEWER_PLEX_HINT,
-    WORKER_BUSY_TIMEOUT_S,
-    LocalPlexDb,
-    decode_extra_data,
-    encode_extra_data,
-    publish_error_from_sqlite,
-    same_extra_data,
-)
+from ..plex_db.codec import decode_extra_data, encode_extra_data
+from ..plex_db.database import LocalPlexDb
+from ..plex_db.errors import NEWER_PLEX_HINT, publish_error_from_sqlite
+from ..plex_db.locks import WORKER_BUSY_TIMEOUT_S
+from ..plex_db.plan import same_extra_data
 from . import blob as voice_blob
 from .tracks import AudioTrack
 

@@ -537,7 +537,7 @@ def _plex_db(
     view: NodeView, key: str, node_uid: str, file_checks: Callable[[str, str, str, str], Any]
 ) -> list[dict[str, Any]]:
     from ..markers.publishers.base import Capability
-    from ..markers.publishers.plex_db import node_wording
+    from ..plex_db.errors import node_wording
 
     checked = file_checks(view.url, key, node_uid, view.name)
     if checked is None:

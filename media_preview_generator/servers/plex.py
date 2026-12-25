@@ -2097,7 +2097,9 @@ class PlexServer(MediaServer):
         if not folder:
             return None
         from ..filesystem import filesystem_type, is_local_filesystem
-        from ..markers.publishers.plex_db import LocalPlexDb, PublishError, plex_db_path, shm_lock_held_elsewhere
+        from ..markers.publishers.base import PublishError
+        from ..plex_db.database import LocalPlexDb
+        from ..plex_db.locks import plex_db_path, shm_lock_held_elsewhere
 
         path = plex_db_path(folder)
         if not os.path.isfile(path) or not is_local_filesystem(filesystem_type(os.path.realpath(path))):

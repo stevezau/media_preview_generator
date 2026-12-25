@@ -19,7 +19,6 @@ from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.markers import job_runner, pipeline, triggers
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
 from media_preview_generator.markers.pipeline import PipelineContext, default_local_detectors
-from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import (
     ItemNotFoundError,
     PublishError,
@@ -27,6 +26,7 @@ from media_preview_generator.markers.publishers.base import (
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.plex_db import errors
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web.jobs import JobManager, JobStatus, is_user_visible_job
@@ -370,7 +370,7 @@ class TestRetryThroughThePipeline(_JobsThroughThePipeline):
         engine.settings["webhook_retry_count"] = 2
         _registry, publishers = setup.make([("plex-1", ServerType.PLEX)])
         publisher = publishers["plex-1"]
-        busy = plex_db.plex_busy_error(121)
+        busy = errors.plex_busy_error(121)
         publisher.write.side_effect = busy
         first_patch, second_patch = self._run_pipeline(publishers)
         with first_patch, second_patch:

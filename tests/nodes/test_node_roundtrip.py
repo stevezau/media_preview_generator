@@ -489,12 +489,12 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
 
     @pytest.fixture
     def swapped(self, tmp_path, monkeypatch, clean_node_env):
-        from media_preview_generator.markers.publishers import plex_db
+        from media_preview_generator.plex_db import locks
         from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
         from tests.markers.plex_db_fixture import _make_db
 
         # Stands in for Plex holding each database open (the role's lock proof).
-        monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
+        monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
         machines = {}
         for name in ("a", "b"):
             folder = tmp_path / f"plex-{name}"
