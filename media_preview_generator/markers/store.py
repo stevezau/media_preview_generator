@@ -512,10 +512,6 @@ def backup_suffix(version: int | str) -> str:
     return f".pre-v{version}.bak"
 
 
-# The copy this build makes: an older build refuses the new schema, and the copy is what a downgrade puts back.
-BACKUP_SUFFIX = backup_suffix(SCHEMA_VERSION)
-
-
 class MarkerStoreUnavailable(RuntimeError):
     """markers.db can't be opened (made by a newer version, or damaged). The message says what to do."""
 

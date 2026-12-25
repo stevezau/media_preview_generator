@@ -641,7 +641,6 @@ async function apiRequest(method, url, body, { signInOn401 = true, text = false,
         options.headers = { 'Content-Type': 'application/json', ...headers };
         options.body = JSON.stringify(body);
     }
-    if (headers) options.headers = { ...options.headers, ...headers };
     let response;
     try {
         response = await fetch(url, options);

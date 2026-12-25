@@ -9,7 +9,6 @@
  * only ones this page defines itself. */
 .settings-page {
     --settings-nav-h: var(--navbar-h);
-    --settings-panel: var(--bs-card-bg, var(--bs-body-bg));
     --settings-header-h: 3.4rem;
 }
 

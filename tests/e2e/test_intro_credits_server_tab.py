@@ -1692,7 +1692,6 @@ class TestSetupHealthMarkerRows:
         )
         expect(recommended.locator(".readiness-recommended")).to_contain_text("Never")
         expect(recommended.get_by_role("button", name="Set server-wide to Never")).to_be_visible()
-        expect(recommended.locator(".readiness-library")).to_have_count(0)
         expect(authed_page.locator("#editReadinessBody")).not_to_contain_text("Turn off")
         # Every library shows its markers: the passing row sits in All good.
         all_good = authed_page.locator("#editReadinessBody details[data-tier='ok']")

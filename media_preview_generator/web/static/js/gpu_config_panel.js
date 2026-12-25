@@ -3,7 +3,6 @@
 //
 // Callers must supply:
 //   - <div id="gpuConfigList"></div>          (the panel mounts here)
-//   - global function markDirty()              (called when a field changes; optional)
 //   - <div id="gpuDetecting"></div>            (hidden once loadGpuPanel has filled the panel)
 // Callers read the values back with collectGpuConfig(), the shape /api/settings expects in gpu_config[].
 

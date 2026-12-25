@@ -1156,7 +1156,7 @@ function updateTonemapDescription() {
     document.getElementById('tonemapDescription').textContent = tonemapDescriptions[algo] || '';
 }
 
-// Programmatic edits (dynamic rows, GPU detection, etc.) call markDirty
+// Programmatic edits (dynamic rows etc.) call markDirty
 // to tell auto-save a change happened.  With the auto-save helper, we just
 // kick the shared per-container debounce chain.
 function markDirty() {

@@ -86,8 +86,8 @@ def test_a_v3_database_upgrades_with_every_row_lock_and_a_backup(tmp_path):
     finally:
         store.close()
 
-    assert store_mod.BACKUP_SUFFIX == ".pre-v4.bak"
-    backup = sqlite3.connect(path + store_mod.BACKUP_SUFFIX)
+    assert store_mod.backup_suffix(store_mod.SCHEMA_VERSION) == ".pre-v4.bak"
+    backup = sqlite3.connect(path + store_mod.backup_suffix(store_mod.SCHEMA_VERSION))
     try:
         assert backup.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "3"
         assert "spans" not in {r[1] for r in backup.execute("PRAGMA table_info(replaced_decisions)")}
@@ -446,7 +446,7 @@ def test_a_schema_2_database_gains_the_missing_mark_and_keeps_its_rows(tmp_path)
     try:
         assert s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "4"
         # The database as it was before, for a downgrade: copied once, next to it.
-        backup = sqlite3.connect(path + store_mod.BACKUP_SUFFIX)
+        backup = sqlite3.connect(path + store_mod.backup_suffix(store_mod.SCHEMA_VERSION))
         try:
             assert backup.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "2"
             assert backup.execute("SELECT canonical_path FROM files").fetchall() == [("/m/Show/S01E01.mkv",)]
@@ -465,16 +465,16 @@ def test_the_pre_v4_copy_is_made_once_and_never_for_a_new_or_current_database(tm
     fresh = str(tmp_path / "fresh" / "markers.db")
     MarkerStore(fresh).close()
     MarkerStore(fresh).close()  # schema 4 already
-    assert not os.path.exists(fresh + store_mod.BACKUP_SUFFIX)
+    assert not os.path.exists(fresh + store_mod.backup_suffix(store_mod.SCHEMA_VERSION))
 
     path = str(tmp_path / "old" / "markers.db")
     os.makedirs(os.path.dirname(path))
     _schema_1_database(path)
     MarkerStore(path).close()
-    first = os.path.getmtime(path + store_mod.BACKUP_SUFFIX)
+    first = os.path.getmtime(path + store_mod.backup_suffix(store_mod.SCHEMA_VERSION))
     MarkerStore(path).close()
-    assert os.path.getmtime(path + store_mod.BACKUP_SUFFIX) == first
-    assert not os.path.exists(path + store_mod.BACKUP_SUFFIX + ".partial")
+    assert os.path.getmtime(path + store_mod.backup_suffix(store_mod.SCHEMA_VERSION)) == first
+    assert not os.path.exists(path + store_mod.backup_suffix(store_mod.SCHEMA_VERSION) + ".partial")
 
 
 def _losing_the_open_race(path, winner):

@@ -57,11 +57,6 @@ class ServerNoAnswerError(ItemLookupError):
     """
 
 
-# A request that got no HTTP answer at all (refused, reset, timed out): the next request to that server would most
-# likely wait just as long.
-NO_ANSWER_ERRORS = (requests.ConnectionError, requests.Timeout)
-
-
 def first_item_found(spellings: Iterable[str], look_up: Callable[[str], str | None]) -> str | None:
     """The first item id ``look_up`` gives for one of the ``spellings`` of a path.
 
