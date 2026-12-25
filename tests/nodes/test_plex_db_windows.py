@@ -119,8 +119,8 @@ def node(folder, tmp_path):
 class TestTheNodeKnowsWhichPlexItIsBeside:
     def test_from_the_registry_on_every_answer_that_names_it(self, folder, node):
         assert not (folder / "Preferences.xml").exists()
-        assert plex_db_role.machine_identifier(str(folder)) == MACHINE
-        assert plex_db_role.info_block(str(folder))["machine_identifier"] == MACHINE
+        assert plex_db_role.plex_machine_identifier(str(folder)) == MACHINE
+        assert node.application.extensions[plex_db_role.EXTENSION].info_block()["machine_identifier"] == MACHINE
         assert node.get("/v1/ping", headers=AUTH).get_json()["result"]["machine_identifier"] == MACHINE
         checked = node.post("/v1/checks/file", json={"deadline_s": 5}, headers=AUTH).get_json()["result"]
         assert checked["machine_identifier"] == MACHINE
@@ -128,12 +128,12 @@ class TestTheNodeKnowsWhichPlexItIsBeside:
     def test_a_folder_that_isnt_this_users_plex_is_not_given_its_identity(self, folder, tmp_path):
         other = tmp_path / "Other" / "Plex Media Server"
         other.mkdir(parents=True)
-        assert plex_db_role.machine_identifier(str(other)) == ""
+        assert plex_db_role.plex_machine_identifier(str(other)) == ""
 
     def test_plexs_moved_data_folder_is_still_its_own(self, folder, registry, tmp_path, monkeypatch):
         registry[winplatform.PLEX_REGISTRY_VALUE] = str(tmp_path / "AppData")
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "elsewhere"))
-        assert plex_db_role.machine_identifier(str(folder)) == MACHINE
+        assert plex_db_role.plex_machine_identifier(str(folder)) == MACHINE
 
 
 class TestEveryWriteRouteChecksThePlex:
@@ -541,6 +541,6 @@ def test_off_windows_the_preferences_file_beside_the_database_names_plex(tmp_pat
     folder.mkdir()
     (folder / "Preferences.xml").write_text(f'<Preferences ProcessedMachineIdentifier="{MACHINE}"/>')
     monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_REGISTRY", False)
-    assert plex_db_role.machine_identifier(str(folder)) == MACHINE
+    assert plex_db_role.plex_machine_identifier(str(folder)) == MACHINE
     (folder / "Preferences.xml").write_text(json.dumps({"not": "xml"}))
-    assert plex_db_role.machine_identifier(str(folder)) == ""
+    assert plex_db_role.plex_machine_identifier(str(folder)) == ""

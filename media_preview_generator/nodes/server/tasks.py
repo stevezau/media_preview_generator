@@ -14,7 +14,6 @@ import math
 import os
 import re
 import shutil
-import sys
 import tempfile
 import threading
 import time
@@ -26,7 +25,7 @@ from typing import Any
 
 from loguru import logger
 
-from ...utils import FFMPEG_LOG_PREFIX, cause_chain, node_temp_root
+from ...utils import FFMPEG_LOG_PREFIX, cause_chain
 from ..protocol import (
     CLIENT_TASK_ID_FIELD,
     CLIENT_TASK_ID_PATTERN,
@@ -63,16 +62,6 @@ STOP_TELL_WAIT_S = 3.0
 _STOP_TELL_POLL_S = 0.05
 _LEVELS = frozenset({"TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"})
 
-# The app's own "cancelled" exceptions, by module: an op that stops because cancel_check() fired raises one of these
-# from deep inside the app's code. Looked up in sys.modules rather than imported, so the table never loads FFmpeg,
-# numpy or ONNX code itself (an op that raised one has already loaded its module).
-_CANCELLATION_CLASSES = (
-    ("media_preview_generator.processing.generator", "CancellationError"),
-    ("media_preview_generator.loudness.analyze", "LoudnessCancelled"),
-    ("media_preview_generator.markers.credits.frames", "DecodeCancelledError"),
-    ("media_preview_generator.markers.credits.textdet_helper", "TextDetCancelledError"),
-)
-
 
 class TaskSpecError(ValueError):
     """The task spec is malformed (answered 400, kind ``request``)."""
@@ -103,11 +92,6 @@ _TEMP_PERMISSION_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
 # After a task filled the temp folder, free space that comes back by less than this isn't room made: a new folder's
 # block, or other files on a shared disk, come and go by that much.
 TEMP_ROOM_MADE_BYTES = 1 << 20
-
-
-def default_temp_root() -> str:
-    """``NODE_TEMP_DIR``, or ``<system temp>/mpg-node``: where FFmpeg's logs go too (``utils.scratch_dir``)."""
-    return node_temp_root()
 
 
 def temp_folder_problem(temp_root: str, exc: OSError) -> str:
@@ -180,15 +164,6 @@ def blames_temp_folder(temp_root: str, code: int | None, written: str | None) ->
     if blamed and code in _TEMP_PERMISSION_ERRNOS:
         blamed = probe_temp_folder(temp_root) is not None
     return blamed
-
-
-def _is_cancellation(exc: BaseException) -> bool:
-    for module_name, class_name in _CANCELLATION_CLASSES:
-        module = sys.modules.get(module_name)
-        cls = getattr(module, class_name, None) if module is not None else None
-        if isinstance(cls, type) and isinstance(exc, cls):
-            return True
-    return False
 
 
 def _json_value(value: object) -> object:
@@ -449,12 +424,12 @@ class TaskTable:
     def start(self, spec: object) -> str:
         """Validate a TASK_SPEC and start its op in a thread.
 
-        Args:
-            spec: The request body.
-
         A spec carrying ``client_task_id`` gets that as its id; a repeated start with the same id answers the task
         already there (running or finished) and starts nothing, and a start whose id was deleted before it arrived
         starts nothing either.
+
+        Args:
+            spec: The request body.
 
         Returns:
             The task id (the op is still running).
@@ -618,7 +593,7 @@ class TaskTable:
                 task.finish(STATUS_FAILED, error=exc.to_json())
             return
         except Exception as exc:  # noqa: BLE001 - every failure must end as a task status the app can read
-            if task.cancel_check() or _is_cancellation(exc):
+            if task.cancel_check():
                 task.finish(STATUS_CANCELLED, error={"kind": KIND_CANCELLED, "message": "Cancelled"})
                 return
             temp_failure = self._temp_folder_failure(exc)

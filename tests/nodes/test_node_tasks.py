@@ -16,6 +16,7 @@ from loguru import logger
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.protocol import OpError
 from media_preview_generator.nodes.server import tasks
+from media_preview_generator.utils import node_temp_root
 from tests.markers.fakes import SettableClock
 
 WAIT_S = 10.0
@@ -148,19 +149,6 @@ class TestStatuses:
         table = make_table({"test.op": op})
 
         assert _finished(table, table.start(_spec(media)))["status"] == protocol.STATUS_CANCELLED
-
-    def test_the_apps_cancellation_error_is_status_cancelled(self, make_table, media):
-        from media_preview_generator.processing.generator import CancellationError
-
-        def op(ctx, node_path, params):
-            raise CancellationError("cancelled by user")
-
-        table = make_table({"test.op": op})
-
-        state = _finished(table, table.start(_spec(media)))
-
-        assert state["status"] == protocol.STATUS_CANCELLED
-        assert state["error"]["kind"] == protocol.KIND_CANCELLED
 
     def test_non_dict_result_fails(self, make_table, media):
         table = make_table({"test.op": lambda *a: ["not", "a", "dict"]})
@@ -900,7 +888,7 @@ class TestExpiry:
         monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
         monkeypatch.setenv("MODE", "node")
         monkeypatch.delenv("NODE_TEMP_DIR", raising=False)
-        root = tasks.default_temp_root()
+        root = node_temp_root()
         os.makedirs(root)
         log = os.path.join(scratch_dir(), "ffmpeg_output_4150646_1_2.log")
         with open(log, "w") as handle:

@@ -39,7 +39,6 @@ import json
 import math
 import os
 import re
-import secrets
 import sqlite3
 import tempfile
 import threading
@@ -85,12 +84,11 @@ from ..protocol import (
     KIND_REQUEST,
     KIND_WRONG_NODE,
     NODE_UID_HEADER,
-    sendable_key,
     whole_number,
 )
 from . import winplatform
 from .app import SERVER_THREADS
-from .identity import WrongKeyLimit, wrong_key_limit
+from .identity import WrongKeyLimit, check_key, key_accepted, wrong_key_limit
 
 # This build's version. The app refuses an agent older than its ``plex_remote.MIN_AGENT_VERSION`` and says both
 # numbers, so an image left behind on the Plex host is a message, never a wrong write.
@@ -142,6 +140,8 @@ ROWS_KEEPALIVE_S = 1.0
 _TIME_LIMITS_S = {"deadline_s": MAX_DEADLINE_S, "budget_s": MAX_BUDGET_S, "timeout_s": MAX_DEADLINE_S}
 
 _ON_WINDOWS = winplatform.IS_WINDOWS
+# ``app.extensions`` key of the node app's :class:`PlexDbRole`.
+EXTENSION = "mpg_plex_db"
 # How undo_record_problem tells it runs in a container.
 _CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")
 _IMAGE_ROOT_FS = frozenset({"overlay", "fuse.fuse-overlayfs"})
@@ -150,24 +150,6 @@ _MEMORY_FS = frozenset({"tmpfs", "ramfs"})
 # The volume Docker (and Podman) make for an image's ``VOLUME`` when no ``-v`` names one: 64 hex characters under the
 # engine's ``volumes`` folder. ``docker rm`` + ``docker run`` starts the new container on a new, empty one.
 _UNNAMED_VOLUME_ROOT = re.compile(r"(?:^|/)volumes/[0-9a-f]{64}/_data$")
-# The folder the last register_plex_db call serves, for info_block() (one node process serves one Plex).
-_registered_config_dir = ""
-
-
-def machine_identifier(config_dir: str) -> str:
-    """Plex's own server id, from its preferences beside the database, or "" when it can't be read.
-
-    The app compares it with the machineIdentifier its Plex reports, so a node set up beside the wrong Plex (or a
-    different node answering at a node's address) is refused instead of writing another server's database. Read per
-    request: it changes when a server is claimed.
-
-    Args:
-        config_dir: Plex's config folder as this node sees it.
-
-    Returns:
-        The identifier, or "" — which the app treats as "unknown", never as a mismatch.
-    """
-    return plex_machine_identifier(config_dir)
 
 
 def _in_container(root_fs: str | None) -> bool:
@@ -310,23 +292,6 @@ def wait_limit(threads: Any) -> int | None:
     """How many of this role's requests may wait for a slot at once: all the threads left but one (None: not known)."""
     limit = slot_limit(threads)
     return None if limit is None else max(0, threads - limit - 1)
-
-
-def info_block(plex_config_dir: str | None = None) -> dict:
-    """The role's part of the node's ``/v1/info``: which folder it serves, whether the database is there, which Plex.
-
-    Args:
-        plex_config_dir: Plex's config folder; default: the one :func:`register_plex_db` was given.
-
-    Returns:
-        ``{"config_dir", "db_present", "machine_identifier"}``.
-    """
-    folder = _registered_config_dir if plex_config_dir is None else plex_config_dir
-    return {
-        "config_dir": folder,
-        "db_present": bool(folder) and os.path.isfile(plex_db_path(folder)),
-        "machine_identifier": machine_identifier(folder) if folder else "",
-    }
 
 
 def _not_on_a_local_disk(db_path: str, mountinfo_path: str) -> str:
@@ -600,14 +565,7 @@ def _check_key(key: str) -> bytes:
             "The Plex database role was started without a key. Start it through the node server, which uses NODE_KEY "
             "(or AGENT_TOKEN) or generates a key and prints it once, then paste that key into the app."
         )
-    # The app refuses to store a key outside printable ASCII without spaces (``nodes.protocol.sendable_key``), so
-    # such a key could never match one the app sends: every request would be refused with a 401 that looks like a
-    # typo on the app's side. Said here once, at start, instead.
-    if not sendable_key(shared_key):
-        raise SystemExit(
-            "The shared key must be printable ASCII with no spaces: the app can't send a key with any other character."
-        )
-    return shared_key.encode("utf-8", "surrogateescape")
+    return check_key(shared_key, "The shared key").encode("utf-8", "surrogateescape")
 
 
 @dataclass
@@ -623,20 +581,29 @@ class PlexDbRole:
     wrong_keys: WrongKeyLimit
     slots: RequestSlots = field(default_factory=RequestSlots)
 
+    def agent_block(self) -> dict:
+        """What ``/v1/health`` and ``/v1/info`` say about the role's version (:func:`agent_block`)."""
+        return agent_block()
+
+    def info_block(self) -> dict:
+        """The role's part of the node's ``/v1/info``: which folder it serves, whether the database is there, which Plex.
+
+        Plex's identifier is read each time, as it changes when a server is claimed. The app compares it with the
+        machineIdentifier its Plex reports, so a node beside the wrong Plex is refused instead of writing another
+        server's database; "" is "unknown" to the app, never a mismatch.
+
+        Returns:
+            ``{"config_dir", "db_present", "machine_identifier"}``.
+        """
+        return {
+            "config_dir": self.folder,
+            "db_present": os.path.isfile(plex_db_path(self.folder)),
+            "machine_identifier": plex_machine_identifier(self.folder),
+        }
+
 
 def _add_guard(bp: Blueprint, role: PlexDbRole) -> None:
     """What every route checks first, and the slot a request holds until it is answered."""
-
-    def authorised(caller: str) -> bool:
-        header = request.headers.get("Authorization", "")
-        offered = header[7:].strip() if header.startswith("Bearer ") else ""
-        # compare_digest: the same constant-time check the app's own API does for its token (web/auth.py). The
-        # BYTES, not the str: werkzeug decodes headers as latin-1, and compare_digest raises TypeError on a str
-        # holding anything above U+007F -- a key with one non-ASCII byte would 500 on the auth path, not 401.
-        ok = bool(offered) and secrets.compare_digest(offered.encode("utf-8", "surrogateescape"), role.shared_key)
-        if not ok:
-            role.wrong_keys.note_wrong(caller)
-        return ok
 
     def speaks_our_protocol() -> bool:
         return whole_number(request.headers.get(plex_remote.PROTOCOL_HEADER, "")) in PROTOCOLS
@@ -648,7 +615,7 @@ def _add_guard(bp: Blueprint, role: PlexDbRole) -> None:
         if wait_s:
             error = {"kind": KIND_RATE_LIMITED}
             return jsonify({"ok": False, "agent": agent_block(), "error": error}), 429, {"Retry-After": str(wait_s)}
-        if not authorised(caller):
+        if not key_accepted(request.headers.get("Authorization", ""), role.shared_key, role.wrong_keys, caller):
             # No detail: an unauthenticated caller learns nothing about this Plex.
             return jsonify({"ok": False, "agent": agent_block(), "error": {"kind": KIND_AUTH}}), 401
         # /v1/ping is exempt from the protocol check on purpose: when the two sides disagree about the protocol,
@@ -737,7 +704,7 @@ def _add_marker_routes(bp: Blueprint, role: PlexDbRole) -> None:
         return _ok(
             {
                 "db_present": os.path.isfile(plex_db_path(role.folder)),
-                "machine_identifier": machine_identifier(role.folder),
+                "machine_identifier": plex_machine_identifier(role.folder),
             }
         )
 
@@ -749,7 +716,7 @@ def _add_marker_routes(bp: Blueprint, role: PlexDbRole) -> None:
         # The identity travels with the file checks so the app can refuse a node next to a different Plex before
         # it writes anything (``PlexMarkerPublisher._another_plexs_agent``).
         return _ok(
-            {"report": plex_remote.report_to_json(report), "machine_identifier": machine_identifier(role.folder)}
+            {"report": plex_remote.report_to_json(report), "machine_identifier": plex_machine_identifier(role.folder)}
         )
 
     @bp.post("/v1/checks/db")
@@ -1017,7 +984,7 @@ def _add_library_health_routes(bp: Blueprint, role: PlexDbRole) -> None:
         asked = body.get("machine_identifier", "")
         if not isinstance(asked, str):
             return _bad_request("machine_identifier must be a string")
-        here = machine_identifier(role.folder)
+        here = plex_machine_identifier(role.folder)
         if asked and here and asked != here:
             return _refused(
                 PublishError(
@@ -1067,7 +1034,7 @@ def register_plex_db(
     key: str,
     node_uid: str = "",
     mountinfo_path: str = "/proc/self/mountinfo",
-) -> None:
+) -> PlexDbRole:
     """Add the Plex database role's routes to a node app.
 
     Every route here sits behind its own guard (the shared key, then the agent protocol header, then the node id the
@@ -1083,16 +1050,16 @@ def register_plex_db(
             request naming an id is.
         mountinfo_path: For tests.
 
+    Returns:
+        The role, also kept in ``app.extensions[EXTENSION]``.
+
     Raises:
         SystemExit: No usable key, or no Plex config folder.
     """
-    global _registered_config_dir
     folder = (plex_config_dir or "").strip()
     shared_key = _check_key(key)
     if not folder:
         raise SystemExit("Set PLEX_CONFIG_DIR to Plex's config folder as this container sees it.")
-    _registered_config_dir = folder
-
     role = PlexDbRole(
         folder=folder,
         own_uid=(node_uid or "").strip(),
@@ -1113,16 +1080,18 @@ def register_plex_db(
     ):
         add_routes(bp, role)
     app.register_blueprint(bp)
+    app.extensions[EXTENSION] = role
     logger.info("Plex database role {} ready; Plex database: {}", AGENT_VERSION, plex_db_path(folder))
+    return role
 
 
 __all__ = [
     "AGENT_VERSION",
     "CAPABILITIES",
+    "EXTENSION",
     "PROTOCOLS",
+    "PlexDbRole",
     "agent_block",
-    "info_block",
-    "machine_identifier",
     "register_plex_db",
     "undo_record_problem",
 ]

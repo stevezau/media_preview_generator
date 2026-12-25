@@ -64,10 +64,14 @@ def _fake_plex_db(
 ) -> None:
     """Stand a fake Plex database role in for the real module. ``calls`` collects what it was registered with."""
     fake = types.ModuleType("media_preview_generator.nodes.server.plex_db")
-    fake.register_plex_db = lambda app, **kwargs: None if calls is None else calls.append(kwargs)
-    fake.agent_block = lambda: agent_block or {}
-    if info_block is not None:
-        fake.info_block = lambda: info_block
+    role = types.SimpleNamespace(agent_block=lambda: agent_block or {}, info_block=lambda: info_block)
+
+    def register_plex_db(app, **kwargs):
+        if calls is not None:
+            calls.append(kwargs)
+        return role
+
+    fake.register_plex_db = register_plex_db
     monkeypatch.setitem(sys.modules, fake.__name__, fake)
     # `from . import plex_db` reads the package attribute first once the real module has been imported.
     monkeypatch.setattr(server_package, "plex_db", fake, raising=False)
