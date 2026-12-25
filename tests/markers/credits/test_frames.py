@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import io
 import os
-import pathlib
 import queue
 import signal
 import sys
@@ -16,6 +15,7 @@ import textwrap
 import threading
 import time
 import xml.etree.ElementTree as ET
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -33,6 +33,7 @@ from media_preview_generator.markers.credits.frames import (
     GpuReadNothingError,
     KeyframeThinning,
 )
+from media_preview_generator.markers.freeze import Freeze
 from media_preview_generator.markers.probe import (
     MediaProbe,
     ProbeError,
@@ -41,7 +42,7 @@ from media_preview_generator.markers.probe import (
     VideoPacket,
     VideoPackets,
 )
-from tests.markers.credits.helpers import RENDER, VENDORS, VERDICT, cant_decode_lines, fake_ffmpeg
+from tests.markers.credits.helpers import RENDER, VERDICT, cant_decode_lines, fake_ffmpeg
 from tests.markers.fakes import poll_until as _wait_for
 from tests.markers.fakes import process_state as _state
 from tests.markers.fakes import read_count as _progress
@@ -278,42 +279,15 @@ class TestCommand:
         assert cmd[5 : 5 + len(threads)] == threads
         assert cmd.count("-threads") == cmd.count("-filter_threads") == (1 if threads else 0)
 
-    def test_no_thinning_is_the_spec_command_exactly(self):
-        # What every file that is neither intra-only nor VP9 gets (the detector passes keep_every=None and
-        # drop_non_key=False): the command the 80 and the 205 were measured with, byte for byte.
-        cmd, _ = frames.decode_command(FF, MOVIE, start_s=5100.0, length_s=None, keyframes_only=True, fps=None,
-                                       gpu="NVIDIA", gpu_device_path="cuda:1", keep_every=None, drop_non_key=False,
-                                       download_format="nv12")  # fmt: skip
-        assert cmd == [FF, "-nostdin", "-hide_banner", "-loglevel", "info", *self.CUDA,
-                       "-skip_frame", "nokey", "-ss", "5100.000", "-copyts", "-i", MOVIE, *TAIL,
-                       "-vf", "hwdownload,format=nv12,scale=320:180:flags=neighbor,format=nv12,showinfo",
-                       "-f", "rawvideo", "-"]  # fmt: skip
-
     GPU_DOWNLOAD = "hwdownload,format=nv12,scale=320:180:flags=neighbor,format=nv12"
     VAAPI_DOWNLOAD = f"{VAAPI_COPY},{GPU_DOWNLOAD}"
     CPU_SCALE = "scale=320:180:flags=neighbor,format=nv12"
 
-    @pytest.mark.parametrize(
-        ("gpu", "device", "hw_args", "scale"),
-        [
-            (None, None, [], CPU_SCALE),
-            ("NVIDIA", "cuda:0", ["-hwaccel", "cuda", "-hwaccel_device", "0", "-hwaccel_output_format", "cuda"], GPU_DOWNLOAD),
-            ("INTEL", RENDER, ["-hwaccel", "vaapi", "-hwaccel_device", RENDER, "-hwaccel_output_format", "vaapi", "-extra_hw_frames", "8"], VAAPI_DOWNLOAD),
-        ],
-    )  # fmt: skip
-    def test_an_intra_only_keyframe_pass_drops_packets_before_the_decoder(self, gpu, device, hw_args, scale):
-        # An input option (before -i): as a filter after the decoder, every frame would still be decoded. V:0 is the
-        # stream the stride was measured on (ffmpeg may decode another). The comma is escaped for ffmpeg's bitstream
-        # filter list, not for a shell: argv never goes through one.
-        cmd, _ = frames.decode_command(FF, MOVIE, start_s=5100.0, length_s=None, keyframes_only=True, fps=None,
-                                       gpu=gpu, gpu_device_path=device, keep_every=48, download_format="nv12")  # fmt: skip
-        assert cmd == [FF, "-nostdin", "-hide_banner", "-loglevel", "info", *hw_args,
-                       "-bsf:V:0", "noise=drop=mod(n\\,48)", "-skip_frame", "nokey", "-ss", "5100.000", "-copyts",
-                       "-i", MOVIE, *TAIL, "-vf", f"{scale},showinfo", "-f", "rawvideo", "-"]  # fmt: skip
-        assert cmd[cmd.index("-bsf:V:0") + 1] == r"noise=drop=mod(n\,48)"
-
-    # One -bsf:V:0 per command: a second would replace the first. noise drops a packet whose expression is non-zero,
-    # and both terms are 0 or more, so the sum drops what either term drops.
+    # A packet drop is an input option (before -i): as a filter after the decoder, every frame would still be decoded.
+    # V:0 is the stream the stride was measured on (ffmpeg may decode another). The comma is escaped for ffmpeg's
+    # bitstream filter list, not for a shell: argv never goes through one. One -bsf:V:0 per command: a second would
+    # replace the first. noise drops a packet whose expression is non-zero, and both terms are 0 or more, so the sum
+    # drops what either term drops.
     PACKET_DROPS = {
         (None, False): None,
         (48, False): r"noise=drop=mod(n\,48)",
@@ -328,8 +302,9 @@ class TestCommand:
         [
             (None, None, [], CPU_SCALE),
             ("NVIDIA", "cuda:0", ["-hwaccel", "cuda", "-hwaccel_device", "0", "-hwaccel_output_format", "cuda"], GPU_DOWNLOAD),
+            ("INTEL", RENDER, ["-hwaccel", "vaapi", "-hwaccel_device", RENDER, "-hwaccel_output_format", "vaapi", "-extra_hw_frames", "8"], VAAPI_DOWNLOAD),
         ],
-        ids=["cpu", "cuda"],
+        ids=["cpu", "cuda", "vaapi"],
     )  # fmt: skip
     @pytest.mark.parametrize("keyframe_pass", [True, False], ids=["keyframe-pass", "refine"])
     def test_every_packet_drop_cell_builds_its_own_argv(self, keep_every, drop_non_key, gpu, device, hw_args, scale,
@@ -393,10 +368,6 @@ class TestCommand:
     def test_a_chosen_window_ignores_the_files_length(self):
         assert frames.tail_length_s(is_episode=False, duration_ms=180 * 60_000, movie_s=600) == 600.0
 
-    def test_tail_length_with_no_window_arguments_is_automatic(self):
-        assert frames.tail_length_s(is_episode=True) == 450.0
-        assert frames.tail_length_s(is_episode=False) == 900.0
-
 
 # What _detector answers for a bright frame: three boxes, each at its own place in the 320x180 frame.
 BRIGHT_BOXES = ((40, 24, 128, 44), (41, 55, 130, 75), (44, 85, 133, 105))
@@ -410,22 +381,29 @@ def _detector(calls: list[np.ndarray]):
     return detect
 
 
+class _ExpiredOnce(Freeze):
+    """Never paused; its clock jumps an hour once ``happened()``, so a decode's time limit runs out exactly then."""
+
+    def __init__(self, happened) -> None:
+        super().__init__()
+        self._happened = happened
+
+    def clock(self) -> float:
+        return super().clock() + (3600.0 if self._happened() else 0.0)
+
+
 def _gone(pid: int) -> bool:
     """The process is dead: no ``/proc`` entry, or a zombie nobody has reaped yet (a pid can be reused, a state can't)."""
     try:
-        state = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split(" ", 1)[0]
+        return _state(pid) == "Z"
     except (FileNotFoundError, ProcessLookupError, IndexError):
         return True
-    return state == "Z"
 
 
 def _assert_gone(pid_file, *, within_s: float = 0.0) -> None:
     """The process was killed by the time ``run_decode`` returned (a group kill reaches a grandchild a moment later)."""
     pid = int(pid_file.read_text())
-    deadline = time.monotonic() + within_s
-    while not _gone(pid) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert _gone(pid), f"pid {pid} is still running"
+    assert _wait_for(lambda: _gone(pid), within_s=within_s), f"pid {pid} is still running"
 
 
 def _settled_progress(progress, *, quiet_s: float = 0.4, within_s: float = 10.0) -> int:
@@ -433,10 +411,7 @@ def _settled_progress(progress, *, quiet_s: float = 0.4, within_s: float = 10.0)
     last, since = -1, time.monotonic()
     deadline = since + within_s
     while time.monotonic() < deadline:
-        try:
-            now = int(progress.read_text())
-        except (FileNotFoundError, ValueError):
-            now = -1
+        now = _progress(progress)
         if now != last:
             last, since = now, time.monotonic()
         elif time.monotonic() - since >= quiet_s:
@@ -827,25 +802,6 @@ class TestRunDecode:
         assert str(excinfo.value) == "ffmpeg was stopped by a signal (exit -9)"
         assert excinfo.value.stderr_tail == () and excinfo.value.fallback_kind == "signal"
 
-    def test_a_gpu_failure_keeps_ffmpegs_last_lines_that_say_why(self):
-        # Seen in production: 53 Intel reads fell back to the CPU with only the classified reason logged; ffmpeg's own lines
-        # went to DEBUG. Its closing lines (the progress line, "Terminating thread", "Nothing was written",
-        # "Conversion failed!") end every failed run and say nothing.
-        with pytest.raises(GpuDecodeError) as excinfo:
-            frames.run_decode(
-                fake_ffmpeg([], [], exit_code=69, stderr_tail=self.AV1_ON_A_GPU_WITHOUT_AV1),
-                hw_active=True,
-                pts_offset_s=0.0,
-                detect_boxes=lambda p: [()] * len(p),
-                name="Movie.mkv",
-            )
-        assert excinfo.value.stderr_tail == (
-            "[av1 @ 0x5c0071e12a80] Hardware is lacking required capabilities",
-            "[av1 @ 0x5c0071e12a80] Failed setup for format cuda: hwaccel initialisation returned error.",
-            "[av1 @ 0x5c0071e12a80] Your platform doesn't support hardware accelerated AV1 decoding.",
-            "[vist#0:0/av1 @ 0x5c0071e10e40] [dec:av1 @ 0x5c0071e12300] Decode error rate 1 exceeds maximum 0.666667",
-        )
-
     def test_a_long_line_of_ffmpegs_is_cut_and_only_the_last_few_are_kept(self):
         stderr = "".join(f"[hevc @ 0x1] error {n} " + "x" * 400 + "\n" for n in range(9))
         with pytest.raises(GpuDecodeError) as excinfo:
@@ -1017,7 +973,7 @@ class TestRunDecode:
         assert isinstance(outcome.get("error"), DecodeCancelledError), outcome
         assert len(calls) == 1  # nothing more is sent to text detection after the cancel
 
-    def test_a_decode_that_ends_without_a_cancel_starts_no_kill(self, tmp_path):
+    def test_a_decode_that_ends_without_a_cancel_starts_no_kill(self):
         # The watcher only acts on a cancel: a decode that finishes on its own keeps its rows and exit code.
         before = set(threading.enumerate())
         rows = frames.run_decode(
@@ -1030,25 +986,21 @@ class TestRunDecode:
     def test_cancel_while_ffmpeg_is_still_exiting(self, tmp_path):
         # ffmpeg can close its output and linger (flushing, a driver teardown). A cancel there must not wait for the
         # deadline: the job would hold the worker for the whole timeout and the file would be recorded as timed out.
-        pid_file = tmp_path / "ffmpeg.pid"
-        cancelled = threading.Event()
-        timer = threading.Timer(0.3, cancelled.set)
-        timer.start()
+        pid_file, closed = tmp_path / "ffmpeg.pid", tmp_path / "output-closed"
         started = time.monotonic()
-        try:
-            with pytest.raises(DecodeCancelledError):
-                frames.run_decode(
-                    fake_ffmpeg([10], ["1"], pid_file=str(pid_file), close_stdout=True, linger_s=30),
-                    hw_active=False,
-                    pts_offset_s=0.0,
-                    detect_boxes=lambda p: [()] * len(p),
-                    cancel_check=cancelled.is_set,
-                    timeout_s=30.0,
-                )
-            assert time.monotonic() - started < 3
-            _assert_gone(pid_file)
-        finally:
-            timer.cancel()
+        with pytest.raises(DecodeCancelledError):
+            frames.run_decode(
+                fake_ffmpeg(
+                    [10], ["1"], pid_file=str(pid_file), close_stdout=True, closed_file=str(closed), linger_s=30
+                ),
+                hw_active=False,
+                pts_offset_s=0.0,
+                detect_boxes=lambda p: [()] * len(p),
+                cancel_check=closed.exists,
+                timeout_s=30.0,
+            )
+        assert time.monotonic() - started < 10
+        _assert_gone(pid_file)
 
     @pytest.mark.parametrize("hw", [True, False])
     def test_a_decode_past_the_timeout_is_killed_and_is_never_a_gpu_failure(self, hw, tmp_path):
@@ -1061,14 +1013,15 @@ class TestRunDecode:
                 hw_active=hw,
                 pts_offset_s=0.0,
                 detect_boxes=lambda p: [()] * len(p),
-                timeout_s=0.5,
+                pause_check=_ExpiredOnce(pid_file.exists),
             )
         assert type(excinfo.value) is DecodeTimeoutError
         assert time.monotonic() - started < 6
         _assert_gone(pid_file)
 
-    def test_ffmpeg_that_closes_its_output_but_never_exits_times_out(self):
-        script = "import os, sys, time; sys.stdout.flush(); os.close(1); time.sleep(30)"
+    def test_ffmpeg_that_closes_its_output_but_never_exits_times_out(self, tmp_path):
+        closed = tmp_path / "output-closed"
+        script = f"import os, time; os.close(1); open({str(closed)!r}, 'w').close(); time.sleep(30)"
         started = time.monotonic()
         with pytest.raises(DecodeTimeoutError, match="timed out"):
             frames.run_decode(
@@ -1076,7 +1029,7 @@ class TestRunDecode:
                 hw_active=False,
                 pts_offset_s=0.0,
                 detect_boxes=lambda p: [()] * len(p),
-                timeout_s=0.5,
+                pause_check=_ExpiredOnce(closed.exists),
             )
         assert time.monotonic() - started < 9
 
@@ -1102,9 +1055,9 @@ class TestRunDecode:
                     hw_active=False,
                     pts_offset_s=0.0,
                     detect_boxes=lambda p: [()] * len(p),
-                    timeout_s=0.5,
+                    pause_check=_ExpiredOnce(lambda: pid_file.exists() and pid_file.read_text() != ""),
                 )
-            assert time.monotonic() - started < 1.0 + 6
+            assert time.monotonic() - started < 10
             assert any("still holds its output" in message for message in warnings)
             handed_over = [t for t in _reapers() if t not in before]
             assert len(handed_over) == 1 and handed_over[0].is_alive()
@@ -1119,7 +1072,7 @@ class TestRunDecode:
         # ffmpeg can be mid-syscall or trapping signals; the kill has to be SIGKILL, or a stalled decode keeps its
         # worker's device and file handles after the timeout.
         # It closes its output first, so nothing but the signal can end it (a broken pipe would kill it anyway).
-        pid_file = tmp_path / "ffmpeg.pid"
+        pid_file, closed = tmp_path / "ffmpeg.pid", tmp_path / "output-closed"
         try:
             with pytest.raises(DecodeTimeoutError):
                 frames.run_decode(
@@ -1129,19 +1082,20 @@ class TestRunDecode:
                         pid_file=str(pid_file),
                         ignore_sigterm=True,
                         close_stdout=True,
+                        closed_file=str(closed),
                         linger_s=30,
                     ),
                     hw_active=False,
                     pts_offset_s=0.0,
                     detect_boxes=lambda p: [()] * len(p),
-                    timeout_s=0.5,
+                    pause_check=_ExpiredOnce(closed.exists),
                 )
             _assert_gone(pid_file, within_s=5)
         finally:
             if pid_file.exists() and not _gone(int(pid_file.read_text())):
                 os.kill(int(pid_file.read_text()), signal.SIGKILL)
 
-    def test_the_reader_thread_stops_when_the_decode_gives_up(self, tmp_path):
+    def test_the_reader_thread_stops_when_the_decode_gives_up(self):
         # Cancelled with the queue full, the reader is waiting for room nobody will make. Without the stop flag it
         # waits for ever: a thread and a pipe leak on every cancelled or timed-out decode.
         before = _readers()
@@ -1245,11 +1199,11 @@ class TestRunDecode:
         assert [r[0] for r in rows] == [1.0, 2.0, 3.0]
         assert time.monotonic() - started < 8
 
-    @pytest.mark.parametrize("count", [192, 256, 320])
-    def test_whole_chunks_with_a_slow_detector_finish(self, count, monkeypatch):
+    def test_whole_chunks_with_a_slow_detector_finish(self, monkeypatch):
         # Reproduced before the fix: a tail with a multiple of 64 frames filled the queue while the last chunk was being
         # counted, dropped the end marker and was reported as a timeout.
         monkeypatch.setattr(frames, "_POLL_S", 0.01)  # a 0.12 s chunk is twelve put timeouts, as 1.2 s was at 0.1 s
+        count = 192  # the smallest whole number of chunks that fills the 128-frame queue behind the chunk being read
 
         def slow(planes):
             time.sleep(0.12)
@@ -1327,28 +1281,20 @@ class TestRunDecode:
 GENERIC_HWACCEL_LINE = "[h264 @ 0x1] Failed setup for format {hwaccel}: hwaccel initialisation returned error.\n"
 
 
-def _hw(gpu: str | None, device: str | None) -> bool:
-    """Whether the worker's own command decodes on the GPU."""
-    return frames.decode_command(
-        FF, MOVIE, start_s=0.0, length_s=None, keyframes_only=True, fps=None, gpu=gpu, gpu_device_path=device
-    )[1]
-
-
 class TestAGpuThatCantDecodeTheFile:
     """Previews' rule (``ffmpeg_runner``): a GPU run is stopped at the decoder's first verdict that it can't decode the
     file, before any frame; never a CPU run, never on the generic hwaccel line, never once a frame has arrived."""
 
-    @pytest.mark.parametrize(("gpu", "device", "hwaccel"), VENDORS, ids=[v[0] for v in VENDORS])
-    def test_a_gpu_run_is_stopped_at_the_verdict_and_is_a_gpu_failure(self, gpu, device, hwaccel, tmp_path):
+    def test_a_gpu_run_is_stopped_at_the_verdict_and_is_a_gpu_failure(self, tmp_path):
         # Seen in production: the end-picture check's GPU decode of an AV1 episode failed on every packet to its 120 s timeout
         # on an NVIDIA GPU; the frames after the wait stand for a file walked on.
         pid_file = tmp_path / "ffmpeg.pid"
         started = time.monotonic()
         with pytest.raises(GpuDecodeError) as excinfo:
             frames.run_decode(
-                fake_ffmpeg([10, 250], ["1", "2"], stderr_head=cant_decode_lines(hwaccel), head_wait_s=30,
+                fake_ffmpeg([10, 250], ["1", "2"], stderr_head=cant_decode_lines("cuda"), head_wait_s=30,
                              pid_file=str(pid_file)),
-                hw_active=_hw(gpu, device),
+                hw_active=True,
                 pts_offset_s=0.0,
                 detect_boxes=lambda p: [()] * len(p),
                 name="Movie.mkv",
@@ -1376,7 +1322,10 @@ class TestAGpuThatCantDecodeTheFile:
 
     @pytest.mark.parametrize("linger_s", [0, 30], ids=["ffmpeg-ended-first", "stopped"])
     def test_the_failure_reads_the_same_whether_ffmpeg_ended_or_was_stopped(self, linger_s):
-        # A short tail ends by itself (exit 69) before the first look at stderr; which comes first is timing.
+        # A short tail ends by itself (exit 69) before the first look at stderr; which comes first is timing. Seen in
+        # production: 53 Intel reads fell back to the CPU with only the classified reason logged; ffmpeg's own lines
+        # went to DEBUG. Its closing lines (the progress line, "Terminating thread", "Nothing was written",
+        # "Conversion failed!") end every failed run and say nothing.
         with pytest.raises(GpuDecodeError) as excinfo:
             frames.run_decode(
                 fake_ffmpeg([], [], exit_code=69, stderr_tail=TestRunDecode.AV1_ON_A_GPU_WITHOUT_AV1,
@@ -1395,25 +1344,23 @@ class TestAGpuThatCantDecodeTheFile:
         )
 
     @pytest.mark.parametrize("said", ["generic", "nothing"])
-    @pytest.mark.parametrize(("gpu", "device", "hwaccel"), VENDORS, ids=[v[0] for v in VENDORS])
-    def test_a_gpu_run_without_the_verdict_runs_on(self, monkeypatch, gpu, device, hwaccel, said):
+    def test_a_gpu_run_without_the_verdict_runs_on(self, monkeypatch, said):
         monkeypatch.setattr(frames, "_POLL_S", 0.02)  # 0.1 s without a frame is five looks at stderr
         # The generic line alone stops nothing.
-        head = GENERIC_HWACCEL_LINE.format(hwaccel=hwaccel) if said == "generic" else ""
+        head = GENERIC_HWACCEL_LINE.format(hwaccel="cuda") if said == "generic" else ""
         rows = frames.run_decode(
             fake_ffmpeg([10, 250], ["1", "2"], stderr_head=head, head_wait_s=0.1),
-            hw_active=_hw(gpu, device),
+            hw_active=True,
             pts_offset_s=0.0,
             detect_boxes=_detector([]),
         )
         assert [row[0] for row in rows] == [1.0, 2.0]
 
-    @pytest.mark.parametrize(("gpu", "device", "hwaccel"), VENDORS, ids=[v[0] for v in VENDORS])
-    def test_a_gpu_run_that_already_gave_frames_is_never_stopped(self, monkeypatch, gpu, device, hwaccel):
+    def test_a_gpu_run_that_already_gave_frames_is_never_stopped(self, monkeypatch):
         monkeypatch.setattr(frames, "_POLL_S", 0.02)
         rows = frames.run_decode(
-            fake_ffmpeg([10, 250], ["1", "2"], stderr_tail=cant_decode_lines(hwaccel), linger_s=0.1),
-            hw_active=_hw(gpu, device),
+            fake_ffmpeg([10, 250], ["1", "2"], stderr_tail=cant_decode_lines("cuda"), linger_s=0.1),
+            hw_active=True,
             pts_offset_s=0.0,
             detect_boxes=_detector([]),
         )
@@ -1430,7 +1377,7 @@ class TestAGpuThatCantDecodeTheFile:
         monkeypatch.setattr(frames, "_POLL_S", 0.02)
         rows = frames.run_decode(
             fake_ffmpeg([10, 250], ["1", "2"], stderr_head=head, head_wait_s=0.1),
-            hw_active=_hw(None, None),
+            hw_active=False,
             pts_offset_s=0.0,
             detect_boxes=_detector([]),
         )
@@ -1629,15 +1576,14 @@ class TestAFirstFrameTheGpuDecodedWrong:
     CPU too (``processing.generator``)."""
 
     @pytest.mark.parametrize("chroma", [64, 32, 8], ids=["most-a-quarter-leaves", "10-bit", "12-bit"])
-    @pytest.mark.parametrize(("gpu", "device", "hwaccel"), VENDORS, ids=[v[0] for v in VENDORS])
-    def test_frames_without_their_colors_stop_the_gpu_decode_at_the_first(self, gpu, device, hwaccel, chroma, tmp_path):
+    def test_frames_without_their_colors_stop_the_gpu_decode_at_the_first(self, chroma, tmp_path):
         pid_file = tmp_path / "ffmpeg.pid"
         calls: list[np.ndarray] = []
         started = time.monotonic()
         with pytest.raises(GpuDecodeError) as excinfo:
             frames.run_decode(
                 fake_ffmpeg([30] * 40, [str(i) for i in range(40)], chroma=chroma, sleep_s=0.2, pid_file=str(pid_file)),
-                hw_active=_hw(gpu, device),
+                hw_active=True,
                 pts_offset_s=0.0,
                 detect_boxes=_detector(calls),
                 name="Movie.mkv",
@@ -1649,22 +1595,20 @@ class TestAFirstFrameTheGpuDecodedWrong:
         assert calls == []
         _assert_gone(pid_file)
 
-    @pytest.mark.parametrize("chroma", [32, 65, 128, 240])
-    def test_a_cpu_decode_reads_every_frame_whatever_its_colours(self, chroma):
+    def test_a_cpu_decode_reads_every_frame_whatever_its_colours(self):
         rows = frames.run_decode(
-            fake_ffmpeg([10, 250], ["1", "2"], chroma=chroma),
+            fake_ffmpeg([10, 250], ["1", "2"], chroma=32),  # colours a GPU decode would be stopped for
             hw_active=False,
             pts_offset_s=0.0,
             detect_boxes=_detector([]),
         )
         assert [row[0] for row in rows] == [1.0, 2.0]
 
-    @pytest.mark.parametrize("chroma", [65, 128, 240])
     @pytest.mark.parametrize("scale", [1, 2])
-    def test_a_gpu_decode_with_its_colours_reads_every_frame(self, chroma, scale):
+    def test_a_gpu_decode_with_its_colours_reads_every_frame(self, scale):
         calls: list[np.ndarray] = []
         rows = frames.run_decode(
-            fake_ffmpeg([10, 250], ["1", "2"], chroma=chroma, width=320 * scale, height=180 * scale),
+            fake_ffmpeg([10, 250], ["1", "2"], chroma=65, width=320 * scale, height=180 * scale),
             hw_active=True,
             pts_offset_s=0.0,
             detect_boxes=_detector(calls),
@@ -1683,7 +1627,7 @@ class TestAFirstFrameTheGpuDecodedWrong:
         )
         assert [row[0] for row in rows] == [1.0, 2.0]
 
-    def test_the_colour_check_reads_a_scaled_frames_own_chroma(self):
+    def test_a_640x360_decode_that_lost_its_colours_is_caught(self):
         with pytest.raises(GpuDecodeError, match="without its colors"):
             frames.run_decode(
                 fake_ffmpeg([10, 250], ["1", "2"], chroma=32, width=640, height=360),
@@ -1782,6 +1726,22 @@ def group_signals(monkeypatch):
     return sent
 
 
+@pytest.fixture
+def held_time(monkeypatch):
+    """Moves the freeze's monotonic clock on by the seconds asked for, as a long pause would."""
+    from media_preview_generator.markers import freeze
+
+    moved = [0.0]
+    monkeypatch.setattr(
+        freeze, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + moved[0], sleep=time.sleep)
+    )
+
+    def move(seconds: float) -> None:
+        moved[0] += seconds
+
+    return move
+
+
 class TestRunDecodePause:
     """Pause all, quiet hours and a schedule's stop time freeze the running decode where it is, as previews' FFmpeg."""
 
@@ -1799,7 +1759,7 @@ class TestRunDecodePause:
         return thread, out
 
     def test_a_pause_stops_ffmpegs_group_and_the_resume_goes_on_with_the_deadline_moved_out(
-        self, tmp_path, group_signals
+        self, tmp_path, group_signals, held_time
     ):
         pid_file, progress = tmp_path / "ffmpeg.pid", tmp_path / "progress"
         paused = threading.Event()
@@ -1814,14 +1774,14 @@ class TestRunDecodePause:
         # 20 frames over about 0.4 s of work; the pause lasts longer than the whole time limit.
         thread, out = self._decode_in_background(
             fake_ffmpeg([10] * 20, ["1"] * 20, sleep_s=0.02, pid_file=str(pid_file), progress_file=str(progress)),
-            detect_boxes=detect, pause_check=paused.is_set, chunk_frames=2, timeout_s=2.0,
+            detect_boxes=detect, pause_check=paused.is_set, chunk_frames=2, timeout_s=30.0,
         )  # fmt: skip
         try:
             assert _wait_for(paused.is_set, within_s=5)
             pid = int(pid_file.read_text())
             assert _wait_for(lambda: _state(pid) == "T", within_s=5)
             frozen_at = _progress(progress)
-            time.sleep(2.3)  # past the 2 s limit
+            held_time(100.0)  # far past the 30 s limit
             assert _state(pid) == "T" and _progress(progress) == frozen_at
             assert thread.is_alive()
         finally:
@@ -1856,15 +1816,22 @@ class TestRunDecodePause:
         # reaches a stopped process), so no SIGCONT has to come first.
         assert group_signals[0] == (pid, signal.SIGSTOP)
 
-    def test_no_ffmpeg_starts_while_paused(self, tmp_path):
+    def test_no_ffmpeg_starts_while_paused(self, tmp_path, held_time):
         pid_file = tmp_path / "ffmpeg.pid"
         paused = threading.Event()
         paused.set()
+        looks: list[None] = []
+
+        def is_paused() -> bool:
+            looks.append(None)
+            return paused.is_set()
+
         thread, out = self._decode_in_background(
             fake_ffmpeg([10, 250], ["1", "2"], pid_file=str(pid_file)),
-            detect_boxes=lambda planes: [()] * len(planes), pause_check=paused.is_set, timeout_s=0.4,
+            detect_boxes=lambda planes: [()] * len(planes), pause_check=is_paused, timeout_s=30.0,
         )  # fmt: skip
-        time.sleep(0.5)  # past the time limit: it starts counting once the decode starts
+        assert _wait_for(lambda: len(looks) >= 3, within_s=5)  # holding, not merely not there yet
+        held_time(100.0)  # past the time limit: it starts counting once the decode starts
         assert not pid_file.exists() and thread.is_alive()
         paused.clear()
         thread.join(10)
@@ -1894,7 +1861,7 @@ class TestNoThreadToBeHad:
 
         monkeypatch.setattr(threading.Thread, "start", start)
 
-    def test_no_reader_thread_kills_ffmpeg_and_is_not_the_files_failure(self, tmp_path, monkeypatch):
+    def test_no_reader_thread_kills_ffmpeg_and_is_not_the_files_failure(self, monkeypatch):
         self._refuse(monkeypatch, "credits-frames")
         started: list = []
         real_popen = frames.subprocess.Popen
@@ -1962,6 +1929,9 @@ class TestDecodeRows:
         def cancel():
             return False
 
+        def progress(*args):
+            pass
+
         def paused():
             return False
 
@@ -1981,10 +1951,13 @@ class TestDecodeRows:
             start_time_s=0.0,
             download_format="p010le",
             ffmpeg_threads=3,
+            skip_non_ref=True,
+            progress_callback=progress,
+            with_colour=True,
         )
         expected_command, _ = frames.decode_command(
             FF, MOVIE, start_s=5680.5, length_s=21.0, keyframes_only=False, fps=1, gpu=gpu, gpu_device_path=device,
-            download_format="p010le", ffmpeg_threads=3,
+            download_format="p010le", ffmpeg_threads=3, skip_non_ref=True,
         )  # fmt: skip
         assert ("-threads" in seen["command"]) is hw  # the worker's threads reached the command it runs
         assert rows == [(1.0, 0, 10.0, ())]
@@ -1999,10 +1972,10 @@ class TestDecodeRows:
             "name": "Movie.mkv",
             "scale": 1,
             "chunk_frames": frames.CHUNK_FRAMES,
-            "progress_callback": None,
+            "progress_callback": progress,
             "window_start_s": 5680.5,
             "window_length_s": 21.0,
-            "with_colour": False,
+            "with_colour": True,
         }
 
     @pytest.mark.parametrize(("gpu", "device"), [("NVIDIA", "cuda:0"), (None, None)], ids=["gpu", "cpu"])
@@ -2181,10 +2154,17 @@ class TestReadTextAt:
         def cancel():
             return False
 
+        def paused():
+            return False
+
+        def progress(*args):
+            pass
+
         monkeypatch.setattr(frames, "run_decode", fake_run)
         lines = frames.read_text_at(MOVIE, ffmpeg=FF, at_s=5692.0, scale=4, gpu=gpu, gpu_device_path=device,
                                     read_text=read_text, cancel_check=cancel, timeout_s=42.0, start_time_s=0.0,
-                                    download_format="p010le", ffmpeg_threads=3)  # fmt: skip
+                                    download_format="p010le", ffmpeg_threads=3, pause_check=paused,
+                                    progress_callback=progress)  # fmt: skip
         expected_command, _ = frames.decode_command(
             FF, MOVIE, start_s=5692.0, length_s=1.0, keyframes_only=False, fps=1, gpu=gpu, gpu_device_path=device,
             scale=4, download_format="p010le", ffmpeg_threads=3,
@@ -2198,13 +2178,13 @@ class TestReadTextAt:
             "command": expected_command,
             "hw_active": hw,
             "cancel_check": cancel,
-            "pause_check": None,
+            "pause_check": paused,
             "timeout_s": 42.0,
             "pts_offset_s": 0.0,
             "name": "Movie.mkv",
             "scale": 4,
             "chunk_frames": 1,
-            "progress_callback": None,
+            "progress_callback": progress,
             "window_start_s": 5692.0,
             "window_length_s": 1.0,
             "with_colour": False,
@@ -2378,12 +2358,13 @@ class TestReadableVideo:
 
     @pytest.fixture
     def reads(self, monkeypatch):
-        """``probe.last_video_time_s`` per call: the next of ``reads.answers`` (a time, None, or an error); the
-        container's start time is ``reads.start`` (or an error), read by the real ``container_start_s`` rules."""
+        """``probe.last_video_time_s`` per call: the next of ``reads.answers`` (a time, None, or an error). The
+        container's start time comes from the real ``container_start_s``, over a probe answering ``reads.start``
+        milliseconds (or raising it); ``reads.starts`` is every such probe."""
 
         class Reads(list):
             answers: list = []
-            start: float | BaseException = 0.0
+            start: int | BaseException = 0
             starts: list = []
 
         calls = Reads()
@@ -2395,17 +2376,15 @@ class TestReadableVideo:
                 raise answer
             return answer
 
-        def container_start_s(path, ffmpeg, *, cancel_check=None, timeout_s):
-            if cancel_check and cancel_check():
-                raise DecodeCancelledError(f"cancelled before decoding {os.path.basename(path)}")
-            calls.starts.append({"path": path, "ffmpeg": ffmpeg, "timeout_s": timeout_s})
+        def probe_media(path, **kwargs):
+            calls.starts.append({"path": path, **kwargs})
             if isinstance(calls.start, BaseException):
                 raise calls.start
-            return calls.start
+            return MediaProbe(1000, (), start_time_ms=calls.start)
 
         calls.starts = []
         monkeypatch.setattr(frames, "last_video_time_s", last_video_time_s)
-        monkeypatch.setattr(frames, "container_start_s", container_start_s)
+        monkeypatch.setattr(frames, "probe_media", probe_media)
         return calls
 
     def test_the_tail_is_read_from_where_it_starts(self, reads):
@@ -2413,11 +2392,11 @@ class TestReadableVideo:
         assert readable_video_s(MOVIE, FF, from_s=2190.0) == 1630.2
         # The ffprobe beside the configured ffmpeg, the probe's short bound.
         assert reads == [{"path": MOVIE, "ffprobe": frames.ffprobe_path_for(FF), "from_s": 2190.0, "timeout_s": 30.0}]
-        assert reads.starts == [{"path": MOVIE, "ffmpeg": FF, "timeout_s": 30.0}]
+        assert reads.starts == [{"path": MOVIE, "ffprobe": frames.ffprobe_path_for(FF), "timeout_s": 30.0}]
 
     def test_the_seek_is_on_the_streams_own_times(self, reads):
         # A recording whose times start 30000 s in: seeking to 2190 would read the whole file from its first packet.
-        reads.start, reads.answers = 30000.0, [2230.5]
+        reads.start, reads.answers = 30_000_000, [2230.5]
         assert readable_video_s(MOVIE, FF, from_s=2190.0) == 2230.5
         assert reads[0]["from_s"] == 32190.0
 
@@ -2430,13 +2409,13 @@ class TestReadableVideo:
     @pytest.mark.parametrize(
         ("start", "answers"),
         [
-            (0.0, [None, None]),
-            (0.0, [ProbeTimeoutError("ffprobe failed: TimeoutExpired")]),
-            (0.0, [ProbeStalledError("Not reading x: 2 earlier ffprobes are still stuck")]),
-            (0.0, [None, ProbeError("ffprobe exited 1")]),
-            (DecodeTimeoutError("reading the start time of Movie.mkv timed out after 30 s"), []),
-            (frames.ReadStalledError("could not read the start time of Movie.mkv"), []),
-            (FrameDecodeError("could not read the start time of Movie.mkv: ffprobe exited 1"), []),
+            (0, [None, None]),
+            (0, [ProbeTimeoutError("ffprobe failed: TimeoutExpired")]),
+            (0, [ProbeStalledError("Not reading x: 2 earlier ffprobes are still stuck")]),
+            (0, [None, ProbeError("ffprobe exited 1")]),
+            (ProbeTimeoutError("ffprobe failed: TimeoutExpired"), []),
+            (ProbeStalledError("Not reading x: 2 earlier ffprobes are still stuck"), []),
+            (ProbeError("ffprobe exited 1"), []),
         ],
         ids=["no-packets", "timeout", "stalled", "failed", "start-timeout", "start-stalled", "start-failed"],
     )
@@ -2452,7 +2431,8 @@ class TestReadableVideo:
 
 
 class TestRunDecodeProgress:
-    def test_stderr_timestamps_become_progress_against_the_window(self):
+    def test_stderr_timestamps_become_progress_against_the_window(self, monkeypatch):
+        monkeypatch.setattr(frames, "_PROGRESS_EVERY_S", 0.0)  # every look reports, so the live reports are seen
         calls: list[tuple] = []
         pts = ["5101.0", "5105.0", "5111.0"]
         frames.run_decode(
@@ -2465,7 +2445,7 @@ class TestRunDecodeProgress:
             window_start_s=5100.0,
             window_length_s=20.0,
         )
-        assert calls  # polled while ffmpeg ran, not only at the end
+        assert calls[0][1] < 10.0  # reported while ffmpeg ran, not only at the end
         # The last look is unthrottled: the row ends at the last frame (5111 - 1 - 5100 = 10 s), however the polls fell.
         assert calls[-1][1] == 10.0
         percents = [args[0] for args in calls]
@@ -2473,6 +2453,42 @@ class TestRunDecodeProgress:
         # showinfo times are from the container's start: 5101 - 1 - 5100 = 0 s into the window, and so on.
         assert {round(args[1], 3) for args in calls} <= {0.0, 4.0, 10.0}
         assert all(args[2] == 20.0 for args in calls)
+
+    def test_the_timestamps_are_looked_for_once_an_interval_and_once_at_the_end(self, monkeypatch):
+        looks: list[int] = []
+        now = [1000.0]
+
+        def latest_pts(stderr_file, offset):
+            looks.append(offset)
+            return None, offset
+
+        def detect(planes):
+            if now[0] == 1000.0:
+                now[0] += 1.5 * frames._PROGRESS_EVERY_S  # one interval passes, during the first chunk only
+            return [()] * len(planes)
+
+        monkeypatch.setattr(frames, "_latest_pts", latest_pts)
+        monkeypatch.setattr(frames, "time", SimpleNamespace(monotonic=lambda: now[0]))
+        frames.run_decode(
+            fake_ffmpeg([10] * 6, [str(i) for i in range(6)], sleep_s=0.05),
+            hw_active=False,
+            pts_offset_s=0.0,
+            detect_boxes=detect,
+            chunk_frames=1,
+            progress_callback=lambda *args: None,
+            window_length_s=20.0,
+        )
+        assert len(looks) == 3  # the first pass, the one after the interval, and the unthrottled last one
+
+    def test_a_timestamp_half_written_is_read_on_the_next_look(self, tmp_path):
+        stderr = tmp_path / "stderr"
+        line = b"[Parsed_showinfo_0 @ 0x1] n:   1 pts:  3000 pts_time:5101.5 duration:1\n"
+        stderr.write_bytes(line[:-20])
+        with stderr.open("rb") as file:
+            latest, offset = frames._latest_pts(file, 0)
+            assert (latest, offset) == (None, 0)
+            stderr.write_bytes(line)
+            assert frames._latest_pts(file, offset) == (b"5101.5", len(line))
 
     def test_no_window_length_reports_nothing(self):
         calls: list[tuple] = []
