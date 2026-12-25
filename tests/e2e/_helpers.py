@@ -276,6 +276,20 @@ def _serve_jobs(page: Page, jobs_ref: dict) -> None:
     page.route("**/api/jobs?**", handler)
 
 
+def show_queue(page: Page, jobs: list[dict]) -> None:
+    """Serve ``jobs`` as the Dashboard's queue from now on, and reload so their rows are drawn."""
+    _serve_jobs(page, {"jobs": jobs})
+    page.reload()
+    if any(job["status"] not in {"pending", "running"} for job in jobs):
+        page.locator("#jobStatusFilter").select_option("")
+
+
+def open_job_from_row(page: Page, job_id: str) -> None:
+    """Open a job's dialog with the View logs button on its queue row."""
+    page.locator(f'#job-row-{job_id} button[aria-label="View logs"]').click()
+    expect(page.locator("#logsModal")).to_be_visible()
+
+
 def _serve_file_lists(page: Page, file_lists: dict, asked: list[str]) -> None:
     """GET /api/jobs/<id>/file-list answers ``file_lists[id]`` (no files by default) and records each id asked."""
 
@@ -285,20 +299,6 @@ def _serve_file_lists(page: Page, file_lists: dict, asked: list[str]) -> None:
         _fulfill_json(route, file_lists.get(job_id, {"files": [], "total": 0}))
 
     page.route("**/api/jobs/*/file-list*", handler)
-
-
-def _capture_posts(page: Page, pattern: str, response: dict, status: int = 201) -> list[dict]:
-    captured: list[dict] = []
-
-    def handler(route: Route) -> None:
-        if route.request.method != "POST":
-            route.continue_()
-            return
-        captured.append(route.request.post_data_json or {})
-        _fulfill_json(route, response, status=status)
-
-    page.route(pattern, handler)
-    return captured
 
 
 def _files_response(files: list[dict]) -> dict:

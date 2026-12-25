@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import expect_modal_shown, watch_modal_shown
+from ._helpers import expect_modal_shown, open_job_from_row, show_queue, watch_modal_shown
 from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status, mock_servers_list, pick_job_kind
 
 pytestmark = pytest.mark.e2e
@@ -428,8 +428,8 @@ def _open_job(page: Page, job: dict, width: int) -> None:
             },
         ),
     )
-    page.evaluate("job => { jobs = [job]; openJobDetails(job.id); }", job)
-    expect(page.locator("#logsModal")).to_be_visible()
+    show_queue(page, [job])
+    open_job_from_row(page, job["id"])
 
 
 _JOB = {

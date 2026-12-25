@@ -116,10 +116,7 @@ def capture_servers_save(
 
     def handler(route: Route) -> None:
         if route.request.method == "POST":
-            try:
-                captured.append(route.request.post_data_json or {})
-            except Exception:
-                captured.append({})
+            captured.append(route.request.post_data_json or {})
             _fulfill_json(route, response, status=201)
         elif route.request.method == "GET":
             _fulfill_json(route, {"servers": []})
@@ -370,10 +367,7 @@ def capture_setup_set_token(page: Page, *, ok: bool = True, error: str | None = 
     status = 200 if ok else 400
 
     def handler(route: Route) -> None:
-        try:
-            captured.append(route.request.post_data_json or {})
-        except Exception:
-            captured.append({})
+        captured.append(route.request.post_data_json or {})
         _fulfill_json(route, body, status=status)
 
     page.route("**/api/setup/set-token", handler)
@@ -479,10 +473,7 @@ def capture_settings_save(page: Page) -> list[dict]:
 
     def handler(route: Route) -> None:
         if route.request.method == "POST":
-            try:
-                captured.append(route.request.post_data_json or {})
-            except Exception:
-                captured.append({})
+            captured.append(route.request.post_data_json or {})
             _fulfill_json(route, {"success": True})
         else:
             route.fallback()
@@ -546,10 +537,7 @@ def capture_settings_backups_restore(page: Page) -> list[dict]:
     captured: list[dict] = []
 
     def handler(route: Route) -> None:
-        try:
-            captured.append(route.request.post_data_json or {})
-        except Exception:
-            captured.append({})
+        captured.append(route.request.post_data_json or {})
         body = captured[-1] if captured else {}
         _fulfill_json(
             route,
@@ -693,10 +681,7 @@ def mock_token_set(page: Page, *, ok: bool = True, error: str | None = None) -> 
     status = 200 if ok else 400
 
     def handler(route: Route) -> None:
-        try:
-            captured.append(route.request.post_data_json or {})
-        except Exception:
-            captured.append({})
+        captured.append(route.request.post_data_json or {})
         _fulfill_json(route, body, status=status)
 
     page.route("**/api/token/set", handler)
@@ -718,6 +703,24 @@ def mock_token_regenerate(page: Page) -> list[bool]:
 # ---------------------------------------------------------------------------
 # Dashboard / pages with many endpoints — sensible defaults
 # ---------------------------------------------------------------------------
+
+
+def capture_posts(page: Page, pattern: str, response: dict, status: int = 201) -> list[dict]:
+    """Answer each POST to ``pattern`` with ``response`` and collect the bodies; other methods go on to older routes.
+
+    A body that isn't JSON raises here, and Playwright hands the error to the test at its next call.
+    """
+    captured: list[dict] = []
+
+    def handler(route: Route) -> None:
+        if route.request.method != "POST":
+            route.fallback()
+            return
+        captured.append(route.request.post_data_json or {})
+        _fulfill_json(route, response, status=status)
+
+    page.route(pattern, handler)
+    return captured
 
 
 def mock_dashboard_defaults(page: Page, *, with_gpus: bool = True) -> None:

@@ -46,10 +46,7 @@ class TestScheduleNonPlex:
         def handler(route: Route) -> None:
             method = route.request.method
             if method == "POST":
-                try:
-                    captured.append(route.request.post_data_json or {})
-                except Exception:
-                    captured.append({})
+                captured.append(route.request.post_data_json or {})
                 _fulfill_json(
                     route,
                     {"id": "sch-1", "name": "Recent JF", "server_id": "jf-1", "enabled": True},
@@ -104,10 +101,7 @@ class TestScheduleNonPlex:
         def handler(route: Route) -> None:
             method = route.request.method
             if method == "POST":
-                try:
-                    captured.append(route.request.post_data_json or {})
-                except Exception:
-                    captured.append({})
+                captured.append(route.request.post_data_json or {})
                 _fulfill_json(
                     route,
                     {"id": "sch-2", "name": "Nightly Emby", "server_id": "emby-1", "enabled": True},

@@ -14,7 +14,6 @@ import pytest
 from playwright.sync_api import Page, Route, expect
 
 from ._helpers import (
-    _capture_posts,
     _files_response,
     _job,
     _markers_job,
@@ -22,7 +21,7 @@ from ._helpers import (
     expect_modal_shown,
     watch_modal_shown,
 )
-from ._mocks import _fulfill_json, pick_job_kind
+from ._mocks import _fulfill_json, capture_posts, pick_job_kind
 
 # Runs the dashboard's 1 s countdown ticker once and reads the element straight after, before any re-render.
 _TICK_AND_READ = "(selector) => { _updateElapsedTimers(); return document.querySelector(selector).textContent.trim(); }"
@@ -169,8 +168,8 @@ class TestStartJobModalIntroCredits:
 
     def test_two_ticked_libraries_post_server_library_pairs(self, dashboard) -> None:
         page = dashboard()
-        markers_posts = _capture_posts(page, "**/api/markers/jobs", {"id": "ic-1", "kind": "intro_credits"})
-        preview_posts = _capture_posts(page, "**/api/jobs", {"id": "job-1"})
+        markers_posts = capture_posts(page, "**/api/markers/jobs", {"id": "ic-1", "kind": "intro_credits"})
+        preview_posts = capture_posts(page, "**/api/jobs", {"id": "job-1"})
         _open_start_modal(page)
         pick_job_kind(page, "jobKindMarkers")
         page.locator("#jobLibraryAll").uncheck()
@@ -196,7 +195,7 @@ class TestStartJobModalIntroCredits:
 
     def test_same_library_id_on_two_servers_keeps_each_server(self, dashboard) -> None:
         page = dashboard()
-        posts = _capture_posts(page, "**/api/markers/jobs", {"id": "ic-1"})
+        posts = capture_posts(page, "**/api/markers/jobs", {"id": "ic-1"})
         _open_start_modal(page)
         pick_job_kind(page, "jobKindMarkers")
         page.locator("#jobLibraryAll").uncheck()
@@ -216,7 +215,7 @@ class TestStartJobModalIntroCredits:
 
     def test_all_libraries_posts_an_empty_list_and_force_when_ticked(self, dashboard) -> None:
         page = dashboard()
-        posts = _capture_posts(page, "**/api/markers/jobs", {"id": "ic-1"})
+        posts = capture_posts(page, "**/api/markers/jobs", {"id": "ic-1"})
         _open_start_modal(page)
         pick_job_kind(page, "jobKindMarkers")
         page.locator("#jobMarkersForce").check()
@@ -234,8 +233,8 @@ class TestStartJobModalIntroCredits:
 
     def test_previews_post_to_jobs_with_unrestricted_filters_and_server_order(self, dashboard) -> None:
         page = dashboard()
-        markers_posts = _capture_posts(page, "**/api/markers/jobs", {"id": "ic-1"})
-        preview_posts = _capture_posts(page, "**/api/jobs", {"id": "job-1"})
+        markers_posts = capture_posts(page, "**/api/markers/jobs", {"id": "ic-1"})
+        preview_posts = capture_posts(page, "**/api/jobs", {"id": "job-1"})
         _open_start_modal(page)
         page.locator("#jobLibraryAll").uncheck()
         page.locator('.job-library-checkbox[data-server-id="plex-1"][value="2"]').check()
@@ -280,7 +279,7 @@ class TestStartJobModalIntroCredits:
             },
         )
         page = dashboard([finished])
-        posts = _capture_posts(page, f"**/api/jobs/{finished['id']}/reprocess", answer, status=202)
+        posts = capture_posts(page, f"**/api/jobs/{finished['id']}/reprocess", answer, status=202)
         rerun = page.locator(f"#job-row-{finished['id']} button[aria-label='Re-run job']")
         expect(rerun).to_be_visible(timeout=5000)
         with page.expect_request(f"**/api/jobs/{finished['id']}/reprocess"):

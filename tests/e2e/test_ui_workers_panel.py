@@ -23,7 +23,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._mocks import mock_dashboard_defaults, mock_worker_groups
+from ._mocks import capture_settings_save, mock_dashboard_defaults, mock_worker_groups
 
 
 @pytest.mark.e2e
@@ -497,6 +497,7 @@ class TestMemberRows:
         expect(section.locator("[data-member-block='cpu:m-gpu'] [data-member-indicator]")).to_contain_text("0/ 3")
 
     def test_member_stepper_posts_to_the_member_scale_route(self, authed_page: Page, app_url: str) -> None:
+        legacy = capture_settings_save(authed_page)
         api = self._open(authed_page, app_url)
         block = authed_page.locator("[data-member-block='cpu:m1']")
         block.locator("[data-member-scale='1']").click()
@@ -508,6 +509,7 @@ class TestMemberRows:
         block.locator("[data-member-scale='-1']").click()
         assert api["writes"][-1]["body"] == {"delta": -1}
         assert api["state"]["groups"][0]["members"][0]["count"] == 2
+        assert not legacy  # scaling never writes the old worker settings
 
     def test_stepper_minus_is_disabled_at_one_worker(self, authed_page: Page, app_url: str) -> None:
         mock_dashboard_defaults(authed_page)
@@ -563,6 +565,17 @@ class TestMemberRows:
         mock_dashboard_defaults(authed_page)
         mock_worker_groups(authed_page, cpu_count=4)
         authed_page.goto(f"{app_url}/")
+        expect(authed_page.locator("[data-system-group]")).to_have_count(2)
         line = authed_page.locator("[data-system-group='cpu']")
+        expect(line).to_contain_text("CPU workers")
         expect(line.locator("small")).to_have_text("4 CPU")
-        expect(authed_page.locator("#systemWorkerGroups .stepper")).to_have_count(0)
+        gpu_line = authed_page.locator("[data-system-group='gpu']")
+        expect(gpu_line).to_contain_text("GPU video")
+        expect(gpu_line).to_contain_text("1 GPU")
+        controls = "button, input, output, [data-member-scale], .stepper"
+        expect(authed_page.locator("#systemWorkerGroups").locator(controls)).to_have_count(0)
+        cpu_header = authed_page.locator('[data-group-id="cpu"]')
+        expect(cpu_header.get_by_role("img", name="Previews", exact=True)).to_be_visible()
+        expect(cpu_header.get_by_role("img", name="Plex loudness", exact=True)).to_be_visible()
+        gpu_header = authed_page.locator('[data-group-id="gpu"]')
+        expect(gpu_header.get_by_role("img", name="Plex loudness (not allowed)", exact=True)).to_be_visible()

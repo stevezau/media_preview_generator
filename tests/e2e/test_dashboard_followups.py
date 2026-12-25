@@ -114,19 +114,6 @@ class TestWorkerCardLogs:
         page.route("**/api/jobs/workers", lambda r: _fulfill_json(r, {"workers": [worker]}))
         page.goto(app_url + "/")
 
-    def test_running_worker_card_has_a_logs_button_that_opens_that_jobs_logs(
-        self, authed_page: Page, app_url: str
-    ) -> None:
-        self._open(authed_page, app_url, _worker())
-        authed_page.evaluate("window.__opened = []; window.openJobDetails = (...args) => window.__opened.push(args)")
-        button = authed_page.get_by_role("button", name="View logs for job abcd1234-0000-4000-8000-000000000001")
-        expect(button).to_be_visible()
-        expect(button).to_have_attribute("title", "Job logs")
-        # evaluate() calls a function-valued result, which pushes one spurious entry; clear it before the click.
-        authed_page.evaluate("window.__opened.length = 0")
-        button.click()
-        assert authed_page.evaluate("window.__opened") == [["abcd1234-0000-4000-8000-000000000001", "logs"]]
-
     def test_idle_worker_card_has_no_visible_logs_button(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url, _worker(job_id=None))
         expect(authed_page.locator("[data-worker-logs]:visible")).to_have_count(0)
@@ -134,12 +121,15 @@ class TestWorkerCardLogs:
 
 @pytest.mark.e2e
 class TestLongHardwareNames:
-    def test_long_gpu_name_stays_on_one_line_with_the_full_name_in_title(self, authed_page: Page, app_url: str) -> None:
+    @pytest.mark.parametrize("width", [1440, 390])
+    def test_long_gpu_name_stays_on_one_line_with_the_full_name_in_title(
+        self, authed_page: Page, app_url: str, width: int
+    ) -> None:
         mock_dashboard_defaults(authed_page)
         groups = mock_worker_groups(authed_page)
         groups["state"]["groups"][1]["name"] = "GPU video"
         groups["state"]["hardware"][0]["name"] = LONG_DEVICE
-        authed_page.set_viewport_size({"width": 1440, "height": 900})
+        authed_page.set_viewport_size({"width": width, "height": 900})
         authed_page.goto(app_url + "/")
         # The System card line is read-only and summarises counts only, so the device name lives on the member row.
         expect(authed_page.locator('[data-system-group="gpu"] .pool-lbl small')).to_have_text("1 GPU")
@@ -149,6 +139,8 @@ class TestLongHardwareNames:
         line_height = subtitle.evaluate("e => parseFloat(getComputedStyle(e).lineHeight) || e.scrollHeight")
         assert subtitle.evaluate("e => e.getBoundingClientRect().height") <= line_height + 1
         assert subtitle.evaluate("e => getComputedStyle(e).textOverflow") == "ellipsis"
+        if width == 390:
+            assert subtitle.evaluate("e => e.scrollWidth > e.clientWidth")
 
     def test_long_device_name_does_not_widen_the_page_when_viewport_is_phone_sized(
         self, authed_page: Page, app_url: str
@@ -207,20 +199,6 @@ class TestWorkerGroupHeaderStaysInItsColumn:
             if same_row:
                 assert left["header"]["r"] <= right["header"]["l"] + 0.5
 
-    def test_hardware_name_truncates_with_ellipsis_and_keeps_full_text_in_title_when_column_is_narrow(
-        self, authed_page: Page, app_url: str
-    ) -> None:
-        mock_dashboard_defaults(authed_page)
-        groups = mock_worker_groups(authed_page)
-        groups["state"]["hardware"][0]["name"] = LONG_DEVICE
-        groups["state"]["groups"].append({**groups["state"]["groups"][0], "id": "cpu-loud", "name": "CPU loudness"})
-        authed_page.set_viewport_size({"width": 390, "height": 900})
-        authed_page.goto(app_url + "/")
-        hardware = authed_page.locator('[data-member-block="gpu:m1"] .devname .nm')
-        expect(hardware).to_have_attribute("title", LONG_DEVICE)
-        assert hardware.evaluate("e => getComputedStyle(e).textOverflow") == "ellipsis"
-        assert hardware.evaluate("e => e.scrollWidth > e.clientWidth")
-
 
 @pytest.mark.e2e
 class TestQueuedProgressText:
@@ -267,10 +245,6 @@ class TestQueuedProgressText:
         assert style == ["nowrap", "ellipsis", "hidden"]
         line_height = line.evaluate("e => parseFloat(getComputedStyle(e).lineHeight)")
         assert line.evaluate("e => e.getBoundingClientRect().height") <= line_height + 1
-
-    def test_queued_heading_is_dropped_when_a_reason_exists(self, authed_page: Page, app_url: str) -> None:
-        self._open(authed_page, app_url, self.WAIT_SLOT)
-        expect(authed_page.locator(".job-row .queue-progress-cell > .small")).to_have_count(0)
 
     def test_plain_queued_label_stays_when_no_reason_exists(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url, "")

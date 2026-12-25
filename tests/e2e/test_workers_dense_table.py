@@ -349,6 +349,8 @@ class TestInteractions:
         authed_page.evaluate("window.__opened = []; window.openJobDetails = (...args) => window.__opened.push(args)")
         button = authed_page.get_by_role("button", name=f"View logs for job {JOB.format(1)}")
         expect(button).to_be_visible()
+        expect(button).to_have_attribute("title", "Job logs")
+        # evaluate() calls a function-valued result, which pushes one spurious entry; clear it before the click.
         authed_page.evaluate("window.__opened.length = 0")
         button.click()
         assert authed_page.evaluate("window.__opened") == [[JOB.format(1), "logs"]]
