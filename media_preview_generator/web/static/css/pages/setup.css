@@ -340,7 +340,8 @@ body:has(.setup-container) > .navbar { display: none; }
     .setup-card-footer > #skipSetupBtn { flex: 1 1 100%; }
     .setup-path-preview .input-group { display: flex; flex-direction: column; gap: 0.5rem; }
     .setup-path-preview .input-group > * { width: 100%; border-radius: var(--bs-border-radius) !important; margin: 0; min-height: 44px; }
-    #setupPathMappingsContainer { overflow-x: auto; }
+    #setupPathMappingsTable, #setupExcludePathsTable { min-width: 480px; }
+    #setupPathMappingsContainer, #setupExcludePathsContainer { overflow-x: auto; }
     #setupPathMappingsContainer table, #setupPathMappingsContainer tbody, #setupPathMappingsContainer tr, #setupPathMappingsContainer td { display: block; width: 100%; }
     #setupPathMappingsContainer thead { display: none; }
     #setupPathMappingsContainer td { border: 0; padding: 0.4rem 0; }

@@ -1164,15 +1164,6 @@ html[data-bs-theme="dark"] .table-hover tbody tr:hover {
 }
 
 /* GPU cards — blue-tinted accent that fits both themes */
-html[data-bs-theme="dark"] .gpu-card {
-    background: linear-gradient(135deg, rgba(13, 110, 253, 0.2), rgba(13, 110, 253, 0.05));
-    border: 1px solid rgba(13, 110, 253, 0.3);
-}
-
-html[data-bs-theme="light"] .gpu-card {
-    border: 1px solid rgba(13, 110, 253, 0.2);
-}
-
 /* Library list */
 
 
@@ -1467,100 +1458,6 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
 .log-nav-btn { padding: 0.15rem 0.35rem; line-height: 1; font-size: 0.8rem; }
 .log-nav-btn:hover { opacity: 1 !important; }
 
-/* ──────────────────────────────────────────────────────────────────────
- * Retry-chain Attempts pill row (Job Details modal)
- * ────────────────────────────────────────────────────────────────────── */
-.attempts-bar {
-    /* Groups label + pills + chain-state chip into one tidy row.
-       Subtle bg + border reads as "context block" without the
-       alert-warning shoutiness the prior verbose banner had. */
-    background: var(--bs-tertiary-bg);
-    border: 1px solid var(--bs-border-color);
-    border-radius: 0.375rem;
-    padding: 0.5rem 0.75rem;
-}
-.attempts-state-chip {
-    /* Right-aligned chip in the attempts bar — countdown / running /
-       outcome. Sized to read as scannable context, not a primary CTA. */
-    font-size: 0.75rem;
-    padding: 0.35rem 0.55rem;
-    font-weight: 500;
-    align-self: center;
-    white-space: nowrap;
-}
-.attempts-pill {
-    /* Compact pill: just the attempt number + status glyph. Status colour
-       comes from Bootstrap's btn-outline-{success,danger,...} classes
-       which the JS swaps to solid btn-* on the active pill. */
-    min-width: 2.5rem;
-    padding: 0.25rem 0.55rem;
-    font-size: 0.8rem;
-    font-weight: 500;
-    line-height: 1.2;
-    transition: transform 0.08s ease-out, box-shadow 0.08s ease-out;
-}
-.attempts-pill:hover:not(:disabled) {
-    transform: translateY(-1px);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
-}
-.attempts-pill.active {
-    /* Solid (filled) when active so the current selection is unmistakable
-       even amongst many same-coloured "completed" pills. */
-    font-weight: 600;
-    box-shadow: 0 0 0 2px rgba(var(--bs-primary-rgb, 13, 110, 253), 0.25);
-}
-/* The "Original" pill — distinct width + a divider after it so the eye
-   reads "first run | then retries" instead of a flat sequence. */
-.attempts-pills > .attempts-pill[data-is-originating="1"] {
-    min-width: 5rem;
-}
-.attempts-pills > .attempts-pill[data-is-originating="1"]::after {
-    content: "";
-    border-left: 1px solid var(--bs-border-color);
-    margin-left: 0.5rem;
-    padding-left: 0;
-    height: 1.2em;
-}
-
-/* ──────────────────────────────────────────────────────────────────────
- * Mobile-responsive job-modal layout (< 768 px)
- * Survivor of the Tier 2.10 work after the simplification pass dropped
- * the Overview tab + timeline + log-level filter blocks above.
- * ────────────────────────────────────────────────────────────────────── */
-@media (max-width: 767.98px) {
-    /* The 5-column Files table doesn't fit a phone viewport without
-       horizontal scroll. Bootstrap's table-responsive idiom is fine
-       here — Details + Worker columns are secondary. */
-    #fileResultsTable {
-        min-width: 540px;
-    }
-    /* The 500 px-tall logs/files panes are too much vertical real
-       estate on a phone where the modal is full-screen. Drop to a
-       proportional cap. */
-    #logsContent,
-    #fileResultsTable + div {
-        max-height: 60vh !important;
-    }
-    /* Modal footer with the operator-action buttons (Retry now / Cancel
-       chain / Open BIF) + Copy / Download / Refresh / Close needs to
-       stack. The footer is flex-wrap already; reduce padding so
-       stacked buttons fit without pushing content off-screen. */
-    .modal-footer.flex-wrap > .btn,
-    .modal-footer.flex-wrap > a {
-        flex: 1 1 calc(50% - 0.5rem);
-        min-width: 0;
-    }
-    .modal-footer.flex-wrap > .btn-secondary[data-bs-dismiss="modal"] {
-        flex: 1 1 100%;  /* Close gets its own row at the bottom */
-    }
-    /* Pill row pills shrink slightly so 5+ pills still fit one row. */
-    .attempts-pill {
-        min-width: 2rem;
-        padding: 0.2rem 0.4rem;
-        font-size: 0.75rem;
-    }
-}
-
 /* Dropdown menus (dark theme only — light mode uses Bootstrap defaults) */
 html[data-bs-theme="dark"] .dropdown-menu {
     background-color: var(--panel-2);
@@ -1753,56 +1650,6 @@ html[data-bs-theme="light"] .system-version-row { border-color: rgba(0, 0, 0, 0.
 .scan-filters[open] .scan-filters-hide { display: inline; }
 .scan-filters[open] .scan-filters-chevron { transform: rotate(180deg); }
 
-/* Setup Health redesign — bucketed checks (Must fix / Recommended /
- * All good) plus side-by-side current/recommended diffs. The aim is
- * "one glance answers: do I need to act, and what value should it be?"
- * — pre-redesign every failing check rendered identically and the
- * single "Currently <X>" line left users guessing whether <X> was good
- * or bad. */
-.readiness-bucket > summary {
-    list-style: none;
-    background: var(--bs-tertiary-bg);
-    border: 1px solid var(--bs-border-color);
-    transition: background-color 120ms ease;
-}
-.readiness-bucket > summary::-webkit-details-marker { display: none; }
-.readiness-bucket > summary:hover { background: var(--bs-secondary-bg); }
-.readiness-bucket[open] > summary { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-.readiness-bucket-body {
-    border: 1px solid var(--bs-border-color);
-    border-top: none;
-    border-bottom-left-radius: 0.375rem;
-    border-bottom-right-radius: 0.375rem;
-    padding-bottom: 0.5rem;
-}
-
-/* Side-by-side current vs recommended pill pair. Mismatch is tinted
- * red on the left and green on the right — colour does the heavy
- * lifting so the user doesn't have to read the values to spot a
- * problem. */
-.readiness-values .readiness-current {
-    background: var(--bs-danger-bg-subtle);
-    color: var(--bs-danger-text-emphasis);
-    border: 1px solid var(--bs-danger-border-subtle);
-}
-.readiness-values .readiness-recommended {
-    background: var(--bs-success-bg-subtle);
-    color: var(--bs-success-text-emphasis);
-    border: 1px solid var(--bs-success-border-subtle);
-}
-.readiness-values .readiness-label {
-    font-size: 0.75rem;
-    text-transform: uppercase;
-    letter-spacing: 0.4px;
-    opacity: 0.75;
-}
-.readiness-values code {
-    background: transparent;
-    color: inherit;
-    font-weight: 600;
-}
-.readiness-arrow { font-weight: 700; }
-
 html[data-bs-theme="light"] .modal-footer .btn-secondary[data-bs-dismiss="modal"]:hover {
     background-color: #e2e8f0;
 }
@@ -1812,35 +1659,6 @@ html[data-bs-theme="light"] .modal-footer .btn-secondary[data-bs-dismiss="modal"
 .nav-item .nav-link:hover {
     background-color: var(--surface-2);
     border-radius: 6px;
-}
-
-html[data-bs-theme="light"] .attempts-pill:hover {
-    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
-}
-
-html[data-bs-theme="light"] .attempts-pill.active {
-    /* Brand-orange focus ring matches every other "active selection"
-     * affordance in light mode (nav-active, dropdown-active). */
-    box-shadow: 0 0 0 2px rgba(229, 160, 13, 0.35);
-}
-
-html[data-bs-theme="light"] .attempts-bar {
-    background: #f1f5f9;
-    border-color: #cbd5e1;
-}
-
-html[data-bs-theme="light"] .attempts-pills > .attempts-pill[data-is-originating="1"]::after {
-    /* Originator/retry divider — needs slightly darker than the bar's
-     * border to be visible. */
-    border-left-color: #cbd5e1;
-}
-
-html[data-bs-theme="light"] .gpu-card {
-    /* The default .gpu-card light variant used Bootstrap-blue rgba()s
-     * that don't exist anywhere else in the palette. Re-skin to slate
-     * so the card reads as part of the system, not a third-party widget. */
-    background: linear-gradient(135deg, #f1f5f9, #fbfcfd);
-    border-color: #cbd5e1;
 }
 
 /* Priority dots — drop saturation so they read as labels, not alarms. */
@@ -1871,82 +1689,6 @@ html[data-bs-theme="light"] .info-icon:focus-visible {
  * like enabled-but-unhovered. Bump to 0.4 so they read as disabled. */
 .page-item.disabled .page-link {
     opacity: 0.4;
-}
-
-/* Log viewer floating jump-to-top / jump-to-bottom buttons. The
- * arrows float bottom-right with no chrome — on light bg they were
- * disembodied glyphs. Give them a circular surface so they read as
- * controls. The container is forced dark in light mode now (see
- * pages/logs.css light-mode terminal block) so we tune the floating
- * controls against that dark surface. */
-.log-nav-btns .btn {
-    background-color: rgba(255, 255, 255, 0.08);
-    border-color: rgba(255, 255, 255, 0.15);
-    color: #e2e8f0;
-    border-radius: 50%;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-}
-.log-nav-btns .btn:hover {
-    background-color: rgba(255, 255, 255, 0.15);
-    color: #fff;
-}
-
-/* Servers cards — visual separator between primary actions (Edit /
- * Refresh) and the destructive Delete button. Pre-fix the trash
- * button floated right of the secondary buttons with no semantic
- * gap, making accidental clicks more likely. */
-.server-card .btn-outline-danger,
-#serverList .btn-outline-danger {
-    margin-left: 0.5rem;
-    border-left-width: 1px;
-}
-
-/* Setup wizard step connector thickness. The 1px line between
- * progress dots was barely visible against the page bg in light mode.
- * Bump to 2px and use the border token so it picks up the slate
- * value in light, slate-translucent in dark. */
-.setup-progress .step-connector {
-    height: 2px;
-    background-color: var(--bs-border-color);
-}
-.setup-progress .step-connector.completed {
-    background-color: var(--plex-orange);
-}
-
-/* Path-mapping + exclude-path tables on mobile. At < 576px the three
- * narrow input fields (Path on Server / Local path / Path in webhook)
- * + remove button squeeze to ~70px each, making the input visibly
- * truncated and the +/- buttons feel cramped. Force a minimum table
- * width and let the parent scroll horizontally so the user can swipe
- * to reveal each column at a comfortable width.
- * Affects both Setup wizard Step 3 (#setupPathMappingsTable +
- * #setupExcludePathsTable) and Server-edit modal Path-mappings +
- * Exclude-paths tabs (#editPathMappingsTable + #editExcludePathsTable). */
-@media (max-width: 575.98px) {
-    #editPathMappingsTable,
-    #editExcludePathsTable,
-    #setupPathMappingsTable,
-    #setupExcludePathsTable {
-        min-width: 480px;
-    }
-    /* The Setup wizard's path-mapping container has no .table-responsive
-     * wrapper — fall back to overflow-x on the section card so the table
-     * can scroll independently of the page. */
-    #setupPathMappingsContainer,
-    #setupExcludePathsContainer {
-        overflow-x: auto;
-    }
-    /* Server-edit modal — the tab-pane already has padding; let the
-     * table scroll within it. */
-    #edit-tab-paths,
-    #edit-tab-excludes {
-        overflow-x: auto;
-    }
 }
 
 /* Servers → Edit → Intro & Credits tab (markers_server_tab.js). Label left, control right, as in the

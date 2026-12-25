@@ -27,6 +27,11 @@
 #logsModal [hidden] { display: none !important; }
 #logsModal #fileResultsTable[data-view="requested"] th:first-child { width: 100% !important; }
 @media (max-width: 767.98px) {
+    /* The dialog is full-screen on a phone, so the log pane gets a share of it rather than a fixed height. */
+    #logsContent { max-height: 60vh !important; }
+    /* Two action buttons to a row, Close on its own at the bottom. */
+    .modal-footer.flex-wrap > .btn, .modal-footer.flex-wrap > a { flex: 1 1 calc(50% - 0.5rem); min-width: 0; }
+    .modal-footer.flex-wrap > .btn-secondary[data-bs-dismiss="modal"] { flex: 1 1 100%; }
     #logsModal #fileResultsTable { min-width: 0; }
     #logsModal #fileResultsTable thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     #logsModal #fileResultsTable tbody, #logsModal #fileResultsTable tr, #logsModal #fileResultsTable td { display: block; width: 100%; }
