@@ -565,7 +565,7 @@ class TestPlexTab:
             (
                 "unreachable",
                 "Plex doesn't have its database open through this folder right now (Plex is stopped, or this app sees "
-                "a different path to the file). Markers are only written while Plex is running.",
+                "a different path to the file). Plex's database is only written while Plex is running.",
                 {"db_path": PLEX_DB, "fs_type": "ext4", "lock_holder": False},
                 ["local disk"],
             ),

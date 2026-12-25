@@ -30,8 +30,9 @@ import requests
 from loguru import logger
 
 from ...nodes.client import answer_pieces, new_session
-from ...nodes.protocol import KIND_PROTOCOL, KIND_WRONG_NODE, NODE_UID_HEADER, relayed_text
+from ...nodes.protocol import KIND_PROTOCOL, KIND_WRONG_NODE, NODE_UID_HEADER, only_older, relayed_text
 from ..decide import FileLimits
+from ..fs import PROC_MOUNTINFO
 from ..models import Marker, MarkerType
 from .base import (
     Capability,
@@ -1399,7 +1400,7 @@ class AgentClient:
             # including a node that reports no version at all.
             if agent_too_old(version):
                 advice = f"this app needs {MIN_AGENT_VERSION} or newer. Update the node."
-            elif protocols and all(type(p) is int and p < sent for p in protocols):
+            elif only_older(protocols, sent):
                 advice = f"it speaks protocol {spoken} and this app needs {sent}. Update the node."
             else:
                 advice = f"it speaks protocol {spoken} and this app speaks {sent}. Update this app to match the node."
@@ -1890,7 +1891,7 @@ def plex_database(
     *,
     path_provider: Callable[[], str | None],
     label: str,
-    mountinfo_path: str = "/proc/self/mountinfo",
+    mountinfo_path: str = PROC_MOUNTINFO,
     session: Any = None,
     live_node_id: Callable[[], str | None] | None = None,
 ) -> LocalPlexDb | RemotePlexDb:

@@ -16,13 +16,15 @@ from typing import TYPE_CHECKING, Any
 from ..loudness.guard import (
     LoudnessPlexDb,
     RemoteNodeDb,
-    ask_plex,
+    ask_for_item,
     audio_capability,
     configured_plex_folder,
     create_audio_db,
     flag,
     plex_identity,
+    unconfirmed,
 )
+from ..markers.fs import PROC_MOUNTINFO
 from ..markers.publishers.base import Capability, CapabilityReport, PublishError
 from ..markers.publishers.plex_db import (
     LocalPlexDb,
@@ -51,15 +53,6 @@ VOICE_AGENT_VERSION = "1.3.0"
 UNREADABLE = "The Plex database node sent a voice activity answer this app can't read"
 
 
-def _voice_wording(message: str) -> str:
-    """The shared file checks talk about markers; this says voice activity."""
-    return (
-        message.replace("Markers are only written", "Voice activity is only written")
-        .replace("markers", "voice activity")
-        .replace("Markers", "Voice activity")
-    )
-
-
 class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
     """The shared SQLite writer for a Plex on this machine: the library database and ``blobs.db``, both proven to be
     the connected Plex's before each use."""
@@ -72,7 +65,7 @@ class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
         *,
         label: str,
         identity: Callable[[], tuple[object, object]],
-        mountinfo_path: str = "/proc/self/mountinfo",
+        mountinfo_path: str = PROC_MOUNTINFO,
     ) -> None:
         super().__init__(folder, label=label, identity=identity, mountinfo_path=mountinfo_path)
         self.blobs = LocalPlexDb(lambda: plex_blobs_db_path(folder), label=label, mountinfo_path=mountinfo_path)
@@ -90,11 +83,9 @@ class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
             yield conn
 
     def file_checks(self, *, deadline: float) -> CapabilityReport:
-        """Both files found, on a local disk, writable and held open by Plex, in voice activity wording."""
+        """Both files found, on a local disk, writable and held open by Plex."""
         report = LocalPlexDb.file_checks(self, deadline=deadline)
-        if report.ready:
-            report = self.blobs.file_checks(deadline=deadline)
-        return CapabilityReport(report.state, _voice_wording(report.message), report.details)
+        return self.blobs.file_checks(deadline=deadline) if report.ready else report
 
     def capability(self, *, deadline: float) -> CapabilityReport:
         """The file checks, then the identity and both databases' tables: ready to read and write, or why not."""
@@ -132,16 +123,9 @@ class GuardedVoiceDb(VoicePlexDb):
         _verify_parts(self.server, parts)
 
 
-def _not_answered(why: str) -> PublishError:
-    return PublishError(
-        f"Couldn't confirm the voice activity in Plex: {why}. It is checked again on the next job.",
-        state=Capability.UNREACHABLE,
-    )
-
-
 def _verify_parts(server: Any, parts: Sequence[VoicePart]) -> None:
     for part in parts:
-        metadata = ask_plex(server, f"/library/metadata/{part.metadata_item_id}", _not_answered)
+        metadata = ask_for_item(server, part.metadata_item_id, "voice activity")
         shown = [
             media.get("hasVoiceActivity") == "1"
             for media in metadata.findall(".//Media")
@@ -149,11 +133,7 @@ def _verify_parts(server: Any, parts: Sequence[VoicePart]) -> None:
             if listed.get("id") == str(part.part_id) and listed.get("file") == part.file
         ]
         if len(shown) != 1 or not shown[0]:
-            raise PublishError(
-                f"Couldn't confirm the voice activity in Plex: Plex doesn't show it for {part.file} yet. "
-                "It is checked again on the next job.",
-                state=Capability.UNREACHABLE,
-            )
+            raise unconfirmed("voice activity", f"Plex doesn't show it for {part.file} yet")
 
 
 class RemoteVoiceDb(RemoteNodeDb):

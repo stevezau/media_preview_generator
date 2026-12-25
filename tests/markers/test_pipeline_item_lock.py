@@ -140,3 +140,38 @@ def test_a_file_replaced_while_the_inspector_publishes_it_is_left_for_the_next_r
     assert rows[0]["message"] == "The file changed while it was being published"
     pub.write.assert_not_called()
     assert store.get_publish_basis(rec.id, "plex-1") is None
+
+
+def test_items_sharing_a_file_are_never_published_at_the_same_time(store, media, monkeypatch):
+    # One write to a multi-episode file's item writes and records the other episodes too, so another version's publish
+    # through one of those has to wait for it.
+    _known(store, media)
+    inside, overlapped, release = threading.Event(), threading.Event(), threading.Event()
+    registry = _registry(media, ServerType.PLEX)
+    first = ready_publisher()
+    first.items_sharing_files.return_value = ("item-second",)
+
+    def write_first(item_id, markers, **kwargs):
+        inside.set()
+        release.wait(HELD_S)
+        return first.succeed(item_id, markers, **kwargs)
+
+    first.write.side_effect = write_first
+    holding = threading.Thread(target=_publish_now, args=(monkeypatch, store, registry, {"plex-1": first}, media))
+    holding.start()
+    assert inside.wait(5)
+    other = threading.Thread(target=lambda: _hold_the_item("plex-1", "item-second", overlapped, release))
+    other.start()
+    reached = overlapped.wait(0.5)
+    release.set()
+    holding.join(5)
+    other.join(5)
+    assert not reached
+    assert pipeline._ITEM_LOCKS._locks == {}
+
+
+def _hold_the_item(sid, item_id, overlapped, release):
+    """What another publish of ``item_id`` does first: take its lock."""
+    with pipeline._ITEM_LOCKS.hold((sid, item_id)):
+        if not release.is_set():
+            overlapped.set()

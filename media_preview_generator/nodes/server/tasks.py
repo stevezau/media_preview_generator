@@ -26,7 +26,7 @@ from typing import Any
 
 from loguru import logger
 
-from ...utils import FFMPEG_LOG_PREFIX, cause_chain, node_temp_root
+from ...utils import FFMPEG_LOG_PREFIX, cause_chain, is_inside, node_temp_root
 from ..protocol import (
     CLIENT_TASK_ID_FIELD,
     CLIENT_TASK_ID_PATTERN,
@@ -154,11 +154,6 @@ def probe_temp_folder(temp_root: str) -> str | None:
     return None
 
 
-def _inside(path: str, folder: str) -> bool:
-    real, root = os.path.realpath(path), os.path.realpath(folder)
-    return os.path.commonpath([real, root]) == root
-
-
 def blames_temp_folder(temp_root: str, code: int | None, written: str | None) -> bool:
     """Whether a failed write is the temp folder's problem, so the node hands the file back instead of failing it.
 
@@ -174,7 +169,10 @@ def blames_temp_folder(temp_root: str, code: int | None, written: str | None) ->
     """
     if code not in _TEMP_WRITE_ERRNOS | _TEMP_PERMISSION_ERRNOS:
         return False
-    blamed = code in _TEMP_WRITE_ERRNOS if written is None else _inside(written, temp_root)
+    if written is None:
+        blamed = code in _TEMP_WRITE_ERRNOS
+    else:
+        blamed = is_inside(os.path.realpath(written), os.path.realpath(temp_root))
     # The node's user made the task's folder, so a refusal there is a security policy on one file or FFmpeg's
     # catch-all error (-1) read as EPERM, unless the folder refuses a new folder now too.
     if blamed and code in _TEMP_PERMISSION_ERRNOS:
@@ -312,7 +310,7 @@ class NodeTask:
 
     def set_artifact(self, path: str) -> None:
         real = os.path.realpath(path)
-        if not _inside(real, self.temp_dir):
+        if not is_inside(os.path.realpath(real), os.path.realpath(self.temp_dir)):
             raise ValueError("an artifact must be inside the task's temp dir")
         with self._lock:
             self._artifact = real

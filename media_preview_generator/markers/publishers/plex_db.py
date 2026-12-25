@@ -39,10 +39,11 @@ from ...nodes.protocol import relayed_text
 from ...rating_key import bare_rating_key
 from ...utils import log_swallowed
 from ..decide import FileLimits, fit_markers_to_end, unusable_server_marker
-from ..fs import filesystem_type, is_local_filesystem, is_network_filesystem
+from ..fs import PROC_MOUNTINFO, filesystem_type, is_local_filesystem, is_network_filesystem
 from ..models import Candidate, Marker, MarkerType, Source
 from .base import (
     NEXT_RUN,
+    SERVER_MARKERS_OFF,
     UNREADABLE_IN_A_ROW,
     Capability,
     CapabilityReport,
@@ -50,8 +51,10 @@ from .base import (
     ItemNotFoundError,
     MarkerPublisher,
     PublishError,
+    PublishResult,
     ReadBackItem,
     Shown,
+    StaleAnswer,
     agreed_across_versions,
     compare_shown,
     wait_cancelled,
@@ -1588,7 +1591,7 @@ class LocalPlexDb(PlexDatabase):
         path_provider: Callable[[], str | None],
         *,
         label: str = "",
-        mountinfo_path: str = "/proc/self/mountinfo",
+        mountinfo_path: str = PROC_MOUNTINFO,
     ) -> None:
         """Create the local database.
 
@@ -1861,7 +1864,7 @@ class LocalPlexDb(PlexDatabase):
             return CapabilityReport(
                 Capability.UNREACHABLE,
                 "Plex doesn't have its database open through this folder right now (Plex is stopped, or this app "
-                "sees a different path to the file). Markers are only written while Plex is running.",
+                "sees a different path to the file). Plex's database is only written while Plex is running.",
                 details,
             )
         return CapabilityReport(Capability.READY, "", details)
@@ -2440,7 +2443,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         sibling_markers: Callable[[str], dict[MarkerType, tuple[Marker, ...]] | None] | None = None,
         item_record: Callable[[str], ItemRecord | None] | None = None,
         settings_provider: Callable[[], ServerMarkersSettings] | None = None,
-        mountinfo_path: str = "/proc/self/mountinfo",
+        mountinfo_path: str = PROC_MOUNTINFO,
         ui_details: bool = True,
         db_timeout_s: float | None = None,
         db: PlexDatabase | None = None,
@@ -2534,7 +2537,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         """
         settings = self._live_settings()
         if not settings.enabled:
-            return CapabilityReport(Capability.DISABLED, "Intro & Credits is off for this server")
+            return CapabilityReport(Capability.DISABLED, SERVER_MARKERS_OFF)
         if not settings.db_write_confirmed_at:
             return CapabilityReport(Capability.NEEDS_CONFIRMATION, "Confirm the Plex database write to turn this on")
         key = self._db.trust_key()
@@ -2711,7 +2714,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         own_previous: list[Marker] | None = None,
         kept_types: frozenset[MarkerType] = frozenset(),
         limits: FileLimits | None = None,
-    ) -> list[Marker]:
+    ) -> PublishResult:
         """Make this item show its desired marker set (``_desired``) in ``taggings`` and every part's ``extra_data``.
 
         What to write is decided here; the database work runs where the file is (``PlexDatabase``).
@@ -2720,31 +2723,26 @@ class PlexMarkerPublisher(MarkerPublisher):
         own rows of those types stay. A desired type replaces whatever rows the item has of that type, except a type
         kept as Plex's own while the server is set to "Keep Plex's" (see ``_kept_types``; never one whose every row of
         Plex's can't be right for the file's ``limits``) — a type the user locked is written even then, and reported in
-        ``last_replaced_own_types``. Rows and keys that already serve the desired times stay, unless only their credits
+        ``PublishResult.replaced_own``. Rows and keys that already serve the desired times stay, unless only their credits
         ``final`` flag is stale (see ``_refresh_final_types``).
 
         Returns:
-            The desired set now on the item, kept types left out (see ``MarkerPublisher.write``).
+            What the write did; ours are the desired set now on the item, kept types left out.
 
         Raises:
             PublishError: Nothing was written (one transaction; see ``MarkerPublisher.write``).
         """
-        self.last_write_changed = False
-        self.last_replaced_own_types = frozenset()
-        self.last_replaced_stale_types = frozenset()
-        self.last_item_files = None
-        self.last_siblings = {}
         keep_plex = self._live_settings().on_plex_redetect == "keep_plex"
         kept_before = frozenset(kept_types)
         # Until the item's rows are read, what was kept stays kept (or is released by the setting).
-        self.last_kept_types = kept_before if keep_plex else frozenset()
+        unread = PublishResult(kept_types=kept_before if keep_plex else frozenset())
         wanted = self.project(markers)
         # previous=None: nothing on the item is provably ours, so nothing is removed.
         prior = self.project(previous) if previous is not None else []
         own_prior = self.project(own_previous or [])
         # A kept type is read again even with nothing to write: it is released once Plex has no rows of it.
-        if not wanted and not prior and not own_prior and not self.last_kept_types:
-            return []
+        if not wanted and not prior and not own_prior and not unread.kept_types:
+            return unread
         rating_key = _rating_key(item_id)
         deadline = self._db_deadline()
         # capability() is cached per job; these checks (lock probe included) guard every write on their own.
@@ -2757,11 +2755,11 @@ class PlexMarkerPublisher(MarkerPublisher):
             raise ItemNotFoundError(
                 f"Plex has no live files for this item ({rating_key}): they're deleted or in Plex's trash"
             )
-        self.last_item_files = _version_files(item.parts)
+        item_files = _version_files(item.parts)
         # With no Plex connection or lock held: the sibling lookups take markers.db's lock.
         desired = self._desired(item.parts, wanted, canonical_path, prior)
-        if not desired and not prior and not own_prior and not self.last_kept_types:
-            return []
+        if not desired and not prior and not own_prior and not unread.kept_types:
+            return replace(unread, item_files=item_files)
         calling = tuple(sorted(p.id for p in item.parts if canonical_path in self._local_candidates(p.file)))
         result = self._db.write_item(
             WriteRequest(
@@ -2787,7 +2785,6 @@ class PlexMarkerPublisher(MarkerPublisher):
                 rating_key,
                 " and ".join(t.value for t in MarkerType if t in result.replaced_stale),
             )
-        self.last_replaced_stale_types = result.replaced_stale
         newly_kept = result.kept_types - kept_before
         if newly_kept:
             # The file's "Sent to" job log line says so.
@@ -2810,11 +2807,15 @@ class PlexMarkerPublisher(MarkerPublisher):
             logger.debug(
                 "Plex {}: item {} now shows {} marker(s) of ours", self._config.name, rating_key, len(result.ours)
             )
-        self.last_write_changed = result.changed
-        self.last_kept_types = result.kept_types
-        self.last_replaced_own_types = result.replaced_own
-        self.last_siblings = {str(s.rating_key): (s.ours, s.kept_types) for s in result.siblings}
-        return result.ours
+        return PublishResult(
+            ours=result.ours,
+            changed=result.changed,
+            kept_types=result.kept_types,
+            replaced_own=result.replaced_own,
+            replaced_stale=result.replaced_stale,
+            item_files=item_files,
+            siblings={str(s.rating_key): (s.ours, s.kept_types) for s in result.siblings},
+        )
 
     def remove_server_markers(
         self, item_id: str, types: Iterable[MarkerType], *, previous: list[Marker] | None = None
@@ -2884,7 +2885,7 @@ class PlexMarkerPublisher(MarkerPublisher):
                 states.append(SiblingState(key, self.project(record.markers), frozenset(record.kept_types)))
         return tuple(states)
 
-    def types_not_made_for_file(self, item_id: str) -> frozenset[MarkerType] | None:
+    def types_not_made_for_file(self, item_id: str) -> frozenset[MarkerType] | StaleAnswer | None:
         """The types whose markers on this item were made for an earlier file at its path.
 
         See ``_types_not_made_for_file`` for the rule.
@@ -2898,21 +2899,40 @@ class PlexMarkerPublisher(MarkerPublisher):
             item_id: Plex rating key.
 
         Returns:
-            Those types; None when the database can't be read here or a node older than this answer can't tell.
+            Those types; None when the database can't be read here; ``StaleAnswer.NEVER_KNOWN`` from a node older than
+            this answer.
         """
+        item = self._glance(item_id, "which of its markers are stale")
+        if item is None:
+            return None
+        # Only a node older than the answer reads the item without it.
+        return StaleAnswer.NEVER_KNOWN if item.stale_types is None else item.stale_types
+
+    def items_sharing_files(self, item_id: str) -> tuple[str, ...]:
+        """The other items holding exactly this item's files (``LocalPlexDb._sibling_items``): one write covers them.
+
+        Args:
+            item_id: Plex rating key.
+
+        Returns:
+            Their rating keys; empty when the database can't be read now or a node older than this answer can't tell
+            (the write itself then reports what is wrong).
+        """
+        item = self._glance(item_id, "which other items hold its files")
+        return tuple(str(key) for key in (item.siblings or ())) if item is not None else ()
+
+    def _glance(self, item_id: str, asking: str) -> ItemRead | None:
+        """One item for a question asked ahead of the work: the same lock proof and read-only connection as a write,
+        waiting at most :data:`STALE_READ_WAIT_S` (or this publisher's shorter ``db_timeout_s``). None when the
+        database can't be read in that time (logged with ``asking``)."""
         try:
             rating_key = _rating_key(item_id)
             deadline = time.monotonic() + min(STALE_READ_WAIT_S, self._db_timeout())
             if not self._local_checks(deadline=deadline, trust_recent=True).ready:
                 return None
-            stale = self._db.read_item(rating_key, deadline=deadline).stale_types
-            # Only a node older than the answer reads the item without it.
-            self.stale_types_unanswerable = stale is None
-            return stale
+            return self._db.read_item(rating_key, deadline=deadline)
         except PublishError as exc:
-            logger.debug(
-                "Plex {}: couldn't tell whether item {}'s markers are stale: {}", self._config.name, item_id, exc
-            )
+            logger.debug("Plex {}: couldn't tell {} for item {}: {}", self._config.name, asking, item_id, exc)
             return None
 
     def shows(
@@ -2929,7 +2949,7 @@ class PlexMarkerPublisher(MarkerPublisher):
             item_id: Plex rating key.
             ours: What this app last left on the item.
             kept_types: Types kept as Plex's own; one without any rows left is MISSING (ours may go back).
-            item_files: The item's version files at the last write (``last_item_files``); a different set now is
+            item_files: The item's version files at the last write (``PublishResult.item_files``); a different set now is
                 VERSIONS_CHANGED, whatever the rows show. None: not compared.
 
         Returns:
@@ -3037,11 +3057,14 @@ class PlexMarkerPublisher(MarkerPublisher):
             if answer.shown is Shown.OURS and answer.siblings
         }
         if siblings and self._item_record is not None:
-            out.update(self._shown_by_siblings(siblings, cancel_check))
+            out.update(self._shown_by_siblings(siblings, self._item_record, cancel_check))
         return out
 
     def _shown_by_siblings(
-        self, siblings: dict[str, tuple[int, ...]], cancel_check: Callable[[], bool] | None
+        self,
+        siblings: dict[str, tuple[int, ...]],
+        item_record: Callable[[str], ItemRecord | None],
+        cancel_check: Callable[[], bool] | None,
     ) -> dict[str, Shown]:
         """For items showing ours: the first item sharing their files that doesn't show its own record.
 
@@ -3055,7 +3078,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         for item_id, keys in siblings.items():
             for key in keys:
                 try:
-                    record = self._item_record(str(key))  # type: ignore[misc]  # checked by the caller
+                    record = item_record(str(key))
                 except Exception as exc:
                     log_swallowed(
                         "DEBUG", "Plex {}: couldn't look item {} up: {!r}", self._config.name, key, exc, exc=exc

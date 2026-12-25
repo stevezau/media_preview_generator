@@ -22,7 +22,7 @@ from loguru import logger
 from ...servers.ownership import apply_path_mappings
 from ..decide import EOF_CLAMP_MS
 from ..models import Marker, MarkerType
-from .base import Capability, ItemNotFoundError, PublishError, Shown, compare_shown
+from .base import Capability, ItemNotFoundError, PublishError, PublishResult, Shown, compare_shown
 from .bridge import MARKERS_FEATURE as MARKERS_FEATURE
 from .bridge import (
     TICKS_PER_MS,
@@ -369,15 +369,15 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
         own_previous: list[Marker] | None = None,
         kept_types: frozenset[MarkerType] = frozenset(),
         limits: FileLimits | None = None,
-    ) -> list[Marker]:
+    ) -> PublishResult:
         """Replace the plugin's markers for the item and confirm Emby's chapters show them.
 
         The item must be this file's own version: Emby lists an item's other versions with it, each as its own item. The
         POST carries this file's size, which the plugin compares with the item's file. "Use ours" sends ``ReplaceOwn``,
         so ours replace Emby's own rows of a type. "Keep Emby's" doesn't: the plugin leaves a type that has Emby's rows
         alone (it still stores ours and shows them once Emby's rows are gone), and that type is reported in
-        ``last_kept_types``. A type the user **locked** is sent with ``ReplaceOwn`` even under "Keep Emby's" and
-        reported in ``last_replaced_own_types``. An empty set deletes the plugin's markers when something of ours may be
+        ``PublishResult.kept_types``. A type the user **locked** is sent with ``ReplaceOwn`` even under "Keep Emby's" and
+        reported in ``PublishResult.replaced_own``. An empty set deletes the plugin's markers when something of ours may be
         there (``previous`` None or not empty, or a kept type). Nothing is sent when ``previous`` already is this set,
         the plugin holds exactly it for this very file, and Emby's chapters already show what a POST would leave there.
 
@@ -385,7 +385,7 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
         ``limits`` is ignored: the plugin decides which of Emby's own rows stay ("Keep Emby's").
 
         Returns:
-            The markers that are ours on the item now: ``project(markers)`` without kept types, or ``[]``.
+            What the write did: ours are ``project(markers)`` without kept types, or none.
 
         Raises:
             ItemNotFoundError: Emby doesn't know the item (yet), or it has several versions and none of them is this
@@ -393,8 +393,6 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
             PublishError: The item is another version than this file, not written, or stored but not shown (then
                 removed again, best effort).
         """
-        self.last_write_changed = False
-        self.last_replaced_own_types = frozenset()
         keep = self._keeps_emby()
         native = self._native_credits(require_answer=True)
         wanted = self.project(markers)
@@ -402,15 +400,13 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
         # type is never kept — not even one kept by an earlier run.
         locked = frozenset(m.type for m in wanted if m.locked)
         kept_before = (frozenset(kept_types) - locked) if keep else frozenset()
-        self.last_kept_types = kept_before
         prior = self.project(previous) if previous is not None else []
         try:
             if not wanted:
-                self.last_kept_types = frozenset()
-                if previous is None or previous or kept_types:
+                deletes = previous is None or bool(previous) or bool(kept_types)
+                if deletes:
                     self._check(self._server.delete_emby_markers(item_id), item_id)
-                    self.last_write_changed = True
-                return []
+                return PublishResult(changed=deletes)
             item = self._server.get_chapters_and_versions(item_id)
             if item is None:
                 raise self._unreadable_item()
@@ -422,8 +418,7 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
             if previous is not None and marker_times(prior) == marker_times(ours_before):
                 kept = self._kept_if_nothing_to_send(item_id, rows, wanted, body, keep)
                 if kept is not None:
-                    self.last_kept_types = kept
-                    return [m for m in wanted if m.type not in kept]
+                    return PublishResult(ours=[m for m in wanted if m.type not in kept], kept_types=kept)
         except requests.RequestException as exc:
             raise self._cant_reach(exc) from exc
         # ReplaceOwn is per POST, not per type, so the whole set carries it only when every type in it is the user's
@@ -431,7 +426,7 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
         replace_all = not keep or locked == {m.type for m in wanted}
         answer = self._post(item_id, body, replace_own=replace_all)
         # Only a POST that put rows of ours on the item, or took earlier ones off, changed what Emby shows.
-        self.last_write_changed = (answer.get("Stored") or 0) > 0 or bool(previous)
+        changed = (answer.get("Stored") or 0) > 0 or bool(previous)
         rows = self._chapters_after_post(item_id)
         stale = _stale_ours(rows, wanted, prior, native=native) if keep else frozenset()
         if stale:
@@ -453,7 +448,7 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
                 replace_own=True,
             )
             self._post(item_id, body, replace_own=False)
-            self.last_write_changed = True
+            changed = True
             rows = self._chapters_after_post(item_id)
         if replaced_own:
             logger.info(
@@ -463,7 +458,6 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
                 item_id,
                 " and ".join(t.value for t in MarkerType if t in replaced_own),
             )
-        self.last_replaced_own_types = replaced_own
         kept = _kept_types(rows, wanted, keep, prior, native=native)
         if kept is None:
             self._remove_unconfirmed(item_id)
@@ -477,11 +471,10 @@ class EmbyMarkerPublisher(BridgeMarkerPublisher):
                 item_id,
                 " and ".join(t.value for t in MarkerType if t in newly_kept),
             )
-        self.last_kept_types = kept
         ours = [m for m in wanted if m.type not in kept]
         # The file's "Sent to" job log line says so.
         logger.debug("Emby {}: item {} now shows {} marker(s) of ours", self._config.name, item_id, len(ours))
-        return ours
+        return PublishResult(ours=ours, changed=changed, kept_types=kept, replaced_own=replaced_own)
 
     def shows(
         self,

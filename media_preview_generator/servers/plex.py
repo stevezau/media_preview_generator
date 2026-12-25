@@ -77,8 +77,6 @@ _LIST_ITEMS_PAGE_SIZE = 1000
 _BUNDLE_PARTS_READ_TTL_S = 300.0
 # Short: /tree answers while the database is busy (a marker write holding it), so nothing waits on it for long.
 _BUNDLE_PARTS_READ_DEADLINE_S = 2.0
-# Read to tell whether Plex's database is on a local disk (tests point it at their own).
-_MOUNTINFO_PATH = "/proc/self/mountinfo"
 
 # A section's ``METADATA_TYPE`` -> the ``type=`` id of the videos it lists. Libraries of any other type hold none.
 _PLEX_VIDEO_TYPE_IDS: dict[str, int] = {"movie": 1, "episode": 4, PHOTO_LIBRARY_KIND: 12}
@@ -2112,9 +2110,7 @@ class PlexServer(MediaServer):
         from ..markers.publishers.plex_db import LocalPlexDb, PublishError, plex_db_path, shm_lock_held_elsewhere
 
         path = plex_db_path(folder)
-        if not os.path.isfile(path) or not is_local_filesystem(
-            filesystem_type(os.path.realpath(path), mountinfo_path=_MOUNTINFO_PATH)
-        ):
+        if not os.path.isfile(path) or not is_local_filesystem(filesystem_type(os.path.realpath(path))):
             return None
         started = time.monotonic()
         try:

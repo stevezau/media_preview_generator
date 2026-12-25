@@ -21,8 +21,7 @@ from requests import RequestException
 from ..config.paths import expand_path_mapping_candidates
 from ..markers.probe import ProbeError, ProbeStalledError, ProbeTimeoutError, ffprobe_path_for, probe_media
 from ..markers.publishers.base import Capability, PublishError
-from ..markers.publishers.plex_chapters import chapter_url
-from ..output.plex_bundle import PlexBundleAdapter
+from ..markers.publishers.plex_chapters import CHAPTER_MANIFEST_NAME, chapter_images_folder, chapter_url
 from ..output.plex_hash import (
     SourceFileChangedError,
     SourceFingerprint,
@@ -244,7 +243,7 @@ class ChapterPlan:
     @property
     def manifest_path(self) -> Path:
         """Return the app-owned completion manifest beside the JPEGs."""
-        return self.folder / "chapter-thumbnails.mpg.json"
+        return self.folder / CHAPTER_MANIFEST_NAME
 
 
 def _failure(exc: Exception, completed: int = 0, total: int = 0) -> ChapterOutcome:
@@ -349,10 +348,7 @@ def prepare_chapters(
             raise last_error or ChapterError("Waiting for Plex to index this source", code="pending_index")
         if plan.target.source_size != fingerprint[2] or bundle_hash not in (None, plan.target.bundle_hash):
             raise ChapterError("Waiting for Plex to analyze the current source", code="pending_index")
-        bif_path = PlexBundleAdapter.bundle_bif_path(
-            server_config.output["plex_config_folder"], plan.target.bundle_hash
-        )
-        plan.folder = bif_path.parent.parent / "Chapters"
+        plan.folder = chapter_images_folder(server_config.output["plex_config_folder"], plan.target.bundle_hash)
         _check_source(plan)
         stamped = None if regenerate or not plan.target.chapters else _unsupported_stamp(plan)
         if stamped:

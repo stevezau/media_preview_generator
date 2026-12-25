@@ -10,12 +10,14 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 from xml.etree import ElementTree
 
 from loguru import logger
 
+from ..markers.fs import PROC_MOUNTINFO
 from ..markers.publishers.base import Capability, CapabilityReport, DatabaseBusyError, PublishError
 from ..markers.publishers.plex_db import (
     BUSY_TIMEOUT_S,
@@ -130,7 +132,7 @@ class LoudnessPlexDb(LocalPlexDb):
         *,
         label: str,
         identity: Callable[[], tuple[object, object]],
-        mountinfo_path: str = "/proc/self/mountinfo",
+        mountinfo_path: str = PROC_MOUNTINFO,
         undo_problem: str = "",
     ) -> None:
         """Create the database.
@@ -195,13 +197,11 @@ class LoudnessPlexDb(LocalPlexDb):
             yield conn
 
     def file_checks(self, *, deadline: float) -> CapabilityReport:
-        """Retain the shared readiness states with loudness-specific wording; MISCONFIGURED while the undo record
-        has nowhere lasting to go."""
+        """The shared file checks; MISCONFIGURED while the undo record has nowhere lasting to go."""
         report = super().file_checks(deadline=deadline)
         if report.ready and self._undo_problem:
             return CapabilityReport(Capability.MISCONFIGURED, self._undo_problem)
-        message = report.message.replace("markers", "loudness metadata").replace("Markers", "Loudness metadata")
-        return CapabilityReport(report.state, message, report.details)
+        return report
 
     def capability(self, *, deadline: float) -> CapabilityReport:
         """The file checks, then the identity and the loudness tables: ready to read and write, or why not."""
@@ -219,20 +219,24 @@ class LoudnessPlexDb(LocalPlexDb):
         return CapabilityReport(Capability.READY, "Plex loudness analysis is ready")
 
 
-def _unconfirmed(why: str) -> PublishError:
+def unconfirmed(what: str, why: str) -> PublishError:
+    """Plex doesn't show ``what`` this app just wrote (``why``): checked again on the next job."""
     return PublishError(
-        f"Couldn't confirm the loudness in Plex: {why}. It is checked again on the next job.",
+        f"Couldn't confirm the {what} in Plex: {why}. It is checked again on the next job.",
         state=Capability.UNREACHABLE,
     )
 
 
-def _ask_for_item(server: Any, item_id: int) -> Element:
-    """The item as Plex's API serves it.
+def ask_for_item(server: Any, item_id: int, what: str) -> Element:
+    """The item as Plex's API serves it, to read back ``what`` this app wrote.
+
+    Only what a call to Plex can really raise counts as no answer, so a mistake in this app reaches the job's error
+    handler.
 
     Raises:
         PublishError: UNREACHABLE when Plex gave no usable answer.
     """
-    return ask_plex(server, f"/library/metadata/{item_id}", _unconfirmed)
+    return ask_plex(server, f"/library/metadata/{item_id}", partial(unconfirmed, what))
 
 
 def _same_number(shown: str | None, written: str | None) -> bool:
@@ -278,10 +282,10 @@ def _verify_streams(server: Any, streams: list[AudioStream]) -> None:
     for stream in streams:
         by_item.setdefault(stream.metadata_item_id, []).append(stream)
     for item_id, expected in by_item.items():
-        metadata = _ask_for_item(server, item_id)
+        metadata = ask_for_item(server, item_id, "loudness")
         for stream in expected:
             if difference := _difference(metadata, stream):
-                raise _unconfirmed(difference)
+                raise unconfirmed("loudness", difference)
 
 
 def configured_plex_folder(cfg: ServerConfig, feature_name: str) -> str:
@@ -626,7 +630,7 @@ def create_audio_db(
         PublishError: MISCONFIGURED when the server or its node settings can't be used.
     """
     from ..markers.publishers.plex_db import PlexMarkerPublisher
-    from ..markers.publishers.plex_remote import NO_NODE_REFUSAL, plex_database
+    from ..markers.publishers.plex_remote import plex_database
     from ..markers.settings import load_server
     from ..servers.base import ServerType
 
@@ -641,12 +645,6 @@ def create_audio_db(
             live_node_id=live_node_id,
         )
         return remote(server, cast("RemotePlexDb", db), server_name=cfg.name or "")
-    plex = (cfg.markers or {}).get("plex") or {}
-    agent = plex.get("agent") if isinstance(plex, dict) else None
-    if isinstance(agent, dict) and agent.get("enabled"):
-        # Switched on in a block that doesn't load (no node chosen): never fall back to a local folder the user
-        # meant not to use.
-        raise PublishError(NO_NODE_REFUSAL.message, state=Capability.MISCONFIGURED)
     return local(cfg, server)
 
 

@@ -61,7 +61,7 @@ from ...library_health.plex_rows import (
 )
 from ...loudness import plex_db as loudness_db
 from ...loudness.guard import LoudnessPlexDb
-from ...markers.fs import filesystem_type, is_network_filesystem, mount_of, mount_root
+from ...markers.fs import PROC_MOUNTINFO, filesystem_type, is_network_filesystem, mount_of, mount_root
 from ...markers.publishers import plex_remote
 from ...markers.publishers.base import NEXT_RUN, Capability, PublishError
 from ...markers.publishers.plex_chapters import (
@@ -177,7 +177,7 @@ def _in_container(root_fs: str | None) -> bool:
     return root_fs in _IMAGE_ROOT_FS or any(os.path.exists(marker) for marker in _CONTAINER_MARKERS)
 
 
-def undo_record_problem(*, mountinfo_path: str = "/proc/self/mountinfo") -> str:
+def undo_record_problem(*, mountinfo_path: str = PROC_MOUNTINFO) -> str:
     """Why the loudness undo record wouldn't survive an update of this node, or "" when it would.
 
     The record is ``<CONFIG_DIR>/loudness-writes.jsonl`` (``loudness.plex_db.write_log_path``). In a container whose
@@ -1068,7 +1068,7 @@ def register_plex_db(
     plex_config_dir: str,
     key: str,
     node_uid: str = "",
-    mountinfo_path: str = "/proc/self/mountinfo",
+    mountinfo_path: str = PROC_MOUNTINFO,
 ) -> None:
     """Add the Plex database role's routes to a node app.
 

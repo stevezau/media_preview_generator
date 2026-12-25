@@ -43,7 +43,7 @@ from .models import (
 )
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
 from .ownership import allowed_matches, owning_servers
-from .publishers.base import Capability, versions_agree
+from .publishers.base import SERVER_MARKERS_OFF, Capability, versions_agree
 from .publishers.emby import credits_note, native_credits_supported
 from .publishers.factory import publisher_for
 from .publishers.plex_db import shown_by_plex
@@ -63,7 +63,6 @@ CAN_SHOW: dict[ServerType, tuple[str, ...]] = {
 # A ready Plex whose Plex Pass check didn't answer: jobs wait (and retry) instead of writing.
 PLEX_PASS_UNCHECKED_WARNING = "Can't reach Plex to confirm Plex Pass, so markers wait until Plex answers"
 VERSIONS_DISAGREE_REASON = "versions don't agree yet"
-SERVER_OFF_REASON = "Intro & Credits is off for this server"
 LIBRARY_OFF_REASON = "This library isn't selected for Intro & Credits on this server"
 # Servers report "credits to the end" differently (Plex leaves out the end of final credits, Emby has no end at all),
 # and a file's runtime can differ slightly between servers, so shown times are compared within a second and an end
@@ -472,7 +471,7 @@ def _owners(canonical_path: str, registry: Any) -> Iterator[tuple[ServerConfig, 
 
 def _off_reason(cfg: ServerConfig, settings: ServerMarkersSettings, matches: list[OwnershipMatch]) -> str:
     if not settings.enabled:
-        return SERVER_OFF_REASON
+        return SERVER_MARKERS_OFF
     # The library rule marker_matches applies, on the matches already found.
     return "" if allowed_matches(cfg, matches) else LIBRARY_OFF_REASON
 

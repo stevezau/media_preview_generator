@@ -463,8 +463,8 @@ class TestFileBlocks:
         plex = ready_publisher()
 
         def keeps_plexs_credits(item_id, markers, **kwargs):
-            plex.last_kept_types, plex.last_write_changed = frozenset({T.CREDITS}), True
-            return [m for m in plex.project(markers) if m.type is not T.CREDITS]
+            ours = [m for m in plex.project(markers) if m.type is not T.CREDITS]
+            return plex.answer(ours, kept_types=frozenset({T.CREDITS}))
 
         plex.write.side_effect = keeps_plexs_credits
         ctx = _job(store, media, _plex(media, keeps_own_credits=True))

@@ -1,4 +1,4 @@
-"""What the voice activity read-back calls "Plex didn't answer"."""
+"""What the voice activity read-back blames on Plex."""
 
 from __future__ import annotations
 
@@ -31,9 +31,8 @@ def _server(**query) -> MagicMock:
         {"side_effect": Unauthorized("token=secret")},
         {"side_effect": OSError("token=secret")},
         {"side_effect": ElementTree.ParseError("token=secret")},
-        {"return_value": None},
     ],
-    ids=["connection", "timeout", "bad-request", "unauthorized", "os", "html-page", "empty-body"],
+    ids=["connection", "timeout", "bad-request", "unauthorized", "os", "html-page"],
 )
 def test_a_plex_that_gives_no_usable_answer_is_unreachable(answer):
     with pytest.raises(PublishError, match="Plex (didn't answer|sent an empty answer)") as caught:
@@ -41,6 +40,16 @@ def test_a_plex_that_gives_no_usable_answer_is_unreachable(answer):
 
     assert caught.value.state is Capability.UNREACHABLE
     assert "secret" not in str(caught.value)
+
+
+def test_an_empty_answer_is_named():
+    with pytest.raises(PublishError) as caught:
+        guard._verify_parts(_server(return_value=None), [PART])
+
+    assert caught.value.state is Capability.UNREACHABLE
+    assert str(caught.value) == (
+        "Couldn't confirm the voice activity in Plex: Plex sent an empty answer. It is checked again on the next job."
+    )
 
 
 @pytest.mark.parametrize("error", [AttributeError, KeyError, TypeError, RuntimeError])

@@ -28,6 +28,7 @@ from media_preview_generator.markers.publishers.base import (
     ItemNotFoundError,
     PublishError,
     Shown,
+    StaleAnswer,
     cancellable_waits,
     stopped_unreadable,
 )
@@ -41,6 +42,7 @@ from media_preview_generator.markers.publishers.plex_db import (
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.nodes.server import winplatform
 from media_preview_generator.servers.base import ServerConfig, ServerType
+from tests.nodes.recording import recording
 
 T = MarkerType
 FIX = Path(__file__).resolve().parents[1] / "fixtures" / "markers"
@@ -209,7 +211,7 @@ def _publisher(
         path_mappings=mappings or [],
     )
     settings = ServerMarkersSettings(enabled, None, confirmed, redetect)
-    return PlexMarkerPublisher(
+    publisher = PlexMarkerPublisher(
         server,
         cfg,
         settings,
@@ -217,6 +219,7 @@ def _publisher(
         settings_provider=settings_provider,
         mountinfo_path=mountinfo_path or _mountinfo(tmp_path, fs, mountinfo_lines),
     )
+    return recording(publisher)
 
 
 def _rows(db, sql, *params):
@@ -895,7 +898,7 @@ class TestCreditsTimes:
         assert _served(db) == [(T.CREDITS, 2_000, end_ms)]
         assert pub.shows("7", [typed]) is Shown.OURS
         assert _write_one(pub, [typed], previous=[typed]) == ours
-        assert (pub.last_write_changed, pub.last_kept_types) == (False, frozenset())
+        assert (pub.result.changed, pub.result.kept_types) == (False, frozenset())
 
     @pytest.mark.parametrize("end_ms", [1_500, 2_000])
     def test_credits_over_before_plex_could_show_them_are_left_out(self, tmp_path, end_ms):
@@ -1468,7 +1471,7 @@ class TestUrlFormParts:
         intro_id = _rows(db, "SELECT id FROM taggings WHERE text='intro'")[0][0]
         pub = _publisher(tmp_path, folder)
         ours = _write_one(pub, [URL_INTRO, URL_CREDITS], previous=[URL_INTRO, URL_CREDITS], duration_ms=URL_DUR)
-        assert ours == [URL_INTRO, URL_CREDITS] and pub.last_write_changed is True
+        assert ours == [URL_INTRO, URL_CREDITS] and pub.result.changed is True
         assert _rows(db, "SELECT extra_data FROM media_parts") == [(URL_FORM_PART_NOT_FINAL,)]
         assert _rows(db, "SELECT text, time_offset, end_time_offset, extra_data FROM taggings ORDER BY [index]") == [
             ("credits", 1_324_000, 1_417_000, CREDITS_ROW_EXTRA),
@@ -1483,7 +1486,7 @@ class TestUrlFormParts:
         item_row = _write_one(pub, [URL_INTRO, URL_CREDITS], previous=[URL_INTRO, URL_CREDITS], duration_ms=URL_DUR)
         sql_log.clear()
         assert _write_one(pub, [URL_INTRO, URL_CREDITS], previous=item_row, duration_ms=URL_DUR) == item_row
-        assert _writes(sql_log) == [] and pub.last_write_changed is False
+        assert _writes(sql_log) == [] and pub.result.changed is False
         assert pub.shows("7", item_row) is Shown.OURS
 
     def test_keep_plex_s_keeps_the_credits_plex_flagged_final(self, tmp_path, sql_log):
@@ -1493,7 +1496,7 @@ class TestUrlFormParts:
         before = _rows(db, "SELECT * FROM taggings"), _rows(db, "SELECT extra_data FROM media_parts")
         pub = _publisher(tmp_path, folder, redetect="keep_plex")
         ours = _write_one(pub, [URL_INTRO, URL_CREDITS], previous=[URL_INTRO, URL_CREDITS], duration_ms=URL_DUR)
-        assert ours == [URL_INTRO] and pub.last_kept_types == frozenset({T.CREDITS})
+        assert ours == [URL_INTRO] and pub.result.kept_types == frozenset({T.CREDITS})
         assert (_rows(db, "SELECT * FROM taggings"), _rows(db, "SELECT extra_data FROM media_parts")) == before
         assert _rows(db, "SELECT extra_data FROM media_parts") == [(URL_FORM_PART,)]
         assert _writes(sql_log) == []
@@ -1568,12 +1571,12 @@ class TestKeepPlexs:
         ours = _write_one(pub, [INTRO, CREDITS_FINAL], previous=[INTRO, CREDITS_FINAL])
 
         if redetect == "keep_plex":
-            assert (ours, pub.last_kept_types, pub.last_write_changed) == ([CREDITS_FINAL], {T.INTRO}, False)
+            assert (ours, pub.result.kept_types, pub.result.changed) == ([CREDITS_FINAL], {T.INTRO}, False)
             assert _served(db) == [self.NATIVE_INTRO, (T.CREDITS, 1_299_000, DUR)]
             assert not [sql for sql in sql_log if sql.startswith("BEGIN")]  # not even the write lock
             assert json.loads(_rows(db, "SELECT extra_data FROM media_parts")[0][0])["pv:intros"] == NATIVE_INTROS
         else:
-            assert (ours, pub.last_kept_types, pub.last_write_changed) == ([INTRO, CREDITS_FINAL], frozenset(), True)
+            assert (ours, pub.result.kept_types, pub.result.changed) == ([INTRO, CREDITS_FINAL], frozenset(), True)
             assert _served(db) == [(T.INTRO, 11_000, 37_000), (T.CREDITS, 1_299_000, DUR)]
 
     @pytest.mark.parametrize("redetect", ["keep_plex", "restore"])
@@ -1596,7 +1599,7 @@ class TestKeepPlexs:
 
         kept = redetect == "keep_plex"
         assert ours == ([CREDITS_FINAL] if kept else [INTRO, CREDITS_FINAL])
-        assert pub.last_kept_types == ({T.INTRO} if kept else frozenset())
+        assert pub.result.kept_types == ({T.INTRO} if kept else frozenset())
         assert _served(db)[0] == (self.NATIVE_INTRO if kept else (T.INTRO, 11_000, 37_000))
 
     def test_kept_ends_once_plex_has_no_rows_of_the_type(self, tmp_path):
@@ -1606,7 +1609,7 @@ class TestKeepPlexs:
         ours = pub.write(
             "7", [INTRO], previous=[], duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv", kept_types={T.INTRO}
         )
-        assert (ours, pub.last_kept_types) == ([INTRO], frozenset())
+        assert (ours, pub.result.kept_types) == ([INTRO], frozenset())
         assert _served(db) == [(T.INTRO, 11_000, 37_000)]
 
     @pytest.mark.parametrize(
@@ -1636,7 +1639,7 @@ class TestKeepPlexs:
         db = _make_db(folder)
         _insert_taggings(db, (7, 563, 0, "intro", *native, INTRO_ROW_EXTRA))
         pub = _publisher(tmp_path, folder, redetect=redetect)
-        assert (_write_one(pub, [INTRO], own_previous=own_previous), pub.last_kept_types) == (ours, kept)
+        assert (_write_one(pub, [INTRO], own_previous=own_previous), pub.result.kept_types) == (ours, kept)
         assert _served(db) == [(T.INTRO, *served_intro)]
 
     def test_plexs_rows_of_a_type_we_dont_show_are_left_alone_and_not_recorded_as_kept(self, tmp_path):
@@ -1644,7 +1647,7 @@ class TestKeepPlexs:
         db = _make_db(folder)
         _insert_taggings(db, (7, 563, 0, "credits", 1_182_721, 1_212_721, CREDITS_ROW_EXTRA))
         pub = _publisher(tmp_path, folder, redetect="keep_plex")
-        assert (_write_one(pub, [INTRO]), pub.last_kept_types) == ([INTRO], frozenset())
+        assert (_write_one(pub, [INTRO]), pub.result.kept_types) == ([INTRO], frozenset())
         assert _served(db) == [(T.INTRO, 11_000, 37_000), (T.CREDITS, 1_184_721, 1_210_721)]
 
     @pytest.mark.parametrize(
@@ -1666,7 +1669,7 @@ class TestKeepPlexs:
             ours = _write_one(pub, markers, previous=previous)
             taggings = _rows(db, "SELECT [index], text, time_offset, end_time_offset, extra_data FROM taggings")
             parts = _rows(db, "SELECT id, file, extra_data FROM media_parts ORDER BY id")
-            return (ours, pub.last_write_changed, sorted(taggings), parts), pub.last_kept_types
+            return (ours, pub.result.changed, sorted(taggings), parts), pub.result.kept_types
 
         decided, kept_when_decided = item_after("decided", [*others, CREDITS_NONFINAL])
         undecided, kept_when_undecided = item_after("undecided", others)
@@ -1685,7 +1688,7 @@ class TestKeepPlexs:
         _write_one(pub, [INTRO])
         newer = Marker(T.INTRO, 12_000, 40_000, ("a",))
         _write_one(pub, [newer], previous=[INTRO])
-        assert (_write_one(pub, [newer], previous=[INTRO]), pub.last_kept_types) == ([newer], frozenset())
+        assert (_write_one(pub, [newer], previous=[INTRO]), pub.result.kept_types) == ([newer], frozenset())
         assert _served(db) == [(T.INTRO, 12_000, 40_000)]
 
     @pytest.mark.parametrize(
@@ -1703,7 +1706,7 @@ class TestKeepPlexs:
         ours = pub.write(
             "7", [], previous=[], duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv", kept_types={T.INTRO}
         )
-        assert (ours, pub.last_kept_types, pub.last_write_changed) == ([], kept, False)
+        assert (ours, pub.result.kept_types, pub.result.changed) == ([], kept, False)
 
     # Plex's credits start and end after the 2498304 ms file does, so they can never fire.
     # Ours, from the credit text, start at 2464 s.
@@ -1787,7 +1790,7 @@ class TestKeepPlexs:
             limits=self.BONES_LIMITS,
         )
 
-        assert (written, pub.last_kept_types) == (ours, kept)
+        assert (written, pub.result.kept_types) == (ours, kept)
         assert _served(db) == served
 
     def test_a_locked_type_replaces_an_impossible_plex_row_without_calling_it_plexs_own(self, tmp_path):
@@ -1808,7 +1811,7 @@ class TestKeepPlexs:
             limits=self.BONES_LIMITS,
         )
 
-        assert (written, pub.last_kept_types, pub.last_replaced_own_types) == ([locked], frozenset(), frozenset())
+        assert (written, pub.result.kept_types, pub.result.replaced_own) == ([locked], frozenset(), frozenset())
         assert _served(db) == [(T.CREDITS, 2_464_000, self.BONES_DUR)]
 
     def test_read_back_reports_a_kept_type_plex_no_longer_shows(self, tmp_path):
@@ -1918,17 +1921,16 @@ class TestNotMadeForThisFile:
         assert pub.types_not_made_for_file("not-a-rating-key") is None
 
     @pytest.mark.parametrize(
-        ("stale", "unanswerable"),
-        [(frozenset({T.INTRO}), False), (None, True)],
+        ("stale", "answer"),
+        [(frozenset({T.INTRO}), frozenset({T.INTRO})), (None, StaleAnswer.NEVER_KNOWN)],
         ids=["read-answers", "agent-older-than-the-answer"],
     )
-    def test_the_publisher_says_when_its_setup_can_never_tell(self, tmp_path, monkeypatch, stale, unanswerable):
+    def test_the_publisher_says_when_its_setup_can_never_tell(self, tmp_path, monkeypatch, stale, answer):
         # An agent older than ``stale_types`` reads the item without it: the pipeline stops asking it for the job.
         folder, _db = self._item(tmp_path, self.BONES_INTRO)
         pub = _publisher(tmp_path, folder, redetect="keep_plex")
         monkeypatch.setattr(pub._db, "read_item", lambda key, *, deadline: plex_db.ItemRead(True, [], stale))
-        assert pub.types_not_made_for_file("7") == stale
-        assert pub.stale_types_unanswerable is unanswerable
+        assert pub.types_not_made_for_file("7") == answer
 
     def test_a_busy_database_isnt_a_setup_that_can_never_tell(self, tmp_path, monkeypatch):
         monkeypatch.setattr(plex_db, "STALE_READ_WAIT_S", 0.3)
@@ -1937,10 +1939,9 @@ class TestNotMadeForThisFile:
         lock = plex_db._db_lock(str(db))
         lock.acquire()
         try:
-            assert pub.types_not_made_for_file("7") is None
+            assert pub.types_not_made_for_file("7") is None  # not StaleAnswer.NEVER_KNOWN
         finally:
             lock.release()
-        assert pub.stale_types_unanswerable is False
 
     def test_the_publishers_read_gives_up_quickly_on_a_busy_database(self, tmp_path, monkeypatch):
         # Asked before detection, for every Plex-kept file: a busy database means "can't tell", never a 120 s wait.
@@ -2051,28 +2052,28 @@ class TestNotMadeForThisFile:
     def test_stale_plex_intro_gives_way_to_ours_and_says_so(self, tmp_path, kept_before):
         folder, db = self._item(tmp_path, self.BONES_INTRO)
         pub, written = self._write(tmp_path, folder, [self.OUR_INTRO], kept_types=kept_before)
-        assert (written, pub.last_kept_types) == ([self.OUR_INTRO], frozenset())
-        assert pub.last_replaced_stale_types == frozenset({T.INTRO})
+        assert (written, pub.result.kept_types) == ([self.OUR_INTRO], frozenset())
+        assert pub.result.replaced_stale == frozenset({T.INTRO})
         assert _served(db) == [(T.INTRO, 60_000, 95_000)]
 
     def test_stale_plex_intro_stays_without_an_answer_of_ours(self, tmp_path):
         folder, db = self._item(tmp_path, self.BONES_INTRO)
         pub, written = self._write(tmp_path, folder, [], kept_types=frozenset({T.INTRO}))
-        assert (written, pub.last_kept_types) == ([], frozenset({T.INTRO}))
+        assert (written, pub.result.kept_types) == ([], frozenset({T.INTRO}))
         assert _served(db) == [(T.INTRO, 322_622, 354_901)]
 
     def test_fresh_plex_intro_with_its_record_is_kept(self, tmp_path):
         folder, db = self._item(tmp_path, self.BONES_INTRO, record=self.INTRO_RECORD)
         pub, written = self._write(tmp_path, folder, [self.OUR_INTRO])
-        assert (written, pub.last_kept_types) == ([], frozenset({T.INTRO}))
-        assert pub.last_replaced_stale_types == frozenset()
+        assert (written, pub.result.kept_types) == ([], frozenset({T.INTRO}))
+        assert pub.result.replaced_stale == frozenset()
         assert _served(db) == [(T.INTRO, 322_622, 354_901)]
 
     def test_stale_and_impossible_credits_are_never_kept(self, tmp_path):
         folder, db = self._item(tmp_path, self.BONES_CREDITS)
         ours = Marker(T.CREDITS, 2_464_000, self.BONES_DUR, ("credits_text",))
         pub, written = self._write(tmp_path, folder, [ours], kept_types=frozenset({T.CREDITS}))
-        assert (written, pub.last_kept_types) == ([ours], frozenset())
+        assert (written, pub.result.kept_types) == ([ours], frozenset())
 
 
 class TestOptimizedVersions:
@@ -2111,7 +2112,7 @@ class TestOptimizedVersions:
 
 
 class TestVersionFiles:
-    """The item's versions a write records (``last_item_files``) and the read-back compares with Plex's parts now."""
+    """The item's versions a write records (``PublishResult.item_files``) and the read-back compares with Plex's parts now."""
 
     A = "/data/tv/S01E01 - 1080p.mkv"
     B = "/data/tv/S01E01 - 2160p.mkv"
@@ -2136,7 +2137,7 @@ class TestVersionFiles:
         db = _make_db(folder, parts=((self.B, None), (self.A, None)))  # Plex numbered the 2160p part first
         pub = _publisher(tmp_path, folder, sibling_markers=lambda _path: {T.INTRO: INTRO})
         assert _write_one(pub, [INTRO], path=self.A) == [INTRO]
-        assert pub.last_item_files == (self.A, self.B)  # sorted, as markers.db stores them
+        assert pub.result.item_files == (self.A, self.B)  # sorted, as markers.db stores them
         if change == "version-added":
             self._add_part(db, 3, "/data/tv/S01E01 - 720p.mkv")
         elif change == "version-deleted":
@@ -2152,7 +2153,7 @@ class TestVersionFiles:
         _exec(db, "UPDATE media_items SET proxy_type=42 WHERE id=2")
         pub = _publisher(tmp_path, folder)
         assert _write_one(pub, [INTRO], path=self.A) == [INTRO]
-        assert pub.last_item_files == (self.A,)
+        assert pub.result.item_files == (self.A,)
         assert pub.shows("7", [INTRO], item_files=(self.A,)) is Shown.OURS
 
     def test_different_versions_are_reported_whatever_the_rows_show(self, tmp_path):
@@ -2180,11 +2181,7 @@ class TestVersionFiles:
         pub = _publisher(tmp_path, folder)
         _write_one(pub, [INTRO], path=self.A)
         assert _write_one(pub, [], previous=None, path=self.A) == []  # nothing to show or remove: Plex isn't read
-        assert pub.last_item_files is None
-        _write_one(pub, [INTRO], path=self.A)
-        with pytest.raises(ItemNotFoundError):
-            _write_one(pub, [INTRO], path=self.A, item_id="8")
-        assert pub.last_item_files is None
+        assert pub.result.item_files is None
 
 
 class TestSqliteErrors:
@@ -3228,7 +3225,7 @@ class TestServedTimesDecideWhatIsAlreadyThere:
             {"startTimeOffset": 1_293_324, "endTimeOffset": DUR - 1_000, "final": True}
         ]
         assert _served(Path(plex_db_path(str(folder)))) == [(T.CREDITS, 1_295_324, DUR - 1_000)]
-        assert "COMMIT" in sql_log and pub.last_write_changed is True
+        assert "COMMIT" in sql_log and pub.result.changed is True
 
     @pytest.mark.parametrize(
         ("final", "duration_ms"),
@@ -3245,7 +3242,7 @@ class TestServedTimesDecideWhatIsAlreadyThere:
             self.CREDITS
         ]
         assert (_rows(db, "SELECT * FROM taggings"), _rows(db, "SELECT extra_data FROM media_parts")) == before
-        assert _writes(sql_log) == [] and pub.last_write_changed is False
+        assert _writes(sql_log) == [] and pub.result.changed is False
 
     @pytest.mark.parametrize(
         ("previous", "kept_types"),
@@ -3268,9 +3265,9 @@ class TestServedTimesDecideWhatIsAlreadyThere:
         before = _rows(db, "SELECT * FROM taggings"), _rows(db, "SELECT extra_data FROM media_parts")
         pub = _publisher(tmp_path, folder, redetect="keep_plex")
         item_row = _write_one(pub, [self.CREDITS], previous=(), path=self.A)
-        assert item_row == [self.CREDITS] and pub.last_write_changed is False
+        assert item_row == [self.CREDITS] and pub.result.changed is False
         assert _write_one(pub, [self.CREDITS], previous=item_row, path=self.A) == [self.CREDITS]
-        assert pub.last_write_changed is False
+        assert pub.result.changed is False
         assert (_rows(db, "SELECT * FROM taggings"), _rows(db, "SELECT extra_data FROM media_parts")) == before
         assert _writes(sql_log) == []
 
@@ -3388,7 +3385,7 @@ class TestReadBackMany:
         pub = _publisher(tmp_path, folder, mappings=mappings)
         assert pub.live_files("7") == ()  # nothing read yet
         assert _write_one(pub, [INTRO, CREDITS_FINAL], path="/disk1/tv/S01E01 - 1080p.mkv") == [INTRO, CREDITS_FINAL]
-        files, ours, kept = pub.last_item_files, [INTRO, CREDITS_FINAL], frozenset()
+        files, ours, kept = pub.result.item_files, [INTRO, CREDITS_FINAL], frozenset()
         if read == "versions-changed":
             files = ("/plexmedia/tv/S01E01 - 720p.mkv",)
         elif read == "kept-type-rows-deleted":
@@ -3757,7 +3754,7 @@ def _multi_episode_db(folder, episodes=(8,)):
 
 
 class _Records:
-    """markers.db's item records as a job keeps them: the written item's, and each sibling's from ``last_siblings``."""
+    """markers.db's item records as a job keeps them: the written item's, and each sibling's from ``PublishResult.siblings``."""
 
     def __init__(self) -> None:
         self.rows: dict[str, plex_db.ItemRecord] = {}
@@ -3776,9 +3773,9 @@ class _Records:
             canonical_path=SHARED_FILE,
             kept_types=kept,
         )
-        self.rows["7"] = plex_db.ItemRecord(list(ours), pub.last_kept_types, pub.last_item_files)
-        for other, (other_ours, other_kept) in pub.last_siblings.items():
-            self.rows[other] = plex_db.ItemRecord(list(other_ours), other_kept, pub.last_item_files)
+        self.rows["7"] = plex_db.ItemRecord(list(ours), pub.result.kept_types, pub.result.item_files)
+        for other, (other_ours, other_kept) in pub.result.siblings.items():
+            self.rows[other] = plex_db.ItemRecord(list(other_ours), other_kept, pub.result.item_files)
         return ours
 
     def shown(self, pub):
@@ -3796,6 +3793,17 @@ class TestMultiEpisodeFile:
     """One file, several episodes: Plex gives each episode its own item and its own copy of the file's part, and
     serves each item only its own marker rows, so each one is written the file's markers and keeps its own record."""
 
+    def test_the_publisher_names_the_other_episodes_a_write_covers(self, tmp_path, monkeypatch):
+        folder = tmp_path / "Plex Media Server"
+        _multi_episode_db(folder)
+        pub = _publisher(tmp_path, folder)
+        assert pub.items_sharing_files("7") == ("8",)
+        assert pub.items_sharing_files("8") == ("7",)
+        assert pub.items_sharing_files("not-a-rating-key") == ()
+        monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: False)  # Plex is stopped
+        plex_db._ready_file_checks.clear()  # as after the trusted minute
+        assert _publisher(tmp_path, folder).items_sharing_files("7") == ()
+
     def test_every_episode_holding_the_file_is_written_in_the_one_transaction(self, tmp_path, sql_log):
         folder = tmp_path / "Plex Media Server"
         db, parts = _multi_episode_db(folder, episodes=(8, 9))
@@ -3804,8 +3812,8 @@ class TestMultiEpisodeFile:
 
         ours = records.write(pub, [INTRO, CREDITS_FINAL])
 
-        assert (ours, pub.last_write_changed) == ([INTRO, CREDITS_FINAL], True)
-        assert pub.last_siblings == {
+        assert (ours, pub.result.changed) == ([INTRO, CREDITS_FINAL], True)
+        assert pub.result.siblings == {
             "8": ([INTRO, CREDITS_FINAL], frozenset()),
             "9": ([INTRO, CREDITS_FINAL], frozenset()),
         }
@@ -3836,7 +3844,7 @@ class TestMultiEpisodeFile:
 
         _write_one(pub, [INTRO], path=SHARED_FILE)
 
-        assert pub.last_siblings == {"8": ([INTRO], frozenset())}
+        assert pub.result.siblings == {"8": ([INTRO], frozenset())}
         assert _served(db, 8) == [(T.INTRO, 11_000, 37_000)]
         assert [_served(db, key) for key in (10, 11, 12, 13, 14)] == [[], [], [], [], []]
 
@@ -3851,7 +3859,7 @@ class TestMultiEpisodeFile:
 
         inserts = [sql for sql in _writes(sql_log) if sql.startswith("INSERT INTO taggings")]
         assert len(inserts) == 1 and "VALUES (7,563," in inserts[0]
-        assert pub.last_siblings == {}
+        assert pub.result.siblings == {}
         assert _served(db, 8) == []
 
     @pytest.mark.parametrize("record", ["none", "kept"], ids=["never-recorded", "recorded"])
@@ -3873,7 +3881,7 @@ class TestMultiEpisodeFile:
 
         sql_log.clear()
         assert records.write(pub, [INTRO, CREDITS_FINAL], previous=ours) == ours
-        assert pub.last_write_changed is True
+        assert pub.result.changed is True
         assert _served(db, 8) == _served(db, 7) == [(T.INTRO, 11_000, 37_000), (T.CREDITS, 1_299_000, DUR)]
         written = _writes(sql_log)
         assert written and not [sql for sql in written if "metadata_item_id=7" in sql or "VALUES (7," in sql]
@@ -3883,7 +3891,7 @@ class TestMultiEpisodeFile:
 
         sql_log.clear()
         records.write(pub, [INTRO, CREDITS_FINAL], previous=ours)
-        assert pub.last_write_changed is False
+        assert pub.result.changed is False
         assert not [sql for sql in sql_log if sql.startswith("BEGIN")]  # not even the write lock
 
     def test_an_intro_kept_as_plexs_on_one_episode_is_copied_to_a_sibling_without_one(self, tmp_path):
@@ -3897,12 +3905,12 @@ class TestMultiEpisodeFile:
 
         assert (T.INTRO, 990, 29_306) in _served(db, 8)
         assert (T.INTRO, 990, 29_306) in _served(db, 7)
-        assert pub.last_kept_types == {T.INTRO}
-        assert pub.last_siblings["8"][1] == frozenset()
+        assert pub.result.kept_types == {T.INTRO}
+        assert pub.result.siblings["8"][1] == frozenset()
 
         # Later runs change nothing, and the copy goes once the first episode's Plex intro is gone.
         records.write(pub, [CREDITS_FINAL], previous=[CREDITS_FINAL])
-        assert pub.last_write_changed is False
+        assert pub.result.changed is False
         _exec(db, "DELETE FROM taggings WHERE metadata_item_id=7 AND text='intro'")
         records.write(pub, [CREDITS_FINAL], previous=[CREDITS_FINAL])
         assert T.INTRO not in [row[0] for row in _served(db, 8)]
@@ -3921,7 +3929,7 @@ class TestMultiEpisodeFile:
         assert _served(db, 7) == [NATIVE_INTRO_ROW, (T.CREDITS, 1_299_000, DUR)]
         assert records.shown(pub) is Shown.OURS
         records.write(pub, [CREDITS_FINAL], previous=ours)
-        assert pub.last_write_changed is False
+        assert pub.result.changed is False
 
     def test_writes_from_either_episode_leave_the_copied_intro_alone(self, tmp_path):
         folder = tmp_path / "Plex Media Server"
@@ -3942,15 +3950,15 @@ class TestMultiEpisodeFile:
                 canonical_path=SHARED_FILE,
                 kept_types=record.kept_types,
             )
-            records.rows["8"] = plex_db.ItemRecord(list(ours), pub.last_kept_types, pub.last_item_files)
-            for other, (other_ours, other_kept) in pub.last_siblings.items():
-                records.rows[other] = plex_db.ItemRecord(list(other_ours), other_kept, pub.last_item_files)
+            records.rows["8"] = plex_db.ItemRecord(list(ours), pub.result.kept_types, pub.result.item_files)
+            for other, (other_ours, other_kept) in pub.result.siblings.items():
+                records.rows[other] = plex_db.ItemRecord(list(other_ours), other_kept, pub.result.item_files)
 
         for _ in range(2):
             write_second_episode()
-            assert pub.last_write_changed is False
+            assert pub.result.changed is False
             records.write(pub, [CREDITS_FINAL], previous=[CREDITS_FINAL])
-            assert pub.last_write_changed is False
+            assert pub.result.changed is False
             assert [_served(db, 7), _served(db, 8)] == shown
 
         _exec(db, "DELETE FROM taggings WHERE metadata_item_id=7 AND text='intro'")
@@ -3980,7 +3988,7 @@ class TestMultiEpisodeFile:
         pub = _publisher(tmp_path, folder)
         ours = _write_one(pub, [INTRO], path=SHARED_FILE)
         _exec(db, "DELETE FROM taggings WHERE metadata_item_id=8")
-        assert pub.shows_many([("7", ours, frozenset(), pub.last_item_files)]) == {"7": Shown.OURS}
+        assert pub.shows_many([("7", ours, frozenset(), pub.result.item_files)]) == {"7": Shown.OURS}
 
     def test_an_update_moves_every_episode(self, tmp_path):
         folder = tmp_path / "Plex Media Server"
@@ -4013,7 +4021,7 @@ class TestMultiEpisodeFile:
 
         assert _served(db, 7) == []
         assert _served(db, 8) == [(T.CREDITS, 1_156_521, 1_186_521)]
-        assert pub.last_siblings == {"8": ([], frozenset())}
+        assert pub.result.siblings == {"8": ([], frozenset())}
         for key in (7, 8):
             assert _part_markers(db, parts[key], "pv:intros") is None
 
@@ -4047,8 +4055,8 @@ class TestMultiEpisodeFile:
         ours = records.write(pub, [INTRO, CREDITS_FINAL])
 
         kept = redetect == "keep_plex"
-        assert (ours, pub.last_kept_types) == ([INTRO, CREDITS_FINAL], frozenset())  # the item's own answer
-        assert pub.last_siblings == {
+        assert (ours, pub.result.kept_types) == ([INTRO, CREDITS_FINAL], frozenset())  # the item's own answer
+        assert pub.result.siblings == {
             "8": ([CREDITS_FINAL], frozenset({T.INTRO})) if kept else ([INTRO, CREDITS_FINAL], frozenset())
         }
         assert _served(db, 7) == [(T.INTRO, 11_000, 37_000), (T.CREDITS, 1_299_000, DUR)]
@@ -4059,7 +4067,7 @@ class TestMultiEpisodeFile:
         assert records.shown(pub) is Shown.OURS
         assert pub.sibling_kept_types("7") == ({T.INTRO} if kept else frozenset())  # for the job to release it
         records.write(pub, [INTRO, CREDITS_FINAL], previous=ours)
-        assert pub.last_write_changed is False
+        assert pub.result.changed is False
 
     def test_a_type_kept_on_an_episode_only_goes_back_to_ours_once_the_server_is_set_to_use_ours(self, tmp_path):
         folder = tmp_path / "Plex Media Server"
@@ -4073,8 +4081,8 @@ class TestMultiEpisodeFile:
 
         records.write(pub, [INTRO], previous=ours)
 
-        assert pub.last_write_changed is True
-        assert pub.last_siblings == {"8": ([INTRO], frozenset())}
+        assert pub.result.changed is True
+        assert pub.result.siblings == {"8": ([INTRO], frozenset())}
         assert _served(db, 8) == _served(db, 7) == [(T.INTRO, 11_000, 37_000)]
         assert records.shown(pub) is Shown.OURS
         assert pub.sibling_kept_types("7") == frozenset()
@@ -4114,7 +4122,7 @@ class TestMultiEpisodeFile:
         ours = records.write(pub, [INTRO])
         _exec(db, "UPDATE taggings SET time_offset=990, end_time_offset=29306 WHERE metadata_item_id=7")
         ours = records.write(pub, [INTRO], previous=ours)
-        assert (pub.last_kept_types, pub.last_siblings) == ({T.INTRO}, {"8": ([INTRO], frozenset())})
+        assert (pub.result.kept_types, pub.result.siblings) == ({T.INTRO}, {"8": ([INTRO], frozenset())})
 
         records.write(pub, [OTHER_INTRO], previous=ours)
 
@@ -4131,8 +4139,8 @@ class TestMultiEpisodeFile:
 
         ours = records.write(pub, [INTRO, CREDITS_FINAL], previous=None)
 
-        assert (ours, pub.last_kept_types) == ([CREDITS_FINAL], {T.INTRO})
-        assert pub.last_siblings == {"8": ([INTRO, CREDITS_FINAL], frozenset())}
+        assert (ours, pub.result.kept_types) == ([CREDITS_FINAL], {T.INTRO})
+        assert pub.result.siblings == {"8": ([INTRO, CREDITS_FINAL], frozenset())}
         assert _served(db, 7) == [NATIVE_INTRO_ROW, (T.CREDITS, 1_299_000, DUR)]
         assert _served(db, 8) == [(T.INTRO, 11_000, 37_000), (T.CREDITS, 1_299_000, DUR)]  # no Plex intro to keep
         assert records.shown(pub) is Shown.OURS
@@ -4153,7 +4161,7 @@ class TestMultiEpisodeFile:
 
         assert records.shown(pub) is Shown.OURS
         records.write(pub, [CREDITS_FINAL], previous=ours)
-        assert pub.last_write_changed is False
+        assert pub.result.changed is False
         assert _served(db, 8) == [NATIVE_INTRO_ROW, (T.CREDITS, 1_299_000, DUR)]
 
 

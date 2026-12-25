@@ -19,6 +19,7 @@ from media_preview_generator.markers.publishers.jellyfin import (
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.jellyfin import JellyfinServer
+from tests.nodes.recording import recording
 
 T = MarkerType
 CFG = ServerConfig(id="jf-1", type=ServerType.JELLYFIN, name="JF", enabled=True, url="http://j", auth={})
@@ -40,7 +41,7 @@ def _server():
 
 
 def _pub(server, enabled=True):
-    return JellyfinMarkerPublisher(server, CFG, ServerMarkersSettings(enabled, None, None, "restore"))
+    return recording(JellyfinMarkerPublisher(server, CFG, ServerMarkersSettings(enabled, None, None, "restore")))
 
 
 def _resp(status, body=None, *, json_error=False):
@@ -246,7 +247,7 @@ def test_same_markers_are_sent_again_unless_the_plugin_holds_this_files_size(tmp
 
     ours = pub.write("abc", [INTRO_MARKER], previous=[INTRO_MARKER], duration_ms=1_321_472, canonical_path=path)
 
-    assert (ours, pub.last_write_changed) == ([INTRO_MARKER], posts)
+    assert (ours, pub.result.changed) == ([INTRO_MARKER], posts)
     server.get_bridge_marker_state.assert_called_once_with("abc")
     if posts:
         server.put_bridge_markers.assert_called_once_with("abc", [INTRO], file_size=4321)
@@ -286,7 +287,7 @@ def test_write_accepts_other_providers_segments_next_to_ours(locked):
     assert ours == [marker]
     server.put_bridge_markers.assert_called_once_with("abc", [INTRO], file_size=None)
     server.get_media_segments.assert_called_once_with("abc")
-    assert (publisher.last_kept_types, publisher.last_replaced_own_types) == (frozenset(), frozenset())
+    assert (publisher.result.kept_types, publisher.result.replaced_own) == (frozenset(), frozenset())
 
 
 def test_write_replaces_even_when_previous_had_other_types(tmp_path):
@@ -422,16 +423,16 @@ def test_write_empty_without_previous_does_nothing():
     [
         pytest.param(_resp(404, {"error": "item not found"}), ItemNotFoundError, None, "abc", id="404-item"),
         pytest.param(
-            _resp(404, None, json_error=True), PublishError, Capability.NEEDS_PLUGIN, "update", id="404-route"
+            _resp(404, None, json_error=True), PublishError, Capability.PLUGIN_OUTDATED, "update", id="404-route"
         ),
         pytest.param(
-            _resp(404, {"title": "Not Found"}), PublishError, Capability.NEEDS_PLUGIN, "update", id="404-other"
+            _resp(404, {"title": "Not Found"}), PublishError, Capability.PLUGIN_OUTDATED, "update", id="404-other"
         ),
         # Only the plugin's exact "item not found" means "retry once Jellyfin knows the item".
         pytest.param(
             _resp(404, {"error": "no such thing"}),
             PublishError,
-            Capability.NEEDS_PLUGIN,
+            Capability.PLUGIN_OUTDATED,
             "update",
             id="404-other-error",
         ),
@@ -443,9 +444,19 @@ def test_write_empty_without_previous_does_nothing():
         pytest.param(_resp(502, None, json_error=True), PublishError, Capability.UNREACHABLE, "unavailable", id="502"),
         pytest.param(_resp(503, None, json_error=True), PublishError, Capability.UNREACHABLE, "unavailable", id="503"),
         pytest.param(_resp(504, None, json_error=True), PublishError, Capability.UNREACHABLE, "unavailable", id="504"),
-        pytest.param(_resp(403, None, json_error=True), PublishError, None, "administrator rights", id="403"),
         pytest.param(
-            _resp(401, None, json_error=True), PublishError, None, "rejected this server's credentials", id="401"
+            _resp(403, None, json_error=True),
+            PublishError,
+            Capability.MISCONFIGURED,
+            "administrator rights",
+            id="403",
+        ),
+        pytest.param(
+            _resp(401, None, json_error=True),
+            PublishError,
+            Capability.MISCONFIGURED,
+            "rejected this server's credentials",
+            id="401",
         ),
     ],
 )

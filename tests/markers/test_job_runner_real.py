@@ -20,7 +20,10 @@ from media_preview_generator.markers.credits.textdet_helper import TextDetState
 from media_preview_generator.markers.pipeline import PipelineContext, default_local_detectors
 from media_preview_generator.markers.probe import Chapter, MediaProbe
 from media_preview_generator.markers.publishers import plex_db
-from media_preview_generator.markers.publishers.base import ItemNotFoundError, PublishError
+from media_preview_generator.markers.publishers.base import (
+    ItemNotFoundError,
+    PublishError,
+)
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.markers.store import MarkerStore
@@ -569,8 +572,7 @@ class TestCheckServersThroughThePipeline(_JobsThroughThePipeline):
             jellyfin.shows.return_value = Shown.MISSING  # a Jellyfin rescan dropped the segments
 
             def rewrite(item_id, markers, **kwargs):
-                jellyfin.last_write_changed = True  # the plugin serves them again
-                return jellyfin.project(markers)
+                return jellyfin.answer(jellyfin.project(markers))  # changed: the plugin serves them again
 
             jellyfin.write.side_effect = rewrite
             job = self._check_servers(engine, setup, monkeypatch, publishers)

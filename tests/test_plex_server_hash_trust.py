@@ -118,9 +118,9 @@ def _plex_with_database(
     import sqlite3
     from xml.etree import ElementTree as ET
 
+    from media_preview_generator.markers import fs as fs_mod
     from media_preview_generator.markers.publishers import plex_db
     from media_preview_generator.markers.publishers.plex_db import plex_db_path
-    from media_preview_generator.servers import plex as plex_mod
     from media_preview_generator.servers.base import ServerConfig, ServerType
     from media_preview_generator.servers.plex import PlexServer
 
@@ -145,7 +145,8 @@ def _plex_with_database(
     conn.close()
     mountinfo = tmp_path / "mountinfo"
     mountinfo.write_text(f"22 1 259:2 / / rw - {fs} /dev/root rw\n")
-    monkeypatch.setattr(plex_mod, "_MOUNTINFO_PATH", str(mountinfo))
+    read_type = fs_mod.filesystem_type
+    monkeypatch.setattr(fs_mod, "filesystem_type", lambda path: read_type(path, mountinfo_path=str(mountinfo)))
     # Plex holding the database open through this same file (no Plex process here to hold it).
     monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda path, deadline=None: plex_holds_it)
     cfg = ServerConfig(

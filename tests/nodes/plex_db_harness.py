@@ -7,17 +7,17 @@ from urllib.parse import urlsplit
 import requests
 from flask import Flask, jsonify
 
+from media_preview_generator.markers.fs import PROC_MOUNTINFO
 from media_preview_generator.markers.publishers import plex_remote
 from media_preview_generator.nodes.server import plex_db as plex_db_role
+from tests.nodes.fake_answers import fake_answer
 
 TOKEN = "lab-shared-key-0123456789"
 AUTH = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL)}
 NODE_URL = "http://plex-host.lan:9494"
 
 
-def node_app(
-    config_dir: str, *, key: str = TOKEN, node_uid: str = "", mountinfo_path: str = "/proc/self/mountinfo"
-) -> Flask:
+def node_app(config_dir: str, *, key: str = TOKEN, node_uid: str = "", mountinfo_path: str = PROC_MOUNTINFO) -> Flask:
     """A bare node app with the Plex database role on, and a stand-in for the node server's own ``/v1/health``."""
     app = Flask(__name__)
 
@@ -32,24 +32,11 @@ def node_app(
     return app
 
 
-class _FlaskResponse:
-    """A ``requests``-shaped view of a Flask test response."""
-
-    def __init__(self, response) -> None:
-        self.status_code = response.status_code
-        self.headers = response.headers
-        self._response = response
-
-    def json(self):
-        return self._response.get_json()
-
-    def iter_content(self, chunk_size=1):
-        data = self._response.get_data()
-        for start in range(0, len(data), chunk_size):
-            yield data[start : start + chunk_size]
-
-    def close(self) -> None:
-        self._response.close()
+def _answer(response) -> requests.Response:
+    """A Flask test response as ``requests`` hands the node's answer to the app."""
+    answer = fake_answer(response.status_code, response.get_data(), dict(response.headers))
+    response.close()
+    return answer
 
 
 class FlaskSession:
@@ -75,7 +62,7 @@ class FlaskSession:
     def post(self, url, json=None, headers=None, timeout=None, **_kwargs):
         path = self._check(url)
         self.bodies[path] = json
-        return _FlaskResponse(self._client.post(path, json=json, headers=headers))
+        return _answer(self._client.post(path, json=json, headers=headers))
 
     def get(self, url, headers=None, timeout=None, **_kwargs):
-        return _FlaskResponse(self._client.get(self._check(url), headers=headers))
+        return _answer(self._client.get(self._check(url), headers=headers))

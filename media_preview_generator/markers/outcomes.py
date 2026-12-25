@@ -167,7 +167,7 @@ def replaced_own_note(replaced_types: Iterable[MarkerType], vendor: str) -> str:
     because the save route hands it the replaced types, not this message — change both together.
 
     Args:
-        replaced_types: The types whose own markers the server lost (``MarkerPublisher.last_replaced_own_types``).
+        replaced_types: The types whose own markers the server lost (``PublishResult.replaced_own``).
         vendor: The server's brand as users know it (``Plex``, ``Emby``).
 
     Returns:
@@ -184,7 +184,7 @@ def replaced_stale_note(replaced_types: Iterable[MarkerType], vendor: str) -> st
     """Row wording for the server's own markers ours replaced because they were made for an earlier file.
 
     Args:
-        replaced_types: Those types (``MarkerPublisher.last_replaced_stale_types``).
+        replaced_types: Those types (``PublishResult.replaced_stale``).
         vendor: The server's brand as users know it (``Plex``).
 
     Returns:

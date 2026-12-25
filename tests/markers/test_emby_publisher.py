@@ -23,6 +23,7 @@ from media_preview_generator.markers.settings import load_server
 from media_preview_generator.servers import EmbyServer
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import server_config
+from tests.nodes.recording import recording
 
 T = MarkerType
 DUR = 1_321_472
@@ -185,7 +186,7 @@ class FakeEmbyItems:
 def _publisher(fake, setting="restore", **kwargs):
     cfg = server_config("emby-1", ServerType.EMBY, root="/")
     cfg.markers["emby"] = {"on_emby_redetect": setting}
-    return EmbyMarkerPublisher(fake.server, cfg, load_server(cfg.markers, "emby"), **kwargs)
+    return recording(EmbyMarkerPublisher(fake.server, cfg, load_server(cfg.markers, "emby"), **kwargs))
 
 
 @pytest.fixture
@@ -252,7 +253,7 @@ class TestStoppedPluginWrite:
         wanted = [INTRO] if next_decision == "new-intro" else []
         ours = _write(emby, wanted, previous=None, publisher=publisher)  # the POST failed: nothing known as ours
 
-        assert ours == wanted and publisher.last_kept_types == frozenset()
+        assert ours == wanted and publisher.result.kept_types == frozenset()
         shown = [("IntroStart", INTRO.start_ms), ("IntroEnd", INTRO.end_ms)] if wanted else []
         assert emby.markers_shown() == shown and emby.replacing is None
         assert publisher.shows("42", ours) is Shown.OURS
@@ -355,8 +356,8 @@ class TestWrite:
         assert call.kwargs == {"intro_start_ticks": 1_267_710_000, "intro_end_ticks": 1_570_680_000,
                                "credits_start_ticks": 12_953_240_000, "file_size": 321, "replace_own": True}  # fmt: skip
         assert emby.markers_shown() == [("IntroStart", 126_771), ("IntroEnd", 157_068), ("CreditsStart", 1_295_324)]
-        assert emby.publisher.last_write_changed is True
-        assert emby.publisher.last_kept_types == frozenset() and emby.publisher.last_item_files is None
+        assert emby.publisher.result.changed is True
+        assert emby.publisher.result.kept_types == frozenset() and emby.publisher.result.item_files is None
 
     def test_a_symlinked_file_sends_the_size_of_its_target(self, tmp_path):
         # The plugin measures the link's target, so the link's own few bytes would flag every marker set stale (#415).
@@ -388,7 +389,7 @@ class TestWrite:
         emby.server.reset_mock()
         assert _write(emby, [INTRO, CREDITS_TO_END], previous=[INTRO, CREDITS_TO_END]) == [INTRO, CREDITS_TO_END]
         emby.server.put_emby_markers.assert_not_called()
-        assert emby.publisher.last_write_changed is False
+        assert emby.publisher.result.changed is False
         # One item read (chapters and versions together) and one plugin store read.
         assert emby.server.get_chapters_and_versions.call_count == emby.server.get_emby_marker_state.call_count == 1
         emby.server.get_chapter_markers.assert_not_called()
@@ -408,7 +409,7 @@ class TestWrite:
         emby.server.put_emby_markers.reset_mock()
         assert _write(emby, [INTRO], previous=[INTRO]) == [INTRO]
         assert emby.server.put_emby_markers.call_args.kwargs["file_size"] == 321
-        assert emby.publisher.last_write_changed is True
+        assert emby.publisher.result.changed is True
 
     @pytest.mark.parametrize(
         ("previous", "kept", "deleted"),
@@ -418,8 +419,8 @@ class TestWrite:
     def test_nothing_wanted_deletes_what_may_be_ours(self, emby, previous, kept, deleted):
         assert _write(emby, [], previous=previous, kept_types=kept) == []
         assert emby.server.delete_emby_markers.called is deleted
-        assert emby.publisher.last_write_changed is deleted
-        assert emby.publisher.last_kept_types == frozenset()
+        assert emby.publisher.result.changed is deleted
+        assert emby.publisher.result.kept_types == frozenset()
 
     def test_stale_answer_is_removed_and_fails(self, emby):
         emby.stale = True
@@ -449,8 +450,8 @@ class TestWrite:
             (MagicMock(status_code=200, **{"json.return_value": {"Found": True, "Error": "item is not a video"}}), PublishError, None),
             (MagicMock(status_code=200, **{"json.side_effect": ValueError}), PublishError, None),
             (MagicMock(status_code=404, **{"json.side_effect": ValueError}), PublishError, Capability.NEEDS_PLUGIN),
-            (MagicMock(status_code=401), PublishError, None),
-            (MagicMock(status_code=403), PublishError, None),
+            (MagicMock(status_code=401), PublishError, Capability.MISCONFIGURED),
+            (MagicMock(status_code=403), PublishError, Capability.MISCONFIGURED),
             (MagicMock(status_code=500, **{"json.return_value": {"Found": True, "Error": "couldn't write the item's chapters (IOException)"}}), PublishError, None),
             (MagicMock(status_code=503), PublishError, Capability.UNREACHABLE),
         ],
@@ -537,7 +538,6 @@ class TestWrite:
         with pytest.raises(error) as caught:
             _write(emby, [], previous=[INTRO])
         assert type(caught.value) is error and caught.value.state is state
-        assert emby.publisher.last_write_changed is False
 
 
 class TestKeepEmbys:
@@ -550,10 +550,10 @@ class TestKeepEmbys:
         ours = _write(emby, [INTRO, CREDITS_TO_END], publisher=publisher)
         assert emby.replace_own == [setting == "restore"]
         if setting == "keep_emby":
-            assert ours == [CREDITS_TO_END] and publisher.last_kept_types == frozenset({T.INTRO})
+            assert ours == [CREDITS_TO_END] and publisher.result.kept_types == frozenset({T.INTRO})
             assert emby.markers_shown() == [("IntroStart", 60_000), ("IntroEnd", 90_000), ("CreditsStart", 1_295_324)]
         else:
-            assert ours == [INTRO, CREDITS_TO_END] and publisher.last_kept_types == frozenset()
+            assert ours == [INTRO, CREDITS_TO_END] and publisher.result.kept_types == frozenset()
             assert emby.markers_shown() == [("IntroStart", 126_771), ("IntroEnd", 157_068), ("CreditsStart", 1_295_324)]
 
     def test_a_type_left_undecided_for_embys_own_shows_the_same_but_isnt_stored_out_of_sight(self, emby):
@@ -565,7 +565,7 @@ class TestKeepEmbys:
             fake.rows += EMBY_INTRO
             publisher = _publisher(fake, "keep_emby")
             ours = _write(fake, markers, publisher=publisher)
-            return (ours, fake.replace_own, fake.markers_shown(), publisher.last_kept_types), fake.stored
+            return (ours, fake.replace_own, fake.markers_shown(), publisher.result.kept_types), fake.stored
 
         decided, stored_when_decided = after([INTRO, CREDITS_TO_END])
         undecided, stored_when_undecided = after([CREDITS_TO_END])
@@ -584,9 +584,9 @@ class TestKeepEmbys:
         ours = _write(
             emby, [INTRO, CREDITS_TO_END], previous=[CREDITS_TO_END], kept_types={T.INTRO}, publisher=publisher
         )
-        assert ours == [CREDITS_TO_END] and publisher.last_kept_types == frozenset({T.INTRO})
+        assert ours == [CREDITS_TO_END] and publisher.result.kept_types == frozenset({T.INTRO})
         emby.server.put_emby_markers.assert_not_called()
-        assert publisher.last_write_changed is False
+        assert publisher.result.changed is False
         assert publisher.shows("42", ours, kept_types=frozenset({T.INTRO})) is Shown.OURS
 
     def test_kept_type_emby_dropped_is_missing_and_ours_go_back(self, emby):
@@ -598,7 +598,7 @@ class TestKeepEmbys:
         ours = _write(
             emby, [INTRO, CREDITS_TO_END], previous=[CREDITS_TO_END], kept_types={T.INTRO}, publisher=publisher
         )
-        assert ours == [INTRO, CREDITS_TO_END] and publisher.last_kept_types == frozenset()
+        assert ours == [INTRO, CREDITS_TO_END] and publisher.result.kept_types == frozenset()
 
     def test_switching_to_use_ours_replaces_a_kept_type(self, emby):
         emby.rows += EMBY_INTRO
@@ -607,7 +607,7 @@ class TestKeepEmbys:
         ours = _write(
             emby, [INTRO, CREDITS_TO_END], previous=[CREDITS_TO_END], kept_types={T.INTRO}, publisher=publisher
         )
-        assert ours == [INTRO, CREDITS_TO_END] and publisher.last_kept_types == frozenset()
+        assert ours == [INTRO, CREDITS_TO_END] and publisher.result.kept_types == frozenset()
         assert emby.replace_own == [False, True]
         assert ("IntroStart", 60_000) not in emby.markers_shown()
 
@@ -623,7 +623,7 @@ class TestKeepEmbys:
         publisher = _publisher(emby, "restore", settings_provider=saved)
         live["setting"] = "keep_emby"
         assert _write(emby, [INTRO], publisher=publisher) == []
-        assert emby.replace_own == [False] and publisher.last_kept_types == frozenset({T.INTRO})
+        assert emby.replace_own == [False] and publisher.result.kept_types == frozenset({T.INTRO})
 
     def test_ours_written_back_for_a_kept_type_after_a_refresh_are_ours_again(self, emby):
         emby.rows += EMBY_INTRO
@@ -636,7 +636,7 @@ class TestKeepEmbys:
         ours = _write(
             emby, [INTRO, CREDITS_TO_END], previous=[CREDITS_TO_END], kept_types={T.INTRO}, publisher=publisher
         )
-        assert ours == [INTRO, CREDITS_TO_END] and publisher.last_kept_types == frozenset()
+        assert ours == [INTRO, CREDITS_TO_END] and publisher.result.kept_types == frozenset()
         emby.server.put_emby_markers.assert_not_called()  # nothing to change on Emby, only the record
         assert publisher.shows("42", ours) is Shown.OURS
 
@@ -644,7 +644,7 @@ class TestKeepEmbys:
         emby.rows += EMBY_INTRO[:1]  # another writer left an IntroStart without an IntroEnd
         publisher = _publisher(emby, "keep_emby")
         assert _write(emby, [INTRO, CREDITS_TO_END], publisher=publisher) == [CREDITS_TO_END]
-        assert publisher.last_kept_types == frozenset({T.INTRO})
+        assert publisher.result.kept_types == frozenset({T.INTRO})
         assert publisher.shows("42", [CREDITS_TO_END], kept_types=frozenset({T.INTRO})) is Shown.OURS
 
     @pytest.mark.parametrize(("previous", "changed"), [([], False), ([OLD_INTRO], True)])
@@ -652,8 +652,8 @@ class TestKeepEmbys:
         emby.rows += [*EMBY_INTRO, ("CreditsStart", 11_000_000_000, "Credits")]
         publisher = _publisher(emby, "keep_emby")
         assert _write(emby, [INTRO, CREDITS_TO_END], previous=previous, publisher=publisher) == []
-        assert publisher.last_kept_types == frozenset({T.INTRO, T.CREDITS})
-        assert publisher.last_write_changed is changed
+        assert publisher.result.kept_types == frozenset({T.INTRO, T.CREDITS})
+        assert publisher.result.changed is changed
 
     def test_rows_this_app_left_that_stay_are_never_taken_for_embys(self, emby):
         publisher = _publisher(emby, "keep_emby")
@@ -669,7 +669,7 @@ class TestKeepEmbys:
         _write(emby, [OLD_INTRO, CREDITS_TO_END], publisher=publisher)
         emby.stored, emby.size = None, None  # the plugin's store folder was removed; our rows stay on the item
         ours = _write(emby, [INTRO, CREDITS_TO_END], previous=[OLD_INTRO, CREDITS_TO_END], publisher=publisher)
-        assert ours == [INTRO, CREDITS_TO_END] and publisher.last_kept_types == frozenset()
+        assert ours == [INTRO, CREDITS_TO_END] and publisher.result.kept_types == frozenset()
         assert emby.replace_own == [False, False, True, False]
         # The ReplaceOwn POST carries the whole set, not just the stale intro: Emby keeps none of these types, and a
         # POST carrying only the intro would take our credits row off the item until the POST after it put it back.
@@ -717,7 +717,7 @@ class TestVersions:
         assert versions.items["43"].markers_shown() == [
             ("IntroStart", 127_900), ("IntroEnd", 158_100), ("CreditsStart", 1_276_324),
         ]  # fmt: skip
-        assert versions.publisher.last_item_files is None
+        assert versions.publisher.result.item_files is None
 
     def test_a_version_never_decided_doesnt_hold_back_the_other(self, versions):
         assert _write_item(versions, "42", [INTRO], previous=[]) == [INTRO]

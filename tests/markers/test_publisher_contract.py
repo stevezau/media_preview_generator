@@ -37,6 +37,7 @@ from tests.markers.pipeline_helpers import CHAPTERS_BOTH, DUR, _ctx, detector_an
 from tests.markers.store_seeds import lock_marker
 from tests.markers.test_plex_db_publisher import PLEX_VERSION, _make_db, _rows, _writes
 from tests.markers.test_plex_db_publisher import _served as _plex_served
+from tests.nodes.recording import recording
 
 T = MarkerType
 INTRO = Marker(T.INTRO, 126_771, 157_068, ("chapters",))
@@ -175,7 +176,7 @@ VENDORS = ["plex", "jellyfin", "emby"]
 
 
 def _publisher(target):
-    return publisher_for(target.server, target.cfg, sibling_markers=lambda _path: None)
+    return recording(publisher_for(target.server, target.cfg, sibling_markers=lambda _path: None))
 
 
 def _served(markers):
@@ -286,7 +287,7 @@ def test_read_back_accepts_the_recorded_item_files(request, vendor):
     target = request.getfixturevalue(vendor)
     publisher = _publisher(target)
     ours = publisher.write(target.item_id, [INTRO, CREDITS], previous=[], duration_ms=DUR, canonical_path=target.path)
-    files = publisher.last_item_files
+    files = publisher.result.item_files
     assert publisher.shows(target.item_id, ours, item_files=files) is Shown.OURS
     if vendor == "plex":  # one marker set for every version of an item
         assert files == (target.path,)
@@ -1217,7 +1218,7 @@ class TestReadBackVerify:
         out = pipeline.check_item(path, ctx=ctx)
 
         assert out.outcome_key == "failed"
-        assert "Markers are only written while Plex is running" in out.publisher_rows[0]["message"]
+        assert "Plex's database is only written while Plex is running" in out.publisher_rows[0]["message"]
         assert item.commits == 1
 
     def test_a_write_that_finds_nothing_left_to_do_under_the_lock_is_up_to_date(self, plex_item, monkeypatch):

@@ -110,15 +110,16 @@ def unready_publisher():
 
 
 def ready_publisher(name="plex_db", types=("intro", "credits"), *, atomic_writes=None):
-    """A ready publisher whose ``write`` returns what it was asked to show (the per-version contract).
+    """A ready publisher whose ``write`` answers with what it was asked to show (the per-version contract).
 
     ``atomic_writes`` defaults to False for the Jellyfin and Emby bridges (the plugin may store before an error) and True
     for everything else. Tests that make ``write`` fail restore it with ``pub.write.side_effect = pub.succeed``. A write
     changes the server unless ``previous`` already was that set; ``shows`` answers "still ours" unless a test says
-    otherwise.
+    otherwise. ``answer(ours)`` is the ``PublishResult`` of a write that left ``ours``, for a test's own ``write``;
+    ``write_fields`` overrides fields of every one.
     """
     from media_preview_generator.markers.models import MarkerType
-    from media_preview_generator.markers.publishers.base import MarkerPublisher
+    from media_preview_generator.markers.publishers.base import MarkerPublisher, PublishResult
 
     pub = MagicMock(spec=MarkerPublisher)
     pub.name = name
@@ -133,25 +134,24 @@ def ready_publisher(name="plex_db", types=("intro", "credits"), *, atomic_writes
     # None of the server's markers were made for an earlier file (tests of "can't tell" set None).
     pub.types_not_made_for_file.return_value = frozenset()
     pub.sibling_kept_types.return_value = frozenset()  # no other item holds the file
-    pub.stale_types_unanswerable = False
+    pub.items_sharing_files.return_value = ()
+
+    def answer(ours, **fields):
+        return PublishResult(**{"ours": ours, "changed": True, "item_files": item_files, **pub.write_fields, **fields})
 
     def succeed(item_id, markers, **kwargs):
         ours = pub.project(markers)
         previous = kwargs.get("previous")
-        pub.last_write_changed = previous is None or [_served(m) for m in pub.project(previous)] != [
-            _served(m) for m in ours
-        ]
-        return ours
+        changed = previous is None or [_served(m) for m in pub.project(previous)] != [_served(m) for m in ours]
+        return answer(ours, **{"changed": changed, **pub.write_fields})
 
+    pub.answer = answer
     pub.succeed = succeed
     pub.write.side_effect = pub.succeed
-    pub.last_write_changed = True
-    pub.last_kept_types = frozenset()
-    pub.last_replaced_own_types = frozenset()
-    pub.last_replaced_stale_types = frozenset()
+    pub.write_fields = {}
     # The Plex publisher records the item's versions on every write that has markers to leave; the pipeline writes a
     # Plex item recorded without them once more.
-    pub.last_item_files = ("/plex/item-7.mkv",) if name == "plex_db" else None
+    item_files = ("/plex/item-7.mkv",) if name == "plex_db" else None
     pub.shows.return_value = Shown.OURS
     return pub
 

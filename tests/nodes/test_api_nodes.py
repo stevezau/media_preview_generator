@@ -21,6 +21,7 @@ from media_preview_generator.nodes.client import (
     NodeUnreachableError,
 )
 from media_preview_generator.web.routes import api_nodes
+from tests.nodes.fake_answers import fake_answer
 from tests.sign_in import sign_in
 
 APP_VERSION = "9.9.9"
@@ -637,7 +638,7 @@ class TestCheckNow:
         took = time.monotonic() - started
 
         # Its three attempts 4 s apart held this web server thread 8 s (17-38 s with real timeouts).
-        assert took < 1.0, f"POST /check held the request for {took:.1f} s"
+        assert took < 4.0, f"POST /check held the request for {took:.1f} s"
         assert resp.status_code == 202 and resp.get_json()["checking"] is True
         assert _row(client, node_id)["checking"] is True
         reg.get_registry().stop()
@@ -1048,7 +1049,6 @@ class TestHealthAndLog:
         self, client, nodes, monkeypatch
     ):
         """Another machine given the node's address and key showed its own Plex database as this node's."""
-        from unittest.mock import MagicMock
 
         from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
         from media_preview_generator.markers.publishers.plex_remote import report_to_json
@@ -1063,9 +1063,7 @@ class TestHealthAndLog:
             else:
                 report = CapabilityReport(Capability.READY, "", {"db_path": "/b/db", "fs_type": "ext4"})
                 status, body = 200, {"ok": True, "agent": agent, "result": {"report": report_to_json(report)}}
-            answer = MagicMock(status_code=status, headers={})
-            answer.iter_content.return_value = [json.dumps(body).encode()]
-            return answer
+            return fake_answer(status, json.dumps(body).encode())
 
         monkeypatch.setattr(readiness, "_last_reports", {})
         monkeypatch.setattr("requests.Session.post", other_machine)

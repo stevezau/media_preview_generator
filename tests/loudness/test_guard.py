@@ -7,16 +7,19 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from xml.etree import ElementTree
 from xml.etree.ElementTree import Element
 
 import pytest
 import requests
+from plexapi.exceptions import BadRequest
 
 from media_preview_generator.loudness import guard
 from media_preview_generator.loudness.guard import create_loudness_db, loudness_capability
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, PublishError
 from media_preview_generator.markers.publishers.plex_db import plex_db_path
 from media_preview_generator.servers.base import ServerType
+from tests.nodes.fake_answers import fake_answer
 
 
 @pytest.fixture
@@ -154,6 +157,13 @@ def test_identity_is_checked_again_after_an_earlier_success(guarded):
     with pytest.raises(PublishError, match="Cannot prove"):
         with db.database(read_only=False, deadline=1e12):
             pytest.fail("Cached readiness allowed a write to another server")
+
+
+def test_a_stopped_plex_is_named_without_another_features_wording(guarded):
+    _, cfg, server = guarded
+    report = loudness_capability(server, cfg)
+    assert report.state is Capability.UNREACHABLE
+    assert report.message.endswith("Plex's database is only written while Plex is running.")
 
 
 def test_connection_errors_do_not_expose_tokens(guarded):
@@ -303,6 +313,27 @@ def test_readback_names_a_plex_that_did_not_answer(served):
         db.verify_streams([expected])
     assert caught.value.state is Capability.UNREACHABLE
     assert "Plex didn't answer (ConnectionError)" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "error", [requests.Timeout("down"), BadRequest("down"), ElementTree.ParseError("cut off"), OSError("down")]
+)
+def test_a_reply_plex_never_completed_is_checked_again(served, error):
+    db, server, expected, _, _ = served
+    db._identity_proven_at = time.monotonic()
+    server._connect.return_value.query.side_effect = error
+    with pytest.raises(PublishError, match="Plex didn't answer") as caught:
+        db.verify_streams([expected])
+    assert caught.value.state is Capability.UNREACHABLE
+
+
+@pytest.mark.parametrize("error", [AttributeError, KeyError, TypeError, RuntimeError])
+def test_a_programming_error_in_the_request_is_not_blamed_on_plex(served, error):
+    db, server, expected, _, _ = served
+    db._identity_proven_at = time.monotonic()
+    server._connect.return_value.query.side_effect = error("a bug in this app")
+    with pytest.raises(error):
+        db.verify_streams([expected])
 
 
 @pytest.mark.parametrize("flag", ["0", "1"])
@@ -483,9 +514,7 @@ class _NodeSaying:
                 "result": {"report": self.report, "capability": "loudness_v1"},
             }
         ).encode()
-        return SimpleNamespace(
-            status_code=200, headers={}, iter_content=lambda chunk_size=1: iter([body]), close=lambda: None
-        )
+        return fake_answer(200, body)
 
     get = post
 

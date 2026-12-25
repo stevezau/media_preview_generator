@@ -15,7 +15,7 @@ import requests
 from loguru import logger
 
 from ..models import Marker, MarkerType
-from .base import Capability, CapabilityReport, MarkerPublisher, PublishError
+from .base import SERVER_MARKERS_OFF, Capability, CapabilityReport, MarkerPublisher, PublishError
 
 if TYPE_CHECKING:
     from ...servers.base import ServerConfig
@@ -66,7 +66,7 @@ class BridgeMarkerPublisher(MarkerPublisher):
     def capability(self) -> CapabilityReport:
         """Check the switch, the plugin (with the markers feature) and administrator access."""
         if not self._settings.enabled:
-            return CapabilityReport(Capability.DISABLED, "Intro & Credits is off for this server")
+            return CapabilityReport(Capability.DISABLED, SERVER_MARKERS_OFF)
         info = self._server.get_bridge_info()
         if info is None:
             return CapabilityReport(Capability.UNREACHABLE, f"Can't reach this {self.vendor} server")
@@ -157,12 +157,17 @@ class BridgeMarkerPublisher(MarkerPublisher):
     @classmethod
     def _status_error(cls, status_code: int, error: object) -> PublishError:
         """The failure an error status means on both vendors; each handles its own 200 and 404 answers first."""
+        # A refused key is the whole server's problem: the state has it checked again instead of each file failing.
         if status_code == 401:
-            return PublishError(f"{cls.vendor} rejected this server's credentials (HTTP 401); reconnect it")
+            return PublishError(
+                f"{cls.vendor} rejected this server's credentials (HTTP 401); reconnect it",
+                state=Capability.MISCONFIGURED,
+            )
         if status_code == 403:
             return PublishError(
                 f"{cls.vendor} refused the markers write (HTTP 403); the server's API key or user needs administrator "
-                "rights"
+                "rights",
+                state=Capability.MISCONFIGURED,
             )
         if status_code in (502, 503, 504):
             return PublishError(

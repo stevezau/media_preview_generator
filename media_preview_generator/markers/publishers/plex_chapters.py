@@ -28,6 +28,7 @@ from typing import Any
 from loguru import logger
 from PIL import Image
 
+from ..fs import PROC_MOUNTINFO
 from ..settings import load_server
 from .base import Capability, CapabilityReport, DatabaseBusyError, PublishError
 from .plex_db import (
@@ -254,6 +255,10 @@ def is_our_chapter_url(url: str, media_id: int) -> bool:
     return url.startswith(f"/library/media/{media_id}/chapterImages/") and _OUR_URL_MARK in url
 
 
+# The app's record, beside the images, of what it made and gave up on (``processing/chapters.py`` writes it).
+CHAPTER_MANIFEST_NAME = "chapter-thumbnails.mpg.json"
+
+
 def chapter_images_folder(plex_config_folder: str | Path, bundle_hash: str) -> Path:
     """Where Plex reads the chapter images of one bundle.
 
@@ -325,7 +330,7 @@ class LocalChapters:
             (``node_wording``), as markers and loudness say it, rather than about this app.
     """
 
-    def __init__(self, config_dir: str, *, mountinfo_path: str = "/proc/self/mountinfo", on_node: bool = False) -> None:
+    def __init__(self, config_dir: str, *, mountinfo_path: str = PROC_MOUNTINFO, on_node: bool = False) -> None:
         self.folder = Path(config_dir)
         self.database = LocalPlexDb(lambda: plex_db_path(config_dir), mountinfo_path=mountinfo_path)
         self._on_node = on_node
