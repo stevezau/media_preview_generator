@@ -87,14 +87,15 @@ function refreshScheduleFilesUi() {
     if (!hint) return;
     const kinds = _jobKinds('schedule');
     const previews = kinds.includes('previews');
+    const often = ' Quick enough to run every few minutes.';
     if (!recentlyAdded) {
         hint.textContent = 'Checks every file in the chosen libraries. Files already done are skipped. The filters below apply to every ticked job.';
     } else if (!previews) {
-        hint.textContent = 'Checks what each server added within the look back time and runs the ticked jobs on just those files. No previews are made.';
+        hint.textContent = 'Checks what each server added within the look back time and runs the ticked jobs on just those files. No previews are made.' + often;
     } else if (kinds.length > 1) {
-        hint.textContent = 'Checks what each server added within the look back time, makes previews for it, then runs the other ticked jobs on the same files.';
+        hint.textContent = 'Checks what each server added within the look back time, makes previews for it, then runs the other ticked jobs on the same files.' + often;
     } else {
-        hint.textContent = 'Checks what each server added within the look back time and makes previews for it.';
+        hint.textContent = 'Checks what each server added within the look back time and makes previews for it.' + often;
     }
 }
 

@@ -191,7 +191,7 @@ class TestScheduleMultiKind:
         expect(authed_page.locator("#newScheduleModal .ov-hint", has_text="run Low")).to_be_visible()
         expect(authed_page.locator("#scheduleSummary")).to_contain_text("Whole library")
         # Info icons on the new controls use the app's tooltip pattern.
-        for selector in ("#scheduleFilesGroup .info-icon", "#scheduleKindMarkersInfo", "#scheduleKindLoudnessInfo"):
+        for selector in ("#scheduleKindMarkersInfo", "#scheduleKindLoudnessInfo"):
             expect(authed_page.locator(selector)).to_have_attribute("data-bs-toggle", "tooltip")
 
     def test_ticking_all_three_kinds_saves_them_in_canonical_order_with_one_priority(

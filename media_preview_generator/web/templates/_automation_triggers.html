@@ -301,7 +301,7 @@
                 </div>
 
                 <template id="infoBatchDelayTpl">
-                    <p>The default wait before new files are processed. A URL's <code>delay</code> parameter overrides it, from 1 to 3600 seconds.
+                    <p>A URL's <code>delay</code> parameter overrides it, from 1 to 3600 seconds.
                     Append <code>?delay=30</code> to a bare URL, or <code>&amp;delay=30</code> to a URL that already has a <code>?</code>, such as one with a token or <code>server_id</code>.</p>
 
                     <p>The wait gives the server time to index the file. Without it, the first attempt often fails because the server hasn't added the file yet, and has to be retried.</p>
