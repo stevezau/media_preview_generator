@@ -342,9 +342,7 @@ def served_app(tmp_path, monkeypatch) -> Iterator[Flask]:
     _reset_app_singletons()
     config_dir = tmp_path / "config"
     config_dir.mkdir()
-    (config_dir / "settings.json").write_text(
-        json.dumps({"setup_complete": True, "plex_config_folder": str(tmp_path / "plex")})
-    )
+    (config_dir / "settings.json").write_text(json.dumps({"setup_complete": True}))
     monkeypatch.setenv("CONFIG_DIR", str(config_dir))
     monkeypatch.setenv("WEB_AUTH_TOKEN", TOKEN)
     app = create_app(config_dir=str(config_dir))

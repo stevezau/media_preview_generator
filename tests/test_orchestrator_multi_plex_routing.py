@@ -25,7 +25,6 @@ def _full_scan_config(tmp_path, server_id_filter: str | None = None):
         plex_verify_ssl=True,
         plex_timeout=60,
         plex_config_folder="/plex",
-        plex_libraries=[],
         path_mappings=[],
         exclude_paths=[],
         plex_bif_frame_interval=10,

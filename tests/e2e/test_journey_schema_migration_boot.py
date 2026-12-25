@@ -79,8 +79,7 @@ class TestSchemaMigrationBoot:
 
         Without this test, the upgrade path is exercised only in unit
         tests against an in-process SettingsManager — which can mask
-        bugs in the boot ordering (e.g. SettingsManager's ``_load`` migrating
-        legacy plex_* keys before run_migrations gets to v7's chain).
+        bugs in the boot ordering.
         """
         config_dir = tmp_path_factory.mktemp("legacy_settings")
         _write_legacy_settings(config_dir, schema_version=7)

@@ -20,6 +20,7 @@ from ._mocks import (
     capture_settings_save,
     mock_plex_libraries,
     mock_servers_list,
+    mock_setup_state,
     mock_wizard,
 )
 
@@ -183,6 +184,25 @@ class TestSignInWithPlex:
         expect(wizard_page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
         assert server_tokens[0] == "signed-in"
         assert posts[0]["plex_token"] == "signed-in"
+
+    def test_a_reload_before_the_server_is_saved_keeps_the_sign_in(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        """The app saves the token only with the server, so the browser tab has to keep it across a reload."""
+        server_tokens: list[str | None] = []
+        mock_wizard(wizard_page)
+        _sign_in_with_two_servers(wizard_page, app_url_wizard)
+
+        def servers(route: Route) -> None:
+            server_tokens.append(route.request.headers.get("x-plex-token"))
+            route.fallback()
+
+        wizard_page.route("**/api/plex/servers", servers)
+        mock_setup_state(wizard_page, current_step=2, state={"chosenVendor": "plex"})
+        wizard_page.reload()
+
+        expect(wizard_page.locator("#serverSelect")).to_be_visible()
+        assert server_tokens == ["signed-in-token"]
 
 
 def _sign_in_with_two_servers(page: Page, app_url: str) -> None:

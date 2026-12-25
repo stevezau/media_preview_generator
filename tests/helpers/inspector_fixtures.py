@@ -97,7 +97,7 @@ def emby_entry(media) -> dict:
             {"id": "m", "name": "Movies", "remote_paths": [str(media / "movies")]},
             {"id": "t", "name": "TV", "remote_paths": [str(media / "tv")]},
         ],
-        "output": {"frame_interval": 10},
+        "output": {},
     }
 
 

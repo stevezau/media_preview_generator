@@ -23,6 +23,7 @@ from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.conftest import tls_error
 from tests.helpers import worker_groups as shapes
+from tests.helpers.plex_server import save_plex_server
 from tests.helpers.sign_in import sign_in
 from tests.helpers.skips import posix_not_root
 
@@ -2535,7 +2536,6 @@ class TestJobConfigPathMappings:
         config.plex_url = "http://test"
         config.plex_token = "token"
         config.plex_library_ids = None
-        config.plex_libraries = []
         run = SimpleNamespace(configs=[], on_run=None)
 
         def run_processing(config, *args, **kwargs):
@@ -2633,7 +2633,6 @@ class TestJobConfigPathMappings:
         assert resp.status_code == 201
         (config,) = job_run.configs
         assert config.plex_library_ids == ["1", "2"]
-        assert config.plex_libraries == []
 
     def test_start_job_libraries_override_sets_library_ids_by_server(self, client, job_run):
         """A multi-server job's ``libraries`` pairs reach the Config grouped per server, with no Plex id filter."""
@@ -2666,7 +2665,6 @@ class TestJobConfigPathMappings:
         assert resp.status_code == 201
         (config,) = job_run.configs
         assert config.plex_library_ids == ["1", "2"]
-        assert config.plex_libraries == []
 
 
 # ---------------------------------------------------------------------------
@@ -3054,13 +3052,7 @@ class TestSystemAPI:
         )
 
     def test_get_config(self, client):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex.example:32400")
-        sm.set("plex_token", "secret-tok")
-        sm.set("plex_config_folder", "/config/plex")
-        sm.set("plex_verify_ssl", False)
+        save_plex_server("http://plex.example:32400", "secret-tok", verify_ssl=False, config_folder="/config/plex")
 
         with patch("media_preview_generator.config.load_config", return_value=None):
             resp = client.get("/api/system/config", headers=_api_headers())
@@ -4211,10 +4203,9 @@ class TestLibrariesAPI:
     def test_the_flat_plex_settings_of_a_removed_server_list_nothing(self, mock_get, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex:32400")
-        sm.set("plex_token", "test-token")
-        sm.set("media_servers", [])
+        get_settings_manager().apply_changes(
+            updates={"plex_url": "http://plex:32400", "plex_token": "test-token", "media_servers": []}
+        )
 
         resp = client.get("/api/libraries", headers=_api_headers())
 
@@ -4285,7 +4276,6 @@ class TestLibrariesAPI:
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
-        sm.apply_changes(deletes=["plex_url", "plex_token"])
         sm.set("media_servers", [])
         with patch("media_preview_generator.config.get_cached_config", return_value=None):
             resp = client.get("/api/libraries", headers=_api_headers())
@@ -4305,11 +4295,7 @@ class TestPlexTestConnection:
 
     @patch("requests.get")
     def test_plex_test_success(self, mock_get, client):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex:32400")
-        sm.set("plex_token", "test-token")
+        save_plex_server()
         mock_response = MagicMock()
         mock_response.json.return_value = {"MediaContainer": {"friendlyName": "My Plex"}}
         mock_response.raise_for_status = MagicMock()
@@ -4329,10 +4315,6 @@ class TestPlexTestConnection:
         assert mock_get.call_args.kwargs["verify"] is False
 
     def test_plex_test_no_url_returns_400(self, client):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.apply_changes(deletes=["plex_url", "plex_token"])
         resp = client.post("/api/plex/test", headers=_api_headers(), json={})
         assert resp.status_code == 400
         # Pin reason — bare 400 collides with any other 400 path.
@@ -4345,11 +4327,7 @@ class TestPlexTestConnection:
         import requests as req_mod
 
         mock_get.side_effect = req_mod.exceptions.ConnectionError("refused")
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex:32400")
-        sm.set("plex_token", "test-token")
+        save_plex_server()
         resp = client.post(
             "/api/plex/test",
             headers=_api_headers(),
@@ -4366,11 +4344,7 @@ class TestPlexTestConnection:
         import requests as req_mod
 
         mock_get.side_effect = req_mod.exceptions.Timeout("timed out")
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex:32400")
-        sm.set("plex_token", "test-token")
+        save_plex_server()
         resp = client.post(
             "/api/plex/test",
             headers=_api_headers(),
@@ -4384,11 +4358,7 @@ class TestPlexTestConnection:
     @patch("requests.get")
     def test_plex_test_ssl_error_returns_specific_message(self, mock_get, client):
         mock_get.side_effect = tls_error("certificate verify failed", verify_message="self-signed certificate")
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "https://plex:32400")
-        sm.set("plex_token", "test-token")
+        save_plex_server("https://plex:32400", "test-token")
         resp = client.post(
             "/api/plex/test",
             headers=_api_headers(),
@@ -4411,11 +4381,7 @@ class TestPlexTestConnection:
         mock_response.raise_for_status.side_effect = err
         mock_get.return_value = mock_response
 
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex:32400")
-        sm.set("plex_token", "bad-token")
+        save_plex_server("http://plex:32400", "bad-token")
         resp = client.post(
             "/api/plex/test",
             headers=_api_headers(),
@@ -4438,11 +4404,7 @@ class TestPlexTestConnection:
         mock_response.raise_for_status.side_effect = err
         mock_get.return_value = mock_response
 
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://example.com")
-        sm.set("plex_token", "test-token")
+        save_plex_server("http://example.com", "test-token")
         resp = client.post(
             "/api/plex/test",
             headers=_api_headers(),
@@ -4467,11 +4429,7 @@ class TestPlexTestConnection:
         mock_response.json.side_effect = requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0)
         mock_get.return_value = mock_response
 
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://example.com")
-        sm.set("plex_token", "test-token")
+        save_plex_server("http://example.com", "test-token")
         resp = client.post(
             "/api/plex/test",
             headers=_api_headers(),
@@ -4526,11 +4484,7 @@ class TestPlexLibrariesAPI:
         # _fetch_libraries_via_http helper. Mocking the helper lets a real bug
         # in the helper slip past — the webhook double-prefix regression
         # is exactly what this rule guards against.
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "http://plex:32400")
-        sm.set("plex_token", "test-token")
+        save_plex_server()
 
         mock_response = MagicMock()
         mock_response.json.return_value = {
@@ -4555,10 +4509,6 @@ class TestPlexLibrariesAPI:
         assert call.kwargs["headers"]["X-Plex-Token"] == "test-token"
 
     def test_plex_libraries_no_creds(self, client):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.apply_changes(deletes=["plex_url", "plex_token"])
         resp = client.post("/api/plex/libraries", headers=_api_headers())
         assert resp.status_code == 400
         # Pin reason — bare 400 collides with shape errors / sandbox failures.
@@ -4572,11 +4522,7 @@ class TestPlexLibrariesAPI:
         self-signed one on a direct IP address.
         """
 
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "https://192.168.1.10:32400")
-        sm.set("plex_token", "tok")
+        save_plex_server("https://192.168.1.10:32400", "tok")
         # Mock the HTTP boundary — requests.get raises, the in-module helper
         # propagates, and the route's SSLError handler converts to 502.
         mock_get.side_effect = tls_error("certificate verify failed", verify_message="self-signed certificate")
@@ -4590,11 +4536,7 @@ class TestPlexLibrariesAPI:
     @patch("requests.get")
     def test_plex_libraries_passes_verify_ssl_override(self, mock_get, client):
         """``verify_ssl`` in the body flows through to requests.get."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_url", "https://plex:32400")
-        sm.set("plex_token", "tok")
+        save_plex_server("https://plex:32400", "tok")
 
         mock_response = MagicMock()
         mock_response.json.return_value = {"MediaContainer": {"Directory": []}}
@@ -4954,10 +4896,7 @@ class TestGetPlexServersConnectionList:
     """Test /api/plex/servers resource filtering and connection normalization."""
 
     def _configure_token(self):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
-        sm.set("plex_token", "test-plex-token")
+        save_plex_server(token="test-plex-token")
 
     def _mock_resources(self, mock_get, resources):
         mock_response = MagicMock()
@@ -6882,6 +6821,52 @@ class TestBackupRestore:
         assert client.application.test_client().get("/api/settings").status_code == 401
         assert self._anonymous_settings_answer_after_a_restart(str(sm.config_dir)) == 401
 
+    @pytest.mark.parametrize("schema", [0, 27], ids=["from-3x", "from-the-last-version"])
+    def test_a_restored_backup_from_before_the_upgrade_is_upgraded(self, client, schema):
+        """Its flat keys and old interval name are moved as at the first start, so nothing is lost or left behind."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        sm = get_settings_manager()
+        old = {
+            "_env_migrated": True,
+            "plex_url": "http://plex:32400",
+            "plex_token": "old-token",
+            "plex_config_folder": "/plex/config",
+            "plex_bif_frame_interval": 5,
+            "media_path": "/media",
+        }
+        if schema:
+            server = {
+                "id": "p",
+                "type": "plex",
+                "name": "Plex",
+                "enabled": True,
+                "url": "http://plex:32400",
+                "auth": {},
+                "output": {"adapter": "plex_bundle", "plex_config_folder": "/plex/config", "frame_interval": 5},
+            }
+            old.update(_schema_version=schema, media_servers=[server])
+        backup = "settings.json.20260101-100000.bak"
+        with open(os.path.join(sm.config_dir, backup), "w") as f:
+            json.dump(old, f)
+
+        resp = client.post(
+            "/api/settings/backups/restore", headers=_api_headers(), json={"file": "settings.json", "backup": backup}
+        )
+
+        assert resp.status_code == 200, resp.get_json()
+        with open(os.path.join(sm.config_dir, "settings.json")) as f:
+            saved = json.load(f)
+        assert saved["_schema_version"] == CURRENT_SCHEMA_VERSION
+        assert saved["thumbnail_interval"] == 5
+        gone = ("plex_url", "plex_token", "plex_config_folder", "plex_bif_frame_interval", "media_path")
+        assert [key for key in gone if key in saved] == []
+        [server] = saved["media_servers"]
+        assert server["auth"]["token"] == "old-token"
+        assert server["output"]["plex_config_folder"] == "/plex/config"
+        assert "frame_interval" not in server["output"]
+        assert saved["setup_complete"] is True
+
     def test_a_restored_settings_file_that_cant_be_read_back_is_not_written_over(self, client, monkeypatch):
         """Migrated and saved, the nothing a failed read leaves would replace the restored file with a new install
         (no ``setup_complete``), open without signing in after the next start."""
@@ -7727,7 +7712,6 @@ class TestSettingsValueBounds:
             {"thumbnail_interval": 0},
             {"thumbnail_interval": 61},
             {"thumbnail_quality": 11},
-            {"ffmpeg_threads": 33},
             {"tonemap_algorithm": "bogus"},
             {"log_level": "LOUD"},
             {"log_level": 5},
@@ -7900,11 +7884,13 @@ class TestPlexPinCheck:
         response.json.return_value = {"id": 12345, "code": "ABCD", "authToken": auth_token}
         monkeypatch.setattr(_requests, "get", lambda *a, **kw: response)
 
-    def test_an_authenticated_pin_returns_the_token_the_wizard_saves(self, client, monkeypatch):
-        """The multi-server wizard stores this token on the new server entry; without it the saved server has none."""
+    @pytest.mark.parametrize("setup_complete", [False, True], ids=["in-setup", "after-setup"])
+    def test_an_authenticated_pin_returns_the_token_and_saves_nothing(self, client, monkeypatch, setup_complete):
+        """The pages save it on the server entry; without it the saved server has none."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        get_settings_manager().set("setup_complete", False)
+        get_settings_manager().set("setup_complete", setup_complete)
+        before = get_settings_manager().get_all()
         self._stub_plextv(monkeypatch, "secret-plex-token-from-plextv")
 
         resp = client.post("/api/plex/auth/pin/12345", headers=_api_headers())
@@ -7913,22 +7899,10 @@ class TestPlexPinCheck:
         data = resp.get_json()
         assert data["authenticated"] is True
         assert data["auth_token"] == "secret-plex-token-from-plextv"
-        assert get_settings_manager().plex_token == "secret-plex-token-from-plextv"
-
-    def test_signing_in_after_setup_hands_the_token_back_without_saving_it(self, client, monkeypatch):
-        """Adding another server, or closing the dialog, must not replace the token the app already uses."""
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        get_settings_manager().set("plex_token", "the-first-account")
-        self._stub_plextv(monkeypatch, "another-account")
-
-        resp = client.post("/api/plex/auth/pin/12345", headers=_api_headers())
-
-        assert resp.get_json()["auth_token"] == "another-account"
-        assert get_settings_manager().plex_token == "the-first-account"
+        assert get_settings_manager().get_all() == before
 
     def test_another_site_cannot_run_the_pin_check_in_a_signed_in_browser(self, authed_client, monkeypatch):
-        """The check can store a token, so it is a POST: the CSRF check covers it."""
+        """The check hands back the account's token, so it is a POST: the CSRF check covers it."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().set("setup_complete", False)
@@ -7937,7 +7911,6 @@ class TestPlexPinCheck:
 
         assert authed_client.get("/api/plex/auth/pin/12345").status_code == 405
         assert authed_client.post("/api/plex/auth/pin/12345", json={}).status_code == 400
-        assert get_settings_manager().plex_token != "someone-elses-token"
 
     def test_a_pin_plex_tv_has_not_authenticated_yet_returns_a_null_token(self, client, monkeypatch):
         self._stub_plextv(monkeypatch, None)

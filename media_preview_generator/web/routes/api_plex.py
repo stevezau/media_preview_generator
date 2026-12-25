@@ -102,10 +102,8 @@ def check_plex_pin(pin_id: int):
 
         auth_token = pin_data.get("authToken")
 
-        if auth_token and not settings.is_setup_complete():
-            # Kept so reloading the wizard before the server is saved doesn't lose the sign-in.
-            settings.plex_token = auth_token
-            logger.info("Plex authentication successful, token saved")
+        if auth_token:
+            logger.info("Plex authentication successful")
 
         # The token goes back to the page so "Add Plex server" can put it in the new server's auth.token;
         # without it that server can't sign in.

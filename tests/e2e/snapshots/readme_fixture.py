@@ -157,12 +157,6 @@ def _base_settings() -> dict[str, Any]:
     return {
         "setup_complete": True,
         "media_servers": FAKE_SERVERS,
-        # Legacy Plex fast-path keys still inspected by is_configured().
-        # Kept aligned with media_servers[0] so the old code path matches.
-        "plex_url": FAKE_SERVERS[0]["url"],
-        "plex_token": FAKE_SERVERS[0]["auth"]["token"],
-        "plex_config_folder": "/plex",
-        "plex_verify_ssl": False,
         "thumbnail_interval": 10,
         "thumbnail_quality": 4,
         "regenerate_thumbnails": False,

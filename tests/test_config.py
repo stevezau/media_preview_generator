@@ -616,9 +616,6 @@ class TestDeriveLegacyPlexView:
         assert derive_legacy_plex_view("not-a-list") == {}
 
     def test_no_plex_entry_returns_empty(self):
-        # Only Emby/Jellyfin configured — derived view stays empty so the
-        # legacy global plex_* keys remain authoritative for any consumer
-        # that still wants Plex-flavoured config (none should, eventually).
         servers = [
             {"id": "1", "type": "emby", "name": "Emby", "url": "http://emby:8096", "enabled": True},
             {"id": "2", "type": "jellyfin", "name": "JF", "url": "http://jf:8096", "enabled": True},
@@ -824,15 +821,21 @@ def plex_install(tmp_path, monkeypatch):
     free = SimpleNamespace(f_frsize=4096, f_bavail=1024 * 1024 * 250)
     monkeypatch.setattr(os, "statvfs", lambda path: free, raising=False)
     settings = get_settings_manager()
-    settings.apply_changes(
-        {
-            "plex_url": "http://localhost:32400",
-            "plex_token": "test_token",
-            "plex_config_folder": _plex_folder(tmp_path, *"0123456789abcdef"),
-            "cpu_threads": 1,
-        }
-    )
+    plex = {
+        "id": "plex-1",
+        "type": "plex",
+        "enabled": True,
+        "url": "http://localhost:32400",
+        "auth": {"token": "test_token"},
+        "output": {"plex_config_folder": _plex_folder(tmp_path, *"0123456789abcdef")},
+    }
+    settings.apply_changes({"media_servers": [plex], "cpu_threads": 1})
     return settings
+
+
+def _with_plex(settings, **over):
+    """The saved Plex server with ``over`` laid on it, for :func:`_load`."""
+    return [{**settings.get("media_servers")[0], **over}]
 
 
 class TestLoadConfig:
@@ -881,8 +884,8 @@ class TestLoadConfig:
             ({"cpu_threads": MAX_CPU_WORKERS + 1},
              f"CPU workers must be between 0 and {MAX_CPU_WORKERS} (it is {MAX_CPU_WORKERS + 1})."),
             ({"gpu_threads": 70}, f"GPU workers must be between 0 and {MAX_GPU_WORKERS} (it is 70)."),
-            ({"ffmpeg_threads": 50}, "FFmpeg threads must be between 0 and 32 (it is 50)."),
-            ({"plex_bif_frame_interval": 100}, "The preview interval must be between 1 and 60 seconds (it is 100)."),
+            ({"gpu_config": [{"device": "cuda:0", "workers": 1, "ffmpeg_threads": 50}]}, "FFmpeg threads must be between 0 and 32 (it is 50)."),
+            ({"thumbnail_interval": 100}, "The preview interval must be between 1 and 60 seconds (it is 100)."),
             ({"sort_by": "bogus"},
              "The processing order must be one of default, newest, oldest, random (it is bogus)."),
         ],
@@ -922,7 +925,7 @@ class TestLoadConfig:
             "timeout": 30,
         }
 
-        config = _load(plex_install, plex_url="", plex_token="", plex_config_folder="", media_servers=[emby])
+        config = _load(plex_install, media_servers=[emby])
 
         assert config.cpu_threads == 1
         assert config.plex_url == ""
@@ -938,8 +941,8 @@ class TestLoadConfig:
     ):
         """#459: a Jellyfin-only install with a leftover Plex token or URL must still load.
 
-        Sign in with Plex writes a flat plex_token that survives deleting the Plex
-        server, and the Unraid template seeds PLEX_TOKEN / PLEX_URL env vars.
+        Older builds left a flat plex_token behind when the Plex server was deleted, and the Unraid template seeds
+        PLEX_TOKEN / PLEX_URL env vars.
         """
         jellyfin = {
             "id": "jf-1",
@@ -950,38 +953,25 @@ class TestLoadConfig:
             "auth": {"method": "api_key", "api_key": "secret"},
         }
 
-        config = _load(
-            plex_install,
-            plex_url=leftover_url,
-            plex_token=leftover_token,
-            plex_config_folder="",
-            media_servers=[jellyfin],
-        )
+        config = _load(plex_install, plex_url=leftover_url, plex_token=leftover_token, media_servers=[jellyfin])
 
         assert config.cpu_threads == 1
 
-    @pytest.mark.parametrize("servers", [[], [{"id": "jf-1", "type": "jellyfin", "enabled": True}]])
-    def test_the_old_plex_settings_are_ignored_once_there_is_a_server_list(self, plex_install, monkeypatch, servers):
-        """They outlive a deleted server, which a job must not bring back."""
+    @pytest.mark.parametrize("servers", [None, [], [{"id": "jf-1", "type": "jellyfin", "enabled": True}]])
+    def test_a_top_level_plex_key_is_never_read(self, plex_install, monkeypatch, servers):
         monkeypatch.setenv("PLEX_URL", "http://old-plex:32400")
         monkeypatch.setenv("PLEX_LIBRARIES", "Movies")
+        changes = {"plex_url": "http://old:32400", "plex_token": "stale", "selected_libraries": ["1"]}
 
-        config = _load(
-            plex_install,
-            plex_url="",
-            plex_token="stale",
-            selected_libraries=["1"],
-            media_servers=servers,
-        )
+        if servers is None:
+            plex_install.apply_changes(deletes=["media_servers"])
+            errors = _load_errors(plex_install, **changes)
+            assert len(errors) == 2
+            return
+        config = _load(plex_install, media_servers=servers, **changes)
 
         assert (config.plex_url, config.plex_token) == ("", "")
-        assert not config.plex_libraries and not config.plex_library_ids
-        assert config.plex_config_folder != plex_install.get("plex_config_folder")
-
-    def test_the_old_plex_settings_are_read_before_there_is_a_server_list(self, plex_install):
-        config = _load(plex_install, plex_url="http://plex:32400", plex_token="t", media_servers=None)
-
-        assert (config.plex_url, config.plex_token) == ("http://plex:32400", "t")
+        assert not config.plex_library_ids
 
     @pytest.mark.parametrize(
         ("sort_by", "expected"),
@@ -999,14 +989,18 @@ class TestLoadConfig:
         ],
     )
     def test_load_config_refuses_when_a_required_field_is_missing(self, plex_install, missing, message):
-        assert _load_errors(plex_install, **{missing: ""}) == [message]
+        over = {"url": ""} if missing == "plex_url" else {"auth": {}}
+
+        assert _load_errors(plex_install, media_servers=_with_plex(plex_install, **over)) == [message]
 
     @pytest.mark.parametrize("folder", ["", "nonexistent"], ids=["unset", "missing"])
     def test_load_config_leaves_the_plex_config_folder_to_the_publish(self, plex_install, tmp_path, folder):
         """A broken folder fails its own server's previews, not every job of every server."""
         folder = str(tmp_path / folder) if folder else ""
 
-        assert _load(plex_install, plex_config_folder=folder).cpu_threads == 1
+        servers = _with_plex(plex_install, output={"plex_config_folder": folder})
+
+        assert _load(plex_install, media_servers=servers).cpu_threads == 1
 
     def test_load_config_tmp_folder_auto_creation(self, plex_install, tmp_path):
         work = tmp_path / "work"
@@ -1037,16 +1031,10 @@ class TestLoadConfig:
     ):
         monkeypatch.setattr("media_preview_generator.config.is_docker_environment", lambda: in_docker)
 
-        _load_errors(plex_install, plex_url="")
+        _load_errors(plex_install, media_servers=_with_plex(plex_install, url=""))
 
         assert shown in loguru_caplog.text
         assert not_shown not in loguru_caplog.text
-
-    def test_load_config_reads_comma_separated_libraries(self, plex_install):
-        """A selection saved as one text value is split into names."""
-        config = _load(plex_install, selected_libraries="Movies, TV Shows, Anime")
-
-        assert config.plex_libraries == ["movies", "tv shows", "anime"]
 
     @pytest.mark.parametrize("name", _ONCE_ONLY_ENV_VARS)
     def test_load_config_ignores_a_variable_the_first_start_copies_or_drops(self, plex_install, monkeypatch, name):
@@ -1054,7 +1042,7 @@ class TestLoadConfig:
         emby = {"id": "emby-1", "type": "emby", "url": "http://emby:8096", "enabled": True}
         plex_install.apply_changes(
             updates={"media_servers": [emby]},
-            deletes=["plex_url", "plex_token", "plex_config_folder", "cpu_threads"],
+            deletes=["cpu_threads"],
         )
         monkeypatch.delenv(name, raising=False)
         without = _load(plex_install)
@@ -1180,7 +1168,6 @@ class TestThumbnailIntervalAlias:
             plex_token="t",
             plex_timeout=30,
             plex_verify_ssl=True,
-            plex_libraries=[],
             plex_config_folder="/plex",
             plex_local_videos_path_mapping="",
             plex_videos_path_mapping="",

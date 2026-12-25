@@ -12,6 +12,7 @@ from media_preview_generator.bif_reader import (
     unpack_bif_to_jpegs,
 )
 from tests.conftest import write_bif
+from tests.helpers.plex_server import save_plex_server
 from tests.helpers.sign_in import sign_in
 
 # ---------------------------------------------------------------------------
@@ -186,9 +187,7 @@ MODULE_APP_AUTH_TOKEN = "test-token-12345678"
 
 @pytest.fixture()
 def app(shared_flask_app, tmp_path):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    get_settings_manager().set("plex_config_folder", str(tmp_path / "plex"))
+    save_plex_server("", "", config_folder=str(tmp_path / "plex"))
     return shared_flask_app
 
 
@@ -231,7 +230,7 @@ def _configure_jellyfin_server(local_prefix: Path) -> str:
         "jellyfin",
         url="http://x:8096",
         path_mappings=[{"remote_prefix": "/jf", "local_prefix": str(local_prefix)}],
-        output={"adapter": "jellyfin_trickplay", "frame_interval": 5},
+        output={"adapter": "jellyfin_trickplay"},
     )
 
 
@@ -393,7 +392,7 @@ class TestBifInfoEndpoint:
                         {"id": "movies", "name": "Movies", "remote_paths": ["/em-media/Movies"], "enabled": True}
                     ],
                     "path_mappings": [{"plex_prefix": "/em-media", "local_prefix": str(media_dir)}],
-                    "output": {"adapter": "emby_sidecar", "frame_interval": 5},
+                    "output": {"adapter": "emby_sidecar"},
                 }
             ],
         )

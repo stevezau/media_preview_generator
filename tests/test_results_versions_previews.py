@@ -219,7 +219,7 @@ def test_redo_goes_by_a_plex_bundles_date(tmp_path, mock_config, newer_build, se
                 server_id="plex-1",
                 server_type=ServerType.PLEX,
                 libraries=[Library(id="1", name="Movies", remote_paths=(str(media_dir),), enabled=True)],
-                output={"adapter": "plex_bundle", "plex_config_folder": str(tmp_path / "plex"), "frame_interval": 10},
+                output={"adapter": "plex_bundle", "plex_config_folder": str(tmp_path / "plex")},
             )
         ]
     )

@@ -88,21 +88,17 @@ def server_config(
                 ServerType.JELLYFIN: "jellyfin_trickplay",
             }[server_type],
             "plex_config_folder": "/cfg",
-            "frame_interval": 10,
         },
     }
 
 
-def emby_registry(
-    tmp_path, *, with_plex: bool = False, media_root: Path | None = None, frame_interval: int = 10
-) -> ServerRegistry:
+def emby_registry(tmp_path, *, with_plex: bool = False, media_root: Path | None = None) -> ServerRegistry:
     """A registry with one Emby server, and a Plex one beside it on request, both holding the same movie library.
 
     Args:
         tmp_path: The test's folder; the Plex config folder goes under it.
         with_plex: Add the Plex server.
         media_root: The library's folder (default ``tmp_path/data/movies``).
-        frame_interval: The Emby server's seconds between thumbnails.
     """
     movies = str(media_root or tmp_path / "data" / "movies")
     libraries = [Library(id="1", name="Movies", remote_paths=(movies,), enabled=True)]
@@ -111,7 +107,7 @@ def emby_registry(
             server_id="emby-1",
             server_type=ServerType.EMBY,
             libraries=libraries,
-            output={"adapter": "emby_sidecar", "frame_interval": frame_interval},
+            output={"adapter": "emby_sidecar"},
         )
     ]
     if with_plex:

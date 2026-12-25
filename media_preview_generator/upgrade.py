@@ -37,6 +37,7 @@ from .servers.legacy import legacy_plex_to_media_server
 from .setting_values import int_setting as _int_setting
 from .setting_values import list_setting as _list
 from .setting_values import text_setting as _text
+from .setting_values import whole_number_setting
 
 # -------------------------------------------------------------------------
 # Schema version — bump when adding new migrations
@@ -176,7 +177,6 @@ _ENV_MIGRATION_MAP = [
     ("THUMBNAIL_QUALITY", "thumbnail_quality", int),
     ("TONEMAP_ALGORITHM", "tonemap_algorithm", str),
     ("CPU_THREADS", "cpu_threads", int),
-    ("MEDIA_PATH", "media_path", str),
     ("TMP_FOLDER", "tmp_folder", str),
     ("LOG_LEVEL", "log_level", str),
 ]
@@ -245,12 +245,7 @@ def _seed_last_seen_version_for_upgraders(sm) -> None:
     if sm.get("last_seen_version") is not None:
         return
 
-    looks_like_upgrade = (
-        sm.get("plex_url") is not None
-        or sm.get("plex_token") is not None
-        or bool(sm.get("media_servers"))
-        or bool(sm.get("setup_complete"))
-    )
+    looks_like_upgrade = bool(sm.get("media_servers")) or bool(sm.get("setup_complete"))
     if not looks_like_upgrade:
         return
 
@@ -586,7 +581,9 @@ def _migrate_schema(
         v26 -- Switches off Plex photo libraries: their Previews switch was saved on but did nothing, and an update
                must not start on thousands of videos.
         v27 -- Gives the Plex server the flat ``plex_token`` when Setup's sign-in saved the server without one.
-        v28 -- Drops ``output.width`` from every server: previews are always ``PREVIEW_WIDTH`` pixels wide.
+        v28 -- Deletes settings nothing reads (``output.width``, ``output.webhook_enabled``, ``media_path``,
+               top-level ``plex_name`` and ``ffmpeg_threads``), keeps ``thumbnail_interval`` as the only interval,
+               and deletes the flat single-server ``plex_*``, library and path settings.
 
     A step that raises :class:`_StepUnfinished` is run again on a later start.
     """
@@ -1065,8 +1062,6 @@ def _migrate_to_v7(sm, *, id_override: str | None = None) -> list:
     webhook_url = _text(sm.get("plex_webhook_public_url"))
     if webhook_url:
         entry["output"]["webhook_public_url"] = webhook_url
-    if sm.get("plex_webhook_enabled") is not None:
-        entry["output"]["webhook_enabled"] = bool(sm.get("plex_webhook_enabled"))
     sm.apply_changes(updates={"media_servers": [entry]}, deletes=webhook_keys)
     notes.append("v7: synthesised media_servers[0] from legacy plex_* settings")
     return notes
@@ -2203,29 +2198,126 @@ def _migrate_to_v27(sm) -> list[str]:
 
 
 def _migrate_to_v28(sm) -> list[str]:
-    """Drop every server's ``output.width``: previews are always ``PREVIEW_WIDTH`` pixels wide.
+    """Delete stored settings that nothing reads any more.
 
-    Returns a note only when a dropped value had named files and folders for another width.
+    From every server: ``output.width`` (previews are always ``PREVIEW_WIDTH`` pixels wide),
+    ``output.webhook_enabled`` and ``output.frame_interval`` (every server uses ``thumbnail_interval``). From the top
+    level: the old ``plex_bif_frame_interval``, ``media_path``, ``plex_name`` (the server's own ``name`` holds it) and
+    ``ffmpeg_threads`` (each GPU has its own in ``gpu_config``).
+
+    Returns:
+        A note for each change worth logging; only a dropped width that had named files and folders for another width
+        is one the user can see.
     """
+    notes: list[str] = []
+    _delete_flat_plex_keys(sm, notes)
+    _keep_one_interval(sm, notes)
+    _drop_unread_server_settings(sm, notes)
+    unread = [key for key in ("media_path", "plex_name", "ffmpeg_threads") if sm.get(key) is not None]
+    if unread:
+        sm.apply_changes(deletes=unread)
+        notes.append(f"v28: removed unused settings ({', '.join(unread)})")
+    return notes
+
+
+# The single-server settings the ``media_servers`` entries replace.
+_FLAT_PLEX_KEYS = ("plex_url", "plex_token", "plex_timeout", "selected_libraries")
+# The ones the setup wizard fills its fields from until a server is saved (seeded by environment variables, or left
+# at the top level by v8 when there was no server to move them to).
+_WIZARD_SEED_KEYS = ("plex_config_folder", "plex_verify_ssl", "path_mappings", "exclude_paths")
+
+_RULES_NOT_ON_A_SERVER = _CardNote(
+    "Folder mappings and excluded paths that were saved outside any server are gone; nothing used them. Add them to "
+    "each server on the Servers page if you need them. The copy of settings.json taken before this upgrade still has "
+    "them."
+)
+
+
+def _delete_flat_plex_keys(sm, notes: list[str]) -> None:
+    """Delete the top-level ``plex_*``, library and path settings.
+
+    First, what only they say is saved where it is read now: a finished setup gets ``setup_complete`` (an install that
+    stored a Plex address and token was finished, and without the flag losing them would leave the app open with no
+    sign-in), the sign-in token goes onto a Plex server saved without one, and the old webhook address goes onto the
+    Plex server. No server is created: with no Plex entry, the owner deleted it.
+
+    Until setup is finished, an install with no Plex server keeps what its wizard still offers.
+    """
+    if not sm.get("setup_complete") and sm.get("plex_url") and sm.get("plex_token"):
+        sm.apply_changes(updates={"setup_complete": True})
+
+    servers = copy.deepcopy(sm.get("media_servers"))
+    servers = servers if isinstance(servers, list) else []
+    plex = next(
+        (s for s in servers if isinstance(s, dict) and str(s.get("type") or "").strip().lower() == "plex"), None
+    )
+    changed = _copy_signed_in_plex_token(sm, servers)
+    webhook_url = _text(sm.get("plex_webhook_public_url"))
+    if webhook_url and plex is not None:
+        output = plex.get("output")
+        output = output if isinstance(output, dict) else {}
+        if not output.get("webhook_public_url"):
+            plex["output"] = {**output, "webhook_public_url": webhook_url}
+            changed = True
+    if changed:
+        sm.apply_changes(updates={"media_servers": servers})
+
+    doomed = [*_FLAT_PLEX_KEYS, "plex_webhook_public_url", "plex_webhook_enabled"]
+    if plex is not None or sm.is_setup_complete():
+        doomed += _WIZARD_SEED_KEYS
+        if any(
+            row not in [kept for s in servers if isinstance(s, dict) for kept in _list(s.get(key))]
+            for key in ("path_mappings", "exclude_paths")
+            for row in _list(sm.get(key))
+        ):
+            notes.append(_RULES_NOT_ON_A_SERVER)
+    doomed = [key for key in doomed if sm.get(key) is not None]
+    if doomed:
+        sm.apply_changes(deletes=doomed)
+        notes.append(f"v28: removed the old single-server settings ({', '.join(doomed)})")
+
+
+def _keep_one_interval(sm, notes: list[str]) -> None:
+    """Move the old ``plex_bif_frame_interval`` into ``thumbnail_interval``.
+
+    The old key only counts while ``thumbnail_interval`` holds no number, so it only moves then: what the install
+    extracts at doesn't change.
+    """
+    old = sm.get("plex_bif_frame_interval")
+    if old is None:
+        return
+    updates = {}
+    if whole_number_setting(sm.get("thumbnail_interval")) is None and whole_number_setting(old) is not None:
+        updates["thumbnail_interval"] = whole_number_setting(old)
+        notes.append("v28: renamed plex_bif_frame_interval to thumbnail_interval")
+    sm.apply_changes(updates=updates, deletes=["plex_bif_frame_interval"])
+
+
+def _drop_unread_server_settings(sm, notes: list[str]) -> None:
+    """Drop the ``output`` keys nothing reads (``width``, ``webhook_enabled``, ``frame_interval``) from every server."""
     servers = copy.deepcopy(sm.get("media_servers"))
     if not isinstance(servers, list):
-        return []
+        return
     found = False
     other_widths: set[str] = set()
     for server in servers:
         output = server.get("output") if isinstance(server, dict) else None
-        if not isinstance(output, dict) or "width" not in output:
+        if not isinstance(output, dict):
             continue
-        found = True
-        width = output.pop("width")
-        if width and str(width).strip() != str(PREVIEW_WIDTH):
-            other_widths.add(str(width))
+        for key in ("webhook_enabled", "frame_interval"):
+            if key in output:
+                del output[key]
+                found = True
+        if "width" in output:
+            found = True
+            width = output.pop("width")
+            if width and str(width).strip() != str(PREVIEW_WIDTH):
+                other_widths.add(str(width))
     if not found:
-        return []
+        return
     sm.apply_changes(updates={"media_servers": servers})
-    if not other_widths:
-        return []
-    return [
-        f"v28: removed the preview width setting (was {', '.join(sorted(other_widths))}); previews are "
-        f"{PREVIEW_WIDTH} pixels wide"
-    ]
+    if other_widths:
+        notes.append(
+            f"v28: removed the preview width setting (was {', '.join(sorted(other_widths))}); previews are "
+            f"{PREVIEW_WIDTH} pixels wide"
+        )

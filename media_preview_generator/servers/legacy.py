@@ -65,6 +65,5 @@ def legacy_plex_to_media_server(sm: Any, *, id_override: str | None = None) -> d
         "output": {
             "adapter": "plex_bundle",
             "plex_config_folder": sm.get("plex_config_folder") or "",
-            "frame_interval": int_setting(sm.get("plex_bif_frame_interval") or sm.get("thumbnail_interval") or 10, 10),
         },
     }

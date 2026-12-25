@@ -704,7 +704,7 @@ class TestDispatcherIntegration:
             with pytest.raises(CancellationError, match="waiting for another job"):
                 process_canonical_path(
                     canonical_path=str(media),
-                    registry=emby_registry(tmp_path, media_root=media_root, frame_interval=10),
+                    registry=emby_registry(tmp_path, media_root=media_root),
                     config=mock_config,
                     cancel_check=lambda: True,
                 )
@@ -758,7 +758,7 @@ class TestDispatcherIntegration:
             set_frame_interval(mock_config.plex_bif_frame_interval)
             r1 = process_canonical_path(
                 canonical_path=str(media),
-                registry=emby_registry(tmp_path, media_root=media_root, frame_interval=10),
+                registry=emby_registry(tmp_path, media_root=media_root),
                 config=mock_config,
             )
             first_settings = dict(calls[0])
@@ -773,7 +773,7 @@ class TestDispatcherIntegration:
             set_frame_interval(new_interval)
             r2 = process_canonical_path(
                 canonical_path=str(media),
-                registry=emby_registry(tmp_path, media_root=media_root, frame_interval=new_interval),
+                registry=emby_registry(tmp_path, media_root=media_root),
                 config=mock_config,
             )
 
@@ -802,7 +802,7 @@ class TestDispatcherIntegration:
         media_root = tmp_path / "data" / "movies"
         media = media_root / "Test (2024)" / "Test (2024).mkv"
         seed_canonical_file(media.parent, name=media.name)
-        registry = emby_registry(tmp_path, media_root=media_root, frame_interval=10)
+        registry = emby_registry(tmp_path, media_root=media_root)
 
         calls: list[dict] = []
         with patch(
