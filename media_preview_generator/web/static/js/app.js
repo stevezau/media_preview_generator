@@ -2570,8 +2570,8 @@ function renderJobPagination() {
 function renderPager(controls, page, totalPages, onPage) {
     const item = (target, html, {label = '', current = false, disabled = false} = {}) =>
         `<li class="page-item${current ? ' active' : ''}${disabled ? ' disabled' : ''}">`
-        + `<a class="page-link" href="#" data-page="${target}"${label ? ` aria-label="${label}"` : ''}`
-        + `${current ? ' aria-current="page"' : ''}${disabled ? ' aria-disabled="true" tabindex="-1"' : ''}>${html}</a></li>`;
+        + `<button type="button" class="page-link" data-page="${target}"${label ? ` aria-label="${label}"` : ''}`
+        + `${current ? ' aria-current="page"' : ''}${disabled ? ' disabled' : ''}>${html}</button></li>`;
     const gap = '<li class="page-item disabled"><span class="page-link">&hellip;</span></li>';
 
     const maxVisible = 5;
@@ -2586,12 +2586,10 @@ function renderPager(controls, page, totalPages, onPage) {
     html += item(page + 1, '&rsaquo;', {label: 'Next', disabled: page >= totalPages});
 
     controls.onclick = (event) => {
-        const link = event.target.closest('a[data-page]');
-        if (!link) return;
-        event.preventDefault();
-        onPage(Number(link.dataset.page));
+        const button = event.target.closest('button[data-page]');
+        if (button) onPage(Number(button.dataset.page));
     };
-    // A list that reloads on a timer must not drop the focused page link.
+    // A list that reloads on a timer must not drop the focused page button.
     if (controls._renderedHtml === html && controls.firstChild) return;
     controls._renderedHtml = html;
     controls.innerHTML = html;

@@ -113,3 +113,25 @@ def test_every_marker_source_has_a_card_name_a_sentence_name_and_an_explanation(
 
     assert set(info) == {source.value for source in Source} | {CARRIED_OVER}
     assert all(entry["name"] and entry["inline"] and entry["about"] for entry in info.values())
+
+
+def _pager(page: int, total_pages: int) -> str:
+    """The HTML renderPager draws for one page of a list."""
+    snippet = f"""
+const controls = {{ innerHTML: '' }};
+{_function("renderPager")}
+renderPager(controls, {page}, {total_pages}, () => {{}});
+console.log(JSON.stringify(controls.innerHTML));
+"""
+    return _run(snippet)
+
+
+def test_the_pager_draws_buttons_that_cannot_be_reached_when_they_lead_nowhere() -> None:
+    buttons = re.findall(r"<button [^>]*>", _pager(1, 3))
+
+    assert len(buttons) == 5, "previous, three pages, next"
+    assert all('type="button"' in b for b in buttons)
+    assert " disabled" in buttons[0] and 'aria-label="Previous"' in buttons[0]
+    assert 'aria-current="page"' in buttons[1]
+    assert not any(" disabled" in b for b in buttons[1:])
+    assert "<a " not in _pager(1, 3)

@@ -1425,7 +1425,7 @@ function _renderRequestedPaths(data) {
         tbody.innerHTML = '<tr><td colspan="5" class="text-body-secondary text-center">No matching requested paths</td></tr>';
     }
     document.getElementById('fileResultsCount').textContent = page.length
-        ? 'Showing ' + (offset + 1).toLocaleString() + ' to ' + (offset + page.length).toLocaleString() + ' of ' + _fileFilteredCount.toLocaleString() + ' requested paths'
+        ? ''
         : '0 of ' + _fileTotal.toLocaleString() + ' requested paths match';
     renderFilePagination();
 }
@@ -1521,12 +1521,7 @@ function renderFileResultsTable(files) {
         return;
     }
 
-    var start = (_filePage - 1) * _filePerPage + 1;
-    var end = start + files.length - 1;
-    var label = 'Showing ' + start.toLocaleString() + ' to ' + end.toLocaleString() + ' of ' + _fileFilteredCount.toLocaleString();
-    if (_fileFilteredCount !== _fileTotal) label += ' (' + _fileTotal.toLocaleString() + ' in list)';
-    if (_fileListTruncated) label += ' (' + _fileProcessedTotal.toLocaleString() + ' items processed)';
-    countEl.textContent = label;
+    countEl.textContent = '';
 
     // Intro & Credits pills name each server's status: several servers can end differently for one file.
     var showServerStatus = typeof _hasOwnRunner === 'function'
@@ -1726,17 +1721,19 @@ function renderFilePagination() {
     footer.classList.remove('d-none');
     perPageSelect.value = String(_filePerPage);
 
-    var start = (_filePage - 1) * _filePerPage + 1;
-    var end = Math.min(_filePage * _filePerPage, _fileFilteredCount);
-    var base = _fileFilteredCount
-        ? 'Showing ' + start.toLocaleString() + ' to ' + end.toLocaleString() + ' of ' + _fileFilteredCount.toLocaleString()
-        : '0 matches';
-    if (_fileView === 'requested') base += ' requested paths';
-    if (_fileListTruncated) {
-        base += ' files in list (' + _fileProcessedTotal.toLocaleString()
-             +  ' items processed, list truncated)';
+    // The range is written here only; the toolbar above the list speaks up when nothing matches.
+    var label = '';
+    if (_fileFilteredCount) {
+        var start = (_filePage - 1) * _filePerPage + 1;
+        var end = Math.min(_filePage * _filePerPage, _fileFilteredCount);
+        label = 'Showing ' + start.toLocaleString() + ' to ' + end.toLocaleString() + ' of ' + _fileFilteredCount.toLocaleString();
+        if (_fileView === 'requested') label += ' requested paths';
+        var notes = [];
+        if (_fileFilteredCount !== _fileTotal) notes.push(_fileTotal.toLocaleString() + ' in list');
+        if (_fileListTruncated) notes.push(_fileProcessedTotal.toLocaleString() + ' items processed, list truncated');
+        if (notes.length) label += ' (' + notes.join('; ') + ')';
     }
-    info.textContent = base;
+    info.textContent = label;
 
     renderPager(controls, _filePage, _fileTotalPages, goToFilePage);
 }
