@@ -278,7 +278,7 @@ def test_the_typed_phrase_is_the_one_the_dialog_asks_for(value, phrase):
 @pytest.mark.parametrize("current", [True, False], ids=["is-on", "is-off"])
 def test_the_location_confirm_text_matches_where_this_server_saves(save_with_media, current):
     server = _server()
-    server.config.output["save_with_media"] = save_with_media
+    server._config.output["save_with_media"] = save_with_media
     actions = server._flag_actions("SaveTrickplayWithMedia", current, "m")
     body = actions["disable" if current else "enable"]["confirm"]["body"]
     said_off_media = "data folder" in body
