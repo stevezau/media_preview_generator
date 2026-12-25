@@ -17,29 +17,15 @@ from tests.markers.fakes import NOT_IN_LIBRARY_ROW, job_item, server_row
 
 
 @pytest.fixture
-def run(env, monkeypatch):
-    saved = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
-    env.sm.get.side_effect = lambda key, default=None: saved.get(key, default)
+def run(env, follow_ups):
     env.job.library_name = "Intro & Credits · 2 files"
-    create = MagicMock(side_effect=lambda **kw: MagicMock(id="later-1", config={}))
-    monkeypatch.setattr(triggers, "create_intro_credits_job", create)
-    set_cb = MagicMock()
-    monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
-    results: list[tuple] = []
-
-    def during_wait(timeout=None):
-        for outcome, rows in results:
-            set_cb.call_args_list[0].args[0]("/m/a.mkv", outcome, "", "Lookup", servers=rows)
-        return True
-
-    env.tracker.wait.side_effect = during_wait
 
     def go(source, outcome, rows):
         env.job.config = {"libraries": [], "file_paths": ["/data/tv/a.mkv"], "source": source}
-        results.append((outcome, rows))
+        follow_ups.results.append(("/m/a.mkv", outcome, rows))
         with patch.object(job_runner, "build_items", return_value=([job_item("/m/a.mkv")], [], {})):
             job_runner.run_intro_credits_job("j1")
-        return create
+        return follow_ups.create
 
     return SimpleNamespace(go=go)
 
