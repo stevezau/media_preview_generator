@@ -6,14 +6,12 @@ is covered in ``tests/e2e/test_dashboard_modals.py``.
 
 from __future__ import annotations
 
-from contextlib import ExitStack
-from unittest.mock import MagicMock, mock_open, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
 from media_preview_generator.jobs.worker import Worker, WorkerPool
-from media_preview_generator.processing.generator import generate_images
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
     PublisherResult,
@@ -22,10 +20,10 @@ from media_preview_generator.processing.multi_server import (
 )
 from media_preview_generator.web.jobs import JobManager, JobStorage
 from tests.conftest import _ms, _pi
+from tests.helpers.fake_ffmpeg import run_with_fake_ffmpeg
 from tests.helpers.multi_server import emby_registry as _registry
 from tests.helpers.multi_server import populate_frames as _populate_frames
 from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_file
-from tests.test_processing_keyframe_probe import _make_integration_config, _wire_integration_mocks
 
 GENERATOR = "media_preview_generator.processing.generator"
 
@@ -39,43 +37,17 @@ def _generate(
     duration_ms: int | None = None,
     image_count: int | None = None,
 ) -> list[int]:
-    """Run ``generate_images`` against the boundary mocks; returns one entry per slow-path report."""
+    """Run ``generate_images`` against the fake FFmpeg; returns one entry per slow-path report."""
     reports: list[int] = []
-    mocks: dict[str, MagicMock] = {}
-    with ExitStack() as stack:
-        for key, target, kwargs in [
-            ("mediainfo", f"{GENERATOR}.MediaInfo", {}),
-            ("popen", "subprocess.Popen", {}),
-            ("run", f"{GENERATOR}.subprocess.run", {}),
-            ("rename", f"{GENERATOR}.os.rename", {}),
-            ("remove", f"{GENERATOR}.os.remove", {}),
-            ("exists", "os.path.exists", {}),
-            ("file", "builtins.open", {"new_callable": mock_open}),
-            ("sleep", "time.sleep", {}),
-            ("glob", f"{GENERATOR}.glob.glob", {}),
-            ("detect", f"{GENERATOR}._detect_codec_error", {}),
-            ("dupes", f"{GENERATOR}._has_duplicate_thumbnails", {}),
-        ]:
-            mocks[key] = stack.enter_context(patch(target, **kwargs))
-        mocks["dupes"].return_value = has_duplicates
-        config = _make_integration_config(tmp_path)
-        config.plex_bif_frame_interval = interval
-        _wire_integration_mocks(
-            mock_run=mocks["run"],
-            mock_popen=mocks["popen"],
-            mock_mediainfo=mocks["mediainfo"],
-            mock_exists=mocks["exists"],
-            mock_file=mocks["file"],
-            mock_detect=mocks["detect"],
-            mock_glob=mocks["glob"],
-            probe_stdout=probe_stdout,
-            temp_dir=str(tmp_path),
-            duration_ms=duration_ms,
-            image_count=image_count,
-        )
-        generate_images(
-            "/test/film.mkv", str(tmp_path), None, None, config, slow_path_callback=lambda: reports.append(interval)
-        )
+    run_with_fake_ffmpeg(
+        tmp_path,
+        probe_stdout=probe_stdout,
+        interval=interval,
+        has_duplicates=has_duplicates,
+        duration_ms=duration_ms,
+        image_count=image_count,
+        slow_path_callback=lambda: reports.append(interval),
+    )
     return reports
 
 
