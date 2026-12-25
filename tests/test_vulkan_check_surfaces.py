@@ -56,18 +56,19 @@ SHARED_FLASK_APP = True
 
 
 @pytest.fixture(autouse=True)
-def _software_vulkan():
+def _software_vulkan(monkeypatch):
     from media_preview_generator.gpu import vulkan_probe
     from media_preview_generator.web.routes import api_vulkan
 
     api_vulkan._loader_rejected_logged = False
     _reset_vulkan_device_cache()
+    # Stand-ins for the two modules' own ``glob`` names, so neither looks at this machine's devices or drivers. Set
+    # with monkeypatch because some tests replace them again: one undo stack puts the real module back last.
     no_files = SimpleNamespace(glob=lambda pattern: [])
+    monkeypatch.setattr(api_vulkan, "glob", no_files)
+    monkeypatch.setattr(vulkan_probe, "glob", no_files)
     with (
         patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device", return_value=SOFTWARE_DEVICE),
-        # Stand-ins for the two modules' own ``glob`` names, so neither looks at this machine's devices or drivers.
-        patch.object(api_vulkan, "glob", no_files),
-        patch.object(vulkan_probe, "glob", no_files),
         patch("media_preview_generator.web.routes.api_vulkan._diagnose_vulkan_environment", return_value=DIAG),
         # A default install has one CPU worker that makes previews.
         patch("media_preview_generator.web.routes.api_vulkan._cpu_preview_workers_configured", return_value=True),
