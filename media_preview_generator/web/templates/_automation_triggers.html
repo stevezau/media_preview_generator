@@ -306,10 +306,10 @@
 
                     <p>The wait gives the server time to index the file. Without it, the first attempt often fails because the server hasn't added the file yet, and has to be retried.</p>
 
-                    <p>The Radarr, Sonarr, Sportarr, Custom and Plex URLs batch imports from the same app and server selection.
+                    <p>The Radarr, Sonarr, Sportarr, Custom and older <code>/api/webhooks/plex</code> URLs batch imports from the same app and server selection.
                     Each new file restarts the timer, so a season import is processed together. A batch is ready at most ten minutes after its first file.
                     A longer delay extends that limit to the longest delay in the batch, up to one hour, so files that join near the limit can wait less than their full delay.
-                    The <code>/incoming</code> URL and a server's own webhook URL (Servers, Edit, Webhook &amp; Scanner) keep a separate timer for each file version.</p>
+                    The <code>/incoming</code> URL and a server's own webhook URL (Servers, Edit, Webhook &amp; Scanner, which Register with Plex uses) keep a separate timer for each file version.</p>
 
                     <ul>
                         <li><strong>10 to 30 s</strong>: fast, but processing can start before the server has indexed the file.</li>
