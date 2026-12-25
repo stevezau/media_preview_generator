@@ -817,7 +817,7 @@ class TestDispatcherIntegration:
         assert (tmp_path / "movies" / "Test-320-10.bif").exists()
 
     @staticmethod
-    def _emby_registry(media_root: Path, interval: int) -> ServerRegistry:
+    def _emby_registry(media_root: Path) -> ServerRegistry:
         return ServerRegistry.from_settings(
             [
                 {
@@ -828,7 +828,7 @@ class TestDispatcherIntegration:
                     "url": "http://emby:8096",
                     "auth": {"method": "api_key", "api_key": "k"},
                     "libraries": [{"id": "1", "name": "Movies", "remote_paths": [str(media_root)], "enabled": True}],
-                    "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": interval},
+                    "output": {"adapter": "emby_sidecar", "width": 320},
                 }
             ],
         )
@@ -847,7 +847,7 @@ class TestDispatcherIntegration:
             with pytest.raises(CancellationError, match="waiting for another job"):
                 process_canonical_path(
                     canonical_path=str(media),
-                    registry=self._emby_registry(media_root, 10),
+                    registry=self._emby_registry(media_root),
                     config=mock_config,
                     cancel_check=lambda: True,
                 )
@@ -881,7 +881,9 @@ class TestDispatcherIntegration:
             pytest.param("tonemap_algorithm", "hable", "mobius", id="tonemap"),
         ],
     )
-    def test_cache_misses_when_extraction_setting_changes(self, mock_config, tmp_path, attr, before, after):
+    def test_cache_misses_when_extraction_setting_changes(
+        self, mock_config, tmp_path, attr, before, after, set_frame_interval
+    ):
         mock_config.working_tmp_folder = str(tmp_path / "tmp" / "job")
         mock_config.plex_bif_frame_interval = 10
         mock_config.thumbnail_quality = 4
@@ -896,21 +898,22 @@ class TestDispatcherIntegration:
             "media_preview_generator.processing.multi_server.generate_images",
             side_effect=self._recording_generate_images(calls),
         ):
+            set_frame_interval(mock_config.plex_bif_frame_interval)
             r1 = process_canonical_path(
-                canonical_path=str(media), registry=self._emby_registry(media_root, 10), config=mock_config
+                canonical_path=str(media), registry=self._emby_registry(media_root), config=mock_config
             )
             first_settings = dict(calls[0])
 
-            # Settings save copies a new interval into every server's output.frame_interval, so the
-            # Emby sidecar name changes with it. Quality and tone map aren't in the name, so drop the
+            # The Emby sidecar name holds the interval. Quality and tone map aren't in the name, so drop the
             # published BIF to make the second dispatch publish again.
             setattr(mock_config, attr, after)
             new_interval = mock_config.plex_bif_frame_interval
             if attr != "plex_bif_frame_interval":
                 (media.parent / "Test (2024)-320-10.bif").unlink()
 
+            set_frame_interval(new_interval)
             r2 = process_canonical_path(
-                canonical_path=str(media), registry=self._emby_registry(media_root, new_interval), config=mock_config
+                canonical_path=str(media), registry=self._emby_registry(media_root), config=mock_config
             )
 
         assert r1.status is MultiServerStatus.PUBLISHED
@@ -938,7 +941,7 @@ class TestDispatcherIntegration:
         media_root = tmp_path / "data" / "movies"
         media = media_root / "Test (2024)" / "Test (2024).mkv"
         _seed_canonical_file(media)
-        registry = self._emby_registry(media_root, 10)
+        registry = self._emby_registry(media_root)
 
         calls: list[dict] = []
         with patch(

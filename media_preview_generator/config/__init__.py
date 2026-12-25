@@ -248,19 +248,16 @@ def _global_frame_interval(read: Callable[[str], Any]) -> int:
     return DEFAULT_FRAME_INTERVAL
 
 
-def resolve_frame_interval(server_output: dict | None) -> int:
-    """Resolve a server entry's effective frame interval, in seconds.
+def resolve_frame_interval(server_output: dict | None = None) -> int:
+    """The seconds between frames, the same for every server: what ``load_config`` extracts at.
 
     Args:
-        server_output: The server's ``output`` settings. A valid ``frame_interval`` there wins over the global one.
+        server_output: A server's ``output`` settings. Nothing in them changes the answer: a ``frame_interval`` an
+            older version stored there would label previews with an interval their frames weren't taken at.
 
     Returns:
-        That value, else the global interval ``load_config`` extracts at. Always at least 1: callers divide by it.
+        The global interval. Always at least 1: callers divide by it.
     """
-    if isinstance(server_output, dict):
-        val = server_output.get("frame_interval")
-        if isinstance(val, int) and val > 0:
-            return val
     try:
         # Imported here: servers/plex.py and processing/multi_server.py must not import web/ at module load.
         from ..web.settings_manager import get_settings_manager

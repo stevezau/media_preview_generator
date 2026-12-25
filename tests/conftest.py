@@ -250,6 +250,16 @@ def _fail_unmocked_network_fast() -> None:
 _fail_unmocked_network_fast()
 
 
+@pytest.fixture
+def set_frame_interval(monkeypatch):
+    """Give the whole app this thumbnail interval for one test, as saving it in Settings would."""
+
+    def _set(seconds: int) -> None:
+        monkeypatch.setattr("media_preview_generator.config._global_frame_interval", lambda read: seconds)
+
+    return _set
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _isolate_dotenv_from_tests():
     """Prevent the developer's local ``.env`` from leaking into the test suite.

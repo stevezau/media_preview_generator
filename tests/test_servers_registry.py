@@ -235,7 +235,7 @@ class TestServerRegistryFromSettings:
                     "auth": {"method": "token", "token": "t-xyz"},
                     "verify_ssl": True,
                     "timeout": 15,
-                    "output": {"plex_config_folder": "/plex", "frame_interval": 5},
+                    "output": {"plex_config_folder": "/plex"},
                     "libraries": [
                         {"id": "1", "name": "Movies", "remote_paths": ["/m"], "enabled": True},
                         {"id": "2", "name": "TV", "remote_paths": ["/tv"], "enabled": False},
@@ -255,7 +255,6 @@ class TestServerRegistryFromSettings:
         assert plex._config.plex_verify_ssl is True
         assert plex._config.plex_timeout == 15
         assert plex._config.plex_config_folder == "/plex"
-        assert plex._config.plex_bif_frame_interval == 5
         # Only enabled libraries flow through to the id list.
         assert plex._config.plex_library_ids == ["1"]
 

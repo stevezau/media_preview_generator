@@ -171,17 +171,6 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
     payload = {k: updates[k] for k in touched}
     new_updates = {k: v for k, v in updates.items() if k not in touched}
 
-    # Default frame_interval for any newly-synthesised / setdefault'd output
-    # block. Prefer the about-to-be-persisted update (so a wizard save that
-    # changes both plex_url and thumbnail_interval ends up with the new
-    # interval everywhere), then the already-persisted global, then the
-    # documented 10s default. Matches the read-side resolve_frame_interval
-    # fallback chain so writes can never disagree with subsequent reads.
-    default_interval = updates.get("thumbnail_interval") or settings.get("thumbnail_interval") or 10
-    default_interval = (
-        int(default_interval) if isinstance(default_interval, int) or str(default_interval).isdigit() else 10
-    )
-
     media_servers = list(settings.get("media_servers") or [])
     plex_index = next(
         (i for i, e in enumerate(media_servers) if isinstance(e, dict) and (e.get("type") or "").lower() == "plex"),
@@ -203,7 +192,7 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
             "libraries": [],
             "path_mappings": [],
             "exclude_paths": [],
-            "output": {"adapter": "plex_bundle", "plex_config_folder": "", "frame_interval": default_interval},
+            "output": {"adapter": "plex_bundle", "plex_config_folder": ""},
         }
         media_servers.append(plex_entry)
         plex_index = len(media_servers) - 1
@@ -229,7 +218,6 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
     if "plex_config_folder" in payload:
         output = dict(plex_entry.get("output") or {})
         output.setdefault("adapter", "plex_bundle")
-        output.setdefault("frame_interval", default_interval)
         output["plex_config_folder"] = str(payload["plex_config_folder"] or "").strip()
         plex_entry["output"] = output
     if "selected_libraries" in payload:
@@ -774,10 +762,6 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
        token), and report which servers were re-registered.
     5. **Logging reconfiguration** — if any log_* field changed, rebuild
        the loguru handlers with the new level/rotation/retention.
-    6. **Thumbnail interval propagation** — if ``thumbnail_interval`` changed,
-       update ``frame_interval`` in every server's ``output`` config so the
-       BIF writer, Jellyfin trickplay registration, Emby sidecar naming, and
-       BIF viewer all use the new value immediately.
 
     Returns:
         Extra fields for the JSON response: ``warning`` when no workers are
@@ -829,27 +813,6 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
             rotation=settings.get("log_rotation_size", "10 MB"),
             retention=settings.get("log_retention_count", 5),
         )
-
-    # Propagate thumbnail_interval into every server's output.frame_interval.
-    if "thumbnail_interval" in updates:
-        new_interval = int(updates["thumbnail_interval"])
-        with settings.locked():
-            updated_servers = []
-            changed = False
-            for entry in settings.get("media_servers") or []:
-                if not isinstance(entry, dict):
-                    updated_servers.append(entry)
-                    continue
-                output = dict(entry.get("output") or {})
-                if output.get("frame_interval") != new_interval:
-                    output["frame_interval"] = new_interval
-                    entry = dict(entry)
-                    entry["output"] = output
-                    changed = True
-                updated_servers.append(entry)
-            if changed:
-                settings.update({"media_servers": updated_servers})
-                logger.debug("Propagated thumbnail_interval={} to all server output configs", new_interval)
 
     if warnings:
         response_fields["warning"] = " ".join(warnings)

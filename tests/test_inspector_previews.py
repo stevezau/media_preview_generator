@@ -82,8 +82,9 @@ class TestEmby:
         assert (row["server_id"], row["server_name"], row["server_type"]) == ("emby-1", "Emby-1", "emby")
         assert row["error"] == "" and row["note"] == ""
 
-    def test_sidecar_name_follows_the_servers_width_and_interval(self, video):
-        cfg = _config("emby-1", ServerType.EMBY, output={"width": 480, "frame_interval": 5})
+    def test_sidecar_name_follows_the_servers_width_and_the_global_interval(self, video, set_frame_interval):
+        set_frame_interval(5)
+        cfg = _config("emby-1", ServerType.EMBY, output={"width": 480})
 
         row = server_preview(cfg, None, video, _matches("emby-1", "1"))
 
