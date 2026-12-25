@@ -8,6 +8,7 @@ from urllib.parse import quote_plus
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from ._helpers import wait_until
 from ._mocks import _fulfill_json
 
 # A stand-in for socket.io, so a test decides when the page connects and which lines arrive live.
@@ -57,14 +58,6 @@ def _hold_history(page: Page) -> list[Route]:
     # A lambda: Playwright cannot take a built-in method as a handler.
     page.route("**/api/logs/history**", lambda r: pending.append(r))
     return pending
-
-
-def _wait_for_requests(page: Page, pending: list[Route], count: int) -> None:
-    for _ in range(100):
-        if len(pending) >= count:
-            return
-        page.wait_for_timeout(100)
-    raise AssertionError(f"expected {count} history requests, got {len(pending)}")
 
 
 @pytest.mark.e2e
@@ -178,7 +171,7 @@ def test_only_the_newest_level_choice_is_drawn(authed_page: Page, app_url: str) 
     pending = _hold_history(page)
     page.locator(".log-level-btn[data-level=WARNING]").click()
     page.locator(".log-level-btn[data-level=ERROR]").click()
-    _wait_for_requests(page, pending, 2)
+    wait_until(page, lambda: len(pending) >= 2, 10_000)
 
     _fulfill_json(pending[1], {"lines": [_line(2, "ERROR", "error view")], "has_more": False})
     expect(page.locator(".log-line")).to_have_count(1)
@@ -195,19 +188,19 @@ def test_live_lines_and_reconnects_leave_no_gap_and_no_repeat(authed_page: Page,
     _fake_socket(page)
     pending = _hold_history(page)
     page.goto(f"{app_url}/logs")
-    _wait_for_requests(page, pending, 1)
+    wait_until(page, lambda: len(pending) >= 1, 10_000)
     # Lines that arrive while the first history is loading wait for it.
     _fire(page, "connect")
     _fire(page, "log_message", _line(2))
     _fire(page, "log_message", _line(3))
     _fulfill_json(pending[0], {"lines": [_line(1), _line(2)], "has_more": False})
-    _wait_for_requests(page, pending, 2)
+    wait_until(page, lambda: len(pending) >= 2, 10_000)
     _fulfill_json(pending[1], {"lines": [_line(1), _line(2), _line(3)], "has_more": False})
     expect(page.locator(".log-line .log-msg")).to_have_text(["line 1", "line 2", "line 3"])
 
     _fire(page, "disconnect")
     _fire(page, "connect")
-    _wait_for_requests(page, pending, 3)
+    wait_until(page, lambda: len(pending) >= 3, 10_000)
     _fire(page, "log_message", _line(6))
     _fulfill_json(pending[2], {"lines": [_line(3), _line(4), _line(5)], "has_more": False})
 

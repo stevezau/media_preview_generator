@@ -20,6 +20,7 @@ from tests.e2e._server_modal import CONFIRMED_AT, URLS, _check, _mock_api, _open
 from ._helpers import (
     PHONE,
     _libraries,
+    _save_and_read_put,
     expect_modal_shown,
     open_add_server,
     settle,
@@ -76,15 +77,6 @@ def _hold(page: Page, pattern: str) -> list[Route]:
     held: list[Route] = []
     page.route(pattern, lambda route: held.append(route))
     return held
-
-
-def _save(page: Page, server_id: str) -> dict:
-    with page.expect_response(
-        lambda r: r.url.endswith(f"/api/servers/{server_id}") and r.request.method == "PUT"
-    ) as answered:
-        page.locator("#editServerSave").click()
-    expect(page.locator("#editServerModal")).to_be_hidden(timeout=10000)
-    return answered.value.request.post_data_json
 
 
 def _entries() -> list[tuple[int, str, str, str, str]]:
@@ -220,7 +212,7 @@ class TestEditPayloads:
         authed_page.locator(".ep-value").nth(1).fill("^/data/Samples/")
         authed_page.locator(".ep-type").nth(1).select_option("regex")
 
-        assert _save(authed_page, server["id"]) == {
+        assert _save_and_read_put(authed_page, server["id"]) == {
             "name": "Plex Renamed",
             "url": "http://plex.renamed:32400",
             "verify_ssl": False,
@@ -269,7 +261,7 @@ class TestEditPayloads:
         authed_page.locator("#markersEnabled").check()
         authed_page.locator("label[for='markersEmbyRedetectKeep']").click()
 
-        assert _save(authed_page, server["id"]) == {
+        assert _save_and_read_put(authed_page, server["id"]) == {
             "name": "Emby Renamed",
             "url": URLS["emby"],
             "verify_ssl": True,
@@ -304,7 +296,7 @@ class TestEditPayloads:
         authed_page.locator("#editReauthJfPwSubmit").click()
         expect(authed_page.locator("#editReauthJfPwStatus")).to_contain_text("Verified", timeout=5000)
 
-        assert _save(authed_page, server["id"]) == {
+        assert _save_and_read_put(authed_page, server["id"]) == {
             "name": server["name"],
             "url": URLS["jellyfin"],
             "verify_ssl": True,
@@ -331,7 +323,7 @@ class TestEditPayloads:
 
         authed_page.locator("#editServerDisplayName").fill("Plex Renamed")
 
-        assert _save(authed_page, server["id"])["output"] == {
+        assert _save_and_read_put(authed_page, server["id"])["output"] == {
             "adapter": "plex_bundle",
             "plex_config_folder": "/tmp",
             "chapter_thumbnails": False,

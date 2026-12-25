@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import copy
 import re
-import time
 from collections.abc import Callable
 
 import pytest
@@ -19,7 +18,7 @@ from media_preview_generator.markers.credits.frames import EPISODE_TAIL_S, MOVIE
 from media_preview_generator.markers.credits.rule_j import READ_BEFORE_TAIL_S
 from media_preview_generator.markers.settings import CREDITS_WINDOW_VALUES_S
 
-from ._helpers import _tooltip
+from ._helpers import _tooltip, wait_until
 from ._mocks import (
     _fulfill_json,
     capture_settings_save,
@@ -145,9 +144,10 @@ def _open_settings(
     return captured
 
 
-def _wait_for_post(page: Page, captured: list[dict], predicate: Callable[[dict], bool], timeout_s: float = 8.0) -> dict:
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
+def _wait_for_post(page: Page, captured: list[dict], predicate: Callable[[dict], bool]) -> dict:
+    """The markers block of the newest captured POST /api/settings that ``predicate`` accepts."""
+
+    def matching() -> dict | None:
         for body in reversed(captured):
             # A save holds only what changed, so a body may not have what the predicate reads.
             try:
@@ -155,10 +155,10 @@ def _wait_for_post(page: Page, captured: list[dict], predicate: Callable[[dict],
                     return body["markers"]
             except (KeyError, StopIteration):
                 continue
-        page.wait_for_timeout(100)
-    raise AssertionError(
-        f"no POST /api/settings matched; last markers sent: {[b.get('markers') for b in captured][-1:]}"
-    )
+        return None
+
+    wait_until(page, lambda: matching() is not None, 8000)
+    return matching()
 
 
 def _is_one_line(locator) -> bool:

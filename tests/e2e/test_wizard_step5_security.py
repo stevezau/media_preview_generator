@@ -5,7 +5,7 @@ Regressions covered (force-token-change pass, commit 96a92e5):
 * Both fields required → blank submit shows "Set a new access token".
 * New token <8 chars → "at least 8 characters".
 * Mismatched → "The access tokens do not match".
-* Same-as-current (server returns 400) → surfaces "different from current".
+* Same-as-current (server returns 400) → surfaces "different from the current".
 * Valid + matching → POST fires, redirect to `/`.
 * env-controlled → form hidden, env-notice shown, Finish proceeds.
 """

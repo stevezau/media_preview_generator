@@ -6,6 +6,7 @@ to the real Flask routes. It carries no ``e2e`` marker, so the unit shards run i
 
 from __future__ import annotations
 
+import copy
 import inspect
 import io
 import json
@@ -355,6 +356,19 @@ class TestWorkerGroups:
 
         assert (status, set(answer)) == (400, {"error"})
         assert (member["count"], state["revision"]) == (count, 1)
+
+    @pytest.mark.parametrize("count", [0, MAX_CPU_WORKERS + 1])
+    def test_a_saved_member_count_out_of_range_is_refused_as_the_app_refuses_it(self, count: int) -> None:
+        page = _Page()
+        state = _mocks.mock_worker_groups(page)["state"]
+        groups = copy.deepcopy(state["groups"])
+        groups[0]["members"][0]["count"] = count
+
+        status, answer = page.request("PUT", "/api/worker-groups", {"groups": groups, "revision": 1})
+
+        assert status == 400
+        assert "worker count must be between 1 and 64" in answer["error"]
+        assert state["revision"] == 1
 
     def test_a_count_in_range_is_stored(self) -> None:
         page = _Page()

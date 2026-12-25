@@ -401,6 +401,16 @@ class TestInteractions:
         expect(authed_page.locator('[data-worker-key="CPU_7"] [data-worker-id]')).to_have_text("#1")
         expect(authed_page.locator("[data-group-idle='cpu:m1'] .wg-idle-n")).to_have_text(["#2", "#3"])
 
+    def test_the_idle_row_is_ruled_off_only_under_busy_rows(self, authed_page: Page, app_url: str) -> None:
+        idle = _group("idle", "Idle GPU", 2, "gpu")
+        busy = _group("busy", "Busy CPU", 2)
+        workers = [_worker(idle, n, busy=False) for n in (1, 2)]
+        workers += [_worker(busy, 3, busy=True), _worker(busy, 4, busy=False)]
+        _open(authed_page, app_url, [idle, busy], workers)
+
+        expect(authed_page.locator("[data-group-idle='idle:m1']")).to_have_css("border-top-width", "0px")
+        expect(authed_page.locator("[data-group-idle='busy:m1']")).to_have_css("border-top-width", "1px")
+
 
 @pytest.mark.e2e
 class TestContrast:
