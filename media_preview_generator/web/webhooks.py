@@ -88,6 +88,9 @@ def reset_webhook_debounce() -> None:
 _HISTORY_MAX = 100
 _webhook_history: deque = deque(maxlen=_HISTORY_MAX)
 _history_lock = threading.Lock()
+# Held from the snapshot to the end of the write, so an older snapshot can't land on top of a newer one. Separate from
+# ``_history_lock`` so a slow disk doesn't block reading the history.
+_history_save_lock = threading.Lock()
 
 
 def _history_file_path() -> Path:
@@ -132,11 +135,18 @@ def _save_history_to_disk() -> None:
     try:
         from ..utils import atomic_json_save_with_backup
 
-        with _history_lock:
-            snapshot = list(_webhook_history)
-        atomic_json_save_with_backup(str(_history_file_path()), snapshot)
+        with _history_save_lock:
+            with _history_lock:
+                snapshot = list(_webhook_history)
+            atomic_json_save_with_backup(str(_history_file_path()), snapshot)
     except Exception as exc:
-        logger.debug("Failed to persist webhook history: {}", exc)
+        logger.warning(
+            "Couldn't save the webhook history to {} ({}: {}). Webhooks still work, but the Webhook activity page "
+            "will lose recent entries after a restart. Check the config folder is writable and has free space.",
+            _history_file_path(),
+            type(exc).__name__,
+            exc,
+        )
 
 
 def _authenticate_webhook(f):
@@ -318,12 +328,16 @@ def get_server_contact(server_id: str) -> dict[str, dict[str, str] | None]:
         return {"accepted": entry.get("accepted"), "rejected": entry.get("rejected")}
 
 
+# The only payload values written to the log: they name the event, never a person or a secret.
+_LOGGED_PAYLOAD_KEYS = frozenset({"eventType", "event", "type"})
+
+
 def _summarize_payload(data: dict, max_depth: int = 2) -> dict | str:
     """Return a shallow summary of a webhook payload for diagnostic logging.
 
-    Replaces leaf values with their type/length to avoid leaking sensitive data
-    while still showing the payload structure. Returns a string placeholder for
-    non-dict inputs or when max_depth is exhausted.
+    Keeps the key names and replaces each value with its type (and length), so the log shows the payload's structure
+    without account names or anything a custom sender put in its body. The event names (``_LOGGED_PAYLOAD_KEYS``) are
+    kept. Returns a string placeholder for non-dict inputs or when max_depth is exhausted.
     """
     if max_depth <= 0 or not isinstance(data, dict):
         return f"<{type(data).__name__}>"
@@ -332,12 +346,12 @@ def _summarize_payload(data: dict, max_depth: int = 2) -> dict | str:
     for key, value in list(data.items())[:30]:
         if isinstance(value, dict):
             summary[key] = _summarize_payload(value, max_depth - 1)
-        elif isinstance(value, list):
-            summary[key] = f"<list[{len(value)}]>"
-        elif isinstance(value, str):
-            summary[key] = value if len(value) <= 120 else f"{value[:120]}…"
+        elif key in _LOGGED_PAYLOAD_KEYS and isinstance(value, str):
+            summary[key] = value[:40]
+        elif isinstance(value, list | str):
+            summary[key] = f"<{type(value).__name__}[{len(value)}]>"
         else:
-            summary[key] = repr(value)
+            summary[key] = f"<{type(value).__name__}>"
     return summary
 
 
@@ -1710,12 +1724,7 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> None:
 
 def _ignore_no_path_response(source: str, label: str, title: str, data: dict):
     """Record and answer a Radarr/Sonarr "Download" payload that carried no file path."""
-    logger.debug(
-        "Webhook: {} payload had no extractable file path. Structure: {}\nFull payload: {}",
-        label,
-        _summarize_payload(data),
-        json.dumps(data, default=str, ensure_ascii=False),
-    )
+    logger.debug("Webhook: {} payload had no extractable file path. Structure: {}", label, _summarize_payload(data))
     _add_history_entry(source, "Download", title, "ignored_no_path")
     return (
         jsonify({"success": True, "message": f"Ignored '{title}' download: no file path in payload"}),
@@ -2117,7 +2126,8 @@ def _classify_plex_event(data: dict) -> tuple[str, tuple | None]:
     resolution + dispatch.
 
     History entries for the early-exit cases are written here so the caller
-    doesn't repeat the wiring.
+    doesn't repeat the wiring. Events that aren't about new media (playback and
+    the like) get none: every Play would push real imports out of the history.
     """
     event = str(data.get("event", "")).strip()
 
@@ -2127,14 +2137,14 @@ def _classify_plex_event(data: dict) -> tuple[str, tuple | None]:
 
     settings = get_settings_manager()
     if not settings.get("webhook_enabled", True):
-        _add_history_entry("plex", event or "Plex", "", "disabled")
+        if event == "library.new":
+            _add_history_entry("plex", event, "", "disabled")
         logger.info("Webhook: Plex event '{}' ignored (master webhook switch off)", event)
         return event, (jsonify({"success": True, "message": "Webhooks disabled"}), 200)
 
     if event != "library.new":
         # Plex always sends every event the user has subscribed the URL to —
         # ignoring noise like media.play silently is intentional.
-        _add_history_entry("plex", event or "Plex", "", "ignored")
         logger.debug("Webhook: Plex event '{}' ignored (not library.new)", event)
         return event, (jsonify({"success": True, "message": f"Ignored event: {event}"}), 200)
 
@@ -2477,11 +2487,7 @@ def custom_webhook():
 
     paths = _extract_custom_paths(data)
     if not paths:
-        logger.debug(
-            "Webhook: Custom payload had no extractable file path. Structure: {}\nFull payload: {}",
-            _summarize_payload(data),
-            json.dumps(data, default=str, ensure_ascii=False),
-        )
+        logger.debug("Webhook: Custom payload had no extractable file path. Structure: {}", _summarize_payload(data))
         _add_history_entry("custom", "Custom", "", "ignored_no_path")
         return (
             jsonify(
