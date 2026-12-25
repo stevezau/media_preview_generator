@@ -287,10 +287,8 @@ def look_for_name(
     from ..credits.textdet_helper import TextDetCancelledError, TextDetShuttingDownError, TextDetUnavailableError
 
     try:
-        if current_placement() is not None:
-            words = remote_ops.read_opening(path, end_s, start_s=start_s, **how)
-        else:
-            words = read_opening(path, end_s, ffmpeg=ffmpeg, start_s=start_s, **how)
+        read = remote_ops.read_opening if current_placement() is not None else read_opening
+        words = read(path, end_s, ffmpeg=ffmpeg, start_s=start_s, **how)
     except (TextDetCancelledError, TextDetShuttingDownError) as exc:
         raise frames.DecodeCancelledError(str(exc)) from exc
     except (frames.FrameDecodeError, TextDetUnavailableError) as exc:
