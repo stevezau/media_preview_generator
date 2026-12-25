@@ -620,31 +620,24 @@ def write_outputs(args: argparse.Namespace, code: int, body: list[str]) -> None:
 
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(description=__doc__)
-    steps = top.add_subparsers(dest="step", required=True)
-    one = steps.add_parser("select")
-    for name in ("base", "head", "base-ref", "event", "owner", "repo"):
-        one.add_argument(f"--{name}", required=True)
-    one.set_defaults(run=select)
-    two = steps.add_parser("prompt")
-    for name in ("agent", "base", "head", "pr", "out"):
-        two.add_argument(f"--{name}", required=True)
-    two.add_argument("--base-ref", default="the base branch")
-    two.set_defaults(run=prompt)
-    four = steps.add_parser("unlink-symlinks")
-    for name in ("base", "head"):
-        four.add_argument(f"--{name}", required=True)
-    four.set_defaults(run=unlink_symlinks)
-    six = steps.add_parser("verify")
-    for name in ("reviewer", "attempt", "model", "out", "cli"):
-        six.add_argument(f"--{name}", required=True)
-    six.set_defaults(run=verify)
-    three = steps.add_parser("aggregate")
-    for name in ("dir", "reviewers", "mode", "gate-files", "select-result", "head", "summary", "comment"):
-        three.add_argument(f"--{name}", required=True)
-    three.set_defaults(run=aggregate)
-    five = steps.add_parser("newest-comment")
-    five.add_argument("--dir", required=True)
-    five.set_defaults(run=newest_comment_step)
+    subparsers = top.add_subparsers(dest="step", required=True)
+    # (step, its required arguments, its function), in the order the module docstring describes them.
+    table = (
+        ("select", ("base", "head", "base-ref", "event", "owner", "repo"), select),
+        ("unlink-symlinks", ("base", "head"), unlink_symlinks),
+        ("prompt", ("agent", "base", "head", "pr", "out"), prompt),
+        ("verify", ("reviewer", "attempt", "model", "out", "cli"), verify),
+        ("aggregate", ("dir", "reviewers", "mode", "gate-files", "select-result", "head", "summary", "comment"),
+         aggregate),
+        ("newest-comment", ("dir",), newest_comment_step),
+    )  # fmt: skip
+    steps = {}
+    for step, required, run in table:
+        steps[step] = subparsers.add_parser(step)
+        for name in required:
+            steps[step].add_argument(f"--{name}", required=True)
+        steps[step].set_defaults(run=run)
+    steps["prompt"].add_argument("--base-ref", default="the base branch")
     return top
 
 
