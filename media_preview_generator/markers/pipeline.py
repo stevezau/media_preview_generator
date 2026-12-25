@@ -41,6 +41,7 @@ from . import share
 from .audio.fingerprint import ChromaprintState, chromaprint_state
 from .audio.matcher import QUORUM
 from .audio.season import (
+    SeasonOpenings,
     SeasonReadAhead,
     copied_opening_unheard,
     frame_rate_of,
@@ -1734,7 +1735,9 @@ def _decide_by(
     file_ctx = _file_context(ctx, rec, types, order, evidence, intro_chapter_limit)
     readable_end_ms = _readable_end_ms(rec, ctx)
 
-    season_openings = season_opening_ends(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else ()
+    season_openings = (
+        season_opening_ends(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else SeasonOpenings()
+    )
     unheard = MarkerType.INTRO in types and copied_opening_unheard(ctx, rec, evidence, set(order))
     shifts = listing_shifts(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else {}
     heard: Candidate | None = None
@@ -1745,7 +1748,8 @@ def _decide_by(
         dctx = replace(
             file_ctx,
             source_order=sources,
-            season_opening_ends_ms=season_openings,
+            season_opening_ends_ms=season_openings.others,
+            confirmed_opening_ends_ms=season_openings.confirmed_before,
             copied_opening_unheard=unheard,
             opening_plays_later=later,
             heard_opening=heard,

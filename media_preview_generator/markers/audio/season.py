@@ -1712,11 +1712,25 @@ def season_intro_chapter_limit(ctx: PipelineContext, canonical_path: str) -> int
     return intro_chapter_limit_ms([ms for path, ms in lengths.items() if path != canonical_path and ms is not None])
 
 
+class SeasonOpenings(NamedTuple):
+    """What the season says about a file's short opening (:func:`season_opening_ends`).
+
+    Attributes:
+        others: The ends of each other episode of the season group (:func:`season_group`) that has one, however many
+            files the episode has (``DecisionContext.season_opening_ends_ms``).
+        confirmed_before: This file's own, when those episodes confirmed it before
+            (``DecisionContext.confirmed_opening_ends_ms``).
+    """
+
+    others: tuple[tuple[int, ...], ...] = ()
+    confirmed_before: tuple[int, ...] = ()
+
+
 def season_opening_ends(
     ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate], enabled: Collection[str]
-) -> tuple[tuple[int, ...], ...]:
+) -> SeasonOpenings:
     """Where the openings of the season's other episodes end that are known to be titles: IntroDB or TheIntroDB lists
-    them, or they show the show's name (``DecisionContext.season_opening_ends_ms``).
+    them, or they show the show's name.
 
     Read only for a file whose season audio found an opening, the one answer they can confirm. An episode checked
     before its season's others were counts them the next time a job checks it. An opening they confirmed before stays
@@ -1729,28 +1743,27 @@ def season_opening_ends(
         enabled: The sources that count.
 
     Returns:
-        The ends of each other episode of the season group (:func:`season_group`) that has one, however many files the
-        episode has; this file's own when they confirmed it before.
+        The other episodes' ends, or only this file's own when they confirmed it before (they aren't read again).
     """
     own = season_and_episode(rec.canonical_path)
     if rec.season_key is None or own is None or not rec.duration_ms:
-        return ()
+        return SeasonOpenings()
     found = [
         resolve_end_ms(c, rec.duration_ms)
         for c in openings(evidence, rec.duration_ms)
         if c.source is Source.SEASON_AUDIO
     ]
     if not found:
-        return ()
+        return SeasonOpenings()
     if (before := _intro_decided_for(ctx, rec, *SEASON_CONFIRMED_REASONS)) is not None:
         # The marker's end can be another agreeing source's, so season audio's own still counts within their tolerance.
-        agreed = [end for end in found if abs(end - before.end_ms) <= INTRO_END_TOLERANCE_MS]
-        return (tuple(agreed),) * MIN_SEASON_OPENINGS
+        agreed = tuple(end for end in found if abs(end - before.end_ms) <= INTRO_END_TOLERANCE_MS)
+        return SeasonOpenings(confirmed_before=agreed)
     ends: dict[tuple[int, int], tuple[int, ...]] = {}
     for episode, duration_ms, answers in _season_answers(ctx, rec, enabled):
         if vouched := vouched_opening_ends_ms(answers, duration_ms):
             ends[episode] = (*ends.get(episode, ()), *vouched)
-    return tuple(ends.values())
+    return SeasonOpenings(others=tuple(ends.values()))
 
 
 def _season_answers(

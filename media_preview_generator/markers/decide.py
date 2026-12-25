@@ -421,6 +421,8 @@ class DecisionContext:
             last are placed like credits at the file's end (:func:`part_edges_ms`).
         season_opening_ends_ms: Where the opening of each other episode of the season ends, for the episodes something
             says it is the titles of (:func:`vouched_opening_ends_ms`).
+        confirmed_opening_ends_ms: Where season audio's openings of this file end that those episodes confirmed
+            before; they stay confirmed.
         copied_opening_unheard: Whether no other episode of the season has the sound of the file's
             :func:`copied_opening`.
         opening_plays_later: Whether at least two other episodes of the show play season audio's short opening of
@@ -446,6 +448,7 @@ class DecisionContext:
     credits_scan_window_ms: int = 0
     episode_parts: int = 1
     season_opening_ends_ms: tuple[tuple[int, ...], ...] = ()
+    confirmed_opening_ends_ms: tuple[int, ...] = ()
     copied_opening_unheard: bool = False
     opening_plays_later: bool = False
     heard_opening: Candidate | None = None
@@ -773,8 +776,13 @@ def without_audio_openings(candidates: Iterable[Candidate], duration_ms: int) ->
 
 def _season_confirms(candidate: Candidate, ctx: DecisionContext) -> bool:
     end = resolve_end_ms(candidate, ctx.duration_ms)
-    same = sum(any(abs(end - e) <= SEASON_OPENING_TOLERANCE_MS for e in ends) for ends in ctx.season_opening_ends_ms)
-    return same >= MIN_SEASON_OPENINGS
+
+    def ends_alike(ends: tuple[int, ...]) -> bool:
+        return any(abs(end - e) <= SEASON_OPENING_TOLERANCE_MS for e in ends)
+
+    if ends_alike(ctx.confirmed_opening_ends_ms):
+        return True
+    return sum(ends_alike(ends) for ends in ctx.season_opening_ends_ms) >= MIN_SEASON_OPENINGS
 
 
 def _times_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:

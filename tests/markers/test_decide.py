@@ -1905,6 +1905,12 @@ class TestShortOpeningAtTheFileStart:
             [(0, 16_000, ("season_audio",))] if decided else []
         )
 
+    @pytest.mark.parametrize(("confirmed_ms", "decided"), [(17_000, True), (17_001, False)], ids=["within-1s", "past"])
+    def test_an_opening_confirmed_before_stays_confirmed_without_the_other_episodes(self, confirmed_ms, decided):
+        x = replace(ctx(publish_when="medium"), confirmed_opening_ends_ms=(confirmed_ms,))
+        d = decide([intro(S.SEASON_AUDIO, 0, 16_000)], x, {})[T.INTRO]
+        assert (d.status is DecisionStatus.DECIDED) == decided
+
     def test_the_season_never_vouches_for_an_online_answer(self):
         d = self._decide(intro(S.INTRODB, 0, 16_000), season_ends=((16_000,),) * 3)
         assert d.status is DecisionStatus.NO_EVIDENCE
@@ -2659,7 +2665,8 @@ def _ref_season_vouches(c, x):
     near = [
         ends for ends in x.season_opening_ends_ms if min(abs(_ref_end(c, x.duration_ms) - e) for e in ends) <= 1_000
     ]
-    return c.source is S.SEASON_AUDIO and len(near) >= 2
+    before = any(abs(_ref_end(c, x.duration_ms) - e) <= 1_000 for e in x.confirmed_opening_ends_ms)
+    return c.source is S.SEASON_AUDIO and (before or len(near) >= 2)
 
 
 def _ref_audio_opening(c, x):
@@ -3679,6 +3686,9 @@ class TestMatchesReference:
             x = replace(
                 ctx(publish_when="medium", types=(T.INTRO, T.RECAP), order=order),
                 season_opening_ends_ms=ends,
+                confirmed_opening_ends_ms=(near + rng.choice((-1_001, -1_000, 0, 1_000, 1_001)),)
+                if rng.random() < 0.15
+                else (),
                 copied_opening_unheard=rng.random() < 0.05,
                 opening_plays_later=rng.random() < 0.4,
             )
