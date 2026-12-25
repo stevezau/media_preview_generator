@@ -577,7 +577,7 @@ def files_visible(client: NodeClient, mappings: list[PathMapping], paths: list[s
         return True
     try:
         results, _ = _check(client, mappings, files)
-    except Exception as exc:
+    except NodeError as exc:
         logger.debug("Re-check of the files a node couldn't see failed: {}", exc)
         return False
     return all(bool((results.get(f["path"]) or {}).get("ok")) for f in files)

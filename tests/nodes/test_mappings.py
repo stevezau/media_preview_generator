@@ -976,6 +976,16 @@ class TestFilesVisible:
         assert nm.files_visible(client, self.ROWS, [str(tmp_path / "replaced-old-name.mkv")]) is True
         assert client.requests == []
 
+    def test_a_programming_error_is_not_taken_for_a_node_that_didnt_answer(self, tmp_path):
+        path = _video(tmp_path / "a.mkv")
+
+        class Broken:
+            def access_check(self, mappings, files):
+                raise RuntimeError("bug")
+
+        with pytest.raises(RuntimeError):
+            nm.files_visible(Broken(), self.ROWS, [str(path)])
+
     @pytest.mark.parametrize("check", ["files_visible", "quick_access_check"])
     def test_a_node_that_doesnt_answer_fails_it(self, tmp_path, check):
         path = _video(tmp_path / "media" / "Movies" / "a.mkv")
