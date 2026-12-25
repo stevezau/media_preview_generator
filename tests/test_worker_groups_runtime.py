@@ -19,7 +19,7 @@ from media_preview_generator.jobs.checkpoints import (
     write_checkpoint,
 )
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker
-from media_preview_generator.jobs.group_runtime import capacity_wait_message
+from media_preview_generator.jobs.group_runtime import capacity_wait_message, initial_pool_sizes, refresh_worker_groups
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.processing.types import ProcessableItem
 
@@ -192,6 +192,26 @@ def test_restored_tracker_keeps_success_failure_counts_without_repeating_finishe
     tracker.record_completion(True)
     assert tracker.done_event.is_set() and tracker.completed == 10
     assert tracker.cpu_fallback_files == 3
+
+
+def test_a_new_pool_is_numbered_from_the_groups_alone(monkeypatch):
+    monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: None)
+    config = SimpleNamespace(gpu_threads=0, cpu_threads=2, worker_groups=[group("audio", count=2, kinds=["loudness"])])
+
+    pool = WorkerPool(selected_gpus=[], **initial_pool_sizes(config, []))
+    refresh_worker_groups(pool, config, [], force=True)
+
+    assert [worker.display_name.split(" · ")[1] for worker in pool.workers] == ["1", "2"]
+
+
+@pytest.mark.parametrize(
+    ("selected", "gpu_workers"), [([], 0), ([("nvidia", "cuda:0", {"name": "RTX"})], 1)], ids=["no-gpu", "gpu"]
+)
+def test_a_new_pool_without_groups_is_sized_by_the_worker_counts(monkeypatch, selected, gpu_workers):
+    monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: None)
+    config = SimpleNamespace(gpu_threads=1, cpu_threads=1, worker_groups=None)
+
+    assert initial_pool_sizes(config, selected) == {"gpu_workers": gpu_workers, "cpu_workers": 1}
 
 
 def test_a_lifted_park_is_picked_again():

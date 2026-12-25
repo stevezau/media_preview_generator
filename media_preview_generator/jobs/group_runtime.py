@@ -38,6 +38,25 @@ def current_groups(config: Config | None = None) -> list[dict] | None:
     return current_group_policy(config)[0]
 
 
+def initial_pool_sizes(config: Config, selected_gpus: list) -> dict[str, int]:
+    """``WorkerPool``'s worker counts for a new pool: none when there are worker groups to size it.
+
+    Sizing it by count and then applying the groups would replace every worker at once, shifting the numbers the job
+    log names them by. The caller applies the groups (:func:`refresh_worker_groups`).
+
+    Args:
+        config: The job's config (``gpu_threads``, ``cpu_threads``, ``worker_groups``).
+        selected_gpus: ``(gpu_type, device, info)`` tuples for the enabled GPUs.
+    """
+    if current_groups(config) is not None:
+        return {"gpu_workers": 0, "cpu_workers": 0}
+    return {
+        # A configured GPU that is absent right now leaves gpu_threads above 0 with nothing to run it on.
+        "gpu_workers": int(getattr(config, "gpu_threads", 0) or 0) if selected_gpus else 0,
+        "cpu_workers": int(getattr(config, "cpu_threads", 0) or 0),
+    }
+
+
 def capacity_for_groups(
     groups: list[dict],
     selected_gpus: list,

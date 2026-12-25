@@ -638,6 +638,7 @@ def _dispatch_processable_items(
 
     from ..web.jobs import PRIORITY_NORMAL
     from .dispatcher import get_dispatcher
+    from .group_runtime import initial_pool_sizes
 
     empty = {r.value: 0 for r in ProcessingResult}
     plain_items = [item for (_server_cfg, item) in items]
@@ -658,17 +659,7 @@ def _dispatch_processable_items(
         worker_pool = existing.worker_pool
     else:
         sel = list(selected_gpus or [])
-        # ``config.gpu_threads`` can be > 0 while no GPU is actually
-        # selected/detected (a configured GPU that's currently absent), and
-        # WorkerPool raises if asked for GPU workers with no devices. Clamp to
-        # 0 → CPU-only, never crash the whole dispatch. With GPUs present this
-        # is a no-op (in production gpu_threads and selected_gpus both derive
-        # from gpu_config, so they agree).
-        worker_pool = WorkerPool(
-            gpu_workers=int(getattr(config, "gpu_threads", 0) or 0) if sel else 0,
-            cpu_workers=int(getattr(config, "cpu_threads", 0) or 0),
-            selected_gpus=sel,
-        )
+        worker_pool = WorkerPool(selected_gpus=sel, **initial_pool_sizes(config, sel))
     dispatcher = get_dispatcher(worker_pool)
     # Another job may have created the dispatcher since the check above; its pool is the one that runs, so it's
     # the one to register (an unused pool registered here would be what Settings saves resize).

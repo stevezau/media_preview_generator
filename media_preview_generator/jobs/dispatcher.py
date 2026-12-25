@@ -639,7 +639,7 @@ class JobTracker:
                 result, getattr(result, "canonical_path", "") or item.canonical_path, self.registry
             )
         except Exception as exc:
-            logger.debug("Could not build publisher rows for {}: {}", item.canonical_path, exc)
+            logger.warning("Could not build publisher rows for {}: {}", item.canonical_path, exc)
             rows = []
         with self._counts_lock:  # concurrent check threads
             if outcome.value in self.outcome_counts:
@@ -2598,9 +2598,8 @@ def get_dispatcher(worker_pool: WorkerPool | None = None) -> JobDispatcher | Non
 def get_or_create_dispatcher(config: Config, selected_gpus: list) -> JobDispatcher:
     """Return the shared dispatcher, creating its worker pool from the user's worker settings if needed.
 
-    Same sizing rule the preview scan path uses: GPU workers only when a GPU is selected (``gpu_threads`` with no
-    device would make ``WorkerPool`` raise), CPU workers from ``cpu_threads``. An existing pool is reconciled to the
-    current GPU selection.
+    A new pool is sized by ``initial_pool_sizes`` and then by the worker groups, as the preview scan path does; an
+    existing one is reconciled to the current GPU selection.
 
     Args:
         config: The job's config (``gpu_threads``, ``cpu_threads``).
@@ -2610,17 +2609,13 @@ def get_or_create_dispatcher(config: Config, selected_gpus: list) -> JobDispatch
         The process-wide :class:`JobDispatcher`.
     """
     global _dispatcher
-    from .group_runtime import refresh_worker_groups
+    from .group_runtime import initial_pool_sizes, refresh_worker_groups
 
     selected = list(selected_gpus or [])
     created = False
     with _dispatcher_lock:
         if _dispatcher is None:
-            pool = WorkerPool(
-                gpu_workers=int(getattr(config, "gpu_threads", 0) or 0) if selected else 0,
-                cpu_workers=int(getattr(config, "cpu_threads", 0) or 0),
-                selected_gpus=selected,
-            )
+            pool = WorkerPool(selected_gpus=selected, **initial_pool_sizes(config, selected))
             _dispatcher = JobDispatcher(pool)
             created = True
         existing = _dispatcher
