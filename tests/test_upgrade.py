@@ -1442,12 +1442,8 @@ class TestMigrateToV8:
         )
         _migrate_to_v8(settings_manager)
         servers = settings_manager.get("media_servers")
-        # Audit fix — was just `len == 2`. A regression that overwrote the
-        # existing rules (so [global] alone, len still 2 if both happened to
-        # have 1) or swapped ordering would silently pass. Production v8
-        # appends globals AFTER existing per-server rules
-        # (existing_pm + list(global_path_mappings)); pin both content AND
-        # order.
+        # v8 appends the global rules after the server's own (existing + list(global_path_mappings)), so both
+        # the content and the order are pinned: a count of two would also pass with the existing rules replaced.
         assert servers[0]["path_mappings"] == [
             {"plex_prefix": "/old", "local_prefix": "/local-old"},
             {"plex_prefix": "/new", "local_prefix": "/local-new"},
@@ -2674,12 +2670,9 @@ class TestMigrationNoticeRetryBoot:
     @pytest.mark.parametrize(
         ("schema_seed", "retry_pending", "expected_to", "expect_priority_note"),
         [
-            # HIGH regression: a real v14 upgrader (no retry pending) hitting the actual v14->v15
-            # version move must not have its undismissed notice wiped. Before the fix, the
-            # "current != _CURRENT_SCHEMA_VERSION" branch replaced the notice wholesale — and v15
-            # always produces a (dev-facing) log note with no _USER_FACING_NOTES[15] entry to gate
-            # on, so this fired on every v14 upgrader the moment v15 shipped. v14 itself already
-            # ran in an earlier release here, so this boot adds no new user-facing note.
+            # A v14 upgrader (no retry pending) crossing v14->v15 must keep its undismissed notice. v15 logs a note
+            # with no _USER_FACING_NOTES[15] entry, so this boot adds nothing for the user to the notice, and
+            # "current != _CURRENT_SCHEMA_VERSION" alone is no reason to replace it.
             (14, False, _CURRENT_SCHEMA_VERSION, False),
             # A real upgrader who is behind on BOTH v14 and v15: this boot has to merge an
             # existing unread note AND append a genuinely new one in the same pass — the case a
@@ -2687,7 +2680,7 @@ class TestMigrationNoticeRetryBoot:
             # preserving `existing["notes"]` first would still pass a test with only one note).
             (13, False, _CURRENT_SCHEMA_VERSION, True),
             # Retry-only boot: the version gate was already closed (schema at current) and only a
-            # pending v14 retry ran. Kept as its own row — this was already correct.
+            # pending v14 retry ran.
             (None, True, 14, True),
         ],
     )

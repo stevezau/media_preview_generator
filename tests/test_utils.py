@@ -821,7 +821,7 @@ class TestAtomicJsonSaveWithBackup:
         assert ancient.exists()
 
     # What a deploy script and older app versions leave next to settings.json. They sort AFTER the app's own
-    # digit-led names, so pruning "the oldest by name" used to delete the app's backups first and then these.
+    # digit-led names, so pruning "the oldest by name" would take the app's backups first and then these.
     _FOREIGN_BAKS = ("settings.json.pre-312.bak", "settings.json.pre-upgrade.bak", "settings.json.bak")
     _OWN_BAKS = tuple(f"settings.json.2026090{day}-120000.bak" for day in range(1, 9))
 
@@ -936,8 +936,8 @@ class TestAtomicJsonSaveWithBackup:
 
     @pytest.mark.parametrize("untouched_days", [0, 30], ids=["just-edited", "untouched-for-a-month"])
     def test_a_fresh_backup_is_not_pruned_by_age_however_old_the_file_was(self, tmp_path, monkeypatch, untouched_days):
-        """With ``config_backup_max_age_days`` set, the backup of a file last modified before the cutoff was deleted
-        in the same save: the copy carried the file's modified time, and pruning is by the backup's."""
+        """With ``config_backup_max_age_days`` set, the backup of a file last modified before the cutoff must outlive
+        the save that made it: pruning goes by the backup's age, not by the modified time copied from the file."""
         import json as _json
         import pathlib
 

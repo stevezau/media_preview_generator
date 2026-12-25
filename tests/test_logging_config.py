@@ -657,7 +657,7 @@ class TestStoredSettingsLoguruCantRead:
 
 
 # -----------------------------------------------------------------------
-# Structured JSON logging (Item 36)
+# Structured JSON logging
 # -----------------------------------------------------------------------
 
 
