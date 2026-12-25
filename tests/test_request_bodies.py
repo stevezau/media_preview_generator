@@ -137,8 +137,11 @@ def test_missing_body_is_a_json_400_when_the_route_needs_one(client, method, url
 @pytest.mark.parametrize(("method", "url"), OPTIONAL_BODY_ROUTES, ids=_ids(OPTIONAL_BODY_ROUTES))
 def test_missing_body_means_the_defaults_when_the_body_is_optional(client, method, url, content_type):
     job = MagicMock(to_dict=lambda: {"id": "job-1"})
+    server = MagicMock()
+    server.apply_recommended_settings.return_value = {}
+    server.trickplay_fix_all.return_value = {"ok": True}
     with (
-        patch("media_preview_generator.web.routes.api_servers._instantiate_for_probe", return_value=None),
+        patch("media_preview_generator.web.routes.api_servers._instantiate_for_probe", return_value=server),
         patch("media_preview_generator.web.routes.api_nodes.run_test_access", return_value={"libraries": []}),
         patch("media_preview_generator.markers.triggers.create_intro_credits_job", return_value=job),
         patch("media_preview_generator.loudness.job.create_loudness_job", return_value=job),
