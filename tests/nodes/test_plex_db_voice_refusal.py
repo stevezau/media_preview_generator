@@ -15,15 +15,18 @@ import pytest
 import requests
 
 from media_preview_generator.loudness import guard as loudness_guard
+from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability, PublishError
-from media_preview_generator.markers.publishers.plex_remote import AGENT_UNREACHABLE
+from media_preview_generator.markers.publishers.plex_remote import AGENT_UNREACHABLE, RemotePlexDb
 from media_preview_generator.voice import guard as voice_guard
 from media_preview_generator.voice.guard import RemoteVoiceDb, create_voice_db, voice_capability
 from media_preview_generator.voice.plex_db import VoicePart
+from tests.markers.plex_db_fixture import _mountinfo
 from tests.nodes import plex_db_refusal_harness
 from tests.nodes.fake_answers import fake_answer
+from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app
 from tests.nodes.plex_db_refusal_harness import CELLS, MARKERS, MESSAGES, NODE, OTHER_NODE, REPOINTED, _cfg
-from tests.voice.conftest import FILE, make_blob
+from tests.voice.conftest import FILE, build_plex_folder, make_blob
 
 held = plex_db_refusal_harness.held
 node = plex_db_refusal_harness.node
@@ -167,3 +170,21 @@ def test_settings_that_dont_load_keep_their_node_and_never_open_the_local_folder
 
     assert isinstance(db, remote_class)
     local.assert_not_called()
+
+
+def test_voice_through_a_node_beside_another_plex_says_so(monkeypatch, tmp_path):
+    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
+    folder = build_plex_folder(tmp_path / "Plex Media Server")
+    node_client = node_app(str(folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
+    remote = RemotePlexDb(NODE_URL, TOKEN, session=FlaskSession(node_client))
+    db = RemoteVoiceDb(_server("plex-b"), remote, server_name="Home")
+    message = (
+        f"The Plex database node at {NODE_URL} is next to a different Plex server than Home. Check the address: voice "
+        "activity would have gone into the wrong database."
+    )
+
+    report = db.capability(deadline=time.monotonic() + 10)
+    assert (report.state, report.message) == (Capability.MISCONFIGURED, message)
+    with pytest.raises(PublishError) as caught:
+        db.read_parts([FILE], deadline=time.monotonic() + 10)
+    assert (caught.value.state, str(caught.value)) == (Capability.MISCONFIGURED, message)

@@ -13,7 +13,6 @@ import fcntl
 import os
 import plistlib
 import runpy
-import shutil
 import sqlite3
 import struct
 import subprocess
@@ -30,7 +29,7 @@ from media_preview_generator.markers.publishers.base import Capability
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.server import identity, macplatform
 from media_preview_generator.nodes.server import plex_db as plex_db_role
-from tests.nodes.macos_sh import run_bash
+from tests.nodes.macos_sh import needs_bash, run_bash
 from tests.nodes.plex_db_harness import entry_point
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -425,7 +424,7 @@ class TestTheInstaller:
         restart = self.SCRIPT.index("start_the_old_node_again", busy)
         assert restart < self.SCRIPT.index("fail_port_busy", restart) < self.SCRIPT.index("rm -rf", restart)
 
-    @pytest.mark.skipif(shutil.which("bash") is None, reason="needs a POSIX bash")
+    @needs_bash
     def test_a_refused_node_key_starts_the_old_node_again(self, tmp_path):
         agents = tmp_path / "Library" / "LaunchAgents"
         agents.mkdir(parents=True)
@@ -475,7 +474,7 @@ class TestTheInstaller:
         ],
         ids=["program-only", "data", "undo-record", "both"],
     )
-    @pytest.mark.skipif(shutil.which("bash") is None, reason="needs a POSIX bash")
+    @needs_bash
     def test_the_uninstaller_keeps_the_undo_record_unless_asked(self, tmp_path, flags, left):
         support = tmp_path / "Library" / "Application Support" / "MediaPreviewGenerator"
         (support / "PlexDbNode").mkdir(parents=True)

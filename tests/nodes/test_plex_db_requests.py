@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.markers.publishers import plex_remote
 from media_preview_generator.nodes.server import plex_db as plex_db_role
-from tests.nodes.plex_db_harness import TOKEN, node_app
+from tests.nodes.plex_db_harness import AUTH, node_app
 
-AUTH = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: "1"}
 IDENTITY = {"machine_identifier": "machine", "pms_version": "1.43.0.1"}
 
 

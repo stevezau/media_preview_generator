@@ -17,8 +17,6 @@ needs_bash = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") 
 # Below the suite's 30 s test timeout: a hung script then fails its test instead of taking the xdist worker with it.
 BASH_TIMEOUT_S = 20
 
-needs_bash = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="needs a POSIX bash")
-
 
 def run_bash(script: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """Run ``script`` in bash from nodes/macos, so ``source ./_common.sh`` works.
