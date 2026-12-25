@@ -3011,8 +3011,8 @@ the season's other episodes should get. They are checked again when an Intro & C
 
 ### Reading an Intro & Credits job's log
 
-A job starts with one line saying how many files it checks and why it ran: a webhook, a season job, a re-check after an
-update, a schedule, or a Re-detect you asked for. Each step of each file is then logged as it happens. A file opens with a
+A job starts with one line saying how many files it checks and why it ran: a webhook, a season job, a schedule, or a
+Re-detect you asked for. Each step of each file is then logged as it happens. A file opens with a
 line naming it, and every later line of that file starts with its title, so files checked at the same time can share the log.
 Every line starts with its date and time in the container's local time (its `TZ`, or the `/etc/localtime` you mounted). This
 is a film whose credit text a GPU worker read:

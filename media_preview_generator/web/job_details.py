@@ -208,9 +208,6 @@ def job_library_scope(
     }
     given = job_file_paths(job) if requested_paths is None else requested_paths
     paths = [*given, *(cfg.get("webhook_paths") or [])]
-    paths.extend(
-        (cfg.get("version_rerun_files") or {}).keys() if isinstance(cfg.get("version_rerun_files"), dict) else []
-    )
     index = _library_index(configs)
     for path in dict.fromkeys(path for path in paths if isinstance(path, str) and path):
         # Sibling files share prefix matches. A requested folder that is itself a
@@ -288,8 +285,8 @@ def _distinct(names: Iterable[str]) -> list[str]:
 def job_file_list(job: Job, results: Iterable[dict], limit: int) -> tuple[list[dict], int]:
     """The first files of a job for its row on the Jobs page, each with the title its job log names it by.
 
-    The files the job was given come first, in order (a webhook batch, a Season, the batch a re-check holds), then the
-    files it has run that it wasn't given (a library scan lists its files as it goes).
+    The files the job was given come first, in order (a webhook batch, a Season), then the files it has run that it
+    wasn't given (a library scan lists its files as it goes).
 
     Args:
         job: The job.
@@ -304,9 +301,7 @@ def job_file_list(job: Job, results: Iterable[dict], limit: int) -> tuple[list[d
     from ..markers.titles import TITLE_CACHE
 
     cfg = job.config or {}
-    held = cfg.get("version_rerun_files")
     given = [str(p) for p in job_file_paths(job) if p]
-    given += [str(p) for p in (held if isinstance(held, dict) else {})]
     ran = [str(r.get("file") or "") for r in results]
     ordered = [p for p in dict.fromkeys([*given, *ran]) if p]
     stored_count = cfg.get("file_paths_count")

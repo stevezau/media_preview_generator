@@ -299,11 +299,6 @@ class TestJobFileList:
         assert [f["name"] for f in files] == ["b.mkv", "a.mkv"]
         assert total == 2
 
-    def test_a_re_check_lists_the_batch_it_holds(self):
-        job = _job({"version_rerun": True, "version_rerun_files": {self.EPISODE: {"credits_text": 4}}})
-        files, _ = job_file_list(job, [], limit=10)
-        assert [f["path"] for f in files] == [self.EPISODE]
-
     def test_a_large_job_lists_the_first_files_and_counts_the_rest(self):
         results = [{"file": f"/data/tv/S/Season 01/e{i:02d}.mkv"} for i in range(30)]
         job = _job({}, progress=JobProgress(total_items=1568))
