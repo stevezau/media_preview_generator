@@ -137,11 +137,13 @@ def _pixels(planes):
 
 def _intra_rows(ffmpeg, path, **kwargs):
     return frames.decode_rows(path, ffmpeg=ffmpeg, start_s=3.0, length_s=None, keyframes_only=True, fps=None,
-                              detect_boxes=_pixels, **kwargs)  # fmt: skip
+                              detect_boxes=_pixels, start_time_s=frames.container_start_s(path, ffmpeg),
+                              **kwargs)  # fmt: skip
 
 
 def _rows(clip, **kwargs):
     ffmpeg, path = clip
+    kwargs.setdefault("start_time_s", frames.container_start_s(path, ffmpeg))
     return frames.decode_rows(path, ffmpeg=ffmpeg, detect_boxes=lambda planes: [()] * len(planes), **kwargs)
 
 
@@ -246,6 +248,7 @@ def test_a_10_bit_stream_is_downloaded_as_p010(ten_bit_clip):
 
 def _all_rows(clip, *, scale, **kwargs):
     ffmpeg, path = clip
+    kwargs["start_time_s"] = frames.container_start_s(path, ffmpeg)
     window = {"start_s": 3.0, "length_s": None, "keyframes_only": True, "fps": None}
     keyframes = frames.decode_rows(path, ffmpeg=ffmpeg, detect_boxes=_pixels, scale=scale, **window, **kwargs)
     window = {"start_s": 20.0, "length_s": 8.0, "keyframes_only": False, "fps": 1}

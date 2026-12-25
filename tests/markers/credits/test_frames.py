@@ -378,6 +378,21 @@ class TestCommand:
     def test_tail_length_follows_the_window_for_the_files_kind(self, is_episode, tv_s, movie_s, expected):
         assert frames.tail_length_s(is_episode=is_episode, tv_s=tv_s, movie_s=movie_s) == expected
 
+    @pytest.mark.parametrize(
+        ("is_episode", "duration_min", "expected"),
+        [
+            (False, 120, 900.0),  # a tenth is 12 min: 15 min stays
+            (False, 180, 1080.0),  # a tenth is 18 min, longer than 15
+            (True, 22, 450.0),
+            (True, 90, 540.0),  # a tenth is 9 min, longer than 7.5
+        ],
+    )
+    def test_automatic_tail_is_at_least_a_tenth_of_the_file(self, is_episode, duration_min, expected):
+        assert frames.tail_length_s(is_episode=is_episode, duration_ms=duration_min * 60_000) == expected
+
+    def test_a_chosen_window_ignores_the_files_length(self):
+        assert frames.tail_length_s(is_episode=False, duration_ms=180 * 60_000, movie_s=600) == 600.0
+
     def test_tail_length_with_no_window_arguments_is_automatic(self):
         assert frames.tail_length_s(is_episode=True) == 450.0
         assert frames.tail_length_s(is_episode=False) == 900.0
@@ -1338,6 +1353,21 @@ class TestAGpuThatCantDecodeTheFile:
         assert any(VERDICT in line for line in excinfo.value.stderr_tail)
         _assert_gone(pid_file)
 
+    def test_the_codec_named_is_the_videos_not_the_cover_arts(self):
+        listing = (
+            "  Stream #0:0: Video: mjpeg (Baseline), yuvj420p(pc), 600x900 (attached pic)\n"
+            "  Stream #0:1: Video: av1 (libdav1d) (Main), yuv420p(tv), 1280x720\n"
+        )
+        with pytest.raises(GpuDecodeError) as excinfo:
+            frames.run_decode(
+                fake_ffmpeg([], [], stderr_head=listing + cant_decode_lines("cuda").split("\n", 1)[1], exit_code=69),
+                hw_active=True,
+                pts_offset_s=0.0,
+                detect_boxes=lambda p: [()] * len(p),
+                name="Movie.mkv",
+            )
+        assert "AV1 video" in str(excinfo.value)
+
     @pytest.mark.parametrize("linger_s", [0, 30], ids=["ffmpeg-ended-first", "stopped"])
     def test_the_failure_reads_the_same_whether_ffmpeg_ended_or_was_stopped(self, linger_s):
         # A short tail ends by itself (exit 69) before the first look at stderr; which comes first is timing.
@@ -1571,6 +1601,7 @@ class TestAGpuThatCantDecodeTheFile:
 GREY_H264_LISTING = (
     "  Stream #0:0: Video: h264 (High), yuvj420p(pc, progressive), 640x360 [SAR 1:1 DAR 16:9], 24 fps, 24 tbr, 1k tbn\n"
 )
+COVER_ART_LISTING = "  Stream #0:0: Video: mjpeg (Baseline), yuvj420p(pc), 600x900, 90k tbr, 90k tbn (attached pic)\n"
 HEVC_LISTING = "  Stream #0:0: Video: hevc (Rext), gray(pc, progressive), 640x360, 24 fps, 24 tbr, 1k tbn\n"
 
 
@@ -1672,6 +1703,17 @@ class TestAFirstFrameTheGpuDecodedWrong:
         assert str(excinfo.value) == "the GPU decodes grayscale H.264 into the wrong colors"
         mediainfo.parse.assert_called_once_with(MOVIE, parse_speed=0)
         _assert_gone(pid_file)
+
+    def test_cover_art_listed_before_the_video_does_not_hide_greyscale_h264(self, monkeypatch):
+        _mediainfo(monkeypatch, ("AVC", "Y"))
+        listing = COVER_ART_LISTING + GREY_H264_LISTING.replace("#0:0", "#0:1")
+        with pytest.raises(GpuDecodeError, match="grayscale H.264"):
+            frames.run_decode(
+                fake_ffmpeg([10, 250], ["1", "2"], stderr_head=listing) + ["-hwaccel", "cuda", "-i", MOVIE],
+                hw_active=True,
+                pts_offset_s=0.0,
+                detect_boxes=_detector([]),
+            )
 
     # MediaInfo is read only for an input ffmpeg lists as H.264 decoded by NVDEC.
     @pytest.mark.parametrize(
@@ -1833,6 +1875,66 @@ class TestRunDecodePause:
         assert not pid_file.exists()
 
 
+class TestNoThreadToBeHad:
+    """At a process limit ``Thread.start`` raises RuntimeError: ffmpeg must not be left behind."""
+
+    def _refuse(self, monkeypatch, name: str) -> None:
+        real_start = threading.Thread.start
+
+        def start(thread):
+            if thread.name == name:
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+
+        monkeypatch.setattr(threading.Thread, "start", start)
+
+    def test_no_reader_thread_kills_ffmpeg_and_is_not_the_files_failure(self, tmp_path, monkeypatch):
+        self._refuse(monkeypatch, "credits-frames")
+        started: list = []
+        real_popen = frames.subprocess.Popen
+
+        def popen(*args, **kwargs):
+            started.append(real_popen(*args, **kwargs))
+            return started[-1]
+
+        monkeypatch.setattr(frames.subprocess, "Popen", popen)
+        with pytest.raises(frames.ReadStalledError, match="couldn't start a thread to read Movie.mkv"):
+            frames.run_decode(
+                fake_ffmpeg([10], ["1"], linger_s=30),
+                hw_active=False,
+                pts_offset_s=0.0,
+                detect_boxes=_detector([]),
+                name="Movie.mkv",
+            )
+        assert started[0].returncode == -signal.SIGKILL and started[0].stdout.closed
+
+    def test_no_watcher_thread_still_decodes_and_says_so(self, monkeypatch, loguru_caplog):
+        self._refuse(monkeypatch, "credits-cancel")
+        rows = frames.run_decode(
+            fake_ffmpeg([10, 250], ["1", "2"]),
+            hw_active=False,
+            pts_offset_s=0.0,
+            detect_boxes=_detector([]),
+            cancel_check=lambda: False,
+        )
+        assert [row[0] for row in rows] == [1.0, 2.0]
+        assert "No cancel watcher for the decode of" in loguru_caplog.text
+
+    def test_no_reaper_thread_does_not_fail_the_release(self, monkeypatch, loguru_caplog):
+        self._refuse(monkeypatch, "credits-frames-reaper")
+        proc = MagicMock(**{"poll.return_value": None})
+        reader = MagicMock(**{"is_alive.return_value": True})
+        frames._release(proc, reader, threading.Event(), "Movie.mkv")
+        assert "Couldn't start a thread to collect ffmpeg for Movie.mkv" in loguru_caplog.text
+
+    @pytest.mark.parametrize(("exit_code", "signalled"), [(None, True), (0, False)], ids=["running", "collected"])
+    def test_a_collected_process_is_never_signalled(self, monkeypatch, exit_code, signalled):
+        killed: list[int] = []
+        monkeypatch.setattr(frames.os, "killpg", lambda pid, sig: killed.append(pid))
+        frames._kill(MagicMock(pid=4321, **{"poll.return_value": exit_code}))
+        assert killed == ([4321] if signalled else [])
+
+
 class TestDecodeRows:
     @pytest.mark.parametrize(
         ("gpu", "device", "hw"),
@@ -1933,7 +2035,6 @@ class TestDecodeRows:
     def test_the_window_length_reaches_the_decode(self, monkeypatch, length_s, duration_s, expected):
         seen: dict = {}
         monkeypatch.setattr(frames, "run_decode", lambda command, **kwargs: seen.update(kwargs) or [])
-        monkeypatch.setattr(frames, "probe_media", lambda path, **kwargs: MediaProbe(1000, ()))
         frames.decode_rows(MOVIE, ffmpeg=FF, start_s=100.0, length_s=length_s, keyframes_only=True, fps=None, gpu=None,
                            gpu_device_path=None, detect_boxes=lambda p: [()] * len(p), start_time_s=0.0,
                            duration_s=duration_s)  # fmt: skip
@@ -1943,8 +2044,9 @@ class TestDecodeRows:
         ("start_time_ms", "expected"),
         [(30_000_000, 30000.0), (0, 0.0), (None, 0.0)],  # a recorded .ts, a normal file, a container with no start
     )
-    def test_the_containers_own_start_is_subtracted_from_every_row(self, monkeypatch, start_time_ms, expected):
-        seen: dict = {}
+    def test_the_containers_own_start_is_read_with_the_ffprobe_beside_ffmpeg(
+        self, monkeypatch, start_time_ms, expected
+    ):
         probed: dict = {}
 
         def fake_probe(path, **kwargs):
@@ -1952,44 +2054,18 @@ class TestDecodeRows:
             probed.update(kwargs)
             return MediaProbe(1000, (), start_time_ms=start_time_ms)
 
-        monkeypatch.setattr(frames, "run_decode", lambda command, **kwargs: seen.update(kwargs) or [])
         monkeypatch.setattr(frames, "probe_media", fake_probe)
-        frames.decode_rows(
-            "/m/Recording.ts",
-            ffmpeg=FF,
-            start_s=20.0,
-            length_s=None,
-            keyframes_only=True,
-            fps=None,
-            gpu=None,
-            gpu_device_path=None,
-            detect_boxes=lambda p: [()] * len(p),
-            timeout_s=600.0,
-        )
-        assert seen["pts_offset_s"] == expected
-        # The ffprobe beside the configured ffmpeg, and a bound well inside the decode's own: handing ffprobe the
-        # ffmpeg binary, or leaving its 60 s default, would only show up in production.
+        assert frames.container_start_s("/m/Recording.ts", FF) == expected
+        # Handing ffprobe the ffmpeg binary, or leaving its 60 s default, would only show up in production.
         assert probed == {"path": "/m/Recording.ts", "ffprobe": frames.ffprobe_path_for(FF), "timeout_s": 30.0}
 
-    def test_the_probe_is_capped_by_a_short_decode_timeout(self, monkeypatch):
+    def test_the_probes_time_limit_can_be_shortened(self, monkeypatch):
         probed: dict = {}
-        monkeypatch.setattr(frames, "run_decode", lambda command, **kwargs: [])
         monkeypatch.setattr(frames, "probe_media", lambda path, **kwargs: probed.update(kwargs) or MediaProbe(1000, ()))
-        frames.decode_rows(
-            "/m/Recording.ts",
-            ffmpeg=FF,
-            start_s=20.0,
-            length_s=None,
-            keyframes_only=True,
-            fps=None,
-            gpu=None,
-            gpu_device_path=None,
-            detect_boxes=lambda p: [()] * len(p),
-            timeout_s=5.0,
-        )
+        frames.container_start_s("/m/Recording.ts", FF, timeout_s=5.0)
         assert probed["timeout_s"] == 5.0
 
-    def test_a_cancelled_job_never_probes_or_decodes(self, monkeypatch):
+    def test_a_cancelled_job_never_decodes_or_probes(self, monkeypatch):
         # The probe runs before ffmpeg exists, outside run_decode's cancel checks: on a stalled mount it would hold the
         # worker for the probe's timeout after the job was cancelled.
         monkeypatch.setattr(frames, "run_decode", lambda command, **kwargs: pytest.fail("decoded anyway"))
@@ -2005,14 +2081,15 @@ class TestDecodeRows:
                 gpu=None,
                 gpu_device_path=None,
                 detect_boxes=lambda p: [()] * len(p),
+                start_time_s=0.0,
                 cancel_check=lambda: True,
             )
+        with pytest.raises(DecodeCancelledError, match="cancelled before decoding Recording.ts"):
+            frames.container_start_s("/m/Recording.ts", FF, cancel_check=lambda: True)
 
-    def test_a_given_start_time_is_used_without_probing(self, monkeypatch):
+    def test_the_start_time_given_is_subtracted_from_every_row(self, monkeypatch):
         seen: dict = {}
-        probes: list[str] = []
         monkeypatch.setattr(frames, "run_decode", lambda command, **kwargs: seen.update(kwargs) or [])
-        monkeypatch.setattr(frames, "probe_media", lambda path, **kwargs: probes.append(path))
         frames.decode_rows(
             "/m/Recording.ts",
             ffmpeg=FF,
@@ -2025,7 +2102,7 @@ class TestDecodeRows:
             detect_boxes=lambda p: [()] * len(p),
             start_time_s=30000.0,
         )
-        assert seen["pts_offset_s"] == 30000.0 and probes == []
+        assert seen["pts_offset_s"] == 30000.0
 
     def test_a_file_whose_start_time_cannot_be_read_is_a_decode_error(self, monkeypatch):
         # Guessing 0.0 would time a recorded .ts 30000 s out and store it as a good answer; no answer is the safe one.
@@ -2033,19 +2110,8 @@ class TestDecodeRows:
             raise ProbeError("ffprobe exited 1")
 
         monkeypatch.setattr(frames, "probe_media", boom)
-        monkeypatch.setattr(frames, "run_decode", lambda command, **kwargs: pytest.fail("decoded anyway"))
         with pytest.raises(FrameDecodeError, match="could not read the start time of Recording.ts") as excinfo:
-            frames.decode_rows(
-                "/m/Recording.ts",
-                ffmpeg=FF,
-                start_s=20.0,
-                length_s=None,
-                keyframes_only=True,
-                fps=None,
-                gpu=None,
-                gpu_device_path=None,
-                detect_boxes=lambda p: [()] * len(p),
-            )
+            frames.container_start_s("/m/Recording.ts", FF)
         assert type(excinfo.value) is FrameDecodeError
 
     def test_a_start_time_probe_that_times_out_is_a_decode_timeout(self, monkeypatch):
@@ -2135,6 +2201,7 @@ class TestReadTextAt:
             "progress_callback": None,
             "window_start_s": 5692.0,
             "window_length_s": 1.0,
+            "with_colour": False,
         }
 
     def test_no_frame_there_reads_nothing(self, monkeypatch):
