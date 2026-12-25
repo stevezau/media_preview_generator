@@ -45,43 +45,27 @@ def _hex(colour: Colour) -> str:
     return "#{:02x}{:02x}{:02x}".format(*(round(channel) for channel in colour))
 
 
-def _background(selectors: list[str]) -> tuple[str, list[str]]:
-    """The background colour and gradient stops the cascade leaves on an element matched by ``selectors``."""
-    colour, stops = "", []
-    for selector in selectors:
-        for body in _rules(selector):
-            for prop, value in re.findall(r"(?<![-\w])(background(?:-color)?):\s*([^;]+);", body):
-                if prop == "background-color":
-                    colour = value
-                elif "gradient(" in value:
-                    colour, stops = "", re.findall(r"rgba?\([^)]*\)", value)
-                else:
-                    colour, stops = value, []
-    return colour, stops
+def _background(selector: str, under: Colour, tokens: dict[str, str]) -> Colour:
+    """The fill the cascade leaves on an element matched by ``selector``, painted over ``under``."""
+    values = [
+        value for body in _rules(selector) for value in re.findall(r"(?<![-\w])background(?:-color)?:\s*([^;]+);", body)
+    ]
+    return _paint(values[-1], under, tokens | _block(selector)) if values else under
 
 
 def _surfaces(theme: str, tokens: dict[str, str]) -> dict[str, str]:
     """The fills text is drawn on, composited from the stylesheet the way the browser paints them."""
     white: Colour = (255, 255, 255)
     page = _paint(tokens["--bs-body-bg"], white, tokens)
-    colour, stops = _background([f'html[data-bs-theme="{theme}"] .card'])
-    base = _paint(colour, page, tokens) if colour else page
-    # A gradient paints over the background colour, so the card runs between its first and last stop.
-    card_top = _paint(stops[0], base, tokens) if stops else base
-    card_bottom = _paint(stops[-1], base, tokens) if stops else base
-    # The dashboard's worker-group editor rows are drawn with --bs-card-bg.
-    card_fill = _block(f'html[data-bs-theme="{theme}"] .card')["--bs-card-bg"]
+    card = _background(f'html[data-bs-theme="{theme}"] .card', page, tokens)
     surfaces = {
         "page": page,
-        "card-top": card_top,
-        "card-bottom": card_bottom,
-        "inset": _paint(tokens["--inset"], card_top, tokens),
+        "card": card,
+        "inset": _paint(tokens["--inset"], card, tokens),
         "panel": _paint(tokens["--panel-2"], page, tokens),
-        "editor-row": _paint(card_fill, page, tokens),
     }
     if theme == "light":
-        navbar = _background(['html[data-bs-theme="light"] nav.navbar.sticky-top'])[0]
-        surfaces["navbar"] = _paint(navbar, page, tokens)
+        surfaces["navbar"] = _background('html[data-bs-theme="light"] nav.navbar.sticky-top', page, tokens)
     return {name: _hex(value) for name, value in surfaces.items()}
 
 
@@ -101,6 +85,10 @@ def _tokens(theme: str) -> dict[str, str]:
     tokens.update(_block('html[data-bs-theme="dark"]'))
     if theme == "light":
         tokens.update(_block('html[data-bs-theme="light"]'))
+    # A token that names another one (var(--faint)) reads as that one's colour.
+    for name, value in tokens.items():
+        if alias := re.fullmatch(r"var\((--[\w-]+)\)", value):
+            tokens[name] = tokens[alias[1]]
     return tokens
 
 
@@ -124,36 +112,12 @@ def light_surfaces(light: dict[str, str]) -> dict[str, str]:
     return _surfaces("light", light)
 
 
-# Combinations style.css gets wrong today. strict: fixing the colour fails the run until the entry is removed here.
-BELOW_AA: set[tuple[str, str, str]] = {
-    ("dark", "--faint", "inset"),
-    ("dark", "ok", "card-top"),
-    ("dark", "bad", "card-top"),
-    ("dark", "bad", "card-bottom"),
-    ("dark", "run", "card-top"),
-    ("dark", "t-previews", "panel"),
-    ("dark", "t-previews", "editor-row"),
-    ("light", "t-previews", "panel"),
-    ("light", "t-intro", "panel"),
-}
+def _cases(tokens: list[str], surfaces: list[str]) -> list[tuple[str, str]]:
+    return [(token, surface) for token in tokens for surface in surfaces]
 
 
-def _cases(theme: str, tokens: list[str], surfaces: list[str]) -> list:
-    return [
-        pytest.param(
-            token,
-            surface,
-            marks=[pytest.mark.xfail(strict=True, reason="style.css colour is under 4.5:1 here")]
-            if (theme, token, surface) in BELOW_AA
-            else [],
-        )
-        for token in tokens
-        for surface in surfaces
-    ]
-
-
-DARK_SURFACES = ["page", "card-top", "card-bottom", "inset", "panel"]
-LIGHT_SURFACES = ["page", "card-top", "inset", "navbar"]
+DARK_SURFACES = ["page", "card", "inset", "panel"]
+LIGHT_SURFACES = ["page", "card", "inset", "navbar"]
 STATUS = ["ok", "bad", "run", "warn"]
 JOB_TYPES = ["t-previews", "t-intro", "t-loud", "t-voice"]
 
@@ -161,7 +125,7 @@ JOB_TYPES = ["t-previews", "t-intro", "t-loud", "t-voice"]
 class TestDarkTokens:
     @pytest.mark.parametrize(
         ("token", "surface"),
-        _cases("dark", ["--muted", "--faint", "--ok", "--bad", "--run", "--accent-text"], DARK_SURFACES),
+        _cases(["--muted", "--faint", "--bs-tertiary-color", "--ok", "--bad", "--run", "--accent-text"], DARK_SURFACES),
     )
     def test_text_tokens_reach_aa_when_drawn_on_any_dark_surface(self, dark, dark_surfaces, token, surface) -> None:
         assert contrast(dark[token], dark_surfaces[surface]) >= 4.5, f"{token} on {surface}"
@@ -188,7 +152,7 @@ class TestDarkTokens:
         assert [int(part) for part in tokens[f"{name}-rgb"].split(",")] == list(colour)
 
     def test_faint_is_weaker_than_muted_when_dark(self, dark, dark_surfaces) -> None:
-        card = dark_surfaces["card-top"]
+        card = dark_surfaces["card"]
         assert contrast(dark["--faint"], card) < contrast(dark["--muted"], card)
 
     def test_button_ink_reaches_aa_on_the_amber_button_fill(self, dark) -> None:
@@ -202,8 +166,17 @@ class TestLightTokens:
     @pytest.mark.parametrize(
         ("token", "surface"),
         _cases(
-            "light",
-            ["--bs-body-color", "--bs-secondary-color", "--muted", "--faint", "--ok", "--bad", "--run", "--warn"]
+            [
+                "--bs-body-color",
+                "--bs-secondary-color",
+                "--bs-tertiary-color",
+                "--muted",
+                "--faint",
+                "--ok",
+                "--bad",
+                "--run",
+                "--warn",
+            ]
             + ["--accent-text", "--bs-link-color"],
             LIGHT_SURFACES,
         ),
@@ -215,8 +188,8 @@ class TestLightTokens:
         assert re.search(r'html\[data-bs-theme="light"\] \.navbar-brand \{\s*color: var\(--accent-text\)', STYLE)
 
     def test_card_edge_is_visible_against_the_light_card(self, light, light_surfaces) -> None:
-        assert contrast(light["--bs-border-color"], light_surfaces["card-top"]) >= 1.4
-        assert contrast(light["--surface-border"], light_surfaces["card-top"]) >= 1.4
+        assert contrast(light["--bs-border-color"], light_surfaces["card"]) >= 1.4
+        assert contrast(light["--line"], light_surfaces["card"]) >= 1.4
 
     def test_button_ink_reaches_aa_on_the_light_amber_fill(self, light) -> None:
         assert contrast(light["--accent-ink"], light["--accent-fill"]) >= 4.5
@@ -227,8 +200,7 @@ class TestPills:
 
     @pytest.mark.parametrize(
         ("name", "surface"),
-        _cases("dark", STATUS, ["page", "card-top", "card-bottom"])
-        + _cases("dark", JOB_TYPES, ["panel", "editor-row"]),
+        _cases(STATUS, ["page", "card"]) + _cases(JOB_TYPES, ["page", "panel", "card"]),
     )
     def test_pill_text_reaches_aa_on_its_own_tint_when_dark(self, dark, dark_surfaces, name, surface) -> None:
         fill = _hex(_paint(dark[f"--{name}-soft"], _paint(dark_surfaces[surface], (0, 0, 0), dark), dark))
@@ -236,7 +208,7 @@ class TestPills:
 
     @pytest.mark.parametrize(
         ("name", "surface"),
-        _cases("light", STATUS, ["page", "card-top"]) + _cases("light", JOB_TYPES, ["panel", "editor-row"]),
+        _cases(STATUS, ["page", "card"]) + _cases(JOB_TYPES, ["page", "panel", "card"]),
     )
     def test_pill_text_reaches_aa_on_its_own_tint_when_light(self, light, light_surfaces, name, surface) -> None:
         fill = _hex(_paint(light[f"--{name}-soft"], _paint(light_surfaces[surface], (0, 0, 0), light), light))

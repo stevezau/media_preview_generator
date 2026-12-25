@@ -48,7 +48,7 @@
     --bad: #f1858e;  --bad-soft: rgba(241, 133, 142, 0.14);
     --run: #74adff;  --run-soft: rgba(91, 157, 255, 0.15);
     --warn: #e5a00d; --warn-soft: rgba(229, 160, 13, 0.14);
-    --t-previews: #5b9dff; --t-previews-soft: rgba(91, 157, 255, 0.15);
+    --t-previews: #63a2ff; --t-previews-soft: rgba(91, 157, 255, 0.15);
     --t-intro: #b49cff;    --t-intro-soft: rgba(180, 156, 255, 0.15);
     --t-loud: #36d1c4;     --t-loud-soft: rgba(54, 209, 196, 0.15);
     --t-voice: #f5a25d;    --t-voice-soft: rgba(245, 162, 93, 0.15);
@@ -91,6 +91,7 @@ html[data-bs-theme="dark"] {
     --bs-secondary-bg-rgb: 46, 46, 64;
     --bs-tertiary-bg: #242439;
     --bs-tertiary-bg-rgb: 36, 36, 57;
+    --bs-tertiary-color: var(--faint);
     --bs-border-color: rgba(255, 255, 255, 0.12);
     --bs-link-color: var(--accent-text);
     --bs-link-color-rgb: 229, 160, 13;
@@ -138,7 +139,7 @@ html[data-bs-theme="light"] {
     --bs-body-color: #1e293b;       /* slate-800 — primary text */
     --bs-body-color-rgb: 30, 41, 59;
     --bs-secondary-color: #526075;  /* 5.2:1 on the page grey, 6.2:1 on a card (slate-500 was 3.8:1) */
-    --bs-tertiary-color: #94a3b8;   /* slate-400 — disabled / placeholders */
+    --bs-tertiary-color: var(--faint);
     --bs-emphasis-color: #1e293b;   /* same as body: #0f172a headings read harder than the text under them */
     --bs-link-color: var(--accent-text);
     --bs-link-color-rgb: 122, 79, 0;
@@ -218,10 +219,10 @@ html[data-bs-theme="light"] {
     --bad: #b01f2c;  --bad-soft: rgba(200, 50, 63, 0.10);
     --run: #1c55bd;  --run-soft: rgba(37, 99, 214, 0.10);
     --warn: #805300; --warn-soft: rgba(229, 160, 13, 0.16);
-    --t-previews: #2563d6; --t-previews-soft: rgba(37, 99, 214, 0.10);
-    --t-intro: #6d4fd8;    --t-intro-soft: rgba(109, 79, 216, 0.10);
-    --t-loud: #096f67;     --t-loud-soft: rgba(12, 143, 132, 0.10);
-    --t-voice: #a8500c;    --t-voice-soft: rgba(217, 119, 6, 0.10);
+    --t-previews: #2159c0; --t-previews-soft: rgba(37, 99, 214, 0.10);
+    --t-intro: #6342d5;    --t-intro-soft: rgba(109, 79, 216, 0.10);
+    --t-loud: #096a63;     --t-loud-soft: rgba(12, 143, 132, 0.10);
+    --t-voice: #9c4a0b;    --t-voice-soft: rgba(217, 119, 6, 0.10);
     --t-chapters: #be185d;
     --accent-fill: #e5a00d;
     /* A near-black slab on the light page is the harshest jump in the app, so the terminal is a softer slate. */
@@ -503,24 +504,19 @@ html[data-bs-theme="light"] .navbar .nav-link:hover {
  * point of a design system is "change one place, propagate".
  * ────────────────────────────────────────────────────────────────────── */
 html[data-bs-theme="dark"] .card {
-    /* Opaque, for whatever inside the card has to cover what scrolls under it (the Setup wizard's phone footer). */
+    /* One opaque fill: what scrolls under the Setup wizard's phone footer must not show through, and the contrast
+       of the text and pill colours is measured on it. */
     --bs-card-bg: #252538;
-    background: linear-gradient(180deg, rgba(255,255,255,0.045) 0%, rgba(255,255,255,0.02) 100%);
+    background: var(--bs-card-bg);
+    border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: var(--radius-card);
     box-shadow: none;
     transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
 }
 html[data-bs-theme="light"] .card {
     --bs-card-bg: #fbfcfd;
-    /* Soft off-white (not pure #fff) — pure-white cards on a grey body
-       read as "OLED at full brightness" rather than "paper". The 2-3%
-       desaturation softens that without losing the elevation. */
-    background: #fbfcfd;
-    /* Visibly darker 1px slate border (slate-300 territory) so cards
-       actually lift against the deeper body bg. The previous #e2e6eb
-       was almost invisible against the prior body bg #eef0f3 — now
-       that body is darker AND the border is a touch heavier the cards
-       read as panels with edges, not floating washes. */
+    /* Off-white rather than #fff, with a slate edge that lifts the card off the grey page. */
+    background: var(--bs-card-bg);
     border: 1px solid #cbd5e1;
     border-radius: var(--radius-card);
     box-shadow: none;
@@ -1082,14 +1078,6 @@ a:focus-visible > .sponsor-cup {
 
 .notification-bell-wrapper .notification-list .notification-entry:last-child {
     border-bottom: 0 !important;
-}
-
-/* Dark theme — custom overrides apply only when data-bs-theme=dark. Light
-   mode falls back to Bootstrap 5.3's built-in light theme, which handles
-   cards/modals/forms/tables natively. */
-html[data-bs-theme="dark"] .card {
-    background-color: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 html[data-bs-theme="dark"] .card-header {
