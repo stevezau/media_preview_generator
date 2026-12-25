@@ -20,6 +20,7 @@ from loguru import logger
 from ..config.paths import _normalize_prefix
 from ._answer_cache import AnswerCache
 from ._embyish_health import EmbyishHealthClient, LibraryRead, RecommendedSetting
+from ._readiness import has_no_critical_failure, unread_scheduled_task_section
 from .base import ServerConfig, ServerType, WebhookEvent
 
 # Emby's /Packages answer is its whole public plugin catalog (about 1.4 MB), so whether it lists the Bridge plugin is
@@ -415,7 +416,7 @@ class EmbyServer(EmbyishHealthClient):
             return ["extraction"]
 
         return self._update_video_library_options(
-            edit, library_ids=set(library_ids) if library_ids else None, key_per_flag=False
+            edit, library_ids=None if library_ids is None else set(library_ids), key_per_flag=False
         )
 
     def _vendor_extraction_flags(self) -> tuple[tuple[str, bool], ...]:
@@ -538,15 +539,13 @@ class EmbyServer(EmbyishHealthClient):
 
         A library option that isn't as recommended costs CPU or time and
         never stops previews from showing, so it leaves ``overall_ok``
-        True. A failed connection, library settings that couldn't be
-        read, a trickplay task without triggers and a missing markers
-        plugin make it False.
+        True. A failed connection, library settings or a task list that
+        couldn't be read, a trickplay task without triggers and a missing
+        markers plugin make it False.
         """
-        sections, connection_ok = self._connection_version_sections()
+        sections = self._connection_version_sections()
         libraries = self._read_libraries()
-
-        marker_sections, markers_section_ok = self._markers_sections()
-        sections.extend(marker_sections)
+        sections.extend(self._markers_sections())
 
         sections.append(self._library_settings_section(libraries))
         sections.append(self._vendor_extraction_section(libraries))
@@ -554,20 +553,16 @@ class EmbyServer(EmbyishHealthClient):
         scheduled_section = self._scheduled_trickplay_section()
         if scheduled_section is not None:
             sections.append(scheduled_section)
-        sched_section_ok = scheduled_section is None or bool(scheduled_section["ok"])
 
         return {
             "vendor": "emby",
-            "overall_ok": connection_ok and libraries.error is None and sched_section_ok and markers_section_ok,
+            # Emby's library options are only recommendations, so the row for an unread read isn't critical.
+            "overall_ok": libraries.error is None and has_no_critical_failure(sections),
             "sections": sections,
         }
 
-    def _connection_version_sections(self) -> tuple[list[dict[str, Any]], bool]:
-        """Build the ``connection`` and ``version`` sections.
-
-        Returns:
-            ``(sections, connection_ok)``.
-        """
+    def _connection_version_sections(self) -> list[dict[str, Any]]:
+        """Build the ``connection`` and ``version`` sections."""
         version_value, connection_reason = self._probe_system_version()
         sections = [self._connection_section(connection_reason)]
         sections.append(
@@ -598,14 +593,10 @@ class EmbyServer(EmbyishHealthClient):
                 ],
             }
         )
-        return sections, not connection_reason
+        return sections
 
-    def _markers_sections(self) -> tuple[list[dict[str, Any]], bool]:
-        """Build the Intro & Credits ``plugin`` / ``markers`` section, if any applies.
-
-        Returns:
-            ``(sections, markers_section_ok)``; the flag is False only on a critical plugin failure.
-        """
+    def _markers_sections(self) -> list[dict[str, Any]]:
+        """Build the Intro & Credits ``plugin`` / ``markers`` section, if any applies."""
         sections: list[dict[str, Any]] = []
         # --- Intro & Credits -----------------------
         # Built from the facts the Intro & Credits tab already asked for, never a second probe; a server with
@@ -615,7 +606,6 @@ class EmbyServer(EmbyishHealthClient):
         from ..markers import readiness as markers_readiness
 
         marker_facts = markers_readiness.marker_facts(self, self._config)
-        markers_section_ok = True
         if marker_facts.enabled is False:
             sections.append(markers_readiness.off_section())
         elif marker_facts.on:
@@ -625,12 +615,7 @@ class EmbyServer(EmbyishHealthClient):
             plugin_section = markers_readiness.emby_plugin_section(marker_facts, catalog_listed=listed)
             if plugin_section is not None:
                 sections.append(plugin_section)
-                # Only a critical failure gates the header's red banner — the "too old" row is a
-                # recommendation and belongs in the amber bucket, same rule as Plex's overall_ok.
-                markers_section_ok = not any(
-                    check["ok"] is False and check["severity"] == "critical" for check in plugin_section["checks"]
-                )
-        return sections, markers_section_ok
+        return sections
 
     def _vendor_extraction_section(self, libraries: LibraryRead) -> dict[str, Any]:
         """Build the ``vendor_extraction`` section.
@@ -704,6 +689,8 @@ class EmbyServer(EmbyishHealthClient):
         # while the task has a trigger, a "critical" one with a button
         # that restores it when it has none.
         sched_state = self.get_scheduled_trickplay_state()
+        if sched_state.get("error"):
+            return unread_scheduled_task_section(self.vendor_name, sched_state["error"], "critical")
         if not sched_state.get("found"):
             return None
         triggers_count = int(sched_state.get("triggers_count") or 0)
