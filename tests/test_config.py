@@ -34,6 +34,7 @@ from media_preview_generator.config.validation import (
     get_setting,
     plex_folder_layout,
 )
+from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
 
 
 @pytest.fixture(autouse=True)
@@ -2269,7 +2270,7 @@ class TestThumbnailIntervalAlias:
 class TestWorkerGroupPeakWithinLoadConfigLimits:
     """Worker-group peaks become cpu/gpu_threads, so load_config must accept every peak the groups allow."""
 
-    @pytest.mark.parametrize(("cpu", "gpu"), [(64, 0), (0, 64), (64, 64)])
+    @pytest.mark.parametrize(("cpu", "gpu"), [(MAX_CPU_WORKERS, 0), (0, MAX_GPU_WORKERS), (MAX_CPU_WORKERS,) * 2])
     def test_accepts_the_group_maximum(self, cpu, gpu):
         from media_preview_generator.config.validation import _validate_thread_config
 
@@ -2278,14 +2279,21 @@ class TestWorkerGroupPeakWithinLoadConfigLimits:
 
         assert errors == []
 
-    @pytest.mark.parametrize(("cpu", "gpu", "fragment"), [(65, 0, "CPU workers"), (0, 65, "GPU workers")])
-    def test_rejects_above_the_group_maximum(self, cpu, gpu, fragment):
+    @pytest.mark.parametrize(
+        ("cpu", "gpu", "message"),
+        [
+            (MAX_CPU_WORKERS + 1, 0, f"CPU workers must be between 0 and {MAX_CPU_WORKERS}"),
+            (0, MAX_GPU_WORKERS + 1, f"GPU workers must be between 0 and {MAX_GPU_WORKERS}"),
+        ],
+    )
+    def test_rejects_above_the_group_maximum(self, cpu, gpu, message):
         from media_preview_generator.config.validation import _validate_thread_config
 
         errors: list[str] = []
         _validate_thread_config(gpu, cpu, 2, errors)
 
-        assert any(fragment in e and "between 0 and 64" in e for e in errors)
+        assert len(errors) == 1
+        assert errors[0].startswith(message)
 
 
 def _plex_folder(root, *hash_folders, inside="Media/localhost"):

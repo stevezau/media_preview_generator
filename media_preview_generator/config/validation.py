@@ -16,6 +16,7 @@ from typing import Any
 from loguru import logger
 
 from ..utils import parse_bool
+from ..worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
 
 
 class ConfigValidationError(Exception):
@@ -33,9 +34,9 @@ class ConfigValidationError(Exception):
 
 VALID_TONEMAP_ALGORITHMS = ("reinhard", "mobius", "hable", "clip", "gamma", "linear")
 
-# Highest CPU worker count load_config accepts; the web routes that save cpu_threads enforce the same limit.
-MAX_CPU_THREADS = 64
-MAX_GPU_THREADS = 64
+# Highest worker counts load_config accepts, which the web routes that save them enforce too: what worker groups allow.
+MAX_CPU_THREADS = MAX_CPU_WORKERS
+MAX_GPU_THREADS = MAX_GPU_WORKERS
 
 # Plex keeps its previews in Media/localhost, in one folder per first digit of a file's hash.
 _PLEX_HASH_FOLDERS = frozenset("0123456789abcdef")
