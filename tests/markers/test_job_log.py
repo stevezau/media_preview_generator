@@ -75,8 +75,9 @@ from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.store import EvidenceRow
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
+from tests.helpers.waiting import wait_for
 from tests.markers import pipeline_helpers
-from tests.markers.fakes import FakeClient, ready_publisher, wait_for
+from tests.markers.fakes import FakeClient, SettableClock, ready_publisher
 from tests.markers.pipeline_helpers import (
     DUR,
     NO_DATA,
@@ -121,19 +122,6 @@ SETTINGS = {
 EPISODE = "Rick and Morty (2013) S01E01"
 HEAD = f"{EPISODE}: checking intro and credits"
 DONE = f"{EPISODE} · done in 0 s"
-
-
-class FakeClock:
-    """The job's monotonic clock, moved on only by the test's own steps."""
-
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-    def advance(self, seconds: float) -> None:
-        self.now += seconds
 
 
 @pytest.fixture
@@ -189,7 +177,7 @@ def _credit_text(found=(TEXT_CREDITS,), *, on_worker=False):
 def _job(store, path, reg, *, theintrodb=NO_DATA, found=(TEXT_CREDITS,), on_worker=False, now=None):
     detectors = (_credit_text(found, on_worker=on_worker),)
     ctx = _ctx(store, reg, settings_raw=SETTINGS, clients=_clients(theintrodb=theintrodb), detectors=detectors, now=now)
-    ctx.monotonic = FakeClock()  # every step takes no time unless a test says otherwise
+    ctx.monotonic = SettableClock(1000.0)  # every step takes no time unless a test says otherwise
     return ctx
 
 
@@ -282,7 +270,7 @@ class TestApprovedLayouts:
         movie_path = str(path)
         reg = _plex(movie_path)
         reg.get("plex-1").get_external_ids.return_value = dict(MOVIE_IDS)
-        clock = FakeClock()
+        clock = SettableClock(1000.0)
         skipdb = FakeClient(NO_DATA)
 
         def read_credit_text(*args, **kwargs):
@@ -343,7 +331,7 @@ class TestApprovedLayouts:
 
     def test_a_tv_episode_a_gpu_worker_scanned(self, tmp_path, store, job_log):
         episode = _accused(tmp_path)
-        clock = FakeClock()
+        clock = SettableClock(1000.0)
         ctx = _accused_job(store, _plex(episode), clock)
         publisher = ready_publisher()
         publisher.write.side_effect = lambda *a, **k: (clock.advance(12), publisher.succeed(*a, **k))[1]
@@ -1116,7 +1104,7 @@ class TestASourceOfferedAgain:
         introdb_candidate = Candidate(T.INTRO, 200_000, 230_000, Source.INTRODB)
         clients = _clients(introdb=LookupResult("ok", (introdb_candidate,)))
         ctx = _ctx(store, reg, clients=clients, settings_raw=raw)
-        ctx.monotonic = FakeClock()
+        ctx.monotonic = SettableClock(1000.0)
 
         st = os.stat(media)
         rec = ctx.store.upsert_file(
@@ -1786,7 +1774,7 @@ class TestTitles:
                             "server_markers")],
         }  # fmt: skip
         ctx = _ctx(store, reg, settings_raw=raw, clients=_clients(), detectors=(_credit_text(),))
-        ctx.monotonic = FakeClock()
+        ctx.monotonic = SettableClock(1000.0)
         return ctx
 
     @staticmethod
@@ -1944,7 +1932,7 @@ class TestTitles:
         if failure == "times-out":
             # The answer that came after the wait is kept: a later job names the film by it, without asking.
             assert answered.wait(5)
-            assert wait_for(lambda: titles.TITLE_CACHE.get(movie) == ("Heat", "1995"), timeout=5.0)
+            wait_for(lambda: titles.TITLE_CACHE.get(movie) == ("Heat", "1995"), timeout=5.0)
         job_log.clear()
         self._check(self._quiet_job(store, reg), item)
         assert server.get_external_ids.call_count == 1

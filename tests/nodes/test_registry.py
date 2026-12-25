@@ -26,7 +26,7 @@ from media_preview_generator.nodes.client import (
     NodeUnreachableError,
 )
 from media_preview_generator.nodes.protocol import ROLE_PLEX_DB, ROLE_WORKER
-from tests.markers.fakes import wait_for
+from tests.markers.fakes import SettableClock, wait_for
 
 from .node_http import direct_session, serve_app, stub_node_host
 
@@ -77,14 +77,6 @@ class FakeClient:
         return answer
 
 
-class Clock:
-    def __init__(self):
-        self.now = 1000.0
-
-    def __call__(self):
-        return self.now
-
-
 class Harness:
     def __init__(self, nodes=None, access_store=None, attempt_gap_s=0.0):
         self.nodes = nodes if nodes is not None else [_record()]
@@ -95,7 +87,7 @@ class Harness:
         self.quick = True
         self.unseen_asked: list[list[str]] = []
         self.libraries: list[str] = []
-        self.clock = Clock()
+        self.clock = SettableClock(1000.0)
         self.app_build = ""
         self.served_plex_ids = reg._default_served_plex_ids
         self.registry = reg.NodeRegistry(

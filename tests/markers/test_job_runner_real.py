@@ -1425,7 +1425,7 @@ class TestACancelStopsTheFileWheneverItLands:
         for pid, _argv in started():
             if _running(pid):
                 os.kill(pid, signal.SIGKILL)
-        wait_for(lambda: not TestCreditTextOnTheWorkers._worker().is_busy, timeout=15)
+        assert wait_for(lambda: not TestCreditTextOnTheWorkers._worker().is_busy, timeout=15)
         store.close()
 
     @staticmethod

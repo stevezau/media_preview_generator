@@ -182,19 +182,17 @@ def wait_for(predicate, timeout: float = 10.0, poll: float = 0.01) -> bool:
     return became_true(predicate, timeout=timeout, interval=poll)
 
 
-def poll_until(condition, *, within_s: float = 5.0) -> bool:
-    """:func:`wait_for` with a 5 second default."""
-    return wait_for(condition, within_s, poll=0.02)
-
-
 class SettableClock:
-    """A callable clock a test moves by assigning ``.now``."""
+    """A callable clock a test moves by assigning ``.now`` or with :meth:`advance`."""
 
     def __init__(self, now):
         self.now = now
 
     def __call__(self):
         return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
 
 
 # --- Inspector editor API builders (shared by test_api_markers_edit and test_api_markers_publish_fallback) ---
