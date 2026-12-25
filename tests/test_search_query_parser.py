@@ -45,10 +45,17 @@ class TestSearchQueryParse:
             ("The.Boys.S02E08.PROPER.1080p.WEB.H264-CAKES", "the boys", 2, 8),
             ("the boys 1x01", "the boys", 1, 1),
             ("the boys 12x345", "the boys", 12, 345),
-            ("Deadliest Catch s22e01 Kings of the Frozen North", "deadliest catch kings of the frozen north", 22, 1),
+            ("Deadliest Catch s22e01 Kings of the Frozen North", "deadliest catch", 22, 1),
             # Movie-only — no S##E## present.
             ("wonder boys", "wonder boys", None, None),
-            ("Wonder Boys (2000)", "wonder boys (2000)", None, None),
+            ("Wonder Boys (2000)", "wonder boys", None, None),
+            ("The Boys - S01E01 - The Name of the Game WEBDL-1080p.mkv", "the boys", 1, 1),
+            ("The.Boys.S01E01.1080p.mkv", "the boys", 1, 1),
+            ("The Boys S01E01E02", "the boys", 1, 1),
+            ("The.Boys.S01E01-E02.720p.HDTV.mkv", "the boys", 1, 1),
+            ("The Boys S01E01 WEB", "the boys", 1, 1),
+            ("The.Flash.2014.S01E01", "the flash", 1, 1),
+            ("S01E01 Pilot 1080p", "pilot", 1, 1),
             ("Boys State", "boys state", None, None),
         ],
     )
@@ -72,6 +79,37 @@ class TestSearchQueryParse:
         ],
     )
     def test_all_caps_titles_survive_and_release_tails_strip(self, raw, expected_title):
+        assert SearchQuery.parse(raw).title == expected_title
+
+    @pytest.mark.parametrize(
+        "raw,expected_title",
+        [
+            # Words that are also release tags stay when nothing certain is beside them.
+            ("Madame Web", "madame web"),
+            ("Charlotte's Web", "charlotte's web"),
+            ("The Web", "the web"),
+            ("Dark Web IMAX", "dark web imax"),
+            ("Indecent Proper", "indecent proper"),
+            ("Extended", "extended"),
+            ("Snowden Uncut", "snowden uncut"),
+            ("2.0", "2 0"),
+            ("Area 5.1", "area 5 1"),
+            # Beside a certain tag they are release tags.
+            ("the boys 1080p web", "the boys"),
+            ("Movie 2160p REMUX", "movie"),
+            ("Show 1080p WEB-CAKES", "show"),
+            # A year goes only in brackets or where the release tags start, and only if a word is left.
+            ("Madame.Web.2024.1080p", "madame web"),
+            ("The.Matrix.1999.1080p.BluRay.x264-GROUP", "the matrix"),
+            ("1917", "1917"),
+            ("1917.1080p", "1917"),
+            ("1917.2019.1080p", "1917"),
+            ("Space 1999", "space 1999"),
+            ("Blade Runner 2049", "blade runner 2049"),
+            ("(2000)", "2000"),
+        ],
+    )
+    def test_title_words_and_years_that_look_like_release_tags(self, raw, expected_title):
         assert SearchQuery.parse(raw).title == expected_title
 
     def test_empty_input_is_empty_query(self):
@@ -204,3 +242,21 @@ class TestFilterAndRank:
         ]
         result = filter_and_rank(q, candidates)
         assert result == ["exact", "prefix", "tokens-only"]
+
+    @pytest.mark.parametrize(
+        "raw,names,expected",
+        [
+            ("Madame Web", ["Madame", "Madame Secretary", "Madame Web"], "Madame Web"),
+            (
+                "The Boys - S01E01 - The Name of the Game WEBDL-1080p.mkv",
+                ["Wonder Boys", "The Boys S01E01"],
+                "The Boys S01E01",
+            ),
+            ("The.Matrix.1999.1080p.BluRay.x264-GROUP", ["The Matrix"], "The Matrix"),
+            ("Wonder Boys (2000)", ["Wonder Boys"], "Wonder Boys"),
+            ("Blade.Runner.2049.1080p", ["Blade Runner", "Blade Runner 2049"], "Blade Runner 2049"),
+        ],
+    )
+    def test_pasted_names_find_the_title_first(self, raw, names, expected):
+        result = filter_and_rank(SearchQuery.parse(raw), [(name, "movie", name) for name in names])
+        assert result[:1] == [expected]
