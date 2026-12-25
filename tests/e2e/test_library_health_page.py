@@ -19,6 +19,8 @@ from media_preview_generator.library_health.models import (
 )
 from media_preview_generator.library_health.store import HealthStore
 
+from ._helpers import expect_modal_shown, wait_until, watch_modal_shown
+
 TODO_PATHS = [f"/media/Movies/Film {n}/Film {n}.mkv" for n in (1, 2, 3)]
 
 
@@ -76,6 +78,9 @@ class TestLibraryHealthPage:
         expect(authed_page.locator("#lhSide")).to_contain_text("Last checked")
         expect(authed_page.get_by_role("button", name="3 not showing in Plex")).to_be_visible()
         expect(authed_page.get_by_role("progressbar")).to_have_count(0)
+        # Each info button says which column or setting it is about.
+        for subject in ("Previews", "Loudness", "Intro", "Credits", "the nightly check time"):
+            expect(authed_page.get_by_role("button", name=f"About {subject}", exact=True)).to_be_visible()
 
     def test_empty_library_says_no_files_instead_of_all_done(
         self, authed_page: Page, app_url: str, seeded_health: HealthStore
@@ -230,6 +235,60 @@ class TestLibraryHealthPage:
         empty = authed_page.locator(".lh-empty")
         expect(empty).to_contain_text("No media servers set up yet")
         expect(empty.get_by_role("link", name="Set up a server")).to_have_attribute("href", "/servers")
+
+    @pytest.mark.parametrize(
+        ("first", "other", "held_url", "answer", "said"),
+        [
+            ("3 to do", "8 to do", r".*/api/jobs/manual$", {"job_id": "x"}, "Job started"),
+            # No loudness rows are stored, so the first dialog has nothing to start and would redraw its footer.
+            (
+                "8 to do",
+                "3 to do",
+                r".*/api/library-health/files\?.*limit=500.*",
+                {"files": [], "total": 0},
+                "Nothing left to do",
+            ),
+        ],
+        ids=["job-started", "nothing-to-start"],
+    )
+    def test_a_late_answer_leaves_the_next_dialog_as_it_is(
+        self,
+        authed_page: Page,
+        app_url: str,
+        seeded_health,
+        first: str,
+        other: str,
+        held_url: str,
+        answer: dict,
+        said: str,
+    ) -> None:
+        held: list = []
+        authed_page.route(re.compile(held_url), lambda route: held.append(route))
+        authed_page.goto(f"{app_url}/library-health")
+        card = authed_page.locator(".lh-server")
+        modal = authed_page.locator("#lhFilesModal")
+        watch_modal_shown(authed_page, "lhFilesModal")
+        card.get_by_role("button", name=first).click()
+        expect_modal_shown(authed_page, "lhFilesModal")
+        modal.locator("#lhFilesStart").click()
+        modal.get_by_role("button", name="Start", exact=True).click()
+        wait_until(authed_page, lambda: held)
+        modal.locator(".btn-close").click()
+        expect(modal).to_be_hidden()
+        watch_modal_shown(authed_page, "lhFilesModal")
+        card.get_by_role("button", name=other).click()
+        expect_modal_shown(authed_page, "lhFilesModal")
+        modal.locator("#lhFilesStart").click()
+        question = modal.locator("#lhFilesConfirmText")
+        expect(question).to_be_visible()
+
+        held[0].fulfill(status=200, json=answer)
+        # The toast shows the late answer has been acted on.
+        expect(authed_page.locator("#toastNotification")).to_contain_text(said)
+
+        # A dialog that is being closed loses "show" at once but stays visible while it fades.
+        expect(modal).to_have_class(re.compile(r"\bshow\b"))
+        expect(question).to_be_visible()
 
     def test_stale_count_with_no_file_rows_starts_no_job(self, authed_page: Page, app_url: str, seeded_health) -> None:
         # Loudness shows "8 to do" but the store holds no loudness rows: an empty path list would mean "every library".
