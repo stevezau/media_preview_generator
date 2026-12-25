@@ -69,17 +69,11 @@ class TestWorker:
         # Mock process_item to return quickly
         mock_process.return_value = _ms("generated")
 
-        worker.assign_task(
-            _pi("test_key", title="Test Movie", media_type="movie"), config, registry, title_max_width=30
-        )
+        worker.assign_task(_pi("test_key", title="Test Movie", media_type="movie"), config, registry)
 
         assert worker.is_busy is True
         assert worker.current_task == "/data/test_key.mkv"
         assert worker.media_title == "Test Movie"
-        # title_kind is a display-only heuristic derived from the title
-        # ("episode" if " - S" in title else "video") — drives card
-        # truncation only, not any processing decision.
-        assert worker.title_kind == "video"
 
         # Wait for thread to complete
         if worker.current_thread:
@@ -155,16 +149,12 @@ class TestWorker:
         worker = Worker(0, "GPU", "NVIDIA", "cuda", 0, "RTX 3080")
         worker.progress_percent = 50
         worker.speed = "2.5x"
-        worker.frame = 1000
-        worker.fps = 30.0
 
         data = worker.get_progress_data()
 
         # Round-trip values
         assert data["progress_percent"] == 50
         assert data["speed"] == "2.5x"
-        assert data["frame"] == 1000
-        assert abs(data["fps"] - 30.0) < 0.1
         assert data["worker_id"] == 0
         assert data["worker_type"] == "GPU"
 
@@ -191,40 +181,6 @@ class TestWorker:
         worker.shutdown()
 
         thread.join.assert_called_once_with(timeout=60)
-
-    def test_worker_format_gpu_name(self):
-        """Test GPU name formatting for display.
-
-        Audit fix — original AMD/Intel branches only asserted
-        ``len(name) == 10`` which would pass even if the formatter
-        returned ``"          "`` (10 spaces) or truncated to the wrong
-        substring. The display-width invariant matters, but losing the
-        brand identifier on the worker progress row would have been
-        invisible to the test. Pin the brand substring per branch so a
-        regex regression in the formatter (e.g. dropping the AMD/Intel
-        rules from the patterns list at worker.py:223-224) gets caught.
-        """
-        # Test NVIDIA GPU
-        worker = Worker(0, "GPU", "NVIDIA", "cuda", 0, "NVIDIA GeForce RTX 3080")
-        name = worker._format_gpu_name_for_display()
-        assert len(name) == 10
-        assert "RTX" in name or "NVIDIA" in name
-
-        # Test AMD GPU — formatter pattern ``r".*AMD.*"`` collapses any
-        # AMD-branded card to the literal "AMD" + padding.
-        worker = Worker(1, "GPU", "AMD", "/dev/dri/renderD128", 0, "AMD Radeon RX 6800 XT")
-        name = worker._format_gpu_name_for_display()
-        assert len(name) == 10
-        assert "AMD" in name, (
-            f"AMD GPU display must retain the 'AMD' brand identifier; got {name!r}. "
-            f"Without this the worker row reads as anonymous padding."
-        )
-
-        # Test Intel GPU — formatter pattern ``r".*Intel.*"`` collapses to "Intel".
-        worker = Worker(2, "GPU", "INTEL", "/dev/dri/renderD128", 0, "Intel UHD Graphics 770")
-        name = worker._format_gpu_name_for_display()
-        assert len(name) == 10
-        assert "Intel" in name, f"Intel GPU display must retain the 'Intel' brand identifier; got {name!r}."
 
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_worker_thread_execution(self, mock_process):
@@ -773,7 +729,7 @@ class TestProgressLock:
         worker = pool.workers[0]
 
         def seen():
-            return (worker.progress_percent, worker.total_duration, worker.speed)
+            return (worker.progress_percent, worker.speed)
 
         before = seen()
         update = threading.Thread(
@@ -787,7 +743,7 @@ class TestProgressLock:
             assert seen() == before
         update.join(timeout=5)
 
-        assert seen() == (50, 60.0, "2.0x")
+        assert seen() == (50, "2.0x")
 
 
 class TestReconcileGpuWorkers:

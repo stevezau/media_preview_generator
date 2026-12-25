@@ -41,7 +41,6 @@ def _run(config, registry, dispatch_items):
             dispatch_items=dispatch_items,
             progress_callback=None,
             cancel_check=None,
-            job_id="job-1",
             totals=_fresh_totals(),
             aggregate_outcome={},
         )

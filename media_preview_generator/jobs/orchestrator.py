@@ -702,7 +702,6 @@ def _dispatch_processable_items(
         items=plain_items,
         config=config,
         registry=registry,
-        title_max_width=200,
         library_name=library_name,
         callbacks={
             "progress_callback": progress_callback,
@@ -1684,7 +1683,6 @@ def _run_webhook_paths_phase(
     dispatch_items: Callable[[list, str], dict],
     progress_callback: Callable[..., None] | None,
     cancel_check: Callable[[], bool] | None,
-    job_id: str | None,
     totals: dict,
     aggregate_outcome: dict,
     continuation_context: dict | None = None,
@@ -1722,7 +1720,6 @@ def _run_webhook_paths_phase(
     if not raw_paths:
         return {
             "unresolved_paths": [],
-            "skipped_paths": [],
             "resolved_count": 0,
             "total_paths": 0,
             "path_hints": [],
@@ -1755,7 +1752,6 @@ def _run_webhook_paths_phase(
         totals["cancelled"] = True
         return {
             "unresolved_paths": [],
-            "skipped_paths": [],
             "resolved_count": 0,
             "total_paths": 0,
             "path_hints": [],
@@ -1905,7 +1901,6 @@ def _run_webhook_paths_phase(
         if continuation_context is not None:
             continuation_context["webhook_resolution"] = {
                 "unresolved_paths": list(unresolved),
-                "skipped_paths": [],
                 "total_paths": total_paths,
                 "input_by_canonical": dict(canonical_to_input),
                 "path_hint_map": dict(path_hint_map),
@@ -1931,7 +1926,6 @@ def _run_webhook_paths_phase(
         "unresolved_paths": unresolved,
         "failed_paths": failed_inputs,
         "node_failed": node_failed,
-        "skipped_paths": [],
         "resolved_count": total_paths - len(unresolved),
         "total_paths": total_paths,
         # ``path_hints`` is the flat, de-duplicated hint list; ``path_hint_map``
@@ -2240,7 +2234,6 @@ def run_processing(
                 dispatch_items=_dispatch_items,
                 progress_callback=progress_callback,
                 cancel_check=cancel_check,
-                job_id=job_id,
                 totals=totals,
                 aggregate_outcome=aggregate_outcome,
                 continuation_context=work_context,

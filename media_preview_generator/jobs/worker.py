@@ -4,7 +4,6 @@ Provides Worker and WorkerPool classes that use threading instead of
 multiprocessing for better simplicity and performance with FFmpeg tasks.
 """
 
-import re
 import threading
 import time
 from collections import defaultdict
@@ -36,7 +35,7 @@ from ..processing.generator import (
 )
 from ..processing.types import ProcessableItem
 from ..shutdown import is_shutting_down
-from ..utils import JOB_CONTINUES, format_display_title, redact_secrets, redacted_traceback
+from ..utils import JOB_CONTINUES, redact_secrets, redacted_traceback
 from .gpu_fallback import get_gpu_fallback_tracker
 from .node_members import (
     EMPTY_NODE_HARDWARE,
@@ -294,19 +293,10 @@ class Worker:
         # Progress tracking
         self.progress_percent: float = 0
         self.speed = "0.0x"
-        self.current_duration = 0.0
-        self.total_duration = 0.0
         self.remaining_time = 0.0  # Remaining time calculated from FFmpeg data
-        self.task_title = ""
-        self.display_title = ""
         self.media_title = ""
-        # Display-only flag, "episode" or "video", derived from the title;
-        # drives how the worker card truncates long titles. NOT a real
-        # semantic media type — vendor processors derive that from the path.
-        self.title_kind = ""
         self.media_file = ""  # Actual file path being processed
         self.library_name = ""
-        self.title_max_width = 20
         self.ffmpeg_started = False  # Track if FFmpeg has started outputting progress
         self.start_logged = False  # "Started processing" once per file, though a step-by-step kind restarts progress
         self.task_start_time: float = 0  # Track when task started
@@ -316,14 +306,6 @@ class Worker:
         # before FFmpeg starts reporting.
         self.current_phase: str = ""
         self.chapter_progress: dict | None = None
-
-        # FFmpeg data fields for display
-        self.frame = 0
-        self.fps: float = 0
-        self.q: float = 0
-        self.size = 0
-        self.time_str = "00:00:00.00"
-        self.bitrate: float = 0
 
         # Track verbose logging
         self.last_verbose_log_time: float = 0
@@ -427,53 +409,12 @@ class Worker:
         """Check if this worker is available for a new task."""
         return not self.is_busy and not self._pending_removal
 
-    def _format_gpu_name_for_display(self) -> str:
-        """Format GPU name for consistent display width."""
-        if not self.gpu_name:
-            return f"GPU {self.gpu_index}"
-
-        # If already short enough, pad to 10 characters
-        if len(self.gpu_name) <= 10:
-            return self.gpu_name.ljust(10)[:10]
-
-        # Dictionary of GPU name patterns and their shortened forms
-        # Pattern matching rules: (pattern, replacement or extraction function)
-        patterns = [
-            (r".*TITAN.*RTX.*", lambda m: "TITAN RTX"),  # TITAN RTX -> "TITAN RTX"
-            (
-                r".*RTX\s*(\d+).*",
-                lambda m: f"RTX{m.group(1)}"[:8],
-            ),  # Extract RTX number
-            (
-                r".*GTX\s*(\d+).*",
-                lambda m: f"GTX{m.group(1)}"[:8],
-            ),  # Extract GTX number
-            (
-                r".*GeForce\s+([A-Z0-9\s]+).*",
-                lambda m: m.group(1).strip()[:8],
-            ),  # Extract GeForce model
-            (r".*TITAN.*", lambda m: "TITAN"),  # TITAN (without RTX)
-            (r".*Intel.*", lambda m: "Intel"),  # Intel GPUs
-            (r".*AMD.*", lambda m: "AMD"),  # AMD GPUs
-        ]
-
-        # Try each pattern in order
-        for pattern, replacement in patterns:
-            match = re.search(pattern, self.gpu_name)
-            if match:
-                result = replacement(match) if callable(replacement) else replacement
-                return result.ljust(10)[:10]
-
-        # Fallback: truncate to 8 characters
-        return self.gpu_name[:8].ljust(10)[:10]
-
     def assign_task(
         self,
         item: ProcessableItem,
         config: Config,
         registry: "ServerRegistry",
         progress_callback: Callable[..., None] | None = None,
-        title_max_width: int = 20,
         job_id: str | None = None,
         library_name: str = "",
         cancel_check: Callable[[], bool] | None = None,
@@ -498,7 +439,6 @@ class Worker:
             registry: Live :class:`ServerRegistry` — publishers fan out via
                 this.
             progress_callback: Optional callback for progress updates.
-            title_max_width: Maximum width for title display.
             job_id: Optional job identifier for multi-job dispatch routing.
             library_name: Library name the item belongs to.
             cancel_check: Optional callable returning True when job is
@@ -546,23 +486,10 @@ class Worker:
         self.current_item = item
         self.current_job_id = job_id
         self.media_title = item.title or item.canonical_path
-        # Display-only heuristic: " - S" in the title means episode-style
-        # truncation (preserve trailing S01E01); everything else gets
-        # movie-style truncation. Has no bearing on processing logic.
-        self.title_kind = "episode" if " - S" in self.media_title else "video"
         self.media_file = item.canonical_path
         self.library_name = library_name
-        self.title_max_width = title_max_width
-        self.display_title = format_display_title(self.media_title, self.title_kind, title_max_width)
-        if self.worker_type == "GPU":
-            gpu_display = self._format_gpu_name_for_display()
-            self.task_title = f"[{gpu_display}]: {self.display_title}"
-        else:
-            self.task_title = f"[CPU      ]: {self.display_title}"
         self.progress_percent = 0
         self.speed = "0.0x"
-        self.current_duration = 0.0
-        self.total_duration = 0.0
         self.remaining_time = 0.0
         self.ffmpeg_started = False
         self.start_logged = False
@@ -580,13 +507,6 @@ class Worker:
         self.process_fn = process_fn
         self.outcome_keys = tuple(outcome_keys or ())
         self.pickup_fn = pickup_fn
-
-        self.frame = 0
-        self.fps = 0
-        self.q = 0
-        self.size = 0
-        self.time_str = "00:00:00.00"
-        self.bitrate = 0
 
         self.last_verbose_log_time = 0
 
@@ -1222,10 +1142,7 @@ class Worker:
         return {
             "progress_percent": self.progress_percent,
             "speed": self.speed,
-            "task_title": self.task_title,
             "is_busy": self.is_busy,
-            "current_duration": self.current_duration,
-            "total_duration": self.total_duration,
             "remaining_time": self.remaining_time,
             "worker_id": self.worker_id,
             "group_id": self.group_id,
@@ -1235,12 +1152,6 @@ class Worker:
             "retiring": self._pending_removal,
             "worker_type": self.worker_type,
             "library_name": self.library_name,
-            "frame": self.frame,
-            "fps": self.fps,
-            "q": self.q,
-            "size": self.size,
-            "time_str": self.time_str,
-            "bitrate": self.bitrate,
             "chapter_progress": self.chapter_progress if self.is_busy else None,
         }
 
@@ -2212,12 +2123,14 @@ class WorkerPool:
         bitrate: float = 0,
         media_file: str | None = None,
     ) -> None:
-        """Update worker progress data from callback."""
+        """Update worker progress data from callback.
+
+        Every progress source calls this with FFmpeg's full set of values; the durations and frame statistics
+        aren't shown anywhere, so only the percentage, speed, time left and file are kept.
+        """
         # Use thread-safe updates to prevent race conditions
         with self._progress_lock:
             worker.progress_percent = progress_percent
-            worker.current_duration = current_duration
-            worker.total_duration = total_duration
             if speed:
                 worker.speed = speed
             if remaining_time is not None:
@@ -2226,14 +2139,6 @@ class WorkerPool:
             # Store media file path if provided
             if media_file:
                 worker.media_file = media_file
-
-            # Store FFmpeg data for display
-            worker.frame = frame
-            worker.fps = fps
-            worker.q = q
-            worker.size = size
-            worker.time_str = time_str
-            worker.bitrate = bitrate
 
             # Log when FFmpeg actually starts processing (only once)
             if not worker.start_logged:
