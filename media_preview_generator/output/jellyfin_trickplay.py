@@ -333,9 +333,8 @@ class JellyfinTrickplayAdapter(OutputAdapter):
 
         Returns trickplay directories matching the pattern Jellyfin reads
         — ``<media_dir>/<basename>.trickplay/`` — where ``<basename>`` is
-        not in ``live_basenames``. Skips the atomic-swap debris dirs
-        (``.<basename>.trickplay.staging/``, ``.<basename>.trickplay.old/``)
-        which are owned by an in-flight publish.
+        not in ``live_basenames``. Hidden ``.x.trickplay`` folders are left
+        alone.
 
         Typical case: Radarr upgrades a movie file from
         ``Movie-1080p-TheMrG.mkv`` to ``Movie-2160p-HDSWEB.mkv``. The
@@ -351,9 +350,8 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         for path in entries:
             if not path.is_dir():
                 continue
-            # Skip atomic-swap debris (POSIX glob("*.trickplay") usually
-            # excludes hidden names already, but be paranoid for fs's
-            # like SMB / FAT that don't honour the ``.`` convention).
+            # The glob returns dot names too. This app makes no hidden ``.x.trickplay`` folder, so one isn't
+            # ours to delete.
             if path.name.startswith("."):
                 continue
             if self.source_stem(path) in live_basenames:

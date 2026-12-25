@@ -82,6 +82,13 @@ class TestJellyfinTrickplayOrphanEnumeration:
         assert old_swap not in orphans
         assert real_orphan in orphans
 
+    def test_leaves_a_hidden_trickplay_folder_alone(self, tmp_path):
+        """The ``*.trickplay`` search does return dot names; the sweep deletes what is listed, with its contents."""
+        hidden = _mkdir(tmp_path / ".x.trickplay")
+
+        assert JellyfinTrickplayAdapter().list_orphans_in_folder(tmp_path, set()) == []
+        assert hidden.is_dir()
+
     def test_returns_empty_for_folder_with_no_trickplay_dirs(self, tmp_path):
         _touch(tmp_path / "Movie.mkv")
         adapter = JellyfinTrickplayAdapter()
@@ -141,12 +148,15 @@ class TestEmbySidecarOrphanEnumeration:
 
         assert orphans == [old_bif]
 
-    def test_ignores_bif_with_non_managed_pattern(self, tmp_path):
-        """A .bif without ``-<W>-<I>`` suffix isn't ours — leave it alone."""
-        foreign = _touch(tmp_path / "RandomThing.bif", content=b"x")
-        adapter = EmbyBifAdapter()
-        assert adapter.list_orphans_in_folder(tmp_path, set()) == []
-        assert foreign.exists()  # caller didn't return it; we never touch it
+    @pytest.mark.parametrize(
+        "name", ["RandomThing.bif", "Movie-Title.bif", "My-Home-Movie.bif", "Movie-320-ten.bif", "Movie-wide-10.bif"]
+    )
+    def test_leaves_a_bif_whose_name_does_not_end_in_a_size(self, tmp_path, name):
+        """A ``.bif`` without ``-<width>-<interval>`` isn't this app's."""
+        foreign = _touch(tmp_path / name, content=b"x")
+
+        assert EmbyBifAdapter().list_orphans_in_folder(tmp_path, set()) == []
+        assert foreign.exists()
 
     def test_skips_live_basename(self, tmp_path):
         live_bif = _touch(tmp_path / "Movie-NEW-320-10.bif")
@@ -159,13 +169,6 @@ class TestEmbySidecarOrphanEnumeration:
     def test_returns_empty_for_nonexistent_folder(self, tmp_path):
         adapter = EmbyBifAdapter()
         assert adapter.list_orphans_in_folder(tmp_path / "missing", set()) == []
-
-    def test_dash_only_basename_no_W_I_suffix_is_ignored(self, tmp_path):
-        """Filename like ``Movie-Title.bif`` (no numeric W-I suffix) is foreign."""
-        foreign = _touch(tmp_path / "Movie-Title.bif")
-        adapter = EmbyBifAdapter()
-        assert adapter.list_orphans_in_folder(tmp_path, set()) == []
-        assert foreign.exists()
 
     def test_basename_with_dashes_is_recovered(self, tmp_path):
         """``Movie-Title-Sub-320-10.bif`` → basename = ``Movie-Title-Sub``."""
