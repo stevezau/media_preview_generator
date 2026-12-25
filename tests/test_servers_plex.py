@@ -23,6 +23,7 @@ from media_preview_generator.servers import (
     ServerConfig,
     ServerType,
     WebhookEvent,
+    plex_scheduled_jobs,
 )
 from tests.conftest import tls_error
 
@@ -1409,10 +1410,7 @@ class TestPlexVendorExtractionStatus:
         # library_ids=None → "every library on this server"
         plex_wrapper.set_vendor_extraction(scan_extraction=False, library_ids=None)
 
-        # editAdvanced must run ONLY on the movies section.
-        movies.editAdvanced.assert_called_once()
-        music.editAdvanced.assert_not_called()
-        photos.editAdvanced.assert_not_called()
+        plex.query.assert_called_once_with("/library/sections/1/prefs?enableBIFGeneration=0", method=plex._session.put)
 
 
 class TestPlexPreviewsReadiness:
@@ -3928,3 +3926,47 @@ def test_bare_rating_key(value, key):
     from media_preview_generator.servers.rating_key import bare_rating_key
 
     assert bare_rating_key(value) == key
+
+
+class TestPreferenceWrites:
+    """Every change to Plex's settings goes through one writer: it masks the error and forgets the cached jobs."""
+
+    CACHED = (1e12, plex_scheduled_jobs.PlexJobSettings({}, {}, None, None))
+
+    def test_a_refused_library_write_is_reported_with_the_password_masked(self, plex_server_under_test):
+        conn = plex_server_under_test._connect.return_value
+        conn.library.sections.return_value = [MagicMock(key="1", type="movie")]
+        conn.query.side_effect = RuntimeError("(400) bad_request; http://bob:hunter2@plex:32400/x")
+
+        results = plex_server_under_test.set_vendor_extraction(scan_extraction=False)
+
+        assert results["1"].startswith("error: (400) bad_request")
+        assert "hunter2" not in results["1"]
+        conn.query.assert_called_once()
+
+    @pytest.mark.parametrize("fails", [False, True])
+    @pytest.mark.parametrize(
+        "write",
+        [
+            lambda server: server.set_loudness_analysis_never(),
+            lambda server: server.set_voice_activity_never(),
+            lambda server: server.set_marker_detection_never(["intro"]),
+            lambda server: server.set_jobs_for_previews({"GenerateVADBehavior": "asap"}),
+            lambda server: server.turn_on_library_marker_detection("2", ["enableCreditsMarkerGeneration"]),
+            lambda server: server.set_library_loudness_analysis_off(["2"]),
+            lambda server: server.set_vendor_extraction(scan_extraction=False),
+            lambda server: server.apply_flag_values([{"flag": "ScheduledLibraryUpdatesEnabled", "value": True}]),
+        ],
+        ids=["loudness", "voice", "markers", "jobs", "library-markers", "library-loudness", "bif", "flag"],
+    )
+    def test_the_cached_job_settings_are_forgotten(self, plex_server_under_test, monkeypatch, write, fails):
+        conn = plex_server_under_test._connect.return_value
+        conn.library.sections.return_value = [MagicMock(key="2", type="show", title="TV")]
+        error = RuntimeError("refused") if fails else None
+        conn.query.side_effect = error
+        monkeypatch.setattr(plex_server_under_test, "_plex_http", MagicMock(side_effect=error))
+        monkeypatch.setitem(plex_scheduled_jobs._cache, "plex-test", self.CACHED)
+
+        write(plex_server_under_test)
+
+        assert "plex-test" not in plex_scheduled_jobs._cache

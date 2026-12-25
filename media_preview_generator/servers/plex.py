@@ -18,6 +18,7 @@ from collections.abc import Callable, Collection, Iterator
 from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import quote, urlencode
 
 import requests
 import urllib3
@@ -396,6 +397,46 @@ class PlexServer(MediaServer):
         """Return the server-wide preference entries from ``GET /:/prefs``."""
         return self._plex_http("get", "/:/prefs").json().get("MediaContainer", {}).get("Setting", [])
 
+    def _write_prefs(self, send: Callable[[], object], action: str) -> str | None:
+        """Send one preference write: every change to Plex's server or library settings goes through here.
+
+        Args:
+            send: Makes the request.
+            action: What is being done, for the log ("set ... to Never").
+
+        Returns:
+            None on success, otherwise why not, with secrets masked.
+        """
+        from . import plex_scheduled_jobs
+
+        try:
+            send()
+        except Exception as exc:
+            error = redact_secrets(str(exc))
+            logger.warning("Couldn't {} on server {!r}: {}", action, self.name, error)
+            return error
+        finally:
+            # Also after a failure: Plex may have applied part of it.
+            plex_scheduled_jobs.invalidate(self.id)
+        return None
+
+    def _put_through_plexapi(self, path: str, prefs: dict[str, Any]) -> None:
+        plex = self._connect()
+        plex.query(f"{path}?{urlencode(prefs)}", method=plex._session.put)
+
+    def _put_server_prefs(self, prefs: dict[str, Any], action: str) -> str | None:
+        """Set server-wide preferences in one ``PUT /:/prefs``; None on success, else why not."""
+        return self._write_prefs(partial(self._put_through_plexapi, "/:/prefs", prefs), action)
+
+    def _put_library_prefs(self, library_id: str, prefs: dict[str, Any], action: str) -> str | None:
+        """Set one library's own settings (``PUT /library/sections/{id}/prefs``); None on success, else why not.
+
+        The ``/prefs`` path doesn't validate the library's agent, so it also works for custom-agent libraries,
+        which Plex's library edit request refuses.
+        """
+        path = f"/library/sections/{quote(str(library_id), safe='')}/prefs"
+        return self._write_prefs(partial(self._put_through_plexapi, path, prefs), action)
+
     def test_connection(self) -> ConnectionResult:
         """Probe the Plex server identity via ``GET /``.
 
@@ -527,10 +568,8 @@ class PlexServer(MediaServer):
         generation has no display impact.
 
         Plex's per-section preference is ``enableBIFGeneration`` —
-        bool-as-string ``"0"`` or ``"1"`` accepted via plexapi's
-        ``editAdvanced``. (NOT ``scannerThumbnailVideoFiles`` —
-        that name doesn't exist on modern Plex sections; the
-        BIF-generation toggle is the right field.)
+        ``0`` or ``1``. (NOT ``scannerThumbnailVideoFiles``, which modern
+        Plex sections don't have.)
 
         ``library_ids=None`` means "every library on this server".
         """
@@ -560,97 +599,13 @@ class PlexServer(MediaServer):
                 continue
             if target is not None and section_key not in target:
                 continue
-            try:
-                section.editAdvanced(enableBIFGeneration=value)
-                results[section_key] = "ok"
-                continue
-            except Exception as exc:
-                primary_msg = str(exc)
-                # plexapi's editAdvanced sends
-                # ``PUT /library/sections/{id}?agent=X&prefs[…]=…`` and
-                # Plex 400s with *"unable to find built-in agent group
-                # for provided 'agent'"* when X is a custom agent
-                # (Sportarr / XBMCnfo / community agents). The
-                # codebase used to treat that 400 as a permanent
-                # "manual fix only" verdict.
-                #
-                # Verified 2026-05-11 against a live Sportarr library:
-                # ``PUT /library/sections/{id}/prefs?enableBIFGeneration=N``
-                # succeeds (HTTP 200, value actually changes). Same
-                # subpath as the GET that ``section.settings()`` reads
-                # from; this asymmetric write handler does NOT
-                # re-validate the agent. So a 400 on the full-section
-                # edit path is recoverable: retry via /prefs subpath
-                # before surfacing failure.
-                looks_like_agent_rejection = "agent" in primary_msg.lower() and "400" in primary_msg
-                if not looks_like_agent_rejection:
-                    logger.warning(
-                        "Could not update Plex library {} BIF-generation preference on server {!r}: {}",
-                        section_key,
-                        self.name,
-                        exc,
-                    )
-                    results[section_key] = f"error: {exc}"
-                    continue
-
-                fallback_error = self._set_bif_via_prefs_subpath(section, value)
-                if fallback_error is None:
-                    logger.info(
-                        "Plex library {} on server {!r}: editAdvanced rejected the section's "
-                        "custom agent; /prefs subpath PUT succeeded.",
-                        section_key,
-                        self.name,
-                    )
-                    results[section_key] = "ok"
-                    continue
-
-                logger.warning(
-                    "Plex library {} on server {!r}: BOTH editAdvanced and /prefs subpath failed. "
-                    "editAdvanced: {} | /prefs PUT: {}",
-                    section_key,
-                    self.name,
-                    primary_msg,
-                    fallback_error,
-                )
-                results[section_key] = f"error: {fallback_error}"
+            error = self._put_library_prefs(
+                section_key,
+                {"enableBIFGeneration": value},
+                f"change preview generation in Plex library {section_key}",
+            )
+            results[section_key] = "ok" if error is None else f"error: {error}"
         return results
-
-    def _set_bif_via_prefs_subpath(self, section: Any, value: int) -> str | None:
-        """Write ``enableBIFGeneration`` via the section's ``/prefs`` subpath.
-
-        Plex's ``PUT /library/sections/{id}/prefs?<setting>=<value>``
-        endpoint is the asymmetric write counterpart to the GET that
-        ``section.settings()`` uses to read prefs. Unlike the
-        full-section edit handler at ``PUT /library/sections/{id}``
-        (which plexapi's ``editAdvanced`` uses and which validates
-        the section's agent against Plex's built-in registry), the
-        ``/prefs`` subpath does NOT re-validate the agent — so it
-        works for custom-agent libraries (Sportarr / XBMCnfo /
-        community agents) that the full-section handler 400s on
-        with *"unable to find built-in agent group for provided
-        'agent'"*.
-
-        Verified empirically on 2026-05-11 against a live Sportarr
-        library: ``PUT /library/sections/12/prefs?enableBIFGeneration=0``
-        returned 200 and the read-back value actually changed from
-        ``true`` to ``false`` (and was restored to ``true`` cleanly).
-
-        Returns ``None`` on success or the error string on failure so
-        the caller can log Plex's verbatim response.
-        """
-        from urllib.parse import urlencode
-
-        plex = self._connect()
-        section_key = getattr(section, "key", None)
-        if section_key is None:
-            return "no section key on plexapi object"
-
-        url = f"/library/sections/{section_key}/prefs?{urlencode({'enableBIFGeneration': value})}"
-        try:
-            plex.query(url, method=plex._session.put)
-            return None
-        except Exception as exc:
-            return str(exc)
 
     def get_vendor_extraction_status(self) -> dict[str, Any]:
         """Audit per-section ``enableBIFGeneration`` to drive the Edit modal CTA.
@@ -880,19 +835,15 @@ class PlexServer(MediaServer):
             # returns 200 with no body on success and 4xx on a
             # bad/unknown id.
             value_str = "true" if recommended is True else ("false" if recommended is False else str(recommended))
-            try:
-                self._plex_http("put", "/:/prefs", params={pref_id: value_str})
-                results[f":{pref_id}"] = "ok"
-            except Exception as exc:
-                logger.warning(
-                    "Could not update Plex preference {} on server {!r}: {}",
-                    pref_id,
-                    self.name,
-                    exc,
-                )
-                results[f":{pref_id}"] = f"error: {redact_secrets(str(exc))}"
+            results[f":{pref_id}"] = self._set_server_flag(pref_id, value_str)
 
         return results
+
+    def _set_server_flag(self, pref_id: str, value: str) -> str:
+        """Write one server-wide preference; an ``apply_flag_values`` result string."""
+        send = partial(self._plex_http, "put", "/:/prefs", params={pref_id: value})
+        error = self._write_prefs(send, f"update Plex preference {pref_id}")
+        return "ok" if error is None else f"error: {error}"
 
     # Turning these on or off deletes nothing, so every confirm is a plain button.
     _PLEX_FLAG_METADATA: dict[str, dict[str, Any]] = {
@@ -1014,18 +965,7 @@ class PlexServer(MediaServer):
             if refusal:
                 results[f":{pref_id}"] = refusal
                 continue
-            value_str = "true" if want else "false"
-            try:
-                self._plex_http("put", "/:/prefs", params={pref_id: value_str})
-                results[f":{pref_id}"] = "ok"
-            except Exception as exc:
-                logger.warning(
-                    "Could not update Plex preference {} on server {!r}: {}",
-                    pref_id,
-                    self.name,
-                    exc,
-                )
-                results[f":{pref_id}"] = f"error: {redact_secrets(str(exc))}"
+            results[f":{pref_id}"] = self._set_server_flag(pref_id, "true" if want else "false")
         return results
 
     def _hold_previews_check(self, prefs: dict[str, Any]) -> dict[str, Any] | None:
@@ -1986,8 +1926,6 @@ class PlexServer(MediaServer):
         below: Intro & Credits passes the libraries that hold the file,
         which can have previews turned off.
         """
-        import urllib.parse
-
         from ..config.paths import expand_path_mapping_candidates
         from ..plex_client import _resolve_item_media_type, retry_plex_call
 
@@ -2053,7 +1991,7 @@ class PlexServer(MediaServer):
             type_id = type_id_for_section.get(media_type or "")
             if type_id is None:
                 continue
-            ekey = f"/library/sections/{section_key}/all?type={type_id}&file={urllib.parse.quote(basename)}"
+            ekey = f"/library/sections/{section_key}/all?type={type_id}&file={quote(basename)}"
             try:
                 items = retry_plex_call(plex.fetchItems, ekey)
             except Exception as exc:
@@ -2643,9 +2581,7 @@ class PlexServer(MediaServer):
     def turn_on_library_marker_detection(self, library_id: str, prefs: Collection[str]) -> str | None:
         """Switch one library's own "Intro markers" and/or "Credits markers" setting back on.
 
-        While one is off, Plex serves no marker of that type in the library, ours included. The same
-        ``PUT /library/sections/{id}/prefs`` write as :meth:`_set_bif_via_prefs_subpath`, which also works for
-        custom-agent libraries.
+        While one is off, Plex serves no marker of that type in the library, ours included.
 
         Args:
             library_id: The section key.
@@ -2657,8 +2593,6 @@ class PlexServer(MediaServer):
         Raises:
             ValueError: ``prefs`` is empty or names anything else.
         """
-        from urllib.parse import quote, urlencode
-
         from ..plex_client import retry_plex_call
 
         allowed = set(LIBRARY_MARKER_DETECTION_PREFS.values())
@@ -2669,7 +2603,7 @@ class PlexServer(MediaServer):
             plex = self._connect()
             sections = retry_plex_call(plex.library.sections)
         except Exception as exc:
-            return f"couldn't list Plex's libraries: {exc}"
+            return f"couldn't list Plex's libraries: {redact_secrets(str(exc))}"
         section = next((s for s in sections if str(getattr(s, "key", "") or "") == str(library_id)), None)
         if section is None:
             return f"library {library_id} not found on this Plex"
@@ -2678,19 +2612,12 @@ class PlexServer(MediaServer):
             return f"library {library_id} is not a movie or TV library"
         if LIBRARY_MARKER_DETECTION_PREFS["intro"] in names and section_type != "show":
             return f"library {library_id} has no intro detection: only TV libraries do"
-        url = f"/library/sections/{quote(str(library_id), safe='')}/prefs?{urlencode({name: 1 for name in names})}"
-        try:
-            plex.query(url, method=plex._session.put)
-        except Exception as exc:
-            logger.warning(
-                "Could not turn on the marker settings of Plex library {} on {!r}: {}",
-                library_id,
-                self.name,
-                redact_secrets(str(exc)),
-            )
-            return redact_secrets(str(exc))
-        logger.info("Turned on {} for Plex library {} on {!r}", ", ".join(names), library_id, self.name)
-        return None
+        error = self._put_library_prefs(
+            library_id, {name: 1 for name in names}, f"turn on the marker settings of Plex library {library_id}"
+        )
+        if error is None:
+            logger.info("Turned on {} for Plex library {} on {!r}", ", ".join(names), library_id, self.name)
+        return error
 
     def set_marker_detection_never(self, types: Collection[str]) -> str | None:
         """Set Plex's server-wide intro and/or credits detection to Never, in one ``PUT /:/prefs``.
@@ -2707,21 +2634,14 @@ class PlexServer(MediaServer):
         Raises:
             ValueError: ``types`` is empty or names anything else.
         """
-        from urllib.parse import urlencode
-
         wanted = set(types)
         if not wanted or not wanted <= set(SERVER_MARKER_DETECTION_PREFS):
             raise ValueError(f"types must be one or both of {sorted(SERVER_MARKER_DETECTION_PREFS)}")
         prefs = {pref: "never" for kind, pref in SERVER_MARKER_DETECTION_PREFS.items() if kind in wanted}
-        try:
-            plex = self._connect()
-            plex.query(f"/:/prefs?{urlencode(prefs)}", method=plex._session.put)
-        except Exception as exc:
-            error = redact_secrets(str(exc))
-            logger.warning("Could not set Plex's own marker detection to Never on {!r}: {}", self.name, error)
-            return error
-        logger.info("Set {} to never on {!r}", ", ".join(prefs), self.name)
-        return None
+        error = self._put_server_prefs(prefs, "set Plex's own marker detection to Never")
+        if error is None:
+            logger.info("Set {} to never on {!r}", ", ".join(prefs), self.name)
+        return error
 
     def set_loudness_analysis_never(self) -> str | None:
         """Set Plex's server-wide loudness analysis to Never (``PUT /:/prefs``); None on success, else why not."""
@@ -2736,15 +2656,10 @@ class PlexServer(MediaServer):
         return self._set_pref_never(PLEX_VOICE_PREF, "voice activity detection")
 
     def _set_pref_never(self, pref: str, label: str) -> str | None:
-        try:
-            plex = self._connect()
-            plex.query(f"/:/prefs?{pref}=never", method=plex._session.put)
-        except Exception as exc:
-            error = redact_secrets(str(exc))
-            logger.warning("Could not set Plex's own {} to Never on {!r}: {}", label, self.name, error)
-            return error
-        logger.info("Set {} to never on {!r}", pref, self.name)
-        return None
+        error = self._put_server_prefs({pref: "never"}, f"set Plex's own {label} to Never")
+        if error is None:
+            logger.info("Set {} to never on {!r}", pref, self.name)
+        return error
 
     def set_library_loudness_analysis_off(self, library_ids: Collection[str]) -> str | None:
         """Turn Plex's per-library "Enable Loudness Analysis" off for the given movie and TV libraries.
@@ -2776,8 +2691,6 @@ class PlexServer(MediaServer):
 
     def _turn_library_job_off(self, job_key: str, label: str, library_ids: Collection[str]) -> str | None:
         """Write one Plex job's per-library switch to 0 in each given movie or TV library."""
-        from urllib.parse import quote
-
         from ..plex_client import retry_plex_call
         from . import plex_scheduled_jobs
 
@@ -2788,33 +2701,20 @@ class PlexServer(MediaServer):
             return f"couldn't list Plex's libraries: {redact_secrets(str(exc))}"
         by_key = {str(getattr(s, "key", "") or ""): s for s in sections}
         pref = next(job.library_pref for job in plex_scheduled_jobs.PLEX_JOBS if job.key == job_key)
-        try:
-            for library_id in dict.fromkeys(str(i) for i in library_ids):
-                section = by_key.get(library_id)
-                if section is None:
-                    return f"library {library_id} not found on this Plex"
-                title = str(getattr(section, "title", "") or library_id)
-                if str(getattr(section, "type", "") or "") not in ("movie", "show"):
-                    return f"{title} is not a movie or TV library"
-                try:
-                    plex.query(
-                        f"/library/sections/{quote(library_id, safe='')}/prefs?{pref}=0", method=plex._session.put
-                    )
-                except Exception as exc:
-                    error = redact_secrets(str(exc))
-                    logger.warning(
-                        "Could not turn off Plex's {} in library {} ({}) on {!r}: {}",
-                        label,
-                        library_id,
-                        title,
-                        self.name,
-                        error,
-                    )
-                    return f"{title}: {error}"
-                logger.info("Turned off Plex's {} in library {} ({}) on {!r}", label, library_id, title, self.name)
-            return None
-        finally:
-            plex_scheduled_jobs.invalidate(self.id)
+        for library_id in dict.fromkeys(str(i) for i in library_ids):
+            section = by_key.get(library_id)
+            if section is None:
+                return f"library {library_id} not found on this Plex"
+            title = str(getattr(section, "title", "") or library_id)
+            if str(getattr(section, "type", "") or "") not in ("movie", "show"):
+                return f"{title} is not a movie or TV library"
+            error = self._put_library_prefs(
+                library_id, {pref: 0}, f"turn off Plex's {label} in library {library_id} ({title})"
+            )
+            if error is not None:
+                return f"{title}: {error}"
+            logger.info("Turned off Plex's {} in library {} ({}) on {!r}", label, library_id, title, self.name)
+        return None
 
     def set_jobs_for_previews(self, prefs: dict[str, str]) -> str | None:
         """Set Plex's server-wide job settings (``{pref id: value}``) in one ``PUT /:/prefs``.
@@ -2822,17 +2722,10 @@ class PlexServer(MediaServer):
         Returns:
             None on success, otherwise why not.
         """
-        from urllib.parse import urlencode
-
-        try:
-            plex = self._connect()
-            plex.query(f"/:/prefs?{urlencode(prefs)}", method=plex._session.put)
-        except Exception as exc:
-            error = redact_secrets(str(exc))
-            logger.warning("Could not set Plex's scheduled jobs on {!r}: {}", self.name, error)
-            return error
-        logger.info("Set {} on {!r}", ", ".join(f"{pref}={value}" for pref, value in prefs.items()), self.name)
-        return None
+        error = self._put_server_prefs(prefs, "set Plex's scheduled jobs")
+        if error is None:
+            logger.info("Set {} on {!r}", ", ".join(f"{pref}={value}" for pref, value in prefs.items()), self.name)
+        return error
 
     def hidden_marker_types(self, library_id: str) -> frozenset[str] | None:
         """The marker types Plex hides in one library: those whose own setting (Edit library → Advanced) is off.
@@ -2860,8 +2753,6 @@ class PlexServer(MediaServer):
             return self._hidden_types[key]
 
     def _read_hidden_marker_types(self, library_id: str) -> frozenset[str] | None:
-        from urllib.parse import quote
-
         from ..plex_client import retry_plex_call
 
         try:
