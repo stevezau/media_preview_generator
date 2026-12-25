@@ -2022,7 +2022,7 @@ def run_processing(
     priority: int | None = None,
     tracker_wait: Callable[..., None] | None = None,
     continuation: dict | None = None,
-) -> dict | None:
+) -> dict:
     """Run the main processing workflow.
 
     Args:
@@ -2049,8 +2049,7 @@ def run_processing(
         priority: Optional dispatch priority (1=high, 2=normal, 3=low).
 
     Returns:
-        Dict with outcome counts and optional webhook resolution info,
-        or None on fatal error.
+        Dict with outcome counts and optional webhook resolution info.
 
     """
     return_data: dict = {}
@@ -2274,16 +2273,6 @@ def run_processing(
 
     except JobParked:
         raise
-    except KeyboardInterrupt:
-        logger.info("Received an interrupt signal. Shutting down.")
-        return None
-    except ConnectionError as e:
-        logger.error(
-            "Couldn't reach Plex while running this job ({}). The job stopped. Check that Plex is running and "
-            "that the URL and token on the server's Connection tab are right, then run the job again.",
-            e,
-        )
-        return None
     except Exception:
         logger.exception(
             "This job stopped on an unexpected error (details above). Other jobs keep running. Please report it at "

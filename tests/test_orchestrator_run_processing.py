@@ -1102,22 +1102,6 @@ class TestErrorHandling:
         assert sum(result["outcome"].values()) == 0
         assert [message for level, message in records if level == "ERROR" and "Plex" in message], records
 
-    def test_keyboard_interrupt_swallowed(self, tmp_path):
-        """KeyboardInterrupt during enumeration is caught and returns
-        None implicitly (the outer except KeyboardInterrupt handler in
-        ``run_processing`` falls through without an explicit return).
-        Same path as Ctrl+C from the operator during a scan.
-        """
-        config = _make_config(tmp_path)
-        with patch(f"{MODULE}._enumerate_plex_full_scan_items", side_effect=KeyboardInterrupt):
-            result = run_processing(config, selected_gpus=[])
-
-        # The full-scan-phase catches Exception (NOT BaseException), so
-        # KeyboardInterrupt propagates up to ``run_processing``'s outer
-        # ``except KeyboardInterrupt`` handler, which logs and falls
-        # through (implicit ``return None``).
-        assert result is None
-
 
 # ---------------------------------------------------------------------------
 # Cleanup: worker pool shutdown and temp folder removal

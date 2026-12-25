@@ -2330,7 +2330,7 @@ class TestJobConfigPathMappings:
 
         def run_processing(config, *args, **kwargs):
             run.configs.append(config)
-            return run.on_run(**kwargs) if run.on_run else None
+            return run.on_run(**kwargs) if run.on_run else {}
 
         with (
             patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=run_processing),
@@ -2429,18 +2429,6 @@ class TestJobConfigPathMappings:
         (config,) = job_run.configs
         assert config.library_ids_by_server == {"plex-1": ["1"], "plex-2": ["f1", "f2"]}
         assert config.plex_library_ids is None
-
-    def test_run_processing_returning_none_marks_job_failed(self, client, job_run):
-        """When orchestrator returns None (e.g. ConnectionError to Plex), the job must land as FAILED with an
-        actionable error, not as a green 'completed' that hides the outage.
-        """
-        resp = client.post("/api/jobs", headers=_api_headers(), json={})
-
-        assert resp.status_code == 201
-        assert len(job_run.configs) == 1
-        state = client.get(f"/api/jobs/{resp.get_json()['id']}", headers=_api_headers()).get_json()
-        assert state["status"] == "failed", state
-        assert "stopped before it processed any file" in (state.get("error") or "").lower()
 
     def test_start_job_selected_libraries_ids_map_to_id_scope(self, client, job_run):
         """selected_libraries values that are IDs should populate plex_library_ids."""
