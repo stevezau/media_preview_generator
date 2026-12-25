@@ -1746,7 +1746,7 @@ def _run_webhook_paths_phase(
         # libraries report a different one (``/disk/TV Shows``);
         # the helper translates via webhook_prefixes and returns the
         # canonical form that matches the library, so the downstream
-        # ``process_canonical_path._resolve_owners`` lookup (which
+        # ``process_canonical_path`` owner lookup (which
         # doesn't translate) gets a path it can match. Without this
         # the worker picks up the path, the per-server check fails,
         # and the job lands NO_OWNERS milliseconds later despite

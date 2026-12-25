@@ -2219,15 +2219,6 @@ class JobManager:
             self._emit_event("job_updated", job.to_dict())
         return job
 
-    def update_job_config(self, job_id: str, config: dict[str, Any]) -> None:
-        """Update stored config for a job (e.g. when start is deferred due to pause)."""
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job:
-                job.config = dict(config)
-                self._persist_job(job)
-                self._emit_event("job_updated", job.to_dict())
-
     def merge_job_config(self, job_id: str, updates: dict[str, Any], *, remove: tuple[str, ...] = ()) -> bool:
         """Set (or remove) some keys of a job's stored config, keeping every other key as it is now.
 

@@ -298,7 +298,6 @@ class Worker:
         self.media_file = ""  # Actual file path being processed
         self.ffmpeg_started = False  # Track if FFmpeg has started outputting progress
         self.start_logged = False  # "Started processing" once per file, though a step-by-step kind restarts progress
-        self.task_start_time: float = 0  # Track when task started
         # Free-form sub-phase string emitted by the multi-server
         # processor (e.g. "Looking up the file on EmbyTest…"). Surfaced
         # to the UI so the user sees what the worker is actually doing
@@ -489,7 +488,6 @@ class Worker:
         self.remaining_time = 0.0
         self.ffmpeg_started = False
         self.start_logged = False
-        self.task_start_time = time.time()
         self.fallback_active = False
         self.fallback_reason = None
         self.gpu_blame_reason = None

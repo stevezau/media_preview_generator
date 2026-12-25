@@ -18,7 +18,6 @@ from media_preview_generator.config import (
     get_path_mapping_pairs,
     is_path_excluded,
     load_config,
-    normalize_exclude_paths,
     normalize_path_mappings,
     path_to_canonical_local,
     resolve_frame_interval,
@@ -396,46 +395,6 @@ class TestNormalizePathMappings:
             result = normalize_path_mappings(settings)
             assert len(result) == 1
             assert result[0]["webhook_prefixes"] == []
-
-
-class TestNormalizeExcludePaths:
-    """Test exclude_paths normalization from settings."""
-
-    def test_normalize_exclude_paths_list_of_dicts(self):
-        """List of {value, type} is normalized."""
-        raw = [
-            {"value": "/mnt/media/archive", "type": "path"},
-            {"value": r".*\.iso$", "type": "regex"},
-        ]
-        result = normalize_exclude_paths(raw)
-        assert len(result) == 2
-        assert result[0] == {"value": "/mnt/media/archive", "type": "path"}
-        assert result[1] == {"value": r".*\.iso$", "type": "regex"}
-
-    def test_normalize_exclude_paths_list_of_strings(self):
-        """List of strings is treated as path prefix entries."""
-        raw = ["/mnt/foo", "/mnt/bar"]
-        result = normalize_exclude_paths(raw)
-        assert len(result) == 2
-        assert result[0] == {"value": "/mnt/foo", "type": "path"}
-        assert result[1] == {"value": "/mnt/bar", "type": "path"}
-
-    def test_normalize_exclude_paths_empty(self):
-        """Empty or missing returns empty list."""
-        assert normalize_exclude_paths(None) == []
-        assert normalize_exclude_paths([]) == []
-        assert normalize_exclude_paths({}) == []
-
-    def test_normalize_exclude_paths_skips_empty_value(self):
-        """Entries with empty value are skipped."""
-        raw = [{"value": "", "type": "path"}, {"value": "  ", "type": "regex"}]
-        assert normalize_exclude_paths(raw) == []
-
-    def test_normalize_exclude_paths_invalid_type_defaults_to_path(self):
-        """Invalid type is normalized to path."""
-        raw = [{"value": "/x", "type": "other"}]
-        result = normalize_exclude_paths(raw)
-        assert result[0]["type"] == "path"
 
 
 class TestIsPathExcluded:

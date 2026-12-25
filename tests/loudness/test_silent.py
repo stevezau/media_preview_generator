@@ -107,7 +107,7 @@ def test_a_stream_whose_format_changes_for_too_long_is_skipped_recorded_and_the_
     part_hash = _part_hash(db)
     assert outcome.outcome_key == job.UP_TO_DATE, outcome.message
     assert "stream 1 (aac) skipped: its audio format changes mid-track" in outcome.message
-    assert undecodable.skipped_keys(FF) == {(part_hash, 1, "aac")}
+    assert undecodable.read_skipped_keys(FF) == {(part_hash, 1, "aac")}
     assert mark_item.call_args.kwargs["skipped"] == {(part_hash, 1, "aac")}
     assert job.read_streams(db, [FILE], deadline=1e12)[0][0].item_marked
     assert _needed(ctx, media) == []
@@ -122,7 +122,7 @@ def test_a_silent_stream_whose_format_changes_for_too_long_keeps_its_value_and_i
 
     assert outcome.outcome_key == job.UP_TO_DATE, outcome.message
     assert plex_db.decode_extra_data(_streams(db)[11])[0]["ln:loudness"] == "-inf"
-    assert undecodable.skipped_keys(FF) == {(_part_hash(db), 1, "aac")}
+    assert undecodable.read_skipped_keys(FF) == {(_part_hash(db), 1, "aac")}
     assert silent.read_keys() == frozenset()
     assert _needed(ctx, media) == []
 
@@ -137,6 +137,6 @@ def test_a_silent_stream_whose_measurement_fails_is_measured_again_next_time(ctx
 
     assert outcome.outcome_key == job.FAILED, outcome.message
     assert plex_db.decode_extra_data(_streams(db)[11])[0]["ln:loudness"] == "-inf"
-    assert silent.read_keys() == frozenset() and undecodable.skipped_keys(FF) == frozenset()
+    assert silent.read_keys() == frozenset() and undecodable.read_skipped_keys(FF) == frozenset()
     ctx._silent = ctx._undecodable = None  # the next job
     assert _needed(ctx, media) == [1]

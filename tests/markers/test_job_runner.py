@@ -3499,7 +3499,6 @@ class TestStartAsync:
         monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
         monkeypatch.setattr(job_runner, "run_intro_credits_job", lambda jid: None)
         job_runner.start_intro_credits_job_async("start-5", overrides)
-        jm.update_job_config.assert_not_called()
         if updated is None:
             jm.merge_job_config.assert_not_called()
         else:
@@ -3513,7 +3512,7 @@ class TestStartAsync:
         jm.start_job(job.id)
         last_active_at = job.config["last_active_at"]
         # A stop tick between the resume's read of the config and its write (either writer).
-        for writer in ("update_job_config", "merge_job_config"):
+        for writer in ("update_job_config_if_pending", "merge_job_config"):
             real = getattr(jm, writer)
 
             def pause_then_write(*args, _real=real, **kwargs):

@@ -3106,28 +3106,6 @@ def generate_images(
     return success, image_count, hw, seconds, speed, error_summary
 
 
-def _cleanup_temp_directory(tmp_path: str) -> None:
-    """Clean up temporary directory, logging warnings on failure.
-
-    Args:
-        tmp_path: Path to temporary directory
-
-    """
-    try:
-        if os.path.exists(tmp_path):
-            logger.debug("Cleaning up temp directory: {}", tmp_path)
-            shutil.rmtree(tmp_path)
-            logger.debug("Cleaned up temp directory: {}", tmp_path)
-        else:
-            logger.debug("Temp directory already absent, skipping cleanup: {}", tmp_path)
-    except Exception as cleanup_error:
-        logger.warning(
-            "Couldn't delete the temp folder {}: {}. Delete it by hand if it grows.",
-            tmp_path,
-            cleanup_error,
-        )
-
-
 # A temp of the same target untouched since before this process started was left behind too, however young: a restart
 # cuts a write off and starts that file again at once.
 _PROCESS_STARTED = time.time()

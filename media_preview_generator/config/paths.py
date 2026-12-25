@@ -210,32 +210,6 @@ def swap_prefix(path: str, from_prefix: str, to_prefix: str) -> str | None:
     return f"{base}/{rest}" if rest else (base or "/")
 
 
-def normalize_exclude_paths(
-    raw: list[Any] | None,
-) -> list[dict[str, str]]:
-    """Normalize exclude_paths from settings into list of {value, type} dicts.
-
-    Accepts list of dicts with value/type or list of strings (treated as path prefix).
-    """
-    if not raw or not isinstance(raw, list):
-        return []
-    out = []
-    for entry in raw:
-        if isinstance(entry, dict):
-            value = (entry.get("value") or "").strip()
-            kind = (entry.get("type") or "path").strip().lower()
-            if not value:
-                continue
-            if kind not in ("path", "regex"):
-                kind = "path"
-            out.append({"value": value, "type": kind})
-        elif isinstance(entry, str):
-            value = entry.strip()
-            if value:
-                out.append({"value": value, "type": "path"})
-    return out
-
-
 def is_path_excluded(
     local_path: str,
     exclude_paths: list[dict[str, str]] | None,
@@ -248,7 +222,7 @@ def is_path_excluded(
 
     Args:
         local_path: Resolved local file path (as this app sees it).
-        exclude_paths: List of {"value": str, "type": "path"|"regex"} from normalize_exclude_paths.
+        exclude_paths: A server's saved rules, each {"value": str, "type": "path"|"regex"}.
 
     Returns:
         True if the path should be skipped for preview generation.

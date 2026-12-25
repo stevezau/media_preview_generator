@@ -1256,7 +1256,7 @@ def _schedule_webhook_job(
     # Job-at-batch-open: a fresh batch creates the Job inside this lock so
     # the early scan-nudge that fires right after lock release can attach
     # its log lines to a real Job, not the global loguru sink. Subsequent
-    # webhooks merging into the same batch use ``update_job_config`` /
+    # webhooks merging into the same batch use ``merge_job_config`` /
     # ``update_job_library_name`` to refresh the displayed state.
     early_scan_job_id: str | None = None
     with _pending_lock:

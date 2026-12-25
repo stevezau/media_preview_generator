@@ -71,7 +71,7 @@ def _seed_chain_with_pending_retry(jm, *, basename: str):
 
 
 def _set_config(jm, job_id: str, **updates) -> None:
-    jm.update_job_config(job_id, {**jm.get_job(job_id).config, **updates})
+    jm.merge_job_config(job_id, updates)
 
 
 class TestJobsListFilter:
@@ -480,9 +480,7 @@ class TestRetryNowEndpoint:
             jm = get_job_manager()
             job = jm.create_job(library_name="Foo", config={})
             assert is_force_fire_now_set(jm, job.id) is False, "Reader must return False when force_fire_now is absent"
-            new_cfg = dict(job.config or {})
-            new_cfg["force_fire_now"] = True
-            jm.update_job_config(job.id, new_cfg)
+            jm.merge_job_config(job.id, {"force_fire_now": True})
             assert is_force_fire_now_set(jm, job.id) is True, (
                 "Reader must return True once force_fire_now is set in config"
             )

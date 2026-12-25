@@ -359,7 +359,7 @@ def chain_attempts(job_manager: JobManager, chain: Job) -> dict:
 
         The chain head's per-file JSONL preserves the historical pending
         statuses for paths that reached the per-file orchestrator — the
-        in-memory ``publishers`` ``best_per_path`` merge only affects
+        in-memory ``publishers`` (``merge_chain_publishers_best_per_path``) merge only affects
         display, not the JSONL — so we can rebuild ``pending_by_server``
         and ``stale_paths`` for those rows.
 

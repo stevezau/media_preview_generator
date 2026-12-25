@@ -4,7 +4,7 @@
 The checking stage asks the rules a job switches on before it queues a file (``JobDispatcher._queue_for_generation``);
 ``JobDispatcher._claim_worker`` keeps a file labelled as needing a GPU off CPU workers while a GPU worker runs previews,
 busy or not, and hands it to any worker once none does. These tests route by a neutral test rule (AV1 files need a GPU);
-the HDR rule's own tests are in test_hdr_detection.py.
+the HDR rule's own tests are in test_routing_rules.py.
 """
 
 from __future__ import annotations
