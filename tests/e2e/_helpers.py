@@ -603,6 +603,9 @@ def _seeded_server() -> dict:
 
 
 # A webhook makes a preview job only for a file in a library with Previews on, so this server holds /data/TV.
+# A Plex server with no address or token: a job stops in configuration validation, so it fails without a worker.
+_UNFINISHED_PLEX = [{"id": "plex-1", "name": "Plex", "type": "plex", "enabled": True}]
+
 _WEBHOOK_SERVERS = [
     {
         "id": "jf-1",

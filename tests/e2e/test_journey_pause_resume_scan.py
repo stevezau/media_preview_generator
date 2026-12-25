@@ -8,6 +8,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from ._backend import api, socket_events, wait_for
+from ._helpers import _UNFINISHED_PLEX
 
 
 def _paused(app_url: str) -> bool:
@@ -16,6 +17,7 @@ def _paused(app_url: str) -> bool:
 
 @pytest.mark.e2e
 class TestPauseResumeScan:
+    @pytest.mark.parametrize("shared_backend_app", [{"media_servers": _UNFINISHED_PLEX}], indirect=True)
     def test_pause_button_holds_a_new_job_until_resume(
         self,
         shared_backend_page: Page,

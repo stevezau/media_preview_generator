@@ -10,7 +10,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from ._backend import api, socket_events, wait_for
-from ._helpers import _WEBHOOK_SERVERS
+from ._helpers import _UNFINISHED_PLEX, _WEBHOOK_SERVERS
 
 _JOB_EVENTS = ("job_created", "job_started", "job_completed", "job_failed")
 _TERMINAL = {"job_completed", "job_failed"}
@@ -36,7 +36,8 @@ def _events_until_it_ends(app_url: str, file_path: str) -> tuple[str, list[tuple
 
 @pytest.mark.e2e
 class TestLiveJobLifecycle:
-    def test_a_job_with_no_media_server_reports_job_failed_over_socketio(
+    @pytest.mark.parametrize("shared_backend_app", [{"media_servers": _UNFINISHED_PLEX}], indirect=True)
+    def test_a_job_with_an_unfinished_server_reports_job_failed_over_socketio(
         self,
         shared_backend_app: tuple[str, str],
     ) -> None:
@@ -67,6 +68,7 @@ class TestLiveJobLifecycle:
         assert events[1][1]["status"] == "running"
         assert names[-1] in _TERMINAL
 
+    @pytest.mark.parametrize("shared_backend_app", [{"media_servers": _UNFINISHED_PLEX}], indirect=True)
     def test_a_finished_job_leaves_the_unfinished_list_with_its_final_status(
         self,
         shared_backend_page: Page,
@@ -86,7 +88,7 @@ class TestLiveJobLifecycle:
             resumed = api("POST", app_url, "/api/processing/resume")
         assert resumed.ok, resumed.text
 
-        # With no media server the job fails, and a finished job leaves the default Unfinished list.
+        # With an unfinished server the job fails, and a finished job leaves the default Unfinished list.
         expect(row).to_have_count(0, timeout=30000)
         shared_backend_page.locator("#jobStatusFilter").select_option("")
         expect(row.locator(".status-dot")).to_have_text("Failed", timeout=10000)
