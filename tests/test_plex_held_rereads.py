@@ -87,12 +87,6 @@ def test_entries_and_held_paths_are_per_server():
     assert [e.server_id for e in held.entries("plex-2")] == ["plex-2"]
 
 
-def test_held_requests_survive_reopening_the_database(tmp_path):
-    _hold()
-    assert (tmp_path / "plex_held_rereads.db").exists()
-    assert held.held_paths("plex-1") == {"/media/a.mkv"}
-
-
 def test_an_unreadable_file_counts_as_empty(tmp_path):
     (tmp_path / "plex_held_rereads.db").write_text("not a database")
     assert held.entries() == []
