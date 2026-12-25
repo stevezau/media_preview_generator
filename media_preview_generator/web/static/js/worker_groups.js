@@ -617,7 +617,7 @@
         } catch (error) {
             message(error.message, true);
             showFailure('save worker groups', error);
-            await load(true);
+            await load();
         } finally {
             saving = false;
             renderDashboard();
@@ -835,7 +835,7 @@
         document.getElementById('workerGroupAdd').onclick = () => add(false);
         document.getElementById('workerGroupAddCpu').onclick = () => add(true);
         document.getElementById('workerGroupApply').onclick = () => save().catch(() => {});
-        document.getElementById('workerGroupCancel').onclick = async () => { dropDraft(); renderEditor(); await load(true); message('Changes discarded. Latest groups loaded.'); };
+        document.getElementById('workerGroupCancel').onclick = async () => { dropDraft(); renderEditor(); await load(); message('Changes discarded. Latest groups loaded.'); };
     }
 
     // The draft and what was noted about its members go together.
@@ -977,12 +977,11 @@
     const messageMarkup = issues => issues.map(([tone, text]) => `<p class="msg ${tone}"><i class="bi bi-${tone === 'err' ? 'exclamation-circle' : tone === 'warn' ? 'exclamation-triangle' : 'info-circle'}" aria-hidden="true"></i><span>${escapeHtml(text)}</span></p>`).join('');
 
     // The node chip, and a red/amber "0 now" chip with the reason while that node can't take work.
-    function memberNodeChips(member) {
-        if (!member.node) return '';
+    function nodeChipsMarkup(member) {
         const issue = nodeIssue(member);
         const detail = nodeIssueDetail(member);
         const zero = issue ? `<span class="node-zero ${nodeTone(nodeFor(member)?.state)}" data-node-zero tabindex="0" data-bs-toggle="tooltip" data-bs-title="${escapeHtml(detail)}">${escapeHtml(issue)} · 0 now</span>` : '';
-        return `<span class="node-chips" data-node-chips>${nodeChip(member)}${zero}</span>`;
+        return nodeChip(member) + zero;
     }
 
     function memberRow(group, member) {
@@ -994,7 +993,7 @@
             : '';
         return `<div class="mrow${issues.some(i => i[0] === 'err') ? ' has-err' : issues.some(i => i[0] === 'warn') ? ' has-warn' : ''}" data-member="${escapeHtml(member.id)}" style="--c:${deviceColor(member)}">
             <div class="mrow-top">
-                <div class="fld-dev"><span class="lbl"><label for="wgDevice-${escapeHtml(member.id)}">Device</label>${deviceTip}${memberNodeChips(member)}</span><select class="form-select" id="wgDevice-${escapeHtml(member.id)}" data-pick>${deviceOptions(group, member)}</select></div>
+                <div class="fld-dev"><span class="lbl"><label for="wgDevice-${escapeHtml(member.id)}">Device</label>${deviceTip}${member.node ? `<span class="node-chips" data-node-chips>${nodeChipsMarkup(member)}</span>` : ''}</span><select class="form-select" id="wgDevice-${escapeHtml(member.id)}" data-pick>${deviceOptions(group, member)}</select></div>
                 <div><span class="lbl">Workers${infoIcon('workers', 'Simultaneous tasks on this device, not CPU cores.')}</span><div class="wg-stepper" role="group" aria-label="Workers on ${escapeHtml(label)}">
                     <button type="button" data-step="-1" aria-label="One fewer worker" ${member.count <= 1 ? 'disabled title="Remove the device to use zero"' : ''}><i class="bi bi-dash" aria-hidden="true"></i></button>
                     <input class="val" type="number" min="1" max="${limit}" value="${Number.isFinite(member.count) ? member.count : ''}" inputmode="numeric" data-count aria-label="Worker count for ${escapeHtml(label)}">
@@ -1038,7 +1037,14 @@
         box.hidden = !text;
     }
 
-    // Update row messages, stepper limits and the Add device state in place so typing is never interrupted.
+    // The open editor after a reload: new devices and node states, without redrawing what is being typed.
+    function refreshEditor() {
+        const container = document.getElementById('workerGroupEditor');
+        const group = draft?.find(item => item.id === editing);
+        if (container && group && !saving) refreshMembers(container, group);
+    }
+
+    // Update row messages, device lists, stepper limits and the Add device state in place so typing is never interrupted.
     function refreshMembers(container, group) {
         for (const row of container.querySelectorAll('[data-member]')) {
             const member = group.members.find(item => item.id === row.dataset.member);
@@ -1049,6 +1055,17 @@
             const markup = messageMarkup(issues);
             const box = row.querySelector('[data-msgs]');
             if (box._markup !== markup) { box._markup = markup; box.innerHTML = markup; }
+            const select = row.querySelector('[data-pick]');
+            const options = deviceOptions(group, member);
+            if (select._markup !== options) { select._markup = options; select.innerHTML = options; }
+            const chips = row.querySelector('[data-node-chips]');
+            const chipMarkup = chips && nodeChipsMarkup(member);
+            if (chips && chips._markup !== chipMarkup) {
+                _disposeBootstrapTooltips(chips);
+                chips._markup = chipMarkup;
+                chips.innerHTML = chipMarkup;
+                window._initBootstrapTooltips(chips);
+            }
             const [minus, plus] = row.querySelectorAll('[data-step]');
             minus.disabled = !(member.count > 1);
             if (minus.disabled) minus.title = 'Remove the device to use zero'; else minus.removeAttribute('title');
@@ -1057,7 +1074,6 @@
         const free = nextDevice(group);
         container.querySelector('#workerGroupAddDevice').disabled = !free || saving;
         container.querySelector('#workerGroupAddDeviceInfo').hidden = !!free;
-        container.querySelector('#workerGroupLastDevice').hidden = true;
         paintEditorPreview();
     }
 
@@ -1074,10 +1090,13 @@
         const changed = () => {
             dirty = true;
             showEditorError('');
+            document.getElementById('workerGroupLastDevice').hidden = true;
             renderSettings();
             message('Group changes are not saved until you apply them.');
         };
         const memberOf = node => group.members.find(item => item.id === node.closest('[data-member]').dataset.member);
+        container.querySelectorAll('[data-pick]').forEach(select => { select._markup = deviceOptions(group, memberOf(select)); });
+        container.querySelectorAll('[data-node-chips]').forEach(chips => { chips._markup = nodeChipsMarkup(memberOf(chips)); });
         const refocus = id => { renderEditor(); document.getElementById(id)?.focus({ preventScroll: true }); };
         document.getElementById('workerGroupEditorApply').onclick = () => save().catch(() => {});
         document.getElementById('workerGroupName').oninput = event => {
@@ -1209,7 +1228,7 @@
         } catch (error) {
             const text = error.conflict ? 'Groups changed elsewhere. Discard your draft to load the latest.' : error.message;
             // After the reload: a successful load clears error messages.
-            if (error.conflict) { await load(true); }
+            if (error.conflict) { await load(); }
             message(text, true);
             failure = text;
             throw error;
@@ -1219,18 +1238,17 @@
         }
     }
 
-    async function load(force = false) {
+    async function load() {
         if (loading) return loading;
         loading = (async () => {
             try {
                 const data = await request('GET');
                 if (snapshot && data.revision < snapshot.revision) return;
-                // An open draft retains its original revision; a newer read must not authorize overwriting concurrent edits.
-                if (draft && snapshot && !force) { snapshot.capacity = data.capacity; snapshot.warnings = data.warnings; snapshot.hardware = data.hardware; snapshot.nodes = data.nodes; }
-                else if (draft && snapshot) { snapshot.capacity = data.capacity; }
-                else snapshot = data;
+                // An open draft keeps its groups and revision: a newer revision must not authorize overwriting
+                // someone else's edit. Everything else is current.
+                snapshot = draft && snapshot ? { ...data, groups: snapshot.groups, revision: snapshot.revision } : data;
                 if (messageIsError) message('');
-                renderSettings(); renderDashboard();
+                renderSettings(); renderDashboard(); refreshEditor();
                 if (requestedEditor && settings()) {
                     const id = requestedEditor; requestedEditor = null;
                     if (snapshot.groups.some(group => group.id === id)) {
@@ -1251,7 +1269,7 @@
         })();
         return loading;
     }
-    window.WorkerGroups = { load, save, hasDraft: () => dirty, refreshHardware: () => load(true), getSnapshot: () => snapshot, getDashboardWorkerHost, setWorkerActivity };
+    window.WorkerGroups = { load, save, hasDraft: () => dirty, refreshHardware: load, getSnapshot: () => snapshot, getDashboardWorkerHost, setWorkerActivity };
     // Pause windows are edited outside this file; their hatching on the group lanes follows them.
     window.addEventListener('settings-pause-changed', () => { if (snapshot && settings()) renderSettings(); });
     window.addEventListener('beforeunload', event => { if (dirty && !saving) { event.preventDefault(); event.returnValue = ''; } });
