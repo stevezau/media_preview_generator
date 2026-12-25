@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+from functools import partial
 from unittest.mock import MagicMock
 
 import pytest
@@ -11,6 +12,7 @@ from media_preview_generator.library_health.models import Cell, CellState, Featu
 from media_preview_generator.library_health.runner import HealthRunner
 from media_preview_generator.library_health.store import HealthStore
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.servers._embyish import EmbyApiClient
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
 from .plex_fixture import FakeLocalDb, build_plex_db
@@ -58,6 +60,7 @@ def check(tmp_path, monkeypatch, video, store):
         response.json.return_value = {"Items": [{"Id": "i1", "Name": "Pilot", "Path": video}], "TotalRecordCount": 1}
         server = MagicMock()
         server._request.return_value = response
+        server.iter_items = partial(EmbyApiClient.iter_items, server)
         server.get_media_segments.return_value = []
         registry = MagicMock()
         registry.configs.return_value = [cfg]

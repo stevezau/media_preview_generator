@@ -1600,13 +1600,13 @@ class EmbyApiClient(MediaServer):
         return None
 
 
-def _format_emby_title(item: dict[str, Any]) -> str:
+def _format_emby_title(item: dict[str, Any], *, episode_name: bool = False) -> str:
     """Build a human-readable title for an Emby/Jellyfin item.
 
     For episodes, returns ``"<Series> S01E02"``; for movies and other
     item types, returns the raw ``Name``. The two vendors share this
     convention (Jellyfin forked from Emby), so a single helper covers
-    both.
+    both. ``episode_name`` appends the episode's own name: ``"<Series> S01E02: <Name>"``.
     """
     item_type = str(item.get("Type") or "")
     name = str(item.get("Name") or "")
@@ -1615,5 +1615,6 @@ def _format_emby_title(item: dict[str, Any]) -> str:
         season = item.get("ParentIndexNumber")
         episode = item.get("IndexNumber")
         if series and season is not None and episode is not None:
-            return f"{series} S{int(season):02d}E{int(episode):02d}"
+            title = f"{series} S{int(season):02d}E{int(episode):02d}"
+            return f"{title}: {name}" if episode_name and name else title
     return name
