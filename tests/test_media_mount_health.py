@@ -9,10 +9,15 @@ was mounted).
 
 from __future__ import annotations
 
+import os
+import threading
+import time
+
 import pytest
 from loguru import logger
 
-from media_preview_generator.config.paths import detect_unhealthy_media_mounts
+from media_preview_generator.config import paths
+from media_preview_generator.config.paths import detect_unhealthy_media_mounts, media_mount_issues
 
 
 def _mapping(local: str) -> dict:
@@ -72,6 +77,59 @@ def warnings():
     sink = logger.add(lambda m: captured.append(m.record["message"]), level="WARNING")
     yield captured
     logger.remove(sink)
+
+
+class TestEveryServersMappings:
+    def test_collects_each_servers_folders_and_skips_entries_of_the_wrong_type(self, tmp_path):
+        first, second = tmp_path / "disk1", tmp_path / "disk2"
+        servers = [
+            {"path_mappings": [_mapping(str(first))]},
+            None,
+            "not a server",
+            {"path_mappings": "not a list"},
+            {"path_mappings": ["not a row", _mapping(str(second))]},
+        ]
+
+        issues = media_mount_issues(servers)
+
+        assert [issue["path"] for issue in issues] == [str(first), str(second)]
+        assert media_mount_issues("not a list") == []
+
+
+class TestStalledShare:
+    """Listing a folder on a hard-mounted share whose server is down never returns."""
+
+    def test_a_folder_that_does_not_answer_is_reported_without_holding_up_the_caller(self, tmp_path, monkeypatch):
+        stalled, missing = tmp_path / "nfs", tmp_path / "gone"
+        stalled.mkdir()
+        (stalled / "x").write_text("hi")
+        release = threading.Event()
+        real_isdir = os.path.isdir
+
+        def isdir(path):
+            if path == str(stalled):
+                release.wait(10)
+            return real_isdir(path)
+
+        def checks():
+            return [t for t in threading.enumerate() if t.name == "media-folder-check" and t.is_alive()]
+
+        monkeypatch.setattr(os.path, "isdir", isdir)
+        monkeypatch.setattr(paths, "_FOLDER_ANSWER_WAIT_S", 0.05)
+        servers = [{"path_mappings": [_mapping(str(stalled)), _mapping(str(missing))]}]
+        expected = [{"path": str(stalled), "issue": "not_answering"}, {"path": str(missing), "issue": "missing"}]
+        try:
+            started = time.monotonic()
+            assert media_mount_issues(servers) == expected
+            assert media_mount_issues(servers) == expected
+            assert time.monotonic() - started < 5
+            assert len(checks()) == 1  # the second call waits on the first one's check, it starts no other
+        finally:
+            release.set()
+            for thread in checks():
+                thread.join(5)
+
+        assert media_mount_issues(servers) == [{"path": str(missing), "issue": "missing"}]
 
 
 class TestStartupMediaMountWarning:

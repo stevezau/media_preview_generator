@@ -305,21 +305,15 @@ def get_system_status():
 def _current_media_mount_issues() -> list[dict[str, str]]:
     """Live re-probe of configured media mounts for the dashboard banner.
 
-    Cheap ``os.stat``/``listdir`` checks over each server's ``local_prefix``
-    so a stale bind-mount (empty underlay) or an unmounted share is visible
-    the same way a read-only /config is — instead of surfacing job-by-job as
-    "missing on disk" failures. Recomputed per poll so the banner clears once
-    the share mounts, without a restart.
+    A stale bind-mount (empty underlay), an unmounted share or one that has stopped answering is visible the same
+    way a read-only /config is, instead of surfacing job-by-job as "missing on disk" failures. Recomputed per poll
+    so the banner clears once the share mounts, without a restart.
     """
-    from ...config.paths import detect_unhealthy_media_mounts
+    from ...config import media_mount_issues
     from ..app import _get_media_servers_from_settings
 
     config_dir = current_app.config.get("CONFIG_DIR", "/config")
-    mappings: list[dict] = []
-    for server in _get_media_servers_from_settings(config_dir) or []:
-        if isinstance(server, dict):
-            mappings.extend(server.get("path_mappings") or [])
-    return detect_unhealthy_media_mounts(mappings)
+    return media_mount_issues(_get_media_servers_from_settings(config_dir))
 
 
 @api.route("/system/config-health")

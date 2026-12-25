@@ -392,29 +392,21 @@ def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
     signature: jobs fail as "missing on disk" for files that exist
     on the host.
     """
-    from ..config import detect_unhealthy_media_mounts
+    from ..config import media_mount_issues
     from .settings_manager import get_settings_manager
 
-    servers = get_settings_manager().get("media_servers", []) or []
-    if not isinstance(servers, list):
-        return None
-
-    all_mappings: list[dict] = []
-    for server in servers:
-        if isinstance(server, dict):
-            all_mappings.extend(server.get("path_mappings") or [])
-
-    issues = detect_unhealthy_media_mounts(all_mappings)
+    issues = media_mount_issues(get_settings_manager().get("media_servers", []))
     if not issues:
         return None
 
     from markupsafe import escape
 
-    rows = "".join(
-        f"<li><code>{escape(i['path'])}</code>: "
-        f"{'exists but is empty (volume not mounted?)' if i['issue'] == 'empty' else 'does not exist'}</li>"
-        for i in issues
-    )
+    said = {
+        "empty": "exists but is empty (volume not mounted?)",
+        "missing": "does not exist",
+        "not_answering": "isn't answering (share or disk offline or stalled?)",
+    }
+    rows = "".join(f"<li><code>{escape(i['path'])}</code>: {said[i['issue']]}</li>" for i in issues)
     body = (
         "<p class='mb-1'>One or more configured media paths look unusable inside this container. "
         'Jobs for files on these disks will fail with "missing on disk" even when the '

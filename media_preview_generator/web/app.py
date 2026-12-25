@@ -389,14 +389,9 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
 
     Returns the issue list (also handy for tests / API surfacing).
     """
-    from ..config import detect_unhealthy_media_mounts
+    from ..config import media_mount_issues
 
-    all_mappings: list[dict] = []
-    for server in media_servers or []:
-        if isinstance(server, dict):
-            all_mappings.extend(server.get("path_mappings") or [])
-
-    issues = detect_unhealthy_media_mounts(all_mappings)
+    issues = media_mount_issues(media_servers)
     for issue in issues:
         if issue["issue"] == "empty":
             logger.warning(
@@ -404,6 +399,12 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
                 "probably not mounted (stale bind-mount / unmounted NFS). Every preview job for "
                 "files on this disk will fail as 'missing on disk'. Recreate the container after "
                 "the share is mounted, or use slave bind-mount propagation.",
+                issue["path"],
+            )
+        elif issue["issue"] == "not_answering":
+            logger.warning(
+                "Media mount {!r} isn't answering: the share or disk behind it may be offline or stalled. Jobs for "
+                "files on it wait or fail until it answers. Check the share on the host.",
                 issue["path"],
             )
         else:

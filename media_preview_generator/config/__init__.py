@@ -21,6 +21,7 @@ from .paths import (  # noqa: F401
     is_path_excluded,
     legacy_settings_to_path_mappings,
     local_path_to_webhook_aliases,
+    media_mount_issues,
     normalize_exclude_paths,
     normalize_path_mappings,
     path_to_canonical_local,
