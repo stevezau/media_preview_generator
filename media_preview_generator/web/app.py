@@ -14,6 +14,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, url_for
 from flask_cors import CORS
@@ -150,6 +151,29 @@ def socket_origin_check(cors_origins: str | list[str] | None) -> Callable[[str |
         return bool(host) and host in {_host_without_default_port(value) for value in sent}
 
     return allowed
+
+
+class TimezoneSettingError(RuntimeError):
+    """``TZ`` is neither a time zone name nor a zone file, so the scheduler can't be built."""
+
+
+def validate_timezone_setting() -> None:
+    """Refuse a ``TZ`` the scheduler can't read, before anything is started.
+
+    Raises:
+        TimezoneSettingError: With the value and what to set instead.
+    """
+    value = os.environ.get("TZ", "")
+    name = value.lstrip(":")
+    # Linux also takes TZ as the path of a zone file.
+    if not name or (os.path.isabs(name) and os.path.isfile(name)):
+        return
+    try:
+        ZoneInfo(name)
+    except (ValueError, ZoneInfoNotFoundError, OSError) as exc:
+        raise TimezoneSettingError(
+            f"TZ is set to {value!r}, which isn't a time zone name. Use one such as America/New_York, or remove TZ."
+        ) from exc
 
 
 def _derive_secret(seed: bytes, config_dir: str) -> str:
@@ -745,6 +769,7 @@ def create_app(config_dir: str | None = None) -> Flask:
     """
     _log_build_provenance()
     validate_proxy_auth_config()
+    validate_timezone_setting()
 
     if config_dir is None:
         config_dir = os.environ.get("CONFIG_DIR", "/config")
