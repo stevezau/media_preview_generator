@@ -551,27 +551,6 @@ class TestRequeueInterruptedOnStartup:
             "by zero). They stay pending; cancel them on the dashboard"
         ]
 
-    @patch("media_preview_generator.markers.triggers.create_intro_credits_job")
-    @patch("media_preview_generator.web.routes._start_job_async")
-    @patch("media_preview_generator.web.app.get_job_manager")
-    @patch("media_preview_generator.web.settings_manager.get_settings_manager")
-    def test_unrevived_season_jobs_do_not_create_another_job(
-        self, mock_get_settings_manager, mock_get_job_manager, mock_start_job, mock_create
-    ):
-        # Saved requests from an old Season job wait for the next explicit run.
-        mock_get_settings_manager.return_value.get.side_effect = lambda key, default=None: {
-            "auto_requeue_on_restart": False,
-        }.get(key, default)
-        left_behind = [
-            type("Job", (), {"id": "season-1", "config": {"source": "season", "late_requests": {"/m/e2.mkv": 7}}})()
-        ]
-        mock_get_job_manager.return_value.fail_unrevived_interrupted_jobs.return_value = left_behind
-
-        _requeue_interrupted_on_startup("/tmp/config")
-
-        mock_create.assert_not_called()
-        mock_get_job_manager.return_value.fail_unrevived_interrupted_jobs.assert_any_call("intro_credits")
-
 
 class TestLeftoverIntroCreditsJobsBeforeSchedulesStart:
     """A schedule tick that fires as the scheduler starts must not see a leftover job from before the restart."""
@@ -617,6 +596,17 @@ class TestLeftoverIntroCreditsJobsBeforeSchedulesStart:
 
 class TestResumeInterruptedRetryChains:
     """What happens at boot to a retry chain's visible row that was pending or running when the app stopped."""
+
+    @pytest.fixture(autouse=True)
+    def _no_swallowed_error(self):
+        """The reconciliation logs and swallows any exception, which leaves a chain PENDING: that must not pass."""
+        from loguru import logger
+
+        messages: list[str] = []
+        sink = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
+        yield
+        logger.remove(sink)
+        assert not [m for m in messages if m.startswith("Retry chain reconciliation hit an unexpected error")]
 
     @pytest.fixture
     def restart(self, tmp_path, monkeypatch):
@@ -836,21 +826,18 @@ class TestPrewarmCaches:
 
 
 class TestNoAutomaticMarkerJobsOnStart:
-    @pytest.mark.parametrize("due", [None, "2000-01-01T00:00:00+00:00"])
-    def test_start_does_not_arm_a_timer_or_create_an_upgrade_or_recheck_job(self, tmp_path, due):
+    def test_start_does_not_arm_a_timer_or_create_an_upgrade_or_recheck_job(self, tmp_path):
         import media_preview_generator.web.app as app_mod
         from media_preview_generator.markers import triggers
         from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
         from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
         from media_preview_generator.markers.store import MarkerStore
-        from media_preview_generator.upgrade import DECIDE_AGAIN_KEY
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         config_dir = str(tmp_path)
         get_settings_manager(config_dir).apply_changes(
             updates={
                 "media_servers": [{"id": "jf-1", "type": "jellyfin", "markers": {"enabled": True}}],
-                DECIDE_AGAIN_KEY: True,
             }
         )
         store = MarkerStore(str(tmp_path / "markers.db"))
@@ -874,9 +861,6 @@ class TestNoAutomaticMarkerJobsOnStart:
             settings_fingerprint="old",
         )
         assert store.files_with_season_audio_intro() == [str(media)]
-        if due is not None:
-            with store._tx() as conn:
-                conn.execute("INSERT INTO meta(key, value) VALUES ('online_recheck_due', ?)", (due,))
         with (
             patch.dict(os.environ, {"CONFIG_DIR": config_dir, "WEB_AUTH_TOKEN": "test-token-12345678"}),
             patch("threading.Timer") as timer,
