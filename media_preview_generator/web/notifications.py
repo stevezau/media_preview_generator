@@ -444,7 +444,7 @@ def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
         "id": MEDIA_MOUNT_UNHEALTHY_ID,
         "severity": "warning",
         "title": "Can't read a media folder" if len(issues) == 1 else f"Can't read {len(issues)} media folders",
-        "body_html": "<p class='mb-0'>If the share is mounted on the host, the container started before it was. Recreate "
+        "body_html": "<p class='mb-0'>If the share is mounted on the host, the container started before it was. Restart "
         "the container, or give the media volume slave bind-mount propagation so it picks up later mounts.</p>"
         if "empty" in folders
         else "",

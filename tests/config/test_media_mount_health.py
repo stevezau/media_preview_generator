@@ -147,6 +147,26 @@ class TestStalledShare:
 
         assert media_mount_issues([{"path_mappings": [_mapping(folder)]}]) == []
 
+    def test_a_slow_answer_counts_from_the_next_call_on(self, tmp_path, monkeypatch):
+        """A share whose server is down can fail after 10 to 25 s: after the caller gave up, before the stall limit."""
+        monkeypatch.setattr(paths, "_FOLDER_ANSWER_WAIT_S", 0.02)
+        answers = iter(["missing", "missing", "", ""])
+
+        def slowly(_folder):
+            time.sleep(0.1)
+            return next(answers)
+
+        monkeypatch.setattr(paths, "_folder_issue", slowly)
+        folder = str(tmp_path / "share")
+
+        seen = []
+        for _ in range(4):
+            seen.append([issue["issue"] for issue in media_mount_issues([{"path_mappings": [_mapping(folder)]}])])
+            for thread in self._checks():
+                thread.join(5)
+
+        assert seen == [[], ["missing"], ["missing"], []]
+
     def test_a_folder_that_does_not_answer_at_startup_is_logged_at_once(self, stalled, warnings):
         """Nothing asks again until a page is open, so the log can't wait for the longer limit."""
         from media_preview_generator.web.app import _warn_unhealthy_media_mounts

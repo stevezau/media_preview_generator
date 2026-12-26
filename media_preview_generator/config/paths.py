@@ -166,26 +166,29 @@ def _folder_issue(folder: str) -> str:
 
 
 class _FolderCheck:
-    """One folder's check on its own thread: a share whose server is down never returns from a listing."""
+    """One folder's check on its own thread: a share whose server is down never returns from a listing.
 
-    def __init__(self, folder: str) -> None:
-        self._issue = ""
+    ``issue`` is the check before's until this one has finished: one slower than its caller waits still counts.
+    """
+
+    def __init__(self, folder: str, last_issue: str) -> None:
+        self.issue = last_issue
         self._started = time.monotonic()
         self.thread = threading.Thread(target=self._run, args=(folder,), name="media-folder-check", daemon=True)
         self.thread.start()
 
     def _run(self, folder: str) -> None:
-        self._issue = _folder_issue(folder)
+        self.issue = _folder_issue(folder)
 
     def answer(self, stalled_after_s: float) -> str:
-        """The folder's issue, or ``"not_answering"`` once the check has run for ``stalled_after_s``.
+        """The folder's last known issue, or ``"not_answering"`` once the check has run for ``stalled_after_s``.
 
         Waits until the check is ``_FOLDER_ANSWER_WAIT_S`` old at most.
         """
         self.thread.join(max(0.0, self._started + _FOLDER_ANSWER_WAIT_S - time.monotonic()))
-        if not self.thread.is_alive():
-            return self._issue
-        return "not_answering" if time.monotonic() - self._started >= stalled_after_s else ""
+        if self.thread.is_alive() and time.monotonic() - self._started >= stalled_after_s:
+            return "not_answering"
+        return self.issue
 
 
 _folder_checks: dict[str, _FolderCheck] = {}
@@ -197,7 +200,7 @@ def _check_folder(folder: str) -> _FolderCheck:
     with _folder_checks_lock:
         check = _folder_checks.get(folder)
         if check is None or not check.thread.is_alive():
-            check = _folder_checks[folder] = _FolderCheck(folder)
+            check = _folder_checks[folder] = _FolderCheck(folder, check.issue if check else "")
         return check
 
 

@@ -161,6 +161,20 @@ class TestMediaMountCardIsNeverDismissedForGood:
 
         assert shown[-1] == [MEDIA_MOUNT_UNHEALTHY_ID]
 
+    def test_repairing_one_of_two_folders_keeps_the_dismissed_card_hidden(self, tmp_path):
+        first, second = _mapping(_mount(tmp_path, "empty")), _mapping(_mount(tmp_path, "missing"))
+        servers = [{"name": "Plex", "path_mappings": [first, second]}]
+
+        with patch(
+            "media_preview_generator.web.settings_manager.get_settings_manager",
+            return_value=_settings_with_servers(servers),
+        ):
+            assert len(build_active_notifications()) == 1
+            dismiss_session(MEDIA_MOUNT_UNHEALTHY_ID)
+            (tmp_path / "media_empty" / "TV Shows").mkdir()
+
+            assert build_active_notifications() == []
+
     def test_the_card_tells_the_ui_not_to_offer_dismiss_permanently(self, tmp_path):
         (card,) = self._active(tmp_path, "empty", [])
 
