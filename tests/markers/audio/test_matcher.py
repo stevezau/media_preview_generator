@@ -9,7 +9,6 @@ import pytest
 
 from media_preview_generator.markers.audio import POINT_S
 from media_preview_generator.markers.audio import matcher as m
-from media_preview_generator.markers.decide_model import MAX_INTRO_MS
 from tests.helpers import season_matcher_reference as ref
 from tests.markers.audio.helpers import intro_for, season_intros
 
@@ -80,9 +79,8 @@ def test_one_other_episode_is_enough():
     assert all(seg is not None and seg.support == 1 for seg in season_intros(fps).values())
 
 
-def test_runs_longer_than_any_intro_are_not_intros():
-    assert m.MAX_INTRO_S == MAX_INTRO_MS / 1000 == 300
-    fps, _ = _season(9, episodes=3, intro_len=int(301 / POINT_S) + 2, length=3400, silence=0)
+def test_runs_longer_than_120_s_are_not_intros():
+    fps, _ = _season(9, episodes=3, intro_len=int(121 / POINT_S) + 2, length=1400, silence=0)
     assert all(seg is None for seg in season_intros(fps).values())
 
 
@@ -119,8 +117,8 @@ def test_file_hits_order_is_the_pair_loop_order():
     assert calls == [("a", "b"), ("b", "c"), ("b", "d")]
 
 
-def test_runs_over_300_s_are_dropped_from_hits():
-    hits = m.file_hits("a", ["a", "b"], lambda x, y: [m.Run(0.0, 301.0, 0.0, 301.0), m.Run(0.0, 30.0, 5.0, 35.0)])
+def test_runs_over_120_s_are_dropped_from_hits():
+    hits = m.file_hits("a", ["a", "b"], lambda x, y: [m.Run(0.0, 121.0, 0.0, 121.0), m.Run(0.0, 30.0, 5.0, 35.0)])
     assert hits == [m.Hit(0.0, 30.0, "b", 5.0)]
 
 
@@ -319,7 +317,7 @@ def test_run_exactly_8_s_long_and_gap_exactly_3_5_s_are_kept():
 
 
 _CRAFTED_RUNS = {
-    "a run of exactly 300 s is an intro": (["a", "b", "c"], {("a", "b"): [(10.0, 310.0, 12.0, 312.0)]}),
+    "a run of exactly 120 s is an intro": (["a", "b", "c"], {("a", "b"): [(10.0, 130.0, 12.0, 132.0)]}),
     "equal keys keep the first hit": (
         ["a", "b", "c"],
         {("a", "b"): [(10.0, 30.0, 10.0, 30.0)], ("a", "c"): [(50.0, 70.0, 50.0, 70.0)]},
@@ -342,7 +340,7 @@ _CRAFTED_RUNS = {
             ("b", "c"): [(0.0, 20.0, 500.0, 520.0)],
         },
     ),
-    "length is checked on the earlier file's side": (["a", "b", "c"], {("a", "b"): [(10.0, 40.0, 10.0, 311.0)]}),
+    "length is checked on the earlier file's side": (["a", "b", "c"], {("a", "b"): [(10.0, 40.0, 10.0, 131.0)]}),
     "two supporters of five others is short of the quorum": (
         ["a", "b", "c", "d", "e", "f"],
         {("a", "b"): [(10.0, 40.0, 10.0, 40.0)], ("a", "c"): [(11.0, 41.0, 11.0, 41.0)]},
