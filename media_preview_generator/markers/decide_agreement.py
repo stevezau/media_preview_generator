@@ -216,10 +216,9 @@ def rests_on_a_file_read(marker: Marker, candidates: list[Candidate], ctx: Decis
     )
 
 
-def _credit_text_with_own_marker(candidates: list[Candidate], ctx: DecisionContext) -> Candidate | None:
-    """The best-ranked candidate that wins a disagreement (``WINS_A_DISAGREEMENT``, credit text) whose own edges are
-    sane; None otherwise."""
-    reads = [c for c in candidates if c.source in WINS_A_DISAGREEMENT and marker_is_sane(own_marker(c, ctx), ctx)]
+def _best_credit_text(candidates: list[Candidate], ctx: DecisionContext) -> Candidate | None:
+    """The best-ranked candidate that wins a disagreement (``WINS_A_DISAGREEMENT``, credit text); None without one."""
+    reads = [c for c in candidates if c.source in WINS_A_DISAGREEMENT]
     return min(reads, key=sort_key(ctx), default=None)
 
 
@@ -288,13 +287,13 @@ def _backed_starts(suppliers: list[Candidate]) -> list[Candidate]:
     return [c for c in suppliers if any(backs(o, c) for o in suppliers)] or suppliers
 
 
-def edge_pool(mtype: MarkerType, confirmed: list[Candidate]) -> list[Candidate]:
-    """The candidates of ``confirmed`` whose unchecked edge may be taken. An intro's or recap's start comes from none
+def edge_pool(mtype: MarkerType, cluster: list[Candidate]) -> list[Candidate]:
+    """The candidates of ``cluster`` whose unchecked edge may be taken. An intro's or recap's start comes from none
     that may be only part of the opening (:func:`_partial_season_match`) and, where one is, from one another source
     backs (:func:`_backed_starts`); credits and previews take any."""
     if mtype not in START_SEGMENTS:
-        return confirmed
-    return _backed_starts([c for c in confirmed if not _partial_season_match(c, confirmed)] or confirmed)
+        return cluster
+    return _backed_starts([c for c in cluster if not _partial_season_match(c, cluster)])
 
 
 def _edges(mtype: MarkerType, checked: int, other: int) -> tuple[int, int]:
@@ -314,55 +313,48 @@ def compose_cluster(
 ) -> tuple[Marker, Candidate]:
     """Build the marker a cluster of >= 2 independent groups would publish, and its time winner.
 
-    Only confirming candidates (those agreeing with a member of a different independent group)
-    may supply times. The checked edge comes from the best-ranked confirming non-server candidate
-    (source order first, see :func:`sort_key`). The unchecked edge is the safer value across every confirming
-    candidate, server markers included -- intro/recap start = the latest start another source backs
-    (:func:`_backed_starts`), credits/preview end = the earliest end (a missing/EOF end resolves to duration first) --
-    so a server marker can shorten the skip, or take its start back to where another source has it, but never sets
-    the checked edge. :func:`agreeing_cliques` only
-    returns clusters holding a non-server candidate, and every member of one confirms.
+    Every member agrees with one of another independent group (:func:`agreeing_cliques`), so any may supply times. The
+    checked edge comes from the best-ranked non-server candidate (source order first, see :func:`sort_key`). The
+    unchecked edge is the safer value across every candidate, server markers included -- intro/recap start = the
+    latest start another source backs (:func:`_backed_starts`), credits/preview end = the earliest end (a missing/EOF
+    end resolves to duration first) -- so a server marker can shorten the skip, or take its start back to where another
+    source has it, but never sets the checked edge.
 
     decided_by names the winner, whichever candidate(s) supplied the unchecked edge, and every
-    other confirming candidate that directly agrees with the winner, in source order.
+    other candidate that directly agrees with the winner, in source order.
 
-    An intro's or recap's end: with a confirming source that reads this file (``READS_THE_FILE``), an answer
+    An intro's or recap's end: with a source that reads this file (``READS_THE_FILE``), an answer
     :func:`timed_on_any_release` doesn't supply it, whatever the order -- its times come from another release (South
     Park S01: IntroDB's 30.0 s and season audio's 33.6 s agree, the theme ends at 35.5 s). Credits keep the order,
-    except with ``text_start`` (a cluster weighed against a credits chapter, rule 3): a confirming credit text answer
-    then supplies the start, which it reads from this file's frames. A confirming credit text answer also supplies the
-    start when the source-order winner's is too far from it (:func:`_text_starts_over`).
+    except with ``text_start`` (a cluster weighed against a credits chapter, rule 3): a credit text answer then supplies
+    the start, which it reads from this file's frames. It also supplies the start when the source-order winner's is too
+    far from it (:func:`_text_starts_over`).
 
     An intro left under ``MIN_SHARED_INTRO_MS`` by another answer's late start, where season audio heard titles at
     least that long from more than ``INTRO_END_TOLERANCE_MS`` earlier, takes season audio's start: the few seconds
     left aren't the titles.
     """
-    confirmed = [
-        c
-        for c in cluster
-        if any(independence_group(o) != independence_group(c) and agree(c, o, ctx.duration_ms) for o in cluster)
-    ]
-    confirmed_non_server = [c for c in confirmed if c.source not in SERVER_SOURCES]
+    non_server = [c for c in cluster if c.source not in SERVER_SOURCES]
     rank = sort_key(ctx)
-    file_edge = mtype in START_SEGMENTS and any(c.source in READS_THE_FILE for c in confirmed_non_server)
+    file_edge = mtype in START_SEGMENTS and any(c.source in READS_THE_FILE for c in non_server)
 
     def winner_key(c: Candidate) -> tuple:
         return file_edge and timed_on_any_release(c), text_start and c.source is not Source.CREDITS_TEXT, rank(c)
 
-    winner = min(confirmed_non_server, key=winner_key)
+    winner = min(non_server, key=winner_key)
     if mtype is MarkerType.CREDITS:
-        text = min((c for c in confirmed_non_server if c.source is Source.CREDITS_TEXT), key=rank, default=None)
+        text = min((c for c in non_server if c.source is Source.CREDITS_TEXT), key=rank, default=None)
         if text is not None and _text_starts_over(text, winner, ctx):
             winner = text
-    other_edge, edge_suppliers = safer_other_edge(mtype, edge_pool(mtype, confirmed), ctx)
-    agreeing_with_winner = [c for c in confirmed if agree(winner, c, ctx.duration_ms)]
+    other_edge, edge_suppliers = safer_other_edge(mtype, edge_pool(mtype, cluster), ctx)
+    agreeing_with_winner = [c for c in cluster if agree(winner, c, ctx.duration_ms)]
     sources = {c.source for c in [winner, *edge_suppliers, *agreeing_with_winner]}
     marker = composed_marker(mtype, agree_value(winner, ctx.duration_ms), other_edge, sources, ctx)
     short = marker.end_ms - marker.start_ms < MIN_SHARED_INTRO_MS
     if mtype is MarkerType.INTRO and short and marker_is_sane(marker, ctx):
         earlier = [
             c
-            for c in edge_pool(mtype, confirmed)
+            for c in edge_pool(mtype, cluster)
             if c.source is Source.SEASON_AUDIO
             and resolve_end_ms(c, ctx.duration_ms) - c.start_ms >= MIN_SHARED_INTRO_MS
             and c.start_ms < marker.start_ms - INTRO_END_TOLERANCE_MS
@@ -384,10 +376,10 @@ def _text_starts_over(text: Candidate, winner: Candidate, ctx: DecisionContext) 
     later_ms = text.start_ms - winner.start_ms
     if abs(later_ms) > TEXT_OVER_ONLINE_MS:
         return True
-    return not ctx.is_movie and winner.source in ONLINE_SOURCES and later_ms > EPISODE_TEXT_AFTER_ONLINE_MS
+    return not ctx.is_movie and later_ms > EPISODE_TEXT_AFTER_ONLINE_MS
 
 
-def _partial_season_match(candidate: Candidate, confirmed: list[Candidate]) -> bool:
+def _partial_season_match(candidate: Candidate, cluster: list[Candidate]) -> bool:
     """Whether a season audio intro may be only part of the opening, so it doesn't set an agreed intro's start (rule 4):
     one other episode supports it (:func:`support_of`), and an agreeing answer of another source that isn't a
     server's marker starts more than ``PARTIAL_MATCH_EARLIER_START_MS`` (15 s) before it. Two files can share only part
@@ -400,7 +392,7 @@ def _partial_season_match(candidate: Candidate, confirmed: list[Candidate]) -> b
         c.source not in SERVER_SOURCES
         and independence_group(c) != independence_group(candidate)
         and candidate.start_ms - c.start_ms > PARTIAL_MATCH_EARLIER_START_MS
-        for c in confirmed
+        for c in cluster
     )
 
 
@@ -443,7 +435,7 @@ def decide_from_cliques(
     merged = list({id(c): c for cl in cliques for c in cl}.values())
     marker, winner = compose_cluster(merged, mtype, ctx, text_start=text_start)
     if not marker_is_sane(marker, ctx):
-        text_read = _credit_text_with_own_marker(merged, ctx)
+        text_read = _best_credit_text(merged, ctx)
         if text_read is None:
             return no_evidence(mtype, own_marker(winner, ctx), Rule.AGREEING_OTHER_EDGE_DISAGREES)
         single = Rule.SINGLE_SOURCE.phrase.format(source=text_read.source.value)
@@ -469,11 +461,13 @@ def file_clock_may_matter(candidates: Iterable[Candidate], duration_ms: int) -> 
 
     Args:
         candidates: A file's evidence (of the sources turned on).
-        duration_ms: The file's duration; 0 or less when unknown (then any disagreement may matter).
+        duration_ms: The file's duration; 0 or less when unknown (then nothing is decided).
 
     Returns:
         True when the file's frame rate is worth reading for its decision.
     """
+    if duration_ms <= 0:
+        return False
     found = list(candidates)
     for c in found:
         if not timed_on_any_release(c):
@@ -481,9 +475,7 @@ def file_clock_may_matter(candidates: Iterable[Candidate], duration_ms: int) -> 
         others = [o for o in found if o.type is c.type and independence_group(o) != independence_group(c)]
         if not others:
             continue
-        outside = duration_ms > 0 and (
-            c.start_ms >= duration_ms or (c.end_ms is not None and c.end_ms > duration_ms + end_allowance_ms(c))
-        )
+        outside = c.start_ms >= duration_ms or (c.end_ms is not None and c.end_ms > duration_ms + end_allowance_ms(c))
         if outside or not any(agree(c, o, duration_ms) for o in others):
             return True
     return False
@@ -507,6 +499,11 @@ def _read_at_the_other_speed(
 
 
 def on_file_clock(of_type: list[Candidate], ctx: DecisionContext) -> list[Candidate]:
+    """One type's sane candidates as the rules read them (:func:`readings_on_file_clock`)."""
+    return [read for _, read in readings_on_file_clock(of_type, ctx)]
+
+
+def readings_on_file_clock(of_type: list[Candidate], ctx: DecisionContext) -> list[tuple[Candidate, Candidate]]:
     """One type's candidates that pass :func:`sanity_problem`, with online times read on the file's own clock where
     they were timed on a release at the other speed (``speed.online_time_scale``: a 25 fps file and a film-rate one).
 
@@ -527,14 +524,14 @@ def on_file_clock(of_type: list[Candidate], ctx: DecisionContext) -> list[Candid
         ctx: The file's context (its duration and frame rate).
 
     Returns:
-        The sane candidates, a scaled answer in place of its raw one.
+        Each sane candidate as it came, with what it is read as: itself, or a scaled answer.
     """
     sane = [c for c in of_type if sanity_problem(c, ctx) is None]
     scale = online_time_scale(ctx.frame_rate)
     if scale is None:
-        return sane
+        return [(c, c) for c in sane]
     d = ctx.duration_ms
-    out = []
+    out: list[tuple[Candidate, Candidate]] = []
     for c in of_type:
         raw_sane = any(c is kept for kept in sane)
         if timed_on_any_release(c):
@@ -548,10 +545,10 @@ def on_file_clock(of_type: list[Candidate], ctx: DecisionContext) -> list[Candid
                 and sanity_problem(scaled, ctx) is None
             ):
                 read = _read_at_the_other_speed(c, scaled, agreeing, d)
-                out.append(read if sanity_problem(read, ctx) is None else scaled)
+                out.append((c, read if sanity_problem(read, ctx) is None else scaled))
                 continue
         if raw_sane:
-            out.append(c)
+            out.append((c, c))
     return out
 
 

@@ -106,6 +106,7 @@ from .decide_agreement import (
     marker_agreement,
     moved_listings,
     on_file_clock,
+    readings_on_file_clock,
     tolerance_ms,
     without_another_releases_intro,
 )
@@ -255,19 +256,19 @@ def _rests_on_answers_that_never_decide_alone(marker: Marker) -> bool:
     """Whether every source a marker was decided by is one that never decides alone (rule 6: online answers, a server's
     markers, the previous season's hint); a user's or a carried-over marker names no such source."""
     agreement_only = {source.value for source in AGREEMENT_ONLY}
-    return bool(marker.decided_by) and set(marker.decided_by) <= agreement_only
+    return set(marker.decided_by) <= agreement_only
 
 
 def _unchecked_by_the_file(
     candidates: list[Candidate], read_by: Iterable[Source], agrees: Callable[[Candidate], bool]
 ) -> bool:
     """Whether nothing that reads the file speaks against a kept marker: no answer of a source that reads the file
-    disagrees with it, and every detector that read the file for its type (``read_by``) gave an agreeing answer (its
-    own source's or, for season audio, its previous-season hint's: one group, rule 8)."""
+    disagrees with it, and every detector that read the file for its type (``read_by``) gave an answer (its own
+    source's or, for season audio, its previous-season hint's: one group, rule 8), which then agrees."""
     if any(c.source in READS_THE_FILE and not agrees(c) for c in candidates):
         return False
     return all(
-        any(independence_group(c) == INDEPENDENCE_GROUP.get(source, source.value) and agrees(c) for c in candidates)
+        any(independence_group(c) == INDEPENDENCE_GROUP.get(source, source.value) for c in candidates)
         for source in read_by
     )
 
@@ -279,9 +280,7 @@ def _recap_gives_way(intro: TypeDecision, recap: TypeDecision) -> bool:
     marker = decided_marker(recap)
     if recap.is_locked or Source.CHAPTERS.value not in marker.decided_by:
         return False
-    backing = {
-        Source(source) for source in (*decided_marker(intro).decided_by, *intro.confirmed_by) if source != "user"
-    }
+    backing = {Source(source) for source in (*decided_marker(intro).decided_by, *intro.confirmed_by)}
     groups = {INDEPENDENCE_GROUP.get(source, source.value) for source in backing - SERVER_SOURCES}
     return Source.SEASON_AUDIO in backing and len(groups) >= 2
 
@@ -678,11 +677,7 @@ def _credits_start_ms(
     if decided.status is DecisionStatus.DECIDED:
         return decided.markers[0].start_ms
     return min(
-        (
-            c.start_ms
-            for c in candidates
-            if c.type is MarkerType.CREDITS and c.start_ms > intro_start_ms and sanity_problem(c, ctx) is None
-        ),
+        (c.start_ms for c in candidates if c.start_ms > intro_start_ms and sanity_problem(c, ctx) is None),
         default=None,
     )
 
@@ -724,16 +719,18 @@ def answer_outcomes(
         weighed = [
             fit for c in of_type if not c.stale and c.source.value in ctx.source_order for fit in fitted[answer_key(c)]
         ]
-        read = without_another_releases_intro(on_file_clock(weighed, type_ctx), type_ctx)
+        readings = readings_on_file_clock(weighed, type_ctx)
+        kept = without_another_releases_intro([read for _, read in readings], type_ctx)
+        as_read = {stored: read for stored, read in readings if read in kept}
         if mtype is MarkerType.CREDITS:
-            read += confirmed_early_credits(weighed, type_ctx)
+            as_read.update((c, c) for c in confirmed_early_credits(weighed, type_ctx))
         out[mtype] = [
             {
                 "source": c.source.value,
                 "origin": c.origin,
                 "start_ms": c.start_ms,
                 "end_ms": c.end_ms,
-                **_outcome(c, of_type, fitted[answer_key(c)], read, decision, markers, type_ctx, unavailable),
+                **_outcome(c, of_type, fitted[answer_key(c)], as_read, decision, markers, type_ctx, unavailable),
             }
             for c in of_type
         ]
@@ -744,13 +741,14 @@ def _outcome(
     candidate: Candidate,
     of_type: list[Candidate],
     fitted: list[Candidate],
-    read: list[Candidate],
+    readings: Mapping[Candidate, Candidate],
     decision: TypeDecision,
     markers: tuple[Marker, ...],
     ctx: DecisionContext,
     unavailable: frozenset[str],
 ) -> dict:
-    """One answer's ``kind`` and what goes with it (:func:`answer_outcomes`)."""
+    """One answer's ``kind`` and what goes with it (:func:`answer_outcomes`). ``readings`` has the answers the rules
+    read, each with the times they read it at."""
 
     def set_aside(why: str) -> dict:
         return {"kind": "set_aside", "why": why}
@@ -766,11 +764,8 @@ def _outcome(
         return set_aside(f"you set the {kind} yourself")
     if not fitted:
         return set_aside("it starts past where the file can be read")
-    # As the rules read it: the answer itself, or its times moved to this file's speed.
-    as_read = next(
-        (r for r in read if r == fitted[0]),
-        next((r for r in read if (r.source, r.origin) == (source, candidate.origin) and r not in of_type), None),
-    )
+    # The answer itself, or its times moved to this file's speed; None when the rules left it out.
+    as_read = readings.get(fitted[0])
     # A decision never rests on them; an undecided type did weigh them.
     if markers and source.value in unavailable:
         return set_aside("this job couldn't run this check again, so its stored answer doesn't count")

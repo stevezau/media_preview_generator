@@ -170,6 +170,7 @@ def _reset_process_state():
       went unchecked (both logged once) and its scheduled-jobs settings; and the Inspector's servers resting after a
       timeout.
     - The Vulkan probe's answer, so one test's fake device isn't the next one's.
+    - Which job each thread logs for: a test that runs a dispatcher check itself registers its own thread.
     - A ``settings.json`` saved in the per-process config folder by a test that set no folder of its own: the next
       test's first settings read would load it, and log that it did.
     - The text-detection pool's CPU limit source: a node's credits op sizes the pool by its own tasks, the app's tests
@@ -178,6 +179,7 @@ def _reset_process_state():
     from media_preview_generator import plex_client, shutdown
     from media_preview_generator.gpu import vulkan_probe
     from media_preview_generator.inspector import lookups
+    from media_preview_generator.jobs import worker
     from media_preview_generator.jobs.gpu_fallback import get_gpu_fallback_tracker
     from media_preview_generator.markers.publishers import plex_db
     from media_preview_generator.plex_db import database
@@ -193,6 +195,7 @@ def _reset_process_state():
         plex_client._unchecked_certificate_warned.clear()
         plex_scheduled_jobs._cache.clear()
         lookups._silent.clear()
+        worker._job_thread_to_job_id.clear()
         vulkan_probe._reset_vulkan_device_cache()
         jellyfin_connection._full_refresh_sent_at.clear()
         jellyfin_connection._timeouts.clear()

@@ -26,6 +26,7 @@ import time
 from media_preview_generator import plex_client
 from media_preview_generator.gpu import cache, vulkan_probe
 from media_preview_generator.inspector import lookups
+from media_preview_generator.jobs import worker
 from media_preview_generator.library_health import store as health_store
 from media_preview_generator.markers import store as marker_store
 from media_preview_generator.servers import plex_scheduled_jobs
@@ -46,6 +47,7 @@ TABLES = [
     plex_client._partial_scan_sent_at,
     plex_scheduled_jobs._cache,
     lookups._silent,
+    worker._job_thread_to_job_id,
     webhook_batching._pending_timers,
     webhook_batching._pending_batches,
     webhook_batching._recent_dispatches,

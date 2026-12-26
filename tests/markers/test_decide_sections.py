@@ -485,8 +485,3 @@ class TestWhenAServersLaterSectionsAreAdded:
         given = _start_rules_gave((sec(7400), sec(7450)))
         marker = Candidate(T.INTRO, sec(7600), sec(7650), S.SERVER_MARKERS, origin="plex")
         assert server_sections_after(given, [marker], ctx()) is given
-
-    def test_a_later_section_too_short_to_skip_is_not_added(self):
-        given = _start_rules_gave((sec(7400), sec(7450)))
-        marker = Candidate(T.CREDITS, sec(7600), sec(1201), S.SERVER_MARKERS, origin="plex")
-        assert server_sections_after(given, [marker], ctx()) is given

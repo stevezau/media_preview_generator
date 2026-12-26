@@ -78,8 +78,6 @@ def settle_a_contradiction(
     Returns:
         The decision, or None: nothing contradicted the type, or nothing settles it.
     """
-    if decision.status is not DecisionStatus.NO_EVIDENCE:
-        return None
     if decision.rule not in (Rule.CHAPTERS_CONTRADICTED, Rule.SOURCES_CONFLICT, Rule.RESULT_CONTRADICTED):
         return None
     chapters = [c for c in sane if c.source is Source.CHAPTERS]
@@ -216,17 +214,14 @@ def _part_the_sides_share(
         ends = [resolve_end_ms(c, ctx.duration_ms) for c in answers]
         if mtype is MarkerType.CREDITS:
             ends = [end for end in ends if end - start >= MIN_SEGMENT_MS]
-        if not ends or (mtype is MarkerType.INTRO and min(ends) - start < MIN_SHARED_INTRO_MS):
+        if mtype is MarkerType.INTRO and min(ends) - start < MIN_SHARED_INTRO_MS:
             continue
         checked, other = (min(ends), start) if mtype is MarkerType.INTRO else (start, min(ends))
         marker = composed_marker(mtype, checked, other, {c.source for c in answers}, ctx)
-        if marker_is_sane(marker, ctx):
-            intro = mtype is MarkerType.INTRO
-            rule, note = (Rule.SHARED_PART, Note.SHARED_PART) if intro else (Rule.LATEST_START, Note.LATEST_START)
-            reason = f"{rule.phrase}: {names_of(marker)}"
-            return TypeDecision(
-                mtype, DecisionStatus.DECIDED, (marker,), None, reason, rule=rule, notes=frozenset({note})
-            )
+        intro = mtype is MarkerType.INTRO
+        rule, note = (Rule.SHARED_PART, Note.SHARED_PART) if intro else (Rule.LATEST_START, Note.LATEST_START)
+        reason = f"{rule.phrase}: {names_of(marker)}"
+        return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason, rule=rule, notes=frozenset({note}))
     return None
 
 
@@ -401,8 +396,6 @@ def credit_sections(decision: TypeDecision, sane: list[Candidate], ctx: Decision
 
     decided = decided_marker(decision)
     spans = _sections_with_decided(decided, sections, ends)
-    if len(spans) == 1 and (spans[0].start_ms, spans[0].end_ms) == (decided.start_ms, decided.end_ms):
-        return decision
     sane_spans = tuple(m for m in spans if marker_is_sane(m, ctx))
     if not sane_spans or spans_problem(MarkerType.CREDITS, sane_spans) is not None:
         return decision
@@ -454,7 +447,7 @@ def server_sections_after(decision: TypeDecision, sane: list[Candidate], ctx: De
     spans = list(decision.markers)
     for c in later:
         span = Marker(MarkerType.CREDITS, c.start_ms, resolve_end_ms(c, ctx.duration_ms), decided_by=(c.source.value,))
-        if marker_is_sane(span, ctx) and spans_problem(MarkerType.CREDITS, (*spans, span)) is None:
+        if spans_problem(MarkerType.CREDITS, (*spans, span)) is None:
             spans.append(span)
     added = len(spans) - len(decision.markers)
     if not added:
