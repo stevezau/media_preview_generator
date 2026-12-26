@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import threading
 from contextlib import contextmanager
-from unittest.mock import patch
 
 import pytest
 
@@ -24,7 +23,16 @@ from media_preview_generator.markers.publishers.base import (
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import ready_publisher
-from tests.markers.pipeline_helpers import CHAPTERS_BOTH, _ctx, _probe, _registry, _rows, _run, store_file
+from tests.markers.pipeline_helpers import (
+    CHAPTERS_BOTH,
+    _ctx,
+    _probe,
+    _registry,
+    _rows,
+    _run,
+    patched_publisher_for,
+    store_file,
+)
 
 INTRO = Marker(MarkerType.INTRO, 5_000, 35_000, (Source.USER.value,))
 BUSY = "Another Intro & Credits task is still publishing this item; "
@@ -62,7 +70,7 @@ def _publish_now(monkeypatch, store, registry, publishers, media):
     settings = load_global(validate_global({"sources": [{"id": "chapters", "enabled": True}]}, None)[0])
     monkeypatch.setattr(pipeline, "get_marker_store", lambda: store)
     monkeypatch.setattr(pipeline, "get_global_settings", lambda: settings)
-    with patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers[cfg.id]):
+    with patched_publisher_for(side_effect=lambda server, cfg, **kw: publishers[cfg.id]):
         return pipeline.publish_now(media, registry=registry, live_config=registry.get_config)
 
 

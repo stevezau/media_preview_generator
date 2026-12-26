@@ -9,7 +9,6 @@ from __future__ import annotations
 import dataclasses
 import os
 import threading
-from unittest.mock import patch
 
 import pytest
 
@@ -22,6 +21,7 @@ from media_preview_generator.markers.publishers.emby import CREDITS_BEFORE_END_N
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config
+from tests.markers.pipeline_helpers import patched_publisher_for
 
 T = MarkerType
 DUR = 1_320_000
@@ -67,7 +67,7 @@ def _settings(raw=None):
 def _publish(monkeypatch, store, media, registry, publishers, **kwargs):
     monkeypatch.setattr(pipeline, "get_marker_store", lambda: store)
     monkeypatch.setattr(pipeline, "get_global_settings", _settings)
-    with patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers[cfg.id]):
+    with patched_publisher_for(side_effect=lambda server, cfg, **kw: publishers[cfg.id]):
         return pipeline.publish_now(media, registry=registry, live_config=registry.get_config, **kwargs)
 
 

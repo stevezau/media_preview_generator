@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import os
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe, probe_media
-from media_preview_generator.markers import pipeline
+from media_preview_generator.markers import intro_passes, pipeline, pipeline_facts, pipeline_log, pipeline_publish
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import FileLimits
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
@@ -177,6 +177,23 @@ def _registry(media, *server_types):
     return FakeRegistry(configs)
 
 
+@contextmanager
+def patched_publisher_for(**kwargs):
+    """One double for every place the pipeline builds a publisher; ``kwargs`` are the mock's."""
+    factory = MagicMock(**kwargs)
+    with (
+        patch.object(pipeline_facts, "publisher_for", factory),
+        patch.object(pipeline_publish, "publisher_for", factory),
+    ):
+        yield factory
+
+
+def capture_write_line(monkeypatch, write) -> None:
+    """``write`` in place of the job log's writer, everywhere the pipeline writes a line."""
+    for module in (intro_passes, pipeline, pipeline_log):
+        monkeypatch.setattr(module, "write_line", write)
+
+
 def _item(path, hints=None):
     return ProcessableItem(
         canonical_path=path, server_id="plex-1", item_id_by_server=hints or {}, title=os.path.basename(path)
@@ -191,11 +208,7 @@ def _run(ctx, media, publishers, probe=None, stage="check", probe_effect=None, h
         # The season step reads frame rates with its own import: the same double, unless the test already put one there
         # (``audio.helpers.Audio`` answers for the season's other episodes).
         patch.object(season, "probe_media", probe_mock) if season.probe_media is probe_media else nullcontext(),
-        patch.object(
-            pipeline,
-            "publisher_for",
-            side_effect=lambda server, cfg, **kw: publishers.get(cfg.id) or unready_publisher(),
-        ),
+        patched_publisher_for(side_effect=lambda server, cfg, **kw: publishers.get(cfg.id) or unready_publisher()),
     ):
         fn = check_item if stage == "check" else process_item
         out = fn(_item(media, hints), ctx=ctx, **kwargs)

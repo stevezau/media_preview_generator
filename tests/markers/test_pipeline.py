@@ -96,7 +96,9 @@ from tests.markers.pipeline_helpers import (
     _rows,
     _run,
     _state,
+    capture_write_line,
     detector_answer,
+    patched_publisher_for,
     store_file,
 )
 from tests.markers.store_seeds import duration_remeasured, lock_marker, set_detector_run
@@ -164,7 +166,7 @@ class TestOwners:
 
         with (
             patch.object(pipeline, "probe_media", return_value=_probe()),
-            patch.object(pipeline, "publisher_for", side_effect=factory),
+            patched_publisher_for(side_effect=factory),
         ):
             out = check_item(_item(media), ctx=_ctx(store, reg))
         assert list(_rows(out)) == ["jellyfin-1"]
@@ -336,7 +338,7 @@ class TestExtras:
         outcomes = {}
         with (
             patch.object(pipeline, "probe_media", return_value=_probe(CHAPTERS_BOTH)) as probe,
-            patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: plex),
+            patched_publisher_for(side_effect=lambda server, cfg, **kw: plex),
         ):
             for path in (trailer, media, featurette):
                 outcomes[path] = check_item(_item(path), ctx=ctx).outcome_key
@@ -408,7 +410,7 @@ class TestIdentityAndProbe:
         item = dataclasses.replace(pipeline_helpers._item(media), original_title="PREZIDENTKA")
         with (
             patch.object(pipeline, "probe_media", return_value=MediaProbe(DUR, ())),
-            patch.object(pipeline, "publisher_for", return_value=ready_publisher()),
+            patched_publisher_for(return_value=ready_publisher()),
         ):
             check_item(item, ctx=_ctx(store, reg))
         assert store.get_file(media).original_title == "PREZIDENTKA"
@@ -3713,7 +3715,7 @@ class TestPublishFanOut:
         reg = _registry(media, ServerType.PLEX)
         with (
             patch.object(pipeline, "probe_media", return_value=_probe(CHAPTERS_BOTH)),
-            patch.object(pipeline, "publisher_for", return_value=ready_publisher()) as factory,
+            patched_publisher_for(return_value=ready_publisher()) as factory,
         ):
             check_item(_item(media), ctx=_ctx(store, reg))
         assert factory.call_args.args == (reg.get("plex-1"), reg.get_config("plex-1"))
@@ -3902,7 +3904,7 @@ class TestConsentBeforeEachWrite:
 
         with (
             patch.object(pipeline, "probe_media", return_value=_probe(CHAPTERS_BOTH)),
-            patch.object(pipeline, "publisher_for", side_effect=factory),
+            patched_publisher_for(side_effect=factory),
         ):
             check_item(_item(media), ctx=_ctx(store, reg, live_config=lambda _sid: live))
         provider = factory_kwargs[0]["settings_provider"]
@@ -5124,7 +5126,7 @@ class TestStages:
         ctx = _ctx(store, reg, clients=clients, force=True)
         with (
             patch.object(pipeline, "probe_media", return_value=_probe()) as probe,
-            patch.object(pipeline, "publisher_for", side_effect=[RuntimeError("bad config"), ready_publisher()]),
+            patched_publisher_for(side_effect=[RuntimeError("bad config"), ready_publisher()]),
         ):
             with pytest.raises(RuntimeError):
                 check_item(_item(media), ctx=ctx)
@@ -5363,7 +5365,7 @@ class TestConcurrentJobs:
         with (
             patch.object(pipeline, "_PATH_LOCKS", pipeline._KeyedLocks(lock_factory=SpyLock)),
             patch.object(pipeline, "probe_media", side_effect=probe),
-            patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: plex),
+            patched_publisher_for(side_effect=lambda server, cfg, **kw: plex),
         ):
             ctx_l = _ctx(store, reg, settings_raw=raw, clients=clients)
             out_l = check_item(_item(media), ctx=ctx_l)
@@ -5617,9 +5619,7 @@ class TestWorkerStageWaits:
         timeouts = []
         with (
             patch.object(pipeline, "probe_media", return_value=_probe(CHAPTERS_BOTH)),
-            patch.object(
-                pipeline,
-                "publisher_for",
+            patched_publisher_for(
                 side_effect=lambda server, cfg, **kw: timeouts.append(kw["db_timeout_s"]) or plex,
             ),
         ):
@@ -5637,9 +5637,7 @@ class TestWorkerStageWaits:
         timeouts = []
         with (
             patch.object(pipeline, "probe_media", return_value=_probe(CHAPTERS_BOTH)),
-            patch.object(
-                pipeline,
-                "publisher_for",
+            patched_publisher_for(
                 side_effect=lambda server, cfg, **kw: timeouts.append(kw["db_timeout_s"]) or ready_publisher(),
             ),
         ):
@@ -6367,7 +6365,7 @@ class TestCutShortFile:
 
     def test_a_marker_running_past_the_end_is_shortened_to_it(self, store, media, monkeypatch):
         lines: list[str] = []
-        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(f"{level} {text}"))
+        capture_write_line(monkeypatch, lambda text, level="INFO": lines.append(f"{level} {text}"))
 
         out, jf = self._check(store, media, "online", 1280.0)
 
@@ -6381,7 +6379,7 @@ class TestCutShortFile:
 
     def test_the_job_log_says_which_marker_was_skipped_once(self, store, media, monkeypatch):
         lines: list[str] = []
-        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(f"{level} {text}"))
+        capture_write_line(monkeypatch, lambda text, level="INFO": lines.append(f"{level} {text}"))
         self._check(store, media, "online", self.READABLE_S)
 
         skipped = [line for line in lines if "Credits marker skipped" in line]
@@ -6391,7 +6389,7 @@ class TestCutShortFile:
 
     def test_a_whole_file_logs_nothing_about_its_end(self, store, media, monkeypatch):
         lines: list[str] = []
-        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(text))
+        capture_write_line(monkeypatch, lambda text, level="INFO": lines.append(text))
         out, _ = self._check(store, media, "online", None)
 
         assert out.outcome_key == FileOutcome.PUBLISHED.value
@@ -6406,7 +6404,7 @@ class TestLogFitted:
     @staticmethod
     def _log(monkeypatch, fitted, logged=None):
         lines: list[tuple[str, str]] = []
-        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append((level, text)))
+        capture_write_line(monkeypatch, lambda text, level="INFO": lines.append((level, text)))
         rec = SimpleNamespace(canonical_path="/m/Show/S01E01.mkv")
         ctx = SimpleNamespace(_fitted_logged={} if logged is None else logged)
         pipeline._log_fitted(rec, fitted, TestLogFitted.END, ctx)
@@ -6449,7 +6447,7 @@ class TestLogFitted:
         dropped = Candidate(T.CREDITS, 1_200_000, None, Source.INTRODB)
         fitted = FittedCandidates([], [dropped], [])
         lines: list = []
-        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(text))
+        capture_write_line(monkeypatch, lambda text, level="INFO": lines.append(text))
         ctx = _ctx(store, _registry("/media/Show/S01E01.mkv", ServerType.JELLYFIN))
         rec = SimpleNamespace(canonical_path="/media/Show/S01E01.mkv")
         with ctx._running(rec.canonical_path):

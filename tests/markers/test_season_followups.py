@@ -22,7 +22,7 @@ from tests.helpers.waiting import wait_for
 from tests.markers.audio.helpers import SEASON_RAW, Audio
 from tests.markers.audio.season_helpers import _Chapters, _evidence, _intro_decision, _write, season_context
 from tests.markers.fakes import job_item, ready_publisher, server_entry
-from tests.markers.pipeline_helpers import _run
+from tests.markers.pipeline_helpers import _run, patched_publisher_for
 
 # Fixtures shared with the runner, trigger and detector tests.
 
@@ -432,7 +432,7 @@ class TestExplicitSeasonRefreshThroughTheRealEngine:
             with (
                 chapters,
                 patch.object(pipeline, "probe_media", side_effect=chapters.probe),
-                patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publisher),
+                patched_publisher_for(side_effect=lambda server, cfg, **kw: publisher),
             ):
                 for path in (e1, e2):
                     _write(path, 100)

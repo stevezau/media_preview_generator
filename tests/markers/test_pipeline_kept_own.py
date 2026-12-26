@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.markers import pipeline
+from media_preview_generator.markers import pipeline, pipeline_facts, pipeline_publish, pipeline_server_markers
 from media_preview_generator.markers.decide import DecisionStatus
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome, ServerStatus
@@ -42,6 +42,7 @@ from tests.markers.pipeline_helpers import (
     _registry,
     _run,
     detector_answer,
+    patched_publisher_for,
     store_file,
 )
 from tests.markers.store_seeds import lock_marker
@@ -490,7 +491,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         ctx = _ctx(store, reg, settings_raw=_settings(), clients=_clients(), detectors=_Detectors().specs)
         with (
             patch.object(pipeline, "probe_media", return_value=pipeline_helpers._probe()),
-            patch.object(pipeline, "publisher_for", side_effect=build),
+            patched_publisher_for(side_effect=build),
         ):
             pipeline.check_item(pipeline_helpers._item(movie), ctx=ctx)
 
@@ -582,7 +583,8 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         read = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
         stored_answer = [replace(c, start_ms=c.start_ms + shift_ms) for c in read]
         store.replace_evidence(rec.id, Source.SERVER_MARKERS, stored_answer, origin="plex-1", detail="", version=stored)
-        monkeypatch.setattr(pipeline, "READER_VERSION", READER_VERSION + 1)
+        for module in (pipeline_facts, pipeline_server_markers):
+            monkeypatch.setattr(module, "READER_VERSION", READER_VERSION + 1)
         plex.types_not_made_for_file.return_value = frozenset({T.INTRO})  # an answer can't be asked again: no effect
         reads = reg.get("plex-1").get_markers.call_count
 
@@ -604,7 +606,8 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         reg, detectors, plex, rec = _published_with_plexs_intro(store, media, stale=None)
         [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
         assert row.detail == pipeline.STALENESS_UNKNOWN_DETAIL
-        monkeypatch.setattr(pipeline, "READER_VERSION", READER_VERSION + 1)
+        for module in (pipeline_facts, pipeline_server_markers):
+            monkeypatch.setattr(module, "READER_VERSION", READER_VERSION + 1)
 
         _job(store, reg, media, detectors, {"plex-1": plex}, introdb=True)
 
@@ -621,7 +624,8 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         reg, detectors, plex, rec = _published_with_plexs_intro(store, media, stale=frozenset({T.INTRO}))
         before = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
         assert [c.stale for c in before] == [True]
-        monkeypatch.setattr(pipeline, "READER_VERSION", READER_VERSION + 1)
+        for module in (pipeline_facts, pipeline_server_markers):
+            monkeypatch.setattr(module, "READER_VERSION", READER_VERSION + 1)
 
         _job(store, reg, media, detectors, {"plex-1": plex}, introdb=True)
 
@@ -672,7 +676,8 @@ class TestPlexsMarkerMadeForAnEarlierFile:
             store, media, item_state, version=version
         )
         before = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
-        monkeypatch.setattr(pipeline, "READER_VERSION", READER_VERSION + 1)
+        for module in (pipeline_facts, pipeline_server_markers):
+            monkeypatch.setattr(module, "READER_VERSION", READER_VERSION + 1)
         reads = reg.get("plex-1").get_markers.call_count
 
         _job(store, reg, media, detectors, {"plex-1": plex}, introdb=True)
@@ -1011,7 +1016,8 @@ class TestReadAsBefore:
             def unreadable(ctx, cfg):
                 raise OSError("settings.json")
 
-            monkeypatch.setattr(pipeline, "_live_markers_settings", unreadable)
+            for module in (pipeline_facts, pipeline_publish, pipeline_server_markers):
+                monkeypatch.setattr(module, "live_markers_settings", unreadable)
         elif failure == "plex-markers-raise":
             reg.get("plex-1").get_markers.side_effect = RuntimeError("Plex restarting")
         elif failure == "plex-parts-unknown":  # can't tell whether the item has one version

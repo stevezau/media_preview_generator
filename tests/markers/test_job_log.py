@@ -87,6 +87,7 @@ from tests.markers.pipeline_helpers import (
     _registry,
     _run,
     detector_answer,
+    patched_publisher_for,
     store_file,
 )
 
@@ -947,7 +948,7 @@ class TestConcurrentWorkers:
         try:
             with (
                 patch.object(pipeline, "probe_media", return_value=_probe()),
-                patch.object(pipeline, "publisher_for", side_effect=_publisher_by_item(publishers, paths)),
+                patched_publisher_for(side_effect=_publisher_by_item(publishers, paths)),
             ):
                 threads = [
                     threading.Thread(target=worker, args=(path, f"CPU Worker {n}")) for n, path in enumerate(paths, 1)
@@ -1771,7 +1772,7 @@ class TestTitles:
     def _check(ctx, item, publisher=None):
         with (
             patch.object(pipeline, "probe_media", return_value=_probe((Chapter(1_295_324, None, "Credits"),))),
-            patch.object(pipeline, "publisher_for", return_value=publisher or ready_publisher()),
+            patched_publisher_for(return_value=publisher or ready_publisher()),
             patch.object(pipeline, "look_up_title", wraps=titles.look_up) as lookups,
         ):
             return pipeline.check_item(item, ctx=ctx), lookups

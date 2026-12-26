@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.ffprobe import Chapter
-from media_preview_generator.markers import decide, pipeline
+from media_preview_generator.markers import decide, intro_passes, pipeline
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import (
     AUDIO_OVER_CHAPTER_REASON,
@@ -41,6 +41,7 @@ from tests.markers.pipeline_helpers import (
     _run,
     detector_answer,
     intro_sources,
+    patched_publisher_for,
 )
 from tests.markers.store_seeds import lock_marker
 
@@ -631,7 +632,7 @@ class TestAnotherJobsRunOfTheFile:
 
         with (
             patch.object(pipeline, "probe_media", return_value=pipeline_helpers._probe()),
-            patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: ready_publisher()),
+            patched_publisher_for(side_effect=lambda server, cfg, **kw: ready_publisher()),
         ):
             yield SimpleNamespace(reg=reg, hold=hold, wait_for_it=wait_for_it, release=release, waiting_now=waiting_now)
             release.set()
@@ -979,8 +980,8 @@ class TestContradictionsAreSettledLast:
         answers = {Source.SERVER_MARKERS_IMPORTED: [copy]}
         if listed == "a-listing-and-its-copy":
             answers[Source.INTRODB] = [(200_000, 240_000)]
-        monkeypatch.setattr(pipeline, "listed_titles", lambda *_args, **_kwargs: None)
-        monkeypatch.setattr(pipeline, "known_titles", lambda *_args: None)
+        monkeypatch.setattr(intro_passes, "listed_titles", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(intro_passes, "known_titles", lambda *_args: None)
 
         intro, reason = self._intro(store, media, answers, named)
 
@@ -1012,8 +1013,8 @@ class TestContradictionsAreSettledLast:
         copy = Candidate(
             T.INTRO, 200_000, 240_000, Source.SERVER_MARKERS_IMPORTED, origin="jf-1", copied_from="introdb"
         )
-        monkeypatch.setattr(pipeline, "listed_titles", lambda *_args, **_kwargs: None)
-        monkeypatch.setattr(pipeline, "known_titles", lambda *_args: titles)
+        monkeypatch.setattr(intro_passes, "listed_titles", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(intro_passes, "known_titles", lambda *_args: titles)
         answers = {Source.INTRODB: [(200_000, 240_000)], Source.SERVER_MARKERS_IMPORTED: [copy]}
 
         intro, reason = self._intro(store, media, answers)
@@ -1024,7 +1025,7 @@ class TestContradictionsAreSettledLast:
     def test_titles_the_shows_other_episodes_tell_come_first(self, store, media, monkeypatch, told_by):
         titles = Candidate(T.INTRO, 120_000, 165_000, Source.SEASON_AUDIO, 1.0, "2/2")
         for tell in ("listed_titles", "known_titles"):
-            monkeypatch.setattr(pipeline, tell, lambda *_args, _found=titles if tell == told_by else None: _found)
+            monkeypatch.setattr(intro_passes, tell, lambda *_args, _found=titles if tell == told_by else None: _found)
         intro, reason = self._intro(store, media, self.CHAPTER)
         assert intro == [(120_000, 165_000)] and not decide.rests_on_a_disagreement(reason)
 
@@ -1041,7 +1042,7 @@ class TestContradictionsAreSettledLast:
         scene."""
         prologue = Candidate(T.INTRO, 0, 18_600, Source.SEASON_AUDIO, 1.0, "2/2", shows_name=True)
         for tell in ("listed_titles", "known_titles"):
-            monkeypatch.setattr(pipeline, tell, lambda *_args, _found=prologue if tell == told_by else None: _found)
+            monkeypatch.setattr(intro_passes, tell, lambda *_args, _found=prologue if tell == told_by else None: _found)
         answers = {Source.SKIPDB: [(0, 18_600)], Source.SERVER_MARKERS: [server]}
         titles = Candidate(T.INTRO, 320_000, 361_000, Source.SEASON_AUDIO, 0.9, "17/19")
         intro, reason = self._intro(store, media, answers, titles)
@@ -1056,8 +1057,8 @@ class TestContradictionsAreSettledLast:
         self, store, media, monkeypatch, heard, stale
     ):
         titles = Candidate(T.INTRO, 320_000, 361_000, Source.SEASON_AUDIO, 1.0, "2/2", shows_name=True)
-        monkeypatch.setattr(pipeline, "known_titles", lambda *_args: titles)
-        monkeypatch.setattr(pipeline, "listed_titles", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(intro_passes, "known_titles", lambda *_args: titles)
+        monkeypatch.setattr(intro_passes, "listed_titles", lambda *_args, **_kwargs: None)
         marker = Candidate(T.INTRO, *heard, Source.SERVER_MARKERS, stale=stale)
         answers = {Source.SKIPDB: [(320_000, 361_000)], Source.SERVER_MARKERS: [marker]}
         intro, reason = self._intro(
@@ -1072,7 +1073,7 @@ class TestContradictionsAreSettledLast:
         titles = Candidate(T.INTRO, 120_000, 165_000, Source.SEASON_AUDIO, 1.0, "2/2")
         for tell in ("listed_titles", "known_titles"):
             monkeypatch.setattr(
-                pipeline, tell, lambda *_args, _found=titles if tell == told_by else None, **_kw: _found
+                intro_passes, tell, lambda *_args, _found=titles if tell == told_by else None, **_kw: _found
             )
         ctx, rec = self._answered(store, media, self.CHAPTER)
         store.replace_evidence(rec.id, Source.SEASON_AUDIO, [])  # no version: not answered for this file yet
@@ -1083,7 +1084,7 @@ class TestContradictionsAreSettledLast:
     def test_a_listed_opening_the_season_plays_does_not_settle_one(self, store, media, monkeypatch):
         """Alien: Earth S01E03: the listing holds the channel's logos and the start of the titles in the chapter."""
         opening = Candidate(T.INTRO, 0, 20_310, Source.SEASON_AUDIO, 1.0, "3/3", shows_name=True)
-        monkeypatch.setattr(pipeline, "listed_opening_heard", lambda *_args: opening)
+        monkeypatch.setattr(intro_passes, "listed_opening_heard", lambda *_args: opening)
         answers = {
             Source.CHAPTERS: [(16_000, 54_000)],
             Source.INTRODB: [(0, 21_000)],

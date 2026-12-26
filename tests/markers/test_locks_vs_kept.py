@@ -31,7 +31,7 @@ from tests.markers import pipeline_helpers
 from tests.markers.emby_fake import EMBY_INTRO, FakeEmby
 from tests.markers.emby_fake import _publisher as _emby_publisher
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config
-from tests.markers.pipeline_helpers import _ctx, store_file
+from tests.markers.pipeline_helpers import _ctx, patched_publisher_for, store_file
 from tests.markers.plex_db_fixture import (
     CREDITS_FINAL_ROW_EXTRA,
     CREDITS_ROW_EXTRA,
@@ -472,7 +472,7 @@ def _settings():
 def _publish_now(monkeypatch, store, media, registry, publishers):
     monkeypatch.setattr(pipeline, "get_marker_store", lambda: store)
     monkeypatch.setattr(pipeline, "get_global_settings", _settings)
-    with patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers[cfg.id]):
+    with patched_publisher_for(side_effect=lambda server, cfg, **kw: publishers[cfg.id]):
         return pipeline.publish_now(media, registry=registry, live_config=registry.get_config)
 
 
@@ -523,7 +523,7 @@ class TestTheDecisionPath:
             ctx = _ctx(store, reg, settings_raw={"sources": [{"id": "chapters", "enabled": True}]})
             with (
                 patch.object(pipeline, "probe_media", return_value=chapters),
-                patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: pub),
+                patched_publisher_for(side_effect=lambda server, cfg, **kw: pub),
             ):
                 return check_item(ProcessableItem(canonical_path=media, server_id=sid), ctx=ctx).publisher_rows
 
@@ -671,7 +671,7 @@ class TestPublishNowBoundsPlexsDatabaseWait:
 
         monkeypatch.setattr(pipeline, "get_marker_store", lambda: store)
         monkeypatch.setattr(pipeline, "get_global_settings", _settings)
-        with patch.object(pipeline, "publisher_for", side_effect=factory):
+        with patched_publisher_for(side_effect=factory):
             pipeline.publish_now(media, registry=reg, live_config=reg.get_config)
 
         assert built["db_timeout_s"] == pipeline.PUBLISH_NOW_DB_WAIT_S

@@ -64,7 +64,7 @@ from tests.markers.audio.season_helpers import (
 )
 from tests.markers.audio.store_helpers import on_disk_identity, record, set_fingerprint, store_fingerprint
 from tests.markers.fakes import FakeRegistry, ready_publisher
-from tests.markers.pipeline_helpers import _clients, _ctx, _item, _registry, _run
+from tests.markers.pipeline_helpers import _clients, _ctx, _item, _registry, _run, patched_publisher_for
 from tests.markers.store_seeds import count_rows, lock_marker, set_detector_run
 from tests.nodes.executor_fakes import NODE_ID, NODE_NAME, identity_registry
 
@@ -2542,7 +2542,7 @@ class TestConcurrentChanges:
         with (
             patch.object(pipeline, "probe_media", side_effect=probe),
             patch.object(season, "probe_media", side_effect=probe),
-            patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: pubs.get(cfg.id)),
+            patched_publisher_for(side_effect=lambda server, cfg, **kw: pubs.get(cfg.id)),
             patch.object(season, "disk_identity", side_effect=identity),
         ):
             a = threading.Thread(name="A", target=lambda: results.update(a=pipeline.check_item(_item(e1), ctx=ctx)))
