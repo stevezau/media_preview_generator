@@ -9,7 +9,9 @@ import pytest
 # Every variable a node reads at start: a test node sets its own, so none of this host's may reach it.
 NODE_ENV_VARS = (
     "AGENT_TOKEN",
+    "APP_URL",
     "CONFIG_DIR",
+    "NODE_CODE",
     "NODE_HOST",
     "NODE_IMAGE_ROLES",
     "NODE_KEY",
