@@ -1877,7 +1877,7 @@ function _renderJobFileIssues(outcome) {
 // Intro & Credits "Decided by" counts (progress.marker_sources, markers/source_counts.py): one line per marker type,
 // its source groups biggest first. A group names up to two sources ("TheIntroDB + IntroDB + 1 more"); past five
 // groups the rest add up under "other", listed in its tooltip.
-// Every marker source (markers.models.Source, and carry_over.CARRIED_OVER), for the job results and the Inspector:
+// Every marker source (marker_types.Source, and carry_over.CARRIED_OVER), for the job results and the Inspector:
 // its card name, its name inside a sentence (``article``: a sentence puts "the" before that) and what it is.
 const MARKER_SOURCE_INFO = {
     season_audio: { name: 'Season audio', inline: 'season audio', article: true,

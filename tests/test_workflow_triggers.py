@@ -99,8 +99,7 @@ class TestGlobMatching:
 class TestNodeWorkflows:
     @pytest.mark.parametrize("name", ["macos-node.yml", "windows-node.yml", "macos-worker-node.yml"])
     def test_a_change_to_any_test_file_it_runs_starts_it(self, name: str) -> None:
-        # Before, tests/markers/test_plex_remote.py ran on macOS and Windows but a pull request changing only that
-        # file started neither, so a timing bug in it showed up only on the next node change.
+        # A test file that runs on macOS and Windows but starts neither shows its own bug only on the next node change.
         workflow = _load(name)
         files = _test_files_run(workflow)
         assert files, f"{name} runs no test files this test can find"
