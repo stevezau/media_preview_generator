@@ -212,7 +212,6 @@ from .publishers.base import (
     PublishError,
     PublishResult,
     Shown,
-    StaleAnswer,
     cancellable_waits,
     same_times,
     wait_cancelled,
@@ -286,8 +285,8 @@ _ITEM_WIDE_MARKERS = frozenset({ServerType.PLEX, ServerType.EMBY})
 # Servers where a plugin can import a crowd skip database into the server's own markers; Plex detects its own.
 _IMPORTER_PLUGIN_SERVERS = frozenset({ServerType.JELLYFIN, ServerType.EMBY})
 PLUGINS_UNKNOWN_DETAIL = "Couldn't read this server's plugins, so its markers aren't used"
-# A Plex answer stored while Plex couldn't tell which of its markers were made for an earlier file (a node older
-# than that answer, a busy database): counted as before, and asked again like an unusable answer until Plex can tell.
+# A Plex answer stored while Plex couldn't tell which of its markers were made for an earlier file (a busy database):
+# counted as before, and asked again like an unusable answer until Plex can tell.
 STALENESS_UNKNOWN_DETAIL = "Plex couldn't tell yet whether these markers were made for this file; asked again"
 UNUSABLE_SERVER_MARKERS_DETAIL = (
     "Couldn't read this server's markers, they may describe another cut, or its library hides a type in Plex"
@@ -553,10 +552,6 @@ class PipelineContext:
     _capabilities: dict[str, tuple[float, CapabilityReport]] = field(default_factory=dict, repr=False)
     _capability_locks: dict[str, threading.Lock] = field(default_factory=dict, repr=False)
     _capability_guard: threading.Lock = field(default_factory=threading.Lock, repr=False)
-    # Server ids whose Plex can never tell on this job which of its markers were made for an earlier file (a node
-    # older than that answer, ``StaleAnswer.NEVER_KNOWN``): not asked again for the job's other files.
-    # A set's add and membership test are atomic under the GIL, so the check threads share it without a lock.
-    _stale_unanswerable: set[str] = field(default_factory=set, repr=False)
     # Per file of a forced run: the sources it already refreshed, so the worker stage doesn't ask those sources twice
     # and still refreshes the sources after the detector that handed the item to a worker. Dropped once the file has
     # its outcome, so a library-wide forced job doesn't keep an entry for every file it ran.
@@ -2762,9 +2757,8 @@ def _drop_older_reader_answer(
     Such an answer can't be read again to be checked, so, as when the reader can't read the server
     (``_read_server_markers``), it goes: kept, a stale Plex marker would still confirm online times timed on another
     release. A checked answer stays as it was stored, whatever ``READER_VERSION`` is now: counted, flagged as made for
-    an earlier file (``Candidate.stale``), or counted while Plex couldn't tell (``STALENESS_UNKNOWN_DETAIL``; dropping
-    that one would take Plex's own marker away wherever Plex can never tell, e.g. a node older than the answer). It
-    is recorded as today's reader's, so it isn't due, and its item looked up, on every run after a version bump.
+    an earlier file (``Candidate.stale``), or counted while Plex couldn't tell (``STALENESS_UNKNOWN_DETAIL``). It is
+    recorded as today's reader's, so it isn't due, and its item looked up, on every run after a version bump.
 
     Args:
         ctx: The job's context.
@@ -2850,15 +2844,11 @@ def _plex_types_not_made_for_file(
     Returns:
         Those types. Empty when this job may not use the server's database at all (Intro & Credits off, or the
         database write not confirmed): nothing will ever tell, so every marker counts as before. None when Plex
-        couldn't tell this time (a node older than the answer, a busy or unreachable database): counted as before,
-        and asked again on the next run -- a node too old to tell isn't asked again for this job's other files
-        (``ctx._stale_unanswerable``).
+        couldn't tell this time (a busy or unreachable database): counted as before, and asked again on the next run.
     """
     cfg = owner.config
 
     def read() -> frozenset[MarkerType] | None:
-        if cfg.id in ctx._stale_unanswerable:
-            return None
         try:
             # Built to wait briefly: its capability check waits for the database locks too, and a busy database means
             # "can't tell" (asked again next run), never a writer's wait for every file.
@@ -2877,11 +2867,7 @@ def _plex_types_not_made_for_file(
                     return frozenset()
                 if not report.ready:
                     return None
-                stale = publisher.types_not_made_for_file(item_id)
-            if stale is StaleAnswer.NEVER_KNOWN:
-                ctx._stale_unanswerable.add(cfg.id)
-                return None
-            return stale
+                return publisher.types_not_made_for_file(item_id)
         except Exception as exc:
             log_swallowed("DEBUG", "Couldn't ask {} which markers are stale: {!r}", cfg.name, exc, exc=exc)
             return None

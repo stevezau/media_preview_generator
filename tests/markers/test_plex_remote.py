@@ -252,7 +252,7 @@ class TestCodec:
 
     @pytest.mark.parametrize("stale", [frozenset(), frozenset({T.INTRO}), frozenset({T.INTRO, T.CREDITS})])
     def test_an_item_reads_stale_types_and_file_times(self, stale):
-        item = ItemRead(True, [PART._replace(updated_at=1_790_207_382)], stale)
+        item = ItemRead(True, [PART._replace(updated_at=1_790_207_382)], stale, ())
         body = plex_remote.item_read_to_json(item)
         assert body["stale_types"] == sorted(t.value for t in stale)
         assert body["parts"][0]["updated_at"] == 1_790_207_382
@@ -269,16 +269,13 @@ class TestCodec:
         body = plex_remote.write_result_to_json(result)
         assert body["replaced_stale"] == ["intro"]
         assert plex_remote.write_result_from_json(body) == result
-        body.pop("replaced_stale")  # an agent older than this field
-        assert plex_remote.write_result_from_json(body).replaced_stale == frozenset()
 
-    def test_an_older_agents_item_read_says_nothing_about_staleness(self):
-        # An agent from before this field: unknown, so the pipeline and Keep Plex's behave as before.
-        body = plex_remote.item_read_to_json(ItemRead(True, [PART], frozenset({T.INTRO})))
-        body.pop("stale_types")
-        for part in body["parts"]:
-            part.pop("updated_at")
-        assert plex_remote.item_read_from_json(body) == ItemRead(True, [PART], None)
+    @pytest.mark.parametrize("missing", ["parts", "stale_types", "siblings"])
+    def test_an_answer_that_leaves_something_out_isnt_an_item(self, missing):
+        body = plex_remote.item_read_to_json(ItemRead(True, [PART], frozenset({T.INTRO}), ()))
+        body.pop(missing)
+        with pytest.raises(ValueError):
+            plex_remote.item_read_from_json(body)
 
     @pytest.mark.parametrize("files", [None, (), ("/a.mkv", "/b.mkv")], ids=["not-recorded", "empty", "two"])
     def test_a_read_back_ask_round_trips(self, files):
@@ -304,24 +301,17 @@ class TestCodec:
         )  # fmt: skip
         body = plex_remote.write_result_to_json(result)
         assert plex_remote.write_result_from_json(body) == result
-        body.pop("siblings")  # an agent older than this field writes no other item
-        assert plex_remote.write_result_from_json(body).siblings == ()
 
     def test_an_item_read_names_the_items_sharing_its_file(self):
         item = ItemRead(True, [PART], frozenset(), (8, 9))
         body = plex_remote.item_read_to_json(item)
         assert body["siblings"] == [8, 9]
         assert plex_remote.item_read_from_json(body) == item
-        body.pop("siblings")  # an agent older than this field: unknown
-        assert plex_remote.item_read_from_json(body).siblings is None
 
     def test_a_read_back_answer_names_the_items_sharing_its_file(self):
         batch = ShownBatch([ShownAnswer(Shown.OURS, ("/a.mkv",), (8,)), ShownAnswer(None, ())], False)
         body = plex_remote.shown_batch_to_json(batch)
         assert plex_remote.shown_batch_from_json(body) == batch
-        for answer in body["answers"]:
-            answer.pop("siblings")  # an agent older than this field
-        assert [a.siblings for a in plex_remote.shown_batch_from_json(body).answers] == [(), ()]
 
     @pytest.mark.parametrize("siblings", ["8", [{"rating_key": "x", "prior": []}], [{"prior": []}]])
     def test_sibling_records_that_arent_records_are_refused(self, siblings):
@@ -1265,7 +1255,7 @@ class FakeDatabase(PlexDatabase):
     """Records what the publisher asks the database half to do."""
 
     def __init__(self, *, parts=(PART,), exists=True) -> None:
-        self.item = ItemRead(exists, list(parts))
+        self.item = ItemRead(exists, list(parts), frozenset(), ())
         self.writes: list[WriteRequest] = []
         self.asks: list[ShownAsk] = []
         self.timeouts: list[float] = []

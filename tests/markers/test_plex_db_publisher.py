@@ -28,7 +28,6 @@ from media_preview_generator.markers.publishers.base import (
     ItemNotFoundError,
     PublishError,
     Shown,
-    StaleAnswer,
     cancellable_waits,
     stopped_unreadable,
 )
@@ -1772,26 +1771,14 @@ class TestNotMadeForThisFile:
         assert pub.types_not_made_for_file("7") == frozenset({T.INTRO})
         assert pub.types_not_made_for_file("not-a-rating-key") is None
 
-    @pytest.mark.parametrize(
-        ("stale", "answer"),
-        [(frozenset({T.INTRO}), frozenset({T.INTRO})), (None, StaleAnswer.NEVER_KNOWN)],
-        ids=["read-answers", "agent-older-than-the-answer"],
-    )
-    def test_the_publisher_says_when_its_setup_can_never_tell(self, tmp_path, monkeypatch, stale, answer):
-        # An agent older than ``stale_types`` reads the item without it: the pipeline stops asking it for the job.
-        folder, _db = self._item(tmp_path, self.BONES_INTRO)
-        pub = _publisher(tmp_path, folder, redetect="keep_plex")
-        monkeypatch.setattr(pub._db, "read_item", lambda key, *, deadline: plan_mod.ItemRead(True, [], stale))
-        assert pub.types_not_made_for_file("7") == answer
-
-    def test_a_busy_database_isnt_a_setup_that_can_never_tell(self, tmp_path, monkeypatch):
+    def test_a_busy_database_cant_tell(self, tmp_path, monkeypatch):
         monkeypatch.setattr(plex_db, "STALE_READ_WAIT_S", 0.3)
         folder, db = self._item(tmp_path, self.BONES_INTRO)
         pub = _publisher(tmp_path, folder, redetect="keep_plex")
         lock = locks.db_lock(str(db))
         lock.acquire()
         try:
-            assert pub.types_not_made_for_file("7") is None  # not StaleAnswer.NEVER_KNOWN
+            assert pub.types_not_made_for_file("7") is None
         finally:
             lock.release()
 

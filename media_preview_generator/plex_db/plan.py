@@ -279,11 +279,8 @@ class ItemRead(NamedTuple):
 
     exists: bool  # the database knows this rating key at all
     parts: list[Part]  # its live files (deleted parts and items in Plex's trash left out)
-    # Types whose rows were made for an earlier file at this path (``types_not_made_for_file``); None when not read
-    # (a node older than this field).
-    stale_types: frozenset[MarkerType] | None = None
-    # The other items holding exactly its files (``LocalPlexDb._sibling_items``); None from a node older than this.
-    siblings: tuple[int, ...] | None = None
+    stale_types: frozenset[MarkerType]  # made for an earlier file at this path (``types_not_made_for_file``)
+    siblings: tuple[int, ...]  # the other items holding exactly its files (``LocalPlexDb._sibling_items``)
 
 
 class SiblingState(NamedTuple):
@@ -354,8 +351,8 @@ class WriteResult(NamedTuple):
     ours: list[Marker]
     kept_types: frozenset[MarkerType]
     replaced_own: frozenset[MarkerType]
-    replaced_stale: frozenset[MarkerType] = frozenset()  # a node older than this field says nothing
-    siblings: tuple[SiblingResult, ...] = ()  # every item sharing its files that was planned; none from an older node
+    replaced_stale: frozenset[MarkerType] = frozenset()
+    siblings: tuple[SiblingResult, ...] = ()  # every item sharing its files that was planned
 
 
 class ShownAsk(NamedTuple):
@@ -372,7 +369,7 @@ class ShownAnswer(NamedTuple):
 
     shown: Shown | None
     version_files: tuple[str, ...]
-    siblings: tuple[int, ...] = ()  # the items holding exactly its files (none from a node older than this field)
+    siblings: tuple[int, ...] = ()  # the items holding exactly its files
 
 
 class ShownBatch(NamedTuple):

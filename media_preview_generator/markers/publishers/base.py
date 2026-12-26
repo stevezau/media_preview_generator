@@ -242,16 +242,6 @@ class PublishResult:
     siblings: Mapping[str, tuple[list[Marker], frozenset[MarkerType]]] = field(default_factory=dict)
 
 
-class StaleAnswer(Enum):
-    """``MarkerPublisher.types_not_made_for_file``'s answer for a setup that can never tell (a Plex database node older
-    than the answer: its item read works but carries no ``stale_types``), unlike a passing problem such as a busy
-    database. The node reports only its version and protocols, and its version didn't change with that field, so only a
-    read can tell; the pipeline stops asking such a server for the rest of the job.
-    """
-
-    NEVER_KNOWN = "never_known"
-
-
 class PublishError(Exception):
     """A publisher call failed; ``state`` says which capability problem caused it (if any).
 
@@ -448,7 +438,7 @@ class MarkerPublisher(ABC):
             failed_in_a_row = failed_in_a_row + 1 if out[item_id] is None else 0
         return out
 
-    def types_not_made_for_file(self, item_id: str) -> frozenset[MarkerType] | StaleAnswer | None:
+    def types_not_made_for_file(self, item_id: str) -> frozenset[MarkerType] | None:
         """The types whose own markers the server shows for this item were made for an earlier file at its path.
 
         Plex keeps an item's markers when its file is replaced, so they can describe the old file. Only Plex's
@@ -458,8 +448,7 @@ class MarkerPublisher(ABC):
             item_id: Server item id.
 
         Returns:
-            Those types (empty when none are); None when this server can't tell; ``StaleAnswer.NEVER_KNOWN`` when it
-            never will.
+            Those types (empty when none are); None when this server can't tell.
         """
         return None
 

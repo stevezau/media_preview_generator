@@ -460,18 +460,17 @@ def write_result_from_json(raw: Any) -> WriteResult:
         return WriteResult(
             bool(raw["changed"]),
             _markers_from_json(raw["ours"]),
-            _types_from_json(raw.get("kept_types")),
-            _types_from_json(raw.get("replaced_own")),
-            _types_from_json(raw.get("replaced_stale")),
-            # A node older than this field writes no other item: nothing to record for them.
+            _types_from_json(raw["kept_types"]),
+            _types_from_json(raw["replaced_own"]),
+            _types_from_json(raw["replaced_stale"]),
             tuple(
                 SiblingResult(
                     _as_int(s["rating_key"]),
                     bool(s["changed"]),
                     _markers_from_json(s["ours"]),
-                    _types_from_json(s.get("kept_types")),
+                    _types_from_json(s["kept_types"]),
                 )
-                for s in raw.get("siblings") or []
+                for s in raw["siblings"]
             ),
         )
     except (KeyError, TypeError, ValueError) as exc:
@@ -479,14 +478,12 @@ def write_result_from_json(raw: Any) -> WriteResult:
 
 
 def item_read_to_json(item: ItemRead) -> dict:
-    """Serialise one item's parts, and which types' markers were made for an earlier file (None: not read)."""
-    stale = None if item.stale_types is None else _types_to_json(item.stale_types)
-    siblings = None if item.siblings is None else list(item.siblings)
+    """Serialise one item's parts, the types made for an earlier file, and the items sharing its files."""
     return {
         "exists": item.exists,
         "parts": [part_to_json(p) for p in item.parts],
-        "stale_types": stale,
-        "siblings": siblings,
+        "stale_types": _types_to_json(item.stale_types),
+        "siblings": list(item.siblings),
     }
 
 
@@ -496,12 +493,14 @@ def item_read_from_json(raw: Any) -> ItemRead:
     Raises:
         ValueError: The answer isn't an item.
     """
-    if not isinstance(raw, dict) or not isinstance(raw.get("parts"), list):
+    if not isinstance(raw, dict) or not all(isinstance(raw.get(k), list) for k in ("parts", "stale_types", "siblings")):
         raise ValueError("not an item")
-    # A node older than this field doesn't say: unknown, so the pipeline and "Keep Plex's" behave as before it.
-    stale = None if raw.get("stale_types") is None else _types_from_json(raw["stale_types"])
-    siblings = None if raw.get("siblings") is None else _keys_from_json(raw["siblings"])
-    return ItemRead(bool(raw.get("exists")), [part_from_json(p) for p in raw["parts"]], stale, siblings)
+    return ItemRead(
+        bool(raw.get("exists")),
+        [part_from_json(p) for p in raw["parts"]],
+        _types_from_json(raw["stale_types"]),
+        _keys_from_json(raw["siblings"]),
+    )
 
 
 def shown_ask_to_json(ask: ShownAsk) -> dict:
@@ -566,7 +565,7 @@ def shown_batch_from_json(raw: Any) -> ShownBatch:
             ShownAnswer(
                 None if shown is None else Shown(str(shown)),
                 tuple(str(f) for f in item.get("version_files") or ()),
-                _keys_from_json(item.get("siblings") or []),
+                _keys_from_json(item.get("siblings")),
             )
         )
     return ShownBatch(answers, bool(raw.get("unreadable")))
@@ -1520,8 +1519,7 @@ class RemotePlexDb(PlexDatabase):
             deadline: When to stop waiting.
 
         Returns:
-            Whether the database knows the item, its live parts, and ``stale_types`` (None from a node older than
-            that field).
+            Whether the database knows the item, its live parts, ``stale_types`` and the items sharing its files.
 
         Raises:
             PublishError: The node refused, or couldn't be used.

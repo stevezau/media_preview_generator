@@ -25,7 +25,6 @@ from media_preview_generator.markers.publishers.base import (
     Capability,
     CapabilityReport,
     Shown,
-    StaleAnswer,
     wait_cancelled,
 )
 from media_preview_generator.markers.publishers.plex_db import STALE_READ_WAIT_S
@@ -559,25 +558,6 @@ class TestPlexsMarkerMadeForAnEarlierFile:
 
         assert brief == [None]
         plex.types_not_made_for_file.assert_not_called()
-
-    @pytest.mark.parametrize(
-        ("answer", "asked"), [(StaleAnswer.NEVER_KNOWN, 1), (None, 2)], ids=["old-agent", "busy-database"]
-    )
-    def test_an_agent_too_old_to_tell_is_asked_once_per_job(self, store, movie, tmp_path, answer, asked):
-        # An agent older than the answer (the item read works, without ``stale_types``) will never tell on this job, so
-        # the job's other files don't ask it again; a busy database may answer for the next file.
-        other = tmp_path / "media" / "movies" / "Ronin (1998) {tmdb-8195}" / "Ronin (1998).mkv"
-        other.parent.mkdir(parents=True)
-        other.write_bytes(b"x" * 100)
-        reg = _plex(movie)
-        plex = ready_publisher()
-        plex.types_not_made_for_file.return_value = answer
-        ctx = _ctx(store, reg, settings_raw=_settings(), clients=_clients(), detectors=_Detectors().specs)
-
-        _run(ctx, movie, {"plex-1": plex})
-        _run(ctx, str(other), {"plex-1": plex})
-
-        assert plex.types_not_made_for_file.call_count == asked
 
     # Every row: an answer stored for a file whose Plex shows our markers now. An older read after our publish can't
     # exist (no reader, since the first, reads a server showing ours), so "before our first publish" is every row, and

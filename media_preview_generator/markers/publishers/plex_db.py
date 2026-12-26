@@ -49,7 +49,6 @@ from .base import (
     PublishResult,
     ReadBackItem,
     Shown,
-    StaleAnswer,
     agreed_across_versions,
 )
 
@@ -418,7 +417,7 @@ class PlexMarkerPublisher(MarkerPublisher):
                 kept_types=kept_before,
                 keep_plex=keep_plex,
                 limits=limits,
-                siblings=self._sibling_states(item.siblings or ()),
+                siblings=self._sibling_states(item.siblings),
             ),
             deadline=deadline,
         )
@@ -529,7 +528,7 @@ class PlexMarkerPublisher(MarkerPublisher):
                 states.append(SiblingState(key, self.project(record.markers), frozenset(record.kept_types)))
         return tuple(states)
 
-    def types_not_made_for_file(self, item_id: str) -> frozenset[MarkerType] | StaleAnswer | None:
+    def types_not_made_for_file(self, item_id: str) -> frozenset[MarkerType] | None:
         """The types whose markers on this item were made for an earlier file at its path.
 
         See ``types_not_made_for_file`` for the rule.
@@ -543,14 +542,10 @@ class PlexMarkerPublisher(MarkerPublisher):
             item_id: Plex rating key.
 
         Returns:
-            Those types; None when the database can't be read here; ``StaleAnswer.NEVER_KNOWN`` from a node older than
-            this answer.
+            Those types; None when the database can't be read here.
         """
         item = self._glance(item_id, "which of its markers are stale")
-        if item is None:
-            return None
-        # Only a node older than the answer reads the item without it.
-        return StaleAnswer.NEVER_KNOWN if item.stale_types is None else item.stale_types
+        return item.stale_types if item is not None else None
 
     def items_sharing_files(self, item_id: str) -> tuple[str, ...]:
         """The other items holding exactly this item's files (``LocalPlexDb._sibling_items``): one write covers them.
@@ -559,11 +554,10 @@ class PlexMarkerPublisher(MarkerPublisher):
             item_id: Plex rating key.
 
         Returns:
-            Their rating keys; empty when the database can't be read now or a node older than this answer can't tell
-            (the write itself then reports what is wrong).
+            Their rating keys; empty when the database can't be read now (the write itself then reports what is wrong).
         """
         item = self._glance(item_id, "which other items hold its files")
-        return tuple(str(key) for key in (item.siblings or ())) if item is not None else ()
+        return tuple(str(key) for key in item.siblings) if item is not None else ()
 
     def _glance(self, item_id: str, asking: str) -> ItemRead | None:
         """One item for a question asked ahead of the work: the same lock proof and read-only connection as a write,
