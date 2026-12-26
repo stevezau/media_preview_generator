@@ -15,8 +15,12 @@ wait_for_plex() {
 }
 
 start_plex() {
-    # As a user starts it: the app, in the background and hidden.
-    open -g -j "$PMS_APP"
+    # As a user starts it: the app, in the background and hidden. macOS refuses (error -600) for a moment after the last
+    # Plex quit.
+    for _ in $(seq 1 15); do
+        open -g -j "$PMS_APP" && break
+        sleep 2
+    done
     wait_for_plex
 }
 
