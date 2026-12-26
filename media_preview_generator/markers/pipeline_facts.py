@@ -7,7 +7,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 from loguru import logger
 
@@ -25,19 +25,14 @@ from .credits.detector import readable_end_from_reason
 from .decide import DecisionStatus, FileLimits, TypeDecision, file_clock_may_matter
 from .importers import imported_detail, importer_plugin
 from .models import SERVER_SOURCES, STALE_SERVER_MARKERS_DETAIL, Candidate, Marker, MarkerType, Source
-from .outcomes import FileOutcome
+from .outcomes import FileOutcome, ServerStatus
 from .ownership import marker_matches, owning_servers
 from .pipeline_context import LocalDetectorSpec, PipelineContext
-from .publishers.base import Capability, CapabilityReport, MarkerPublisher, cancellable_waits, wait_cancelled
-from .publishers.factory import publisher_for
-from .publishers.plex_db import STALE_READ_WAIT_S
+from .publishers.base import Capability, CapabilityReport, MarkerPublisher, wait_cancelled
 from .publishers.plex_remote import agent_older_than
 from .settings import GlobalMarkersSettings, ServerMarkersSettings, load_server
 from .sources.server_markers import PLEX_CHECKED_SINCE, READER_VERSION
 from .store import EvidenceRow, FileRecord, MarkerStore
-
-if TYPE_CHECKING:
-    from .pipeline_item import ItemServers
 
 # Servers detect their own markers on a schedule (Plex overnight), so "none there" is asked again a day later.
 EMPTY_SERVER_MARKERS_RETRY = timedelta(days=1)
@@ -359,18 +354,6 @@ def drop_older_reader_answer(
     return True
 
 
-def staleness_known_now(ctx: PipelineContext, rec: FileRecord, servers: ItemServers, owner: Owning) -> bool:
-    """Whether Plex, which couldn't tell last time whether its stored markers were made for this file, can tell now.
-
-    Then the answer is read again and stored flagged even on a run that needs no more evidence, so decide stops
-    counting markers Plex now says were made for an earlier file.
-    """
-    if not any(r.detail == STALENESS_UNKNOWN_DETAIL for r in server_rows(ctx, rec, owner.config.id)):
-        return False
-    item_id = servers.item_id(owner)
-    return bool(item_id) and plex_types_not_made_for_file(ctx, servers, owner, cast(str, item_id)) is not None
-
-
 def server_rows(ctx: PipelineContext, rec: FileRecord, server_id: str) -> list[EvidenceRow]:
     return [r for r in ctx.store.evidence_rows(rec.id) if r.source in SERVER_SOURCES and r.origin == server_id]
 
@@ -400,49 +383,6 @@ def server_markers_due(ctx: PipelineContext, rec: FileRecord, server_id: str, *,
         # Check servers keeps to its backoff for an empty answer it already read again.
         return ctx.store.server_recheck_due(rec.id, server_id, now=ctx.now(), after=RECHECK_AFTER)
     return True
-
-
-def plex_types_not_made_for_file(
-    ctx: PipelineContext, servers: ItemServers, owner: Owning, item_id: str
-) -> frozenset[MarkerType] | None:
-    """The types whose markers Plex shows for this file were made for an earlier file at its path.
-
-    Plex keeps an item's markers when its file is replaced, and only its database can tell (the HTTP API has no
-    timestamps), so the publisher reads it (``types_not_made_for_file``), locally or through the Plex database node,
-    briefly and stopping when the job is cancelled. Asked once per run for the file.
-
-    Returns:
-        Those types. Empty when this job may not use the server's database at all (Intro & Credits off, or the
-        database write not confirmed): nothing will ever tell, so every marker counts as before. None when Plex
-        couldn't tell this time (a busy or unreachable database): counted as before, and asked again on the next run.
-    """
-    cfg = owner.config
-
-    def read() -> frozenset[MarkerType] | None:
-        try:
-            # Built to wait briefly: its capability check waits for the database locks too, and a busy database means
-            # "can't tell" (asked again next run), never a writer's wait for every file.
-            publisher = publisher_for(
-                owner.server,
-                cfg,
-                settings_provider=lambda: live_markers_settings(ctx, cfg),
-                ui_details=False,
-                db_timeout_s=STALE_READ_WAIT_S,
-            )
-            with cancellable_waits(servers.cancel_check):
-                report = capability_within(ctx, cfg, publisher, wait_s=STALE_READ_WAIT_S)
-                if report is None:
-                    return None
-                if report.state in _SETTINGS_ANSWERS:
-                    return frozenset()
-                if not report.ready:
-                    return None
-                return publisher.types_not_made_for_file(item_id)
-        except Exception as exc:
-            log_swallowed("DEBUG", "Couldn't ask {} which markers are stale: {!r}", cfg.name, exc, exc=exc)
-            return None
-
-    return servers.stale_types(owner, read)
 
 
 def kept_own_applies(ctx: PipelineContext, cfg: ServerConfig, rec: FileRecord, store: MarkerStore) -> bool:
@@ -568,3 +508,34 @@ def live_markers_settings(ctx: PipelineContext, cfg: ServerConfig) -> ServerMark
     if live is None or not live.enabled:
         return load_server(None, cfg.type.value)
     return load_server(live.markers, live.type.value)
+
+
+def publisher_row(
+    cfg: ServerConfig,
+    adapter_name: str,
+    status: ServerStatus,
+    message: str,
+    path: str,
+    *,
+    reason_code: str | None = None,
+    kept_types: frozenset[MarkerType] = frozenset(),
+) -> dict:
+    row: dict[str, Any] = {
+        "server_id": cfg.id,
+        "server_name": cfg.name,
+        "server_type": cfg.type.value,
+        "adapter_name": adapter_name or "markers",
+        "status": status.value,
+        "message": message,
+        "canonical_path": path,
+        "frame_source": "",
+        "output_paths": [],
+        # The item's kept types as of this same write, under the same lock the write itself already took (see
+        # ``_ITEM_LOCKS`` in ``pipeline_publish``) -- so the job log's per-server line (``server_result``) can read it
+        # straight from here instead of taking that lock again just to log, which would otherwise queue behind another
+        # version's write to the same item with no bound.
+        "kept_types": kept_types,
+    }
+    if reason_code:
+        row["reason_code"] = reason_code
+    return row

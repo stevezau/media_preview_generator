@@ -3,30 +3,31 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
+from typing import cast
 
-from ..servers.base import ServerConfig, ServerType
+from ..servers.base import ServerType
 from ..utils import log_swallowed
 from .decide import unusable_server_marker
 from .job_log import RunNotes
 from .models import SERVER_SOURCES, MarkerType, Source
-from .outcomes import ServerStatus
 from .pipeline_context import PipelineContext
 from .pipeline_facts import (
+    _SETTINGS_ANSWERS,
     STALENESS_UNKNOWN_DETAIL,
     UNUSABLE_SERVER_MARKERS_DETAIL,
     Owning,
+    capability_within,
     counted_as,
     drop_older_reader_answer,
     file_limits,
     live_markers_settings,
-    plex_types_not_made_for_file,
     server_markers_due,
     server_rows,
-    staleness_known_now,
 )
 from .pipeline_item import ItemServers
-from .publishers.factory import supported_types_for
+from .publishers.base import cancellable_waits
+from .publishers.factory import publisher_for, supported_types_for
+from .publishers.plex_db import STALE_READ_WAIT_S
 from .sources.server_markers import READER_VERSION
 from .store import FileRecord
 
@@ -161,6 +162,61 @@ def refresh_server_markers(
     return asked, dropped
 
 
+def staleness_known_now(ctx: PipelineContext, rec: FileRecord, servers: ItemServers, owner: Owning) -> bool:
+    """Whether Plex, which couldn't tell last time whether its stored markers were made for this file, can tell now.
+
+    Then the answer is read again and stored flagged even on a run that needs no more evidence, so decide stops
+    counting markers Plex now says were made for an earlier file.
+    """
+    if not any(r.detail == STALENESS_UNKNOWN_DETAIL for r in server_rows(ctx, rec, owner.config.id)):
+        return False
+    item_id = servers.item_id(owner)
+    return bool(item_id) and plex_types_not_made_for_file(ctx, servers, owner, cast(str, item_id)) is not None
+
+
+def plex_types_not_made_for_file(
+    ctx: PipelineContext, servers: ItemServers, owner: Owning, item_id: str
+) -> frozenset[MarkerType] | None:
+    """The types whose markers Plex shows for this file were made for an earlier file at its path.
+
+    Plex keeps an item's markers when its file is replaced, and only its database can tell (the HTTP API has no
+    timestamps), so the publisher reads it (``types_not_made_for_file``), locally or through the Plex database node,
+    briefly and stopping when the job is cancelled. Asked once per run for the file.
+
+    Returns:
+        Those types. Empty when this job may not use the server's database at all (Intro & Credits off, or the
+        database write not confirmed): nothing will ever tell, so every marker counts as before. None when Plex
+        couldn't tell this time (a busy or unreachable database): counted as before, and asked again on the next run.
+    """
+    cfg = owner.config
+
+    def read() -> frozenset[MarkerType] | None:
+        try:
+            # Built to wait briefly: its capability check waits for the database locks too, and a busy database means
+            # "can't tell" (asked again next run), never a writer's wait for every file.
+            publisher = publisher_for(
+                owner.server,
+                cfg,
+                settings_provider=lambda: live_markers_settings(ctx, cfg),
+                ui_details=False,
+                db_timeout_s=STALE_READ_WAIT_S,
+            )
+            with cancellable_waits(servers.cancel_check):
+                report = capability_within(ctx, cfg, publisher, wait_s=STALE_READ_WAIT_S)
+                if report is None:
+                    return None
+                if report.state in _SETTINGS_ANSWERS:
+                    return frozenset()
+                if not report.ready:
+                    return None
+                return publisher.types_not_made_for_file(item_id)
+        except Exception as exc:
+            log_swallowed("DEBUG", "Couldn't ask {} which markers are stale: {!r}", cfg.name, exc, exc=exc)
+            return None
+
+    return servers.stale_types(owner, read)
+
+
 def _own_types_now(
     ctx: PipelineContext, rec: FileRecord, servers: ItemServers, owner: Owning, *, stale_counts: bool = False
 ) -> frozenset[MarkerType]:
@@ -256,34 +312,3 @@ def kept_by_every_destination(
         if not candidates:
             break
     return candidates
-
-
-def publisher_row(
-    cfg: ServerConfig,
-    adapter_name: str,
-    status: ServerStatus,
-    message: str,
-    path: str,
-    *,
-    reason_code: str | None = None,
-    kept_types: frozenset[MarkerType] = frozenset(),
-) -> dict:
-    row: dict[str, Any] = {
-        "server_id": cfg.id,
-        "server_name": cfg.name,
-        "server_type": cfg.type.value,
-        "adapter_name": adapter_name or "markers",
-        "status": status.value,
-        "message": message,
-        "canonical_path": path,
-        "frame_source": "",
-        "output_paths": [],
-        # The item's kept types as of this same write, under the same lock the write itself already took (see
-        # ``_ITEM_LOCKS`` in ``pipeline_publish``) -- so the job log's per-server line (``server_result``) can read it
-        # straight from here instead of taking that lock again just to log, which would otherwise queue behind another
-        # version's write to the same item with no bound.
-        "kept_types": kept_types,
-    }
-    if reason_code:
-        row["reason_code"] = reason_code
-    return row

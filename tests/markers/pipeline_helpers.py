@@ -10,7 +10,13 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe, probe_media
-from media_preview_generator.markers import intro_passes, pipeline, pipeline_facts, pipeline_log, pipeline_publish
+from media_preview_generator.markers import (
+    intro_passes,
+    pipeline,
+    pipeline_log,
+    pipeline_publish,
+    pipeline_server_markers,
+)
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import FileLimits
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
@@ -182,7 +188,7 @@ def patched_publisher_for(**kwargs):
     """One double for every place the pipeline builds a publisher; ``kwargs`` are the mock's."""
     factory = MagicMock(**kwargs)
     with (
-        patch.object(pipeline_facts, "publisher_for", factory),
+        patch.object(pipeline_server_markers, "publisher_for", factory),
         patch.object(pipeline_publish, "publisher_for", factory),
     ):
         yield factory

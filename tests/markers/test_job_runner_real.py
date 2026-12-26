@@ -16,7 +16,7 @@ from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, ItemOutcome, KindHandlers
 from media_preview_generator.jobs import admission
 from media_preview_generator.jobs.worker import is_job_thread_for
-from media_preview_generator.markers import job_runner, pipeline, pipeline_facts, pipeline_publish, triggers
+from media_preview_generator.markers import job_runner, pipeline, pipeline_publish, pipeline_server_markers, triggers
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
 from media_preview_generator.markers.pipeline import PipelineContext, default_local_detectors
 from media_preview_generator.markers.publishers.base import (
@@ -1314,7 +1314,7 @@ class TestACancelStopsTheFileWheneverItLands:
         monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
         monkeypatch.setattr(pipeline, "log_pickup", log_pickup)
         monkeypatch.setattr(pipeline, "probe_media", probe)
-        monkeypatch.setattr(pipeline_facts, "publisher_for", lambda *args, **kwargs: lab.publisher)
+        monkeypatch.setattr(pipeline_server_markers, "publisher_for", lambda *args, **kwargs: lab.publisher)
         monkeypatch.setattr(pipeline_publish, "publisher_for", lambda *args, **kwargs: lab.publisher)
         monkeypatch.setattr(season, "probe_media", lambda path, **kwargs: MediaProbe(DURATION, ()))
         monkeypatch.setattr(season, "chromaprint_ffmpeg", lambda configured: configured)

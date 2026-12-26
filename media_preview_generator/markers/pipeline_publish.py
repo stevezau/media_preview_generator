@@ -52,9 +52,9 @@ from .pipeline_facts import (
     no_phase,
     owners_of_item,
     plex_pass_unknown,
+    publisher_row,
 )
 from .pipeline_item import PATH_LOCKS, FileReplacedError, ItemBusyError, ItemServers
-from .pipeline_server_markers import publisher_row
 from .publishers.base import (
     LEGACY_NEXT_RUN,
     NEXT_RUN,
