@@ -9,7 +9,9 @@ import pytest
 
 from media_preview_generator import job_kinds
 from media_preview_generator.audio_jobs import runner as audio_runner
-from media_preview_generator.jobs import lifecycle, preview_job
+from media_preview_generator.jobs import lifecycle, preview_job, preview_outcome
+from media_preview_generator.jobs.preview_run import PreviewRun
+from media_preview_generator.jobs.run_result import RunResult
 from media_preview_generator.loudness.job import run_loudness_job
 from media_preview_generator.markers import job_runner
 from media_preview_generator.voice.job import run_voice_job
@@ -82,3 +84,18 @@ def test_a_retry_saved_without_its_files_fails_instead_of_running(manager, loads
     head = manager.get_job(head.id)
     assert head.status is job_models.JobStatus.FAILED
     assert lifecycle.RETRY_WITHOUT_FILES in head.error
+
+
+@pytest.mark.parametrize("pin", ["plex-1", None])
+def test_a_preview_job_cancelled_and_deleted_while_it_runs_queues_no_retry(manager, pin):
+    job = manager.create_job(library_name="Pilot", config={"webhook_paths": ["/m/a.mkv"], "server_id": pin})
+    manager.start_job(job.id)
+    manager.cancel_job(job.id)
+    assert manager.delete_job(job.id)
+    start = MagicMock()
+    result = RunResult(webhook_resolution={"unresolved_paths": ["/m/a.mkv"], "total_paths": 1})
+
+    preview_outcome.finish_preview_run(manager, job.id, PreviewRun(result, [], job.id), start_retry=start)
+
+    start.assert_not_called()
+    assert manager.get_all_jobs() == []

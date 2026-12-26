@@ -54,8 +54,11 @@ def finish_preview_run(
         job_manager.set_job_outcome(job_id, result.outcome)
 
     current_job = job_manager.get_job(job_id)
-    status = getattr(current_job.status, "value", current_job.status) if current_job else None
-    job_config = (current_job.config or {}) if current_job else {}
+    if current_job is None:
+        # Deleted while it ran. Without its config a retry would have none of its limits.
+        return
+    status = getattr(current_job.status, "value", current_job.status)
+    job_config = current_job.config or {}
     resolution = Resolution.from_run(result.webhook_resolution)
     for hint in resolution.path_hints:
         job_manager.add_log(job_id, f"INFO - {hint}")
