@@ -309,6 +309,21 @@ class TestHowAChainEnds:
         assert (head.status, head.error) == (JobStatus.COMPLETED, None)
         assert world.outcome(head) == {PUBLISHED: 1}
 
+    @pytest.mark.parametrize("meanwhile", ["the app is stopping", "another retry is queued"])
+    def test_an_empty_retry_leaves_a_chain_that_still_has_work(self, world, monkeypatch, meanwhile):
+        world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        (retry,) = world.retries(head)
+        if meanwhile == "another retry is queued":
+            world.jm.create_job(library_name="Retry", config=dict(retry.config), kind="intro_credits")
+        else:
+            monkeypatch.setattr(job_runner, "is_shutting_down", lambda: True)
+        monkeypatch.setattr(job_runner, "build_items", lambda cfg, **kwargs: ([], [], {}))
+        world.run(retry)
+        head = world.jm.get_job(head.id)
+        # As the retry's start left it: not ended.
+        assert head.status is JobStatus.RUNNING
+
     def test_running_the_job_again_inherits_nothing_of_its_chain(self, world):
         from media_preview_generator.markers.job_results import CHAIN_BASELINE
         from media_preview_generator.web.job_models import RETRY_STATE_CONFIG_KEYS

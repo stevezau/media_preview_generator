@@ -52,6 +52,7 @@ from ..jobs.lifecycle import (
 )
 from ..jobs.orchestrator import build_multi_server_registry
 from ..jobs.parking import JobParked, park_if_unavailable
+from ..jobs.preview_retry import another_retry_is_live
 from ..jobs.worker import JOB_LOG_SKIP, job_thread, register_job_thread, unregister_job_thread
 from ..marker_types import Source
 from ..processing.failures import clear_failures, failure_scope
@@ -1190,6 +1191,12 @@ def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int) -> None
     remove_job_log(handler_id, lambda: logger.debug("Could not remove the job log handler for {}", job_id))
 
 
+def _chain_has_more_to_run(jm, head_id: str, job_id: str) -> bool:
+    """Whether a retry with no files of its own must leave the chain open: a stop leaves it to be revived, and another
+    retry may still be on its way."""
+    return is_shutting_down() or another_retry_is_live(jm, head_id, job_id)
+
+
 def _end_chain_of_ended_retry(jm, job_id: str, cfg: dict) -> None:
     """Give the chain head its final status when its retry ended without doing so: it failed, or was cancelled.
 
@@ -1743,7 +1750,7 @@ def _run_job(
         else:
             jm.complete_job(job_id, warning=" ".join(["No files to check.", *warnings]))
         chain_head = cfg.get("parent_job_id")
-        if chain_head:
+        if chain_head and not _chain_has_more_to_run(jm, chain_head, job_id):
             # A retry whose files all dropped out: nothing is left to wait.
             own = ChainResults({}, ctx.decided_by.snapshot(), warnings)
             _end_chain(jm, cfg, _count_chain(jm, cfg, own, ctx.store), {}, {})
@@ -1775,7 +1782,7 @@ def _run_job(
         jm.set_job_outcome(job_id, carried)
         completion_warnings = [*warnings, *_share_step(jm, job_id, ctx, cancel_check)]
         finish_job(jm, job_id, carried, completion_warnings, ctx)
-        if chain_head:
+        if chain_head and not _chain_has_more_to_run(jm, chain_head, job_id):
             # A retry revived after a restart that had settled all its files: nothing is left to wait.
             own = ChainResults(carried, ctx.decided_by.snapshot(), completion_warnings)
             _end_chain(jm, cfg, _count_chain(jm, cfg, own, ctx.store), {}, {})
