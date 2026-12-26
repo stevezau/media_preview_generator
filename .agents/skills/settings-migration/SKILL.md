@@ -37,3 +37,5 @@ start, so a wrong step ships to real settings files. Touching `upgrade.py` is an
 - A file with a `_schema_version` above `CURRENT_SCHEMA_VERSION` is refused (`SchemaDowngradeError`). That is the
   rollback guard: don't weaken it. The app copies `settings.json` to `settings.json.pre-v<N>.bak` before migrating.
 - Never delete a user's data without a note and a copy: say what moved or went in the notes.
+- `markers.db` has its own version steps (`MIGRATIONS` in `media_preview_generator/markers/store_schema.py`): always
+  copy the file before a bump, and fold away nothing a `:dev` user needs. The comment there is the policy.
