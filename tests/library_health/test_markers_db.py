@@ -16,6 +16,8 @@ from media_preview_generator.library_health.markers_db import (
 from media_preview_generator.library_health.models import Feature
 from media_preview_generator.marker_types import FileIdentity, MarkerType, Source
 from media_preview_generator.markers.credits.detector_due import CREDITS_TEXT_VERSION
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.settings import load_global
 from media_preview_generator.markers.store import MarkerStore
 
@@ -147,6 +149,28 @@ def test_kept_items_are_one_servers_item_ids_by_feature(tmp_path):
     store.close()
 
     assert kept_items(store.db_path, "s1") == {Feature.INTRO: {"7", "8"}, Feature.CREDITS: {"8"}}
+
+
+def test_a_type_left_undecided_for_the_servers_own_marker_is_a_kept_item(tmp_path):
+    """Such a type is only a decision: nothing of ours was held back from a publish, so no kept type is stored."""
+    store = MarkerStore(str(tmp_path / "markers.db"))
+    disabled = DecisionStatus.DISABLED
+    decisions = {
+        "7": {MarkerType.CREDITS: (disabled, Rule.KEPT_OWN), MarkerType.INTRO: (DecisionStatus.NO_EVIDENCE, None)},
+        "8": {MarkerType.CREDITS: (disabled, None)},
+    }
+    for item_id, by_type in decisions.items():
+        rec = store.upsert_file(FileIdentity(f"/m/{item_id}.mkv", 1, 1), duration_ms=1, season_key=None, is_movie=True)
+        store.save_decisions(
+            rec.id,
+            {t: TypeDecision(t, status, (), None, "why", rule=rule) for t, (status, rule) in by_type.items()},
+            settings_fingerprint="fp",
+        )
+        store.set_publish_state(rec.id, "s1", item_id=item_id, markers=[], status="written")
+    store.close()
+
+    assert kept_items(store.db_path, "s1") == {Feature.CREDITS: {"7"}}
+    assert kept_items(store.db_path, "s2") == {}
 
 
 def test_kept_items_without_a_database_are_none_and_a_damaged_one_is_an_error(tmp_path):

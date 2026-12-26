@@ -9,6 +9,8 @@ import unicodedata
 
 from loguru import logger
 
+from ..markers.decide_model import DecisionStatus
+from ..markers.decision_rules import Rule
 from ..markers.settings import GlobalMarkersSettings
 from ..markers.versions import older_answer_paths
 from ..sqlite_maintenance import open_readonly
@@ -21,11 +23,15 @@ _NOTHING_FOUND_SQL = (
     "WHERE d.type IN ('intro','credits') AND d.status IN ('no_evidence','needs_review')"
 )
 
-
+# The two ways a server's own marker is on record: held back from a publish, or left undecided because of it.
 _KEPT_ITEMS_SQL = (
-    "SELECT json_group_array(json_array(item_id, type)) FROM item_kept_types "
-    "WHERE server_id = ? AND type IN ('intro','credits')"
+    "SELECT json_group_array(json_array(item_id, type)) FROM ("
+    "SELECT item_id, type FROM item_kept_types WHERE server_id = :server "
+    "UNION SELECT p.item_id, d.type FROM publish_state p JOIN decisions d ON d.file_id = p.file_id "
+    "WHERE p.server_id = :server AND p.item_id IS NOT NULL AND d.status = :disabled AND d.rule = :kept_own"
+    ") WHERE type IN ('intro','credits')"
 )
+_KEPT_OWN = {"disabled": DecisionStatus.DISABLED.value, "kept_own": Rule.KEPT_OWN.value}
 
 
 class MarkersDbError(Exception):
@@ -99,7 +105,7 @@ def older_answers(db_path: str, settings: GlobalMarkersSettings) -> dict[Feature
 
 
 def kept_items(db_path: str, server_id: str) -> dict[Feature, frozenset[str]]:
-    """The server items that showed the server's own intro or credits marker instead of ours at their last publish.
+    """The server items a job last left showing the server's own intro or credits marker instead of ours.
 
     Rows stay when the server is set back to restore, so the caller asks only for a server set to keep its own.
 
@@ -119,7 +125,7 @@ def kept_items(db_path: str, server_id: str) -> dict[Feature, frozenset[str]]:
     try:
         conn = open_readonly(db_path)
         try:
-            (rows,) = conn.execute(_KEPT_ITEMS_SQL, (server_id,)).fetchone()
+            (rows,) = conn.execute(_KEPT_ITEMS_SQL, {**_KEPT_OWN, "server": server_id}).fetchone()
         finally:
             conn.close()
     except sqlite3.Error as exc:
