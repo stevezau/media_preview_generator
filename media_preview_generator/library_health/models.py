@@ -74,6 +74,7 @@ class Cell:
     not_showing: int = 0  # Plex previews only
     waiting: int = 0  # Plex previews only: made, and Plex hasn't read them yet
     cant_do: int = 0  # files a job can't do as they are now: unreadable, or refused by the chapter step
+    older: int = 0  # of done and nothing_found: results an earlier version made (intro and credits only)
     reason: str = ""  # shown for OFF / NOT_APPLICABLE / UNAVAILABLE / ERROR
 
     @property
@@ -91,6 +92,7 @@ class Cell:
             "not_showing": self.not_showing,
             "waiting": self.waiting,
             "cant_do": self.cant_do,
+            "older": self.older,
             "reason": self.reason,
             "todo": self.todo,
         }
@@ -109,6 +111,7 @@ class Cell:
             not_showing=data.get("not_showing", 0),
             waiting=data.get("waiting", 0),
             cant_do=data.get("cant_do", 0),
+            older=data.get("older", 0),
             reason=data.get("reason", ""),
         )
 

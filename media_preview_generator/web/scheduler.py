@@ -36,6 +36,7 @@ from ..job_kinds import (
     JOB_KINDS,
     PRIORITY_LOW,
 )
+from ..scan_filters import has_scan_filters
 from ..sqlite_maintenance import set_aside_if_corrupt
 from ..time_of_day import pad_hhmm, parse_hhmm
 from ..utils import get_config_dir
@@ -350,18 +351,6 @@ def _settle_stop_paused_jobs(
             logger.warning(warning, name, schedule_id, job.id[:8], job.library_name)
 
 
-def _has_scan_filters(cfg: dict) -> bool:
-    """Whether a job config carries a filter that can exclude items (``ScanFilters.active`` plus the date keys).
-
-    The UI always sends ``added_filter="all"`` and null values, which filter nothing.
-    """
-    return (
-        cfg.get("added_filter") not in (None, "all")
-        or any(cfg.get(key) is not None for key in ("latest_seasons", "movie_year_from", "movie_year_to"))
-        or any(cfg.get(key) for key in ("added_last_days", "added_from", "added_to"))
-    )
-
-
 def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
     """The libraries a whole-library scan job covers, or None when the job is not one.
 
@@ -384,7 +373,7 @@ def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
     if job.kind == JOB_KIND_PREVIEWS:
         if cfg.get("job_type", "full_library") != "full_library" or cfg.get("source"):
             return None
-        if _has_scan_filters(cfg):
+        if has_scan_filters(cfg):
             return None
         if cfg.get("libraries"):
             return None
@@ -397,7 +386,7 @@ def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
         part_only = ("file_paths", "file_paths_ref", "reconcile", "verify", "follows_job_id", "redo_older")
         if any(cfg.get(key) for key in part_only):
             return None
-        if _has_scan_filters(cfg):
+        if has_scan_filters(cfg):
             return None
         if cfg.get("source") not in ("manual", "schedule"):
             return None

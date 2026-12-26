@@ -150,6 +150,8 @@ def is_path_excluded(
 
 # How long a caller waits for a media folder to answer. A healthy disk or share lists one entry well within it.
 _FOLDER_ANSWER_WAIT_S = 1.0
+# How long a folder can go without answering before it counts as a problem. A busy disk or a sleeping one takes seconds.
+FOLDER_STALLED_AFTER_S = 30.0
 
 
 def _folder_issue(folder: str) -> str:
@@ -164,21 +166,29 @@ def _folder_issue(folder: str) -> str:
 
 
 class _FolderCheck:
-    """One folder's check on its own thread: a share whose server is down never returns from a listing."""
+    """One folder's check on its own thread: a share whose server is down never returns from a listing.
 
-    def __init__(self, folder: str) -> None:
-        self._issue = ""
-        self._deadline = time.monotonic() + _FOLDER_ANSWER_WAIT_S
+    ``issue`` is the check before's until this one has finished: one slower than its caller waits still counts.
+    """
+
+    def __init__(self, folder: str, last_issue: str) -> None:
+        self.issue = last_issue
+        self._started = time.monotonic()
         self.thread = threading.Thread(target=self._run, args=(folder,), name="media-folder-check", daemon=True)
         self.thread.start()
 
     def _run(self, folder: str) -> None:
-        self._issue = _folder_issue(folder)
+        self.issue = _folder_issue(folder)
 
-    def answer(self) -> str:
-        """The folder's issue, or ``"not_answering"``. Waits no later than the check's own deadline."""
-        self.thread.join(max(0.0, self._deadline - time.monotonic()))
-        return "not_answering" if self.thread.is_alive() else self._issue
+    def answer(self, stalled_after_s: float) -> str:
+        """The folder's last known issue, or ``"not_answering"`` once the check has run for ``stalled_after_s``.
+
+        Waits until the check is ``_FOLDER_ANSWER_WAIT_S`` old at most.
+        """
+        self.thread.join(max(0.0, self._started + _FOLDER_ANSWER_WAIT_S - time.monotonic()))
+        if self.thread.is_alive() and time.monotonic() - self._started >= stalled_after_s:
+            return "not_answering"
+        return self.issue
 
 
 _folder_checks: dict[str, _FolderCheck] = {}
@@ -190,11 +200,13 @@ def _check_folder(folder: str) -> _FolderCheck:
     with _folder_checks_lock:
         check = _folder_checks.get(folder)
         if check is None or not check.thread.is_alive():
-            check = _folder_checks[folder] = _FolderCheck(folder)
+            check = _folder_checks[folder] = _FolderCheck(folder, check.issue if check else "")
         return check
 
 
-def detect_unhealthy_media_mounts(path_mappings: list[dict[str, Any]]) -> list[dict[str, str]]:
+def detect_unhealthy_media_mounts(
+    path_mappings: list[dict[str, Any]], *, stalled_after_s: float | None = None
+) -> list[dict[str, str]]:
     """Flag configured ``local_prefix`` mounts that look unusable.
 
     Returns a list of ``{"path", "issue"}`` dicts, one per distinct
@@ -205,8 +217,9 @@ def detect_unhealthy_media_mounts(path_mappings: list[dict[str, Any]]) -> list[d
       stale-bind-mount signature: the container captured the empty local
       underlay before the network share was mounted, so every media read
       fails as "missing on disk" even though the host sees the files.
-    - ``"not_answering"``: the check hasn't come back within
-      :data:`_FOLDER_ANSWER_WAIT_S` seconds (a stalled share or disk).
+    - ``"not_answering"``: the check hasn't come back for
+      ``stalled_after_s`` seconds (a stalled share or disk). A stuck check
+      keeps running, so a later call sees how long it has been.
 
     A legitimately-empty disk would also be flagged, but this is an
     advisory signal (not a hard error), and an empty *media* mount is
@@ -214,6 +227,7 @@ def detect_unhealthy_media_mounts(path_mappings: list[dict[str, Any]]) -> list[d
 
     Args:
         path_mappings: Mapping rows.
+        stalled_after_s: None for :data:`FOLDER_STALLED_AFTER_S`.
 
     Returns:
         List of issue dicts; empty when every distinct local_prefix is
@@ -227,21 +241,23 @@ def detect_unhealthy_media_mounts(path_mappings: list[dict[str, Any]]) -> list[d
     )
     # Every check is started before any is waited for, so the caller waits once however many folders are stuck.
     checks = [(folder, _check_folder(folder)) for folder in folders]
-    return [{"path": folder, "issue": issue} for folder, check in checks if (issue := check.answer())]
+    limit = FOLDER_STALLED_AFTER_S if stalled_after_s is None else stalled_after_s
+    return [{"path": folder, "issue": issue} for folder, check in checks if (issue := check.answer(limit))]
 
 
-def media_mount_issues(media_servers: list) -> list[dict[str, str]]:
+def media_mount_issues(media_servers: list, *, stalled_after_s: float | None = None) -> list[dict[str, str]]:
     """:func:`detect_unhealthy_media_mounts` over every server's path mappings, switched-off servers included.
 
     Args:
         media_servers: The saved ``media_servers`` value; anything of the wrong type in it is skipped.
+        stalled_after_s: As :func:`detect_unhealthy_media_mounts`.
     """
     mappings: list[dict[str, Any]] = []
     for server in media_servers if isinstance(media_servers, list) else []:
         rows = server.get("path_mappings") if isinstance(server, dict) else None
         if isinstance(rows, list):
             mappings.extend(rows)
-    return detect_unhealthy_media_mounts(mappings)
+    return detect_unhealthy_media_mounts(mappings, stalled_after_s=stalled_after_s)
 
 
 def _is_library_id_value(value: str) -> bool:

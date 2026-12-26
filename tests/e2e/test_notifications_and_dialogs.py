@@ -38,6 +38,21 @@ class TestNotificationsToastsAndInfo:
         ).to_be_visible()
         expect(page.locator("#notificationResetBtn")).to_have_text("Restore dismissed")
 
+    def test_the_bell_cards_fit_the_phone_menu(self, overlay_page) -> None:
+        page, _ = overlay_page
+        page.set_viewport_size({"width": 390, "height": 800})
+        page.locator(".navbar-toggler").click()
+        page.locator("#notificationBellBtn").click()
+        card = page.locator('.notification-entry[data-notification-id="mnt"]')
+        expect(card).to_be_visible()
+
+        edges = "el => { const r = el.getBoundingClientRect(); return [r.left, r.right]; }"
+        # The menu slides in: wait for it to stop before measuring.
+        page.wait_for_function("() => document.getElementById('navbarNav').getBoundingClientRect().right <= 390.5")
+        menu, shown = page.locator("#navbarNav").evaluate(edges), card.evaluate(edges)
+
+        assert menu[0] <= shown[0] < shown[1] <= menu[1]
+
     def test_toasts_stack_up_to_three_and_errors_stay_until_closed(self, overlay_page) -> None:
         page, _ = overlay_page
         page.clock.install()

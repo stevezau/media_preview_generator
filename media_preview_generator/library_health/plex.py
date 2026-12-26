@@ -159,6 +159,8 @@ def count_plex(
     progress: Callable[[str, int, int], None],
     unreadable: Mapping[Feature, frozenset[str]] | None = None,
     markers_error: str = "",
+    older: Mapping[Feature, frozenset[str]] | None = None,
+    kept_items: Mapping[Feature, frozenset[str]] | None = None,
 ) -> ServerResult:
     """Count previews, loudness and intro/credits for every library of a Plex server.
 
@@ -171,6 +173,9 @@ def count_plex(
         unreadable: Per feature, the paths a job found it can never do (``failures.unreadable_paths``); counted as
             "can't" rather than to do.
         markers_error: Why ``nothing_found`` couldn't be read; intro and credits are then errors, not counts.
+        older: Per intro/credits feature, the paths whose answer an earlier version made (``markers_db.older_answers``).
+        kept_items: Per intro/credits feature, the item ids that show this server's own marker
+            (``markers_db.kept_items``); their files never count as older.
 
     Returns:
         The server's per-library cells and the files still to do.
@@ -192,6 +197,8 @@ def count_plex(
             cancel_check=cancel_check,
             progress=progress,
             unreadable=unreadable,
+            older=older,
+            kept_items=kept_items,
         )
         access = ACCESS_NODE if isinstance(db, RemotePlexDb) else ACCESS_DIRECT
     else:
@@ -461,8 +468,12 @@ def _tally_library(
     voice_blobs: frozenset[int] = frozenset(),
     voice_unavailable: str = "",
     server_name: str = "",
+    older: Mapping[Feature, frozenset[str]] | None = None,
+    kept_items: Mapping[Feature, frozenset[str]] | None = None,
 ) -> tuple[LibraryResult, list[TodoFile]]:
     unreadable = unreadable or {}
+    older = older or {}
+    kept_items = kept_items or {}
     cells = scope.cells(Cell(CellState.COUNTED))
     counted = scope.to_count
     if voice_unavailable and Feature.VOICE in counted:
@@ -531,14 +542,18 @@ def _tally_library(
                 continue
             cell = cells[feature]
             cell.total += 1
+            key = nfc_path(part.path)
             if feature.value in rows.markers.get(part.item_id, ()):
                 cell.done += 1
-            elif feature in nothing_found.get(nfc_path(part.path), ()):
+            elif feature in nothing_found.get(key, ()):
                 cell.nothing_found += 1
-            elif nfc_path(part.path) in unreadable.get(feature, ()):
-                cell.cant_do += 1
             else:
-                add_todo(feature, part)
+                if key in unreadable.get(feature, ()):
+                    cell.cant_do += 1
+                else:
+                    add_todo(feature, part)
+                continue
+            cell.older += key in older.get(feature, ()) and str(part.item_id) not in kept_items.get(feature, ())
     return LibraryResult(scope.library_id, scope.name, scope.kind, len(parts), cells), todo
 
 
@@ -552,6 +567,8 @@ def _count_from_db(
     cancel_check: Callable[[], bool],
     progress: Callable[[str, int, int], None],
     unreadable: Mapping[Feature, frozenset[str]] | None = None,
+    older: Mapping[Feature, frozenset[str]] | None = None,
+    kept_items: Mapping[Feature, frozenset[str]] | None = None,
 ) -> tuple[list[LibraryResult], list[TodoFile]]:
     if cancel_check():
         raise CheckCancelled()
@@ -619,6 +636,8 @@ def _count_from_db(
                 voice_blobs=voice_blobs,
                 voice_unavailable=voice_unavailable,
                 server_name=cfg.name,
+                older=older,
+                kept_items=kept_items,
             )
         except Exception as exc:  # one library failing must not hide the others
             logger.warning("Library Health: could not count {} on {}: {}", scope.name, cfg.name, exc)

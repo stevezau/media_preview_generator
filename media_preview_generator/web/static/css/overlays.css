@@ -379,6 +379,7 @@ html[data-bs-theme="dark"] .dropdown-menu .form-check-label { color: var(--bs-bo
     #navbarNav .navbar-nav-utility > .nav-item:last-child { border-top: 0; padding-top: 0; }
     #navbarNav .navbar-nav-utility .nav-item:last-child .nav-link { opacity: 1; font-size: 15px; }
     #navbarNav .navbar-nav-utility .nav-link .bi, #navbarNav .navbar-nav .nav-link .bi { width: 22px; font-size: 17px; text-align: center; }
+    #navbarNav.offcanvas .notification-bell-wrapper .dropdown-menu.notification-dropdown { width: 100%; max-width: 100%; }
     #navbarNav .nav-hover-menu > .dropdown-menu, #navbarNav #navSettingsMenu { min-width: 0; padding: 0 0 6px 34px; }
     #navbarNav.offcanvas .dropdown-menu .dropdown-item { min-height: 44px; padding: 0 12px; gap: 10px; border-radius: 10px; color: var(--muted); font-weight: 500; }
     #navbarNav.offcanvas .dropdown-menu .dropdown-item .nav-item-ic { width: 22px; height: 22px; background: transparent; }

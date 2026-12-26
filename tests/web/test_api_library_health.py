@@ -4,8 +4,17 @@ from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.library_health.models import CheckProgress, Feature, ServerResult, TodoFile
+from media_preview_generator.library_health.models import (
+    Cell,
+    CellState,
+    CheckProgress,
+    Feature,
+    LibraryResult,
+    ServerResult,
+    TodoFile,
+)
 from media_preview_generator.library_health.runner import RereadRefusal
+from tests.helpers.results_versions import _entry
 
 SHARED_FLASK_APP = True
 
@@ -325,3 +334,101 @@ def test_get_reports_whether_the_nightly_check_is_on(client, auth_headers, fakes
         mod, "load_builtin_jobs", lambda: {"library_health": {"enabled": True, "time": "03:00", "catch_up": True}}
     )
     assert client.get("/api/library-health", headers=auth_headers).get_json()["nightly_enabled"] is True
+
+
+def _with_cells():
+    def cell(older):
+        return Cell(CellState.COUNTED, total=10, done=10, older=older)
+
+    libraries = [
+        LibraryResult(
+            lib,
+            f"Library {lib}",
+            "show",
+            10,
+            {Feature.PREVIEWS: cell(0), Feature.INTRO: cell(3), Feature.CREDITS: cell(7)},
+        )
+        for lib in ("1", "2")
+    ]
+    return ServerResult(server_id="p1", name="Plex", type="plex", libraries=libraries, todo=[])
+
+
+@pytest.fixture
+def older_results(client, fakes, monkeypatch):
+    """One stored server with older Intro & Credits results, and the offer to redo them."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    _runner, store = fakes
+    monkeypatch.setattr(store, "load", lambda: [_with_cells()])
+    monkeypatch.setattr("media_preview_generator.results_versions.report._is_enabled", lambda _key: True)
+
+    def offer(value="pending", **entry):
+        get_settings_manager().set("results_versions", {"intro_credits": {**_entry(value), **entry}})
+
+    offer()
+    return offer
+
+
+def _cells(client, auth_headers):
+    body = client.get("/api/library-health", headers=auth_headers).get_json()
+    return {lib["library_id"]: lib["cells"] for lib in body["servers"][0]["libraries"]}
+
+
+@pytest.mark.parametrize(
+    ("value", "entry", "shown"),
+    [
+        ("pending", {}, True),
+        ("redo", {}, True),
+        ("keep", {}, True),
+        (None, {}, False),
+        ("redo", {"redone": "2026-12-08T00:00:00+00:00"}, False),
+        ("pending", {"redone": "2026-12-01T00:00:00+00:00"}, True),
+    ],
+    ids=["pending", "redo", "kept", "no-offer", "redone", "newer-since"],
+)
+def test_older_counts_follow_the_offer(client, auth_headers, older_results, value, entry, shown):
+    older_results(value, **entry)
+
+    cells = _cells(client, auth_headers)["1"]
+
+    assert (cells["intro"]["older"], cells["credits"]["older"]) == ((3, 7) if shown else (0, 0))
+
+
+def test_older_counts_are_hidden_while_intro_credits_is_off(client, auth_headers, older_results, monkeypatch):
+    monkeypatch.setattr("media_preview_generator.results_versions.report._is_enabled", lambda _key: False)
+
+    assert _cells(client, auth_headers)["1"]["credits"]["older"] == 0
+
+
+@pytest.mark.parametrize(
+    ("libraries", "running"),
+    [
+        (None, {"1": False, "2": False}),
+        ([], {"1": True, "2": True}),
+        ([{"server_id": "p1", "library_id": "2"}], {"1": False, "2": True}),
+        ([{"server_id": "other", "library_id": "2"}], {"1": False, "2": False}),
+    ],
+    ids=["no-job", "whole", "one-library", "another-server"],
+)
+def test_redo_running_says_which_libraries_a_redo_covers(client, auth_headers, older_results, libraries, running):
+    from media_preview_generator.web.jobs import get_job_manager
+
+    if libraries is not None:
+        config = {"redo_older": True, "libraries": libraries, "file_paths": []}
+        get_job_manager().create_job(library_name="Redo", config=config, kind="intro_credits")
+
+    cells = _cells(client, auth_headers)
+
+    for library_id, expected in running.items():
+        assert cells[library_id]["intro"]["redo_running"] is expected
+        assert cells[library_id]["credits"]["redo_running"] is expected
+        assert "redo_running" not in cells[library_id]["previews"]
+
+
+def test_get_never_opens_markers_db(client, auth_headers, older_results, monkeypatch):
+    from media_preview_generator.markers import versions
+
+    monkeypatch.setattr(versions, "open_readonly", lambda *_a: pytest.fail("opened markers.db"))
+    monkeypatch.setattr(versions, "count_files_to_redo", lambda *_a: pytest.fail("ran the slow count"))
+
+    assert _cells(client, auth_headers)["1"]["credits"]["older"] == 7

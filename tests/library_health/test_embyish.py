@@ -13,61 +13,11 @@ from media_preview_generator.library_health import embyish
 from media_preview_generator.library_health.embyish import count_embyish
 from media_preview_generator.library_health.models import CellState, CheckCancelled, Feature
 from media_preview_generator.servers import _embyish as client_module
-from media_preview_generator.servers._embyish import EmbyApiClient
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from tests.library_health.embyish_fixture import FakeEmbyishServer as _Server
+from tests.library_health.embyish_fixture import embyish_item as _item
 
 _MARKERS_ON = {"enabled": True, "library_ids": None}
-
-
-class _Response:
-    def __init__(self, payload, status_code=200):
-        self._payload = payload
-        self.status_code = status_code
-
-    def json(self):
-        return self._payload
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise requests.HTTPError(f"HTTP {self.status_code}")
-
-
-class _Server:
-    """Stands in for the Emby/Jellyfin client: pages of /Items and per-item segments.
-
-    The paging and retry are the real client's; only its HTTP request is answered here.
-    """
-
-    iter_items = EmbyApiClient.iter_items
-    vendor_name = "Jellyfin"
-
-    vendor_name = "Jellyfin"
-    iter_items = EmbyApiClient.iter_items
-    _get_json_object = EmbyApiClient._get_json_object
-
-    def __init__(self, items, segments=None, fail_status=None, fail_first=0, fail_parent=None):
-        self.items = items
-        self.fail_first = fail_first
-        self.fail_parent = fail_parent
-        self.segments = segments or {}
-        self.fail_status = fail_status
-        self.calls = []
-
-    def _request(self, method, path, params=None, **kwargs):
-        self.calls.append(dict(params or {}))
-        self.timeouts = getattr(self, "timeouts", []) + [kwargs.get("timeout")]
-        if self.fail_first:
-            self.fail_first -= 1
-            raise requests.Timeout("slow")
-        if self.fail_parent and params["ParentId"] == self.fail_parent:
-            return _Response({}, 500)
-        if self.fail_status:
-            return _Response({}, self.fail_status)
-        start = params["StartIndex"]
-        return _Response({"Items": self.items[start : start + params["Limit"]], "TotalRecordCount": len(self.items)})
-
-    def get_media_segments(self, item_id):
-        return self.segments.get(item_id)
 
 
 def _cfg(server_type=ServerType.JELLYFIN, kind="show", markers=None, extra_libraries=(), **kwargs) -> ServerConfig:
@@ -96,10 +46,6 @@ def warnings():
     sink = logger.add(lambda message: lines.append(message.record["message"]), level="WARNING")
     yield lines
     logger.remove(sink)
-
-
-def _item(n, path=None, **extra):
-    return {"Id": f"i{n}", "Name": f"Name{n}", "Path": path or f"/media/f{n}.mkv", **extra}
 
 
 def _cells(result):
@@ -550,3 +496,27 @@ def test_a_folder_gone_from_a_disk_mapped_inside_a_library_is_to_do(tmp_path):
 
     cell = _cells(result)[Feature.PREVIEWS]
     assert (cell.state, cell.todo) == (CellState.COUNTED, 1)
+
+
+@pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
+def test_older_answers_count_only_the_files_the_cell_counts_as_finished(server_type):
+    def server():
+        marked = [1, 5]
+        return _Server(
+            [_item(n, Chapters=[{"MarkerType": "IntroStart"}] if n in marked else []) for n in range(1, 6)],
+            segments={f"i{n}": [{"Type": "Intro"}] if n in marked else [] for n in range(1, 6)},
+        )
+
+    found = {"/media/f2.mkv": {Feature.INTRO}}
+    unreadable = {Feature.INTRO: frozenset({"/media/f4.mkv"})}
+    older = {Feature.INTRO: frozenset(f"/media/f{n}.mkv" for n in (1, 2, 3, 4, 9))}
+
+    without = _run(_cfg(server_type), server(), nothing_found=found, unreadable=unreadable)
+    with_older = _run(_cfg(server_type), server(), nothing_found=found, unreadable=unreadable, older=older)
+
+    intro = _cells(with_older)[Feature.INTRO]
+    assert (intro.older, intro.done, intro.nothing_found, intro.cant_do, intro.todo) == (2, 2, 1, 1, 1)
+    assert _cells(with_older)[Feature.CREDITS].older == 0
+    assert _cells(without)[Feature.INTRO].older == 0
+    assert _cells(without)[Feature.INTRO].todo == intro.todo
+    assert with_older.todo == without.todo
