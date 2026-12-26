@@ -1084,50 +1084,40 @@ A job's per-server results show **Decided by**: how many files each source decid
 ---
 ## HDR & Dolby Vision
 
-HDR previews are tone-mapped to SDR (standard dynamic range) automatically, so they aren't washed out or black. Most HDR
-formats need nothing from you. The tricky case is Dolby Vision Profile 5 (4K Dolby Vision rips with no HDR10 fallback
-layer). The one setup step you may need is on NVIDIA; see the warning below.
-[HDR and Dolby Vision thumbnails](hdr-dolby-vision-thumbnails.md) has the full explanation.
+HDR previews are tone-mapped to SDR (standard dynamic range) automatically. NVIDIA users should set
+`NVIDIA_DRIVER_CAPABILITIES=all` (see below). More in
+[HDR and Dolby Vision thumbnails](hdr-dolby-vision-thumbnails.md).
 
 | Format | What happens |
 |--------|--------------|
-| HDR10, HLG, HDR10+ (without Dolby Vision) | Tone-mapped to SDR with the algorithm you choose (default: Hable). |
-| Dolby Vision Profile 7/8 (with HDR10 fallback) | The HDR10 fallback layer is tone-mapped with hardware decode. No Vulkan needed. |
+| HDR10, HLG, HDR10+ (without Dolby Vision) | Tone-mapped to SDR with the algorithm you choose. |
+| Dolby Vision Profile 7/8 (with HDR10 fallback) | The HDR10 layer is tone-mapped. No Vulkan needed. |
 | Dolby Vision whose video declares an SDR curve (such as BT.709), not Profile 5 | Processed as plain SDR, with no tone mapping. |
-| Dolby Vision Profile 5 (no fallback layer) | Handled per GPU vendor (see below). NVIDIA uses CUDA and Intel uses OpenCL; other paths and the fallbacks use a working Vulkan driver. |
+| Dolby Vision Profile 5 (no fallback layer) | Depends on your GPU, see below. |
 
 ### Tone-map algorithm
 
-The algorithm compresses HDR's brightness range into SDR. The default suits almost everyone. Change it only if your HDR
-previews look too dark or tinted. Set it in **Settings → Processing options → Thumbnails → HDR tone mapping**. Options:
-`hable` (default), `reinhard`, `mobius`, `clip`, `gamma`, `linear`. If HDR previews look too dark, try `reinhard`.
+Set it in **Settings → Processing options → Thumbnails → HDR tone mapping**: `hable` (default), `reinhard`, `mobius`,
+`clip`, `gamma` or `linear`. If HDR previews look too dark, try `reinhard`.
 
 ### Dolby Vision Profile 5
 
-Profile 5 has no HDR10 fallback layer, so the standard tone-mapping path can't read it. The app picks the right path for
-your GPU:
-
 | Vendor | Notes |
 |---|---|
-| Intel iGPU / Arc | Uses OpenCL tone mapping (Jellyfin's Dolby Vision patch), which needs no Vulkan. |
-| NVIDIA | Uses CUDA when the container's FFmpeg has CUDA tone mapping with Dolby Vision support, as the FFmpeg in this app's image does. Falls back to Vulkan. See the warning below. |
-| AMD Radeon | Untested. |
-| Apple silicon (macOS worker node) | Uses VideoToolbox tone mapping in the FFmpeg the installer brings, on the node's GPU only. A CPU worker on the node fails Profile 5 files. If that FFmpeg is missing, Profile 5 files fail and the log says to run `install-worker.sh` again. |
+| Intel iGPU / Arc | OpenCL tone mapping, no Vulkan needed. |
+| NVIDIA | CUDA tone mapping, with Vulkan as the fallback. See the warning below. |
+| AMD Radeon | Needs a hardware Vulkan driver. Untested. |
+| Apple silicon (macOS worker node) | The node's GPU only. See [limits](hdr-dolby-vision-thumbnails.md#limits). |
 | CPU only | No hardware Vulkan, so previews come out with a green and purple tint. |
-
-The container re-adds DRI symlinks that NVIDIA's runtime hides from an Intel iGPU, and on hosts with two GPUs it retries up
-to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan probe retries are these.
 
 > [!IMPORTANT]
 > NVIDIA users: set `NVIDIA_DRIVER_CAPABILITIES=all` (or include `graphics`).
 >
-> When CUDA tone mapping fails for a Dolby Vision Profile 5 file, the app retries it with the NVIDIA Vulkan driver, and
-> NVIDIA's container toolkit loads that driver only when the `graphics` capability is declared. An FFmpeg without CUDA
-> tone mapping needs it for every Profile 5 file. Without `graphics`, those files can't be tone-mapped and their previews
-> come out with a green and purple tint.
+> Without `graphics`, NVIDIA's Vulkan driver isn't loaded. A Profile 5 file that CUDA tone mapping fails on, or any
+> Profile 5 file on an FFmpeg without CUDA tone mapping, gets a green and purple tint.
 >
 > To fix it, add `-e NVIDIA_DRIVER_CAPABILITIES=all` to your `docker run` command (or the `environment:` block of your
-> compose file) and restart the container. For minimum privilege, `compute,video,utility,graphics` also works.
+> compose file) and restart the container. `compute,video,utility,graphics` also works.
 >
 > If the banner says none of NVIDIA's graphics driver files are in the container, see
 > [NVIDIA graphics files missing from the container](hdr-dolby-vision-thumbnails.md#nvidia-graphics-files-missing-from-the-container).
@@ -1138,30 +1128,30 @@ to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan pr
 
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
-| Job **Failed** (red): "N of M item(s) weren't found on disk. See each file's reason in the Files panel." | No file of the job got a preview and some weren't on disk where the app looks: files deleted or renamed since the server scanned, a path mapping mismatch between a media server and this container, or a disk that isn't mounted. | Open the Files panel for each file's reason. If the files should exist, check the disk is mounted and the server's [Path mappings](reference.md#path-mappings). Each Plex, Emby and Jellyfin entry has its own list. |
-| Job **Completed with warnings** (amber): "N file(s) partly failed" | At least one server got the result for these files and another server failed. This goes for previews, Intro & Credits, loudness and voice activity. | The Files panel lists them as **Partly failed**. Open a file to see which server failed and why. |
-| Job **Completed with warnings** (amber): "N file(s) weren't found on disk" | Some files weren't on disk and the rest were fine, so the path mappings work. Usually files were deleted or renamed since the server last scanned. | The Files panel lists them as **Not found**. If the files should exist, check the disk is mounted. |
+| Job **Failed** (red): "N of M item(s) weren't found on disk. See each file's reason in the Files panel." | Files deleted or renamed since the server scanned, a wrong path mapping, or a disk that isn't mounted. | Open the Files panel for each file's reason. Check the disk is mounted and the server's [Path mappings](reference.md#path-mappings). Each server has its own list. |
+| Job **Completed with warnings** (amber): "N file(s) partly failed" | One server got the result and another failed. | The Files panel lists them as **Partly failed**. Open a file to see which server failed and why. |
+| Job **Completed with warnings** (amber): "N file(s) weren't found on disk" | Some files are missing, usually deleted or renamed since the server last scanned. | The Files panel lists them as **Not found**. If they should exist, check the disk is mounted. |
 | `GPU permission denied` | The container user can't access the GPU device files. | Set `PUID` and `PGID` to a user with GPU access. On Unraid use `PUID=99` and `PGID=100`. |
-| Files fail with "The Plex config folder has no Media/localhost folder", or a write to it is refused | The mount is wrong or read-only, or the Plex config folder path on the **Servers** page doesn't match it. Only that server's previews fail. | Confirm the mounted `/plex` path contains `Cache`, `Media` and `Metadata` (`ls -la "/path/to/Library/Application Support/Plex Media Server"`). Setup Health shows this per Plex server. |
-| Files fail with "isn't Jellyfin's config folder, or it isn't mounted" | Jellyfin stores trickplay off the media drive and its config folder isn't mounted at the path on the server's **Connection** tab. Only that server's previews fail. | Mount Jellyfin's config folder read-write and check the path. |
-| `Connection failed` on a server card | Wrong URL, unreachable host, or wrong token. | Use the server's IP address (not `localhost` in Docker), check the server is running, and test the URL and token with curl. The job log reports a Plex outage once, then stays quiet until it logs "Plex is reachable again". |
-| Job waits for workers | No compatible enabled group, outside group hours, unavailable GPU, or compatible workers busy. | Read the waiting reason. In **Settings → Workers**, check job permissions, hours and hardware. Loudness and voice activity need a CPU device. Busy workers finish their current files, and outside-hours jobs start at the next opening. |
-| Notification **Worker groups switched off** | A worker group typed into `settings.json` has a value this app can't use. | The card names the group and what is wrong. Its settings stay in `settings.json`; add the group again under **Settings → Workers**. |
-| Job shows **Waiting to start** | Three other jobs are loading and listing their files. | It starts as soon as one of them has listed its files. A High-priority job goes first. Also check whether Pause or a job pause is holding it. |
-| Job shows **Waiting for a free worker** | Every worker that handles this job type is busy, or the job is paused. | It starts when one frees up. Add workers or turn on a worker group for this job type under **Settings → Workers**, or **Resume** the job. |
-| Webhook returns `401` | The token is wrong or missing. | In Sonarr or Radarr webhook settings, leave **Username** empty and put your access token or webhook secret in **Password**. |
-| Webhook test passes but imports don't create jobs | The wrong events are on, or webhook processing is off. | Turn on **On Import** (Radarr) or **On File Import** (Sonarr), and check **Enable webhook processing** is on (**Automation → Triggers**). |
-| Log warns `Webhook from sonarr: ignored '…': the payload didn't carry a file path` | The sender's payload has no file path: no `episodeFile`, no `episodeFiles[]`, no `filePath`. | Check the sender posts Sonarr's standard webhook body. A custom template or a proxy that rewrites the body must keep `episodeFile.path` (or `series.path` plus `episodeFile.relativePath`). |
-| New files are imported but previews aren't generated | The media server hasn't indexed the file, or the library path mapping is wrong. | Raise **Delay before processing**, and check the file's library is selected on the server (**Servers → Edit → Libraries**) and its path mapping. |
-| Job warning: "N file(s) still need attention after N retries, so no more retries are queued. The next scheduled scan will pick them up." | The media server hadn't added the file to its library by the last retry. | If you have a scheduled scan, it picks the file up once the server has it. Otherwise raise **Retry count** or **Initial retry delay** (**Settings → Processing options → Retry policy**), or check the file is under a library folder the server scans. |
-| Radarr or Sonarr can't reach the webhook URL | Network routing or hostname issue. | Use the host IP or a reachable Docker hostname (not `localhost`), then check the firewall and port `8080`. |
-| New jobs start after I paused | **Pause** wasn't used, or the page hasn't refreshed. | Use **Pause** in the **Workers** header. It is saved and stops files in progress. Reducing a worker group or closing worker hours instead lets current files finish. |
-| Dolby Vision Profile 5 previews have a green and purple tint, and the log warns that no working Vulkan device was found | The file was tone-mapped on a path that needs Vulkan (the CPU, AMD, or NVIDIA without CUDA tone mapping) and the container can't reach a hardware Vulkan device, so the app extracts plain frames. | Pass an iGPU to the container with `--device /dev/dri:/dev/dri` (Intel or AMD). For NVIDIA set `NVIDIA_DRIVER_CAPABILITIES=all`, and if the previews are still tinted, also start the container with `--runtime=nvidia`. |
+| Files fail with "The Plex config folder has no Media/localhost folder", or a write to it is refused | The mount is wrong or read-only, or the Plex config folder on the **Servers** page doesn't match it. | Check the mounted `/plex` path contains `Cache`, `Media` and `Metadata` (`ls -la "/path/to/Library/Application Support/Plex Media Server"`). Setup Health shows this per Plex server. |
+| Files fail with "isn't Jellyfin's config folder, or it isn't mounted" | Off-media trickplay is on and Jellyfin's config folder isn't mounted at the path on the server's **Connection** tab. | Mount Jellyfin's config folder read-write and check the path. |
+| `Connection failed` on a server card | Wrong URL, unreachable host, or wrong token. | Use the server's IP address (not `localhost` in Docker), check the server is running, and test the URL and token with curl. |
+| Job waits for workers | No compatible enabled group, outside group hours, unavailable GPU, or busy workers. | Read the waiting reason. In **Settings → Workers**, check job permissions, hours and hardware. Loudness and voice activity need a CPU device. |
+| Notification **Worker groups switched off** | A worker group in `settings.json` has a value this app can't use. | The card names the group and the problem. Add the group again under **Settings → Workers**. |
+| Job shows **Waiting to start** | Three other jobs are listing their files. | It starts when one finishes listing. High-priority jobs go first. Also check for Pause or a job pause. |
+| Job shows **Waiting for a free worker** | Every worker for this job type is busy, or the job is paused. | Wait, add workers or turn on a worker group for this job type under **Settings → Workers**, or **Resume** the job. |
+| Webhook returns `401` | The token is wrong or missing. | In Sonarr or Radarr, leave **Username** empty and put your access token or webhook secret in **Password**. |
+| Webhook test passes but imports don't create jobs | Wrong events, or webhook processing is off. | Turn on **On Import** (Radarr) or **On File Import** (Sonarr), and check **Enable webhook processing** is on (**Automation → Triggers**). |
+| Log warns `Webhook from sonarr: ignored '…': the payload didn't carry a file path` | The payload has no `episodeFile`, `episodeFiles[]` or `filePath`. | Send Sonarr's standard webhook body. A custom template or proxy must keep `episodeFile.path` (or `series.path` plus `episodeFile.relativePath`). |
+| New files are imported but previews aren't generated | The server hasn't indexed the file, or the path mapping is wrong. | Raise **Delay before processing**. Check the file's library is selected (**Servers → Edit → Libraries**) and its path mapping. |
+| Job warning: "N file(s) still need attention after N retries, so no more retries are queued. The next scheduled scan will pick them up." | The server hadn't added the file to its library by the last retry. | A scheduled scan picks it up later. Otherwise raise **Retry count** or **Initial retry delay** (**Settings → Processing options → Retry policy**), or check the file is under a library folder the server scans. |
+| Radarr or Sonarr can't reach the webhook URL | Network or hostname issue. | Use the host IP or a reachable Docker hostname (not `localhost`), then check the firewall and port `8080`. |
+| New jobs start after I paused | **Pause** wasn't used, or the page hasn't refreshed. | Use **Pause** in the **Workers** header. It is saved and stops files in progress. Reducing a worker group or closing worker hours lets current files finish. |
+| Dolby Vision Profile 5 previews have a green and purple tint, and the log warns that no working Vulkan device was found | The container can't reach a hardware Vulkan device. | Intel or AMD: add `--device /dev/dri:/dev/dri`. NVIDIA: set `NVIDIA_DRIVER_CAPABILITIES=all`, and if still tinted, start with `--runtime=nvidia`. |
 
 ### Debug logging
 
-For a persistent problem, open **Settings → Logging**, set **Log level** to `DEBUG`. It applies at once. You can
-also set `LOG_LEVEL=DEBUG` as an environment variable (it is read once, on first start).
+For a persistent problem, set **Settings → Logging → Log level** to `DEBUG`. It applies at once. The `LOG_LEVEL`
+environment variable is read once, on first start.
 
 ---
 
@@ -1169,64 +1159,64 @@ also set `LOG_LEVEL=DEBUG` as an environment variable (it is read once, on first
 
 **Settings → Backups → Full backup** has two buttons.
 
-- **Download backup** saves one zip of your settings, schedules, webhook history, access token and Intro & Credits data. Job
-  history, logs and caches aren't in it.
-- **Restore from backup** takes such a zip and puts its files back. Your current files are backed up first, so you can undo
-  it from the **Backups** list on the Settings page. Restart the container to finish: the Intro & Credits data goes back in
-  when it starts.
+- **Download backup** saves one zip of your settings, schedules, webhook history, access token and Intro & Credits
+  data. Job history, logs and caches aren't in it.
+- **Restore from backup** puts the files from such a zip back. Your current files are backed up first, so you can undo
+  it from the **Backups** list on the Settings page. Restart the container to finish: the Intro & Credits data goes back
+  in when it starts.
 
-The zip holds the tokens this app uses to reach your servers, your access token and your webhook secret. Store it where only
-you can read it. After a restore, you, your scripts and your webhooks need the access token from the backup, unless `WEB_AUTH_TOKEN`
-is set.
+The zip holds your server tokens, access token and webhook secret. Store it where only you can read it. After a restore,
+you, your scripts and your webhooks need the access token from the backup, unless `WEB_AUTH_TOKEN` is set.
 
 To restore on a new install, finish the setup wizard first, then restore over it.
 
 ## Rolling back to a previous version
 
-Going back to an older version is manual. A version can't read settings saved by a newer one, and it refuses to start
-against them rather than lose data. To revert from a release that changed the settings format:
+Going back to an older version is manual. A version refuses to start against settings saved by a newer one, so you
+don't lose data. To revert from a release that changed the settings format:
 
 1. Stop the container.
    ```bash
    docker stop media-preview-generator
    ```
-2. Restore the backups from your config volume. Before each save, the app copies the JSON file it is about to change to
-   `<file>.<timestamp>.bak` next to it, for example `settings.json.20261002-071500.bak` (UTC). An upgrade that changes the
-   settings format copies `settings.json` before it starts, and the **Settings migrated** notice names that copy. Use the
-   newest backup from before the upgrade:
+2. Restore the backups in your config volume. Before an upgrade changes the settings format, the app copies
+   `settings.json` to `settings.json.pre-v<N>.bak`, where `<N>` is the settings format number you upgraded from. The
+   **Settings migrated** notice names that copy. Before each save, the app also copies the JSON file it is about to
+   change to `<file>.<timestamp>.bak`, for example `settings.json.20261002-071500.bak` (UTC).
    ```bash
    cd /your/config/dir
    ls settings.json.*.bak                                # find the one from before the upgrade
-   cp settings.json.<timestamp>.bak settings.json        # required
+   cp settings.json.pre-v<N>.bak settings.json           # required
    cp schedules.json.<timestamp>.bak schedules.json      # if you use Schedules
    ```
-   The newest 10 backups of each file are kept by default (**Settings → Backups**), so copy the pre-upgrade one somewhere
-   safe if you may roll back later. The app only removes backups it made itself. `jobs.db` has no such backup. To recover an
-   older job database, restore your full config-volume snapshot.
+   Only the newest 10 timestamped backups of each file are kept by default (**Settings → Backups**), so copy the
+   `schedules.json` one from before the upgrade somewhere safe if you may roll back later. The `pre-v<N>` copy is never
+   deleted. `jobs.db` has no backup. To recover an older job database, restore your full config-volume snapshot.
 3. Start the older app version that wrote those files.
    ```bash
    docker run ... your/image:older-tag
    ```
 
 > [!WARNING]
-> **Rolling back to a version from before Intro & Credits existed.** The older version doesn't know Intro & Credits jobs. It
-> runs a leftover Intro & Credits job as a full preview scan of that job's libraries. Before you stop the container,
-> cancel every pending or running Intro & Credits job on the Dashboard. This only stops that scan. It doesn't restore
-> markers already written to Plex, Jellyfin or Emby, and the older version can't write or read them either way.
+> **Rolling back to a version from before Intro & Credits existed.** The older version runs a leftover Intro & Credits
+> job as a full preview scan of that job's libraries. Before you stop the container, cancel every pending or running
+> Intro & Credits job on the Dashboard. This doesn't restore markers already written to Plex, Jellyfin or Emby, and the
+> older version can't write or read them.
 >
-> The older version also runs each Intro & Credits schedule as a full preview scan on every tick. While the newer version is
-> still running, open **Automation → Schedules** and delete (or disable) every schedule with the **Intro & Credits** badge.
-> Editing `schedules.json` by hand isn't enough, because the older version also starts the jobs stored in `scheduler.db`. Then keep the current `schedules.json`: in step 2, don't restore a
-> `schedules.json` backup from before that change, or the schedules come back.
+> It also runs each Intro & Credits schedule as a full preview scan on every tick. While the newer version is still
+> running, open **Automation → Schedules** and delete (or disable) every schedule with the **Intro & Credits** badge.
+> Editing `schedules.json` by hand isn't enough, because the older version also starts the jobs stored in
+> `scheduler.db`. Then keep the current `schedules.json`: in step 2, don't restore a `schedules.json` backup from before
+> that change, or the schedules come back.
 >
-> An older version can't open the Intro & Credits database after it was upgraded and logs "markers.db was created by a newer
-> version". Your settings and previews are unaffected. Before upgrading it, the app copies it once to `markers.db.pre-v4.bak`
-> in `/config`. To roll back, stop the container and put that copy back as `markers.db`. What Intro & Credits stored since the
-> upgrade is lost with it.
+> An older version can't open the Intro & Credits database after it was upgraded and logs "markers.db was created by a
+> newer version". Your settings and previews are unaffected. Before upgrading it, the app copies it once to
+> `markers.db.pre-v4.bak` in `/config`. To roll back, stop the container and put that copy back as `markers.db`. What
+> Intro & Credits stored since the upgrade is lost.
 
-> **Multi-server installs.** A multi-server install can't go back to a single-server release without losing the second and
-> third servers' settings, because the newer settings hold data the older release can't represent. The older release refuses
-> to start against a newer `settings.json`, and its log message says where the backups are.
+> **Multi-server installs.** A multi-server install can't go back to a single-server release without losing the second
+> and third servers' settings. The older release refuses to start against a newer `settings.json`, and its log message
+> says where the backups are.
 
 ---
 
