@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import time
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -86,12 +86,21 @@ class TestLinkedNode:
         assert view.reason == "Hasn't called this app since it started. Check that it's on and can reach this app."
         assert pings == []
 
-    def test_one_that_stopped_calling_names_the_time_and_address(self, links):
+    @pytest.mark.parametrize(("today", "shown"), [(True, "%H:%M"), (False, "%Y-%m-%d %H:%M")])
+    def test_one_that_stopped_calling_names_the_time_and_address(self, links, monkeypatch, today, shown):
+        called = datetime.fromtimestamp(CALLED_AT)
+
+        class Now(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return called if today else called + timedelta(days=1)
+
+        monkeypatch.setattr(reg, "datetime", Now)
         links.next("n1", "p", [], APP_URL)
         node = FakeNode()
         node.answer = _not_calling()
         registry, _ = _registry([_linked()], node)
-        since = time.strftime("%H:%M", time.localtime(CALLED_AT))
+        since = called.strftime(shown)
 
         assert check_now(registry, "n1").reason == (
             f"Hasn't called this app since {since}. Check that it's on and can reach {APP_URL}."

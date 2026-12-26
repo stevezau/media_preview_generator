@@ -261,12 +261,12 @@ class LinkRunner:
             self._say(f"Connected to the app at {self._app.url}", "INFO")
             sent = answer.get("messages")
             messages = [m for m in sent if isinstance(m, dict)] if isinstance(sent, list) else []
-            messages = [m for m in messages if isinstance(m.get("id"), str)]
+            by_id = {m["id"]: m for m in messages if isinstance(m.get("id"), str)}
             # Named in the next request, also the ones seen before: the app sends a message until it is named.
-            got = [m["id"] for m in messages]
-            for message in messages:
-                if seen.first_time(message["id"]):
-                    self._queue.put(message)
+            got = list(by_id)
+            for message_id, taken in by_id.items():
+                if seen.first_time(message_id):
+                    self._queue.put(taken)
 
     def _work(self) -> None:
         with requests.Session() as session:

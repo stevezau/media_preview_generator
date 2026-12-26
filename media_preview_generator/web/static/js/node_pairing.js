@@ -55,8 +55,9 @@
     function dockerCommand(v) {
         const lines = ['docker run -d --name media-preview-node --restart unless-stopped'];
         if (v.gpuArgs) lines.push(v.gpuArgs);
-        const name = v.name ? ` -e NODE_NAME=${shellWord(v.name)}` : '';
-        lines.push(`-e MODE=node -e APP_URL=${shellWord(v.app)} -e NODE_CODE=${shellWord(v.code)}${name}`);
+        // A container's own host name is its id, so the shell there is asked for the machine's.
+        const name = v.name ? shellWord(v.name) : '"$(hostname)"';
+        lines.push(`-e MODE=node -e APP_URL=${shellWord(v.app)} -e NODE_CODE=${shellWord(v.code)} -e NODE_NAME=${name}`);
         lines.push(`-e PUID=${shellWord(v.puid)} -e PGID=${shellWord(v.pgid)}`);
         lines.push(`-v ${shellWord(`${v.folder}:/media:ro`)} -v media-preview-node:/config`);
         lines.push(shellWord(`${IMAGE}:${v.released ? v.version : 'dev'}`));

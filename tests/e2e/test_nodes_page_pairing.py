@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import socket
 import subprocess
 import time
 
@@ -86,7 +87,6 @@ def _syntax_ok(command: str) -> None:
 
 
 def _expected_docker(gpu: list[str], *, name: str = "", folder: str = "/mnt/media", app: str = APP) -> list[str]:
-    named = ["-e", f"NODE_NAME={name}"] if name else []
     return [
         "run",
         "-d",
@@ -101,7 +101,9 @@ def _expected_docker(gpu: list[str], *, name: str = "", folder: str = "/mnt/medi
         f"APP_URL={app}",
         "-e",
         "NODE_CODE=K7QF-29XM",
-        *named,
+        "-e",
+        # Left empty, the command asks the machine it runs on.
+        f"NODE_NAME={name or socket.gethostname()}",
         "-e",
         "PUID=1000",
         "-e",
