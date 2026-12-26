@@ -42,7 +42,7 @@ fi
 # gives the container's processes after a stop's SIGTERM (S6_KILL_GRACETIME). The app's own stop steps run from the
 # SIGTERM meanwhile (shutdown.on_shutdown).
 # Every open page holds one thread for its live updates, and a page just left holds its thread for up to 10 more
-# seconds: with 8 threads, eight pages were enough to make every click wait.
+# seconds. When they hold them all, every click waits, so --threads is well above the pages open at once.
 run_as_user gunicorn \
     --bind "0.0.0.0:${WEB_PORT:-8080}" \
     --worker-class gthread \

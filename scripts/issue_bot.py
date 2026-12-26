@@ -396,7 +396,7 @@ def _comments(repo: str, number: int) -> list[Comment]:
         "--paginate",
         "--jq",
         r".[] | [.user.login, .user.type, .author_association, .created_at, "
-        r'((.body // "") | contains("@claude"))] | @tsv',
+        r'((.body // "") | ascii_downcase | contains("@claude"))] | @tsv',
     )
     comments = []
     for line in out.splitlines():

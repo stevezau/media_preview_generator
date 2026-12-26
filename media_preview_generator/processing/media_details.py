@@ -225,7 +225,7 @@ def _keep_declared_colours(track: Any) -> None:
 
 def read_media_info(video_file: str, *, ffmpeg_path: str | None = None, **parse_options: Any) -> MediaInfo:
     """The file's details as MediaInfo reads them; a file it can't read gets its length and HDR details from ffprobe,
-    and one warning.
+    and one warning. A Dolby Vision Profile 5 track keeps only the colours its video declares.
 
     MediaInfo copies a tag into its XML as it is, so a title holding U+FFFF makes the XML unreadable and pymediainfo
     raises ``ParseError``. FFmpeg reads the file fine, so it is processed on what ffprobe says about its HDR (an HDR

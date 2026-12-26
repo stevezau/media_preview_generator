@@ -85,7 +85,7 @@ Set these on each library whose trickplay comes from this plugin. Setup Health i
 
 The catalog lists both builds with their `targetAbi`, and Jellyfin installs the one that matches the server. The plugin has no settings page.
 
-To build it yourself, see [CONTRIBUTING.md](../CONTRIBUTING.md#building-the-jellyfin-plugin-locally). `<jellyfin-config>` is wherever Jellyfin stores its config:
+To build it yourself, see [CONTRIBUTING.md](../../CONTRIBUTING.md#building-the-jellyfin-plugin-locally). `<jellyfin-config>` is wherever Jellyfin stores its config:
 
 - Docker: your mapped `/config` volume (for example `/mnt/user/appdata/jellyfin/config` on Unraid).
 - Linux package install: usually `/var/lib/jellyfin/`.
