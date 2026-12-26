@@ -5,7 +5,7 @@ description: Instead of waiting on Plex's Generating loudness data task, measure
   and store it in Plex for Normalize Loudness.
 ---
 
-Plex's **Normalize Loudness** needs each audio track analysed first. Plex does that itself in the background, shown as **Generating loudness data**. This app runs the same kind of analysis (FFmpeg's) on its CPU worker groups instead, alongside previews and Intro & Credits, and stores the measurements where Plex keeps them. Plex then treats the completed tracks as analysed.
+Plex's **Normalize Loudness** needs each audio track analysed first. Plex does that itself in the background, shown as **Generating loudness data**. This app runs FFmpeg's analysis on its CPU worker groups instead and stores the measurements where Plex keeps them.
 
 ## Turning it on
 
@@ -14,7 +14,7 @@ Plex's **Normalize Loudness** needs each audio track analysed first. Plex does t
 3. On the **Libraries** tab, choose movie and TV libraries in the **Loudness** column. Both start on. Music and other non-video libraries can't be selected.
 4. In **Settings → Workers**, enable a group with a CPU device that allows **Plex loudness**, with hours outside the **Pause schedule**. One worker runs one audio analysis at a time. GPU-only setups need CPU capacity added.
 
-Loudness has its own switch. **Intro & Credits** can stay off, and its database-write confirmation isn't required. **Setup Health** checks the connection, server identity, database and Plex version before you start a backfill. Before each write the app checks that the file still matches Plex's record. A file that changed is left unwritten and checked again later.
+Loudness works with **Intro & Credits** off. **Setup Health** checks the connection, server, database and Plex version before you start a backfill. A file that no longer matches Plex's record is left unwritten and checked again later.
 
 Trailers and other extras are skipped, because Plex doesn't take loudness for them. Music libraries aren't supported: Plex's music analysis includes album gain and fades that this feature doesn't produce.
 
@@ -22,40 +22,36 @@ Playback still needs Plex Pass for the player account, or membership of a Plex H
 
 ## Running it
 
-Files in enabled libraries get a loudness job from webhooks, and from scheduled scans and the Recently added scan when **Plex loudness** is ticked on the schedule. It starts as soon as a loudness worker is free, without waiting for the file's previews or Intro & Credits. Chapter thumbnails stay part of the Previews job.
+Files in enabled libraries get a loudness job from webhooks, and from scheduled scans and the Recently added scan when **Plex loudness** is ticked on the schedule. It doesn't wait for the file's previews or Intro & Credits. A webhook's job first waits for the webhook delay.
 
 - For a backfill, choose **Start new job** on the Dashboard, then **Plex loudness**, for chosen libraries or all of them.
 - For specific files or folders, choose **Process a file or folder**, select **Plex loudness**, and pick or paste the targets.
 - A file Plex hasn't added to its library yet, or met while Plex was restarting or its database busy, is checked again on your retry schedule. The job row shows the countdown and attempt count, and **Retry now** skips the wait. After the retries end, files still unresolved show a failure, or a warning if other files succeeded. The Files panel gives the reason.
 
-Loudness jobs default to Low priority and use the shared priorities, job limit, pause and cancel controls. Without eligible CPU capacity a job stays pending and keeps its work. It never runs in a GPU worker slot ([Worker groups and availability](guides.md#worker-groups-and-availability)). Decoding audio gains nothing from a GPU. The analysis runs at the **Loudness analysis priority** setting (0 to 19, default 10), so previews and Intro & Credits get most of a busy CPU.
+Loudness jobs default to Low priority. Without an available CPU worker a job stays pending ([Worker groups and availability](guides.md#worker-groups-and-availability)). The analysis runs at the **Loudness analysis priority** setting (0 to 19, default 10), so previews and Intro & Credits get most of a busy CPU.
 
-After an upgrade improves loudness analysis, tracks measured earlier are kept unless you choose to redo them. See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)
+An upgrade keeps tracks already measured unless you [choose to redo them](faq.md#after-an-upgrade-will-files-be-redone).
 
 ## Checking the results
 
-Open a file in **Tools → Inspector**. Its **Loudness** section shows the measurements Plex reports for each audio track and whether normalization is available. It also shows complete Plex results when this app's analysis is off. Availability means Plex can normalize the track. The player's **Normalize Loudness** setting is separate.
+Open a file in **Tools → Inspector**. Its **Loudness** section shows the measurements Plex reports for each audio track and whether Plex can normalize it. The player's **Normalize Loudness** setting is separate.
 
-The Inspector tells missing measurements, incomplete results and an unreachable server apart. It only reads, and never changes metadata or starts a job. The job banner names **Plex loudness** separately from Previews and Intro & Credits.
-
-Plex keeps analysing on its own schedule too. The app keeps complete Plex measurements it finds before it writes, and once an item is marked complete, Plex's regular analysis skips it.
-
-Setup Health checks whether Plex also analyses loudness in the libraries this app measures, because there Plex repeats this app's work on the Plex machine's CPU. The check passes when Plex's server-wide **Analyze audio tracks for loudness** is **Never**, or when **Enable Loudness Analysis** is off in each library this app measures (in Plex, the library's **Edit → Advanced** settings).
+Plex keeps analysing on its own schedule too. Setup Health checks whether Plex also analyses loudness in the libraries this app measures, because there Plex repeats this app's work on the Plex machine's CPU. The check passes when Plex's server-wide **Analyze audio tracks for loudness** is **Never**, or when **Enable Loudness Analysis** is off in each library this app measures (in Plex, the library's **Edit → Advanced** settings).
 
 The fix depends on what else Plex serves:
 
 - If Plex has other libraries (music, or movie and TV libraries this app doesn't measure), **Turn off in this app's libraries** turns off Enable Loudness Analysis in only those libraries. Plex keeps analysing the others, so music loudness leveling and smart transitions keep working.
 - If this app measures every movie and TV library and there is no music library, **Set to Never** changes Plex's server-wide schedule.
 
-Either fix asks for confirmation. It is available when this app has video libraries selected, its writer is ready and a CPU device has usable loudness hours. Neither turns on this app's analysis, changes its library selection or erases measurements, and Plex keeps using this app's measurements for playback leveling with its own analysis off. Busy workers don't block the fix. Missing or unusable CPU hours do. **Fix all** leaves it out, and installing or upgrading the app never changes this Plex setting.
+Either fix asks for confirmation. It is offered when this app has video libraries selected, can write to Plex and has a CPU device with loudness hours. Plex keeps using existing measurements for playback with its own analysis off. **Fix all** leaves it out.
 
 ## What it measures
 
-For every audio track Plex has no loudness for yet, the app runs FFmpeg's `loudnorm` filter (target -16 LUFS, true peak -1 dBTP, loudness range 9 LU, the settings Plex Media Server 1.43.4 uses) over the whole track and stores the results in Plex under the names Plex uses. The source media is never rewritten, and the rest of the track's data is kept. Once every audio track of a movie or episode has loudness, the app also marks the item as analysed, as Plex does, so Plex doesn't analyze it again.
+For every audio track Plex has no loudness for yet, the app runs FFmpeg's `loudnorm` filter (target -16 LUFS, true peak -1 dBTP, loudness range 9 LU) over the whole track and stores the results in Plex. The source media is never rewritten. Once every audio track of a movie or episode has loudness, the app marks the item as analysed, so Plex doesn't analyze it again.
 
 FFmpeg decodes audio differently from Plex, so a measurement can differ slightly from the one Plex would make, most of all for Dolby Digital Plus (EAC3) tracks.
 
-Skipped without error: tracks Plex or an earlier job already analysed, and tracks FFmpeg can't decode (for example AV3A "Audio Vivid") and tracks whose audio format changes partway through for too long to measure, which Library Health doesn't count as to do. Existing partial or unrecognised loudness data is kept, and the track reports a failure that advises running Plex's own analysis.
+Skipped without error: tracks already analysed, tracks FFmpeg can't decode (for example AV3A "Audio Vivid") and tracks whose audio format changes for too much of the track to measure. Library Health doesn't count these as to do. Existing partial or unrecognised loudness data is kept, and the track reports a failure that advises running Plex's own analysis.
 
 ## Undoing it
 

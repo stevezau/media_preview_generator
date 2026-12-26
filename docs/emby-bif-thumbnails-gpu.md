@@ -14,10 +14,10 @@ Run Media Preview Generator in Docker with your GPU passed through. It decodes e
 ## Setup
 
 1. Run the container with your GPU passed through ([Getting started](getting-started.md#gpu-acceleration)). Then add a GPU worker group in **Settings → Workers**. To use a GPU in another machine, add it as a [worker node](remote-nodes.md).
-2. Mount the media folder read-write. The BIF is written beside each video, so a `:ro` mount makes every write fail with "Read-only file system". Set `PUID` and `PGID` to a user that can write there, or writes fail with "permission denied". Emby doesn't need the `/plex` mount.
+2. Mount the media folder read-write. A `:ro` mount makes every write fail with "Read-only file system". Set `PUID` and `PGID` to a user that can write there, or writes fail with "permission denied". Emby doesn't need the `/plex` mount.
 3. Add the Emby server in the setup wizard or under **Servers**, with the server URL plus a username and password, or an API key.
 4. Add path mappings if Emby and the container see the media at different paths ([Path mappings](reference.md#path-mappings)).
-5. Open the server's **Setup Health** tab. It recommends turning off Emby's own chapter-image extraction, so Emby doesn't spend CPU on images during scans, and turning on real-time monitoring, so new files are noticed quickly. Each is one click ([details](guides/previews-readiness.md#chapter-extraction)).
+5. Open the server's **Setup Health** tab. It recommends turning off Emby's own chapter-image extraction and turning on real-time monitoring. Each is one click ([details](guides/previews-readiness.md#chapter-extraction)).
 
 Before a full library, use **Process a file or folder** on the Dashboard to process one movie or episode, check the server's result in **Job details**, and scrub the video in Emby. For a separate GPU machine, check the mounts in [Offload preview generation](multi-server.md#offload-preview-generation-to-another-machine) first.
 
@@ -28,18 +28,18 @@ Before a full library, use **Process a file or folder** on the Dashboard to proc
 3. The frames are packed into `<video name>-320-<interval>.bif` next to the video. The images are 320 pixels wide and the interval defaults to 10 seconds.
 4. The app tells Emby the file changed.
 
-A small `.bif.meta` file next to it records the source file's size and modification time. Later triggers skip files whose BIF is current and redo files that were replaced ([smart dedup](multi-server.md#smart-dedup-skipping-work-thats-already-done)). When Sonarr or Radarr upgrades a file, the old file's BIF is removed. If the same file is also in Plex or Jellyfin, it is decoded once and each server gets its own output ([multi-server guide](multi-server.md)).
+Later triggers skip files whose BIF is current and redo files that were replaced ([smart dedup](multi-server.md#smart-dedup-skipping-work-thats-already-done)). When Sonarr or Radarr upgrades a file, the old file's BIF is removed. If the same file is also in Plex or Jellyfin, it is decoded once and each server gets its own output ([multi-server guide](multi-server.md)).
 
 ## Triggers for Emby
 
 - Emby webhooks (needs Emby Premiere). Follow [Add the webhook in Emby](multi-server.md#emby-webhook).
 - Sonarr and Radarr. No Premiere needed. See [Previews as soon as Sonarr or Radarr imports a file](sonarr-radarr-preview-thumbnails.md).
-- A Recently added schedule (**Automation → Schedules**). No Premiere needed. It polls Emby for items added within a lookback window ([details](guides.md#option-b--recently-added-scanner-universal)).
+- A Recently added schedule (**Automation → Schedules**). No Premiere needed ([details](guides.md#option-b--recently-added-scanner-universal)).
 - **Start new job** or **Process a file or folder** on the Dashboard, for a full library or one-off regeneration.
 
 ## What Emby does on its own
 
-Emby's thumbnail extraction is a per-library setting and is not on its [Premiere feature list](https://emby.media/support/articles/Premiere-Feature-Matrix.html). It runs on the CPU. An Emby staff reply says: "We use ffmpeg to create the images, and our own code to write the bif files" ([forum](https://emby.media/community/topic/96831-i-just-want-to-generate-the-thumbnail-previews-bif/)). It runs as a scheduled task or during library scans. Users report it only reliably picks up newly detected files, not older items missing a BIF ([forum](https://emby.media/community/topic/136433-question-about-video-preview-thumbnail-extraction-scheduled-task/), user report). See the [comparison](comparison.md) for when Emby's built-in is the better pick.
+Emby's thumbnail extraction is a per-library setting, is not on its [Premiere feature list](https://emby.media/support/articles/Premiere-Feature-Matrix.html) and runs on the CPU. An Emby staff reply says: "We use ffmpeg to create the images, and our own code to write the bif files" ([forum](https://emby.media/community/topic/96831-i-just-want-to-generate-the-thumbnail-previews-bif/)). It runs as a scheduled task or during library scans. Users report it only reliably picks up newly detected files, not older items missing a BIF ([forum](https://emby.media/community/topic/136433-question-about-video-preview-thumbnail-extraction-scheduled-task/), user report). See the [comparison](comparison.md) for when Emby's built-in is the better pick.
 
 > [!NOTE]
 > A GPU doesn't always help. One Emby plugin developer argues most of the time goes on reading and seeking the file, so hardware decode gains little ([forum](https://emby.media/community/topic/49481-fr-use-hw-acceleration-for-chapter-image-extraction/)). On slow or busy disks that is true here too. A GPU helps when storage can keep up. On multi-disk shares, see the FAQ on [disk-bound setups](faq.md#why-is-generation-slow-on-my-unraid-or-mergerfs-array).
@@ -50,4 +50,4 @@ Emby's thumbnail extraction is a per-library setting and is not on its [Premiere
 - Write access to the media folders is required for Emby output.
 - Dolby Vision Profile 5 needs an NVIDIA or Intel GPU, or a hardware Vulkan driver in the container ([HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md)).
 - It doesn't make chapter thumbnails.
-- Platform limits for GPUs are in [Getting started](getting-started.md#gpu-acceleration).
+- [GPU limits per platform](getting-started.md#gpu-acceleration).

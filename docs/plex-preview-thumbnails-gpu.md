@@ -19,26 +19,24 @@ Plex makes preview thumbnails inside Plex Media Server, on the CPU. It documents
 1. Limit it to the libraries that need it. Preview generation can be turned off per library, in the advanced settings when you create or edit the library. Home videos and rarely watched libraries may not need previews.
 2. Keep key-frame-only extraction on. `GenerateBIFKeyframesOnly` "greatly speeds up processing and reduces CPU usage" and is on by default. Check that nobody turned it off.
 3. Raise the frame interval. `GenerateBIFFrameInterval` sets the seconds between thumbnails. Going from 2 to 5 or 10 means far fewer frames and coarser scrubbing.
-4. Don't turn on "as a scheduled task and when media is added" right before a big import. Plex's other choices are "never" and "as a scheduled task".
+4. Don't turn on "as a scheduled task and when media is added" right before a big import.
 
-Both settings in steps 2 and 3 are hidden settings. They live in `Preferences.xml` on Linux, the registry on Windows and a `.plist` file on macOS. Restart Plex after changing them. Plex documents them in [Advanced, Hidden Server Settings](https://support.plex.tv/articles/201105343-advanced-hidden-server-settings/), last modified 8 December 2022, so they may behave differently on a current release.
-
-If that is fast enough, you need nothing else.
+Steps 2 and 3 are hidden settings, in `Preferences.xml` on Linux, the registry on Windows and a `.plist` file on macOS. Restart Plex after changing them. Plex documents them in [Advanced, Hidden Server Settings](https://support.plex.tv/articles/201105343-advanced-hidden-server-settings/), last modified 8 December 2022, so a current release may differ.
 
 ## Use a GPU
 
-Media Preview Generator decodes each video with FFmpeg on the GPU and writes the BIF file into the Plex config folder. Plex then serves it as if Plex had made it. It works per file, so a new import gets its previews without waiting for Plex's maintenance window. It defaults to one frame every 10 seconds, so compare speeds at the same interval ([comparison](comparison.md)).
+Media Preview Generator decodes each video with FFmpeg on the GPU and writes the BIF file into the Plex config folder, where Plex picks it up. A new import gets its previews without waiting for Plex's maintenance window. It defaults to one frame every 10 seconds, so compare speeds at the same interval ([comparison](comparison.md)).
 
 Pass the GPU through to the container:
 
-- NVIDIA: `--gpus all` with `NVIDIA_DRIVER_CAPABILITIES=all`. Use `all`: it includes the `graphics` capability that Dolby Vision Profile 5 falls back on ([HDR and Dolby Vision thumbnails](hdr-dolby-vision-thumbnails.md)).
+- NVIDIA: `--gpus all` with `NVIDIA_DRIVER_CAPABILITIES=all`.
 - Intel or AMD: `--device /dev/dri`.
 
-The full `docker run` and Compose files, Unraid, `/dev/dri` permissions, and what works on Windows, macOS and with no GPU are in [Getting started](getting-started.md#gpu-acceleration). A GPU in another machine joins as a [worker node](remote-nodes.md). You can also run the whole app there, if it can reach Plex over the network and has the Plex config folder mounted read-write.
+[Getting started](getting-started.md#gpu-acceleration) has the `docker run` and Compose files, Unraid, Windows and macOS. A GPU in another machine joins as a [worker node](remote-nodes.md). You can also run the whole app there, if it can reach Plex and has the Plex config folder mounted read-write.
 
 ### What Plex needs
 
-- The Plex config folder mounted read-write at `/plex`. It is the folder that contains `Cache`, `Media` and `Metadata`. A read-only mount blocks every write, and the **Plex config folder** check in [Setup Health](guides/previews-readiness.md#plex-config-folder) tells you if it is wrong.
+- The Plex config folder (the one with `Cache`, `Media` and `Metadata`) mounted read-write at `/plex`. The [**Plex config folder** check](guides/previews-readiness.md#plex-config-folder) tells you if it is wrong.
 - The media, visible to the container. Read-only is fine for Plex.
 - [Path mappings](reference.md#path-mappings) if Plex and the container see the media at different paths.
 - **Settings → Library → Generate video preview thumbnails** in Plex set to **Never**, so Plex doesn't repeat the work.
@@ -56,10 +54,10 @@ Before a full library, use **Process a file or folder** on the Dashboard to proc
 ### Tuning
 
 - Start with one worker in the GPU's group, then raise it while watching load ([Worker configuration](getting-started.md#worker-configuration)).
-- **FFmpeg threads per worker** (default 2, 0 = no cap) limits the CPU threads each worker on that GPU may use. Lower it if the CPU is the bottleneck.
+- **FFmpeg threads per worker** (default 2, 0 = no cap) limits each GPU worker's CPU threads. Lower it if the CPU is the bottleneck.
 - **Settings → Processing options → Thumbnail interval** defaults to 10 seconds (1 to 60). Plex's default is 2 seconds.
 - On unRAID, mergerfs or JBOD shares, set **Processing order → Random** when you start a full scan or create a schedule, so workers read from different disks ([FAQ](faq.md#why-is-generation-slow-on-my-unraid-or-mergerfs-array)).
-- After an upgrade improves previews, the ones you have are kept unless you choose to redo them. See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)
+- An upgrade keeps the previews you have unless you [choose to redo them](faq.md#after-an-upgrade-will-files-be-redone).
 
 ### Limits
 

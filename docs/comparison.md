@@ -6,18 +6,16 @@ description: Built-in generators need no setup. Media Preview Generator adds GPU
 facts_checked: 2026-09-24
 ---
 
-This is my project, so weigh this page accordingly. Each claim about a built-in generator links its source. Spot something wrong or out of date? [Open an issue](https://github.com/stevezau/media_preview_generator/issues/new?labels=docs&title=Comparison%20correction) and I'll fix it.
+This is my project, so weigh this page accordingly. Each claim about a built-in generator links its source (such as [P1][p1], listed under Sources). Forum posts are marked as user reports. Spot something wrong or out of date? [Open an issue](https://github.com/stevezau/media_preview_generator/issues/new?labels=docs&title=Comparison%20correction) and I'll fix it.
 
-If your server's built-in preview generator keeps up with your library, keep using it. It needs no setup and costs nothing extra. Media Preview Generator is for when it doesn't keep up. It runs FFmpeg with GPU decoding in its own Docker container, and starts on each new file when Sonarr, Radarr or the media server reports it. If you run more than one of Plex, Emby and Jellyfin, it decodes each file once and writes each server's own format. The cost is setup: a container, GPU passthrough, and write access to where each server keeps its previews.
-
-References such as [P1][p1] link to the Sources list below. Forum posts are marked as user reports.
+If your server's built-in preview generator keeps up with your library, keep using it. Media Preview Generator is for when it doesn't. It runs FFmpeg with GPU decoding in its own Docker container, and starts on each new file when Sonarr, Radarr or the media server reports it. If you run more than one of Plex, Emby and Jellyfin, it decodes each file once and writes each server's own format. The cost is setup: a container, GPU passthrough, and write access to where each server keeps its previews.
 
 ## First, decide which problem you have
 
-- Previews take days to appear across a big library. The built-in jobs run on the CPU by default ([P1][p1], [J1][j1], [E1][e1]), mostly on a schedule ([P2][p2], [J2][j2], [E2][e2]). Tune [Plex's own settings](plex-preview-thumbnails-gpu.md#speed-it-up-with-plexs-own-settings) or [Jellyfin's](jellyfin-trickplay-gpu.md#start-with-jellyfins-own-settings) first. If that still can't keep up, move the work to a GPU.
-- A new episode has no previews for hours. You want previews per file, when Sonarr or Radarr imports it. The built-ins work on a schedule or a library scan ([P2][p2], [J2][j2], [E2][e2]).
-- HDR previews look grey, or Dolby Vision looks green. That is tone mapping, and the built-ins handle it differently (see the HDR / Dolby Vision row below).
-- You run more than one of Plex, Emby and Jellyfin. Each built-in decodes the file again for its own server (see the Servers covered row below).
+- Previews take days to appear across a big library. The built-ins run on the CPU by default ([P1][p1], [J1][j1], [E1][e1]). Tune [Plex's settings](plex-preview-thumbnails-gpu.md#speed-it-up-with-plexs-own-settings) or [Jellyfin's](jellyfin-trickplay-gpu.md#start-with-jellyfins-own-settings) first, then move the work to a GPU.
+- A new episode has no previews for hours. The built-ins work on a schedule or a library scan ([P2][p2], [J2][j2], [E2][e2]), not when Sonarr or Radarr imports a file.
+- HDR previews look grey, or Dolby Vision looks green. See the HDR / Dolby Vision row below.
+- You run more than one of Plex, Emby and Jellyfin. Each built-in decodes the file again for its own server.
 
 If none of these apply, keep the built-in.
 
@@ -25,7 +23,7 @@ If none of these apply, keep the built-in.
 
 | | Media Preview Generator | Plex built-in | Jellyfin trickplay (10.9+) | Emby built-in |
 |---|---|---|---|---|
-| **GPU decoding** | Yes: NVIDIA, Intel and AMD on Linux, NVIDIA on Windows. The CPU takes over if GPU decode fails. [Platforms](getting-started.md#gpu-acceleration) | No GPU option documented. Plex calls it CPU-intensive. [P1][p1] | Optional hardware decode and MJPEG encode. Both off by default. [J1][j1] | No GPU option. [E1][e1] |
+| **GPU decoding** | Yes: NVIDIA, Intel and AMD on Linux, NVIDIA on Windows, Apple silicon through a macOS worker node. The CPU takes over if GPU decode fails. [Platforms](getting-started.md#gpu-acceleration) | No GPU option documented. Plex calls it CPU-intensive. [P1][p1] | Optional hardware decode and MJPEG encode. Both off by default. [J1][j1] | No GPU option. [E1][e1] |
 | **Where it runs** | Its own container, on the media server's host or another machine. Other machines can join as [worker nodes](remote-nodes.md). | Inside Plex Media Server | Inside Jellyfin. By default FFmpeg runs at below-normal priority with 1 thread. [J1][j1] | Inside Emby Server |
 | **When it runs** | Per file on a webhook (Sonarr, Radarr, Plex, Emby, Jellyfin, Tdarr, custom). Also Recently Added polling, cron/interval schedules, or manual. | During scheduled maintenance, and optionally when media is added [P2][p2] | A scheduled task, and optionally during library scans [J1][j1] [J2][j2] | A scheduled task and library scans [E2][e2] |
 | **Servers covered** | Plex, Emby and Jellyfin, any mix and number. One decode per file. | Plex | Jellyfin | Emby |
@@ -37,25 +35,24 @@ If none of these apply, keep the built-in.
 
 The mounts depend on the server: the Plex config folder read-write for Plex, and the media folder read-write for Emby and for Jellyfin's default layout. Jellyfin output needs Jellyfin 10.10 or newer. See [Volume mounts](getting-started.md#volume-mounts) and [Setup Health](guides/previews-readiness.md#version).
 
-> [!NOTE]
-> Each server still gets its own output, in its own format and place. The saving is the expensive step: the video is decoded and scaled once, not once per server. See [Per-vendor output formats](multi-server.md#per-vendor-output-formats).
+With several servers, each still gets its own format and place ([Per-vendor output formats](multi-server.md#per-vendor-output-formats)).
 
 ## What the built-ins do better
 
 - They are already in the server. There is no container to run, no GPU to pass through and no path mapping to get right.
-- Previews follow the server's own settings, upgrades and file handling, so there is one system to maintain.
+- There is one system to maintain.
 - They already have write access to where previews are stored. This app needs write access to the Plex config folder, or to your media folders for Emby and Jellyfin.
 - Jellyfin has hardware options of its own. On a Jellyfin-only server with a spare Intel or AMD GPU, its own settings may be enough. See [Faster Jellyfin trickplay generation](jellyfin-trickplay-gpu.md).
 
 ## Which should you use?
 
-- One server, a small or slowly growing library, and waiting overnight is fine: use the built-in.
+- One server, a small or slow-growing library, and overnight is soon enough: use the built-in.
 - Jellyfin only: first try Jellyfin's hardware decoding, key-frame-only extraction and a higher thread count. Move to this app if a backlog still takes too long, or you want the work on another machine.
 - Plex with a large backlog, or new files that should have previews within minutes: use this app. See [Plex preview thumbnails and GPUs](plex-preview-thumbnails-gpu.md).
-- Two or more servers holding the same files: use this app. Each file is decoded once, not once per server.
+- Two or more servers holding the same files: use this app.
 - Emby with a large library: use this app if your storage is fast enough to keep a GPU busy. If disks are the bottleneck, neither option will be fast. See [Emby BIF thumbnails](emby-bif-thumbnails-gpu.md).
 - HDR or Dolby Vision thumbnails look wrong: see [HDR and Dolby Vision thumbnails](hdr-dolby-vision-thumbnails.md).
-- Windows with an AMD or Intel GPU, or any Mac: Docker can't reach those GPUs, so this app runs on the CPU there. The built-in is simpler unless you run the container on a Linux host ([Getting started](getting-started.md#windows)).
+- Windows with an AMD or Intel GPU, or a Mac: Docker can't reach those GPUs, so this app runs on the CPU there. A Mac with Apple silicon can use its GPU as a [worker node](remote-nodes.md). Otherwise the built-in is simpler, unless you run the container on a Linux host ([Getting started](getting-started.md#windows)).
 - No Docker, or you can't give a container write access to where previews are stored: use the built-in. For Jellyfin, [off-media mode](guides/previews-readiness.md#jellyfin-config-folder) needs write access to Jellyfin's config folder instead of the media.
 - You need Plex chapter thumbnails: they are optional, off by default, made on the CPU and support Plex 1.43.4 or newer. See the [requirements and limits](guides.md#plex-chapter-thumbnails).
 - You need a single BIF for a Roku app or one file: a small tool such as [bifgen](https://github.com/entrez/bifgen) is enough.
