@@ -587,7 +587,8 @@ class TestEndWhenASceneFollows:
 
 
 # Cells that collapse into others:
-# - Two credits text candidates are one independence group: rule 6's self-agreement check (test_decide) covers them.
+# - Two credits text candidates are one independence group: rule 6's self-agreement check
+#   (test_decide_sources) covers them.
 # - A locked user marker wins over every source the same way (rule 1; TestLockAndDisabled in test_decide).
 # - Season audio never answers credits, so it never meets credits text.
 
