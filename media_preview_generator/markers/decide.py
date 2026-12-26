@@ -52,14 +52,25 @@ The order they apply in, with the stages that have no number:
   (:func:`settle_a_contradiction`).
 - Decided credits and previews: a server's later start (7), the sections credit text read (:func:`credit_sections`) and
   a server's later ones (:func:`server_sections_after`).
-- An intro still undecided: a confirmed short opening (:func:`decide_short_opening`), and only then what settles its
-  contradiction.
-- ``intro_passes._decide_early`` calls :func:`decide` on different sets of the stored answers until one gives an intro:
-  without the titles only the show's name tells, with them, with what the show's other episodes tell
-  (``intro_passes._decide_by_other_episodes``), without the times listed online
-  (``intro_passes._decide_over_other_listings``), and last with a contradicted intro settled.
-- ``intro_passes._with_a_late_intro`` then asks for an intro after 35 % of the file (:func:`late_intro`), and the
-  pipeline applies rules 16 and 15.
+- The intro's stages (``_INTRO_STAGES``), the first that answers ending :func:`decide`:
+
+  1. :func:`_usual_rules_answer`: the types above, short openings left out, give the intro, lock it or have it off.
+  2. :func:`_confirmed_short_opening`: a short opening something confirms is the intro.
+  3. :func:`_copied_and_unheard`: an opening copied between databases that nothing heard is left out, with its reason.
+  4. :func:`_left_undecided`: the contradiction is settled, or the reason says what would confirm a short opening.
+
+``intro_passes.decide_from_stored`` calls :func:`decide` on different sets of the stored answers, the first of these
+that answers the intro giving every type (``intro_passes._INTRO_PASSES``):
+
+1. ``_held_back``: without the titles only the show's name tells, a listed opening held to where those titles start.
+2. ``_all_answers``: everything stored.
+3. ``_held_back_any_end``: as 1, a listed opening ending anywhere.
+4. ``_decide_by_other_episodes``: with what the show's other episodes tell.
+5. ``_decide_over_other_listings``: without the times listed online.
+6. ``_contradicted_settled``: everything, a contradicted intro settled.
+
+``intro_passes._with_a_late_intro`` then asks for an intro after 35 % of the file (:func:`late_intro`), and the
+pipeline applies rules 16 and 15.
 
 Every result depends only on the set of candidates, never on the order they arrive in.
 """
@@ -67,7 +78,7 @@ Every result depends only on the set of candidates, never on the order they arri
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import combinations
 from typing import cast
 
@@ -391,25 +402,69 @@ def decide(
         return out
     usual = without_audio_openings(candidates, ctx.duration_ms)
     usual_ctx = _with_audio_answered(ctx) if len(usual) < len(candidates) else ctx
-    out = _decide_types(usual, usual_ctx, locked)
-    if out[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
-        return out
-    opening = decide_short_opening([c for c in candidates if c.type is MarkerType.INTRO], ctx)
-    if opening is not None:
-        with_opening = _decide_types(candidates, ctx, locked, opening)
-        # A short opening takes no recap's place: the logos it can be lie in front of a recap.
-        takes_none = with_opening[MarkerType.RECAP].status is out[MarkerType.RECAP].status
-        if with_opening[MarkerType.INTRO].status is DecisionStatus.DECIDED and takes_none:
-            return with_opening
-    if ctx.copied_opening_unheard:
-        out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=COPIED_OPENING_REASON)
-        return out
-    if settle_intro:
-        out = _decide_types(usual, usual_ctx, locked, settle_intro=True)
-    heard = any(c.source in SEASON_AUDIO_SOURCES for c in openings(candidates, ctx.duration_ms))
+    first = _decide_types(usual, usual_ctx, locked)
+    asked = _StageInputs(candidates, ctx, locked, settle_intro, usual, usual_ctx, first)
+    return next(found for stage in _INTRO_STAGES if (found := stage(asked)) is not None)
+
+
+@dataclass(frozen=True)
+class _StageInputs:
+    """What the intro's stages in :func:`decide` are asked about."""
+
+    candidates: list[Candidate]
+    ctx: DecisionContext
+    locked: Mapping[MarkerType, tuple[Marker, ...]]
+    settle_intro: bool
+    # ``candidates`` without season audio's short openings, and the context that goes with them.
+    usual: list[Candidate]
+    usual_ctx: DecisionContext
+    # Every type by the usual rules, from ``usual``.
+    first: dict[MarkerType, TypeDecision]
+
+
+def _usual_rules_answer(asked: _StageInputs) -> dict[MarkerType, TypeDecision] | None:
+    """Answers when the usual rules give the intro, or it is locked or off."""
+    return None if asked.first[MarkerType.INTRO].status is DecisionStatus.NO_EVIDENCE else asked.first
+
+
+def _confirmed_short_opening(asked: _StageInputs) -> dict[MarkerType, TypeDecision] | None:
+    """Answers when a confirmed short opening decides the intro and takes no recap's place: the logos it can be lie in
+    front of a recap."""
+    opening = decide_short_opening([c for c in asked.candidates if c.type is MarkerType.INTRO], asked.ctx)
+    if opening is None:
+        return None
+    with_opening = _decide_types(asked.candidates, asked.ctx, asked.locked, opening)
+    takes_none = with_opening[MarkerType.RECAP].status is asked.first[MarkerType.RECAP].status
+    decided = with_opening[MarkerType.INTRO].status is DecisionStatus.DECIDED
+    return with_opening if decided and takes_none else None
+
+
+def _copied_and_unheard(asked: _StageInputs) -> dict[MarkerType, TypeDecision] | None:
+    """Answers when the opening is one database's copy of another and no other episode has its sound."""
+    if not asked.ctx.copied_opening_unheard:
+        return None
+    intro = replace(asked.first[MarkerType.INTRO], reason=COPIED_OPENING_REASON)
+    return {**asked.first, MarkerType.INTRO: intro}
+
+
+def _left_undecided(asked: _StageInputs) -> dict[MarkerType, TypeDecision]:
+    """Always answers: the contradiction settled when asked to; where that says nothing, a short opening season audio
+    heard is named as unconfirmed."""
+    out = asked.first
+    if asked.settle_intro:
+        out = _decide_types(asked.usual, asked.usual_ctx, asked.locked, settle_intro=True)
+    heard = any(c.source in SEASON_AUDIO_SOURCES for c in openings(asked.candidates, asked.ctx.duration_ms))
     if heard and out[MarkerType.INTRO].reason == NO_EVIDENCE_REASON:
-        out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=UNCONFIRMED_OPENING_REASON)
+        return {**out, MarkerType.INTRO: replace(out[MarkerType.INTRO], reason=UNCONFIRMED_OPENING_REASON)}
     return out
+
+
+_INTRO_STAGES: tuple[Callable[[_StageInputs], dict[MarkerType, TypeDecision] | None], ...] = (
+    _usual_rules_answer,
+    _confirmed_short_opening,
+    _copied_and_unheard,
+    _left_undecided,
+)
 
 
 def _with_audio_answered(ctx: DecisionContext) -> DecisionContext:
