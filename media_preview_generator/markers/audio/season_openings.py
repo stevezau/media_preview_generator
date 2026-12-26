@@ -261,7 +261,7 @@ def _opening_heard(ctx: PipelineContext, rec: FileRecord, span: tuple[int, int])
     if any(runs for _, runs in shared):
         return True
     compared = {episode for episode, _ in shared}
-    return None if len(compared) < MIN_UNHEARD_IN or season_view(ctx, rec.canonical_path).unreadable else False
+    return None if season_cant_say(ctx, rec, len(compared), MIN_UNHEARD_IN) else False
 
 
 def _intro_listings(rec: FileRecord, evidence: Iterable[Candidate]) -> list[Candidate]:

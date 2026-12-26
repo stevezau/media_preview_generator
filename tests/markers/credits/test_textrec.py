@@ -109,6 +109,10 @@ class TestReadingOrderLines:
         quads = np.stack([self._quad(200, 100), self._quad(10, 117)])
         assert textrec.reading_order(quads) == [0, 1]
 
+    def test_a_line_right_under_another_is_read_after_it_however_close(self):
+        quads = np.stack([self._quad(14, 100), self._quad(10, 107)])
+        assert textrec.reading_order(quads) == [0, 1]
+
     def test_a_small_line_under_a_tall_title_is_read_after_it(self):
         quads = np.stack([self._quad(60, 100, 60), self._quad(40, 120, 16)])
         assert textrec.reading_order(quads) == [0, 1]

@@ -1069,6 +1069,14 @@ class TestListingsOffAllSeason:
         self._off_by(store, paths, 10, 0, 0)
         assert _intro(store, paths[0]) == self.NONE
 
+    def test_it_stays_while_a_disk_of_the_season_cant_be_read(self, store, episodes, monkeypatch):
+        paths = self._season(store, episodes, 10, 10, 10)
+        store.save_decisions(store.get_file(paths[0]).id, _decide(store, paths[0]), settings_fingerprint="f")
+        self._off_by(store, paths, 10, 0, 0)
+        read = season_members.SeasonView._read_videos
+        monkeypatch.setattr(season_members.SeasonView, "_read_videos", lambda self: (read(self)[0], {"/disk2/tv/Show"}))
+        assert _intro(store, paths[0]) == [(93, 108)]
+
     @pytest.mark.parametrize(("heard_ms", "stays"), [(98_000, True), (98_001, False), (200_000, False)])
     def test_it_goes_once_season_audio_hears_something_else(self, store, episodes, heard_ms, stays):
         """A stretch of the listing's length elsewhere in the file isn't what the others told."""
