@@ -504,8 +504,8 @@ Shared detection settings. Set them in **Settings → Intro & Credits**.
 - A key left out means Automatic. A partial post merges over the stored value. A stored value that isn't valid reads as
   Automatic.
 - A longer window decodes longer for every file. A window you choose also lets credits start that far before the end
-  even where the last-quarter-of-the-file rule would refuse them. A movie window above 15 minutes raises the 900 s cap on
-  how far before the end a movie's credits may start.
+  even where the last-quarter-of-the-file rule would refuse them. A movie's credits may start at most 900 s before the
+  end, or a tenth of the file's length on a longer film; a movie window above that raises the cap to the window.
 - Changing the window decides files again.
 
 A `publish_when` key in a saved or posted `markers` block is ignored.

@@ -10,15 +10,9 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 
 from ..credits.credit_words import title_keys
-from ..decide import (
-    KNOWN_PICTURES_REASON,
-    KNOWN_TITLES_REASON,
-    LATE_INTRO_NOTE,
-    LISTED_CHAPTER_REASON,
-    LISTED_TITLES_REASON,
-)
 from ..decide_agreement import INTRO_END_TOLERANCE_MS
 from ..decide_sources import MIN_SEASON_OPENINGS
+from ..decision_rules import Note, Rule
 from ..models import Candidate, Marker, MarkerType, Source
 from ..speed import play_alike, playback_speed
 from . import POINT_S, matcher, season_files, title_pictures
@@ -82,13 +76,13 @@ def known_titles(ctx: PipelineContext, rec: FileRecord) -> Candidate | None:
     if rec.season_key is None or season_and_episode(rec.canonical_path) is None:
         return None
     compared, heard = known_titles_heard(ctx, rec)[:2]
-    return _told_by_others(ctx, rec, KNOWN_TITLES_REASON, where_two_agree(heard), compared, heard)
+    return _told_by_others(ctx, rec, Rule.KNOWN_TITLES, where_two_agree(heard), compared, heard)
 
 
 def _told_by_others(
     ctx: PipelineContext,
     rec: FileRecord,
-    reason: str,
+    rule: Rule,
     told: tuple[int, int] | None,
     compared: int,
     found: Sequence[tuple[float, float]],
@@ -98,12 +92,12 @@ def _told_by_others(
     Args:
         ctx: The job's context.
         rec: The file.
-        reason: What the decision of an intro told this way starts with.
+        rule: The rule of an intro told this way.
         told: The titles they tell now, in ms.
         compared: How many of them were compared.
         found: Where each of them has its titles in this file, in seconds.
     """
-    before = intro_decided_for(ctx, rec, reason)
+    before = intro_decided_for(ctx, rec, rule)
     if told is not None:
         start_ms, end_ms = told
         moved = before is None or max(abs(start_ms - before.start_ms), abs(end_ms - before.end_ms))
@@ -171,7 +165,7 @@ def pictured_titles(ctx: PipelineContext, rec: FileRecord) -> Candidate | None:
         memo["pictured titles"] = compared_by_pictures(ctx, rec)
     pictured: _Pictured = memo["pictured titles"]
     shown = [at[:2] for at in pictured.shown]
-    return _told_by_others(ctx, rec, KNOWN_PICTURES_REASON, pictured.told(), pictured.compared, shown)
+    return _told_by_others(ctx, rec, Rule.KNOWN_PICTURES, pictured.told(), pictured.compared, shown)
 
 
 def show_names(ctx: PipelineContext) -> set[str]:
@@ -209,8 +203,8 @@ def _without_promo(heard: list[tuple[float, float]], only_part_of: int) -> list[
 def decided_listed(ctx: PipelineContext, rec: FileRecord, *, late: bool) -> Marker | None:
     """The file's stored intro that the other episodes' sound of a listing decided, when it is one after 35% of the file
     (``late``) or before it (otherwise)."""
-    before = intro_decided_for(ctx, rec, LISTED_TITLES_REASON, LISTED_CHAPTER_REASON)
-    if before is None or (LATE_INTRO_NOTE in ctx.store.get_decisions(rec.id)[MarkerType.INTRO].reason) != late:
+    before = intro_decided_for(ctx, rec, Rule.LISTED_TITLES, Rule.LISTED_CHAPTER)
+    if before is None or (Note.LATE_INTRO in ctx.store.get_decisions(rec.id)[MarkerType.INTRO].notes) != late:
         return None
     return before
 

@@ -1,8 +1,8 @@
 """Core processing workflow for video preview generation.
 
 Contains run_processing() which orchestrates Plex library scanning,
-media item dispatch, and worker pool management.  Used exclusively
-by the web layer (job_runner.py).
+media item dispatch, and worker pool management.  Used only
+by the preview job (``preview_run.py``).
 """
 
 import os
@@ -15,15 +15,16 @@ from typing import TYPE_CHECKING, Any, cast
 from loguru import logger
 
 from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
-from ..markers.models import utcnow as _utcnow
 from ..processing._shared import LibrariesNotListedError
 from ..processing.failures import ProcessingResult, clear_failures, log_failure_summary
 from ..processing.retry_queue import CHAPTER_PUBLISHER_STATUSES, PENDING_PUBLISHER_STATUSES, publisher_needs_retry
 from ..scan_filters import ScanFilters
 from ..servers.ownership import find_owning_servers, webhook_path_candidates
 from ..utils import JOB_LOG_SKIP, redact_secrets
+from ..utils import utcnow as _utcnow
 from .checkpoints import checkpoint_items
 from .parking import JobParked
+from .run_result import RunResult
 from .worker import WorkerPool
 
 if TYPE_CHECKING:
@@ -182,8 +183,8 @@ def outcome_for_multi_server_status(
 
     The one mapping for both stages: the dispatcher's checking stage (which calls ``process_canonical_path`` without a
     :class:`Worker`) and ``Worker._process_item`` both record through it, so a file gets the same outcome string
-    whichever stage finished it. ``SKIPPED_FILE_NOT_FOUND`` keeps its own outcome in both, since job_runner's retry
-    scan looks for it.
+    whichever stage finished it. ``SKIPPED_FILE_NOT_FOUND`` keeps its own outcome in both, since the preview job's
+    retry (``preview_retry.py``) looks for it.
     """
     from ..processing.publish_results import PUBLISHED_LIKE_STATUSES, MultiServerStatus, PublisherStatus
 
@@ -1743,7 +1744,7 @@ def _run_webhook_paths_phase(
     outside_media_root: list[str] = []
     # Keep a parallel canonical→raw-input map so the retried
     # ``unresolved_paths`` and ``failed_paths`` lists (consumed by
-    # job_runner.py for file_result rows + retry hint lookup keying) stay
+    # preview_outcome.py for file_result rows + retry hint lookup keying) stay
     # in a SINGLE namespace (the raw webhook input) whether a path was a
     # no_owner skip or a FAILED dispatch outcome.
     # Without this, no_owner paths landed in unresolved_paths as raw
@@ -1892,7 +1893,7 @@ def _run_webhook_paths_phase(
         # carries the per-path correspondence.
         "path_hints": list(dict.fromkeys(path_hint_map.values())),
         "path_hint_map": dict(path_hint_map),
-        # File rows are keyed by the dispatched (canonical) path; job_runner's retry needs the path the webhook
+        # File rows are keyed by the dispatched (canonical) path; the preview job's retry needs the path the webhook
         # sent for a file that wasn't on disk, so it can resubmit that file alone.
         "input_by_canonical": dict(canonical_to_input),
     }
@@ -1935,7 +1936,7 @@ def run_processing(
     priority: int | None = None,
     tracker_wait: Callable[..., None] | None = None,
     continuation: dict | None = None,
-) -> dict:
+) -> RunResult:
     """Run the main processing workflow.
 
     Args:
@@ -1962,7 +1963,7 @@ def run_processing(
         priority: Optional dispatch priority (1=high, 2=normal, 3=low).
 
     Returns:
-        Dict with outcome counts and optional webhook resolution info.
+        The outcome counts, any error or warning, and a webhook's path resolution.
 
     """
     work_context: dict = {}
@@ -1999,9 +2000,7 @@ def run_processing(
                 library_name=context.get("library_name", ""),
                 **hooks,
             )
-            result = {"outcome": resumed["outcome"]}
-            if context.get("warning"):
-                result["warning"] = context["warning"]
+            result = RunResult(outcome=resumed["outcome"], warning=context.get("warning") or None)
             if "webhook_resolution" in context:
                 resolution = dict(context["webhook_resolution"])
                 inputs = resolution.get("input_by_canonical", {})
@@ -2013,7 +2012,7 @@ def run_processing(
                 resolution["node_failed"] = {**resolution.get("node_failed", {}), **node_failed}
                 refused = len(resolution["unresolved_paths"]) + len(resolution.get("outside_media_root", []))
                 resolution["resolved_count"] = max(0, resolution["total_paths"] - refused)
-                result["webhook_resolution"] = resolution
+                result.webhook_resolution = resolution
             return result
         sid_filter = getattr(config, "server_id_filter", None)
         sid_filter = sid_filter if isinstance(sid_filter, str) and sid_filter else None
@@ -2030,18 +2029,18 @@ def run_processing(
                 getattr(config, "webhook_source", None),
             )
             empty_outcome = {r.value: 0 for r in ProcessingResult}
-            return {
-                "outcome": empty_outcome,
-                "error": "webhook_paths_missing",
-                "warning": "Couldn't process this webhook: its file list was lost. Send the webhook again.",
-            }
+            return RunResult(
+                outcome=empty_outcome,
+                error="webhook_paths_missing",
+                warning="Couldn't process this webhook: its file list was lost. Send the webhook again.",
+            )
 
         from ..web.settings_manager import get_settings_manager
 
         if not get_settings_manager().get("media_servers"):
             message = "No media servers are set up. Add one on the Servers page, then run the job again."
             logger.error(message)
-            return {"outcome": {r.value: 0 for r in ProcessingResult}, "error": message, "warning": message}
+            return RunResult(outcome={r.value: 0 for r in ProcessingResult}, error=message, warning=message)
 
         if mode == "webhook_paths":
             registry = build_multi_server_registry()
@@ -2086,7 +2085,7 @@ def run_processing(
             _log_run_summary(
                 aggregate_outcome, processed=totals["processed"], cancelled=bool(totals["cancelled"]), mode=mode
             )
-            return {"webhook_resolution": resolution, "outcome": aggregate_outcome}
+            return RunResult(webhook_resolution=resolution, outcome=aggregate_outcome)
 
         scan_warnings: list[str] = []
         scan_errors: list[str] = []
@@ -2124,14 +2123,13 @@ def run_processing(
             cancelled=bool(cancel_check and cancel_check()),
             mode=mode,
         )
-        result = {"outcome": outcome_counts}
-        if scan_warnings:
-            # The job runner passes this to ``complete_job(warning=...)``, so a server that couldn't be listed turns
-            # the job amber instead of looking successful.
-            result["warning"] = " | ".join(scan_warnings)
-        if scan_errors:
-            result["error"] = " | ".join(scan_errors)
-        return result
+        # The job runner passes the warning to ``complete_job(warning=...)``, so a server that couldn't be listed turns
+        # the job amber instead of looking successful.
+        return RunResult(
+            outcome=outcome_counts,
+            warning=" | ".join(scan_warnings) or None,
+            error=" | ".join(scan_errors) or None,
+        )
 
     except JobParked:
         raise

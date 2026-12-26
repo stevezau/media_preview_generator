@@ -24,6 +24,7 @@ from .decide_model import (
     support_of,
     timed_on_any_release,
 )
+from .decision_rules import Note, Rule
 from .models import ONLINE_SOURCES, SEASON_AUDIO_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, Source
 from .speed import online_time_scale
 
@@ -59,7 +60,7 @@ EPISODE_TEXT_AFTER_ONLINE_MS = 1_000
 # source that isn't a server's marker, by :func:`_text_starts_over` or by the user's order
 # (:func:`took_start_from_text`). A server's marker may still move that start later afterwards (rule 7), which the
 # reason then adds.
-TEXT_START_NOTE = "start from credit text"
+TEXT_START_NOTE = Note.START_FROM_TEXT.phrase
 # Season audio doesn't confirm markers already on a server on its own: a server's own intro detection matches audio
 # across episodes too (precision first). Agreement needs a source outside these.
 AUDIO_OR_SERVER = SERVER_SOURCES | SEASON_AUDIO_SOURCES
@@ -95,9 +96,9 @@ MIN_SHARED_INTRO_MS = 20_000
 OTHER_RELEASE_MIN_LENGTH_MS = 30_000
 # How a decision's reason starts where agreeing sources contradict the chapter, each other or the result: what
 # :func:`settle_a_contradiction` settles.
-CHAPTERS_CONTRADICTED = "chapters contradicted by agreeing sources"
-SOURCES_CONFLICT = "agreeing sources conflict"
-RESULT_CONTRADICTED = "agreeing sources contradict the result"
+CHAPTERS_CONTRADICTED = Rule.CHAPTERS_CONTRADICTED.phrase
+SOURCES_CONFLICT = Rule.SOURCES_CONFLICT.phrase
+RESULT_CONTRADICTED = Rule.RESULT_CONTRADICTED.phrase
 ENUM_ORDER = {source: i for i, source in enumerate(Source)}
 
 
@@ -427,7 +428,7 @@ def decide_from_cliques(
         names = " vs ".join(dict.fromkeys(group_label(independence_group(winner)) for _, winner in ranked))
         read = [cl for cl in cliques if any(c.source in WINS_A_DISAGREEMENT for c in cl)]
         if len(read) != 1:
-            return no_evidence(mtype, ranked[0][0], f"{SOURCES_CONFLICT}: {names}")
+            return no_evidence(mtype, ranked[0][0], Rule.SOURCES_CONFLICT, f"{SOURCES_CONFLICT}: {names}")
         cliques = read
         outvoted = f"; agreeing sources conflict ({names}), the side credit text agrees with is used"
 
@@ -436,15 +437,20 @@ def decide_from_cliques(
     if not marker_is_sane(marker, ctx):
         text_read = _credit_text_with_own_marker(merged, ctx)
         if text_read is None:
-            return no_evidence(mtype, own_marker(winner, ctx), "agreeing sources disagree on the other edge")
-        reason = f"single source ({text_read.source.value}); agreeing sources disagree on the other edge"
-        return TypeDecision(mtype, DecisionStatus.DECIDED, (own_marker(text_read, ctx),), None, reason)
-    reason = "sources agree: " + ", ".join(marker.decided_by) + outvoted
+            return no_evidence(mtype, own_marker(winner, ctx), Rule.AGREEING_OTHER_EDGE_DISAGREES)
+        single = Rule.SINGLE_SOURCE.phrase.format(source=text_read.source.value)
+        reason = f"{single}; {Rule.AGREEING_OTHER_EDGE_DISAGREES.phrase}"
+        return TypeDecision(
+            mtype, DecisionStatus.DECIDED, (own_marker(text_read, ctx),), None, reason, rule=Rule.SINGLE_SOURCE
+        )
+    reason = Rule.SOURCES_AGREE.phrase + ", ".join(marker.decided_by) + outvoted
+    notes: frozenset[Note] = frozenset()
     if mtype is MarkerType.CREDITS and not text_start and winner.source is Source.CREDITS_TEXT:
         others = {c.source for c in merged if c.source.value in marker.decided_by} - SERVER_SOURCES - {winner.source}
         if others:
             reason += f"; {TEXT_START_NOTE}"
-    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
+            notes = frozenset({Note.START_FROM_TEXT})
+    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason, rule=Rule.SOURCES_AGREE, notes=notes)
 
 
 def file_clock_may_matter(candidates: Iterable[Candidate], duration_ms: int) -> bool:

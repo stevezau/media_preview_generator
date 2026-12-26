@@ -318,7 +318,7 @@ def chain_attempts(job_manager: JobManager, chain: Job) -> dict:
     #
     # ``pending_servers`` is unconditionally empty on the originating
     # entry: the chain head's ``publishers`` snapshot is refreshed at
-    # terminal (Hook 3 in job_runner.py), so by the time the user
+    # terminal (``jobs/preview_retry.py``), so by the time the user
     # looks it reflects post-retry truth, not what was pending after
     # the initial dispatch. The "why" lives on the retry pills and
     # the chain-summary subtitle; reconstructing the initial pending
@@ -339,7 +339,7 @@ def chain_attempts(job_manager: JobManager, chain: Job) -> dict:
     )
 
     for attempt_num, j in children:
-        # ``retry_reason`` is what ``job_runner._spawn_retry_job`` saved: the modal's "Retried Nx because…" banner
+        # ``retry_reason`` is what ``preview_retry._spawn_retry_job`` saved: the modal's "Retried Nx because…" banner
         # derives its summary from it, as ``publishers`` is refreshed away from pending once the chain succeeds.
         attempts.append(
             {

@@ -751,7 +751,7 @@ def publish_now(
     markers = store.get_markers(rec.id)
     decisions = store.get_decisions(rec.id)
     # The types the file's last run left to the servers' own markers, so the rows say so as that run's did.
-    kept_own = frozenset(mtype for mtype, d in decisions.items() if is_kept_own(d.status, d.reason))
+    kept_own = frozenset(mtype for mtype, d in decisions.items() if is_kept_own(d.status, d.rule))
     stop_at = clock() + deadline_s
 
     rows = []

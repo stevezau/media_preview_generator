@@ -70,6 +70,7 @@ from media_preview_generator.markers.models import (
     Source,
     spans_problem,
 )
+from media_preview_generator.markers.store_rows import read_sentence
 from tests.markers.decision_helpers import the_marker
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 
@@ -1376,7 +1377,7 @@ class TestServerMarkersShortenTheDecidedEdge:
             d = decide(order, x, {})[marker.type]
             assert d.status is DecisionStatus.DECIDED
             assert (the_marker(d), d.proposed, d.reason) == (marker, None, reason)
-        assert shortened_by(d.reason) == (server.origin,)
+        assert shortened_by(d) == (server.origin,)
         # Without the server's marker the same sources decide the longer skip.
         d = decide(decided, x, {})[marker.type]
         assert d.status is DecisionStatus.DECIDED
@@ -1669,7 +1670,7 @@ class TestServerMarkersShortenTheDecidedEdge:
     ],
 )
 def test_shortened_by_reads_back_the_reason_decide_writes(reason, expected):
-    assert shortened_by(reason) == expected
+    assert shortened_by(read_sentence(reason)) == expected
 
 
 class TestSanity:
@@ -2866,7 +2867,7 @@ class TestProperties:
                 from_a_source = any(
                     agree_value(c, x.duration_ms) == edge for c in of_type if c.source not in SERVER_SOURCES
                 )
-                moved_by_a_server = shortened_by(decision.reason) is not None and any(
+                moved_by_a_server = shortened_by(decision) is not None and any(
                     c.start_ms == edge for c in of_type if c.source is S.SERVER_MARKERS
                 )
                 shared = decision.reason.startswith(SHARED_PART_REASON) and any(
@@ -2884,7 +2885,7 @@ class TestProperties:
                 with_servers, bare = got[mtype], without[mtype]
                 if not (_unlocked_decided(with_servers) and _unlocked_decided(bare)):
                     continue
-                if shortened_by(with_servers.reason) is None and (
+                if shortened_by(with_servers) is None and (
                     _checked_edge(next(iter(with_servers.markers), None))
                     != _checked_edge(next(iter(bare.markers), None))
                 ):
@@ -2895,7 +2896,7 @@ class TestProperties:
                 same_sources = set(with_servers.markers[0].decided_by) - {"server_markers"} == set(
                     bare.markers[0].decided_by
                 )
-                if not same_sources or with_servers.reason.split(":")[0] != bare.reason.split(":")[0]:
+                if not same_sources or with_servers.rule is not bare.rule:
                     continue
                 compared += 1
                 assert with_servers.markers[0].end_ms <= bare.markers[0].end_ms, (cands, x)
@@ -5203,7 +5204,7 @@ class TestAgreeingSourcesContradictAChapter:
         d = self._credits(cands)
         assert d.markers == (Marker(T.CREDITS, 1_270_000, 1_278_400, ("chapters", "theintrodb", "skipdb")),)
         assert d.reason == f"{LATEST_START_REASON}: chapters and TheIntroDB and SkipDB"
-        assert rests_on_a_disagreement(d.reason)
+        assert rests_on_a_disagreement(d.notes)
 
     def test_the_latest_start_leaves_out_earlier_credit_text_sections(self):
         # Community S04E06: a joke credit and credits over the tag scene, before the chapter nothing else agrees with.
@@ -5237,7 +5238,7 @@ class TestAgreeingSourcesContradictAChapter:
         d = self._intro(cands)
         if decided:
             assert d.markers == (Marker(T.INTRO, 70_000, 90_000, ("chapters", "introdb", "skipdb")),)
-            assert rests_on_a_disagreement(d.reason)
+            assert rests_on_a_disagreement(d.notes)
         else:
             assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
 

@@ -6,17 +6,17 @@ import pytest
 
 from media_preview_generator.audio_jobs.kind import settle
 from media_preview_generator.audio_jobs.runner import _completion
+from media_preview_generator.jobs.job_messages import (
+    chain_leftover_warning,
+    classify_job_completion,
+    file_problem_clauses,
+)
 from media_preview_generator.jobs.orchestrator import count_successes, outcome_for_multi_server_status
 from media_preview_generator.loudness import job as loudness_job
 from media_preview_generator.markers.job_results import job_verdict
 from media_preview_generator.markers.outcomes import OUTCOME_KEYS, file_outcome
 from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherResult, PublisherStatus
 from media_preview_generator.voice import job as voice_job
-from media_preview_generator.web.routes.job_runner import (
-    _chain_leftover_warning,
-    _classify_job_completion,
-    _file_problem_clauses,
-)
 
 PARTLY = "partly_failed"
 AUDIO = [loudness_job, voice_job]
@@ -82,9 +82,9 @@ def test_a_preview_job_with_a_partly_failed_file_is_amber_and_says_so():
     outcome = {PARTLY: 1}
 
     assert count_successes(outcome) == 1
-    assert _file_problem_clauses(1, outcome, retry_scheduled=False) == ["1 file(s) partly failed"]
+    assert file_problem_clauses(1, outcome, retry_scheduled=False) == ["1 file(s) partly failed"]
     assert (
-        _classify_job_completion(
+        classify_job_completion(
             outcome=outcome,
             failures=[{"file": "a"}],
             total_paths=1,
@@ -95,7 +95,7 @@ def test_a_preview_job_with_a_partly_failed_file_is_amber_and_says_so():
         )
         == "warning"
     )
-    assert _chain_leftover_warning(0, 0, 2) == "2 file(s) partly failed"
+    assert chain_leftover_warning(0, 0, 2) == "2 file(s) partly failed"
 
 
 def test_a_markers_job_with_a_partly_failed_file_is_amber_and_says_so():

@@ -13,19 +13,24 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
-from ..decide import COPIED_OPENING_REASON, HEARD_OPENING_REASON, LISTING_MOVED_REASON
 from ..decide_agreement import INTRO_END_TOLERANCE_MS, listing_shift_ms
-from ..decide_model import fits_anywhere, is_short_opening, resolve_end_ms, starts_late, timed_on_any_release
+from ..decide_model import (
+    AFTER_A_SCENE_MS,
+    fits_anywhere,
+    is_short_opening,
+    resolve_end_ms,
+    starts_late,
+    timed_on_any_release,
+)
 from ..decide_sources import (
     LISTED_PAST_OPENING_MS,
     MIN_SEASON_OPENINGS,
-    PLAYS_LATER_REASON,
-    SEASON_CONFIRMED_REASON,
     copied_opening,
     listed_opening_ends_ms,
     openings,
     vouched_opening_ends_ms,
 )
+from ..decision_rules import Rule
 from ..models import ONLINE_SOURCES, Candidate, MarkerType, Source
 from ..speed import play_alike, playback_speed
 from . import POINT_S, matcher
@@ -36,7 +41,6 @@ from .season_files import sample, season_and_episode
 from .season_matching import MIN_FILE_START_LENGTH_S
 from .season_members import (
     MIN_KNOWN_TITLES_S,
-    MIN_OPENING_SCENE_S,
     SeasonView,
     cached_points,
     current_record,
@@ -133,7 +137,7 @@ def season_opening_ends(
             compared.add(episode)
         if vouched := vouched_opening_ends_ms(answers, duration_ms):
             ends[episode] = (*ends.get(episode, ()), *vouched)
-    before = intro_decided_for(ctx, rec, SEASON_CONFIRMED_REASON)
+    before = intro_decided_for(ctx, rec, Rule.SEASON_CONFIRMED)
     if before is not None and season_cant_say(ctx, rec, len(compared)):
         # The marker's end can be another agreeing source's, so season audio's own still counts within their tolerance.
         agreed = tuple(end for end in found if abs(end - before.end_ms) <= INTRO_END_TOLERANCE_MS)
@@ -197,7 +201,7 @@ def listing_shifts(
             if source in own and abs(shift - own[source]) <= SAME_SHIFT_MS:
                 alike[source].add(episode)
     moved = {source: own[source] for source, episodes in alike.items() if len(episodes) >= MIN_SEASON_OPENINGS}
-    before = intro_decided_for(ctx, rec, LISTING_MOVED_REASON)
+    before = intro_decided_for(ctx, rec, Rule.LISTING_MOVED)
     if (
         not moved
         and before is not None
@@ -243,7 +247,7 @@ def copied_opening_unheard(
     heard = _opening_heard(ctx, rec, span)
     if heard is None and not ctx.force:
         before = ctx.store.get_decisions(rec.id).get(MarkerType.INTRO)
-        return before is not None and before.reason == COPIED_OPENING_REASON
+        return before is not None and before.rule is Rule.COPIED_OPENING
     return heard is False
 
 
@@ -255,7 +259,7 @@ def _opening_heard(ctx: PipelineContext, rec: FileRecord, span: tuple[int, int])
     if any(runs for _, runs in shared):
         return True
     compared = {episode for episode, _ in shared}
-    return None if len(compared) < MIN_UNHEARD_IN or season_view(ctx, rec.canonical_path).unreadable else False
+    return None if season_cant_say(ctx, rec, len(compared), MIN_UNHEARD_IN) else False
 
 
 def _intro_listings(rec: FileRecord, evidence: Iterable[Candidate]) -> list[Candidate]:
@@ -477,7 +481,7 @@ def listed_opening_heard(
     ends = [end for end in listed_opening_ends_ms(answers, rec.duration_ms or 0) if end <= MAX_LISTED_OPENING_MS]
     if not ends or rec.season_key is None:
         return None
-    before = intro_decided_for(ctx, rec, HEARD_OPENING_REASON)
+    before = intro_decided_for(ctx, rec, Rule.HEARD_OPENING)
     if before is not None and not any(
         -INTRO_END_TOLERANCE_MS <= end - before.end_ms <= LISTED_PAST_OPENING_MS for end in ends
     ):
@@ -539,7 +543,8 @@ def opening_plays_later(
             episode
             for episode, runs in shared
             if any(
-                r.b_start_s - r.a_start_s >= MIN_OPENING_SCENE_S and r.a_end_s - r.a_start_s >= least_s for r in runs
+                r.b_start_s - r.a_start_s >= AFTER_A_SCENE_MS / 1000 and r.a_end_s - r.a_start_s >= least_s
+                for r in runs
             )
         }
 
@@ -551,7 +556,7 @@ def opening_plays_later(
             later |= playing_it_later(files)
     if len(later) >= MIN_SEASON_OPENINGS:
         return True
-    before = intro_decided_for(ctx, rec, PLAYS_LATER_REASON)
+    before = intro_decided_for(ctx, rec, Rule.PLAYS_LATER)
     return (
         before is not None
         and abs(span[1] - before.end_ms) <= INTRO_END_TOLERANCE_MS

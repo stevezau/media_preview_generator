@@ -13,7 +13,7 @@ from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.markers import carry_over as co
 from media_preview_generator.markers import job_log, missing, pipeline_currency, pipeline_log
 from media_preview_generator.markers.decide import UNCONFIRMED_OPENING_REASON
-from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide_model import DecisionStatus
 from media_preview_generator.markers.decide_sources import NO_EVIDENCE_REASON
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
@@ -23,6 +23,7 @@ from media_preview_generator.markers.store_rows import PreviousDecision
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import SettableClock, ready_publisher
 from tests.markers.pipeline_helpers import _clients, _ctx, _registry, _run, detector_answer, store_file
+from tests.markers.said_helpers import said
 from tests.markers.store_seeds import lock_marker
 
 T = MarkerType
@@ -35,15 +36,15 @@ NOTHING = {"sources": [{"id": "theintrodb", "enabled": False}], "detect": {"intr
 
 
 def _none(mtype, reason=NO_EVIDENCE_REASON):
-    return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
+    return said(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
 
 
 def _decided(mtype, start, end, by=("chapters",), locked=False, reason="chapters"):
-    return TypeDecision(mtype, DecisionStatus.DECIDED, (Marker(mtype, start, end, by, locked),), None, reason)
+    return said(mtype, DecisionStatus.DECIDED, (Marker(mtype, start, end, by, locked),), None, reason)
 
 
 def _decisions(**by_type):
-    out = {mtype: TypeDecision(mtype, DecisionStatus.DISABLED, (), None, "detection off") for mtype in T}
+    out = {mtype: said(mtype, DecisionStatus.DISABLED, (), None, "detection off") for mtype in T}
     out.update({T(name): decision for name, decision in by_type.items()})
     return out
 
@@ -53,7 +54,7 @@ def _previous(mtype, marker, duration_ms=DUR, seen_at=EARLIER, decided_by=("chap
 
 
 def _carried(mtype, start, end):
-    return TypeDecision(mtype, DecisionStatus.DECIDED, (Marker(mtype, start, end, (co.CARRIED_OVER,)),), None,
+    return said(mtype, DecisionStatus.DECIDED, (Marker(mtype, start, end, (co.CARRIED_OVER,)),), None,
                         co.CARRIED_OVER_REASON)  # fmt: skip
 
 
@@ -105,7 +106,7 @@ class TestCarryOver:
         "own",
         [
             _decided(T.INTRO, 64_000, 152_000, ("season_audio",), reason="single source (season_audio)"),
-            TypeDecision(
+            said(
                 T.INTRO,
                 DecisionStatus.NO_EVIDENCE,
                 (),
@@ -114,8 +115,8 @@ class TestCarryOver:
             ),  # fmt: skip
             _none(T.INTRO, "1 candidate(s) failed sanity checks"),
             _decided(T.INTRO, 1_000, 60_000, ("user",), locked=True, reason="locked by user"),
-            TypeDecision(T.INTRO, DecisionStatus.DISABLED, (), None, "detection off"),
-            TypeDecision(T.INTRO, DecisionStatus.DISABLED, (), None, "kept Plex's own marker"),
+            said(T.INTRO, DecisionStatus.DISABLED, (), None, "detection off"),
+            said(T.INTRO, DecisionStatus.DISABLED, (), None, "kept Plex's own marker"),
         ],
         ids=["decided", "needs-review", "failed-sanity", "locked", "detection-off", "kept-own"],
     )

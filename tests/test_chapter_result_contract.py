@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from media_preview_generator.jobs.job_messages import chapter_completion_warning
 from media_preview_generator.jobs.orchestrator import (
     fold_publisher_rows_into_aggregate,
     merge_chain_publishers_best_per_path,
@@ -23,7 +24,6 @@ from media_preview_generator.processing.publish_results import (
 from media_preview_generator.processing.retry_queue import publisher_needs_retry, publisher_retry_count
 from media_preview_generator.servers import ServerRegistry
 from media_preview_generator.web.jobs import JobManager
-from media_preview_generator.web.routes.job_runner import _chapter_completion_warning
 from tests.helpers.generate_images import generate_images_result
 
 
@@ -223,7 +223,7 @@ def test_existing_bif_with_no_chapter_output_is_not_counted_as_generated(
     assert publisher["artifacts"]["bif"]["status"] == "skipped_output_exists"
     assert publisher["artifacts"]["chapters"]["status"] == chapter_status
     assert publisher_needs_retry(publisher) is (chapter_status == "waiting")
-    warning = _chapter_completion_warning(merge_chain_publishers_best_per_path(stored), include_pending=True)
+    warning = chapter_completion_warning(merge_chain_publishers_best_per_path(stored), include_pending=True)
     assert bool(warning) is (chapter_status != "none")
 
 

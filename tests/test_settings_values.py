@@ -6,9 +6,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.jobs.preview_retry import _job_retry_budget
 from media_preview_generator.web import plex_webhook_registration
 from media_preview_generator.web.routes import api_settings
-from media_preview_generator.web.routes.job_runner import _job_retry_budget
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 SHARED_FLASK_APP = "signed_in"

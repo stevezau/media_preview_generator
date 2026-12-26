@@ -15,7 +15,6 @@ from typing import NamedTuple, cast
 
 import numpy as np
 
-from ..decide_model import MAX_INTRO_MS
 from . import POINT_S
 
 # Which fingerprint points are alike, what a run and a cluster are, and which cluster wins. Measured together on 118
@@ -24,10 +23,10 @@ from . import POINT_S
 MAX_BIT_DIFF = 6
 MAX_GAP_S = 3.5
 MIN_RUN_S = 8.0
-# The longest intro anywhere in the app. It was 120 s, the reference port's, which left out real titles that run longer
-# (Peacemaker's 121 s, 24 Hours in A&E's two-minute opening): at the longer limit 25 of 5,789 episodes gained an intro,
-# 12 got another and none lost one.
-MAX_INTRO_S = MAX_INTRO_MS / 1000
+# Shorter than the longest intro of any other source (``decide_model.MAX_INTRO_MS``, 300 s). At 300 s, eight of the 40
+# episodes it could change gained the rest of a two-minute opening they cut at 85 s, but in three episodes of one show
+# the song starts under the scene before the titles, and their intros began 8 to 9 s early, in the story.
+MAX_INTRO_S = 120.0
 PREFERRED_MIN_S = 15.0
 CLUSTER_TOLERANCE_S = 4.0
 QUORUM = 0.5

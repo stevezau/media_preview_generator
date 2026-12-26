@@ -8,12 +8,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.jobs import start
+from media_preview_generator.jobs.run_result import RunResult
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web import job_models, jobs, webhook_batching
 from media_preview_generator.web.app import _requeue_interrupted_on_startup
-from media_preview_generator.web.routes import job_runner
 
 from .webhook_client import source_payload
 
@@ -118,7 +119,7 @@ def test_all_router_payloads_wait_then_forward_real_config(vendor_flow, provider
     assert flow.timers[-1].interval == expected
     assert flow.settings.get("webhook_delay") == 300
     flow.run.assert_not_called()
-    job_runner.start_job_async(job.id, dict(job.config))
+    start.start_job_async(job.id, dict(job.config))
     flow.run.assert_not_called()
     flow.clock.now += timedelta(seconds=expected)
     flow.timers[-1].fire()
@@ -287,7 +288,7 @@ def test_paused_vendor_deadline_finalizes_then_resume_uses_current_config(vendor
     assert job.status == job_models.JobStatus.PENDING
     assert not job.config.get("webhook_debounce_pending")
     flow.settings.processing_paused = False
-    job_runner.start_job_async(job.id, stale_config)
+    start.start_job_async(job.id, stale_config)
     assert flow.run.call_count == 1
     _assert_dispatch(flow, "emby", True, regenerate=True)
 
@@ -318,7 +319,7 @@ def test_vendor_retry_wait_is_independent_of_initial_delay(vendor_flow):
         parent_id = job.config.get("parent_job_id") or job.id
         outcome = "skipped_file_not_found" if run_count == 1 else "generated"
         manager.record_file_result(parent_id, _PATH, outcome, "", "worker")
-        return {"outcome": {outcome: 1}}
+        return RunResult(outcome={outcome: 1})
 
     flow.run.side_effect = process
     response = _post(flow, "plex", True, "?delay=3600")

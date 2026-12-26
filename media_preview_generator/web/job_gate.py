@@ -5,7 +5,7 @@ webhook burst does not hammer Plex/Emby/Jellyfin with dozens of simultaneous enu
 until its files are submitted to the dispatcher; from then on the dispatcher's priority order and the worker pool
 decide how much runs at once.
 
-The gate sits between ``job_runner.start_job_async``'s daemon-thread spawn and the work that enumerates files.
+The gate sits between ``jobs.start.start_job_async``'s daemon-thread spawn and the work that enumerates files.
 Jobs that can't acquire stay in ``JobStatus.PENDING`` with a visible
 ``current_item="Queued: waiting to start (X of 3 jobs starting up)"`` until a peer has submitted its files.
 

@@ -15,6 +15,7 @@ from media_preview_generator.jobs.orchestrator import (
     build_path_mapping_mismatch_hints,
     run_processing,
 )
+from media_preview_generator.jobs.run_result import RunResult
 from media_preview_generator.processing._shared import LibrariesNotListedError
 from media_preview_generator.processing.failures import ProcessingResult
 from media_preview_generator.processing.types import ProcessableItem
@@ -181,10 +182,7 @@ class TestMultiServerGuards:
         assert call_args.args[0] is config
         assert call_args.kwargs.get("selected_gpus") == []
         assert result is not None
-        assert "outcome" in result
-        # No skip path — the multi-server scan ran (possibly producing zero
-        # output) instead of returning a skipped_reason.
-        assert "skipped_reason" not in result
+        assert result.outcome is not None
 
     def test_pinned_to_non_plex_full_scan_routes_through_multi_server_scan(self, tmp_path):
         config = _make_config(tmp_path, server_id_filter="emby-1")
@@ -201,7 +199,7 @@ class TestMultiServerGuards:
         # The pin must be passed through so the scan only walks that server.
         assert mock_scan.call_args.kwargs.get("server_id_filter") == "emby-1"
         assert result is not None
-        assert "outcome" in result
+        assert result.outcome is not None
 
     def test_no_plex_with_webhook_paths_dispatches_via_worker_pool(self, tmp_path):
         """No-Plex install routes webhook_paths through the worker pool.
@@ -244,7 +242,7 @@ class TestMultiServerGuards:
         assert len(items_arg) == 1
         assert items_arg[0].canonical_path == "/data/movies/Foo.mkv"
         assert result is not None
-        assert "outcome" in result
+        assert result.outcome is not None
 
     def test_webhook_dispatches_to_all_owning_servers(self, tmp_path):
         """Every webhook path runs through a single dispatch; ``process_canonical_path`` then fans out to every
@@ -525,7 +523,7 @@ class TestMultiServerGuards:
             ]
             result = run_processing(config, selected_gpus=[])
 
-        resolution = result.get("webhook_resolution") or {}
+        resolution = result.webhook_resolution
         assert "/mnt/data/Movies/X.mkv" in (resolution.get("unresolved_paths") or [])
         hints = resolution.get("path_hints") or []
         assert hints, "expected a path-mapping mismatch hint, got none"
@@ -560,7 +558,7 @@ class TestMultiServerGuards:
             ]
             result = run_processing(config, selected_gpus=[])
 
-        resolution = result.get("webhook_resolution") or {}
+        resolution = result.webhook_resolution
         assert "/tv/Show/S01E01.mkv" in (resolution.get("unresolved_paths") or [])
         hints = resolution.get("path_hints") or []
         assert hints, "expected a fallback hint for the unmatched webhook root, got none"
@@ -656,7 +654,7 @@ class TestMultiServerGuards:
         # ``/data_disk/Movies/X.mkv`` for the ProcessableItem, but the
         # FAILED outcome must be reported against the RAW input
         # ``/data/Movies/X.mkv`` so retry hint keying still works.
-        resolution = result.get("webhook_resolution") or {}
+        resolution = result.webhook_resolution
         failed = resolution.get("failed_paths") or []
         assert failed == ["/data/Movies/X.mkv"], (
             f"FAILED dispatch must surface the raw webhook input in failed_paths "
@@ -735,7 +733,7 @@ class TestLibraryScanFlow:
         ):
             result = run_processing(config, selected_gpus=[])
 
-        assert result == {"outcome": {r.value: 0 for r in ProcessingResult}}
+        assert result == RunResult(outcome={r.value: 0 for r in ProcessingResult})
         MockPool.return_value.dispatch_items.assert_not_called()
 
     def test_a_library_that_cant_be_listed_still_processes_the_rest_and_warns(self, tmp_path):
@@ -754,7 +752,7 @@ class TestLibraryScanFlow:
             result = run_processing(config, selected_gpus=[])
 
         assert MockPool.return_value.dispatch_items.call_args[0][0] == items
-        warning = result["warning"]
+        warning = result.warning
         assert warning.startswith(
             "Couldn't list items on 1 server(s) (Plex). Files that couldn't be listed were left out."
         )
@@ -862,10 +860,10 @@ class TestWebhookFlow:
             result = run_processing(config, selected_gpus=[])
 
         assert result is not None
-        assert "webhook_resolution" in result
-        assert result["webhook_resolution"]["resolved_count"] == 1
-        assert result["webhook_resolution"]["unresolved_paths"] == []
-        assert result["outcome"]["generated"] == 1
+        assert result.webhook_resolution
+        assert result.webhook_resolution["resolved_count"] == 1
+        assert result.webhook_resolution["unresolved_paths"] == []
+        assert result.outcome["generated"] == 1
 
     def test_webhook_no_owners_skips_dispatch(self, tmp_path):
         """When no enabled server owns the webhook path, no dispatch
@@ -882,8 +880,8 @@ class TestWebhookFlow:
 
         MockPool.return_value.dispatch_items.assert_not_called()
         assert result is not None
-        assert result["webhook_resolution"]["resolved_count"] == 0
-        assert result["webhook_resolution"]["unresolved_paths"] == ["/data/no_match.mkv"]
+        assert result.webhook_resolution["resolved_count"] == 0
+        assert result.webhook_resolution["unresolved_paths"] == ["/data/no_match.mkv"]
 
     def test_webhook_progress_callback(self, tmp_path):
         """Progress callback reports the unified resolution + dispatch tick."""
@@ -932,7 +930,7 @@ class TestCancellation:
             result = run_processing(config, selected_gpus=[], cancel_check=lambda: len(pulled) >= 2)
 
         assert len(pulled) == 2
-        assert result == {"outcome": {r.value: 0 for r in ProcessingResult}}
+        assert result == RunResult(outcome={r.value: 0 for r in ProcessingResult})
         MockPool.return_value.dispatch_items.assert_not_called()
 
     def test_cancel_before_dispatch(self, tmp_path):
@@ -951,7 +949,7 @@ class TestCancellation:
             result = run_processing(config, selected_gpus=[], cancel_check=lambda: bool(listed))
 
         assert listed
-        assert result == {"outcome": {r.value: 0 for r in ProcessingResult}}
+        assert result == RunResult(outcome={r.value: 0 for r in ProcessingResult})
         MockPool.return_value.dispatch_items.assert_not_called()
 
 
@@ -982,9 +980,9 @@ class TestSummaryAndWarnings:
             MockPool.return_value.dispatch_items.return_value = _pool_result(completed=3, failed=1, outcome=outcome)
             result = run_processing(config, selected_gpus=[])
 
-        assert result["outcome"]["generated"] == 2
-        assert result["outcome"]["skipped_bif_exists"] == 1
-        assert result["outcome"]["failed"] == 1
+        assert result.outcome["generated"] == 2
+        assert result.outcome["skipped_bif_exists"] == 1
+        assert result.outcome["failed"] == 1
 
     def test_the_failed_files_list_is_logged_for_the_app_log_only(self, tmp_path):
         """The job log gets its failed-files list from the job runner at the end of every job; this one, in the
@@ -1093,7 +1091,7 @@ class TestSummaryAndWarnings:
             logs = [r.getMessage() for r in loguru_caplog.records]
 
         assert result is not None
-        assert "outcome" in result
+        assert result.outcome is not None
         assert any("stopped by cancellation" in line.lower() for line in logs), (
             f"The job was cancelled but the summary log line did not "
             f"include 'stopped by cancellation'. Captured logs: {logs!r}"
@@ -1121,8 +1119,8 @@ class TestErrorHandling:
             result = run_processing(config, selected_gpus=[])
         logs = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
 
-        assert sum(result["outcome"].values()) == 0
-        assert result["warning"].startswith("Couldn't list items on 1 server(s) (Plex). No items were processed.")
+        assert sum(result.outcome.values()) == 0
+        assert result.warning.startswith("Couldn't list items on 1 server(s) (Plex). No items were processed.")
         assert any("Couldn't list items on plex server" in line for line in logs), logs
 
     def test_full_scan_keeps_the_files_listed_before_a_listing_error(self, tmp_path):
@@ -1140,8 +1138,8 @@ class TestErrorHandling:
             result = run_processing(config, selected_gpus=[])
 
         assert [item for _cfg, item in dispatch.call_args.args[0]] == items
-        assert "Files that couldn't be listed were left out" in result["warning"]
-        assert "s3cret" not in result["warning"]
+        assert "Files that couldn't be listed were left out" in result.warning
+        assert "s3cret" not in result.warning
 
 
 # ---------------------------------------------------------------------------

@@ -25,7 +25,7 @@ class ProcessingResult(Enum):
     # hasn't indexed it yet) rather than truly already-on-disk. The
     # retry queue eventually re-runs these.
     SKIPPED_NOT_INDEXED = "skipped_not_indexed"
-    # Source missing on disk; job_runner retries these rows (a webhook's file may still be copying in).
+    # Source missing on disk; the preview job retries these rows (a webhook's file may still be copying in).
     SKIPPED_FILE_NOT_FOUND = "skipped_file_not_found"
     # The webhook's file was replaced by a newer file in its folder: a finished skip, never retried.
     SKIPPED_SOURCE_GONE = "skipped_source_gone"

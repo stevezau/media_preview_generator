@@ -17,17 +17,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from media_preview_generator.jobs.job_tracker import CHECK_STAGE_WORKER_NAME
-from media_preview_generator.web.routes.job_runner import (
-    _chain_leftover_warning,
-    _classify_job_completion,
-    _file_problem_clauses,
-    _format_retry_wait_server_label,
+from media_preview_generator.jobs.job_messages import (
     _not_found_message,
-    _not_indexed_message,
-    _retry_completion_message,
+    chain_leftover_warning,
+    classify_job_completion,
+    file_problem_clauses,
+    format_retry_wait_server_label,
+    not_indexed_message,
+    retry_completion_message,
     retry_job_label,
 )
+from media_preview_generator.jobs.job_tracker import CHECK_STAGE_WORKER_NAME
 
 
 def _job(publishers=None, *, server_id=None, server_name=None, server_type=None, config=None):
@@ -61,7 +61,7 @@ class TestFormatRetryWaitServerLabel:
     def test_single_pending_publisher_uses_publisher_name(self):
         parent = _job(publishers=[_pending_pub("Jellyfin NAS", "jellyfin")])
         retry = _job(server_id="plex-main", server_name="Plex", server_type="plex")
-        assert _format_retry_wait_server_label(parent, retry) == "Jellyfin NAS"
+        assert format_retry_wait_server_label(parent, retry) == "Jellyfin NAS"
 
     def test_two_pending_publishers_use_and(self):
         parent = _job(
@@ -70,7 +70,7 @@ class TestFormatRetryWaitServerLabel:
                 _pending_pub("Jellyfin NAS", "jellyfin"),
             ]
         )
-        assert _format_retry_wait_server_label(parent, _job()) == "Plex Living Room and Jellyfin NAS"
+        assert format_retry_wait_server_label(parent, _job()) == "Plex Living Room and Jellyfin NAS"
 
     def test_three_plus_pending_publishers_use_oxford_comma(self):
         parent = _job(
@@ -80,7 +80,7 @@ class TestFormatRetryWaitServerLabel:
                 _pending_pub("Jellyfin", "jellyfin"),
             ]
         )
-        assert _format_retry_wait_server_label(parent, _job()) == "Plex, Emby, and Jellyfin"
+        assert format_retry_wait_server_label(parent, _job()) == "Plex, Emby, and Jellyfin"
 
     def test_pin_matches_source_when_no_publishers_data(self):
         """No parent publishers info, but an explicit publish-pin equal to
@@ -92,7 +92,7 @@ class TestFormatRetryWaitServerLabel:
             server_type="plex",
             config={"server_id": "plex-main"},
         )
-        assert _format_retry_wait_server_label(None, retry) == "Plex Main"
+        assert format_retry_wait_server_label(None, retry) == "Plex Main"
 
     def test_pin_differs_from_source_falls_back_to_generic(self):
         """Source attribution (top-level server_id) is Plex, but the explicit
@@ -105,10 +105,10 @@ class TestFormatRetryWaitServerLabel:
             server_type="plex",
             config={"server_id": "jellyfin-nas"},
         )
-        assert _format_retry_wait_server_label(None, retry) == "the media server"
+        assert format_retry_wait_server_label(None, retry) == "the media server"
 
     def test_no_publishers_no_pin_falls_back_to_generic(self):
-        assert _format_retry_wait_server_label(None, _job()) == "the media server"
+        assert format_retry_wait_server_label(None, _job()) == "the media server"
 
     @pytest.mark.parametrize(
         "publishers",
@@ -123,7 +123,7 @@ class TestFormatRetryWaitServerLabel:
         or hand-edited row could surface non-dict entries or unfamiliar status
         keys. Those must collapse to the generic fallback, not raise.
         """
-        assert _format_retry_wait_server_label(_job(publishers=publishers), _job()) == "the media server"
+        assert format_retry_wait_server_label(_job(publishers=publishers), _job()) == "the media server"
 
 
 class TestClassifyJobCompletion:
@@ -133,7 +133,7 @@ class TestClassifyJobCompletion:
         whole run broke. Anything with even one successful publish is a
         warning, never a hard failure.
         """
-        result = _classify_job_completion(
+        result = classify_job_completion(
             failures=[{"file": "/anime.mkv", "exit_code": 218, "reason": "x"}],
             outcome={
                 "generated": 1,
@@ -155,7 +155,7 @@ class TestClassifyJobCompletion:
         """When nothing succeeded, the badge must be red — the all-failed
         gate is what the user relies on to see "go fix this now".
         """
-        result = _classify_job_completion(
+        result = classify_job_completion(
             failures=[{"file": "/a.mkv", "exit_code": 1, "reason": "x"}],
             outcome={"failed": 10},
             is_retry=False,
@@ -170,7 +170,7 @@ class TestClassifyJobCompletion:
         """A retry chain that exhausts AND served nothing (no previews made)
         is a terminal failure — the user's webhook never got served.
         """
-        result = _classify_job_completion(
+        result = classify_job_completion(
             failures=[],
             outcome={"generated": 0, "skipped_file_not_found": 1},
             is_retry=True,
@@ -189,7 +189,7 @@ class TestClassifyJobCompletion:
         missing files. retry_exhausted must respect success_total like every
         other gate.
         """
-        result = _classify_job_completion(
+        result = classify_job_completion(
             failures=[],
             outcome={"generated": 11, "skipped_file_not_found": 4},
             is_retry=True,
@@ -205,7 +205,7 @@ class TestClassifyJobCompletion:
         scheduled: nothing more is going to happen, so surface as a hard
         failure rather than letting it look green-with-a-footnote.
         """
-        result = _classify_job_completion(
+        result = classify_job_completion(
             failures=[],
             outcome={"generated": 0, "skipped_file_not_found": 5},
             is_retry=False,
@@ -223,7 +223,7 @@ class TestClassifyJobCompletion:
         was red "Failed … check path mapping configuration". Files not found only fail the job when nothing in any
         success column succeeded, whichever column that is.
         """
-        result = _classify_job_completion(
+        result = classify_job_completion(
             failures=[],
             outcome={success_key: 115831, "skipped_file_not_found": 6, "failed": 2},
             is_retry=False,
@@ -236,7 +236,7 @@ class TestClassifyJobCompletion:
 
     def test_all_not_found_with_a_retry_queued_is_warning(self):
         """Nothing succeeded yet, but a retry is queued for the missing files: not a final failure."""
-        result = _classify_job_completion(
+        result = classify_job_completion(
             failures=[],
             outcome={"generated": 0, "skipped_file_not_found": 5},
             is_retry=False,
@@ -251,7 +251,7 @@ class TestClassifyJobCompletion:
         """The user submitted paths but none resolved against Plex — the
         job did nothing, and the badge must reflect that.
         """
-        result = _classify_job_completion(
+        result = classify_job_completion(
             failures=[],
             outcome={},
             is_retry=False,
@@ -267,7 +267,7 @@ class TestClassifyJobCompletion:
         ``skipped_output_exists`` successes and some ``failed`` items
         is an amber warning — the successful ones are real work.
         """
-        result = _classify_job_completion(
+        result = classify_job_completion(
             failures=[],
             outcome={"published": 50, "skipped_output_exists": 40, "failed": 10},
             is_retry=False,
@@ -282,7 +282,7 @@ class TestClassifyJobCompletion:
         """A ``no_owners`` outcome means the files are outside any
         configured library — that's a config hint, not a broken run.
         """
-        result = _classify_job_completion(
+        result = classify_job_completion(
             failures=[],
             outcome={"published": 5, "no_owners": 2},
             is_retry=False,
@@ -312,7 +312,7 @@ class TestRetryCompletionMessage:
 
     def test_chain_exhausted_logs_warning_with_pending_summary(self):
         """retry_paths non-empty + no spawn = chain exhausted = WARNING."""
-        level, msg = _retry_completion_message(
+        level, msg = retry_completion_message(
             retry_paths=["/data/x.mkv"],
             spawned_retry_id=None,
             pending_by_server={"JellyTest": 1},
@@ -328,7 +328,7 @@ class TestRetryCompletionMessage:
         """Multi-server pending counts sort highest-first so the most-blocked
         server is named first — keeps the message scannable when 3+ servers
         are pending."""
-        level, msg = _retry_completion_message(
+        level, msg = retry_completion_message(
             retry_paths=["/a.mkv", "/b.mkv", "/c.mkv"],
             spawned_retry_id=None,
             pending_by_server={"Plex": 1, "JellyTest": 3, "EmbyTest": 2},
@@ -346,7 +346,7 @@ class TestRetryCompletionMessage:
         the message must still carry a count rather than ending with a stray
         semicolon — exhausted-chain warnings always need *some* signal.
         """
-        level, msg = _retry_completion_message(
+        level, msg = retry_completion_message(
             retry_paths=["/a.mkv", "/b.mkv"],
             spawned_retry_id=None,
             pending_by_server={},
@@ -359,7 +359,7 @@ class TestRetryCompletionMessage:
 
     def test_retry_succeeded_logs_info_success(self):
         """retry_paths empty = chain succeeded = original INFO message preserved."""
-        level, msg = _retry_completion_message(
+        level, msg = retry_completion_message(
             retry_paths=[],
             spawned_retry_id=None,
             pending_by_server={},
@@ -373,7 +373,7 @@ class TestRetryCompletionMessage:
         the chain is still alive — INFO is correct (the WARNING about the
         next-retry schedule is logged elsewhere).
         """
-        level, msg = _retry_completion_message(
+        level, msg = retry_completion_message(
             retry_paths=["/a.mkv"],
             spawned_retry_id="next-retry-job-id",
             pending_by_server={"JellyTest": 1},
@@ -399,7 +399,7 @@ class TestItemCompleteLogLevel:
         ids=["check-stage-done", "check-stage-failed", "worker-done", "worker-failed"],
     )
     def test_level(self, loguru_caplog, display_name, success, level):
-        from media_preview_generator.web.routes.job_runner import _log_item_complete
+        from media_preview_generator.jobs.preview_run import _log_item_complete
 
         _log_item_complete(display_name, "CSI S05E06", success)
 
@@ -457,7 +457,7 @@ class TestNotIndexedMessage:
         ids=["last-retry", "last-of-one-retry", "retries-off", "original-not-flagged", "mid-chain-not-flagged"],
     )
     def test_message_says_what_happens_next(self, is_retry, retry_attempt, effective_max, expected):
-        msg = _not_indexed_message(2, is_retry=is_retry, retry_attempt=retry_attempt, effective_max=effective_max)
+        msg = not_indexed_message(2, is_retry=is_retry, retry_attempt=retry_attempt, effective_max=effective_max)
         assert msg == expected
         assert "retried automatically" not in msg and "backoff" not in msg
 
@@ -556,7 +556,7 @@ class TestFileProblemClauses:
         ],
     )
     def test_each_count_is_said_once(self, failure_count, outcome, retry_scheduled, expected):
-        assert _file_problem_clauses(failure_count, outcome, retry_scheduled=retry_scheduled) == expected
+        assert file_problem_clauses(failure_count, outcome, retry_scheduled=retry_scheduled) == expected
 
 
 class TestRetryJobLabel:
@@ -607,43 +607,43 @@ class TestChainLeftoverWarning:
         ids=["all-finished", "not-found", "failed", "both", "thousands"],
     )
     def test_warning(self, not_found, failed, expected):
-        assert _chain_leftover_warning(not_found, failed) == expected
+        assert chain_leftover_warning(not_found, failed) == expected
 
 
 class TestRetryWaitReasons:
     """The retry log names why files wait, not only which server (#451)."""
 
     def test_chapter_wait_carries_the_chapter_message_including_a_node_refusal(self):
-        from media_preview_generator.web.routes.job_runner import _server_wait_reason
+        from media_preview_generator.jobs.job_messages import server_wait_reason
 
         row = {
             "status": "published_chapters_failed",
             "message": "Preview ready; chapters failed: ...",
             "artifacts": {"chapters": {"status": "failed", "message": "The Plex database node mac is unreachable"}},
         }
-        assert _server_wait_reason(row) == "chapter thumbnails: The Plex database node mac is unreachable"
+        assert server_wait_reason(row) == "chapter thumbnails: The Plex database node mac is unreachable"
 
     def test_server_wait_without_chapters_uses_a_plain_reason(self):
-        from media_preview_generator.web.routes.job_runner import _server_wait_reason
+        from media_preview_generator.jobs.job_messages import server_wait_reason
 
-        assert _server_wait_reason({"status": "skipped_not_in_library"}) == (
+        assert server_wait_reason({"status": "skipped_not_in_library"}) == (
             "the server hasn't added the file to its library yet"
         )
 
     def test_reasons_rank_by_files_and_cap_the_rest(self):
-        from media_preview_generator.web.routes.job_runner import _wait_reasons_text
+        from media_preview_generator.jobs.job_messages import _wait_reasons_text
 
         text = _wait_reasons_text({"a": 1, "b": 5, "c": 2, "d": 3})
         assert text == "b × 5; d × 3; c × 2; 1 more reason(s) in the Files panel"
 
     def test_retry_saved_before_reasons_existed_keeps_the_old_line(self):
-        from media_preview_generator.web.routes.job_runner import _retry_wait_reasons
+        from media_preview_generator.jobs.job_messages import retry_wait_reasons
 
-        assert _retry_wait_reasons({"retry_reason": {"pending_by_server": {"Plex": 2}}}) == ""
-        assert _retry_wait_reasons(None) == ""
+        assert retry_wait_reasons({"retry_reason": {"pending_by_server": {"Plex": 2}}}) == ""
+        assert retry_wait_reasons(None) == ""
 
     def test_retry_wait_merges_reasons_across_servers(self):
-        from media_preview_generator.web.routes.job_runner import _retry_wait_reasons
+        from media_preview_generator.jobs.job_messages import retry_wait_reasons
 
         config = {
             "retry_reason": {
@@ -653,4 +653,4 @@ class TestRetryWaitReasons:
                 }
             }
         }
-        assert _retry_wait_reasons(config) == "chapter thumbnails: x × 3"
+        assert retry_wait_reasons(config) == "chapter thumbnails: x × 3"

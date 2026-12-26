@@ -31,7 +31,7 @@ def restart(tmp_path, monkeypatch, before, enabled, global_hold):
     monkeypatch.setattr(settings_mod, "_settings_manager", None)
     after = JobManager(str(tmp_path))
     monkeypatch.setattr(jobs_mod, "job_manager", after)
-    with patch("media_preview_generator.web.routes.start_job_async") as start:
+    with patch("media_preview_generator.jobs.start.start_job_async") as start:
         _requeue_interrupted_on_startup(str(tmp_path))
     return after, start
 

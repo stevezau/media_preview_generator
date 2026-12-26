@@ -8,6 +8,7 @@ from flask import Flask
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.jobs import admission
 from media_preview_generator.jobs import dispatcher as dispatcher_module
+from media_preview_generator.jobs import lifecycle as job_lifecycle
 from media_preview_generator.loudness import job
 from media_preview_generator.loudness.job import start_loudness_job_async
 from media_preview_generator.web import job_gate
@@ -42,6 +43,7 @@ def test_priority_api_updates_waiting_runner_start_up_order(
 
     monkeypatch.setattr(gate, "release", recording_release)
     monkeypatch.setattr(audio_runner, "get_job_gate", lambda: gate)
+    monkeypatch.setattr(job_lifecycle, "get_job_gate", lambda: gate)
     monkeypatch.setattr(api_jobs, "get_job_manager", lambda: lifecycle.manager)
     monkeypatch.setattr(dispatcher_module, "get_dispatcher", lambda: lifecycle.dispatcher)
     assert gate.acquire(priority=2, kind="previews", cancel_check=lambda: False)
@@ -123,9 +125,9 @@ def _recovery_scenario(
     import importlib
     from types import SimpleNamespace
 
+    from media_preview_generator.jobs import start as start_mod
     from media_preview_generator.jobs.group_runtime import admission_options
-    from media_preview_generator.web import routes, settings_manager
-    from media_preview_generator.web.routes import job_runner
+    from media_preview_generator.web import settings_manager
 
     app_module = importlib.import_module("media_preview_generator.web.app")
     manager = lifecycle.manager
@@ -180,12 +182,11 @@ def _recovery_scenario(
         threads.append(thread)
         thread.start()
 
-    monkeypatch.setattr(routes, "start_job_async", start)
-    monkeypatch.setattr(job_runner, "start_job_async", start)
+    monkeypatch.setattr(start_mod, "start_job_async", start)
     if trigger == "startup":
         app_module._requeue_interrupted_on_startup(str(manager.config_dir))
     else:
-        job_runner.start_pending_jobs()
+        start_mod.start_pending_jobs()
     return old, new, calls, threads, allow_old, release_old, cancel, new_entered, admitted
 
 
@@ -285,6 +286,7 @@ def test_failed_async_thread_start_releases_ownership_and_allows_retry(lifecycle
     gate = job_gate.JobGate()
     monkeypatch.setattr(job_gate, "_gate", gate)
     monkeypatch.setattr(audio_runner, "get_job_gate", lambda: gate)
+    monkeypatch.setattr(job_lifecycle, "get_job_gate", lambda: gate)
     source = lifecycle.add_file("launch-retry.mkv")
     entry = lifecycle.manager.create_job(kind="loudness", config={"source": "manual", "file_paths": [source]})
 

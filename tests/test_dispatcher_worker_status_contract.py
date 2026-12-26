@@ -12,6 +12,7 @@ import pytest
 
 from media_preview_generator.jobs.dispatch_progress import FALLBACK_SHOWN_AFTER_S
 from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.run_result import RunResult
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.jobs.worker_naming import cpu_worker_label
 from media_preview_generator.web.job_models import WorkerStatus
@@ -325,7 +326,7 @@ class TestMemberIdOnStatusRows:
     def test_markers_worker_cards_forward_member_id_to_the_status(self):
         from unittest.mock import MagicMock
 
-        from media_preview_generator.markers.job_runner import worker_cards
+        from media_preview_generator.jobs.lifecycle import worker_cards
 
         pool = _two_member_pool()
         rows = _status_rows(pool)
@@ -343,8 +344,8 @@ class TestMemberIdOnStatusRows:
     def test_previews_job_runner_forwards_each_row_to_the_status(self, flask_app, tmp_path):
         from unittest.mock import MagicMock, patch
 
+        from media_preview_generator.jobs.start import start_job_async
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import start_job_async
 
         pool = _two_member_pool()
         busy = next(w for w in pool.workers if w.member_id == "c1")
@@ -359,7 +360,7 @@ class TestMemberIdOnStatusRows:
             kwargs["worker_callback"](rows)
             seen.extend(get_job_manager().get_worker_statuses())
             done.set()
-            return {"outcome": {}}
+            return RunResult(outcome={})
 
         config = MagicMock()
         config.tmp_folder = str(tmp_path)

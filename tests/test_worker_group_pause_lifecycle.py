@@ -223,9 +223,11 @@ def test_full_library_ticks_coalesce_same_unfinished_scope(manager, monkeypatch,
 def test_recently_added_schedule_hold_is_cleared_without_new_request(manager, monkeypatch, started):
     from types import SimpleNamespace
 
-    from media_preview_generator.web.routes import job_runner
+    from media_preview_generator.jobs import recently_added
+    from media_preview_generator.jobs import start as start_mod
 
-    monkeypatch.setattr(job_runner, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(start_mod, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(recently_added, "get_job_manager", lambda: manager)
     monkeypatch.setattr(
         scheduler,
         "get_schedule_manager",
@@ -236,8 +238,8 @@ def test_recently_added_schedule_hold_is_cleared_without_new_request(manager, mo
         "media_preview_generator.web.settings_manager.get_settings_manager",
         lambda: SimpleNamespace(processing_paused=False),
     )
-    with patch.object(job_runner, "start_job_async"):
-        job_id = job_runner.start_recently_added_job_async(
+    with patch.object(recently_added, "start_job_async"):
+        job_id = recently_added.start_recently_added_job_async(
             schedule_id="night",
             server_id="plex",
             library_ids=["1"],
@@ -251,8 +253,8 @@ def test_recently_added_schedule_hold_is_cleared_without_new_request(manager, mo
     scheduler.execute_schedule_stop("night")
     assert job.paused and job.config["pause_reasons"] == ["schedule"]
     with (
-        patch("media_preview_generator.web.routes.job_runner.start_job_async") as start,
-        patch("media_preview_generator.web.routes.job_runner.start_recently_added_job_async") as new,
+        patch("media_preview_generator.jobs.start.start_job_async") as start,
+        patch("media_preview_generator.jobs.recently_added.start_recently_added_job_async") as new,
     ):
         scheduler.execute_scheduled_job("night", config={"job_type": "recently_added"})
     assert not job.paused
@@ -265,9 +267,11 @@ def test_recently_added_schedule_hold_is_cleared_without_new_request(manager, mo
 
 
 def test_a_recently_added_scan_that_cant_be_started_is_failed_and_doesnt_hold_later_ticks(manager, monkeypatch):
-    from media_preview_generator.web.routes import job_runner
+    from media_preview_generator.jobs import recently_added
+    from media_preview_generator.jobs import start as start_mod
 
-    monkeypatch.setattr(job_runner, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(start_mod, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(recently_added, "get_job_manager", lambda: manager)
     monkeypatch.setattr("media_preview_generator.web.job_start.get_job_manager", lambda: manager)
     tick = {
         "schedule_id": "night",
@@ -278,10 +282,10 @@ def test_a_recently_added_scan_that_cant_be_started_is_failed_and_doesnt_hold_la
         "priority": 2,
     }
 
-    with patch.object(job_runner, "start_job_async", side_effect=RuntimeError("can't start new thread")):
-        failed = manager.get_job(job_runner.start_recently_added_job_async(**tick))
-    with patch.object(job_runner, "start_job_async"):
-        later = job_runner.start_recently_added_job_async(**tick)
+    with patch.object(recently_added, "start_job_async", side_effect=RuntimeError("can't start new thread")):
+        failed = manager.get_job(recently_added.start_recently_added_job_async(**tick))
+    with patch.object(recently_added, "start_job_async"):
+        later = recently_added.start_recently_added_job_async(**tick)
 
     assert failed.status is JobStatus.FAILED
     assert failed.error == "Couldn't start this job: RuntimeError: can't start new thread. Reprocess the job."

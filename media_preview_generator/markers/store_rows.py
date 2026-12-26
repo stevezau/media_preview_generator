@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from .decide_chapters import story_chapter_ms
 from .decide_model import DecisionStatus
+from .decision_rules import Note, Rule
 from .importers import importer_database
 from .models import (
     CREDITS_ROLL_DETAIL,
@@ -73,6 +76,92 @@ def row_candidate(row: sqlite3.Row) -> Candidate:
 def decision_status(raw: str) -> DecisionStatus:
     """A stored decision's status, the removed ``needs_review`` read as no evidence."""
     return DecisionStatus.NO_EVIDENCE if raw == LEGACY_NEEDS_REVIEW else DecisionStatus(raw)
+
+
+class DecisionSaid(NamedTuple):
+    """What a stored decision's reason says, as ids (``decision_rules``)."""
+
+    rule: Rule | None
+    notes: frozenset[Note]
+    shortening_servers: tuple[str, ...]
+
+
+# A row stored before the ``rule`` column holds only the sentence. Everything below reads that sentence, and nothing
+# else does.
+
+
+def _phrase_pattern(phrase: str) -> str:
+    """A phrase as a regular expression, each ``{placeholder}`` standing for any text."""
+    return ".*?".join(re.escape(part) for part in re.split(r"\{\w+\}", phrase))
+
+
+# Rules whose sentence is the whole reason: a reason that only starts like one is something else.
+_WHOLE_REASON = frozenset(
+    {
+        Rule.LOCKED,
+        Rule.UNLOCKED,
+        Rule.DETECTION_OFF,
+        Rule.CARRIED_OVER,
+        Rule.NO_EVIDENCE,
+        Rule.UNCONFIRMED_OPENING,
+        Rule.COPIED_OPENING,
+        Rule.INTRO_RECAP_OVERLAP,
+        Rule.RECAP_BACK,
+    }
+)
+# What may follow a rule's phrase where the phrase alone would also start another sentence.
+_ENDS = {
+    **dict.fromkeys(_WHOLE_REASON, "$"),
+    Rule.CHAPTERS: "(?=; |$)",
+    Rule.KEPT_OWN: ".*(?<=own marker|wn markers)$",
+}
+# Whole reasons first: a lone answer's template also fits the longer sentence about an unconfirmed opening.
+_RULE_PATTERNS = tuple(
+    (rule, re.compile(_phrase_pattern(rule.phrase) + _ENDS.get(rule, "")))
+    for rule in sorted(Rule, key=lambda rule: rule not in _WHOLE_REASON)
+)
+_SHORTENED_RE = re.compile(rf"; {re.escape(Note.SHORTENED.phrase)}(?: \(([^)]*)\))?(?=; |$)")
+_LATER_SECTIONS_RE = re.compile(rf"; {_phrase_pattern(Note.LATER_SECTIONS.phrase)}")
+
+
+def read_sentence(reason: str) -> DecisionSaid:
+    """What a reason says, worked out of its words, for a row stored before the ids were.
+
+    Args:
+        reason: The stored reason.
+
+    Returns:
+        The rule it starts with (None for a sentence no rule writes now), every note it contains, and the servers its
+        shortened start names.
+    """
+    rule = next((rule for rule, pattern in _RULE_PATTERNS if pattern.match(reason)), None)
+    notes = {
+        note
+        for note in (Note.SHARED_PART, Note.LATEST_START, Note.AUDIO_OVER_CHAPTER, Note.LATE_INTRO)
+        if note.phrase in reason
+    }
+    if f"; {Note.START_FROM_TEXT.phrase}" in reason:
+        notes.add(Note.START_FROM_TEXT)
+    if _LATER_SECTIONS_RE.search(reason):
+        notes.add(Note.LATER_SECTIONS)
+    shortened = _SHORTENED_RE.search(reason)
+    servers: tuple[str, ...] = ()
+    if shortened:
+        notes.add(Note.SHORTENED)
+        servers = tuple(shortened.group(1).split(", ")) if shortened.group(1) else ()
+    return DecisionSaid(rule, frozenset(notes), servers)
+
+
+def decision_said(row: sqlite3.Row) -> DecisionSaid:
+    """A ``decisions`` row's rule, notes and shortening servers. An id a newer version wrote is left out."""
+    if row["rule"] is None:
+        return read_sentence(row["reason"])
+    rules, notes = {rule.value: rule for rule in Rule}, {note.value: note for note in Note}
+    return DecisionSaid(
+        rules.get(row["rule"]),
+        frozenset(notes[n] for n in json.loads(row["notes"]) if n in notes),
+        tuple(json.loads(row["shortening_servers"])),
+    )
 
 
 @dataclass(frozen=True)
@@ -141,6 +230,29 @@ class DecisionRow:
     decided_by: tuple[str, ...] = ()
     told_by_others: bool = False
     answers: tuple[dict, ...] = ()
+    rule: Rule | None = field(default=None, compare=False)
+    notes: frozenset[Note] = field(default=frozenset(), compare=False)
+    shortening_servers: tuple[str, ...] = field(default=(), compare=False)
+
+
+def decision_row(row: sqlite3.Row) -> DecisionRow:
+    """The :class:`DecisionRow` a ``decisions`` row stores."""
+    said = decision_said(row)
+    return DecisionRow(
+        MarkerType(row["type"]),
+        decision_status(row["status"]),
+        row["reason"],
+        row["proposed_start_ms"],
+        row["proposed_end_ms"],
+        row["settings_fingerprint"],
+        row["decided_at"],
+        tuple(json.loads(row["decided_by"] or "[]")),
+        bool(row["told_by_others"]),
+        tuple(json.loads(row["answers"] or "[]")),
+        rule=said.rule,
+        notes=said.notes,
+        shortening_servers=said.shortening_servers,
+    )
 
 
 class KeptOwnFile(NamedTuple):

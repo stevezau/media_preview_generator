@@ -74,7 +74,7 @@ def follow_ups(monkeypatch) -> list[str]:
 
 @pytest.fixture()
 def started():
-    with patch("media_preview_generator.web.routes.start_job_async") as start:
+    with patch("media_preview_generator.jobs.start.start_job_async") as start:
         yield start
 
 

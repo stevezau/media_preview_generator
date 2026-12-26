@@ -2,7 +2,7 @@
 
 All retry-eligible outcomes (PENDING_REGISTRATION, NOT_INDEXED, NOT_IN_LIBRARY,
 unresolved, not-found-on-disk) go through the per-Job retry pattern in
-``web/routes/job_runner.py`` (``_spawn_retry_job``): one retry Job per attempt,
+``jobs/preview_retry.py`` (``_spawn_retry_job``): one retry Job per attempt,
 scoped to the still-pending paths only, with gate admission, log isolation, and
 parent chain-state mutation via ``upsert_retry_chain_job``.
 
@@ -69,7 +69,7 @@ def scaled_backoff_delay(attempt: int, retry_delay_sec: int) -> int:
 #:
 #: The shared eligibility helpers apply this legacy policy to:
 #:
-#: * ``web/routes/job_runner.py`` — the retry-decision scan that walks
+#: * ``jobs/preview_retry.py`` — the retry-decision scan that walks
 #:   the per-file JSONL after each dispatch to decide whether to spawn
 #:   another retry Job.
 #: * ``web/routes/api_jobs.py`` — the ``_pending_servers`` helper that

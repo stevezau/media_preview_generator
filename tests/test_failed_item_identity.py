@@ -314,7 +314,7 @@ class TestResumedWebhookJobReportsFailuresAsFailures:
                 job_id="job-1",
             )
 
-        resolution = result["webhook_resolution"]
+        resolution = result.webhook_resolution
         assert resolution["unresolved_paths"] == ["/elsewhere/x.mkv"]
         assert resolution["failed_paths"] == ["/tv/a.mkv"]
         assert resolution["node_failed"] == {"/tv/b.mkv": why}

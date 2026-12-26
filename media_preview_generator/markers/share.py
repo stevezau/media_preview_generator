@@ -18,7 +18,7 @@ from typing import Any
 from loguru import logger
 
 from ..job_kinds import PRIORITY_LOW
-from ..utils import log_swallowed
+from ..utils import log_swallowed, utcnow
 from ..web.settings_manager import get_settings_manager
 from . import job_log
 from .external_ids import (
@@ -39,7 +39,6 @@ from .models import (
     MarkerType,
     MediaIds,
     Source,
-    utcnow,
 )
 from .settings import GlobalMarkersSettings
 from .sources.online import LookupResult, PacedFailure, Refusal, http_session, paced_post_json

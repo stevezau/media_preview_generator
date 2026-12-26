@@ -97,7 +97,7 @@ def run_scheduled_job(
         server_type=labels.get("server_type"),
         parent_schedule_id=parent_schedule_id or "",
     )
-    from .routes import start_job_async
+    from ..jobs.start import start_job_async
 
     with failed_unless_started(job.id):
         start_job_async(job.id, job_config)
@@ -552,7 +552,7 @@ def _requeue_interrupted_on_startup(config_dir: str) -> None:
             return
 
         from ..jobs.admission import finish_admission, prepare_admissions
-        from .routes import start_job_async
+        from ..jobs.start import start_job_async
 
         prepare_admissions(job_manager, revived)
 

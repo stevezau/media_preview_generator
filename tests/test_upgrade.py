@@ -3639,7 +3639,7 @@ class TestUpgradedAutoPauseBecomesCapacityWaiting:
     """A proven no-workers pause becomes capacity waiting after upgrading."""
 
     TOKEN = "test-token-12345678"
-    DRAIN = "media_preview_generator.web.routes.job_runner.start_pending_jobs"
+    DRAIN = "media_preview_generator.jobs.start.start_pending_jobs"
 
     def test_saving_workers_after_the_upgrade_adds_a_cpu_group_without_restarting_jobs(self, tmp_path, monkeypatch):
         from media_preview_generator.web.app import create_app

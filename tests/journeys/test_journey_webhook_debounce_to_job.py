@@ -21,6 +21,8 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.jobs.run_result import RunResult
+
 pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("previews_on_for_every_path", "no_early_scan")]
 
@@ -89,7 +91,7 @@ class TestSingleWebhookProducesOneJob:
                 }
             )
             run_event.set()
-            return {"outcome": {"generated": 1}}
+            return RunResult(outcome={"generated": 1})
 
         client = app_immediate.test_client()
         with (
@@ -160,7 +162,7 @@ class TestDuplicateWebhooksDedupToOneJob:
         def fake_run_processing(config, selected_gpus, **kwargs):
             run_count["n"] += 1
             run_event.set()
-            return {"outcome": {"generated": 1}}
+            return RunResult(outcome={"generated": 1})
 
         payload = {
             "eventType": "Download",

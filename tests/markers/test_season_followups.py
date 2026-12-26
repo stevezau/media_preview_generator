@@ -12,6 +12,7 @@ import pytest
 
 from media_preview_generator.audio_jobs import follow_ups
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
+from media_preview_generator.jobs import lifecycle
 from media_preview_generator.markers import job_runner, triggers
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.store import MarkerStore
@@ -56,14 +57,14 @@ class TestExplicitSeasonRefresh:
 
 class TestFollowUpConfigIsReadWhenItsFilesAreListed:
     def test_a_webhook_job_lists_the_episodes_that_joined_it_and_is_sealed(self, env):
-        env.job.config = {"file_paths": [ep(S1, 1), ep(S1, 2)], job_runner.WEBHOOK_FILES: True, "source": "plex"}
+        env.job.config = {"file_paths": [ep(S1, 1), ep(S1, 2)], lifecycle.WEBHOOK_FILES: True, "source": "plex"}
         with patch.object(job_runner, "build_items", return_value=([job_item(ep(S1, 1))], [], {})) as build:
             job_runner.run_intro_credits_job("j1")
         listed = build.call_args.args[0]
-        assert listed["file_paths"] == [ep(S1, 1), ep(S1, 2)] and listed[job_runner.FILES_SEALED] is True
+        assert listed["file_paths"] == [ep(S1, 1), ep(S1, 2)] and listed[lifecycle.FILES_SEALED] is True
         # Only the seal is written: a key another thread set on the job meanwhile stays.
         written = [c.args for c in env.jm.merge_job_config.call_args_list]
-        assert written and all(args == ("j1", {job_runner.FILES_SEALED: True}) for args in written)
+        assert written and all(args == ("j1", {lifecycle.FILES_SEALED: True}) for args in written)
 
     def test_jobs_that_are_not_webhook_jobs_are_not_sealed(self, env):
         with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
@@ -71,7 +72,7 @@ class TestFollowUpConfigIsReadWhenItsFilesAreListed:
         env.jm.merge_job_config.assert_not_called()
 
     def test_an_episode_joining_while_the_runner_reads_the_files_is_listed(self, env):
-        env.job.config = {"file_paths": [ep(S1, 1)], job_runner.WEBHOOK_FILES: True, "source": "plex"}
+        env.job.config = {"file_paths": [ep(S1, 1)], lifecycle.WEBHOOK_FILES: True, "source": "plex"}
         about_to_read = threading.Event()
 
         def acquire(**_kwargs):  # the runner's last step before it seals and reads the files
@@ -96,6 +97,7 @@ def real_jm(tmp_path, monkeypatch):
     """A real JobManager behind both job_runner and triggers."""
     manager = JobManager(config_dir=str(tmp_path / "jobs"))
     monkeypatch.setattr(job_runner, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: manager)
     monkeypatch.setattr(triggers, "get_job_manager", lambda: manager)
     return manager
 
@@ -139,7 +141,7 @@ class TestWebhookSeasonGrouping:
         return queue
 
     def _existing(self, jm, paths, **extra):
-        config = {"kind": JOB_KIND_INTRO_CREDITS, "file_paths": paths, job_runner.WEBHOOK_FILES: True, "force": False}
+        config = {"kind": JOB_KIND_INTRO_CREDITS, "file_paths": paths, lifecycle.WEBHOOK_FILES: True, "force": False}
         return jm.create_job(library_name="existing", kind=JOB_KIND_INTRO_CREDITS, config={**config, **extra})
 
     def _submit(self, paths, hints=None):
@@ -238,11 +240,11 @@ class TestWebhookSeasonGrouping:
     @pytest.mark.parametrize(
         "extra",
         [
-            {job_runner.FILES_SEALED: True},
+            {lifecycle.FILES_SEALED: True},
             {"retry_attempt": 1},
             {"verify": True},
             {"force": True},
-            {job_runner.WEBHOOK_FILES: False, "source": "schedule"},  # only webhook follow-ups take episodes
+            {lifecycle.WEBHOOK_FILES: False, "source": "schedule"},  # only webhook follow-ups take episodes
         ],
         ids=["sealed", "retry", "verify", "forced", "not-webhook-files"],
     )
@@ -332,7 +334,7 @@ class TestResumeKeepsJoinedFiles:
             "kind": JOB_KIND_INTRO_CREDITS,
             "source": "plex",
             "file_paths": [ep(S1, 1)],
-            job_runner.WEBHOOK_FILES: True,
+            lifecycle.WEBHOOK_FILES: True,
             "force": False,
             "webhook_item_id_hints": {},
         }
@@ -340,7 +342,7 @@ class TestResumeKeepsJoinedFiles:
         snapshot = {**job.config, "force": True}  # what resume read (and a key an override does change)
         with job_runner.FOLLOW_UP_LOCK:
             assert triggers._join(queue, job, [ep(S1, 2)], {ep(S1, 2): {"jf-1": "x"}})
-        queue.merge_job_config(job.id, {job_runner.FILES_SEALED: True})
+        queue.merge_job_config(job.id, {lifecycle.FILES_SEALED: True})
         ran = threading.Event()
         monkeypatch.setattr(job_runner, "run_intro_credits_job", lambda job_id: ran.set())
         job_runner.start_intro_credits_job_async(job.id, snapshot)
@@ -348,14 +350,14 @@ class TestResumeKeepsJoinedFiles:
         merged = queue.get_job(job.id).config
         assert merged["file_paths"] == [ep(S1, 1), ep(S1, 2)]
         assert merged["webhook_item_id_hints"] == {ep(S1, 2): {"jf-1": "x"}}
-        assert merged[job_runner.FILES_SEALED] is True and merged["force"] is True
+        assert merged[lifecycle.FILES_SEALED] is True and merged["force"] is True
 
     def test_a_join_racing_the_resume_merge_waits_for_it(self, queue, monkeypatch):
         config = {
             "kind": JOB_KIND_INTRO_CREDITS,
             "source": "plex",
             "file_paths": [ep(S1, 1)],
-            job_runner.WEBHOOK_FILES: True,
+            lifecycle.WEBHOOK_FILES: True,
         }
         job = queue.create_job(library_name="A", kind=JOB_KIND_INTRO_CREDITS, config=config)
         snapshot = {**job.config, "force": True}
@@ -444,7 +446,7 @@ class TestExplicitSeasonRefreshThroughTheRealEngine:
                 arrival = run(library_name="E3", priority=2, source="sonarr", file_paths=[e3], webhook_files=True)
                 assert len(jm.get_all_jobs()) == 2
                 assert _intro_decision(store, e2)[0] is DecisionStatus.DECIDED
-                assert jm.get_job(arrival.id).config[job_runner.FILES_SEALED] is True
+                assert jm.get_job(arrival.id).config[lifecycle.FILES_SEALED] is True
                 run(library_name="My season schedule", priority=3, source="schedule", file_paths=[e1, e2, e3])
             assert _intro_decision(store, e2) == (DecisionStatus.NO_EVIDENCE, LONG_INTRO_CHAPTER_REASON, None)
             assert len(jm.get_all_jobs()) == 3

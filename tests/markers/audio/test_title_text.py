@@ -813,7 +813,7 @@ class TestTitlesListedElsewhere:
             ({2.0: ["PREVIOUSLY ON", "TOP GEAR"], 42.0: ["TOP GEAR"]}, AT, TITLES),
             ({125.0: ["TOP GEAR"], 42.0: ["TOP GEAR"]}, AT, TITLES),
             ({}, FEW, NONE),
-            ({}, (25.0, 200.0, 150.0, 90.0), NONE),
+            ({}, (15.0, 200.0, 150.0, 90.0), NONE),
         ],
         ids=[
             "name-in-them",

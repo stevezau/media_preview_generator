@@ -40,7 +40,7 @@ docker build -t media-preview-generator:dev .
 
 ## Architecture contract
 
-Data flow: Web UI -> `settings_manager` (settings.json) -> `load_config()` -> `job_runner` builds workers from
+Data flow: Web UI -> `settings_manager` (settings.json) -> `load_config()` -> `jobs/preview_run.py` builds workers from
 `gpu_config` -> `WorkerPool` -> `process_canonical_path()` (`processing/multi_server.py`) -> FFmpeg -> a
 publisher in `output/` writes the preview.
 

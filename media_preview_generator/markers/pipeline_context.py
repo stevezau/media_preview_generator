@@ -12,13 +12,13 @@ from typing import Any
 
 from ..servers.base import ServerConfig
 from ..servers.registry import server_config_from_dict
+from ..utils import utcnow as _utcnow
 from ..web.settings_manager import get_settings_manager
 from .audio.fingerprint import ChromaprintState
 from .audio.season_members import SeasonReadAhead
 from .credits.textdet_helper import TextDetState
 from .job_log import RunNotes, totals_line
 from .models import ONLINE_SOURCES, SOURCE_LABELS, Candidate, MarkerType, Source
-from .models import utcnow as _utcnow
 from .outcomes import ServerStatus
 from .publishers.base import CapabilityReport
 from .season_cache import SeasonCache

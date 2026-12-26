@@ -1013,7 +1013,7 @@ class TestBuildSelectedGpus:
         return sm
 
     def test_enabled_gpu_returned_with_config_values(self):
-        from media_preview_generator.web.routes.job_runner import build_selected_gpus
+        from media_preview_generator.jobs.group_runtime import build_selected_gpus
 
         self._set_cache([{"type": "NVIDIA", "device": "cuda:0", "name": "RTX 3080"}])
         settings = self._make_settings([{"device": "cuda:0", "enabled": True, "workers": 3, "ffmpeg_threads": 4}])
@@ -1027,7 +1027,7 @@ class TestBuildSelectedGpus:
         assert info["ffmpeg_threads"] == 4
 
     def test_disabled_gpu_is_skipped(self):
-        from media_preview_generator.web.routes.job_runner import build_selected_gpus
+        from media_preview_generator.jobs.group_runtime import build_selected_gpus
 
         self._set_cache([{"type": "AMD", "device": "vaapi:/dev/dri/renderD128", "name": "RX 6800"}])
         settings = self._make_settings([{"device": "vaapi:/dev/dri/renderD128", "enabled": False, "workers": 2}])
@@ -1035,7 +1035,7 @@ class TestBuildSelectedGpus:
         assert build_selected_gpus(settings) == []
 
     def test_zero_workers_is_skipped(self):
-        from media_preview_generator.web.routes.job_runner import build_selected_gpus
+        from media_preview_generator.jobs.group_runtime import build_selected_gpus
 
         self._set_cache([{"type": "NVIDIA", "device": "cuda:0", "name": "RTX"}])
         settings = self._make_settings([{"device": "cuda:0", "enabled": True, "workers": 0}])
@@ -1043,7 +1043,7 @@ class TestBuildSelectedGpus:
         assert build_selected_gpus(settings) == []
 
     def test_failed_gpu_is_skipped(self):
-        from media_preview_generator.web.routes.job_runner import build_selected_gpus
+        from media_preview_generator.jobs.group_runtime import build_selected_gpus
 
         self._set_cache(
             [
@@ -1064,7 +1064,7 @@ class TestBuildSelectedGpus:
         assert "cuda:1" not in devices
 
     def test_empty_cache_returns_empty_list(self):
-        from media_preview_generator.web.routes.job_runner import build_selected_gpus
+        from media_preview_generator.jobs.group_runtime import build_selected_gpus
 
         self._set_cache([])
         settings = self._make_settings([])
@@ -1072,7 +1072,7 @@ class TestBuildSelectedGpus:
         assert build_selected_gpus(settings) == []
 
     def test_mixed_enabled_and_disabled(self):
-        from media_preview_generator.web.routes.job_runner import build_selected_gpus
+        from media_preview_generator.jobs.group_runtime import build_selected_gpus
 
         self._set_cache(
             [

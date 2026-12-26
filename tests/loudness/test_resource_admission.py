@@ -4,6 +4,7 @@ import threading
 import time
 
 from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.jobs import lifecycle as job_lifecycle
 from media_preview_generator.loudness import job
 from media_preview_generator.web.job_models import JobStatus
 from tests.helpers.waiting import wait_for
@@ -17,6 +18,7 @@ def test_busy_cpu_loudness_lane_holds_no_start_up_slot(lifecycle: Lifecycle, mak
     lifecycle.api_ready = True
     gate = make_gate(1, lambda kind: 1 if kind == "loudness" else 4)
     monkeypatch.setattr(audio_runner, "get_job_gate", lambda: gate)
+    monkeypatch.setattr(job_lifecycle, "get_job_gate", lambda: gate)
     started = threading.Event()
     finish = threading.Event()
     original = lifecycle.popen

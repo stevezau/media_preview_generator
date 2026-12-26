@@ -26,13 +26,8 @@ def captured_overrides(monkeypatch):
     def fake_start(job_id, overrides):
         captured.append({"job_id": job_id, "overrides": dict(overrides or {})})
 
-    # start_job_async is imported lazily inside the webhook helpers via
-    # `from .routes import start_job_async`, so monkeypatch the source
-    # module attribute (which the helpers will re-import on each call).
-    monkeypatch.setattr(
-        "media_preview_generator.web.routes.start_job_async",
-        fake_start,
-    )
+    # The webhook helpers import it on each call, so the source module's attribute is the one to replace.
+    monkeypatch.setattr("media_preview_generator.jobs.start.start_job_async", fake_start)
     return captured
 
 

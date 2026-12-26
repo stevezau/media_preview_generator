@@ -2,7 +2,7 @@
 
 import pytest
 
-from media_preview_generator.web.routes.job_runner import format_eta
+from media_preview_generator.jobs.job_messages import format_eta
 
 
 @pytest.mark.parametrize(

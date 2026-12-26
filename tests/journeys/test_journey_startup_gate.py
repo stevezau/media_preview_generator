@@ -30,6 +30,7 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.jobs import admission
+from media_preview_generator.jobs.run_result import RunResult
 from tests.helpers.waiting import wait_for
 
 # tests/test_preview_retry_deadline.py imports ``app`` from this file. It sits outside this folder, so ``app`` may not
@@ -159,7 +160,7 @@ class _BlockingRunProcessing:
         if self._submits:
             kwargs["on_dispatch_start"]()
         self._event_for(job_id).wait(timeout=30.0)
-        return {"outcome": {"generated": 0}}
+        return RunResult(outcome={"generated": 0})
 
 
 @pytest.mark.real_job_async
@@ -180,9 +181,9 @@ class TestStartupGate:
         — by the time its acquire() is called, the slots are already gone and it enters the "Queued:" state
         deterministically.
         """
+        from media_preview_generator.jobs.start import start_job_async
         from media_preview_generator.web.job_models import JobStatus
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 2)
         blocker = _BlockingRunProcessing()
@@ -223,8 +224,8 @@ class TestStartupGate:
 
         With 2 start-up slots, 3 jobs = 2 starting up + 1 waiting — the shape this test needs.
         """
+        from media_preview_generator.jobs.start import start_job_async
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 2)
         blocker = _BlockingRunProcessing()
@@ -259,8 +260,8 @@ class TestStartupGate:
         (NOT FIFO). This is the "Sonarr webhook jumps the scheduled
         full-scan" behaviour the plan explicitly called out."""
         from media_preview_generator.job_kinds import PRIORITY_NORMAL
+        from media_preview_generator.jobs.start import start_job_async
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import start_job_async
 
         PRIORITY_HIGH = 1
         PRIORITY_LOW = 3
@@ -326,8 +327,8 @@ class TestStartupGate:
         priority. The test above covers distinct priorities.
         """
         from media_preview_generator.job_kinds import PRIORITY_NORMAL
+        from media_preview_generator.jobs.start import start_job_async
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 1)
         blocker = _BlockingRunProcessing()
@@ -372,10 +373,10 @@ class TestStartupGate:
     def test_cancel_while_waiting_releases_cleanly(self, app, monkeypatch):
         """A cancel request for a job queued at the gate makes its runner end it, without taking or freeing a slot,
         and the job queued behind it is the next one admitted."""
+        from media_preview_generator.jobs.start import start_job_async
         from media_preview_generator.web.job_gate import get_job_gate
         from media_preview_generator.web.job_models import JobStatus
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 1)
         blocker = _BlockingRunProcessing()
@@ -410,9 +411,9 @@ class TestStartupGate:
         """When global processing_paused=True, jobs bail BEFORE the gate
         (before acquiring a start-up slot). Gate's _active must stay at 0 even
         though a job was 'started'."""
+        from media_preview_generator.jobs.start import start_job_async
         from media_preview_generator.web.job_gate import get_job_gate
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import start_job_async
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         _set_slots(monkeypatch, 3)
@@ -437,10 +438,10 @@ class TestStartupGate:
     def test_run_processing_raises_releases_slot(self, app, monkeypatch):
         """An exception in run_processing fails the job and gives the slot back. Without the release in the runner's
         ``finally``, one crashed job would wedge the cap for good."""
+        from media_preview_generator.jobs.start import start_job_async
         from media_preview_generator.web.job_gate import get_job_gate
         from media_preview_generator.web.job_models import JobStatus
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 1)
 
@@ -460,8 +461,8 @@ class TestStartupGate:
         """Simulate the _requeue_interrupted_on_startup path: 12 jobs started in rapid succession with 3 start-up
         slots. Exactly 3 should reach run_processing; the other 9 must sit queued. This is the exact regression that
         prompted the gate — without it, 30+ simultaneous enumerations would hammer Jellyfin's plugin endpoint."""
+        from media_preview_generator.jobs.start import start_job_async
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 3)
         blocker = _BlockingRunProcessing()
@@ -488,8 +489,8 @@ class TestStartupGate:
 
         Before the gate only bounded start-up, job 1 held the slot until it finished, so job 2 waited behind it.
         """
+        from media_preview_generator.jobs.start import start_job_async
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 1)
         blocker = _BlockingRunProcessing(submits=True)
@@ -514,9 +515,9 @@ class TestStartupGate:
 
     def test_start_up_slot_is_released_even_when_start_job_raises_at_dispatch(self, app, monkeypatch):
         """``_on_dispatch_start`` releases in a ``finally``: a failing ``start_job`` must not leak the slot."""
+        from media_preview_generator.jobs.start import start_job_async
         from media_preview_generator.web.job_gate import get_job_gate
         from media_preview_generator.web.jobs import JobManager, get_job_manager
-        from media_preview_generator.web.routes.job_runner import start_job_async
 
         _set_slots(monkeypatch, 1)
         real_start_job = JobManager.start_job
@@ -539,7 +540,7 @@ class TestStartupGate:
                 pass
             slot_while_running.append(get_job_gate().snapshot()[0])
             release.wait(timeout=10)
-            return {"outcome": {"generated": 0}}
+            return RunResult(outcome={"generated": 0})
 
         with _job_runs(app, run_processing):
             job = get_job_manager().create_job(library_name="Raises", config={})

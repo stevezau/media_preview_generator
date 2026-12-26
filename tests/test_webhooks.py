@@ -903,7 +903,7 @@ def test_webhooks_page_redirects_to_automation(authed_client):
 # ---------------------------------------------------------------------------
 
 
-@patch("media_preview_generator.web.routes.start_job_async")
+@patch("media_preview_generator.jobs.start.start_job_async")
 def test_create_vendor_webhook_job_regenerate_propagates_force_generate(mock_start, app):
     """``regenerate=True`` must surface as ``force_generate=True`` in the
     overrides handed to the job runner — that's what flips
@@ -936,7 +936,7 @@ def test_create_vendor_webhook_job_regenerate_propagates_force_generate(mock_sta
     assert overrides.get("webhook_item_id_hints") == {"/data/movies/Foo.mkv": {"plex-1": "12345"}}
 
 
-@patch("media_preview_generator.web.routes.start_job_async")
+@patch("media_preview_generator.jobs.start.start_job_async")
 def test_starting_a_waiting_webhook_job_only_drops_its_wait_keys(mock_start, app):
     """Another thread may write a config key (a pause reason) while the job waits; starting it must keep it."""
     from media_preview_generator.web import webhook_batching
@@ -954,7 +954,7 @@ def test_starting_a_waiting_webhook_job_only_drops_its_wait_keys(mock_start, app
     assert not {"webhook_debounce_pending", "webhook_fire_at", "webhook_delay_mode"} & set(started)
 
 
-@patch("media_preview_generator.web.routes.start_job_async")
+@patch("media_preview_generator.jobs.start.start_job_async")
 def test_create_vendor_webhook_job_dedupes_within_ttl(mock_start, app):
     """Same ``(source, server_id, path)`` within TTL → second call returns
     ``None`` and creates no job. Plex repeats ``library.new`` after
@@ -982,7 +982,7 @@ def test_create_vendor_webhook_job_dedupes_within_ttl(mock_start, app):
     assert mock_start.call_count == 1, "only the first call creates a job"
 
 
-@patch("media_preview_generator.web.routes.start_job_async")
+@patch("media_preview_generator.jobs.start.start_job_async")
 def test_create_vendor_webhook_job_does_NOT_dedup_across_sources(mock_start, app):
     """Plex's ``library.new`` and Sonarr's import webhook for the same
     file are different events — they MUST produce separate Jobs.
@@ -1032,7 +1032,7 @@ def test_create_vendor_webhook_job_does_NOT_dedup_across_sources(mock_start, app
 # ---------------------------------------------------------------------------
 
 
-@patch("media_preview_generator.web.routes.start_job_async")
+@patch("media_preview_generator.jobs.start.start_job_async")
 def test_create_vendor_webhook_job_uses_clean_title_when_title_omitted(mock_start, app):
     """Without a payload title (the usual Plex/Emby/Jellyfin case) the Job row shows the cleaned basename, as
     Sonarr/Radarr rows do, not the raw filename."""
@@ -1054,7 +1054,7 @@ def test_create_vendor_webhook_job_uses_clean_title_when_title_omitted(mock_star
     )
 
 
-@patch("media_preview_generator.web.routes.start_job_async")
+@patch("media_preview_generator.jobs.start.start_job_async")
 def test_create_vendor_webhook_job_uses_clean_title_for_movie_basename(mock_start, app):
     """Movie filename → "Title (Year)" format. Mirror test for the
     non-episode branch of _clean_title_from_basename so a regression
@@ -1076,7 +1076,7 @@ def test_create_vendor_webhook_job_uses_clean_title_for_movie_basename(mock_star
     )
 
 
-@patch("media_preview_generator.web.routes.start_job_async")
+@patch("media_preview_generator.jobs.start.start_job_async")
 def test_create_vendor_webhook_job_uses_explicit_title_when_provided(mock_start, app):
     """When the caller DOES pass a title (e.g. Plex webhook had a clean
     Metadata payload), it takes precedence over the basename helper. The
@@ -1099,7 +1099,7 @@ def test_create_vendor_webhook_job_uses_explicit_title_when_provided(mock_start,
     )
 
 
-@patch("media_preview_generator.web.routes.start_job_async")
+@patch("media_preview_generator.jobs.start.start_job_async")
 def test_create_vendor_webhook_job_clean_title_used_when_title_is_empty_string(mock_start, app):
     """Empty string title (NOT None) should still trigger the basename fallback.
 
@@ -1123,7 +1123,7 @@ def test_create_vendor_webhook_job_clean_title_used_when_title_is_empty_string(m
     )
 
 
-@patch("media_preview_generator.web.routes.start_job_async")
+@patch("media_preview_generator.jobs.start.start_job_async")
 def test_create_vendor_webhook_job_handles_unicode_path(mock_start, app):
     """Unicode in canonical_path must round-trip cleanly through
     the dedup key + Job creation + override serialisation."""
@@ -1145,7 +1145,7 @@ def test_create_vendor_webhook_job_handles_unicode_path(mock_start, app):
     assert overrides["webhook_item_id_hints"] == {unicode_path: {"plex-1": "12345"}}
 
 
-@patch("media_preview_generator.web.routes.start_job_async")
+@patch("media_preview_generator.jobs.start.start_job_async")
 def test_create_vendor_webhook_job_empty_hint_dict_treated_as_no_hint(mock_start, app):
     """Empty ``item_id_by_server={}`` must NOT add a hints
     override (the orchestrator's hint short-circuit treats absence as
@@ -1169,7 +1169,7 @@ def test_create_vendor_webhook_job_empty_hint_dict_treated_as_no_hint(mock_start
     assert "webhook_item_id_hints" not in overrides, "empty hint dict must not produce a hints override"
 
 
-@patch("media_preview_generator.web.routes.start_job_async")
+@patch("media_preview_generator.jobs.start.start_job_async")
 def test_create_vendor_webhook_job_filters_falsy_hint_keys(mock_start, app):
     """Hint dict with empty server_id or item_id values must
     be filtered out so the orchestrator's hint short-circuit doesn't
@@ -1194,7 +1194,7 @@ def test_create_vendor_webhook_job_filters_falsy_hint_keys(mock_start, app):
     )
 
 
-@patch("media_preview_generator.web.routes.start_job_async")
+@patch("media_preview_generator.jobs.start.start_job_async")
 def test_create_vendor_webhook_job_server_id_filter_pins_publishers(mock_start, app):
     """``/api/webhooks/server/<id>`` callers pass ``server_id_filter`` —
     that becomes ``overrides["server_id"]`` which job_runner translates
@@ -1951,7 +1951,7 @@ class TestWebhookBatchMaxWait:
 
         webhook_batching.schedule_webhook_job("sonarr", "Show S01E01", "/tv/Show/S01E01.mkv")
         first = self._age_batch(webhook_batching._WEBHOOK_BATCH_MAX_WAIT_SECONDS)
-        with patch("media_preview_generator.web.routes.start_job_async") as mock_start:
+        with patch("media_preview_generator.jobs.start.start_job_async") as mock_start:
             webhook_batching._execute_webhook_job(webhook_batching._debounce_key("sonarr"))
         webhook_batching.schedule_webhook_job("sonarr", "Show S01E02", "/tv/Show/S01E02.mkv")
 
@@ -2059,7 +2059,7 @@ class TestUntrustedInputHandling:
 
 
 @patch("threading.Timer")
-@patch("media_preview_generator.web.routes.start_job_async")
+@patch("media_preview_generator.jobs.start.start_job_async")
 def test_batch_timer_does_not_dispatch_while_shutting_down(mock_start_job, mock_timer_cls, app):
     """A stop in progress dispatches nothing: the job stays PENDING and the next start revives it."""
     from media_preview_generator.web import webhook_batching

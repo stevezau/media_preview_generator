@@ -575,8 +575,8 @@ def source_missing_result(
             message=replaced_reason,
         )
     logger.warning(_missing_on_disk_message(canonical_path, sibling_candidates))
-    # SKIPPED_FILE_NOT_FOUND (not FAILED) so the webhook-retry path
-    # in job_runner picks it up and reschedules — webhooks fire at
+    # SKIPPED_FILE_NOT_FOUND (not FAILED) so the preview job's retry
+    # (``jobs/preview_retry.py``) picks it up and reschedules — webhooks fire at
     # download-START in many *arrs, so a "file missing" right now
     # is usually "still copying", which the retry backoff (1m, 2m,
     # 5m, …) is exactly designed to wait through.

@@ -16,8 +16,9 @@ from loguru import logger
 
 from ..sqlite_maintenance import add_missing_columns
 from . import store_schema
-from .decide import KNOWN_PICTURES_REASON, KNOWN_TITLES_REASON
+from .decision_rules import Rule
 from .models import MarkerType
+from .store_rows import decision_said
 from .store_schema import (
     ADDED_COLUMNS,
     IDENTITY_FAILURE_TABLES,
@@ -184,9 +185,14 @@ class StoreBase:
         )
         if ("decisions", "told_by_others") in added:
             # Until the column, only the start of the reason said it, so the stored decisions get it from there.
-            conn.execute(
-                "UPDATE decisions SET told_by_others=1 WHERE type=? AND (reason LIKE ? OR reason LIKE ?)",
-                (MarkerType.INTRO.value, f"{KNOWN_TITLES_REASON}%", f"{KNOWN_PICTURES_REASON}%"),
+            intros = conn.execute("SELECT * FROM decisions WHERE type=?", (MarkerType.INTRO.value,)).fetchall()
+            conn.executemany(
+                "UPDATE decisions SET told_by_others=1 WHERE file_id=? AND type=?",
+                [
+                    (row["file_id"], row["type"])
+                    for row in intros
+                    if decision_said(row).rule in (Rule.KNOWN_TITLES, Rule.KNOWN_PICTURES)
+                ],
             )
 
     def _backup_before_migrating(self) -> None:

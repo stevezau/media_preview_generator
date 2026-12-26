@@ -245,7 +245,7 @@ def world(shared_flask_app, clean_webhook_state, monkeypatch):
             lambda self, *, item_id, remote_path: seen.refresh(self, item_id=item_id, remote_path=remote_path),
         )
     monkeypatch.setattr("media_preview_generator.markers.triggers.submit_webhook_jobs", seen.submit)
-    monkeypatch.setattr("media_preview_generator.web.routes.start_job_async", seen.start)
+    monkeypatch.setattr("media_preview_generator.jobs.start.start_job_async", seen.start)
     with patch.object(threading, "Timer", side_effect=seen.timer):
         yield shared_flask_app.test_client(), seen
 

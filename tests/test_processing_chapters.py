@@ -766,13 +766,13 @@ def test_chapter_update_provenance_distinguishes_registration_from_reused_output
 def test_ffmpeg_failure_preserves_existing_bif_and_records_chapter_warning(
     chapter_plan, mock_config, monkeypatch, tmp_path
 ):
+    from media_preview_generator.jobs.job_messages import chapter_completion_warning
     from media_preview_generator.jobs.orchestrator import (
         merge_chain_publishers_best_per_path,
         outcome_for_multi_server_status,
         publisher_rows_from_result,
     )
     from media_preview_generator.web.jobs import JobManager
-    from media_preview_generator.web.routes.job_runner import _chapter_completion_warning
 
     registry = _registry(chapter_plan)
     bif = existing_bif(chapter_plan, registry)
@@ -806,7 +806,7 @@ def test_ffmpeg_failure_preserves_existing_bif_and_records_chapter_warning(
     outcome = stored[0]["servers"][0]["artifacts"]["chapters"]
     assert outcome["status"] == "failed"
     assert "FFmpeg exit 234" in outcome["message"]
-    assert "chapter thumbnails failed for 1" in _chapter_completion_warning(
+    assert "chapter thumbnails failed for 1" in chapter_completion_warning(
         merge_chain_publishers_best_per_path(stored), include_pending=True
     )
 

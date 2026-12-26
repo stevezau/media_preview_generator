@@ -52,14 +52,25 @@ The order they apply in, with the stages that have no number:
   (:func:`settle_a_contradiction`).
 - Decided credits and previews: a server's later start (7), the sections credit text read (:func:`credit_sections`) and
   a server's later ones (:func:`server_sections_after`).
-- An intro still undecided: a confirmed short opening (:func:`decide_short_opening`), and only then what settles its
-  contradiction.
-- ``intro_passes._decide_early`` calls :func:`decide` on different sets of the stored answers until one gives an intro:
-  without the titles only the show's name tells, with them, with what the show's other episodes tell
-  (``intro_passes._decide_by_other_episodes``), without the times listed online
-  (``intro_passes._decide_over_other_listings``), and last with a contradicted intro settled.
-- ``intro_passes._with_a_late_intro`` then asks for an intro after 35 % of the file (:func:`late_intro`), and the
-  pipeline applies rules 16 and 15.
+- The intro's stages (``_INTRO_STAGES``), the first that answers ending :func:`decide`:
+
+  1. :func:`_usual_rules_answer`: the types above, short openings left out, give the intro, lock it or have it off.
+  2. :func:`_confirmed_short_opening`: a short opening something confirms is the intro.
+  3. :func:`_copied_and_unheard`: an opening copied between databases that nothing heard is left out, with its reason.
+  4. :func:`_left_undecided`: the contradiction is settled, or the reason says what would confirm a short opening.
+
+``intro_passes.decide_from_stored`` calls :func:`decide` on different sets of the stored answers, the first of these
+that answers the intro giving every type (``intro_passes._INTRO_PASSES``):
+
+1. ``_held_back``: without the titles only the show's name tells, a listed opening held to where those titles start.
+2. ``_all_answers``: everything stored.
+3. ``_held_back_any_end``: as 1, a listed opening ending anywhere.
+4. ``_decide_by_other_episodes``: with what the show's other episodes tell.
+5. ``_decide_over_other_listings``: without the times listed online.
+6. ``_contradicted_settled``: everything, a contradicted intro settled.
+
+``intro_passes._with_a_late_intro`` then asks for an intro after 35 % of the file (:func:`late_intro`), and the
+pipeline applies rules 16 and 15.
 
 Every result depends only on the set of candidates, never on the order they arrive in.
 """
@@ -67,7 +78,7 @@ Every result depends only on the set of candidates, never on the order they arri
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import combinations
 from typing import cast
 
@@ -106,7 +117,6 @@ from .decide_model import (
     starts_late,
 )
 from .decide_refine import (
-    LATEST_START_REASON,
     credit_sections,
     credit_text_sections,
     for_the_start_rules,
@@ -119,14 +129,13 @@ from .decide_sources import (
     AGREEMENT_ONLY,
     CHAPTER_OVER_STORY_REASON,
     MIN_SHORT_OPENING_MS,
-    NO_EVIDENCE_REASON,
-    SHARED_PART_REASON,
     copied_times,
     decide_short_opening,
     decide_type,
     openings,
     without_audio_openings,
 )
+from .decision_rules import Note, Rule
 from .models import (
     ONLINE_SOURCES,
     SEASON_AUDIO_SOURCES,
@@ -153,59 +162,35 @@ SAME_EDGE_MS = 2_000
 # file's marker is checked against the other type's). Conventions, not measured: the distances at which two answers for
 # the same edge still agree (rule 4).
 INTRO_RECAP_MAX_OVERLAP_MS = 5_000
-INTRO_RECAP_OVERLAP_REASON = "intro and recap overlap"
-RECAP_BACK_REASON = "the intro it overlapped gave way to one later in the file"
+RECAP_BACK_REASON = Rule.RECAP_BACK.phrase
 PREVIEW_CREDITS_MAX_OVERLAP_MS = 10_000
 # The reason of a file whose only answer is season audio's short opening (:func:`without_audio_openings`).
-UNCONFIRMED_OPENING_REASON = (
-    f"only season audio found an intro, {MIN_SHORT_OPENING_MS // 1000} to {MIN_ONLINE_INTRO_AT_START_MS // 1000} s at the"
-    " very start of the file, which can be a logo; the show's name on screen, IntroDB, TheIntroDB or the show's other"
-    " episodes need to confirm it"
+UNCONFIRMED_OPENING_REASON = Rule.UNCONFIRMED_OPENING.phrase.format(
+    shortest=MIN_SHORT_OPENING_MS // 1000, longest=MIN_ONLINE_INTRO_AT_START_MS // 1000
 )
-# A short opening decided by two other episodes playing the sound of a listing (``DecisionContext.heard_opening``),
-# read back by ``audio.season`` as ``decide_sources.PLAYS_LATER_REASON`` is.
-HEARD_OPENING_REASON = "two other episodes of the season play the sound of the opening IntroDB or TheIntroDB lists"
-# Titles nothing in the file settles, told by other episodes that have them as their intro
-# (``audio.season_known.known_titles``, which reads it back: such an intro is no proof for the next episode, and stays
-# when the others are deleted).
-KNOWN_TITLES_REASON = "two other episodes of the show have the same sound as their intro"
-# The same, told by their pictures (``audio.season_known.pictured_titles``, which reads it back).
-KNOWN_PICTURES_REASON = "another episode of the season has the same pictures as its intro"
-# Titles only online listings give, which other episodes play too (``audio.season_listed.listed_titles``, which reads it
-# back).
-LISTED_TITLES_REASON = "two other episodes of the show play the sound of the titles listed online"
-# An intro season audio heard, where people list another part of the file.
-HEARD_OVER_LISTED_REASON = "season audio heard the titles elsewhere, so the times listed online don't count"
-# A late intro (:func:`late_intro`) that season audio heard where only the file's own intro chapter lists it; read back
-# with ``LISTED_TITLES_REASON`` (``audio.season_listed.listed_titles``).
-LISTED_CHAPTER_REASON = "two other episodes of the show play the sound of this file's intro chapter"
-# A late intro two separate sources agree on; the sources follow.
-LATE_SOURCES_REASON = "two separate sources agree on an intro later in the file: "
-# In the reason of every late intro: what tells it from an earlier one decided the same way.
-LATE_INTRO_NOTE = "an intro later in the file"
-# A late intro where season audio read the show's name on a card of its own at a listing.
-LATE_NAME_REASON = "the show's name is on screen where an intro is listed"
+HEARD_OPENING_REASON = Rule.HEARD_OPENING.phrase
+KNOWN_TITLES_REASON = Rule.KNOWN_TITLES.phrase
+KNOWN_PICTURES_REASON = Rule.KNOWN_PICTURES.phrase
+LISTED_TITLES_REASON = Rule.LISTED_TITLES.phrase
+HEARD_OVER_LISTED_REASON = Rule.HEARD_OVER_LISTED.phrase
+LISTED_CHAPTER_REASON = Rule.LISTED_CHAPTER.phrase
+LATE_SOURCES_REASON = Rule.LATE_SOURCES.phrase
+LATE_INTRO_NOTE = Note.LATE_INTRO.phrase
+LATE_NAME_REASON = Rule.LATE_NAME.phrase
 # A title card this close before the credits is the end title (Foe: the name, then the credits; The Bad Guy S01E01: the
 # name, the next episode's trailer, then the credits). False cards ended up to 35 s before the credits, the real ones
 # found so far nine minutes or more, so the limit sits between the two.
 END_TITLE_BEFORE_CREDITS_MS = 120_000
 # A late intro may run this far into the credits: the sources that say where each is differ by a few seconds.
 LATE_INTRO_PAST_CREDITS_MS = 5_000
-# An intro decided by an online listing moved to where the season's files play it
-# (``DecisionContext.listing_shifts_ms``). Read back by ``audio.season`` too.
-LISTING_MOVED_REASON = "the times listed online are off by the same amount here and in two other episodes of the season"
-# An opening left out because no other episode of the season has its sound (``DecisionContext.copied_opening_unheard``);
-# read back by ``audio.season_openings.copied_opening_unheard``.
-COPIED_OPENING_REASON = (
-    "SkipDB has exactly the same intro times as IntroDB or TheIntroDB, so one copied the other,"
-    " and no other episode of the season has that sound"
-)
+LISTING_MOVED_REASON = Rule.LISTING_MOVED.phrase
+COPIED_OPENING_REASON = Rule.COPIED_OPENING.phrase
 
 
-def rests_on_a_disagreement(reason: str) -> bool:
-    """Whether a decision's reason says its sources disagree and only what they have in common was used
+def rests_on_a_disagreement(notes: frozenset[Note]) -> bool:
+    """Whether a decision's sources disagree and only what they have in common was used
     (:func:`_part_both_have`, :func:`_part_the_sides_share`): one more source can still give the whole of it."""
-    return SHARED_PART_REASON in (reason or "") or LATEST_START_REASON in (reason or "")
+    return Note.SHARED_PART in notes or Note.LATEST_START in notes
 
 
 def keep_published(
@@ -266,6 +251,9 @@ def keep_published(
         None,
         f"{KEPT_BEFORE_RULE_CHANGE}; today's rules: {decision.reason}",
         told_by_others,
+        rule=Rule.KEPT_BEFORE_RULE_CHANGE,
+        notes=decision.notes,
+        shortening_servers=decision.shortening_servers,
     )
 
 
@@ -316,9 +304,9 @@ def _demote_overlapping_intro_and_recap(out: dict[MarkerType, TypeDecision]) -> 
         and overlap_ms(intro_d, recap_d) > INTRO_RECAP_MAX_OVERLAP_MS
     ):
         if not intro_d.is_locked and not _recap_gives_way(intro_d, recap_d):
-            out[MarkerType.INTRO] = demote(intro_d, INTRO_RECAP_OVERLAP_REASON)
+            out[MarkerType.INTRO] = demote(intro_d, Rule.INTRO_RECAP_OVERLAP)
         if not recap_d.is_locked:
-            out[MarkerType.RECAP] = demote(recap_d, INTRO_RECAP_OVERLAP_REASON)
+            out[MarkerType.RECAP] = demote(recap_d, Rule.INTRO_RECAP_OVERLAP)
 
 
 def _usable_lock(mtype: MarkerType, lock: object) -> bool:
@@ -380,36 +368,85 @@ def decide(
         intro = out[MarkerType.INTRO]
         if not _decided_unlocked(intro):
             return decide(candidates, as_listed, locked)
-        out[MarkerType.INTRO] = replace(intro, reason=f"{LISTING_MOVED_REASON}; {intro.reason}")
+        reason = f"{LISTING_MOVED_REASON}; {intro.reason}"
+        out[MarkerType.INTRO] = replace(intro, reason=reason, rule=Rule.LISTING_MOVED)
         return out
     if ctx.heard_opening is not None:
         with_heard = [*candidates, ctx.heard_opening]
         out = decide(with_heard, replace(ctx, heard_opening=None), locked, settle_intro=settle_intro)
         intro = out[MarkerType.INTRO]
         if intro.status is DecisionStatus.DECIDED:
-            out[MarkerType.INTRO] = replace(intro, reason=f"{HEARD_OPENING_REASON}; {intro.reason}")
+            reason = f"{HEARD_OPENING_REASON}; {intro.reason}"
+            out[MarkerType.INTRO] = replace(intro, reason=reason, rule=Rule.HEARD_OPENING)
         return out
     usual = without_audio_openings(candidates, ctx.duration_ms)
     usual_ctx = _with_audio_answered(ctx) if len(usual) < len(candidates) else ctx
-    out = _decide_types(usual, usual_ctx, locked)
-    if out[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
-        return out
-    opening = decide_short_opening([c for c in candidates if c.type is MarkerType.INTRO], ctx)
-    if opening is not None:
-        with_opening = _decide_types(candidates, ctx, locked, opening)
-        # A short opening takes no recap's place: the logos it can be lie in front of a recap.
-        takes_none = with_opening[MarkerType.RECAP].status is out[MarkerType.RECAP].status
-        if with_opening[MarkerType.INTRO].status is DecisionStatus.DECIDED and takes_none:
-            return with_opening
-    if ctx.copied_opening_unheard:
-        out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=COPIED_OPENING_REASON)
-        return out
-    if settle_intro:
-        out = _decide_types(usual, usual_ctx, locked, settle_intro=True)
-    heard = any(c.source in SEASON_AUDIO_SOURCES for c in openings(candidates, ctx.duration_ms))
-    if heard and out[MarkerType.INTRO].reason == NO_EVIDENCE_REASON:
-        out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=UNCONFIRMED_OPENING_REASON)
+    first = _decide_types(usual, usual_ctx, locked)
+    asked = _StageInputs(candidates, ctx, locked, settle_intro, usual, usual_ctx, first)
+    return next(found for stage in _INTRO_STAGES if (found := stage(asked)) is not None)
+
+
+@dataclass(frozen=True)
+class _StageInputs:
+    """What the intro's stages in :func:`decide` are asked about."""
+
+    candidates: list[Candidate]
+    ctx: DecisionContext
+    locked: Mapping[MarkerType, tuple[Marker, ...]]
+    settle_intro: bool
+    # ``candidates`` without season audio's short openings, and the context that goes with them.
+    usual: list[Candidate]
+    usual_ctx: DecisionContext
+    # Every type by the usual rules, from ``usual``.
+    first: dict[MarkerType, TypeDecision]
+
+
+def _usual_rules_answer(asked: _StageInputs) -> dict[MarkerType, TypeDecision] | None:
+    """Answers when the usual rules give the intro, or it is locked or off."""
+    return None if asked.first[MarkerType.INTRO].status is DecisionStatus.NO_EVIDENCE else asked.first
+
+
+def _confirmed_short_opening(asked: _StageInputs) -> dict[MarkerType, TypeDecision] | None:
+    """Answers when a confirmed short opening decides the intro and takes no recap's place: the logos it can be lie in
+    front of a recap."""
+    opening = decide_short_opening([c for c in asked.candidates if c.type is MarkerType.INTRO], asked.ctx)
+    if opening is None:
+        return None
+    with_opening = _decide_types(asked.candidates, asked.ctx, asked.locked, opening)
+    takes_none = with_opening[MarkerType.RECAP].status is asked.first[MarkerType.RECAP].status
+    decided = with_opening[MarkerType.INTRO].status is DecisionStatus.DECIDED
+    return with_opening if decided and takes_none else None
+
+
+def _copied_and_unheard(asked: _StageInputs) -> dict[MarkerType, TypeDecision] | None:
+    """Answers when the opening is one database's copy of another and no other episode has its sound."""
+    if not asked.ctx.copied_opening_unheard:
+        return None
+    intro = replace(
+        asked.first[MarkerType.INTRO], reason=COPIED_OPENING_REASON, rule=Rule.COPIED_OPENING, notes=frozenset()
+    )
+    return {**asked.first, MarkerType.INTRO: intro}
+
+
+def _left_undecided(asked: _StageInputs) -> dict[MarkerType, TypeDecision]:
+    """Always answers: the contradiction settled when asked to; where that says nothing, a short opening season audio
+    heard is named as unconfirmed."""
+    out = asked.first
+    if asked.settle_intro:
+        out = _decide_types(asked.usual, asked.usual_ctx, asked.locked, settle_intro=True)
+    heard = any(c.source in SEASON_AUDIO_SOURCES for c in openings(asked.candidates, asked.ctx.duration_ms))
+    if heard and out[MarkerType.INTRO].rule is Rule.NO_EVIDENCE:
+        intro = replace(out[MarkerType.INTRO], reason=UNCONFIRMED_OPENING_REASON, rule=Rule.UNCONFIRMED_OPENING)
+        return {**out, MarkerType.INTRO: intro}
     return out
+
+
+_INTRO_STAGES: tuple[Callable[[_StageInputs], dict[MarkerType, TypeDecision] | None], ...] = (
+    _usual_rules_answer,
+    _confirmed_short_opening,
+    _copied_and_unheard,
+    _left_undecided,
+)
 
 
 def _with_audio_answered(ctx: DecisionContext) -> DecisionContext:
@@ -439,9 +476,11 @@ def _decide_types(
         lock = locked.get(mtype)
         if _usable_lock(mtype, lock):
             held = tuple(replace(span, locked=True) for span in ordered_spans(cast(tuple[Marker, ...], lock)))
-            out[mtype] = TypeDecision(mtype, DecisionStatus.DECIDED, held, None, "locked by user")
+            out[mtype] = TypeDecision(mtype, DecisionStatus.DECIDED, held, None, Rule.LOCKED.phrase, rule=Rule.LOCKED)
         elif mtype not in ctx.enabled_types:
-            out[mtype] = TypeDecision(mtype, DecisionStatus.DISABLED, (), None, "detection off")
+            out[mtype] = TypeDecision(
+                mtype, DecisionStatus.DISABLED, (), None, Rule.DETECTION_OFF.phrase, rule=Rule.DETECTION_OFF
+            )
         else:
             of_type = [c for c in candidates if c.type is mtype]
             type_ctx = ctx
@@ -519,7 +558,7 @@ def late_intro(
     found = by_sound or _paired_late_intro(pool, late, anywhere)
     past_credits_ms = LATE_INTRO_PAST_CREDITS_MS
     if found is None:
-        found, past_credits_ms = _heard_late_intro(late, named, ctx, LATE_NAME_REASON), -END_TITLE_BEFORE_CREDITS_MS
+        found, past_credits_ms = _heard_late_intro(late, named, ctx, Rule.LATE_NAME), -END_TITLE_BEFORE_CREDITS_MS
     if found is None:
         return None
     marker = decided_marker(found)
@@ -543,10 +582,12 @@ def with_late_intro(decisions: Mapping[MarkerType, TypeDecision], late: TypeDeci
     out = {**decisions, MarkerType.INTRO: late}
     recap = decisions[MarkerType.RECAP]
     if recap.status is DecisionStatus.DECIDED and overlap_ms(late, recap) > INTRO_RECAP_MAX_OVERLAP_MS:
-        out[MarkerType.RECAP] = demote(recap, INTRO_RECAP_OVERLAP_REASON)
-    if recap.reason != INTRO_RECAP_OVERLAP_REASON or recap.proposed is None:
+        out[MarkerType.RECAP] = demote(recap, Rule.INTRO_RECAP_OVERLAP)
+    if recap.rule is not Rule.INTRO_RECAP_OVERLAP or recap.proposed is None:
         return out
-    back = TypeDecision(MarkerType.RECAP, DecisionStatus.DECIDED, (recap.proposed,), None, RECAP_BACK_REASON)
+    back = TypeDecision(
+        MarkerType.RECAP, DecisionStatus.DECIDED, (recap.proposed,), None, RECAP_BACK_REASON, rule=Rule.RECAP_BACK
+    )
     if overlap_ms(late, back) <= INTRO_RECAP_MAX_OVERLAP_MS:
         out[MarkerType.RECAP] = back
     return out
@@ -581,9 +622,9 @@ def _gives_way_to_a_late_intro(decision: TypeDecision, ctx: DecisionContext) -> 
 
 
 def _heard_late_intro(
-    late: list[Candidate], heard: Candidate | None, ctx: DecisionContext, told_by: str | None = None
+    late: list[Candidate], heard: Candidate | None, ctx: DecisionContext, told_by: Rule | None = None
 ) -> TypeDecision | None:
-    """The intro where the other episodes' sound has it (or the show's name on screen, with ``told_by`` as the reason):
+    """The intro where the other episodes' sound has it (or the show's name on screen, with ``told_by`` as the rule):
     that and the listing it overlaps are two proofs. It starts no earlier than a listing that ends where the sound does:
     the music can start under the scene before the titles."""
     if heard is None or not fits_anywhere(heard, ctx.duration_ms):
@@ -597,9 +638,17 @@ def _heard_late_intro(
     start_ms = max([heard.start_ms, *(c.start_ms for c in listed if agree(c, heard, ctx.duration_ms))])
     marker = composed_marker(MarkerType.INTRO, end_ms, start_ms, sources, ctx)
     only_the_chapter = all(c.source is Source.CHAPTERS for c in listed)
-    reason = told_by or (LISTED_CHAPTER_REASON if only_the_chapter else LISTED_TITLES_REASON)
-    reason += f"; {LATE_INTRO_NOTE}: {', '.join(marker.decided_by)}"
-    return TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, (marker,), None, reason)
+    rule = told_by or (Rule.LISTED_CHAPTER if only_the_chapter else Rule.LISTED_TITLES)
+    reason = f"{rule.phrase}; {LATE_INTRO_NOTE}: {', '.join(marker.decided_by)}"
+    return TypeDecision(
+        MarkerType.INTRO,
+        DecisionStatus.DECIDED,
+        (marker,),
+        None,
+        reason,
+        rule=rule,
+        notes=frozenset({Note.LATE_INTRO}),
+    )
 
 
 def _paired_late_intro(pool: list[Candidate], late: list[Candidate], ctx: DecisionContext) -> TypeDecision | None:
@@ -619,7 +668,8 @@ def _paired_late_intro(pool: list[Candidate], late: list[Candidate], ctx: Decisi
     decision = decide_from_cliques(MarkerType.INTRO, cliques, ctx)
     if decision.status is not DecisionStatus.DECIDED:
         return None
-    return replace(decision, reason=LATE_SOURCES_REASON + ", ".join(decided_marker(decision).decided_by))
+    reason = LATE_SOURCES_REASON + ", ".join(decided_marker(decision).decided_by)
+    return replace(decision, reason=reason, rule=Rule.LATE_SOURCES, notes=frozenset({Note.LATE_INTRO}))
 
 
 def _credits_start_ms(
@@ -730,7 +780,7 @@ def _outcome(
     # A decision never rests on them; an undecided type did weigh them.
     if markers and source.value in unavailable:
         return set_aside("this job couldn't run this check again, so its stored answer doesn't count")
-    servers = shortened_by(decision.reason) or ()
+    servers = shortened_by(decision) or ()
     if markers and source is Source.SERVER_MARKERS and candidate.origin in servers:
         return {"kind": "used", "gap_ms": 0, "section": 0, "edges": ["start"]}
     compared = [marker_agreement(as_read or fitted[0], m, ctx.duration_ms) for m in markers]
@@ -759,6 +809,6 @@ def _outcome(
     agrees, gap = compared[section]
     if agrees:
         return {"kind": "agrees", "gap_ms": gap, "section": section}
-    if decision.reason.startswith(HEARD_OVER_LISTED_REASON) and source in ONLINE_SOURCES:
+    if decision.rule is Rule.HEARD_OVER_LISTED and source in ONLINE_SOURCES:
         return set_aside(HEARD_OVER_LISTED_REASON)
     return {"kind": "differs", "gap_ms": gap, "section": section}

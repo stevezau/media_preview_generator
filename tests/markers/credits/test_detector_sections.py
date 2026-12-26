@@ -165,6 +165,20 @@ class TestShortEndRun:
 
         assert (result.start_s is not None) is kept
 
+    def test_a_short_end_run_the_time_limit_left_unread_is_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(detector.rule_j, "short_end_run_only", lambda rows, params=None: True)
+        video = video_of((600, 680, (2, 10.0)), (990, 1000, (3, 10.0)))
+
+        def words(at_s: float) -> list[str]:
+            if at_s >= 990.0:
+                raise detector.frames.DecodeTimeoutError("out of time")
+            return DARK_ROLE if 600 <= at_s < 680 else []
+
+        result, _ = run(monkeypatch, video, words, roll_s=990.0)
+
+        assert [round(s.start_s / 10) for s in result.sections] == [60, 99]
+        assert result.start_s == 990.0
+
     def test_a_long_roll_is_kept_whatever_it_reads(self, monkeypatch: pytest.MonkeyPatch) -> None:
         video = video_of((900, 1000, (3, 10.0)))
 
@@ -1495,6 +1509,16 @@ class TestFromCardsBefore:
 
         out = detector_scene.from_cards_before([detector_reads.Section(6733.0, None)], read, frozenset())
         assert out == [detector_reads.Section(6730.0, None)]
+
+    def test_the_starts_moved_before_the_time_ran_out_are_kept(self) -> None:
+        def read(at_s: float) -> list[str]:
+            if at_s < 6731.0:
+                raise detector.frames.DecodeTimeoutError("out of time")
+            return ["WRITTEN & DIRECTED BY MIKE MILLS"]
+
+        sections = [detector_reads.Section(6733.0, 6800.0), detector_reads.Section(6900.0, None)]
+        out = detector_scene.from_cards_before(sections, read, frozenset())
+        assert out == [detector_reads.Section(6731.5, 6800.0), sections[1]]
 
     def test_a_role_read_without_its_space_opens_the_credits(self) -> None:
         def read(at_s: float) -> list[str]:

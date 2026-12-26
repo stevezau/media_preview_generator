@@ -27,27 +27,20 @@ from ..job_kinds import (
     PRIORITY_HIGH,
     PRIORITY_NORMAL,
 )
+from ..jobs.lifecycle import FILES_SEALED, WEBHOOK_FILES, server_pin
 from ..processing.types import ProcessableItem
 from ..results_versions.registry import REDO_MARKER
 from ..scan_filters import pick_filter_config
 from ..servers.base import ServerConfig
 from ..servers.registry import saved_server_configs
+from ..utils import utcnow as _utcnow
 from ..web.job_models import Job, is_live_retry_chain
 from ..web.jobs import get_job_manager
 from ..web.settings_manager import get_settings_manager
 from .audio.season_files import season_group, season_videos
 from .external_ids import ids_from_path, season_label
 from .job_log import show_name
-from .job_runner import (
-    FILES_SEALED,
-    FOLLOW_UP_LOCK,
-    MAX_RETRY_FILES,
-    WEBHOOK_FILES,
-    sent_by_a_sender,
-    server_pin,
-    start_intro_credits_job_async,
-)
-from .models import utcnow as _utcnow
+from .job_runner import FOLLOW_UP_LOCK, MAX_RETRY_FILES, sent_by_a_sender, start_intro_credits_job_async
 from .ownership import marker_matches
 from .settings import load_server
 
@@ -146,13 +139,13 @@ def create_intro_credits_job(
         parent_job_id: For a retry: the job whose retry chain it belongs to. The retry is hidden from the queue like
             a preview retry (``is_retry``); that job's row shows it.
         max_retries: For a retry: the retry count in force (the row's "Retry N/M").
-        server_id: Publish to this server only (``job_runner.server_pin``): the webhook's or scan's pin, as
+        server_id: Publish to this server only (``jobs.lifecycle.server_pin``): the webhook's or scan's pin, as
             ``jobs.worker.resolve_per_item_pin`` resolved it, or of the job whose retry or check it is. None = every
             server with Intro & Credits on.
         scan_filters: Scan-filter keys (``scan_filters.FILTER_CONFIG_KEYS``) limiting which library files are listed;
             other keys are ignored. Not used with ``file_paths``.
         webhook_files: A webhook's (or a Recently Added scan's) job: episodes of the same season join it until it
-            runs (``job_runner.WEBHOOK_FILES``).
+            runs (``jobs.lifecycle.WEBHOOK_FILES``).
         redo_older: Read again the answers an earlier version of the detectors made, and only those
             (``pipeline_context.PipelineContext.redo_older``).
         results_versions_redo: For a retry of a results versions redo: the feature key the job redoes, so the end of
@@ -228,7 +221,7 @@ def _queued_in_waiting_follow_ups(
     Args:
         jm: The job manager.
         configs: Server configs.
-        server_id: The request's pin (``job_runner.server_pin``); None = every server with Intro & Credits on.
+        server_id: The request's pin (``jobs.lifecycle.server_pin``); None = every server with Intro & Credits on.
         source: The request's source; None = any waiting follow-up covers it.
 
     Returns:

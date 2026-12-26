@@ -67,7 +67,7 @@ def detector_pending(
     asks = (
         ctx.force
         or any(
-            decisions[t].status is not DecisionStatus.DECIDED or rests_on_a_disagreement(decisions[t].reason)
+            decisions[t].status is not DecisionStatus.DECIDED or rests_on_a_disagreement(decisions[t].notes)
             for t in wanted
         )
         or _rests_on_detector(spec, decisions, wanted)

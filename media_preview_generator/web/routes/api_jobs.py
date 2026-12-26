@@ -15,6 +15,7 @@ from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KINDS, PRI
 from ...job_sources import source_label, source_words
 from ...jobs import group_settings, scan_jobs, shared_pool
 from ...jobs.scan_jobs import ScanJobRefused, text_list
+from ...jobs.start import start_job_async
 from ...markers.external_ids import EPISODE_CODE_RE
 from ...results_versions.registry import HEAD_WARNING_KEY, redo_scope
 from ...scan_filters import normalize_scan_filter_config
@@ -47,7 +48,6 @@ from ._helpers import (
 )
 from ._request import int_arg
 from ._shared_requests import check_servers_answer, requested_server
-from .job_runner import start_job_async
 
 if TYPE_CHECKING:
     from ..job_models import Job
@@ -897,7 +897,7 @@ def retry_now(job_id):
 
     Mechanism: find the chain's pending retry child Job (is_retry=true,
     parent_job_id=chain, status=PENDING) and set ``force_fire_now`` on
-    its config. The child's back-off wait in ``job_runner`` polls this
+    its config. The child's back-off wait (``jobs/lifecycle.py``) polls this
     flag each tick and breaks out early when set.
 
     Only valid on chain heads (``is_retry_chain``). Returns:
@@ -1114,8 +1114,8 @@ def _clear_manual_pause() -> list[str]:
         The reasons that still hold the queue (``quiet_hours`` for a Pause schedule); empty when it is running.
     """
     from ...jobs.admission import prepare_admissions
+    from ...jobs.start import start_pending_jobs
     from ..settings_manager import get_settings_manager
-    from .job_runner import start_pending_jobs
 
     sm = get_settings_manager()
     job_manager = get_job_manager()

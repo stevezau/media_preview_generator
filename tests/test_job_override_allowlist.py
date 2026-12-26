@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.jobs.run_result import RunResult
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.job_models import JobStatus
 from media_preview_generator.web.jobs import get_job_manager
@@ -56,7 +57,7 @@ def captured_run(tmp_path):
     def _capture(config, *args, **kwargs):
         captured.append(config)
         done.set()
-        return {"outcome": {}}
+        return RunResult(outcome={})
 
     config = MagicMock()
     config.tmp_folder = str(tmp_path)
@@ -148,7 +149,7 @@ class TestEveryStartPathIgnoresDisallowedKeys:
 
     def test_first_start_ignores_disallowed_keys(self, app, captured_run):
         with app.app_context():
-            from media_preview_generator.web.routes.job_runner import start_job_async
+            from media_preview_generator.jobs.start import start_job_async
 
             job = get_job_manager().create_job(library_name="Movies")
             start_job_async(job.id, dict(MALICIOUS))

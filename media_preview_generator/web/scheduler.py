@@ -112,7 +112,7 @@ def _quiet_hours_recompute_and_apply(*, drain: bool = True) -> None:
             # paths do — otherwise jobs revived PENDING-while-paused at boot
             # (pause now survives restarts) sit forever when a quiet window
             # ends, since flipping the flag alone dispatches nothing.
-            from .routes.job_runner import start_pending_jobs
+            from ..jobs.start import start_pending_jobs
 
             start_pending_jobs()
     except Exception:
@@ -281,7 +281,7 @@ def _resumed_kinds(config: dict | None) -> set[str]:
 
 def _start_tick_resumes(config: dict | None, job: Any) -> bool:
     """Whether a start tick of a schedule with ``config`` resumes ``job``: it runs this kind of job and scan."""
-    from .routes.job_runner import RECENTLY_ADDED_JOB_SOURCE
+    from ..jobs.preview_config import RECENTLY_ADDED_JOB_SOURCE
 
     recently_added = ((job.config or {}).get("source")) == RECENTLY_ADDED_JOB_SOURCE
     return job.kind in _resumed_kinds(config) and recently_added == ((config or {}).get("job_type") == "recently_added")
@@ -849,7 +849,7 @@ def _resume_held_jobs(manager: "ScheduleManager", schedule_id: str, cfg: dict) -
                 resumed.append(job.id[:8])
                 resumed_own_job = resumed_own_job or job is owner
                 if job.status is JobStatus.PENDING and not job.paused:
-                    from .routes.job_runner import start_job_async
+                    from ..jobs.start import start_job_async
 
                     start_job_async(job.id, job.config or {})
         if resumed:
@@ -902,7 +902,7 @@ def _start_scheduled_recently_added_scan(
         # The scan runs as a job on its own thread, not on the
         # APScheduler worker thread: it shows on the Dashboard and
         # waits for a start-up slot (JobGate) like any other.
-        from .routes.job_runner import start_recently_added_job_async
+        from ..jobs.recently_added import start_recently_added_job_async
 
         display_label = library_name or "all libraries"
         start_recently_added_job_async(

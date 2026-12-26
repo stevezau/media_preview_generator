@@ -33,6 +33,7 @@ from .credits.detector import CPU_RECHECK_PHASE
 from .credits.frames import gpu_failure_lines
 from .decide import DECIDE_RULES, DECIDE_RULES_VERSION
 from .decide_model import DecisionStatus, TypeDecision
+from .decision_rules import Rule
 from .external_ids import ids_from_path, is_extra
 from .intro_passes import decide_from_stored, outcomes_of_answers
 from .job_log import (
@@ -744,7 +745,7 @@ class _FileRun:
             reason = kept_own_reason(owner.config.type.value.capitalize() for owner in owners)
             decisions = {
                 **decisions,
-                **{t: TypeDecision(t, DecisionStatus.DISABLED, (), None, reason) for t in kept_own},
+                **{t: TypeDecision(t, DecisionStatus.DISABLED, (), None, reason, rule=Rule.KEPT_OWN) for t in kept_own},
             }
         decisions = keep_published_before_rule_change(ctx, rec, decisions)
         decisions = carry_over_decisions(ctx, rec, servers, owners, decisions)

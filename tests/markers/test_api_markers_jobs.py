@@ -439,7 +439,7 @@ class TestRerunIntroCreditsJobs:
 
         try:
             with patch(
-                "media_preview_generator.web.routes.job_runner.start_pending_jobs",
+                "media_preview_generator.jobs.start.start_pending_jobs",
                 side_effect=drain_side_effect,
             ) as drain:
                 resp = client.post(f"/api/jobs/{finished.id}/reprocess", headers=_api_headers())

@@ -57,5 +57,4 @@ if reset_routes_enabled():
 
 # Re-export names used by other modules (app.py, webhooks, tests)
 from ._helpers import limiter, param_to_bool  # noqa: E402, F401
-from .job_runner import start_job_async  # noqa: E402, F401
 from .socketio_handlers import register_socketio_handlers  # noqa: E402, F401

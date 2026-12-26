@@ -55,7 +55,7 @@ def webhook_mocks():
         patch.object(webhook_batching, "_kick_early_scan") as kick,
         patch.object(webhook_batching, "get_job_manager") as get_jobs,
         patch.object(webhook_batching, "get_settings_manager") as get_settings,
-        patch("media_preview_generator.web.routes.start_job_async") as start,
+        patch("media_preview_generator.jobs.start.start_job_async") as start,
     ):
         jobs = get_jobs.return_value
         jobs.get_job.return_value = job

@@ -11,8 +11,8 @@ import pytest
 from media_preview_generator import plex_client
 from media_preview_generator.audio_jobs import runner as audio_job_runner
 from media_preview_generator.config import Config
+from media_preview_generator.jobs import start
 from media_preview_generator.markers import job_runner as markers_job_runner
-from media_preview_generator.web.routes import job_runner
 from tests.helpers.probe_run import run_probe
 
 pytestmark = pytest.mark.tooling
@@ -147,7 +147,7 @@ def test_what_one_test_leaves_for_the_next(tmp_path, probe):
 
 
 @pytest.mark.parametrize(
-    "module", [job_runner, markers_job_runner, audio_job_runner], ids=["previews", "markers", "loudness-and-voice"]
+    "module", [start, markers_job_runner, audio_job_runner], ids=["previews", "markers", "loudness-and-voice"]
 )
 def test_a_job_runners_thread_runs_inline(module):
     ran_on = []

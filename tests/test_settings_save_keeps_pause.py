@@ -10,7 +10,7 @@ from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 
 TOKEN = "test-token-12345678"
-DRAIN = "media_preview_generator.web.routes.job_runner.start_pending_jobs"
+DRAIN = "media_preview_generator.jobs.start.start_pending_jobs"
 
 
 SHARED_FLASK_APP = True

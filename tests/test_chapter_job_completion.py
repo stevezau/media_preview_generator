@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from media_preview_generator.jobs.job_messages import chapter_completion_warning
 from media_preview_generator.jobs.orchestrator import merge_chain_publishers_best_per_path
 from media_preview_generator.web.job_models import JobStatus
 from media_preview_generator.web.jobs import JobManager
-from media_preview_generator.web.routes.job_runner import _chapter_completion_warning
 
 
 @pytest.mark.parametrize(
@@ -22,7 +22,7 @@ from media_preview_generator.web.routes.job_runner import _chapter_completion_wa
     ],
 )
 def test_completion_warns_only_for_incomplete_chapters(status, include_pending, phrase):
-    warning = _chapter_completion_warning(
+    warning = chapter_completion_warning(
         [{"server_id": "plex", "counts": {status: 1}}], include_pending=include_pending
     )
 
@@ -39,7 +39,7 @@ def test_chain_uses_latest_artifact_result_and_clears_warning_after_success(tmp_
         for status in ("published_pending_chapters", final_status)
     ]
     publishers = merge_chain_publishers_best_per_path(rows)
-    warning = _chapter_completion_warning(publishers, include_pending=True)
+    warning = chapter_completion_warning(publishers, include_pending=True)
     manager = JobManager(config_dir=str(tmp_path))
     job = manager.create_job(library_name="Movies")
     manager.set_job_outcome(job.id, {"generated": 1})
@@ -72,7 +72,7 @@ def test_mixed_servers_count_outputs_without_double_counting_successes():
         {"counts": {"published_chapters_failed": "bad"}},
         None,
     ]
-    warning = _chapter_completion_warning(publishers, include_pending=True)
+    warning = chapter_completion_warning(publishers, include_pending=True)
     assert "failed for 3 server item(s)" in warning
     assert "incomplete for 1 server item(s)" in warning
 
@@ -93,14 +93,14 @@ def test_large_success_scan_does_not_drop_chapter_failure_or_its_later_repair(tm
     rows = manager.get_file_results(job.id, dedup_by_path=False)
     assert {row["file"] for row in rows} >= {"/chapters.mkv", "/waiting.mkv"}
     assert len(rows) == 6  # Three successes, their cap marker, and both incomplete artifacts.
-    warning = _chapter_completion_warning(merge_chain_publishers_best_per_path(rows), include_pending=True)
+    warning = chapter_completion_warning(merge_chain_publishers_best_per_path(rows), include_pending=True)
     assert "failed for 1" in warning and "incomplete for 1" in warning
     for path in ("/chapters.mkv", "/waiting.mkv"):
         manager.record_file_result(
             job.id, path, "generated", servers=[{"server_id": "plex", "status": "published"}], uncapped=True
         )
     rows = manager.get_file_results(job.id, dedup_by_path=False)
-    assert _chapter_completion_warning(merge_chain_publishers_best_per_path(rows), include_pending=True) is None
+    assert chapter_completion_warning(merge_chain_publishers_best_per_path(rows), include_pending=True) is None
 
 
 def test_chapter_bucket_is_bounded_and_omitted_failures_keep_chain_warning(tmp_path, monkeypatch):
@@ -126,7 +126,7 @@ def test_chapter_bucket_is_bounded_and_omitted_failures_keep_chain_warning(tmp_p
             uncapped=True,
         )
     rows = manager.get_file_results(job.id, dedup_by_path=False)
-    warning = _chapter_completion_warning(
+    warning = chapter_completion_warning(
         merge_chain_publishers_best_per_path(rows),
         include_pending=True,
         truncated=any(row["outcome"] == "truncated:chapter_incomplete" for row in rows),

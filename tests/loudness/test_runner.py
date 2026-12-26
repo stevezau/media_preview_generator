@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
-from media_preview_generator.jobs import admission
+from media_preview_generator.jobs import admission, lifecycle
 from media_preview_generator.loudness import job
 from media_preview_generator.markers import job_runner as markers_runner
 from media_preview_generator.processing.retry_queue import scaled_backoff_delay
@@ -87,6 +87,8 @@ def run(monkeypatch, tmp_path):
         "set_file_result_callback": lambda fn, job_id: callback.__setitem__("fn", fn),
     }.items():
         monkeypatch.setattr(audio_runner, name, value)
+        if name in ("get_job_manager", "get_job_gate", "get_settings_manager"):
+            monkeypatch.setattr(lifecycle, name, value)
     monkeypatch.setattr(job, "create_loudness_job", create_retry)
     monkeypatch.setattr(job, "start_loudness_job_async", MagicMock())
     seen.update(jm=jm, gate=gate, dispatcher=dispatcher, settings=settings)
@@ -311,11 +313,14 @@ def test_a_retry_wait_leaves_a_head_that_kept_its_counts_alone(run, monkeypatch)
     head_job = MagicMock(status=JobStatus.RUNNING)
     head_job.config = {}
     jm.get_job.side_effect = lambda job_id: head_job if job_id == "head" else attempt
-    monkeypatch.setattr(audio_runner, "wait_for_retry_time", markers_runner.wait_for_retry_time)
+    monkeypatch.setattr(audio_runner, "wait_for_retry_time", lifecycle.wait_for_retry_time)
     monkeypatch.setattr(markers_runner, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: jm)
     monkeypatch.setattr(markers_runner, "get_job_gate", lambda: MagicMock())
+    monkeypatch.setattr(lifecycle, "get_job_gate", lambda: MagicMock())
     monkeypatch.setattr(markers_runner, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
-    monkeypatch.setattr(markers_runner, "is_force_fire_now_set", lambda *_: True)
+    monkeypatch.setattr(lifecycle, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
+    monkeypatch.setattr(lifecycle, "is_force_fire_now_set", lambda *_: True)
 
     job.run_loudness_job("j1")
 

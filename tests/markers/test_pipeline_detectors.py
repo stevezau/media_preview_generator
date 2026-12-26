@@ -286,7 +286,7 @@ class TestStoredAnswers:
         ctx = _ctx(store, reg, detectors=(_spec(detector, due=is_due),), settings_raw=raw, clients=clients)
         _run(ctx, media, _pubs(), stage="process")
         decision = store.get_decisions(store.get_file(media).id)[T.INTRO]
-        assert decision.status is DecisionStatus.DECIDED and decide.rests_on_a_disagreement(decision.reason)
+        assert decision.status is DecisionStatus.DECIDED and decide.rests_on_a_disagreement(decision.notes)
         out, _ = _run(ctx, media, _pubs(), stage="process")
         assert out.outcome_key == FileOutcome.UP_TO_DATE.value and detector.call_count == 1
         is_due.return_value = True
@@ -446,7 +446,7 @@ class TestWhatTheWorkerHandsTheDetector:
         assert kwargs["pause_check"] is None
 
     # Only a worker waits: the checking stage hands a file another job runs to a worker at once
-    # (test_pipeline's test_the_checking_stage_hands_a_file_another_job_runs_to_a_worker_without_waiting).
+    # (test_pipeline_concurrency's test_the_checking_stage_hands_a_file_another_job_runs_to_a_worker_without_waiting).
     def test_a_cancel_ends_the_wait_for_another_jobs_run_of_the_file(self, store, media):
         # Another job's run holds the file; one frozen by its schedule's stop time holds it until the next start.
         reg = _registry(media, ServerType.PLEX)
@@ -938,7 +938,7 @@ class TestContradictionsAreSettledLast:
     def test_titles_told_by_the_shows_name_come_first(self, store, media, answers, span):
         named = Candidate(T.INTRO, *span, Source.SEASON_AUDIO, 0.4, "2/5", shows_name=True)
         intro, reason = self._intro(store, media, answers, named)
-        assert intro == [span] and not decide.rests_on_a_disagreement(reason)
+        assert intro == [span] and SHARED_PART_REASON not in reason
 
     @pytest.mark.parametrize(
         ("answers", "titles", "opens_the_file"),
@@ -1024,7 +1024,7 @@ class TestContradictionsAreSettledLast:
         for tell in ("listed_titles", "known_titles"):
             monkeypatch.setattr(intro_passes, tell, lambda *_args, _found=titles if tell == told_by else None: _found)
         intro, reason = self._intro(store, media, self.CHAPTER)
-        assert intro == [(120_000, 165_000)] and not decide.rests_on_a_disagreement(reason)
+        assert intro == [(120_000, 165_000)] and SHARED_PART_REASON not in reason
 
     @pytest.mark.parametrize("told_by", ["listed_titles", "known_titles"])
     @pytest.mark.parametrize(

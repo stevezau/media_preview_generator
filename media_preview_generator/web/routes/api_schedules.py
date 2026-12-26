@@ -443,7 +443,7 @@ def update_quiet_hours():
            "windows": [{"start": "HH:MM", "end": "HH:MM",
                         "days": ["mon","tue",...]}]}``
     """
-    from .job_runner import start_pending_jobs
+    from ...jobs.start import start_pending_jobs
 
     data = read_json_object()
     raw_windows = data.get("windows")
