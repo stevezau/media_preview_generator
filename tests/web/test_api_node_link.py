@@ -7,24 +7,16 @@ import io
 import pytest
 
 from media_preview_generator.nodes import registry as reg
-from media_preview_generator.nodes.link import hub, wire
+from media_preview_generator.nodes.link import wire
 from media_preview_generator.nodes.settings import default_record, linked_record
-from media_preview_generator.web.routes import api_nodes
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.nodes.link_hub_fakes import APP_URL, Background, Waits, fake_links
+from tests.nodes.link_hub_fakes import APP_URL, Background, Waits
 
 KEY = "linked-key-" + "a" * 32
+pytest_plugins = ["tests.helpers.node_link_fixtures"]
 NODE = "n1"
 NEXT = wire.ROUTE_NEXT
 BYE = wire.ROUTE_BYE
-
-
-@pytest.fixture
-def link_clock():
-    links, clock = fake_links()
-    hub.set_links(links)
-    yield links, clock
-    hub.set_links(None)
 
 
 @pytest.fixture
@@ -205,10 +197,16 @@ class TestNodesPageRoutes:
         assert response.status_code == 502
         assert "gaming-pc isn't calling this app" in response.get_json()["error"]
 
-    def test_its_access_test(self, client, auth_headers, monkeypatch):
-        monkeypatch.setattr(api_nodes, "run_test_access", lambda node, *_args, **_kwargs: node.info())
+    def test_its_access_test(self, client, auth_headers, tmp_path):
+        folder = tmp_path / "Movies"
+        folder.mkdir()
+        (folder / "a.mkv").write_bytes(b"x")
+        library = {"id": "1", "name": "Movies", "remote_paths": [str(folder)], "enabled": True}
+        server = {"id": "p", "type": "plex", "name": "Home", "enabled": True, "libraries": [library]}
+        get_settings_manager().set("media_servers", [{**server, "url": "http://p:32400"}])
+        rows = [{"app_prefix": str(folder), "node_prefix": "/media"}]
 
-        response = client.post(f"/api/nodes/{NODE}/test-access", headers=auth_headers, json={})
+        response = client.post(f"/api/nodes/{NODE}/test-access", headers=auth_headers, json={"path_mappings": rows})
 
         assert response.status_code == 502
         assert "gaming-pc isn't calling this app" in response.get_json()["error"]

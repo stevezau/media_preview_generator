@@ -6,7 +6,6 @@ key of its own. Codes live in memory only, so a restart of the app ends them. Ne
 
 from __future__ import annotations
 
-import re
 import secrets
 import threading
 import time
@@ -15,6 +14,7 @@ from dataclasses import dataclass
 
 from loguru import logger
 
+from ...web.release_notes import is_release
 from .. import protocol
 from ..registry import app_version, get_registry
 from ..settings import find_node, is_linked, linked_record, server_agent
@@ -35,15 +35,6 @@ OTHER_BUILD = (
     "This node is a different dev build from the app. Update both to the newest one, then run the command again."
 )
 SAVE_FAILED = "The app couldn't save the node. Check the app's log."
-
-
-def is_release(version: str) -> bool:
-    """Whether a version of this app is a released one, which has an image tag and a Mac download of its own.
-
-    A dev build's version goes on after the third number. This is the version itself, not a release's tag, which may
-    start with a ``v`` (``web/release_notes.py``).
-    """
-    return re.fullmatch(r"\d+\.\d+\.\d+", version) is not None
 
 
 @dataclass(frozen=True)

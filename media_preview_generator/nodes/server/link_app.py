@@ -20,7 +20,8 @@ READ_TIMEOUT_S = 10.0
 MAX_APP_ANSWER_BYTES = 16 * 1024 * 1024
 
 SIGN_IN_PAGE = (
-    "A sign-in page answered instead of the app. Use the app's direct address, not the one behind your login."
+    "A sign-in page answered instead of the app. Use the app's address on your network, such as "
+    "http://192.168.1.10:8080."
 )
 _REASONS = {
     client.UNREACHABLE_REFUSED: "connection refused",

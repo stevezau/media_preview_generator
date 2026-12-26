@@ -11,31 +11,14 @@ import pytest
 
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.link import pairing, wire
-from media_preview_generator.nodes.link.hub import set_links
 from media_preview_generator.nodes.settings import default_record
-from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.nodes.executor_fakes import FakeRegistry
-from tests.nodes.link_hub_fakes import PROCESS, FakeClock, ask, fake_links
+from media_preview_generator.web.settings_manager import get_settings_manager as _sm
+from tests.nodes.link_hub_fakes import PROCESS, FakeClock, ask, hello_fields
 
+pytest_plugins = ["tests.helpers.node_link_fixtures"]
 SHARED_FLASK_APP = True
 APP_VERSION = "5.7.0"
 BUILD = "a" * 40
-CALLED_AT = 5000.0
-
-
-@pytest.fixture
-def links():
-    made, _clock = fake_links(wall_clock=lambda: CALLED_AT)
-    set_links(made)
-    yield made
-    set_links(None)
-
-
-@pytest.fixture
-def registry(monkeypatch):
-    fake = FakeRegistry({})
-    monkeypatch.setattr(pairing, "get_registry", lambda: fake)
-    return fake
 
 
 @pytest.fixture
@@ -57,23 +40,9 @@ def codes(flask_app, links, registry, forgotten_capability, clock, monkeypatch):
     return pairing.Pairings(clock=clock)
 
 
-def _sm():
-    return get_settings_manager()
-
-
 def _hello(shown, /, **fields):
-    values = {
-        "link": wire.LINK_VERSION,
-        "code": wire.clean_code(shown),
-        "node_uid": "uid-1",
-        "process": "p-1",
-        "name": "gaming-pc",
-        "version": APP_VERSION,
-        "build": BUILD,
-        "roles": ("worker",),
-        **fields,
-    }
-    return pairing.Hello(**values)
+    values = hello_fields(wire.clean_code(shown), APP_VERSION, build=BUILD)
+    return pairing.Hello(**{**values, "roles": ("worker",), **fields})
 
 
 def _by_address(**fields):

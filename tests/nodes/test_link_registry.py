@@ -10,23 +10,15 @@ from media_preview_generator.nodes import executor, protocol
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.client import UNREACHABLE_NOT_CALLING, NodeAddress, NodeUnreachableError
 from media_preview_generator.nodes.executor import NodeUnavailableError
-from media_preview_generator.nodes.link import hub
+from media_preview_generator.nodes.link.session import link_address
 from media_preview_generator.nodes.settings import linked_record
 from tests.helpers.waiting import wait_for
 from tests.nodes.executor_fakes import NODE_ID, NODE_NAME, FakeRegistry, ScriptedClient, finished, running, unreachable
-from tests.nodes.link_hub_fakes import APP_URL, FakeClock, fake_links
+from tests.nodes.link_hub_fakes import APP_URL, CALLED_AT, FakeClock
 from tests.nodes.registry_fakes import FakeNode, node_info, record
 from tests.nodes.registry_harness import Harness, check_now
 
-CALLED_AT = 1_700_000_000.0
-
-
-@pytest.fixture
-def links():
-    links, _clock = fake_links(wall_clock=lambda: CALLED_AT)
-    hub.set_links(links)
-    yield links
-    hub.set_links(None)
+pytest_plugins = ["tests.helpers.node_link_fixtures"]
 
 
 def _linked(**fields):
@@ -59,7 +51,7 @@ class TestClientFor:
         client = reg.client_for(_linked())
 
         assert client.gone_after_s == reg.LINKED_GONE_AFTER_S
-        assert client._address == NodeAddress("node:n1", "", label="gaming-pc")
+        assert client._address == NodeAddress(link_address("n1"), "", label="gaming-pc")
         with pytest.raises(NodeUnreachableError, match="gaming-pc isn't calling"):
             client.info()
 
@@ -80,8 +72,7 @@ class TestLinkedNode:
 
         assert view.state == reg.STATE_OFFLINE
         assert (
-            view.reason
-            == "gaming-pc hasn't called this app since this app started. Check that it's on and can reach this app."
+            view.reason == "gaming-pc hasn't called since this app started. Check that it's on and can reach this app."
         )
         assert pings == []
 
@@ -102,7 +93,7 @@ class TestLinkedNode:
         since = called.strftime(shown)
 
         assert check_now(registry, "n1").reason == (
-            f"gaming-pc hasn't called this app since {since}. Check that it's on and can reach {APP_URL}."
+            f"gaming-pc hasn't called since {since}. Check that it's on and can reach {APP_URL}."
         )
 
     def test_connecting_checks_it_at_once(self, links):
@@ -134,7 +125,12 @@ class TestLinkedNode:
 
         check_now(registry, "n1")
 
-        assert registry._nodes["n1"].next_check == 0.0
+        # The harness's clock stands still: only a check that is due at once can run now.
+        registry.start()
+        try:
+            assert wait_for(lambda: registry.view("n1").state == reg.STATE_READY)
+        finally:
+            registry.stop()
 
     def test_an_answer_that_is_not_a_nodes_never_pings_an_old_helper(self, links):
         node, pings = FakeNode(), []

@@ -21,12 +21,12 @@ from media_preview_generator.nodes.client import (
 )
 from media_preview_generator.nodes.link import wire
 from media_preview_generator.nodes.link.hub import NodeLinks
-from media_preview_generator.nodes.link.session import link_session
+from media_preview_generator.nodes.link.session import link_address, link_session
 from tests.nodes.link_hub_fakes import APP_URL, NODE, WAIT_S, LinkedNode, fake_links
 
 
 def _client(links: NodeLinks) -> NodeClient:
-    return NodeClient(NodeAddress(f"node:{NODE}", "", label="gaming-pc"), session=link_session(NODE, links))
+    return NodeClient(NodeAddress(link_address(NODE), "", label="gaming-pc"), session=link_session(NODE, links))
 
 
 def _json(status: int, body: dict) -> tuple[int, str, bytes]:

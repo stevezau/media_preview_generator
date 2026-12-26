@@ -95,7 +95,7 @@ def _json_from_node() -> dict:
     _require(type(data.get("link")) is int, "link")
     if data["link"] != wire.LINK_VERSION:
         raise wire.Refused(
-            wire.KIND_LINK_VERSION, "This node and this app are different versions. Update both to the same one"
+            wire.KIND_LINK_VERSION, "This node and this app are different versions. Update both to the same one."
         )
     return data
 

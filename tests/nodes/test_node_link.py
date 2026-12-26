@@ -26,6 +26,7 @@ from media_preview_generator.nodes.server import app as node_app
 from media_preview_generator.nodes.server import healthcheck, identity, link, wsgi
 from media_preview_generator.nodes.server.link_app import AppConnection, Timing
 from media_preview_generator.nodes.server.link_messages import MessageRunner
+from tests.helpers.waiting import wait_for
 from tests.nodes.fake_app import LINK_KEY, NODE_ID, OLD_KEY, FakeApp, refusal
 from tests.nodes.node_http import direct_session, serve_app
 
@@ -43,7 +44,10 @@ FAST = Timing(
 )
 REMOVED = "This node was removed from the app, or set up again on another machine."
 CODE_DEAD = "This code no longer works."
-SIGN_IN = "A sign-in page answered instead of the app. Use the app's direct address, not the one behind your login."
+SIGN_IN = (
+    "A sign-in page answered instead of the app. Use the app's address on your network, such as "
+    "http://192.168.1.10:8080."
+)
 OTHER_MACHINE = "Another machine is already connected as gaming-pc. Give this one its own config folder."
 MIB = 1024 * 1024
 
@@ -257,10 +261,10 @@ class TestPairing:
     def test_a_refused_code_stops_pairing_for_good(self, fake, start, config_dir, me, lines):
         fake.pair_always = refusal("code", CODE_DEAD)
 
-        runner = start(fake.url)
-        runner._asker.join(5)
+        start(fake.url)
+        wait_for(lambda: "node-link-ask" not in link_threads())
 
-        assert not runner._asker.is_alive() and len(fake.pairs) == 1 and fake.nexts == []
+        assert len(fake.pairs) == 1 and fake.nexts == []
         assert lines.count(CODE_DEAD) == 1
         assert identity.load_link(config_dir) is None
 
@@ -283,7 +287,7 @@ class TestPairing:
         runner._stopping.wait = lambda seconds: asked.append(seconds) or True  # type: ignore[method-assign]
 
         runner.start()
-        runner._asker.join(5)
+        wait_for(lambda: "node-link-ask" not in link_threads())
         runner.stop(1.0)
 
         assert asked == [waits]
@@ -608,7 +612,7 @@ class TestStatus:
         fake.pair_always = refusal("code", CODE_DEAD)
 
         runner = start(fake.url)
-        runner._asker.join(5)
+        wait_for(lambda: runner.status()["state"] == "refused")
 
         assert runner.status() == {"url": fake.url, "state": "refused", "problem": CODE_DEAD}
 
@@ -736,7 +740,7 @@ class TestSettings:
         made = node_app.create_node_app(roles=["plex_db"], ops={})
         made.extensions[node_app.EXTENSION].close()
 
-        assert lines.count("This node also opens Plex's database, so add it by its address.") == 1
+        assert lines.count("This node opens Plex's database, so add it by its address. APP_URL is ignored.") == 1
         stored = json.loads((tmp_path / "config" / "node.json").read_text())
         assert lines.count(stored["key"]) == 1
 

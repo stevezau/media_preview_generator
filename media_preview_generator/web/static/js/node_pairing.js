@@ -247,22 +247,22 @@
                 ]);
                 return;
             }
+            const until = clockTime(code.expires_at);
             if (state && state.state === 'refused') {
-                say('bad', 'bi-exclamation-triangle-fill', state.message, ['The node says the same. The code still works.']);
+                say('bad', 'bi-exclamation-triangle-fill', state.message, [`The code still works once, until ${until}.`]);
                 return;
             }
-            const until = clockTime(code.expires_at);
             if (Date.now() - panel.askedAt >= QUIET_AFTER_MS) {
                 let where = 'docker logs media-preview-node';
                 // This app doesn't know what a container it didn't write the command for is called.
                 if (v.kind === 'docker') where = 'docker logs, with its container name';
                 if (v.kind === 'mac') where = 'the Terminal window';
-                say('', 'spin', `Nothing yet. Look at the node's output: ${where}`, [`The app keeps waiting. The code works until ${until}.`]);
+                say('', 'spin', `Nothing yet. Look at the node's output: ${where}`, [`The app keeps waiting. The code works once, until ${until}.`]);
                 return;
             }
             let detail = `The code works once, until ${until}.`;
-            if (mode === 'move') detail = `The code is only for ${node.name} and works until ${until}.`;
-            if (panel.ranOut) detail = `The last code ran out, so the command has a new one. It works until ${until}.`;
+            if (mode === 'move') detail = `The code is only for ${node.name} and works once, until ${until}.`;
+            if (panel.ranOut) detail = `The last code ran out, so the command has a new one. It works once, until ${until}.`;
             say('', 'spin', `Waiting for ${node ? node.name : 'the node'}…`, [detail]);
         }
 

@@ -345,16 +345,22 @@ class TestALostConnection:
         running, frames = link.run_task(node_id)
         assert link.step.started.wait(WAIT_S)
 
+        def wait_to_notice(noticed) -> None:
+            wait_for(
+                noticed,
+                timeout=WAIT_S,
+                what=lambda: (
+                    f"the node to notice: {link.relay.lost_to_node} bytes to it and {link.relay.lost_to_app} from it "
+                    f"lost, {node.runner.status()}"
+                ),
+            )
+
+        # What the app sends is lost first: with both ways dead at once no answer may be on its way to be lost.
+        link.relay.swallow(to_app=False)
+        wait_to_notice(lambda: link.relay.lost_to_node)
         link.relay.swallow()
-        # Both ways: a message from the app and a request of the node's are lost, and neither side is told.
-        wait_for(
-            lambda: link.relay.lost_to_node and link.relay.lost_to_app and "Can't reach" in node.problem(),
-            timeout=WAIT_S,
-            what=lambda: (
-                f"the node to notice: {link.relay.lost_to_node} bytes to it and {link.relay.lost_to_app} from it lost, "
-                f"{node.runner.status()}"
-            ),
-        )
+        # Now a request of the node's is lost too, and neither side is told.
+        wait_to_notice(lambda: link.relay.lost_to_app and "Can't reach" in node.problem())
         link.step.release.set()
         link.relay.restore()
 

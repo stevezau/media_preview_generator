@@ -8,7 +8,6 @@ import pytest
 
 from media_preview_generator.nodes.link import wire
 from media_preview_generator.nodes.link.hub import Dropped, NoAnswer, NodeLinks, NotCalling
-from tests.helpers.waiting import wait_for
 from tests.nodes.link_hub_fakes import APP_URL, NODE, PROCESS, Background, Waits, ask, fake_links, reply
 
 
@@ -95,22 +94,27 @@ class TestHandingOut:
         assert ask(links) == []
 
     @pytest.mark.parametrize("confirmed", [True, False])
-    def test_one_handed_out_and_never_answered_may_have_run_and_is_forgotten(self, monkeypatch, confirmed):
-        monkeypatch.setattr(wire, "HOLD_S", 0.0)
-        monkeypatch.setattr(wire, "GONE_S", 1.0)
-        links = NodeLinks()
-        ask(links)
-        calling = Background(lambda: _send(links, read=0.05))
-        message = wait_for(lambda: ask(links))[0]
+    def test_one_handed_out_and_never_answered_may_have_run_and_is_forgotten(self, confirmed):
+        links, clock = fake_links()
+        clock.real = waits = Waits()
+        asking = Background(lambda: ask(links))
+        waits.of(asking)
+        calling = Background(lambda: _send(links))
+        waits.of(calling)
+        [message] = asking.result()
+        waits.of(calling)  # for the node to say it got it
+        clock.real = None  # from here every wait passes at once
         if confirmed:
             ask(links, [message["id"]])
+        else:
+            clock.now += wire.GONE_S + 1
+            assert ask(links) == [message]  # handed out again, which wakes the call past its time
 
         with pytest.raises(NoAnswer):
             calling.result()
 
         assert _refusal(lambda: reply(links, message["id"])) == wire.KIND_GONE
-        assert not links._nodes[NODE].messages
-        assert not links._nodes[NODE].queue
+        assert ask(links) == []
 
     def test_a_newer_request_wakes_the_older_one_which_answers_nothing(self):
         links, waits, older = _asking()

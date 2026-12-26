@@ -18,6 +18,11 @@ from .hub import Answer, Dropped, NoAnswer, NodeLinks, NotCalling, get_links
 SCHEME = "node:"
 
 
+def link_address(node_id: str) -> str:
+    """The address ``NodeClient`` has for a linked node."""
+    return f"{SCHEME}{node_id}"
+
+
 class _Body:
     """A response's ``raw``, with what ``NodeClient`` uses of urllib3's: ``read1`` and its errors."""
 

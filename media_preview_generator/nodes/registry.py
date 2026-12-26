@@ -35,7 +35,7 @@ from .client import (
     unreachable_advice,
 )
 from .link.hub import get_links
-from .link.session import link_session
+from .link.session import link_address, link_session
 from .protocol import PathMapping
 from .settings import KEY_PLACES, find_node, is_linked, node_mappings, server_agent
 from .temp_problem import TEMP_FULL, TEMP_MISSING, TEMP_PERMISSION, TEMP_READ_ONLY
@@ -324,7 +324,7 @@ def client_for(record: dict) -> NodeClient:
         return make_client(str(record.get("url") or ""), str(record.get("key") or ""))
     node_id = str(record.get("id") or "")
     return NodeClient(
-        NodeAddress(f"node:{node_id}", "", label=str(record.get("name") or "")),
+        NodeAddress(link_address(node_id), "", label=str(record.get("name") or "")),
         session=link_session(node_id),
         gone_after_s=LINKED_GONE_AFTER_S,
     )
@@ -1648,7 +1648,7 @@ class NodeRegistry:
         since = "this app started" if called is None else _clock_time(called)
         return _Outcome(
             STATE_OFFLINE,
-            f"{name} hasn't called this app since {since}. Check that it's on and can reach "
+            f"{name} hasn't called since {since}. Check that it's on and can reach "
             f"{links.app_url(node_id) or 'this app'}.",
             cause=OFFLINE_UNREACHABLE,
         )

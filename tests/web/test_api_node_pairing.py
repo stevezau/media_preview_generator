@@ -7,41 +7,20 @@ import pytest
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.link import pairing, wire
-from media_preview_generator.nodes.link.hub import set_links
 from media_preview_generator.nodes.settings import default_record
 from media_preview_generator.web.routes import api_node_pairing, api_nodes
-from media_preview_generator.web.settings_manager import get_settings_manager
+from media_preview_generator.web.settings_manager import get_settings_manager as _sm
 from tests.helpers.sign_in import sign_in
-from tests.nodes.executor_fakes import FakeRegistry
-from tests.nodes.link_hub_fakes import ask, fake_links
+from tests.nodes.link_hub_fakes import CALLED_AT, ask, hello_fields
 
+pytest_plugins = ["tests.helpers.node_link_fixtures"]
 SHARED_FLASK_APP = True
 APP_VERSION = "5.7.0"
-CALLED_AT = 1234.5
-
-
-def _sm():
-    return get_settings_manager()
-
-
-@pytest.fixture
-def links():
-    made, _clock = fake_links(wall_clock=lambda: CALLED_AT)
-    set_links(made)
-    yield made
-    set_links(None)
-
-
-@pytest.fixture
-def registry(monkeypatch):
-    fake = FakeRegistry({})
-    monkeypatch.setattr(pairing, "get_registry", lambda: fake)
-    monkeypatch.setattr(api_node_pairing, "get_registry", lambda: fake)
-    return fake
 
 
 @pytest.fixture
 def app(flask_app, links, registry, monkeypatch):
+    monkeypatch.setattr(api_node_pairing, "get_registry", lambda: registry)
     for module in (pairing, api_node_pairing, api_nodes):
         monkeypatch.setattr(module, "app_version", lambda: APP_VERSION)
     monkeypatch.setattr(protocol, "build_sha", lambda: "")
@@ -68,17 +47,7 @@ def node(app):
 
 
 def _hello(shown, /, **fields):
-    return {
-        "link": wire.LINK_VERSION,
-        "code": shown,
-        "node_uid": "uid-1",
-        "process": "p-1",
-        "name": "gaming-pc",
-        "version": APP_VERSION,
-        "build": "",
-        "roles": ["worker"],
-        **fields,
-    }
+    return {**hello_fields(shown, APP_VERSION), **fields}
 
 
 def _new_code():

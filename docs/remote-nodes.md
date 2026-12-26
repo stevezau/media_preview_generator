@@ -74,6 +74,9 @@ already running without the app's address. The app calls the node, so the node's
 2. Enter a name, the node's address (`http://gpu-box:9494`) and its key, then click **Connect**. A node without
    `NODE_KEY` prints its key once in its log (`docker logs media-preview-node`).
 
+If a new worker node can't reach the app but the app can reach it, start it with the command from **Add node**, changed:
+leave out `APP_URL` and `NODE_CODE`, and add `-p 9494:9494`. Then add it by its address.
+
 ## More detail
 
 The [nodes guide](guides.md#remote-nodes) covers node states, updating, moving and removing nodes, one node with

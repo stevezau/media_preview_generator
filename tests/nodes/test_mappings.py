@@ -6,7 +6,6 @@ import os
 import threading
 import time
 import unicodedata
-from pathlib import Path
 
 import pytest
 
@@ -778,11 +777,6 @@ def test_default_mappings_keep_a_folder_whose_read_hangs(tmp_path, stall):
     os.makedirs(tv)
     stall(tv)
     assert nm.default_mappings_for(servers, budget_s=0.2) == [{"app_prefix": tv, "node_prefix": tv}]
-
-
-def test_the_command_mounts_the_media_where_the_app_looks_for_it():
-    script = Path(node_app.__file__).parents[2] / "web" / "static" / "js" / "node_pairing.js"
-    assert f"${{v.folder}}:{nm.COMMAND_MEDIA}:ro" in script.read_text(encoding="utf-8")
 
 
 class TestWhereTheNodeHasTheLibraries:

@@ -134,16 +134,16 @@ class NodesApi:
         self.delete_answer: tuple[int, dict] = (200, {"ok": True})
         self.rescan_answer: tuple[int, dict] | None = None
         self.suggest_answer: dict = {"path_mappings": [], "media_setup": {"servers": 1, "libraries": 1}}
-        # Make "list", "probe" or "health" answer with this status and body instead.
+        # Make "list", "probe", "health" or "pairing" answer with this status and body instead.
         self.failures: dict[str, tuple[int, dict]] = {}
         # Check again: how many list reads after it still say the nodes are being checked; the next shows what changed.
+        self.check_reads = 0
+        self.after_check: dict[str, dict] = {}
+        self._checking = 0
         # Pairing: what the next code carries besides its own id and code, and what asking about it answers.
         self.pair_fields: dict = {"version": APP_VERSION, "released": True, "puid": 1000, "pgid": 1000}
         self.pair_state: dict = _pair_state("waiting")
         self.pair_count = 0
-        self.check_reads = 0
-        self.after_check: dict[str, dict] = {}
-        self._checking = 0
         page.route("**/api/nodes**", self._handle)
 
     def bodies(self, method: str, suffix: str) -> list:

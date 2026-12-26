@@ -14,6 +14,7 @@ from ...nodes.link import pairing, wire
 from ...nodes.registry import app_version, get_registry
 from ...nodes.settings import find_node
 from ..auth import api_token_required
+from ..release_notes import is_release
 from ..settings_manager import get_settings_manager
 from ..sign_in_limits import check_credentials
 from . import api
@@ -51,7 +52,7 @@ def create_pairing():
         "code": offer.code,
         "expires_at": offer.expires_at,
         "version": version,
-        "released": pairing.is_release(version),
+        "released": is_release(version),
         "puid": _own_id("PUID", os.getuid()),
         "pgid": _own_id("PGID", os.getgid()),
     }

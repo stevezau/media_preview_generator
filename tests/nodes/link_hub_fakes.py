@@ -17,6 +17,22 @@ PROCESS = "process-1"
 APP_URL = "http://192.168.1.10:8080"
 # Long enough that only a hang reaches it.
 WAIT_S = 5.0
+# The epoch time the shared fixtures say a node called at.
+CALLED_AT = 1_700_000_000.0
+
+
+def hello_fields(code: str, version: str, build: str = "") -> dict[str, Any]:
+    """What a node says when it pairs, as the JSON it sends."""
+    return {
+        "link": wire.LINK_VERSION,
+        "code": code,
+        "node_uid": "uid-1",
+        "process": "p-1",
+        "name": "gaming-pc",
+        "version": version,
+        "build": build,
+        "roles": ["worker"],
+    }
 
 
 class Background:

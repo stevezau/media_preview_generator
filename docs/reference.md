@@ -344,7 +344,7 @@ your sign-in sends the user name in another header (Authentik: `X-authentik-user
   must not add the secret on paths it lets through without sign-in.
 - The app refuses to start when `AUTH_PROXY_SECRET` is missing or shorter than 32 characters.
 - Webhooks, the CSRF token and the access token for scripts work as usual (see [Authentication](#authentication)).
-- Webhooks and worker nodes need a [way past the proxy's sign-in](guides.md#reverse-proxy).
+- [Reverse proxy](guides.md#reverse-proxy) lists the paths to let through without your proxy's sign-in.
 - Set `AUTH_PROXY_LOGOUT_URL`, or **Sign out** leaves you signed in at the proxy, which signs you straight back in.
 
 ### External authentication (AUTH_METHOD=external)
@@ -1102,7 +1102,8 @@ Each entry in `servers` has `name`, `machine_id`, `host`, `port`, `ssl`, `uri`, 
 
 A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `state`, `reason`, `version`, `roles`, `legacy`, `platform`, `gpus`,
 `cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
-(`{"must_fix", "recommended"}`) and `edit_tag`. It never holds the key.
+(`{"must_fix", "recommended"}`) and `edit_tag`. It never holds the key. `connects` is `node` for one that calls the app,
+`address` for one the app calls. `last_called` is when a node last called, in seconds since the epoch, or `null`.
 
 | Method | Endpoint | Description |
 |---|---|---|

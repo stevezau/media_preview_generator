@@ -18,11 +18,12 @@ def _end(sock: socket.socket) -> None:
 
 
 class _Pair:
-    def __init__(self, near: socket.socket, far: socket.socket, dead: bool) -> None:
+    def __init__(self, near: socket.socket, far: socket.socket, dead_to_node: bool, dead_to_app: bool) -> None:
         self.near = near
         self.far = far
-        # Bytes are read and lost, and neither side hears of the other's end. A dead pair stays dead.
-        self.dead = dead
+        # Bytes that way are read and lost. A pair dead either way stays so, and neither side hears of the other's end.
+        self.dead_to_node = dead_to_node
+        self.dead_to_app = dead_to_app
 
     def end(self) -> None:
         _end(self.near)
@@ -37,7 +38,8 @@ class Relay:
         self._lock = threading.Lock()
         self._pairs: list[_Pair] = []
         self._threads: list[threading.Thread] = []
-        self._swallowing = False
+        self._swallow_to_node = False
+        self._swallow_to_app = False
         self._closed = False
         # New connections are closed as soon as they are made.
         self.refusing = False
@@ -63,17 +65,21 @@ class Relay:
         with self._lock:
             self._cut_after = sent_by_node
 
-    def swallow(self) -> None:
-        """A dead network: nothing gets through, on open connections or new ones, and nothing is closed."""
+    def swallow(self, *, to_app: bool = True) -> None:
+        """A dead network: nothing gets through, on open connections or new ones, and nothing is closed.
+
+        Without ``to_app``, only what the app sends is lost.
+        """
         with self._lock:
-            self._swallowing = True
+            self._swallow_to_node, self._swallow_to_app = True, to_app
             for pair in self._pairs:
-                pair.dead = True
+                pair.dead_to_node = True
+                pair.dead_to_app = pair.dead_to_app or to_app
 
     def restore(self) -> None:
         """New connections work again; the ones that were swallowed stay dead, as after a change of network."""
         with self._lock:
-            self._swallowing = False
+            self._swallow_to_node = self._swallow_to_app = False
 
     def close(self) -> None:
         with self._lock:
@@ -111,7 +117,7 @@ class Relay:
                     near.close()
                     far.close()
                     return
-                pair = _Pair(near, far, self._swallowing)
+                pair = _Pair(near, far, self._swallow_to_node, self._swallow_to_app)
                 self._pairs.append(pair)
             self._start(self._pump, pair, near, far, True)
             self._start(self._pump, pair, far, near, False)
@@ -125,11 +131,11 @@ class Relay:
             if not data:
                 break
             with self._lock:
-                if pair.dead:
-                    if from_node:
-                        self.lost_to_app += len(data)
-                    else:
-                        self.lost_to_node += len(data)
+                if from_node and pair.dead_to_app:
+                    self.lost_to_app += len(data)
+                    continue
+                if not from_node and pair.dead_to_node:
+                    self.lost_to_node += len(data)
                     continue
                 trip = False
                 if from_node and self._cut_after is not None:
@@ -145,5 +151,5 @@ class Relay:
                 sink.sendall(data)
             except OSError:
                 break
-        if not pair.dead:
+        if not (pair.dead_to_node or pair.dead_to_app):
             pair.end()

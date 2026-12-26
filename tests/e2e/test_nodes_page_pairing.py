@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from media_preview_generator.nodes.mappings import COMMAND_MEDIA
 from tests.e2e._navbar import WIDE_FONT
 from tests.e2e._nodes_page import (
     APP_VERSION,
@@ -125,7 +126,7 @@ def _expected_docker(gpu: list[str], *, name: str = "", folder: str = "/mnt/medi
         "-e",
         "PGID=1000",
         "-v",
-        f"{folder}:/media:ro",
+        f"{folder}:{COMMAND_MEDIA}:ro",
         "-v",
         "media-preview-node:/config",
         f"{IMAGE}:{APP_VERSION}",
@@ -187,7 +188,7 @@ class TestCommand:
         panel.get_by_label("Name").fill("nas")
         panel.get_by_label("Media folder").fill("/srv/films")
 
-        expect(panel.locator(".np-cmd-text")).to_contain_text("/srv/films:/media:ro")
+        expect(panel.locator(".np-cmd-text")).to_contain_text(f"/srv/films:{COMMAND_MEDIA}:ro")
         assert _docker_words(_command(panel), tmp_path) == _expected_docker(
             GPU_ARGS["nvidia"], name="nas", folder="/srv/films", app="https://previews.example.com/app"
         )
@@ -394,7 +395,7 @@ class TestWaiting:
         api.pair_state = _pair_state("refused", kind="version", message=message)
 
         expect(state).to_contain_text(message, timeout=6000)
-        expect(state).to_contain_text("The node says the same. The code still works.")
+        expect(state).to_contain_text(re.compile(r"The code still works once, until \d{1,2}:\d\d"))
         expect(authed_page.locator("#addNodeNext")).to_be_disabled()
         api.pair_state = _pair_state("connected", node_id="n-pc", name="gaming-pc")
         expect(state).to_contain_text("gaming-pc connected", timeout=6000)
@@ -552,9 +553,7 @@ class TestWaiting:
 @pytest.mark.e2e
 class TestLinkedNode:
     def test_its_card_says_connected_and_shows_no_address(self, authed_page: Page, app_url: str) -> None:
-        offline_reason = (
-            "old hasn't called this app since 21:04. Check that it's on and can reach http://192.168.1.10:8080."
-        )
+        offline_reason = "old hasn't called since 21:04. Check that it's on and can reach http://192.168.1.10:8080."
         _open_nodes(
             authed_page,
             app_url,

@@ -238,7 +238,7 @@ def create_node_app(
 
     log_buffer = nodelog.install()
     if not linked and os.environ.get("APP_URL", "").strip():
-        logger.error(PLEX_DB_NODE)
+        logger.error("{} APP_URL is ignored.", PLEX_DB_NODE)
     if worker and ops is None:
         from .ops import OPS, load_op_code
 

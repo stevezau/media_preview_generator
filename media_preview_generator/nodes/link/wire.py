@@ -88,8 +88,8 @@ APP_URL_MAX_LEN = 500
 PROCESS_MAX_LEN = 64
 
 # Said by the app to a node that pairs, and by the node itself.
-CODE_GONE = "This code no longer works. Open Add node in the app and copy a new command."
-PLEX_DB_NODE = "This node also opens Plex's database, so add it by its address."
+CODE_GONE = "This code isn't valid. Open Add node in the app and copy a new command."
+PLEX_DB_NODE = "This node opens Plex's database, so add it by its address."
 
 
 class Refused(Exception):
