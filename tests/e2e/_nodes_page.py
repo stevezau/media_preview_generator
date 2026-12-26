@@ -22,6 +22,10 @@ CHANGED_ELSEWHERE = "This node was changed in another tab. Reload the page, then
 NODE_REMOVED = "This node was removed in another tab."
 
 
+# The codes the fake hands out, one per POST /api/nodes/pairing.
+PAIR_CODES = ["K7QF-29XM", "M3TD-84HW", "P9BN-52KC", "R4VS-67JD"]
+
+
 KEY_REFUSED = {
     "id": "node_key",
     "label": "The node refused this app's key",
@@ -133,6 +137,10 @@ class NodesApi:
         # Make "list", "probe" or "health" answer with this status and body instead.
         self.failures: dict[str, tuple[int, dict]] = {}
         # Check again: how many list reads after it still say the nodes are being checked; the next shows what changed.
+        # Pairing: what the next code carries besides its own id and code, and what asking about it answers.
+        self.pair_fields: dict = {"version": APP_VERSION, "released": True, "puid": 1000, "pgid": 1000}
+        self.pair_state: dict = _pair_state("waiting")
+        self.pair_count = 0
         self.check_reads = 0
         self.after_check: dict[str, dict] = {}
         self._checking = 0
@@ -173,6 +181,13 @@ class NodesApi:
         if parts == ["nodes", "check"]:
             self._checking = self.check_reads + 1
             return _fulfill_json(route, self._list(checking=True), 202)
+        if parts == ["nodes", "pairing"]:
+            code = PAIR_CODES[self.pair_count % len(PAIR_CODES)]
+            self.pair_count += 1
+            answer = {"id": f"pair-{self.pair_count}", "code": code, "expires_at": time.time() + 1800}
+            return _fulfill_json(route, {**answer, **self.pair_fields}, 201)
+        if parts[:2] == ["nodes", "pairing"]:
+            return _fulfill_json(route, self.pair_state)
         if parts == ["nodes", "probe"]:
             return _fulfill_json(route, self.probe_answer)
         if parts == ["nodes"] and request.method == "POST":
@@ -218,6 +233,12 @@ class NodesApi:
         if action == "log":
             return _fulfill_json(route, self.log_answer)
         return _fulfill_json(route, {"error": "unexpected"}, 404)
+
+
+def _pair_state(state: str, **fields) -> dict:
+    """``GET /api/nodes/pairing/<id>`` as the app answers it."""
+    empty = {"kind": "", "message": "", "node_id": "", "name": "", "gpu": "", "was_here": False}
+    return {"state": state, **empty, **fields}
 
 
 def _log(time_of_day: str, message: str, level: str = "INFO") -> dict:

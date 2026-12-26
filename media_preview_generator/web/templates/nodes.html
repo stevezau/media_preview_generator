@@ -61,7 +61,8 @@
                 <button type="button" class="btn-close flex-shrink-0" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body nd-add-body">
-                <section class="sm-sec" id="addNodeStep1">
+                <section class="sm-sec" id="addNodePair"></section>
+                <section class="sm-sec d-none" id="addNodeStep1">
                     <div class="nd-row3">
                         <div class="sm-fld">
                             <label class="sm-lab" for="addNodeName">Name
@@ -92,7 +93,10 @@
                 </section>
             </div>
             <div class="modal-footer sm-footer">
-                <span class="sm-foot-msg" id="addNodeFootMsg"></span>
+                <span class="sm-foot-msg">
+                    <button type="button" class="btn btn-link nd-by-address" id="addNodeByAddress">Connect by address instead</button>
+                    <span id="addNodeFootMsg"></span>
+                </span>
                 <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal" id="addNodeCancel">Cancel</button>
                 <button type="button" class="btn btn-outline-secondary" id="addNodeConnect">
                     <i class="bi bi-plug me-1"></i>Connect
@@ -206,7 +210,7 @@
                                     </label>
                                     <input type="text" class="form-control" id="nodeSetName" autocomplete="off">
                                 </div>
-                                <div class="sm-fld">
+                                <div class="sm-fld" id="nodeSetUrlFld">
                                     <label class="sm-lab" for="nodeSetUrl">Address
                                         <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How this app reaches the node, with its port."><i class="bi bi-info-circle"></i></button>
                                     </label>
@@ -214,7 +218,7 @@
                                 </div>
                             </div>
                             <div class="sm-row2">
-                                <div class="sm-fld">
+                                <div class="sm-fld" id="nodeSetKeyFld">
                                     <label class="sm-lab" for="nodeSetKey">Key
                                         <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Stored and never shown. Leave the dots to keep it; type a new one to replace it."><i class="bi bi-info-circle"></i></button>
                                     </label>
@@ -234,6 +238,13 @@
                                 <button type="button" class="btn btn-primary btn-sm" id="nodeSettingsSave">Save</button>
                                 <span class="sm-tres" id="nodeSettingsResult" role="status"></span>
                             </div>
+                        </section>
+                        <section class="sm-sec d-none" id="nodeConnSec">
+                            <div class="sm-sec-h">Connection</div>
+                            <div id="nodeConnState"></div>
+                            <div><button type="button" class="btn btn-sm btn-outline-secondary" id="nodeLinkBtn"></button></div>
+                            <div class="sm-hint" id="nodeLinkHint"></div>
+                            <div id="nodeLinkPanel"></div>
                         </section>
                         <section class="sm-sec">
                             <div class="sm-sec-h">Remove</div>
@@ -270,5 +281,6 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='js/node_pairing.js') }}"></script>
 <script src="{{ url_for('static', filename='js/nodes.js') }}"></script>
 {% endblock %}

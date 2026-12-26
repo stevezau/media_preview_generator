@@ -26,23 +26,23 @@ from tests.e2e._nodes_page import (
 )
 
 from ._helpers import (
-    open_add_node,
+    open_add_node_by_address,
 )
 from ._mocks import _fulfill_json, save_evidence
 
 
 @pytest.mark.e2e
 class TestAddNode:
-    def test_the_dialog_opens_with_the_cursor_in_the_address(self, authed_page: Page, app_url: str) -> None:
+    def test_connect_by_address_puts_the_cursor_in_the_address(self, authed_page: Page, app_url: str) -> None:
         """The name is optional (the node's own is used), so typing starts at the address."""
         _open_nodes(authed_page, app_url, _four_nodes()[:1])
-        open_add_node(authed_page)
+        open_add_node_by_address(authed_page)
         expect(authed_page.locator("#addNodeUrl")).to_be_focused()
 
     def test_closing_the_dialog_gives_focus_back_to_add_node(self, authed_page: Page, app_url: str) -> None:
         """Opened from code, it gave focus back to the page itself: Tab started again from the top."""
         _open_nodes(authed_page, app_url, _four_nodes()[:1])
-        open_add_node(authed_page)
+        open_add_node_by_address(authed_page)
         authed_page.keyboard.press("Escape")
         expect(authed_page.locator("#addNodeModal")).to_be_hidden(timeout=5000)
         expect(authed_page.locator("#nodesAddBtn")).to_be_focused()
@@ -54,7 +54,7 @@ class TestAddNode:
         """Step 1's focused field or Next button hid under the focus, which fell to the page: Esc did nothing."""
         page = authed_page
         _open_nodes(page, app_url, [])
-        modal = open_add_node(page)
+        modal = open_add_node_by_address(page)
         page.locator("#addNodeUrl").fill("http://nas.lan:9494")
         page.locator("#addNodeKey").fill("secret-key")
         page.locator("#addNodeConnect").click()
@@ -71,7 +71,7 @@ class TestAddNode:
     def test_connect_save_test_access_use_suggestion_and_save(self, authed_page: Page, app_url: str) -> None:
         page = authed_page
         api = _open_nodes(page, app_url, _four_nodes()[:1])
-        modal = open_add_node(page)
+        modal = open_add_node_by_address(page)
         expect(page.locator("#addNodeStepLabel")).to_have_text("Step 1 of 2")
         page.locator("#addNodeName").fill("nas")
         page.locator("#addNodeUrl").fill("http://nas.lan:9494")
@@ -187,7 +187,7 @@ class TestAddNode:
     ) -> None:
         page = authed_page
         api = _open_nodes(page, app_url, [])
-        open_add_node(page)
+        open_add_node_by_address(page)
         self._to_step_2(page)
         node = api.nodes[-1]
         node["edit_tag"] = "changed-elsewhere"
@@ -206,7 +206,7 @@ class TestAddNode:
         page = authed_page
         _open_nodes(page, app_url, [])
         held = Held(page, "POST", "/nodes/probe")
-        open_add_node(page)
+        open_add_node_by_address(page)
         page.locator("#addNodeUrl").fill("http://nas.lan:9494")
         page.locator("#addNodeKey").fill("k")
         page.locator("#addNodeConnect").click()
@@ -224,7 +224,7 @@ class TestAddNode:
     def test_finish_later_keeps_the_rows_shown_in_step_2(self, authed_page: Page, app_url: str) -> None:
         page = authed_page
         api = _open_nodes(page, app_url, [])
-        open_add_node(page)
+        open_add_node_by_address(page)
         self._to_step_2(page)
         expect(page.locator("#addNodeMappings .nd-app").first).to_have_value("/data/TV Shows")
 
@@ -244,7 +244,7 @@ class TestAddNode:
         word; Save refuses the same row with "Fill in both paths, or remove the row."."""
         page = authed_page
         api = _open_nodes(page, app_url, [])
-        open_add_node(page)
+        open_add_node_by_address(page)
         self._to_step_2(page)
         editor = page.locator("#addNodeMappings")
         editor.locator(".nd-add-row").click()
@@ -279,7 +279,7 @@ class TestAddNode:
         api = _open_nodes(page, app_url, [])
         api.probe_answer["info"]["suggested_path_mappings"] = []
         api.probe_answer["info"]["media_setup"] = {"servers": 1, "libraries": 0}
-        open_add_node(page)
+        open_add_node_by_address(page)
         self._to_step_2(page)
 
         note = page.locator("#addNodeMappings .nd-map-note")
@@ -289,7 +289,7 @@ class TestAddNode:
 
     def test_plex_database_node_skips_the_media_step(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        modal = open_add_node(authed_page)
+        modal = open_add_node_by_address(authed_page)
         api.probe_answer = {
             "ok": True,
             "info": {
@@ -318,7 +318,7 @@ class TestAddNode:
     def test_a_container_id_for_a_name_gives_way_to_the_address(self, authed_page: Page, app_url: str) -> None:
         # A container started without NODE_NAME reports Docker's hostname: the container id.
         api = _open_nodes(authed_page, app_url, [])
-        open_add_node(authed_page)
+        open_add_node_by_address(authed_page)
         info = _probe_info()
         info["node"]["name"] = "3f2a9c1b7d4e"
         api.probe_answer = {"ok": True, "info": info}
@@ -329,7 +329,7 @@ class TestAddNode:
 
     def test_version_mismatch_warns_update_needed(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        open_add_node(authed_page)
+        open_add_node_by_address(authed_page)
         api.probe_answer = {"ok": True, "info": _probe_info(version="5.1.0", version_match=False)}
         authed_page.locator("#addNodeUrl").fill("http://nas:9494")
         authed_page.locator("#addNodeKey").fill("k")
@@ -352,7 +352,7 @@ class TestAddNode:
     )
     def test_probe_errors_are_plain_words(self, authed_page: Page, app_url: str, kind: str, text: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        open_add_node(authed_page)
+        open_add_node_by_address(authed_page)
         error = {"kind": kind, "message": "raw detail"}
         if kind == "unreachable":
             error["advice"] = unreachable_advice("", "http://nas:9494")
@@ -404,7 +404,7 @@ class TestAddNode:
         self, authed_page: Page, app_url: str, url: str, kind: str, reason: str, text: str
     ) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        open_add_node(authed_page)
+        open_add_node_by_address(authed_page)
         error = {"kind": kind, "message": "raw detail", "reason": reason}
         if kind == "unreachable":
             # The app sends what to check with the error; the page shows it as sent.
@@ -418,7 +418,7 @@ class TestAddNode:
 
     def test_a_node_on_another_protocol_names_both_versions(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        open_add_node(authed_page)
+        open_add_node_by_address(authed_page)
         message = f"This node runs version 9.10.0 and this app runs {APP_VERSION}, and they don't speak the same node"
         api.probe_answer = {"ok": False, "error": {"kind": "protocol", "message": message, "node_version": "9.10.0"}}
         authed_page.locator("#addNodeUrl").fill("http://nas:9494")
@@ -428,7 +428,7 @@ class TestAddNode:
 
     def test_missing_fields_are_flagged_inline(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        open_add_node(authed_page)
+        open_add_node_by_address(authed_page)
         authed_page.locator("#addNodeConnect").click()
         expect(authed_page.locator("#addNodeUrl")).to_have_class("form-control font-monospace is-invalid")
         expect(authed_page.locator("#addNodeError")).to_contain_text("Enter the node's address")
@@ -436,7 +436,7 @@ class TestAddNode:
 
     def test_already_added_node_is_named(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        open_add_node(authed_page)
+        open_add_node_by_address(authed_page)
         api.create_answer = (409, {"error": "already added", "node_id": "n-tower", "name": "tower"})
         authed_page.locator("#addNodeUrl").fill("http://nas:9494")
         authed_page.locator("#addNodeKey").fill("k")
@@ -447,7 +447,7 @@ class TestAddNode:
 
     def test_probe_of_a_node_already_added_says_so_before_saving(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        open_add_node(authed_page)
+        open_add_node_by_address(authed_page)
         api.probe_answer = {"ok": True, "info": {**_probe_info(), "already_added": {"id": "n-1", "name": "tower"}}}
         authed_page.locator("#addNodeUrl").fill("http://nas:9494")
         authed_page.locator("#addNodeKey").fill("k")
@@ -518,7 +518,7 @@ class TestNodesFailuresAndShortcuts:
 
     def test_a_refused_save_of_the_mappings_in_step_2_says_why(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
-        open_add_node(authed_page)
+        open_add_node_by_address(authed_page)
         TestAddNode._to_step_2(authed_page)
         api.nodes[-1]["edit_tag"] = "changed-elsewhere"
 
