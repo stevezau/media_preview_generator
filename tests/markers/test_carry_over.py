@@ -22,7 +22,7 @@ from media_preview_generator.markers.models import Candidate, FileIdentity, Mark
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.pipeline import DetectorAnswer
 from media_preview_generator.markers.sources.online import LookupResult
-from media_preview_generator.markers.store import PreviousDecision
+from media_preview_generator.markers.store_rows import PreviousDecision
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import SettableClock, ready_publisher
 from tests.markers.pipeline_helpers import _clients, _ctx, _registry, _run, detector_answer, store_file

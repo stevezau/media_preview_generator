@@ -275,7 +275,7 @@ def test_source_usage(client, limiters, loguru_caplog, stored_key, has_key):
 def test_source_usage_has_sharing_counts(client, monkeypatch):
     from datetime import UTC, datetime
 
-    from media_preview_generator.markers import store as store_mod
+    from media_preview_generator.markers import store_rows
     from media_preview_generator.markers.models import FileIdentity, MarkerType, MediaIds
     from media_preview_generator.markers.sources import ratelimit
     from media_preview_generator.markers.store import get_marker_store
@@ -299,8 +299,8 @@ def test_source_usage_has_sharing_counts(client, monkeypatch):
             locked=False,
             ready_at="2026-01-01T00:00:00+00:00",
         )
-    store.record_share_result(rec.id, MarkerType.INTRO, store_mod.SHARE_SENT)
-    store.record_share_result(rec.id, MarkerType.CREDITS, store_mod.SHARE_ALREADY_THERE)
+    store.record_share_result(rec.id, MarkerType.INTRO, store_rows.SHARE_SENT)
+    store.record_share_result(rec.id, MarkerType.CREDITS, store_rows.SHARE_ALREADY_THERE)
 
     body = client.get("/api/markers/sources/usage", headers=_api_headers()).get_json()
 
@@ -390,11 +390,12 @@ def test_item_by_path(client, servers, media_root, item_calls):
 @pytest.mark.parametrize("route", ["item", "season"])
 def test_an_unusable_markers_db_answers_503_with_what_to_do(client, servers, media_root, monkeypatch, route):
     from media_preview_generator.markers import store as store_mod
+    from media_preview_generator.markers import store_schema
 
     refusal = "markers.db was made by a newer version. Put the backup back."
 
     def refuse():
-        raise store_mod.MarkerStoreUnavailable(refusal)
+        raise store_schema.MarkerStoreUnavailable(refusal)
 
     monkeypatch.setattr(store_mod, "get_marker_store", refuse)
     episode = str(media_root / "tv" / "Show" / "S01E01.mkv")

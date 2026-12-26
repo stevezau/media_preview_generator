@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.markers.store import RESTORE_PENDING_SUFFIX, SCHEMA_VERSION, MarkerStore
+from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.markers.store_schema import RESTORE_PENDING_SUFFIX, SCHEMA_VERSION
 from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION
 from media_preview_generator.web import config_backup
 from tests.conftest import page_token

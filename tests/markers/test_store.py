@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from media_preview_generator.markers import store as store_mod
+from media_preview_generator.markers import models, store_decisions, store_schema
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.importers import imported_detail
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
@@ -31,7 +31,7 @@ def _locked_decision(mtype=T.INTRO, start=1000, end=30_000):
         DecisionStatus.DECIDED,
         (Marker(mtype, start, end, ("user",), locked=True),),
         None,
-        store_mod.LOCKED_BY_USER,
+        store_decisions.LOCKED_BY_USER,
     )
 
 
@@ -162,7 +162,7 @@ def test_a_stale_server_marker_keeps_its_flag_and_says_why(store):
 
     assert sorted(store.get_evidence(rec.id), key=lambda c: c.start_ms) == [stale, fresh]
     details = {r.type: r.detail for r in store.evidence_rows(rec.id)}
-    assert details == {T.INTRO: store_mod.STALE_SERVER_MARKERS_DETAIL, T.CREDITS: ""}
+    assert details == {T.INTRO: models.STALE_SERVER_MARKERS_DETAIL, T.CREDITS: ""}
 
 
 def test_never_looked_up_source_has_no_fetched_at(store):
@@ -320,7 +320,7 @@ class TestUserMarkers:
         for mtype in (T.INTRO, T.CREDITS):
             row = store.get_decisions(rec.id)[mtype]
             assert row.status is DecisionStatus.DECIDED
-            assert row.reason == store_mod.LOCKED_BY_USER
+            assert row.reason == store_decisions.LOCKED_BY_USER
             assert (row.proposed_start_ms, row.proposed_end_ms, row.decided_by) == (None, None, ())
             assert row.settings_fingerprint == "fp-now"
         assert set(store.locked_at(rec.id)) == {T.INTRO, T.CREDITS}
@@ -331,7 +331,7 @@ class TestUserMarkers:
 
         locked = Marker(T.INTRO, 1_000, 30_000, ("user",), locked=True)
         ctx = DecisionContext(1_320_000, False, frozenset({T.INTRO}), ("chapters",), None)
-        assert decide([], ctx, {T.INTRO: (locked,)})[T.INTRO].reason == store_mod.LOCKED_BY_USER
+        assert decide([], ctx, {T.INTRO: (locked,)})[T.INTRO].reason == store_decisions.LOCKED_BY_USER
 
     def test_a_save_whose_decision_write_fails_leaves_no_marker_either(self, store):
         """The save is all or nothing -- a half-saved edit (locked, but still undecided) is worse than
@@ -350,7 +350,7 @@ class TestUserMarkers:
         assert store.get_markers(rec.id) == {} and store.get_locked(rec.id) == {}
         row = store.get_decisions(rec.id)[T.INTRO]
         assert row.status is DecisionStatus.NO_EVIDENCE
-        assert row.reason == store_mod.UNLOCKED_PENDING
+        assert row.reason == store_decisions.UNLOCKED_PENDING
         # An empty fingerprint can never equal a real one, so the next run always re-decides and re-publishes.
         assert row.settings_fingerprint == ""
 
@@ -365,7 +365,7 @@ class TestUserMarkers:
             store, rec.id, store.get_decisions(rec.id), {T.INTRO: _locked_decision()}, "fp"
         )  # a run changes nothing
         store.unlock_markers(rec.id, [T.INTRO])
-        same = {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, store_mod.UNLOCKED_PENDING)}
+        same = {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, store_decisions.UNLOCKED_PENDING)}
         assert _decisions_changed(store, rec.id, store.get_decisions(rec.id), same, "fp")
 
     def test_unlock_leaves_an_unlocked_marker_and_its_decision_alone(self, store):
@@ -975,10 +975,10 @@ def test_server_kind_is_kept_while_the_file_is_unchanged_and_cleared_when_it_cha
 def test_server_kind_table_is_created_on_an_existing_database(tmp_path):
     path = str(tmp_path / "markers.db")
     raw = sqlite3.connect(path)
-    for stmt in store_mod._SCHEMA:
+    for stmt in store_schema.SCHEMA:
         if "server_kinds" not in stmt:
             raw.execute(stmt)
-    raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(store_mod.SCHEMA_VERSION),))
+    raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(store_schema.SCHEMA_VERSION),))
     raw.commit()
     raw.close()
     s = MarkerStore(path)
@@ -1582,7 +1582,7 @@ class TestForgetFile:
             else:
                 self._insert(store, table, columns, file_a=x.id, file_b=y.id)
                 self._insert(store, table, columns, file_a=y.id, file_b=z.id)
-        for table in store_mod._IDENTITY_FAILURE_TABLES:
+        for table in store_schema.IDENTITY_FAILURE_TABLES:
             columns = [c for c in store._conn.execute(f"PRAGMA table_info({table})")]
             for rec in (x, y):
                 self._insert(store, table, columns, canonical_path=rec.canonical_path)
@@ -1611,7 +1611,7 @@ class TestForgetFile:
             # Another file's rows stay (a pair row that doesn't name x included).
             theirs = "file_id=?" if "file_id" in names else "file_a=?"
             assert self._count(store, table, theirs, (y.id,)) == 1, table
-        for table in store_mod._IDENTITY_FAILURE_TABLES:
+        for table in store_schema.IDENTITY_FAILURE_TABLES:
             assert self._count(store, table, "canonical_path=?", (x.canonical_path,)) == 0, table
             assert self._count(store, table, "canonical_path=?", (y.canonical_path,)) == 1, table
 

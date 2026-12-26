@@ -140,9 +140,10 @@ def test_status_bad_body_is_400(authed_client, servers, body):
 
 def test_status_with_an_unusable_markers_db_answers_503_with_what_to_do(authed_client, servers, film, monkeypatch):
     from media_preview_generator.markers import store as store_mod
+    from media_preview_generator.markers import store_schema
 
     def refuse():
-        raise store_mod.MarkerStoreUnavailable("markers.db is damaged. Put a backup back.")
+        raise store_schema.MarkerStoreUnavailable("markers.db is damaged. Put a backup back.")
 
     monkeypatch.setattr(store_mod, "get_marker_store", refuse)
 

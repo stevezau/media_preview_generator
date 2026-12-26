@@ -5,9 +5,8 @@ import pytest
 import requests
 from loguru import logger
 
-from media_preview_generator.markers import pipeline, share
+from media_preview_generator.markers import pipeline, share, store_rows
 from media_preview_generator.markers import settings as ms
-from media_preview_generator.markers import store as store_mod
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.external_ids import ORDER_UNKNOWN, ServerIdentity, server_identity
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
@@ -167,7 +166,7 @@ class TestOverlap:
     def _rows(self, store, rec, sent):
         for mtype, start, end in sent:
             _queue(store, rec, _marker(mtype, start, end), end_ms=end)
-            store.record_share_result(rec.id, mtype, store_mod.SHARE_SENT)
+            store.record_share_result(rec.id, mtype, store_rows.SHARE_SENT)
         return store.share_rows(rec.id)
 
     def test_a_preview_inside_the_credits_is_skipped(self):
@@ -461,11 +460,11 @@ class TestQueueFile:
     def test_a_sent_row_is_never_dropped_for_a_missing_ref(self, store):
         rec = _file(store)
         _queue(store, rec)
-        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT)
+        store.record_share_result(rec.id, T.INTRO, store_rows.SHARE_SENT)
         share.queue_file(
             store, rec, {T.INTRO: (_marker(start=5000),)}, mode="sure", ref=lambda: None, log_title="t", now=NOW
         )
-        assert store.share_rows(rec.id)[T.INTRO].status == store_mod.SHARE_SENT
+        assert store.share_rows(rec.id)[T.INTRO].status == store_rows.SHARE_SENT
 
     def test_an_overlapping_span_is_not_queued(self, store):
         rec = _file(store)
@@ -508,7 +507,7 @@ class TestQueueFile:
     def test_a_sent_row_is_left_alone_by_a_known_ref(self, store):
         rec = _file(store)
         _queue(store, rec)
-        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT)
+        store.record_share_result(rec.id, T.INTRO, store_rows.SHARE_SENT)
         share.queue_file(
             store,
             rec,
@@ -519,7 +518,7 @@ class TestQueueFile:
             log_title="t",
             now=NOW,
         )
-        assert store.share_rows(rec.id)[T.INTRO].status == store_mod.SHARE_SENT
+        assert store.share_rows(rec.id)[T.INTRO].status == store_rows.SHARE_SENT
 
     def test_no_ref_means_no_row(self, store):
         rec = _file(store)
@@ -678,7 +677,7 @@ class TestSendReady:
         }
         assert kw["headers"]["Authorization"] == f"Bearer {KEY}"
         assert net.posts("/map") == []
-        assert _status(store, rec, T.CREDITS) == store_mod.SHARE_SENT
+        assert _status(store, rec, T.CREDITS) == store_rows.SHARE_SENT
 
     @pytest.mark.parametrize("duration", [299_999, 21_600_001])
     def test_duration_is_omitted_out_of_range(self, store, net, duration):
@@ -719,7 +718,7 @@ class TestSendReady:
             "video_duration_ms": DURATION,
         }
         assert net.requests[0][2]["params"].get("mapping") == (mapping if key == "tvdb_id" else None)
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
         assert ("INFO", "Show S02E03 · sent intro 0:01 → 1:00 to TheIntroDB") in log
         assert ("INFO", "Shared with TheIntroDB: 1 sent, 0 already there, 0 skipped") in log
 
@@ -745,7 +744,7 @@ class TestSendReady:
         _send(store)
         assert net.posts("/submit") == []
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_EPISODE_MISMATCH, "different_episode")
+        assert (row.status, row.detail) == (store_rows.SHARE_EPISODE_MISMATCH, "different_episode")
         assert (
             "WARNING",
             "Show S02E03 · intro not sent, TheIntroDB matches these numbers to a different episode",
@@ -756,13 +755,13 @@ class TestSendReady:
         rec = _ready_episode(store)
         _send(store)
         assert net.posts("/submit") == []
-        assert _status(store, rec) == store_mod.SHARE_EPISODE_MISMATCH
+        assert _status(store, rec) == store_rows.SHARE_EPISODE_MISMATCH
 
     def test_a_tmdb_addressed_map_does_not_compare_the_series(self, store, net):
         net.map = [_resp(200, {**MAPPED, "tvdb_id": 1})]
         rec = _ready_episode(store, ids=MediaIds("episode", tmdb="60625", season=2, episode=3))
         _send(store)
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
 
     def test_a_legacy_episode_row_is_dropped_unsent(self, store, net):
         rec = _ready_episode(store, episode_tvdb=None)
@@ -796,7 +795,7 @@ class TestSendReady:
         net.lookup = [_resp(200, body)]
         rec = _ready_episode(store, mapping="dvd")
         _send(store)
-        assert _status(store, rec) == store_mod.SHARE_ALREADY_THERE
+        assert _status(store, rec) == store_rows.SHARE_ALREADY_THERE
 
     @pytest.mark.parametrize("status", [400, 422])
     def test_a_rejected_pre_check_is_refused_for_good_and_the_next_row_goes_on(self, store, net, log, status):
@@ -804,8 +803,8 @@ class TestSendReady:
         net.lookup = [_resp(status, {"error": "Invalid  season"}), _resp(404, {})]
         _send(store)
         row = store.share_rows(first.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_REFUSED, "Invalid season")
-        assert _status(store, second) == store_mod.SHARE_SENT
+        assert (row.status, row.detail) == (store_rows.SHARE_REFUSED, "Invalid season")
+        assert _status(store, second) == store_rows.SHARE_SENT
         assert len(net.posts("/map")) == 1
 
     def test_rejected_pre_checks_do_not_count_toward_the_two_failure_stop(self, store, net):
@@ -813,8 +812,8 @@ class TestSendReady:
         third = _episode(store, 5)
         net.lookup = [_resp(400, {"error": "bad"}), _resp(422, {}), _resp(404, {})]
         _send(store)
-        assert _status(store, first) == _status(store, second) == store_mod.SHARE_REFUSED
-        assert _status(store, third) == store_mod.SHARE_SENT
+        assert _status(store, first) == _status(store, second) == store_rows.SHARE_REFUSED
+        assert _status(store, third) == store_rows.SHARE_SENT
 
     def test_four_types_of_one_file_make_one_lookup_and_one_map(self, store, net):
         rec = _file(store)
@@ -851,7 +850,7 @@ class TestSendReady:
         _send(store)
         assert net.posts("/map") == [] and net.posts("/submit") == []
         row = store.share_rows(rec.id)[mtype]
-        assert (row.status, row.detail) == (store_mod.SHARE_ALREADY_THERE, "no_segment")
+        assert (row.status, row.detail) == (store_rows.SHARE_ALREADY_THERE, "no_segment")
         line = f"Show S02E03 · {mtype.value} not sent, TheIntroDB has this {kind} marked as having none"
         assert ("INFO", line) in log
         assert store.share_counts("2026-12-11")["already_there"] == 1
@@ -863,7 +862,7 @@ class TestSendReady:
         _send(store)
         assert net.posts("/map") == [] and net.posts("/submit") == []
         assert net.requests[0][2]["params"]["details"] == "true"
-        assert _status(store, rec) == store_mod.SHARE_ALREADY_THERE
+        assert _status(store, rec) == store_rows.SHARE_ALREADY_THERE
         assert ("INFO", "Show S02E03 · intro not sent, TheIntroDB already has one") in log
 
     def test_409_is_refused_as_own_overlap_and_not_counted(self, store, net, log):
@@ -871,7 +870,7 @@ class TestSendReady:
         rec = _ready_episode(store)
         _send(store)
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_REFUSED, "own_overlap")
+        assert (row.status, row.detail) == (store_rows.SHARE_REFUSED, "own_overlap")
         assert ("WARNING", "Show S02E03 · intro not sent, it overlaps times you sent to TheIntroDB before") in log
         assert store.share_counts("2026-12-11")["already_there"] == 0
         assert store.ready_shares(now=NOW + timedelta(days=400), recheck_before=NOW, limit=10) == []
@@ -890,14 +889,14 @@ class TestSendReady:
         rec = _ready_episode(store)
         _send(store)
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_REFUSED, reason)
+        assert (row.status, row.detail) == (store_rows.SHARE_REFUSED, reason)
 
     @pytest.mark.parametrize("where", ["lookup", "map", "submit"])
     def test_401_says_the_key_was_refused(self, store, net, where):
         setattr(net, where, [_resp(401, {})])
         first, other = _two_rows(store)
         assert _send(store) == [share.KEY_REFUSED_WARNING]
-        assert _status(store, first) == _status(store, other) == store_mod.SHARE_WAITING
+        assert _status(store, first) == _status(store, other) == store_rows.SHARE_WAITING
 
     @pytest.mark.parametrize("where", ["lookup", "map", "submit"])
     def test_403_says_the_account_is_locked(self, store, net, where):
@@ -906,14 +905,14 @@ class TestSendReady:
         warnings = _send(store)
         assert warnings == [share.ACCOUNT_LOCKED_WARNING]
         assert warnings[0] == "Couldn't share with TheIntroDB: your TheIntroDB account is locked."
-        assert _status(store, first) == _status(store, other) == store_mod.SHARE_WAITING
+        assert _status(store, first) == _status(store, other) == store_rows.SHARE_WAITING
 
     @pytest.mark.parametrize("body", [{}, {"ok": False, "submissions": [{"id": "x"}]}, {"ok": True, "submissions": []}])
     def test_submit_200_without_ok_or_submissions_stays_waiting(self, store, net, body):
         net.submit = [_resp(200, body)]
         rec = _ready_episode(store)
         _send(store)
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
     def test_sent_records_submission_id_and_theintrodb_identity(self, store, net):
         net.submit = [
@@ -922,7 +921,7 @@ class TestSendReady:
         rec = _ready_episode(store, mapping="dvd")
         _send(store)
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_SENT, "sub-77")
+        assert (row.status, row.detail) == (store_rows.SHARE_SENT, "sub-77")
         assert store.sent_share_spans(tvdb="275274", season=1, episode=4) == [(T.INTRO, 1000, 60_000)]
 
     def test_episode_not_found_is_refused_without_map(self, store, net, log):
@@ -930,7 +929,7 @@ class TestSendReady:
         rec = _ready_episode(store)
         _send(store)
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_REFUSED, "episode_not_found")
+        assert (row.status, row.detail) == (store_rows.SHARE_REFUSED, "episode_not_found")
         assert net.posts("/map") == [] and net.posts("/submit") == []
         assert ("WARNING", "Show S02E03 · intro not sent, TheIntroDB can't find this episode") in log
 
@@ -939,14 +938,14 @@ class TestSendReady:
         rec = _ready_episode(store)
         _send(store)
         assert len(net.posts("/map")) == 1
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
 
     def test_media_not_found_by_tmdb_is_refused(self, store, net, log):
         net.lookup = [_resp(404, {"code": "media_not_found"})]
         rec = _ready_episode(store, ids=MediaIds("episode", tmdb="60625", season=2, episode=3))
         _send(store)
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_REFUSED, "media_not_found")
+        assert (row.status, row.detail) == (store_rows.SHARE_REFUSED, "media_not_found")
         assert net.posts("/map") == []
         assert ("WARNING", "Show S02E03 · intro not sent, TheIntroDB can't find this title") in log
 
@@ -957,7 +956,7 @@ class TestSendReady:
         assert _send(store) == []
         assert net.requests == []
         assert ("WARNING", share.daily_limit_line(None)) in log
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
     def test_an_exhausted_submit_budget_makes_no_request(self, store, net, log):
         limiter = net.limiters.setdefault("theintrodb_submit", SourceLimiter("theintrodb_submit", min_interval_s=0.0))
@@ -966,7 +965,7 @@ class TestSendReady:
         assert _send(store) == []
         assert net.requests == []
         assert ("WARNING", share.daily_limit_line(None)) in log
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
     def test_post_budget_refusal_only_at_zero_remaining(self, store, net):
         limiter = net.limiters.setdefault(
@@ -975,7 +974,7 @@ class TestSendReady:
         limiter.record(200, {"x-usagelimit-limit": "1000", "x-usagelimit-remaining": "100"})
         rec = _ready_episode(store)
         _send(store)
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
 
     @pytest.mark.parametrize(
         ("reset", "expected"),
@@ -999,14 +998,14 @@ class TestSendReady:
         assert _send(store) == []
         assert net.limiters["theintrodb_submit"].exhausted()
         assert ("WARNING", share.daily_limit_line(None)) in log
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
         net.requests.clear()
         _send(store)
         assert net.requests == []
         net.limiters.clear()
         net.submit = [_resp(200, ACCEPTED)]
         _send(store)
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
 
     def test_a_daily_429_without_headers_shows_the_limit_in_the_inspector(self, store, net):
         net.map = [_resp(429, {"code": "usage_limit_exceeded"})]
@@ -1021,14 +1020,14 @@ class TestSendReady:
         rec = _ready_episode(store)
         _send(store)
         assert not net.limiters["theintrodb_submit"].exhausted()
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
     @pytest.mark.parametrize("failure", [_resp(500, {}), _resp(503, {}), requests.ConnectionError("down")])
     def test_a_transient_failure_leaves_the_span_waiting(self, store, net, failure):
         net.submit = [failure]
         rec = _ready_episode(store)
         assert _send(store) == []
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
     def test_the_cap_limits_a_job(self, store, net):
         for number in (1, 2, 3):
@@ -1041,7 +1040,7 @@ class TestSendReady:
         _send(store, cancel_check=lambda: True)
         _send(store, pause_check=lambda: True)
         assert net.requests == []
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
     @pytest.mark.parametrize("change", ["changed", "unlocked", "mode_mine"])
     def test_a_row_is_dropped_when_its_marker_no_longer_qualifies(self, store, net, change):
@@ -1088,9 +1087,9 @@ class TestSendReady:
     def test_a_180_day_old_already_there_is_asked_again_and_sent_when_missing(self, store, net, clock):
         rec = _ready_episode(store)
         clock["now"] = NOW - timedelta(days=181)
-        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_ALREADY_THERE)
+        store.record_share_result(rec.id, T.INTRO, store_rows.SHARE_ALREADY_THERE)
         _send(store)
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
 
     def test_one_sender_at_a_time(self, store, net):
         _ready_episode(store)
@@ -1134,12 +1133,12 @@ class TestSendLoopAnswers:
     @pytest.mark.parametrize(
         ("where", "response", "expected"),
         [
-            ("submit", _resp(400, {"message": "bad"}), store_mod.SHARE_REFUSED),
-            ("submit", _resp(409, {}), store_mod.SHARE_REFUSED),
-            ("map", _resp(400, {"message": "bad"}), store_mod.SHARE_REFUSED),
-            ("map", _resp(409, {}), store_mod.SHARE_REFUSED),
-            ("lookup", _resp(200, HAS_ONE), store_mod.SHARE_ALREADY_THERE),
-            ("lookup", _resp(200, DIFFERENT_ITEM), store_mod.SHARE_EPISODE_MISMATCH),
+            ("submit", _resp(400, {"message": "bad"}), store_rows.SHARE_REFUSED),
+            ("submit", _resp(409, {}), store_rows.SHARE_REFUSED),
+            ("map", _resp(400, {"message": "bad"}), store_rows.SHARE_REFUSED),
+            ("map", _resp(409, {}), store_rows.SHARE_REFUSED),
+            ("lookup", _resp(200, HAS_ONE), store_rows.SHARE_ALREADY_THERE),
+            ("lookup", _resp(200, DIFFERENT_ITEM), store_rows.SHARE_EPISODE_MISMATCH),
         ],
     )
     def test_a_rows_own_answer_is_recorded_and_the_next_row_is_still_sent(self, store, net, where, response, expected):
@@ -1148,15 +1147,15 @@ class TestSendLoopAnswers:
         setattr(net, where, [response, getattr(net, where)[0]])
         _send(store)
         assert _status(store, first) == expected
-        assert _status(store, second) == store_mod.SHARE_SENT
+        assert _status(store, second) == store_rows.SHARE_SENT
 
     def test_not_applicable_lookup_is_refused_and_the_next_row_is_still_sent(self, store, net):
         first, second = _two_rows(store)
         with store._tx() as conn:
             conn.execute("UPDATE theintrodb_shares SET duration_ms=NULL WHERE file_id=?", (first.id,))
         _send(store)
-        assert _status(store, first) == store_mod.SHARE_REFUSED
-        assert _status(store, second) == store_mod.SHARE_SENT
+        assert _status(store, first) == store_rows.SHARE_REFUSED
+        assert _status(store, second) == store_rows.SHARE_SENT
 
     def test_different_item_lookup_logs_the_mismatch_warning(self, store, net, log):
         net.lookup = [_resp(200, DIFFERENT_ITEM)]
@@ -1164,7 +1163,7 @@ class TestSendLoopAnswers:
         assert _send(store) == []
         assert ("WARNING", "Show S02E03 · intro not sent, TheIntroDB answered for a different title") in log
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_EPISODE_MISMATCH, "different_title")
+        assert (row.status, row.detail) == (store_rows.SHARE_EPISODE_MISMATCH, "different_title")
 
     def test_a_type_with_only_unusable_rows_is_already_there_without_the_none_wording(self, store, net, log):
         body = {"type": "tv", "season": 2, "episode": 3, "intro": [{"start_ms": 9000, "end_ms": 1000}]}
@@ -1172,7 +1171,7 @@ class TestSendLoopAnswers:
         rec = _ready_episode(store)
         _send(store)
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_ALREADY_THERE, "")
+        assert (row.status, row.detail) == (store_rows.SHARE_ALREADY_THERE, "")
         assert ("INFO", "Show S02E03 · intro not sent, TheIntroDB already has one") in log
 
     def test_a_junk_row_does_not_stop_the_next_row(self, store, net):
@@ -1180,7 +1179,7 @@ class TestSendLoopAnswers:
         with store._tx() as conn:
             conn.execute("UPDATE theintrodb_shares SET episode_tvdb='abc' WHERE file_id=?", (first.id,))
         _send(store)
-        assert _status(store, second) == store_mod.SHARE_SENT
+        assert _status(store, second) == store_rows.SHARE_SENT
 
     def test_a_rejected_pre_check_names_the_reason(self, store, net, log):
         net.lookup = [_resp(422, {"error": "bad season"})]
@@ -1196,7 +1195,7 @@ class TestSendLoopStops:
         assert _send(store) == []
         assert share.daily_limit_line(None) not in [text for _, text in log]
         assert ("INFO", share.BUDGET_WAIT_NOTE) in log
-        assert _status(store, first) == _status(store, second) == store_mod.SHARE_WAITING
+        assert _status(store, first) == _status(store, second) == store_rows.SHARE_WAITING
         assert net.requests == []
 
     @pytest.mark.parametrize("limiter_name", ["theintrodb_map", "theintrodb_submit"])
@@ -1205,7 +1204,7 @@ class TestSendLoopStops:
         first, second = _two_rows(store)
         assert _send(store) == []
         assert ("WARNING", share.daily_limit_line(None)) in log
-        assert _status(store, first) == _status(store, second) == store_mod.SHARE_WAITING
+        assert _status(store, first) == _status(store, second) == store_rows.SHARE_WAITING
 
     @pytest.mark.parametrize("where", ["map", "submit"])
     def test_a_usage_limit_stops_the_step(self, store, net, where, log):
@@ -1213,7 +1212,7 @@ class TestSendLoopStops:
         first, second = _two_rows(store)
         _send(store)
         assert ("WARNING", share.daily_limit_line(None)) in log
-        assert _status(store, first) == _status(store, second) == store_mod.SHARE_WAITING
+        assert _status(store, first) == _status(store, second) == store_rows.SHARE_WAITING
         assert len(net.posts("/map")) == 1
 
     def test_another_rate_limit_ends_the_step_with_an_info_line(self, store, net, log):
@@ -1221,15 +1220,15 @@ class TestSendLoopStops:
         first, second = _two_rows(store)
         _send(store)
         assert ("INFO", share.SLOW_DOWN_NOTE) in log
-        assert _status(store, first) == _status(store, second) == store_mod.SHARE_WAITING
+        assert _status(store, first) == _status(store, second) == store_rows.SHARE_WAITING
         assert len(net.posts("/map")) == 1
 
     def test_cancel_after_the_first_submit_leaves_the_second_waiting(self, store, net):
         first, second = _two_rows(store)
         _send(store, cancel_check=lambda: len(net.posts("/submit")) >= 1)
         assert len(net.posts("/submit")) == 1
-        assert _status(store, first) == store_mod.SHARE_SENT
-        assert _status(store, second) == store_mod.SHARE_WAITING
+        assert _status(store, first) == store_rows.SHARE_SENT
+        assert _status(store, second) == store_rows.SHARE_WAITING
 
     def test_a_pre_check_usage_limit_stops_the_job_as_daily(self, store, net, log):
         net.lookup = [_resp(429, {"code": "usage_limit_exceeded"})]
@@ -1237,7 +1236,7 @@ class TestSendLoopStops:
         assert _send(store) == []
         assert net.limiters["theintrodb"].exhausted()
         assert ("WARNING", share.daily_limit_line(None)) in log
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
     def test_a_used_up_lookup_budget_holds_the_next_job_too(self, store, net, log):
         net.lookup = [_resp(429, {"code": "usage_limit_exceeded"})]
@@ -1253,7 +1252,7 @@ class TestSendLoopStops:
         rec = _ready_episode(store)
         _send(store)
         assert not net.limiters["theintrodb"].exhausted()
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
 
 class TestTransientFailures:
@@ -1267,16 +1266,16 @@ class TestTransientFailures:
         net.lookup = [failure, _resp(404, {})]
         _send(store)
         row = store.share_rows(first.id)[T.INTRO]
-        assert row.status == store_mod.SHARE_WAITING
+        assert row.status == store_rows.SHARE_WAITING
         assert row.ready_at == (NOW + share.TRANSIENT_DELAY).isoformat()
-        assert _status(store, second) == store_mod.SHARE_SENT
+        assert _status(store, second) == store_rows.SHARE_SENT
 
     def test_a_failed_submit_is_postponed_six_hours_and_the_next_row_is_sent(self, store, net):
         net.submit = [_resp(500, {}), _resp(200, ACCEPTED)]
         first, second = _two_rows(store)
         _send(store)
         assert store.share_rows(first.id)[T.INTRO].ready_at == (NOW + timedelta(hours=6)).isoformat()
-        assert _status(store, second) == store_mod.SHARE_SENT
+        assert _status(store, second) == store_rows.SHARE_SENT
 
     def test_a_postponed_row_is_not_due_until_the_delay_is_over(self, store, net):
         net.submit = [_resp(500, {})]
@@ -1301,7 +1300,7 @@ class TestTransientFailures:
         third = _episode(store, 5)
         _send(store)
         assert len([r for r in net.requests if r[0] == "GET"]) == 2
-        assert _status(store, third) == store_mod.SHARE_WAITING
+        assert _status(store, third) == store_rows.SHARE_WAITING
         assert store.share_rows(third.id)[T.INTRO].ready_at == NOW.isoformat()
 
     def test_an_answer_between_failures_resets_the_count(self, store, net):
@@ -1310,7 +1309,7 @@ class TestTransientFailures:
         _episode(store, 5)
         _send(store)
         assert len([r for r in net.requests if r[0] == "GET"]) == 3
-        assert _status(store, second) == store_mod.SHARE_SENT
+        assert _status(store, second) == store_rows.SHARE_SENT
 
     def test_a_cancelled_failure_is_not_postponed(self, store, net):
         net.lookup = [_resp(500, {})]
@@ -1323,7 +1322,7 @@ class TestRecheckRowsDoNotBlock:
     def test_failing_recheck_rows_are_skipped_next_run_and_a_waiting_row_is_sent(self, store, net):
         first, second = _two_rows(store)
         for rec in (first, second):
-            store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_ALREADY_THERE)
+            store.record_share_result(rec.id, T.INTRO, store_rows.SHARE_ALREADY_THERE)
         old = (NOW - timedelta(days=200)).isoformat()
         with store._tx() as conn:
             conn.execute("UPDATE theintrodb_shares SET checked_at=?", (old,))
@@ -1333,8 +1332,8 @@ class TestRecheckRowsDoNotBlock:
         net.lookup = [_resp(404, {})]
         third = _episode(store, 5)
         _send(store)
-        assert _status(store, first) == _status(store, second) == store_mod.SHARE_ALREADY_THERE
-        assert _status(store, third) == store_mod.SHARE_SENT
+        assert _status(store, first) == _status(store, second) == store_rows.SHARE_ALREADY_THERE
+        assert _status(store, third) == store_rows.SHARE_SENT
         assert len([r for r in net.requests if r[0] == "GET"]) == 1
 
 
@@ -1351,7 +1350,7 @@ class TestSendRace:
         net.session.post.side_effect = requeue_then_answer
         _send(store)
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.start_ms, row.end_ms) == (store_mod.SHARE_WAITING, 2000, 70_000)
+        assert (row.status, row.start_ms, row.end_ms) == (store_rows.SHARE_WAITING, 2000, 70_000)
 
 
 class TestSharingGate:
@@ -1398,7 +1397,7 @@ def send_soon_with_server(store):
         }
         registry = MagicMock()
         registry.get.return_value = server
-        states = [store_mod.PublishStateRow("srv1", "item9", (), "written", "", "t")]
+        states = [store_rows.PublishStateRow("srv1", "item9", (), "written", "", "t")]
         with (
             patch.object(share, "get_marker_store", return_value=store),
             patch.object(store, "publish_states", return_value=states),
@@ -1455,13 +1454,13 @@ class TestSendSoon:
         ):
             share._send_soon(EP_PATH, rec.id, registry, _settings())
         registry.get.assert_not_called()
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
 
     def test_fetches_ids_from_a_publish_state_item(self, store, net, log, send_soon_with_server):
         rec = self._locked(store)
         server = send_soon_with_server(rec, tmdb="60625")
         server.get_external_ids.assert_called_once_with("item9")
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
 
     def test_the_server_is_asked_first_and_a_sent_rows_old_ids_are_not_reused(
         self, store, net, log, send_soon_with_server
@@ -1473,7 +1472,7 @@ class TestSendSoon:
             settings_fingerprint="f",
         )
         _queue(store, rec, _marker(by=("user",), locked=True), ids=MediaIds("episode", tvdb="111", season=1, episode=1))
-        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT)
+        store.record_share_result(rec.id, T.INTRO, store_rows.SHARE_SENT)
         send_soon_with_server(rec)
         credits_row = store.share_rows(rec.id)[T.CREDITS]
         assert (credits_row.tvdb, credits_row.season, credits_row.episode) == ("275274", 2, 3)
@@ -1504,7 +1503,7 @@ class TestSendSoon:
         # Paused, so the row is queued and not sent.
         send_soon_with_server(rec, paused=True, episode_order=ORDER_UNKNOWN)
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.tvdb, row.season, row.episode) == (store_mod.SHARE_WAITING, "111", 1, 1)
+        assert (row.status, row.tvdb, row.season, row.episode) == (store_rows.SHARE_WAITING, "111", 1, 1)
 
 
 class TestInspectorSharing:
@@ -1538,7 +1537,7 @@ class TestInspectorSharing:
     def test_a_stored_answer_wins(self, store, clock):
         rec = _file(store)
         _queue(store, rec)
-        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_REFUSED, "too short")
+        store.record_share_result(rec.id, T.INTRO, store_rows.SHARE_REFUSED, "too short")
         result = share.inspector_sharing(store, rec, {T.INTRO: (_marker(),)}, [], _settings())
         assert result[T.INTRO.value]["status"] == "refused"
         assert result[T.INTRO.value]["detail"] == "too short"
@@ -1570,7 +1569,7 @@ class TestInspectorSharing:
     def test_a_sent_row_with_other_current_times_is_changed(self, store):
         rec = _file(store)
         _queue(store, rec)
-        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, "sub-1")
+        store.record_share_result(rec.id, T.INTRO, store_rows.SHARE_SENT, "sub-1")
         same = share.inspector_sharing(store, rec, {T.INTRO: (_marker(),)}, [], _settings())
         assert (same[T.INTRO.value]["status"], same[T.INTRO.value]["detail"]) == ("sent", "")
         other = share.inspector_sharing(store, rec, {T.INTRO: (_marker(start=9000),)}, [], _settings())

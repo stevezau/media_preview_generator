@@ -19,7 +19,8 @@ from media_preview_generator.markers.publishers.emby import (
     ONE_CREDITS_SPAN_NOTE,
     ONE_CREDITS_START_NOTE,
 )
-from media_preview_generator.markers.store import LOCKED_BY_USER, UNLOCKED_PENDING, get_marker_store
+from media_preview_generator.markers.store import get_marker_store
+from media_preview_generator.markers.store_decisions import LOCKED_BY_USER, UNLOCKED_PENDING
 from media_preview_generator.servers.emby import EmbyServer, clear_catalog_cache
 from media_preview_generator.web.routes.api_markers import _EDITOR_RESULTS
 from tests.markers.conftest import api_headers as _api_headers

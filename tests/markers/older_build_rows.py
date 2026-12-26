@@ -5,7 +5,8 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from media_preview_generator.markers.store import DURATION_REMEASURED, MarkerStore
+from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.markers.store_evidence import DURATION_REMEASURED
 
 
 def forget_frame_rates(db_path: Path) -> None:

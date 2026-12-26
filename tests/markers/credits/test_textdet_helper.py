@@ -845,7 +845,8 @@ class TestCpuHelpers:
         # helper of its own while a CPU worker's request holds the only one CPU workers may, and neither waits.
         from media_preview_generator.markers.credits import detector
         from media_preview_generator.markers.pipeline import DetectorAnswer
-        from media_preview_generator.markers.store import FileRecord, MarkerStore
+        from media_preview_generator.markers.store import MarkerStore
+        from media_preview_generator.markers.store_rows import FileRecord
 
         env = envs(modes={"cpu": "held"}, cpu_workers=0)
         monkeypatch.setattr(detector, "get_textdet_pool", lambda: env.pool)

@@ -53,7 +53,9 @@ from .decide import (
     TypeDecision,
 )
 from .models import SERVER_SOURCES, Marker, MarkerType, Source
-from .store import REPLACED_LENGTH_TOLERANCE_MS, FileRecord, MarkerStore, PreviousDecision
+from .store import MarkerStore
+from .store_files import REPLACED_LENGTH_TOLERANCE_MS
+from .store_rows import FileRecord, PreviousDecision
 
 # ``Marker.decided_by`` of a carried marker (not a source: nothing answered for this file).
 CARRIED_OVER = "carried_over"

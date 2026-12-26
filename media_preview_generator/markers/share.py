@@ -59,16 +59,15 @@ from .sources.theintrodb import (
     id_param,
     sendable_api_key,
 )
-from .store import (
+from .store import MarkerStore, get_marker_store
+from .store_rows import (
     SHARE_ALREADY_THERE,
     SHARE_EPISODE_MISMATCH,
     SHARE_REFUSED,
     SHARE_SENT,
     SHARE_WAITING,
     FileRecord,
-    MarkerStore,
     ShareRow,
-    get_marker_store,
 )
 
 CAP_PER_JOB = 200

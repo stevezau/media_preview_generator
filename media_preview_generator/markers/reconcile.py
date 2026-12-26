@@ -40,7 +40,8 @@ from .pipeline import RECHECK_AFTER, item_record_for
 from .publishers.base import UNREADABLE_IN_A_ROW, CapabilityReport, MarkerPublisher, Shown, stopped_unreadable
 from .publishers.factory import publisher_for
 from .settings import load_server
-from .store import ItemPublishStateRow, MarkerStore
+from .store import MarkerStore
+from .store_rows import ItemPublishStateRow
 
 RECONCILE_SOURCE = "reconcile"
 RECONCILE_JOB_NAME = "Intro & Credits · Check servers"

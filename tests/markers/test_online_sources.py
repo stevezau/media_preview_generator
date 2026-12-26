@@ -13,7 +13,7 @@ from media_preview_generator.markers.sources.theintrodb import (
     id_param,
     series_key,
 )
-from media_preview_generator.markers.store import SHARE_SENT
+from media_preview_generator.markers.store_rows import SHARE_SENT
 
 T = MarkerType
 RM_S01E01 = MediaIds("episode", tmdb="60625", imdb="tt2861424", tvdb="275274", season=1, episode=1)

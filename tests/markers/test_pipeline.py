@@ -52,7 +52,7 @@ from media_preview_generator.markers.publishers.jellyfin import SEGMENT_TYPES
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources import ratelimit
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
-from media_preview_generator.markers.store import EvidenceRow
+from media_preview_generator.markers.store_rows import EvidenceRow
 from media_preview_generator.plex_db import database
 from media_preview_generator.plex_db import locks as locks_mod
 from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError

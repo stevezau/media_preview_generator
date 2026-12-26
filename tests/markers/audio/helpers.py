@@ -25,7 +25,8 @@ from media_preview_generator.markers.audio.matcher import (
     pair_runs,
 )
 from media_preview_generator.markers.models import FileIdentity
-from media_preview_generator.markers.store import FileRecord, MarkerStore
+from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.markers.store_rows import FileRecord
 
 DUR = 1_321_472
 # Why an intro only IntroDB answered for is left undecided (``decide._lone_answer_reason``).

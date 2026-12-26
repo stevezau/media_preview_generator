@@ -17,7 +17,8 @@ from media_preview_generator.markers.models import Candidate, FileIdentity, Mark
 from media_preview_generator.markers.pipeline import DetectorAnswer, PipelineContext, check_item, process_item
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources.online import LookupResult
-from media_preview_generator.markers.store import FileRecord, MarkerStore
+from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.markers.store_rows import FileRecord
 from media_preview_generator.processing.types import ProcessableItem
 from tests.markers.fakes import (
     CREDIT_TEXT_START_S,

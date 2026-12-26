@@ -231,7 +231,8 @@ def marker_item():
         500 with a JSON error when the file's data can't be built.
     """
     from ...markers import inspect
-    from ...markers.store import MarkerStoreUnavailable, get_marker_store
+    from ...markers.store import get_marker_store
+    from ...markers.store_schema import MarkerStoreUnavailable
 
     registry = server_registry()
     path, refused = _resolve_item_path(request.args.get, registry)
@@ -795,7 +796,8 @@ def marker_season():
         TV episode; 500 with a JSON error when the data can't be built.
     """
     from ...markers import inspect
-    from ...markers.store import MarkerStoreUnavailable, get_marker_store
+    from ...markers.store import get_marker_store
+    from ...markers.store_schema import MarkerStoreUnavailable
 
     registry = server_registry()
     safe, refused = _library_episode(request.args.get("path"), registry)

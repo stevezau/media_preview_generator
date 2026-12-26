@@ -7,14 +7,13 @@ import sqlite3
 import pytest
 from loguru import logger
 
-from media_preview_generator.markers import store as store_mod
+from media_preview_generator.markers import store_schema
 from media_preview_generator.markers.models import FileIdentity
-from media_preview_generator.markers.store import (
+from media_preview_generator.markers.store import get_marker_store, reset_marker_store
+from media_preview_generator.markers.store_schema import (
     PRE_RESTORE_SUFFIX,
     RESTORE_PENDING_SUFFIX,
     apply_pending_restore,
-    get_marker_store,
-    reset_marker_store,
 )
 
 
@@ -85,7 +84,7 @@ class TestApplyPendingRestore:
         def boom(src: str, dest: str) -> None:
             raise OSError("disk full")
 
-        monkeypatch.setattr(store_mod, "backup_database", boom)
+        monkeypatch.setattr(store_schema, "backup_database", boom)
 
         assert apply_pending_restore(db_path) is False
 
@@ -97,7 +96,7 @@ class TestApplyPendingRestore:
         if live:
             _make_db(db_path, "live")
             # The real snapshot opens the live database and SQLite then drops its WAL itself.
-            monkeypatch.setattr(store_mod, "backup_database", lambda src, dest: None)
+            monkeypatch.setattr(store_schema, "backup_database", lambda src, dest: None)
         _make_db(db_path + RESTORE_PENDING_SUFFIX, "restored")
         _leave_wal_of_another_database(db_path, str(tmp_path / "other.db"))
 
@@ -123,7 +122,7 @@ class TestApplyPendingRestore:
 
         monkeypatch.setattr(os, "replace", fail_for_pending)
         # The snapshot would open the placeholder WAL files above and reset them; only the swap is under test.
-        monkeypatch.setattr(store_mod, "backup_database", lambda src, dest: None)
+        monkeypatch.setattr(store_schema, "backup_database", lambda src, dest: None)
 
         assert apply_pending_restore(db_path) is False
 
@@ -143,7 +142,7 @@ class TestBackupDatabase:
         live.commit()
         dest = str(tmp_path / "copy.db")
 
-        store_mod.backup_database(db_path, dest)
+        store_schema.backup_database(db_path, dest)
         live.close()
 
         assert _label(dest) == "in-wal"

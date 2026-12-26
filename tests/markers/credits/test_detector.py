@@ -23,7 +23,8 @@ from media_preview_generator.markers.credits.textdet_helper import (
 from media_preview_generator.markers.decide import chapter_hint, chapter_over_story
 from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers.pipeline import DetectorAnswer, DetectorUnavailableError
-from media_preview_generator.markers.store import FileRecord, MarkerStore
+from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.markers.store_rows import FileRecord
 from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers

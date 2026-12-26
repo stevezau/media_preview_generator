@@ -1783,7 +1783,8 @@ def _migrate_to_v20(sm) -> list:
     """Tell an install with Intro & Credits on that the Needs review list is gone.
 
     Needs review is gone: every marker type ends decided or with nothing found. Existing rows are decided again on
-    the next manual or scheduled Intro & Credits job. Until then the old row reads as nothing found (``store._status``).
+    the next manual or scheduled Intro & Credits job. Until then the old row reads as nothing found
+    (``store_rows.decision_status``).
 
     Runs once, gated on ``_schema_version``.
 

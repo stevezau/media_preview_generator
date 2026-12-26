@@ -13,7 +13,7 @@ import zipfile
 import zlib
 from typing import BinaryIO
 
-from ..markers.store import SCHEMA_VERSION, backup_database
+from ..markers.store_schema import SCHEMA_VERSION, backup_database
 from ..sqlite_maintenance import open_readonly
 
 # In the order a restore puts them back. Settings first: the others are read against it. auth.json last, so a restore

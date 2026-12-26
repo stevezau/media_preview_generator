@@ -30,7 +30,8 @@ from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from media_preview_generator.markers.sources.online import LookupResult
-from media_preview_generator.markers.store import CachedShare, EndPictureKey, MarkerStore
+from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.markers.store_rows import CachedShare, EndPictureKey
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.executor import FileNotVisibleError, Placement, placed_on
 from media_preview_generator.nodes.registry import set_registry

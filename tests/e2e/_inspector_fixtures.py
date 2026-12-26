@@ -25,7 +25,7 @@ from playwright.sync_api import Page, Response, Route, expect
 
 from media_preview_generator.markers import inspect
 from media_preview_generator.markers.models import Marker, MarkerType, Source
-from media_preview_generator.markers.store import EvidenceRow
+from media_preview_generator.markers.store_rows import EvidenceRow
 
 from ._helpers import settle
 from ._mocks import _fulfill_json, save_evidence

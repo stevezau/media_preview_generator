@@ -50,7 +50,7 @@ from .textdet_helper import TextDetCancelledError, TextDetShuttingDownError, Tex
 
 if TYPE_CHECKING:
     from ..pipeline import DetectorAnswer, LocalDetectorSpec, PipelineContext
-    from ..store import FileRecord
+    from ..store_rows import FileRecord
 
 # Stored with every answer. Bump it when a change to how credits are read can move an answer (rule J, the tail lengths,
 # the frame format, the models, which sections are found). A bump reads no file again by itself: older answers are kept

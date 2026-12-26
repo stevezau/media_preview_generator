@@ -91,7 +91,8 @@ from ..progress import StepProgress, WorkerProgress
 from ..season_cache import SeasonCache, SeasonResults
 from ..sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from ..speed import FILM_FPS, PAL_FPS, match_speed, play_alike, playback_speed, retime_factor
-from ..store import PAIR_VERSION_STEP, EndPictureKey
+from ..store_audio import PAIR_VERSION_STEP
+from ..store_rows import EndPictureKey
 from . import POINT_S, end_picture, title_pictures, title_text
 from .fingerprint import (
     FingerprintBusyError,
@@ -131,7 +132,7 @@ from .matcher import (
 if TYPE_CHECKING:
     from ...servers.base import ServerConfig
     from ..pipeline import DetectorAnswer, LocalDetectorSpec, PipelineContext
-    from ..store import FileRecord, StoredFingerprint
+    from ..store_rows import FileRecord, StoredFingerprint
 
 # The season step's own version, stored with its answers: raise it with any change that can alter an answer (the
 # matcher, the guards, how a group is picked or retimed, what is read for the show's name), so older answers can be told

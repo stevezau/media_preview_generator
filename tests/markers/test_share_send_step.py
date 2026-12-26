@@ -9,11 +9,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.markers import settings as markers_settings
-from media_preview_generator.markers import share
-from media_preview_generator.markers import store as store_mod
+from media_preview_generator.markers import share, store_rows
 from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
 from media_preview_generator.markers.sources.ratelimit import SourceLimiter
-from media_preview_generator.markers.store import MarkerStore, PublishStateRow
+from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.markers.store_rows import PublishStateRow
 
 NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 DURATION_MS = 2_400_000
@@ -121,7 +121,7 @@ class TestIdsFromTheServers:
         second.get_external_ids.assert_called_once_with("item2")
         row = store.share_rows(rec.id)[MarkerType.INTRO]
         assert (row.tvdb, row.season, row.episode, row.episode_tvdb) == ("275274", 2, 3, "9001")
-        assert row.status == store_mod.SHARE_SENT
+        assert row.status == store_rows.SHARE_SENT
 
     @pytest.mark.parametrize(
         "answer", [{"side_effect": ConnectionError("down")}, {"return_value": None}], ids=["raises", "no-item"]
@@ -194,7 +194,7 @@ class TestWaitingForAnotherSender:
         assert returned == [[]]
         assert share._send_lock.locked()  # still the other sender's
         assert session.get.call_count == 0
-        assert store.share_rows(due.id)[MarkerType.INTRO].status == store_mod.SHARE_WAITING
+        assert store.share_rows(due.id)[MarkerType.INTRO].status == store_rows.SHARE_WAITING
 
     def test_it_sends_once_the_other_is_done(self, store, session, due, held):
         thread, returned = self._start(store, cancel_check=lambda: False)
@@ -203,5 +203,5 @@ class TestWaitingForAnotherSender:
         share._send_lock.release()
         thread.join(5)
         assert returned == [[]]
-        assert store.share_rows(due.id)[MarkerType.INTRO].status == store_mod.SHARE_SENT
+        assert store.share_rows(due.id)[MarkerType.INTRO].status == store_rows.SHARE_SENT
         assert not share._send_lock.locked()

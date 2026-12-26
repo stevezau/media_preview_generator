@@ -1349,7 +1349,8 @@ def _backup_inventory() -> list[dict]:
 @setup_or_auth_required
 def list_backups():
     """List per-file backup status for the Settings > Backups panel."""
-    from ...markers.store import RESTORE_PENDING_SUFFIX, markers_db_file
+    from ...markers.store import markers_db_file
+    from ...markers.store_schema import RESTORE_PENDING_SUFFIX
     from ..settings_manager import get_settings_manager
 
     pending = markers_db_file(str(get_settings_manager().config_dir)) + RESTORE_PENDING_SUFFIX
@@ -1729,7 +1730,8 @@ def restore_full_backup():
 
 
 def _restore_staged(staged: dict[str, str], config_dir: str, settings: Any):
-    from ...markers.store import RESTORE_PENDING_SUFFIX, markers_db_file
+    from ...markers.store import markers_db_file
+    from ...markers.store_schema import RESTORE_PENDING_SUFFIX
 
     todo: list[str] = []
     # In list order, which config_backup chooses. A file added to the list also needs its reload in _put_back.

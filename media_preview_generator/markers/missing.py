@@ -35,7 +35,8 @@ from .locks import FILE_RUN_LOCKS
 
 if TYPE_CHECKING:
     from ..servers.base import ServerConfig
-    from .store import FileRecord, MarkerStore
+    from .store import MarkerStore
+    from .store_rows import FileRecord
 
 # The INFO line each pass that marks files logs (``logger.info(MISSING_LINE, count)``).
 MISSING_LINE = "{} files are missing from disk; they're left out of Intro & Credits jobs until they come back"

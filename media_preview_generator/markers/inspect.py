@@ -52,7 +52,8 @@ from .publishers.emby import credits_note, native_credits_supported
 from .publishers.factory import publisher_for
 from .settings import ServerMarkersSettings, get_global_settings, is_sports_library, load_server
 from .sources.server_markers import SAME_CUT_MS, read_server_markers
-from .store import DecisionRow, EvidenceRow, FileRecord, MarkerStore, PublishStateRow
+from .store import MarkerStore
+from .store_rows import DecisionRow, EvidenceRow, FileRecord, PublishStateRow
 from .versions import AnswerVersion, answer_versions
 
 # The marker types each server can show at all. The editor refuses a type no enabled owner is in this table for

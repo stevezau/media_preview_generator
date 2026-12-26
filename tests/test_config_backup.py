@@ -12,7 +12,8 @@ import zlib
 
 import pytest
 
-from media_preview_generator.markers.store import SCHEMA_VERSION, MarkerStore
+from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.markers.store_schema import SCHEMA_VERSION
 from media_preview_generator.web import config_backup
 from media_preview_generator.web.config_backup import (
     FULL_BACKUP_JSON_FILES,

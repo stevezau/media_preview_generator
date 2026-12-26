@@ -8,7 +8,7 @@ import os
 
 from flask import Blueprint, jsonify
 
-from ...markers.store import MarkerStoreUnavailable
+from ...markers.store_schema import MarkerStoreUnavailable
 
 # Create blueprints (must be defined before sub-modules import them)
 main = Blueprint("main", __name__)

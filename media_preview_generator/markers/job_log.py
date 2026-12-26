@@ -69,7 +69,7 @@ from .models import (
 )
 from .outcomes import NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FileOutcome, ServerStatus, is_kept_own
 from .sources.online import LookupResult, Refusal
-from .store import EvidenceRow
+from .store_rows import EvidenceRow
 
 # Sources that describe TV episodes only: a film's block leaves them out (its first line says films get credits only).
 EPISODE_ONLY_SOURCES = SEASON_AUDIO_SOURCES | {Source.INTRODB}

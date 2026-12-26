@@ -42,7 +42,9 @@ from ...utils import setpriv_could_not_start
 from ..locks import KeyedLocks
 from ..missing import sweep_missing_files
 from ..progress import StepFactory, StepProgress, read_progress
-from ..store import SEASON_PAIR_WINDOW, FileRecord, FingerprintCheck, MarkerStore, StoredFingerprint
+from ..store import MarkerStore
+from ..store_audio import SEASON_PAIR_WINDOW
+from ..store_rows import FileRecord, FingerprintCheck, StoredFingerprint
 
 if TYPE_CHECKING:
     from ...servers.base import ServerConfig

@@ -7,6 +7,7 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.markers import store as store_mod
+from media_preview_generator.markers import store_schema
 from media_preview_generator.markers.store import MarkerStore, get_marker_store
 
 
@@ -31,17 +32,17 @@ def _schema_of(path: str) -> int:
 @pytest.fixture
 def next_schema(monkeypatch):
     """A build one schema ahead of this one."""
-    monkeypatch.setattr(store_mod, "SCHEMA_VERSION", store_mod.SCHEMA_VERSION + 1)
-    return store_mod.SCHEMA_VERSION
+    monkeypatch.setattr(store_schema, "SCHEMA_VERSION", store_schema.SCHEMA_VERSION + 1)
+    return store_schema.SCHEMA_VERSION
 
 
 def test_the_next_schema_copies_the_database_beside_the_older_copy(tmp_path, monkeypatch):
     path = str(tmp_path / "markers.db")
-    current = store_mod.SCHEMA_VERSION
+    current = store_schema.SCHEMA_VERSION
     _database(path)
     older_copy = tmp_path / f"markers.db.pre-v{current}.bak"
     older_copy.write_bytes(b"the copy made before the last upgrade")
-    monkeypatch.setattr(store_mod, "SCHEMA_VERSION", current + 1)
+    monkeypatch.setattr(store_schema, "SCHEMA_VERSION", current + 1)
 
     MarkerStore(path).close()
 
@@ -52,9 +53,9 @@ def test_the_next_schema_copies_the_database_beside_the_older_copy(tmp_path, mon
 
 def test_a_copy_that_fails_leaves_no_file_and_the_upgrade_goes_on(tmp_path, monkeypatch, next_schema):
     path = str(tmp_path / "markers.db")
-    monkeypatch.setattr(store_mod, "SCHEMA_VERSION", next_schema - 1)
+    monkeypatch.setattr(store_schema, "SCHEMA_VERSION", next_schema - 1)
     _database(path)
-    monkeypatch.setattr(store_mod, "SCHEMA_VERSION", next_schema)
+    monkeypatch.setattr(store_schema, "SCHEMA_VERSION", next_schema)
     replace = os.replace
 
     def full_disk(source, target):
@@ -77,7 +78,7 @@ def test_a_copy_that_fails_leaves_no_file_and_the_upgrade_goes_on(tmp_path, monk
 
 def test_a_newer_database_names_the_copy_this_version_opens(tmp_path):
     path = str(tmp_path / "markers.db")
-    current = store_mod.SCHEMA_VERSION
+    current = store_schema.SCHEMA_VERSION
     _database(path + f".pre-v{current + 1}.bak", schema=current)
     _database(path + f".pre-v{current + 2}.bak")
     raw = sqlite3.connect(path + f".pre-v{current + 2}.bak")
@@ -86,7 +87,7 @@ def test_a_newer_database_names_the_copy_this_version_opens(tmp_path):
     raw.close()
     _database(path, schema=current + 2)
 
-    with pytest.raises(store_mod.MarkerStoreUnavailable, match="newer version") as refused:
+    with pytest.raises(store_schema.MarkerStoreUnavailable, match="newer version") as refused:
         MarkerStore(path)
 
     assert f"put markers.db.pre-v{current + 1}.bak back as markers.db" in str(refused.value)
@@ -94,9 +95,9 @@ def test_a_newer_database_names_the_copy_this_version_opens(tmp_path):
 
 def test_a_newer_database_without_a_copy_names_none(tmp_path):
     path = str(tmp_path / "markers.db")
-    _database(path, schema=store_mod.SCHEMA_VERSION + 1)
+    _database(path, schema=store_schema.SCHEMA_VERSION + 1)
 
-    with pytest.raises(store_mod.MarkerStoreUnavailable, match="newer version") as refused:
+    with pytest.raises(store_schema.MarkerStoreUnavailable, match="newer version") as refused:
         MarkerStore(path)
 
     assert ".bak" not in str(refused.value)
@@ -105,12 +106,14 @@ def test_a_newer_database_without_a_copy_names_none(tmp_path):
 def test_a_damaged_database_says_to_put_a_backup_back(tmp_path, monkeypatch):
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     (tmp_path / "markers.db").write_bytes(b"this is not a database, whatever its name says" * 100)
-    _database(str(tmp_path / f"markers.db.pre-v{store_mod.SCHEMA_VERSION}.bak"), schema=store_mod.SCHEMA_VERSION - 1)
+    _database(
+        str(tmp_path / f"markers.db.pre-v{store_schema.SCHEMA_VERSION}.bak"), schema=store_schema.SCHEMA_VERSION - 1
+    )
 
-    with pytest.raises(store_mod.MarkerStoreUnavailable, match="damaged") as refused:
+    with pytest.raises(store_schema.MarkerStoreUnavailable, match="damaged") as refused:
         get_marker_store()
 
-    assert f"markers.db.pre-v{store_mod.SCHEMA_VERSION}.bak" in str(refused.value)
+    assert f"markers.db.pre-v{store_schema.SCHEMA_VERSION}.bak" in str(refused.value)
 
 
 def test_a_locked_database_is_not_reported_as_damaged(tmp_path, monkeypatch):
