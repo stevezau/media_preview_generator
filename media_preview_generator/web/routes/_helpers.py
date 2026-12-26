@@ -11,6 +11,7 @@ from typing import NoReturn
 from flask import Response, abort, current_app, jsonify, make_response, request
 from loguru import logger
 
+from ...nodes.link import wire
 from ...utils import log_failure as log_failure  # the route modules import it from here
 from ...utils import redact_secrets
 from ..job_models import PRIORITY_FROM_LABEL, PRIORITY_LABELS
@@ -81,6 +82,11 @@ def api_error(error: str, status: int, **extra: object) -> tuple[Response, int]:
 def refuse(message: str, status: int = 400) -> NoReturn:
     """End this request with ``{"error": message}``."""
     abort(make_response(api_error(message, status)))
+
+
+def refuse_node(kind: str, message: str) -> tuple[Response, int]:
+    """What a node that calls this app is answered when its request is refused (``kind`` is a ``wire.KIND_*``)."""
+    return jsonify(wire.error_body(kind, message)), wire.KIND_STATUS[kind]
 
 
 def read_json_object(*, may_be_empty: bool = False, needs: str = "") -> dict:

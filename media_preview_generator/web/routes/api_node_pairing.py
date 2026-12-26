@@ -17,8 +17,7 @@ from ..auth import api_token_required
 from ..settings_manager import get_settings_manager
 from ..sign_in_limits import check_credentials
 from . import api
-from ._helpers import read_json_object
-from .api_node_link import refused
+from ._helpers import read_json_object, refuse_node
 
 # Its own count, so a node retrying an old code doesn't use up what scripts with a wrong token have.
 WRONG_CODES = "failed-node-codes"
@@ -124,18 +123,18 @@ def pair_node():
     try:
         hello = _read_hello()
     except ValueError as exc:
-        return refused(wire.KIND_REQUEST, f"The request's {exc} is missing or not valid")
+        return refuse_node(wire.KIND_REQUEST, f"The request's {exc} is missing or not valid")
     pairings = pairing.get_pairings()
     try:
         # A wrong code is counted and answered before anything about this app is told.
         if not check_credentials(lambda: pairings.knows(hello.code, hello.node_uid), scope=WRONG_CODES):
-            return refused(wire.KIND_CODE, wire.CODE_GONE)
+            return refuse_node(wire.KIND_CODE, wire.CODE_GONE)
     except TooManyRequests:
-        return refused(wire.KIND_RATE_LIMITED, "Too many wrong codes. Try again in a minute.")
+        return refuse_node(wire.KIND_RATE_LIMITED, "Too many wrong codes. Try again in a minute.")
     try:
         joined = pairings.join(hello)
     except pairing.Refused as exc:
-        return refused(exc.kind, exc.message)
+        return refuse_node(exc.kind, exc.message)
     return jsonify({"node_id": joined.node_id, "key": joined.key})
 
 

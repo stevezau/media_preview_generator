@@ -1113,7 +1113,6 @@ A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `sta
 | DELETE | `/api/nodes/{id}` | Remove it. `409` with `used_by` while a worker group or Plex server uses it. |
 | POST | `/api/nodes/pairing` | Make a one-time code, for a new node or for `{"node_id"}`. `201` with `id`, `code`, `expires_at`, `version`, `released`, `puid`, `pgid`. |
 | GET | `/api/nodes/pairing/{id}` | What became of a code: `state` (`waiting`, `refused`, `connected` or `expired`), `kind`, `message`, `node_id`, `name`, `gpu`, `was_here`. |
-| POST | `/api/node-link/pair` | What a worker node calls with its code. It needs no sign-in or access token. |
 | POST | `/api/nodes/check` | Check every enabled node in the background. `202`; rows show `checking` until done. |
 | POST | `/api/nodes/{id}/check` | Check one node the same way. |
 | POST | `/api/nodes/{id}/rescan-gpus` | Detect its GPUs again. Returns the row. `502` if it can't be asked. |
@@ -1124,15 +1123,16 @@ A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `sta
 
 An unknown `id` is `404`.
 
-A worker node calls these with `POST`. `pair` takes the code from **Add node**. The others take the key `pair` returned,
-as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`. The access token doesn't open them.
+A worker node that calls the app uses these. `pair` takes the code from **Add node** and no sign-in. The others take the
+key `pair` returned, as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`. The access token doesn't open
+them.
 
-| Endpoint | What the node does |
-|---|---|
-| `/api/node-link/pair` | Trades a code for its own key. |
-| `/api/node-link/next` | Asks for work. The app holds the request for up to 10 seconds. |
-| `/api/node-link/answer/{message_id}` | Sends an answer back, in pieces. |
-| `/api/node-link/bye` | Says it is stopping. |
+| Method | Endpoint | What the node does |
+|---|---|---|
+| POST | `/api/node-link/pair` | Trades a code for its own key. |
+| POST | `/api/node-link/next` | Asks for work. The app holds the request for up to 10 seconds. |
+| POST | `/api/node-link/answer/{message_id}` | Sends an answer back, in pieces. |
+| POST | `/api/node-link/bye` | Says it is stopping. |
 
 ### Processing state (Pause all)
 

@@ -21,6 +21,7 @@ from ...nodes.settings import is_linked, node_record
 from ..auth import tokens_match
 from ..sign_in_limits import check_credentials
 from . import api
+from ._helpers import refuse_node
 
 # Where wrong node keys are counted, apart from wrong access tokens and webhook secrets.
 _WRONG_KEYS = "failed-node-keys"
@@ -29,10 +30,6 @@ _MESSAGE_ID_MAX = 64
 _GOT_MAX = 1000
 _CONTENT_TYPE_MAX = 200
 _NUMBER = re.compile(r"[0-9]{1,9}")
-
-
-def refused(kind: str, message: str) -> tuple[Any, int]:
-    return jsonify(wire.error_body(kind, message)), wire.KIND_STATUS[kind]
 
 
 def _malformed(what: str) -> LinkRefused:
@@ -59,15 +56,15 @@ def _node_key_required(view: Callable) -> Callable:
         try:
             # The right key first: a stranger may use up the limit, or send the node's address as their own.
             if not matches() and not check_credentials(matches, scope=_WRONG_KEYS):
-                return refused(wire.KIND_AUTH, "This app doesn't know this node's key")
+                return refuse_node(wire.KIND_AUTH, "This app doesn't know this node's key")
         except TooManyRequests:
-            return refused(wire.KIND_RATE_LIMITED, "Too many wrong keys from this address. Wait a minute")
+            return refuse_node(wire.KIND_RATE_LIMITED, "Too many wrong keys from this address. Wait a minute")
         try:
             return view(record, *args, **kwargs)
         except LinkRefused as exc:
             if exc.kind == wire.KIND_OTHER_MACHINE:
-                return refused(exc.kind, wire.other_machine(str((record or {}).get("name"))))
-            return refused(exc.kind, str(exc))
+                return refuse_node(exc.kind, wire.other_machine(str((record or {}).get("name"))))
+            return refuse_node(exc.kind, str(exc))
 
     # Read by create_app's CSRF setup: a node sends no session and couldn't send a CSRF token.
     checked.checks_own_credential = True  # type: ignore[attr-defined]
