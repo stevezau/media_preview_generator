@@ -1,4 +1,5 @@
-"""The routes a worker node that calls this app uses (``nodes.link``): its messages, its answers and its goodbye.
+"""The routes a worker node that calls this app uses (``nodes.link``): its messages, its answers, its goodbye and its
+on/off switch.
 
 Only the node's own key opens them, never the access token or a signed-in session, and it opens nothing else. The key is
 checked before anything of the body is read.
@@ -15,6 +16,7 @@ from typing import Any
 from flask import g, jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge, TooManyRequests
 
+from ...nodes import switch
 from ...nodes.link import wire
 from ...nodes.link.hub import get_links
 from ...nodes.settings import is_linked, node_record
@@ -60,7 +62,7 @@ def _node_key_required(view: Callable) -> Callable:
             if not matches() and not check_credentials(matches, scope=_WRONG_KEYS):
                 return refuse_node(wire.KIND_AUTH, wire.UNKNOWN_KEY)
         except TooManyRequests:
-            return refuse_node(wire.KIND_RATE_LIMITED, "Too many wrong keys from this address. Wait a minute")
+            return refuse_node(wire.KIND_RATE_LIMITED, "Too many wrong keys from this address. Try again in a minute.")
         try:
             return view(record, *args, **kwargs)
         except wire.Refused as exc:
@@ -116,7 +118,25 @@ def node_link_next(record: dict):
     app_url = wire.clean_app_url(raw_url)[0] if isinstance(raw_url, str) else None
     _require(app_url is not None, "app_url")
     messages = get_links().next(record["id"], process, got, str(app_url), generation=g.link_generation)
-    return jsonify({"messages": messages})
+    # Read now, not from ``record``: the switch may have been flipped while the request was held.
+    saved = node_record(record["id"]) or record
+    return jsonify({"messages": messages, "enabled": bool(saved.get("enabled", True))})
+
+
+@api.route(wire.ROUTE_ENABLED.removeprefix("/api"), methods=["POST"])
+@_node_key_required
+def node_link_enabled(record: dict):
+    """The node's own machine pauses or resumes it."""
+    enabled = _json_from_node().get("enabled")
+    if type(enabled) is not bool:
+        raise _malformed("enabled")
+    try:
+        found = switch.set_enabled(record, enabled, "from its own machine")
+    except ValueError as exc:
+        raise wire.Refused(wire.KIND_REQUEST, f"Couldn't save the change: {exc}") from exc
+    if not found:
+        raise wire.Refused(wire.KIND_AUTH, wire.UNKNOWN_KEY)
+    return jsonify({"enabled": enabled})
 
 
 @api.route(f"{wire.ROUTE_ANSWER.removeprefix('/api')}/<message_id>", methods=["POST"])

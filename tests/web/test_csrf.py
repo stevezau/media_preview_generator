@@ -178,7 +178,13 @@ class TestWebhookReceivers:
         }
 
         # A node's code or key isn't a wrong access token.
-        node_routes = {"api.pair_node", "api.node_link_next", "api.node_link_answer", "api.node_link_bye"}
+        node_routes = {
+            "api.pair_node",
+            "api.node_link_next",
+            "api.node_link_answer",
+            "api.node_link_bye",
+            "api.node_link_enabled",
+        }
         assert exempt == {*WEBHOOK_RECEIVERS, *node_routes}
 
     def test_receiver_runs_whatever_sec_fetch_site_says(self, app):

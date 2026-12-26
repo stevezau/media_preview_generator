@@ -345,8 +345,9 @@ class MarkerPublisher(ABC):
             What the write did; ``PublishResult.ours`` are the markers that are ours on the item now.
 
         Raises:
-            PublishError: The write failed. With ``atomic_writes`` nothing changed; otherwise the server may hold a
-                partial write. ``state`` is set when the UI can explain the problem. Any other exception is a bug.
+            PublishError: The write failed. With ``atomic_writes``, or when the error says ``nothing_written``, nothing
+                changed; otherwise the server may hold a partial write. ``state`` is set when the UI can explain the
+                problem. Any other exception is a bug.
         """
 
     def remove_server_markers(

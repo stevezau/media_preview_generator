@@ -278,7 +278,7 @@
             const ready = !problem && !macBlocked && panel.code !== null && !panel.error;
             refs.box.classList.toggle('d-none', !ready);
             refs.label.textContent = v.kind === 'docker'
-                ? "Add these two lines to the node's settings and recreate its container"
+                ? "Add these two variables to the container's environment, then recreate the container"
                 : 'Run this on the other machine';
             const command = ready ? commandText(v) : '';
             if (refs.text.textContent !== command) refs.text.textContent = command;

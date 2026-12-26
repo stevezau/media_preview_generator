@@ -5,6 +5,9 @@
     'use strict';
 
     const POLL_MS = 10000;
+    // While a card shows files running, so their percentages move.
+    const RUNNING_POLL_MS = 3000;
+    const RUNNING_LINES_MAX = 4;
     // Check again: the server checks in the background, so the list is read again every second until no node is
     // still being checked (a node that doesn't answer takes up to ~40 s), giving up after a minute.
     const CHECK_POLL_MS = 1000;
@@ -157,16 +160,15 @@
         return (item && (item.name || item.id)) || '';
     }
 
-    // "worker group GPUs", "worker groups GPUs, CPU Workers"; '' without items.
-    function named(kind, items) {
-        const names = (items || []).map(nameOf).filter(Boolean);
-        return names.length ? `${kind}${names.length > 1 ? 's' : ''}: ${names.join(', ')}` : '';
+    // "Worker group: GPUs", "Worker groups: GPUs, CPU Workers"; '' without items.
+    function named(kind, items, { separator = ': ', show = (name) => name } = {}) {
+        const names = (items || []).map(nameOf).filter(Boolean).map(show);
+        return names.length ? `${kind}${names.length > 1 ? 's' : ''}${separator}${names.join(', ')}` : '';
     }
 
-    // The same inside a sentence, where the quotes keep a name apart from its words: worker groups "GPUs", "Night".
+    // Inside a sentence the quotes keep a name apart from its words: worker groups "GPUs", "Night".
     function quoted(kind, items) {
-        const names = (items || []).map(nameOf).filter(Boolean).map((name) => `"${name}"`);
-        return names.length ? `${kind}${names.length > 1 ? 's' : ''} ${names.join(', ')}` : '';
+        return named(kind, items, { separator: ' ', show: (name) => `"${name}"` });
     }
 
     // Who uses the machine, from used_by ({groups: [{id, name}], servers: [{id, name}]}): "Worker groups: GPUs, CPU
@@ -217,7 +219,7 @@
 
     // ---------- list ---------------------------------------------------------------------------------------------
 
-    const page = { nodes: [], thisApp: null, appVersion: '', loaded: false, timer: null, loading: false, checking: false, openId: null, writes: 0 };
+    const page = { nodes: [], thisApp: null, appVersion: '', loaded: false, timer: null, loading: false, checking: false, openId: null, writes: 0, pausing: new Set() };
 
     function nodeIcon(node) {
         if (isWindows(node)) return 'bi-windows';
@@ -239,6 +241,32 @@
     function useLine(usedBy, unused, busy) {
         const bits = [usedByText(usedBy) || unused, busy].filter(Boolean);
         return bits.length ? `<span class="nd-faint nd-use">${esc(bits.join(' · '))}</span>` : '';
+    }
+
+    function running(node) {
+        return Array.isArray(node.running) ? node.running : [];
+    }
+
+    // One line per file a worker here holds: title, job type as the Dashboard names it, and how far it is.
+    function runningLines(node) {
+        const files = running(node);
+        const lines = files.slice(0, RUNNING_LINES_MAX).map((file) => {
+            const percent = Math.min(100, Math.max(0, Math.round(Number(file.percent) || 0)));
+            return `<div class="nd-run"><span class="nd-run-title" title="${esc(file.title)}">${esc(file.title)}</span>`
+                + `<span class="nd-faint nd-run-kind">${esc(window._jobKindLabel(file.kind))}</span>`
+                + `<span class="nd-run-pct">${percent}%</span>`
+                + `<span class="nd-run-bar" aria-hidden="true"><span style="width: ${percent}%"></span></span></div>`;
+        });
+        const more = files.length - RUNNING_LINES_MAX;
+        if (more > 0) lines.push(`<div class="nd-faint">and ${more} more</div>`);
+        return lines.join('');
+    }
+
+    function pauseButton(node, name) {
+        const paused = node.enabled === false;
+        const word = paused ? 'Resume' : 'Pause';
+        const busy = page.pausing.has(String(node.id)) ? ' aria-disabled="true"' : '';
+        return `<button type="button" class="btn btn-sm btn-outline-secondary nd-pause" data-act="pause" aria-label="${word} ${name}"${busy}><i class="bi ${paused ? 'bi-play-fill' : 'bi-pause-fill'}" aria-hidden="true"></i><span class="nd-act-word">${word}</span></button>`;
     }
 
     // What is wrong with the node, on its own line under the card's facts, with what to do about it.
@@ -264,7 +292,7 @@
     function nodeRow(node) {
         const [tone, text] = stateOf(node);
         const hardware = factsAreCurrent(node) ? hardwareChips(node) : '';
-        // A turned-off node's reason ("Turned off on the Nodes page") only repeats its chip; a problem's is in its strip.
+        // A paused node's reason only repeats its chip; a problem's is in its strip.
         const reason = node.reason && node.state !== 'disabled' && !FIX_TAB[node.state]
             ? `<span class="nd-faint">${esc(node.reason)}</span>` : '';
         const version = versionLine(node);
@@ -276,12 +304,14 @@
                     <h2 class="nd-name" title="${name}">${name}</h2>
                     <div class="nd-url" title="${esc(whereText(node))}">${esc(whereText(node))}</div>
                 </div>
-                <div class="nd-chips">${roleChips(node)}${hardware}${useLine(node.used_by, notUsedText(node), filesRunningText(node))}</div>
+                <div class="nd-chips">${roleChips(node)}${hardware}${useLine(node.used_by, notUsedText(node), running(node).length ? '' : filesRunningText(node))}</div>
                 <div class="nd-status">${pill(tone, text)}${toFixButton(node)}${reason}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
                 <div class="nd-acts">
+                    ${pauseButton(node, name)}
                     <button type="button" class="btn btn-sm btn-outline-secondary" data-act="edit" aria-label="Edit ${name}"><i class="bi bi-pencil me-1" aria-hidden="true"></i>Edit</button>
                     <button type="button" class="ibtn danger" data-act="remove" aria-label="Remove ${name}" title="Remove"><i class="bi bi-trash" aria-hidden="true"></i></button>
-                </div>${problemStrip(node)}
+                </div>
+                <div class="nd-running"></div>${problemStrip(node)}
             </article>`;
     }
 
@@ -353,6 +383,14 @@
                 if (held) ($(`[data-act="${held}"]`, fresh) || $('[data-act="edit"]', fresh)).focus();
                 el = fresh;
             }
+            // Filled apart from the row: percentages change at every read, and replacing the row with them would swap
+            // its buttons out from under a click.
+            const lines = runningLines(node);
+            const out = $('.nd-running', el);
+            if (out._markup !== lines) {
+                out.innerHTML = lines;
+                out._markup = lines;
+            }
             if (el !== before) list.insertBefore(el, before);
             before = el.nextElementSibling;
         });
@@ -405,6 +443,7 @@
         const first = !page.loaded;
         page.loaded = true;
         renderList();
+        schedulePoll();
         if (page.openId) refreshOpenNode();
         if (first) openFromHash();
         return page.nodes;
@@ -472,9 +511,35 @@
         await loadNodes();
     }
 
-    function startPolling() {
-        if (page.timer) return;
-        page.timer = setInterval(() => { if (!document.hidden) loadNodes(); }, POLL_MS);
+    // Set again after each read, at the pace what was read calls for; also before one, so a failed read is tried again.
+    function schedulePoll() {
+        clearTimeout(page.timer);
+        const wait = page.nodes.some((node) => running(node).length) ? RUNNING_POLL_MS : POLL_MS;
+        page.timer = setTimeout(() => {
+            schedulePoll();
+            if (!document.hidden) loadNodes();
+        }, wait);
+    }
+
+    async function togglePause(node) {
+        const id = String(node.id);
+        if (page.pausing.has(id)) return;
+        const pause = node.enabled !== false;
+        const name = node.name || node.id;
+        page.pausing.add(id);
+        renderList();
+        const r = await api('PUT', `/api/nodes/${encodeURIComponent(node.id)}`, { enabled: !pause });
+        page.pausing.delete(id);
+        if (r.status === 404) {
+            nodeRemoved(node.id, name);
+            return;
+        }
+        if (!r.ok) {
+            renderList();
+            showFailure(`${pause ? 'pause' : 'resume'} ${name}`, errorText(r, "The app didn't save it"));
+            return;
+        }
+        replaceNode(r.data);
     }
 
     function openFromHash() {
@@ -1279,9 +1344,9 @@
     function renderOverview(node) {
         const [tone, text] = stateOf(node);
         const cpu = node.cpu || {};
-        // A turned-off node's reason only repeats its chip: say what that means and where to undo it instead.
+        // A paused node's reason only repeats its chip: say what that means and how to undo it instead.
         const why = node.state === 'disabled'
-            ? '<span class="text-muted">No work goes to it and it isn\'t checked. To use it again, turn on "Send work to this node" on its <a href="#" class="nd-to-settings">Settings tab</a>.</span>'
+            ? '<span class="text-muted">No new files go to it. To use it again, click <b>Resume</b> on its card.</span>'
             : (node.reason ? `<span class="text-muted">${esc(node.reason)}</span>` : '');
         const rows = [kv('State', `${pill(tone, text)}${why}`)];
         rows.push(kv('Roles', roleChips(node) || '<span class="text-muted">none reported yet</span>'));
@@ -1361,7 +1426,6 @@
         $('#nodeSetUrl').value = node.url || '';
         // The API never returns the key; posting the mask keeps the stored one.
         $('#nodeSetKey').value = '****';
-        $('#nodeSetEnabled').checked = node.enabled !== false;
         renderConnection(node);
     }
 
@@ -1595,7 +1659,6 @@
         }
         const body = { name: nameEl.value.trim() };
         if (!linked) Object.assign(body, { url: urlEl.value.trim(), key: keyEl.value.trim() });
-        body.enabled = $('#nodeSetEnabled').checked;
         const btn = $('#nodeSettingsSave');
         btn.disabled = true;
         // Both taken now: the dialog may show another node by the time the node has answered.
@@ -1883,6 +1946,7 @@
             health: (node) => openNode(node.id, 'health'),
             fix: (node) => openNode(node.id, FIX_TAB[node.state]),
             check: checkOne,
+            pause: togglePause,
             remove: removeNode,
         };
         $('#nodeList').addEventListener('click', (event) => {
@@ -1940,7 +2004,7 @@
             hideModalSafely($('#nodeModal'));
         });
         ['input', 'change'].forEach((type) => $('#node-tab-settings').addEventListener(type, (event) => {
-            if (event.target.matches('#nodeSetName, #nodeSetUrl, #nodeSetKey, #nodeSetEnabled')) setSettingsDirty(true);
+            if (event.target.matches('#nodeSetName, #nodeSetUrl, #nodeSetKey')) setSettingsDirty(true);
         }));
         $('#nodeModal').addEventListener('hidden.bs.modal', () => {
             const closed = page.openId;
@@ -1976,17 +2040,10 @@
             event.preventDefault();
             loadHealth();
         });
-        $('#nodeOverview').addEventListener('click', (event) => {
-            if (!event.target.closest('.nd-to-settings')) return;
-            event.preventDefault();
-            showTab('settings');
-            $('#nodeSetEnabled').focus();
-        });
-
         window.addEventListener('hashchange', openFromHash);
         document.addEventListener('visibilitychange', () => { if (!document.hidden) loadNodes(); });
         loadNodes();
-        startPolling();
+        schedulePoll();
     }
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire);

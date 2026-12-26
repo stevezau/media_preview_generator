@@ -6,23 +6,13 @@ runner that has none of the app's packages installed: standard library only.
 
 from __future__ import annotations
 
-import re
+from ..app_release import is_release
 
 RELEASES_URL = "https://api.github.com/repos/stevezau/media_preview_generator/releases"
 # GitHub's largest page, and how many of the app's own releases are kept from it: plugin and node releases share the
 # list, so asking for only as many as are kept would return fewer.
 PAGE_SIZE = 100
 KEPT = 30
-# App releases are bare version tags; plugin and node releases have their own prefixes.
-_APP_TAG = re.compile(r"^v?\d+\.\d+\.\d+$")
-
-
-def is_release(version: str) -> bool:
-    """Whether a version or tag is one of the app's releases, which have an image tag and a Mac download of their own.
-
-    A dev build's version goes on after the third number.
-    """
-    return _APP_TAG.match(version) is not None
 
 
 def app_releases(releases: list[dict]) -> list[dict]:

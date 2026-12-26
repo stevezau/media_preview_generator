@@ -84,6 +84,7 @@ from .outcomes import (
     LOOKUP_FAILED,
     NOT_IN_LIBRARY,
     PLEX_DB_BUSY,
+    PLEX_DB_NODE_AWAY,
     PLEX_PASS_UNKNOWN,
     READ_BACK_FAILED,
     RETRY_REASON_CODES,
@@ -152,8 +153,9 @@ def retry_reason(row: object) -> str | None:
 
     Returns:
         The reason code of a waiting row the job retries (the server hasn't indexed the file yet, Plex didn't answer
-        its Plex Pass check, or another job kept running the file past the worker's wait), or ``PLEX_DB_BUSY`` for
-        a failed row whose write gave up waiting for Plex's database; None for any other row.
+        its Plex Pass check, its Plex database node is down or paused, or another job kept running the file past the
+        worker's wait), or ``PLEX_DB_BUSY`` for a failed row whose write gave up waiting for Plex's database; None for
+        any other row.
     """
     if not isinstance(row, dict):
         return None
@@ -173,6 +175,7 @@ _RETRY_WORDS = {
     LOOKUP_FAILED: "not looked up on a server",
     PLEX_PASS_UNKNOWN: "not checked on Plex",
     PLEX_DB_BUSY: "not written to Plex's busy database",
+    PLEX_DB_NODE_AWAY: "not written through the Plex database node",
     FILE_BUSY: "not released by another job",
 }
 
@@ -1259,11 +1262,12 @@ def _file_result_callback(
 
     def on_file_result(file_path, outcome, reason, worker, servers=None):
         # Any server that can take the file later, even when another server was written. Check servers
-        # retries only a write Plex's busy database refused or a file another job kept running (its next
-        # run is a day away) and the files whose old item a server confirmed gone (below).
+        # retries only a write Plex's busy database refused, one its Plex database node wasn't there for or a
+        # file another job kept running (its next run is a day away), and the files whose old item a server
+        # confirmed gone (below).
         codes = {code for row in servers or [] if (code := retry_reason(row))}
         if listing is not None:
-            codes &= {PLEX_DB_BUSY, FILE_BUSY}
+            codes &= {PLEX_DB_BUSY, PLEX_DB_NODE_AWAY, FILE_BUSY}
         for code in codes:
             waiting.setdefault(code, set()).add(file_path)
         if not codes and retries_missing_files and outcome == FileOutcome.FILE_NOT_FOUND.value:

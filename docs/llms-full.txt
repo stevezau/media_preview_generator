@@ -1421,6 +1421,7 @@ cancel or delete several at once. Cancelling a job that is waiting to retry canc
 | **Pause** in the **Workers** header | Stops all processing. No new jobs start (manual, scheduled or webhook), and files already running stop where they are and carry on when you resume. It survives restarts. |
 | **Resume** in the **Workers** header | Clears your manual pause. A [pause schedule](https://mediapreviewgenerator.dev/guides/#pause-schedule) window can still hold processing until it ends. |
 | **Pause** / **Resume** on a job row | Pauses that job only, whatever its type. Its running files finish and no new ones start. A schedule's stop time or **Pause** in the Workers header still stops running files where they are. |
+| **Pause** / **Resume** on a node's card | Stops new files going to that node. See [Pausing a node](https://mediapreviewgenerator.dev/guides/#pausing-a-node). |
 
 Holds you set by hand and holds a schedule sets are independent. Resuming by hand can't clear a schedule stop, and a
 schedule start can't clear a manual pause. **Resume** in the Workers header does not resume a job you paused on its own.
@@ -1743,8 +1744,8 @@ quick setup.
   the node work. Give the app a fixed address, or use `https`.
 - If the app's `https` certificate is self-signed or from your own certificate authority, mount a file that has it into
   the node's container and set `REQUESTS_CA_BUNDLE` to the file's path there. On a Mac, use the app's `http` address.
-- For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml)
-  and set `APP_URL` and `NODE_CODE` to the values in the command.
+- For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml).
+  Set `APP_URL` to the app's address and `NODE_CODE` to the code in the command.
 - About 20 worker nodes can call one app at once. With more, its pages get slow.
 
 ### Media folders and node states
@@ -1757,9 +1758,19 @@ On the node's **Media** tab, each row pairs a folder this app uses with the fold
 
 Only a **Ready** node gets work. The other states on its card are **Connecting…**, **Offline**, **Key refused**, **Update
 needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost** (only that GPU's workers stop),
-**Added twice** (one machine at two addresses) and **Turned off**. Its **Setup Health** tab says what is wrong. Three
-files it can't see within 10 minutes pause it with **Access problem** until **Test access** passes (the app also re-checks
-every 5 minutes). If a node goes away mid-file, another worker takes the file.
+**Added twice** (one machine at two addresses) and **Paused**. Its **Setup Health** tab says what is wrong. Three
+files it can't see within 10 minutes stop new work to it: the card shows **Access problem** until **Test access** passes
+(the app also re-checks every 5 minutes). If a node goes away mid-file, another worker takes the file.
+
+### Pausing a node
+
+Click **Pause** on the node's card. It finishes the files it has, then takes no more. **Resume** gives it work again.
+
+The card lists the files the node is working on, with how far each one is.
+
+A paused Plex database node gets no work either: this app doesn't read or write Plex's database through it until you
+resume it. Jobs that need the database try their files again a few times. Files still left after that wait for the next
+job that covers them.
 
 ### Moving a node to connect to the app
 
@@ -2798,7 +2809,7 @@ Plex's library-setting and detection rows have buttons (**Turn on**, **Set serve
 | **Skip buttons need Plex Pass** (critical) / **Plex Pass is active** | Without Plex Pass, Plex shows no markers and this app writes none. Get Plex Pass on the server. Viewers need Plex Pass or to be in your Plex Home. |
 | **Plex hasn't made its marker list yet** (critical) / **Plex's marker list is ready** | Turn on Plex's own intro detection for one library, play a file, then check again. After that you can set Plex's server-wide detection back to Never. Leave the library's own setting on. |
 | **Plex's library database isn't on this machine** (critical) / **…is on this machine** | Run this app on the Plex machine, or run the [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) next to Plex. With a node picked, the row reads **The Plex database node isn't on the machine with Plex's database**, with the badge **Fix on the node**. Give the node Plex's config folder from one of that machine's own disks. |
-| **The Plex database node** (critical, shown only when a node is picked) | **…is connected** is the good state. Otherwise it reads **isn't answering** (markers wait, nothing is lost), **refused this app's key** (set the same key on the node and on the Nodes page), **and this app are different versions** (the message says which to update) or **is beside a different Plex** (check the address, or markers would go into the wrong database). While it is red no marker reaches this server, and the badge reads **Fix on the node**. A node that is turned off on the Nodes page, or no longer exists, reads **Fix in this app**. |
+| **The Plex database node** (critical, shown only when a node is picked) | **…is connected** is the good state. Otherwise it reads **isn't answering** (markers wait, nothing is lost), **refused this app's key** (set the same key on the node and on the Nodes page), **and this app are different versions** (the message says which to update) or **is beside a different Plex** (check the address, or markers would go into the wrong database). While it is red no marker reaches this server, and the badge reads **Fix on the node**. A node that is paused, or isn't on the Nodes page, reads **Fix in this app**. |
 | **TV Shows: skip buttons are hidden** (critical, one row per library, named after it) / **Plex shows skip buttons in your Intro & Credits libraries** | Each library has its own *Intro markers* and *Credits markers* setting in Plex (**Edit library → Advanced**; only TV libraries have the intro one). While one is off, Plex hides every marker of that type in the library. **Turn on** switches it back on after you confirm, and **Fix must-fix items** turns on all of them. |
 | **Plex's own detection can replace your markers** (recommended) | When Plex analyses a file again it replaces the markers on it with its own, this app's included. The next Intro & Credits job puts this app's markers back, but the file shows Plex's times until then. **Set server-wide to Never** sets Plex's *Generate intro video markers* and *Generate credits video markers* to Never for the types Plex detects in your Intro & Credits libraries, after you confirm. It changes every library on the server, so **Fix all** leaves it out. |
 
@@ -3149,9 +3160,9 @@ Other machines that run work, added on the **Nodes** page and stored in `setting
 | `node_uid` | The id the machine reported last. Set by the app, not posted. A Plex database node with another id refuses requests and writes nothing. |
 | `name` | 1-80 characters, no line breaks, tabs or hidden characters. Unique: names that look the same (`Café`, `CAFÉ`) count as one. |
 | `url` | `http` or `https` address, for example `http://nuc.lan:9494`. A trailing `/` is dropped and the scheme and host are lower-cased. `400` for a query string, fragment, user name, password or an unusable host name. Empty for a node that calls the app. |
-| `connects` | `node` for a worker node that calls the app. Set by the app. Left out for a node added by address. |
+| `connects` | `node` for a worker node that calls the app, `address` for any other node. Set by the app, not posted. |
 | `key` | The node's `NODE_KEY`, or the key it made on first start. The app makes it for a node that calls the app. Up to 200 printable ASCII characters, no spaces. Never returned or logged. Posting `****`, or leaving it out, keeps the stored key. |
-| `enabled` | Boolean. A node that is off is never checked and gets no work. |
+| `enabled` | Boolean. A paused node (`false`) is never checked and gets no work. |
 | `path_mappings` | Up to 50 rows of `{"app_prefix", "node_prefix"}`: a folder as this app sees it (starts with `/`) and the same folder as the node sees it. |
 | `added_at` | When the node was added. |
 
@@ -3524,7 +3535,7 @@ Per-file outcomes, in the job's Files panel and progress breakdown:
 |---|---|---|
 | `markers_published` | Markers written | The job changed what at least one server shows. |
 | `markers_up_to_date` | Up to date | Every enabled server already showed these markers. |
-| `markers_waiting` | Waiting | A server hasn't indexed the file yet, or Plex didn't answer its Plex Pass check. |
+| `markers_waiting` | Waiting | A server hasn't indexed the file yet, Plex didn't answer its Plex Pass check, or the Plex database node is down or paused. |
 | `markers_none` | No markers found | Nothing found or confirmed. The server row says why. |
 | `markers_no_owners` | No server with Intro & Credits on | No such server holds this file. |
 | `skipped_file_not_found` | Not found | The file isn't on disk. |
@@ -4102,7 +4113,8 @@ Each entry in `servers` has `name`, `machine_id`, `host`, `port`, `ssl`, `uri`, 
 
 A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `state`, `reason`, `version`, `roles`, `legacy`, `platform`, `gpus`,
 `cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
-(`{"must_fix", "recommended"}`) and `edit_tag`. It never holds the key. `connects` is `node` for one that calls the app,
+(`{"must_fix", "recommended"}`), `edit_tag` and `running`. It never holds the key. `enabled` is `false` for a paused
+node. `running` lists the files its workers hold, each `{"title", "kind", "percent"}`. `connects` is `node` for one that calls the app,
 `address` for one the app calls. `last_called` is when a node last called, in seconds since the epoch, or `null`. In
 `used_by`, a group's `only_node` is `true` when all its devices are on this node.
 
@@ -4125,9 +4137,9 @@ A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `sta
 
 An unknown `id` is `404`.
 
-A worker node that calls the app uses these. `pair` takes the code from **Add node** and no sign-in. The others take the
-key `pair` returned, as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`. The access token doesn't open
-them.
+A worker node that calls the app uses these. `/api/node-link/pair` takes the code from **Add node** with no sign-in, and
+returns the node's key. The others take that key, as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`.
+The access token doesn't open them.
 
 | Method | Endpoint | What the node does |
 |---|---|---|
@@ -4135,6 +4147,7 @@ them.
 | POST | `/api/node-link/next` | Asks for work. The app holds the request for up to 10 seconds. |
 | POST | `/api/node-link/answer/{message_id}` | Sends an answer back, in pieces. |
 | POST | `/api/node-link/bye` | Says it is stopping. |
+| POST | `/api/node-link/enabled` | `{"link", "enabled"}` pauses (`false`) or resumes its own node. Answers `{"enabled"}`. |
 
 ### Processing state (Pause all)
 

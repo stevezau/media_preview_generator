@@ -7,9 +7,11 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import types
 from datetime import datetime
+from unittest.mock import ANY
 
 import pytest
 
@@ -286,6 +288,176 @@ class TestAccessCheck:
         assert response.status_code == 400
 
 
+class FakeLink:
+    """The link's side of the node's switch: what it was asked, and what it answers or raises."""
+
+    def __init__(self, problem: str = "") -> None:
+        self.enabled: bool | None = True
+        self.asked: list[bool] = []
+        self.problem = problem
+
+    def status(self) -> dict:
+        return dict(APP_STATUS)
+
+    def set_enabled(self, enabled: bool) -> bool:
+        from media_preview_generator.nodes.server.link_app import AppProblem
+
+        self.asked.append(enabled)
+        if self.problem:
+            raise AppProblem(self.problem)
+        return enabled
+
+
+APP_STATUS = {"url": "http://app:8080", "state": "connected", "problem": ""}
+
+
+def _linked(app, link: FakeLink):
+    state = app.extensions[node_app.EXTENSION]
+    state.link = link
+    return state
+
+
+class TestOwnMachine:
+    """``/v1/status`` and ``/v1/pause``: what the person at the node's own machine asks."""
+
+    @pytest.mark.parametrize("path", ["/v1/status", "/v1/pause"])
+    def test_they_need_the_nodes_key(self, make_app, path):
+        client = make_app().test_client()
+        send = client.get if path == "/v1/status" else client.post
+
+        assert send(path, headers={protocol.PROTOCOL_HEADER: "1"}).status_code == 401
+
+    @pytest.mark.parametrize("linked", [False, True], ids=["by-address", "linked"])
+    def test_status(self, make_app, linked):
+        app = make_app()
+        state = app.extensions[node_app.EXTENSION]
+        if linked:
+            _linked(app, FakeLink())
+
+        body = app.test_client().get("/v1/status", headers=HEADERS).get_json()
+
+        assert body.pop("node") == state.node_block
+        assert body == {
+            "ok": True,
+            "name": state.identity.name,
+            "version": __version__,
+            "roles": ["worker"],
+            "stopping": False,
+            "running": [],
+            "app": {**APP_STATUS, "paused": False} if linked else None,
+            "asked_s": None,
+        }
+
+    @pytest.mark.parametrize(("enabled", "paused"), [(True, False), (False, True), (None, None)])
+    def test_status_says_whether_the_app_paused_it(self, make_app, enabled, paused):
+        app = make_app()
+        link = FakeLink()
+        link.enabled = enabled  # None until the app has said
+        _linked(app, link)
+
+        assert app.test_client().get("/v1/status", headers=HEADERS).get_json()["app"]["paused"] is paused
+
+    def test_status_lists_the_tasks_that_run(self, make_app, media):
+        release = threading.Event()
+
+        def op(ctx, node_path, params):
+            release.wait(10)
+            return {}
+
+        client = make_app(ops={"test.op": op}).test_client()
+        spec = {"op": "test.op", "path": "/data/a.mkv", "size": 10, "mtime_ns": None,
+                "mapping": [{"app_prefix": "/data", "node_prefix": str(media)}], "gpu": None, "params": {}}  # fmt: skip
+        task_id = client.post("/v1/tasks", headers=HEADERS, json=spec).get_json()["id"]
+
+        running = client.get("/v1/status", headers=HEADERS).get_json()["running"]
+        release.set()
+        _wait_done(client, task_id)
+
+        assert running == [{"file": "a.mkv", "op": "test.op", "percent": 0.0}]
+
+    def test_asked_s_counts_from_the_apps_last_request_not_from_this_machines(self, make_app, monkeypatch):
+        now = [100.0]
+        monkeypatch.setattr(node_app.time, "monotonic", lambda: now[0])
+        app = make_app()
+        _linked(app, FakeLink())
+        client = app.test_client()
+
+        def asked_s():
+            return client.get("/v1/status", headers=HEADERS).get_json()["asked_s"]
+
+        client.get("/v1/info", headers={protocol.PROTOCOL_HEADER: "1"})
+        assert asked_s() is None
+        client.get("/v1/info", headers=HEADERS)
+        now[0] += 30
+        client.post("/v1/pause", headers=HEADERS, json={"paused": True})
+
+        assert asked_s() == 30.0
+
+    @pytest.mark.parametrize("paused", [True, False])
+    def test_pause_asks_the_app_and_answers_what_it_said(self, make_app, paused):
+        app = make_app()
+        link = FakeLink()
+        _linked(app, link)
+
+        response = app.test_client().post("/v1/pause", headers=HEADERS, json={"paused": paused})
+
+        assert (response.status_code, response.get_json()["paused"]) == (200, paused)
+        assert link.asked == [not paused]
+
+    def test_pause_on_a_node_added_by_address_says_where_to_do_it(self, make_app):
+        response = make_app().test_client().post("/v1/pause", headers=HEADERS, json={"paused": True})
+
+        assert response.status_code == 409
+        assert response.get_json()["error"] == {
+            "kind": protocol.KIND_REQUEST,
+            "message": "This node is added by its address. Pause it in the app, on the Nodes page.",
+        }
+
+    def test_pause_when_the_app_cant_be_asked(self, make_app):
+        app = make_app()
+        _linked(app, FakeLink("Can't reach http://app:8080 (connection refused)."))
+
+        response = app.test_client().post("/v1/pause", headers=HEADERS, json={"paused": True})
+
+        assert response.status_code == 502
+        assert response.get_json()["error"]["message"] == "Can't reach http://app:8080 (connection refused)."
+
+    @pytest.mark.parametrize("body", [{}, {"paused": "yes"}, {"paused": 1}, ["paused"]])
+    def test_pause_takes_only_a_bool(self, make_app, body):
+        app = make_app()
+        link = FakeLink()
+        _linked(app, link)
+
+        response = app.test_client().post("/v1/pause", headers=HEADERS, json=body)
+
+        assert response.status_code == 400 and link.asked == []
+
+    @pytest.mark.parametrize(
+        ("path", "refused"),
+        [
+            ("/v1/status", (403,)),
+            ("/v1/pause", (403,)),
+            # Spelt another way it is the same route, or none.
+            ("/v1/st%61tus", (403, 404)),
+            ("/v1/./pause", (403, 404)),
+        ],
+    )
+    def test_neither_is_answered_over_a_link(self, make_app, path, refused):
+        app = make_app()
+        link = FakeLink()
+        _linked(app, link)
+        headers = {**HEADERS, protocol.LINK_HEADER: "1"}
+        client = app.test_client()
+
+        if "pause" in path:
+            response = client.post(path, headers=headers, json={"paused": True})
+        else:
+            response = client.get(path, headers=headers)
+
+        assert response.status_code in refused and link.asked == []
+        assert "running" not in (response.get_json(silent=True) or {})
+
+
 class TestTaskRoutes:
     def test_start_poll_artifact_delete(self, make_app, media):
         def op(ctx, node_path, params):
@@ -502,7 +674,7 @@ class TestRoles:
         body = client.get("/v1/info", headers=HEADERS).get_json()
 
         # Its own id too: the role refuses a request naming another node's.
-        assert calls == [{"plex_config_dir": "/plex", "key": KEY, "node_uid": body["node"]["id"]}]
+        assert calls == [{"plex_config_dir": "/plex", "key": KEY, "node_uid": body["node"]["id"], "on_asked": ANY}]
         assert health["agent"]["version"] == "1.1.2" and health["node"]["roles"] == ["plex_db"]
         assert body["plex_db"] == {"config_dir": "/plex", "db_present": True, "machine_identifier": "abc"}
         assert "worker" not in body

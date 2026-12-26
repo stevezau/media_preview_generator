@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.marker_types import Marker
+from media_preview_generator.marker_types import Marker, MarkerType
 from media_preview_generator.markers import (
     pipeline,
     pipeline_context,
@@ -29,7 +29,14 @@ from media_preview_generator.markers.outcomes import (
 from media_preview_generator.markers.pipeline import check_item
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.media.ffprobe import Chapter
-from media_preview_generator.plex_db.errors import Capability, CapabilityReport, ItemNotFoundError, PublishError
+from media_preview_generator.plex_db.errors import (
+    AgentUnreachableError,
+    Capability,
+    CapabilityReport,
+    ItemNotFoundError,
+    PublishError,
+)
+from media_preview_generator.plex_db.remote import NodeHeldError
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers.fakes import (
     FakeClient,
@@ -345,9 +352,11 @@ class TestPublishFanOut:
         assert _state(store, media, "jellyfin-1").status == "written"
 
     @pytest.mark.parametrize(
-        "error", [PublishError("Plex's database is busy"), RuntimeError("bug")], ids=["publish-error", "unexpected"]
+        ("error", "item_status"),
+        [(PublishError("Plex's database is busy"), "not_written"), (RuntimeError("bug"), "failed")],
+        ids=["publish-error", "unexpected"],
     )
-    def test_a_write_that_raises_marks_the_item_failed_and_keeps_its_markers(self, store, media, error):
+    def test_a_write_that_raises_marks_the_item_and_keeps_its_markers(self, store, media, error, item_status):
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
         _run(_ctx(store, reg), media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
@@ -357,20 +366,22 @@ class TestPublishFanOut:
         out, _ = _run(_ctx(store, reg), media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
         row = store.get_item_publish_state("plex-1", "item-plex-1")
         assert out.outcome_key == FileOutcome.FAILED.value
-        assert (row.status, row.markers) == ("failed", written.markers) and row.version > written.version
+        assert (row.status, row.markers) == (item_status, written.markers) and row.version > written.version
         assert store.get_publish_basis(store.get_file(media).id, "plex-1") is None
 
     @pytest.mark.parametrize(
-        ("stype", "name", "expected_previous"),
+        ("stype", "name", "item_status", "expected_previous"),
         [
             # One transaction: after a failure the item row still says exactly what is ours there.
-            (ServerType.PLEX, "plex_db", [INTRO_CH, CREDITS_CH]),
+            (ServerType.PLEX, "plex_db", "not_written", [INTRO_CH, CREDITS_CH]),
             # The plugin may have stored before the error: what it holds is unknown.
-            (ServerType.JELLYFIN, "jellyfin_bridge", None),
+            (ServerType.JELLYFIN, "jellyfin_bridge", "failed", None),
         ],
         ids=["atomic", "not-atomic"],
     )
-    def test_after_a_failed_publish_previous_follows_atomic_writes(self, store, media, stype, name, expected_previous):
+    def test_after_a_failed_publish_previous_follows_atomic_writes(
+        self, store, media, stype, name, item_status, expected_previous
+    ):
         reg = _registry(media, stype)
         sid = f"{stype.value}-1"
         pub = ready_publisher(name)
@@ -379,7 +390,7 @@ class TestPublishFanOut:
         pub.write.side_effect = PublishError("boom")
         _run(_ctx(store, reg), media, {sid: pub}, probe=_probe(CHAPTERS_BOTH[:3], NEW_CUT))  # a cut without credits
         item_row = store.get_item_publish_state(sid, f"item-{sid}")
-        assert (item_row.status, item_row.markers) == ("failed", (INTRO_CH, CREDITS_CH))
+        assert (item_row.status, item_row.markers) == (item_status, (INTRO_CH, CREDITS_CH))
         pub.write.side_effect = pub.succeed
         _run(_ctx(store, reg), media, {sid: pub})
         assert pub.write.call_args.args[1] == [INTRO_CH]
@@ -871,6 +882,56 @@ class TestPlexPassUnknown:
             "2 marker(s)",
         )
         assert [c.kwargs["canonical_path"] for c in plex.write.call_args_list] == [other]
+
+
+class TestThePlexDatabaseNodeIsAway:
+    """Down, or paused on the Nodes page: the file waits with a retry code, and what was found is written once it is
+    back. Without the code it waited for whichever later job covered the file."""
+
+    PAUSED = "Plex box is paused on the Nodes page"
+
+    def _waits(self, ctx, media, plex):
+        away, _ = _run(ctx, media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
+        row = away.publisher_rows[0]
+        assert (away.outcome_key, row["status"]) == (FileOutcome.WAITING.value, ServerStatus.WAITING.value)
+        assert (row["message"], row["reason_code"]) == (self.PAUSED, "plex_db_node_away")
+
+    def _is_written(self, ctx, media, plex):
+        out, _ = _run(ctx, media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
+        assert out.publisher_rows[0]["status"] == ServerStatus.WRITTEN.value
+
+    def test_before_the_file_is_sent(self, store, media):
+        ctx = _ctx(store, _registry(media, ServerType.PLEX))
+        plex = ready_publisher()
+        ready = CapabilityReport(Capability.READY, "", {"plex_pass": True})
+        paused = CapabilityReport(Capability.AGENT_UNAVAILABLE, self.PAUSED, {"node_waits": True})
+        plex.capability.side_effect = [paused, ready]
+
+        self._waits(ctx, media, plex)
+        plex.write.assert_not_called()
+        self._is_written(ctx, media, plex)
+
+    @pytest.mark.parametrize(
+        ("error", "item_status"),
+        [(NodeHeldError, "not_written"), (AgentUnreachableError, "failed")],
+        ids=["held", "lost"],
+    )
+    def test_while_the_file_is_sent(self, store, media, error, item_status):
+        """Nothing was sent: the retry replaces what the item is known to hold. A lost answer may have been a write,
+        so what it holds is unknown."""
+        ctx = _ctx(store, _registry(media, ServerType.PLEX))
+        before = [Marker(MarkerType.INTRO, 1_000, 30_000, ("chapters",))]
+        store.set_item_publish_state("plex-1", "item-plex-1", before, "written")
+        plex = ready_publisher(atomic_writes=False)
+        plex.write.side_effect = error(self.PAUSED, state=Capability.AGENT_UNAVAILABLE)
+
+        self._waits(ctx, media, plex)
+        item = store.get_item_publish_state("plex-1", "item-plex-1")
+        assert (item.status, [(m.type, m.start_ms) for m in item.markers]) == (item_status, [(MarkerType.INTRO, 1_000)])
+
+        plex.write.side_effect = plex.succeed
+        self._is_written(ctx, media, plex)
+        assert plex.write.call_args.kwargs["previous"] == (before if item_status == "not_written" else None)
 
 
 class TestPartsKeptAsksPlexOnce:

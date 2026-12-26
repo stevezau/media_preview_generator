@@ -17,7 +17,7 @@ import requests
 from media_preview_generator.loudness import guard as loudness_guard
 from media_preview_generator.plex_db import locks
 from media_preview_generator.plex_db.errors import Capability, PublishError
-from media_preview_generator.plex_db.remote import AGENT_UNREACHABLE, RemotePlexDb
+from media_preview_generator.plex_db.remote import AGENT_DISABLED, AGENT_UNREACHABLE, RemotePlexDb
 from media_preview_generator.voice import guard as voice_guard
 from media_preview_generator.voice.guard import RemoteVoiceDb, create_voice_db, voice_capability
 from media_preview_generator.voice.plex_db import VoicePart
@@ -70,7 +70,8 @@ def test_voice(node, nothing_sent, tmp_path, enabled, refused):
         assert db._remote._client.refusal() is None
         return
     report = voice_capability(server, cfg)
-    assert report.state is (Capability.UNREACHABLE if refused == AGENT_UNREACHABLE else Capability.AGENT_UNAVAILABLE)
+    waits = refused in (AGENT_DISABLED, AGENT_UNREACHABLE)
+    assert report.state is (Capability.UNREACHABLE if waits else Capability.AGENT_UNAVAILABLE)
     assert report.message.startswith(MESSAGES[refused])
     nothing_sent.assert_not_called()
 
@@ -91,14 +92,14 @@ def test_voice_without_a_node(node, nothing_sent, tmp_path, why):
     nothing_sent.assert_not_called()
 
 
-def test_voice_node_turned_off_after_the_database_was_opened(node, nothing_sent, tmp_path):
+def test_voice_waits_for_a_node_paused_after_the_database_was_opened(node, nothing_sent, tmp_path):
     node(enabled=True)
     db = create_voice_db(_cfg(tmp_path), _server())
     node(enabled=False)
     with pytest.raises(PublishError) as caught:
         _write(db)
-    assert str(caught.value).startswith("Plex box is turned off on the Nodes page")
-    assert caught.value.state is Capability.AGENT_UNAVAILABLE
+    assert str(caught.value).startswith("Plex box is paused on the Nodes page")
+    assert caught.value.state is Capability.UNREACHABLE  # the job tries the file again (voice/job.py)
     nothing_sent.assert_not_called()
 
 

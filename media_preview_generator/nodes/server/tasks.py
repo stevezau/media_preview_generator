@@ -209,6 +209,12 @@ class NodeTask:
         with self._lock:
             self._progress = {**self._progress, **update, "percent": value if math.isfinite(value) else 0.0}
 
+    @property
+    def percent(self) -> float:
+        """How far the op says it is, 0 to 100."""
+        with self._lock:
+            return min(100.0, max(0.0, float(self._progress["percent"])))
+
     def log(self, level: str, message: str) -> None:
         name = str(level).upper()
         name = name if name in _LEVELS else "INFO"
@@ -648,6 +654,12 @@ class TaskTable:
         """Whether the table knows the task, without counting as contact."""
         with self._lock:
             return task_id in self._tasks
+
+    def running(self) -> list[dict[str, Any]]:
+        """Each unfinished task as ``{"file", "op", "percent"}``, oldest first."""
+        with self._lock:
+            tasks = sorted((t for t in self._tasks.values() if not t.is_finished), key=lambda t: t.started)
+        return [{"file": os.path.basename(task.app_path), "op": task.op, "percent": task.percent} for task in tasks]
 
     def busy(self) -> int:
         """How many tasks are running."""

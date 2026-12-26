@@ -19,7 +19,7 @@ from flask import current_app, jsonify, request
 from loguru import logger
 
 from ...jobs.group_settings import reconcile_group_settings
-from ...nodes import protocol
+from ...nodes import protocol, switch
 from ...nodes.client import (
     NodeAuthError,
     NodeClient,
@@ -58,6 +58,7 @@ from ...nodes.settings import (
 )
 from ...utils import available_cores
 from ..auth import api_token_required
+from ..jobs import get_job_manager
 from ..settings_manager import get_settings_manager
 from . import api
 from ._helpers import read_json_object
@@ -91,18 +92,19 @@ def _node_sent(value: object) -> Any:
 
 
 def _edit_tag(record: dict) -> str:
-    """A fingerprint of what the node dialog edits: name, address, on/off and mappings (never the key).
+    """A fingerprint of what the node dialog edits: name, address and mappings (never the key).
 
     The dialog sends back the tag it opened with, so a save from a tab opened before another tab's save is refused
     instead of quietly putting the old values back. The id the node reports isn't in it: the app records that by
     itself, and it must not make a dialog's save look stale.
     """
-    edited = [record.get("name"), record.get("url"), record.get("enabled"), record.get("path_mappings")]
+    edited = [record.get("name"), record.get("url"), record.get("path_mappings")]
     return hashlib.sha256(json.dumps(edited, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
-def _node_row(record: dict, details: NodeDetails | None) -> dict[str, Any]:
-    """``NODE_ROW`` for one stored node and its live details (None before the registry has it)."""
+def _node_row(record: dict, details: NodeDetails | None, running: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """``NODE_ROW`` for one stored node, its live details (None before the registry has it) and the files each node's
+    workers hold."""
     view = details.view if details else None
     cpu = details.cpu if details else {}
     return {
@@ -126,6 +128,7 @@ def _node_row(record: dict, details: NodeDetails | None) -> dict[str, Any]:
         "used_by": _used_by(record["id"]),
         "to_fix": _to_fix(record, details),
         "edit_tag": _edit_tag(record),
+        "running": running.get(record["id"], []),
     }
 
 
@@ -159,7 +162,7 @@ def _row_for(node_id: str) -> dict[str, Any] | None:
     record = find_node(get_settings_manager().nodes, node_id)
     if record is None:
         return None
-    return _node_row(record, get_registry().details(node_id))
+    return _node_row(record, get_registry().details(node_id), get_job_manager().files_by_node())
 
 
 def _not_found() -> tuple[Any, int]:
@@ -355,8 +358,11 @@ def _this_app() -> dict[str, Any]:
 
 def _list_body() -> dict[str, Any]:
     registry = get_registry()
+    running = get_job_manager().files_by_node()
     rows = [
-        _node_row(record, registry.details(record["id"])) for record in get_settings_manager().nodes if record.get("id")
+        _node_row(record, registry.details(record["id"]), running)
+        for record in get_settings_manager().nodes
+        if record.get("id")
     ]
     return {"nodes": rows, "this_app": _this_app(), "app_version": app_version()}
 
@@ -522,18 +528,12 @@ def update_node(node_id: str):
             twin = _twin(others, record["url"], uid)
             if twin is not None:
                 return _already_added(twin)
-        reconnect = any(record[k] != existing.get(k) for k in ("url", "key", "path_mappings", "enabled"))
         nodes[nodes.index(existing)] = record
         try:
             sm.update_nodes(nodes)
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
-    if reconnect:
-        from ...markers.inspect import forget_node_capability
-
-        get_registry().report_unavailable(node_id)
-        # The servers' configs name only the node, so their cached Intro & Credits answers don't see the change.
-        forget_node_capability(node_id)
+    switch.after_change(existing, record, "on the Nodes page")
     return jsonify(_row_for(node_id))
 
 

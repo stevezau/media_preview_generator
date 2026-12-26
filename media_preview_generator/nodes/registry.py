@@ -21,6 +21,7 @@ from typing import Any, NamedTuple
 
 from loguru import logger
 
+from ..worker_groups import application_timezone
 from . import protocol
 from .access_results import AccessResultStore
 from .client import (
@@ -134,7 +135,7 @@ _CAPACITY_REASONS = {
     STATE_ACCESS_PROBLEM: "fix media access first",
     STATE_NO_FFMPEG: "FFmpeg missing on node",
     STATE_TEMP_PROBLEM: "node's temp folder can't be used",
-    STATE_DISABLED: "node turned off",
+    STATE_DISABLED: "node paused",
     STATE_DUPLICATE: "node added twice",
 }
 # An offline node that answered it is restarting, or asked this app to wait, has nothing to fix on it: "node offline"
@@ -331,9 +332,10 @@ def client_for(record: dict) -> NodeClient:
 
 
 def _clock_time(when: float) -> str:
-    """``when`` (epoch seconds) as this machine's clock shows it, with the date when that isn't today."""
-    then = datetime.fromtimestamp(when)
-    return then.strftime("%H:%M" if then.date() == datetime.now().date() else "%Y-%m-%d %H:%M")
+    """``when`` (epoch seconds) on the app's clock, with the date when that isn't today."""
+    zone = application_timezone()
+    then = datetime.fromtimestamp(when, zone)
+    return then.strftime("%H:%M" if then.date() == datetime.now(zone).date() else "%Y-%m-%d %H:%M")
 
 
 def legacy_ping(url: str, key: str) -> tuple[str, str]:
@@ -1249,7 +1251,7 @@ class NodeRegistry:
 
     def _state(self, live: _Live) -> tuple[str, str]:
         if not live.record.get("enabled", True):
-            return STATE_DISABLED, "Turned off on the Nodes page"
+            return STATE_DISABLED, "Paused. Resume it on the Nodes page."
         if live.probe_state == STATE_CONNECTING:
             return STATE_CONNECTING, "Checking the node"
         if live.probe_state != STATE_READY:

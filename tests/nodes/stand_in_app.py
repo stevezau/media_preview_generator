@@ -79,7 +79,7 @@ class _Handler(BaseHTTPRequestHandler):
         elif self.path == wire.ROUTE_NEXT:
             print("next", flush=True)
             time.sleep(self.server.hold_s)
-            self._send(200, {"messages": []})
+            self._send(200, {"messages": [], "enabled": True})
         elif self.path.startswith(f"{wire.ROUTE_ANSWER}/"):
             print("answer", flush=True)
             self._send(200, {})

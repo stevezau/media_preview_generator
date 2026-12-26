@@ -35,6 +35,8 @@ class FakeApp:
         self.pairs: list[dict] = []
         self.nexts: list[dict] = []
         self.byes: list[dict] = []
+        self.switches: list[dict] = []
+        self.switch_script: deque[Callable[[], Any]] = deque()
         self.pieces: list[dict] = []
         self.events: list[str] = []
         self.queue: deque[dict] = deque()
@@ -50,6 +52,8 @@ class FakeApp:
         # Send this many answers of ``next`` that hold messages into a dead connection.
         self.lose_next = 0
         self.piece_delay_s = 0.0
+        # What ``next`` answers beside the messages.
+        self.next_extra: dict[str, Any] = {"enabled": True}
         self.sending = 0
         self.most_sending = 0
         self.app = self._build()
@@ -115,7 +119,7 @@ class FakeApp:
                 if messages and self.lose_next:
                     self.lose_next -= 1
                     return Response("the connection is gone", status=502, mimetype="text/plain")
-            return jsonify({"messages": messages})
+            return jsonify({"messages": messages, **self.next_extra})
 
         @app.post(f"{wire.ROUTE_ANSWER}/<message_id>")
         def answer(message_id: str) -> Any:
@@ -149,6 +153,16 @@ class FakeApp:
             finally:
                 with self.changed:
                     self.sending -= 1
+
+        @app.post(wire.ROUTE_ENABLED)
+        def switch() -> Any:
+            body = request.get_json()
+            self._record(self.switches, {**body, "headers": Headers(list(request.headers))})
+            refused = scripted(self.switch_script, None) or not_the_node()
+            if refused is not None:
+                return refused
+            self.next_extra = {"enabled": body["enabled"]}
+            return jsonify({"enabled": body["enabled"]})
 
         @app.post(wire.ROUTE_BYE)
         def bye() -> Any:
