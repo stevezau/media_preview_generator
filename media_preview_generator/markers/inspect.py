@@ -30,6 +30,7 @@ from .decide_agreement import marker_agreement
 from .decide_model import EOF_CLAMP_MS, DecisionStatus, resolve_end_ms
 from .decide_refine import shortened_by
 from .decide_sources import CHAPTER_OVER_STORY_DETAIL
+from .decision_rules import Rule
 from .external_ids import ids_from_path, season_label
 from .job_log import show_name
 from .models import (
@@ -873,7 +874,14 @@ def _read_as_left(
         return decisions, markers
     read = {
         mtype: dataclasses.replace(
-            d, status=DecisionStatus.DISABLED, reason=left[mtype], proposed_start_ms=None, proposed_end_ms=None
+            d,
+            status=DecisionStatus.DISABLED,
+            reason=left[mtype],
+            proposed_start_ms=None,
+            proposed_end_ms=None,
+            rule=Rule.KEPT_OWN,
+            notes=frozenset(),
+            shortening_servers=(),
         )
         if mtype in left
         else d
@@ -947,9 +955,7 @@ def _server_row(
         recorded_kept=item_state.kept_types if item_state is not None else frozenset(),
         kept_own=left_to_servers
         | frozenset(
-            mtype
-            for mtype, d in (store.get_decisions(rec.id) if rec else {}).items()
-            if is_kept_own(d.status, d.reason)
+            mtype for mtype, d in (store.get_decisions(rec.id) if rec else {}).items() if is_kept_own(d.status, d.rule)
         ),
         other_versions=(version_count or 0) > 1,
         native_credits=native_credits,
@@ -1016,7 +1022,7 @@ def _degraded_row(cfg: ServerConfig, exc: Exception) -> dict:
 
 def _shortened_by(decision: Any, registry: Any) -> dict | None:
     """The servers whose own markers shortened a decided credits/preview start, by name."""
-    server_ids = shortened_by(decision.reason) if decision.status is DecisionStatus.DECIDED else None
+    server_ids = shortened_by(decision) if decision.status is DecisionStatus.DECIDED else None
     if server_ids is None:
         return None
     names = []

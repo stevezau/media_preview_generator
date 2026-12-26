@@ -39,7 +39,6 @@ from media_preview_generator.markers.decide_model import (
     KEPT_BEFORE_RULE_CHANGE,
     DecisionContext,
     DecisionStatus,
-    TypeDecision,
 )
 from media_preview_generator.markers.decide_refine import LATEST_START_REASON
 from media_preview_generator.markers.decide_sources import SHARED_PART_REASON
@@ -99,6 +98,7 @@ from tests.markers.pipeline_helpers import (
     patched_publisher_for,
     store_file,
 )
+from tests.markers.said_helpers import said
 
 T = MarkerType
 TEXT_CREDITS = Candidate(T.CREDITS, 1_291_000, None, Source.CREDITS_TEXT)
@@ -1011,12 +1011,12 @@ def _row(source, mtype=None, start=None, end=None, *, origin="", label="", detai
 
 def _decided(mtype, start, end, *sources, reason="", locked=False):
     marker = Marker(mtype, start, end, tuple(sources), locked=locked)
-    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason or f"single source ({sources[0]})")
+    return said(mtype, DecisionStatus.DECIDED, (marker,), None, reason or f"single source ({sources[0]})")
 
 
 NONE_DECIDED = {
-    T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "no evidence"),
-    T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "no evidence"),
+    T.INTRO: said(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "no evidence"),
+    T.CREDITS: said(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "no evidence"),
 }
 BOTH = frozenset({T.INTRO, T.CREDITS})
 UNUSABLE = {"unusable": "couldn't be used (unreadable, another cut, or its library hides a type in Plex)"}
@@ -1485,17 +1485,17 @@ class TestDecidedLine:
             (_decided(T.CREDITS, 2_508_000, 2_590_000, "credits_text", locked=True), "credits 41:48–43:10 (locked by you)"),
             (_decided(T.INTRO, 0, 92_000, "carried_over"), "intro 0:00–1:32 (from the file it replaced)"),
             # The closest answer kept as a proposal isn't named: nothing was decided.
-            (TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (),
+            (said(T.CREDITS, DecisionStatus.NO_EVIDENCE, (),
                           Marker(T.CREDITS, 2_508_000, 2_590_000, ("theintrodb",)), ONLINE_ONLY_REASON),
              f"credits nothing found ({ONLINE_ONLY_REASON})"),
-            (TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "sources disagree: chapters, introdb"),
+            (said(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "sources disagree: chapters, introdb"),
              "intro nothing found (sources disagree: chapters, introdb)"),
             (NONE_DECIDED[T.INTRO], "intro nothing found"),
-            (TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "source disagrees with itself"),
+            (said(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "source disagrees with itself"),
              "credits nothing found (source disagrees with itself)"),
-            (TypeDecision(T.CREDITS, DecisionStatus.DISABLED, (), None, "kept Plex's and Emby's own markers"),
+            (said(T.CREDITS, DecisionStatus.DISABLED, (), None, "kept Plex's and Emby's own markers"),
              "credits kept Plex's and Emby's own"),
-            (TypeDecision(T.RECAP, DecisionStatus.DISABLED, (), None, "detection off"), "recap: detection off"),
+            (said(T.RECAP, DecisionStatus.DISABLED, (), None, "detection off"), "recap: detection off"),
         ],
         ids=["two-agree", "three-agree", "shared-part", "latest-start", "one-source", "chapters-unnamed", "locked",
              "carried-over",
@@ -1538,7 +1538,7 @@ class TestDecidedLine:
         assert type_phrase(decide(candidates, ctx, {})[mtype]) == f"{mtype.value} nothing found ({why})"
 
     def test_two_credits_spans_are_listed_in_order(self):
-        two = TypeDecision(
+        two = said(
             T.CREDITS,
             DecisionStatus.DECIDED,
             (

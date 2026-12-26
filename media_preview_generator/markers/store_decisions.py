@@ -8,15 +8,16 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 
 from .decide_model import DecisionStatus, TypeDecision
+from .decision_rules import Rule
 from .models import Marker, MarkerType, ordered_spans, spans_problem
 from .store_base import StoreBase, read_memoised
-from .store_rows import DecisionRow, decision_status
+from .store_rows import DecisionRow, decision_row
 
-# The reason stored (and shown) for a type the user locked in the Inspector. `decide.decide()` writes the same words
-# for a locked marker on the next run; `test_store.py` pins the two together so a save and a run never disagree.
-LOCKED_BY_USER = "locked by user"
+# The reason stored (and shown) for a type the user locked in the Inspector: the rule `decide.decide()` gives a locked
+# marker on the next run, so a save and a run never disagree.
+LOCKED_BY_USER = Rule.LOCKED.phrase
 # The reason a just-unlocked type carries until the next detection run decides it again (`unlock_markers`).
-UNLOCKED_PENDING = "unlocked; the next job decides this type again"
+UNLOCKED_PENDING = Rule.UNLOCKED.phrase
 
 
 class DecisionsMixin(StoreBase):
@@ -42,8 +43,8 @@ class DecisionsMixin(StoreBase):
                 proposed = d.proposed
                 conn.execute(
                     "INSERT OR REPLACE INTO decisions (file_id, type, status, reason, proposed_start_ms, "
-                    "proposed_end_ms, settings_fingerprint, decided_at, decided_by, told_by_others) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    "proposed_end_ms, settings_fingerprint, decided_at, decided_by, told_by_others, rule, notes, "
+                    "shortening_servers) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         file_id,
                         mtype.value,
@@ -55,6 +56,9 @@ class DecisionsMixin(StoreBase):
                         now,
                         json.dumps(list(proposed.decided_by) if proposed else []),
                         int(d.told_by_others),
+                        d.rule,
+                        json.dumps(sorted(d.notes)),
+                        json.dumps(list(d.shortening_servers)),
                     ),
                 )
                 if locked:
@@ -138,9 +142,17 @@ class DecisionsMixin(StoreBase):
                 self._write_lock(conn, file_id, spans, now)
                 conn.execute(
                     "INSERT OR REPLACE INTO decisions (file_id, type, status, reason, proposed_start_ms, "
-                    "proposed_end_ms, settings_fingerprint, decided_at, decided_by) "
-                    "VALUES (?,?,?,?,NULL,NULL,?,?,'[]')",
-                    (file_id, mtype.value, DecisionStatus.DECIDED.value, LOCKED_BY_USER, settings_fingerprint, now),
+                    "proposed_end_ms, settings_fingerprint, decided_at, decided_by, rule) "
+                    "VALUES (?,?,?,?,NULL,NULL,?,?,'[]',?)",
+                    (
+                        file_id,
+                        mtype.value,
+                        DecisionStatus.DECIDED.value,
+                        LOCKED_BY_USER,
+                        settings_fingerprint,
+                        now,
+                        Rule.LOCKED,
+                    ),
                 )
         return saved
 
@@ -171,9 +183,9 @@ class DecisionsMixin(StoreBase):
                 # An empty fingerprint never equals a real one, so `_decisions_changed` always re-saves this type.
                 conn.execute(
                     "INSERT OR REPLACE INTO decisions (file_id, type, status, reason, proposed_start_ms, "
-                    "proposed_end_ms, settings_fingerprint, decided_at, decided_by) "
-                    "VALUES (?,?,?,?,NULL,NULL,'',?,'[]')",
-                    (file_id, mtype.value, DecisionStatus.NO_EVIDENCE.value, UNLOCKED_PENDING, now),
+                    "proposed_end_ms, settings_fingerprint, decided_at, decided_by, rule) "
+                    "VALUES (?,?,?,?,NULL,NULL,'',?,'[]',?)",
+                    (file_id, mtype.value, DecisionStatus.NO_EVIDENCE.value, UNLOCKED_PENDING, now, Rule.UNLOCKED),
                 )
         return frozenset(unlocked)
 
@@ -190,21 +202,7 @@ class DecisionsMixin(StoreBase):
         """Stored decisions by type."""
         with self._reading() as conn:
             rows = conn.execute("SELECT * FROM decisions WHERE file_id=?", (file_id,)).fetchall()
-        return {
-            MarkerType(r["type"]): DecisionRow(
-                MarkerType(r["type"]),
-                decision_status(r["status"]),
-                r["reason"],
-                r["proposed_start_ms"],
-                r["proposed_end_ms"],
-                r["settings_fingerprint"],
-                r["decided_at"],
-                tuple(json.loads(r["decided_by"] or "[]")),
-                bool(r["told_by_others"]),
-                tuple(json.loads(r["answers"] or "[]")),
-            )
-            for r in rows
-        }
+        return {MarkerType(r["type"]): decision_row(r) for r in rows}
 
     def save_answers(
         self, file_id: int, answers: Mapping[MarkerType, list[dict]], *, stored: Mapping[MarkerType, DecisionRow]

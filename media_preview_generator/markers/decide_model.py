@@ -12,12 +12,11 @@ from typing import NamedTuple, cast
 
 from loguru import logger
 
+from .decision_rules import Note, Rule
 from .external_ids import episode_numbers
 from .models import SOURCE_LABELS, Candidate, Marker, MarkerType, Source
 
-# A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
-# contradicts it (``keep_published``); the reason starts with this.
-KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
+KEPT_BEFORE_RULE_CHANGE = Rule.KEPT_BEFORE_RULE_CHANGE.phrase
 # An end this near the file's end is the file's end: a source's idea of the file's length can be a little off. A
 # convention, not measured.
 EOF_CLAMP_MS = 2_000
@@ -196,6 +195,10 @@ class TypeDecision:
     from other episodes' intros, which tells no further episode (``audio.season_known.known_titles``). ``confirmed_by``
     names the sources other than servers' markers that agree with an intro or credits chapter, whether or not they moved
     an edge of it (``decided_by`` names them only when they did); it isn't stored.
+
+    ``rule`` and ``notes`` say what ``reason`` says, for code to ask; ``shortening_servers`` names the servers whose own
+    markers moved the start (``Note.SHORTENED``), none when their answers name no server. The reason stands for them in
+    comparisons.
     """
 
     type: MarkerType
@@ -205,6 +208,9 @@ class TypeDecision:
     reason: str
     told_by_others: bool = False
     confirmed_by: tuple[str, ...] = field(default=(), compare=False)
+    rule: Rule | None = field(default=None, compare=False)
+    notes: frozenset[Note] = field(default=frozenset(), compare=False)
+    shortening_servers: tuple[str, ...] = field(default=(), compare=False)
 
     @property
     def is_locked(self) -> bool:
@@ -532,9 +538,10 @@ def group_label(group: str) -> str:
     return "IntroDB/TheIntroDB" if group == _INTRODB_GROUP else REASON_SOURCE_LABELS[Source(group)]
 
 
-def no_evidence(mtype: MarkerType, proposed: Marker | None, reason: str) -> TypeDecision:
-    """Nothing is published for the type; ``proposed`` is the closest answer there was, kept for the Inspector."""
-    return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), proposed, reason)
+def no_evidence(mtype: MarkerType, proposed: Marker | None, rule: Rule, reason: str | None = None) -> TypeDecision:
+    """Nothing is published for the type; ``proposed`` is the closest answer there was, kept for the Inspector. The
+    reason is the rule's phrase, unless it says more (``reason``)."""
+    return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), proposed, reason or rule.phrase, rule=rule)
 
 
 def marker_is_sane(marker: Marker, ctx: DecisionContext) -> bool:
@@ -613,12 +620,7 @@ def refused_only_for_starting_late(of_type: list[Candidate], ctx: DecisionContex
 def failed_sanity_reason(count: int) -> str:
     """Why a type has nothing: each of the ``count`` answers it had failed :func:`sanity_problem`."""
     answers, their = ("answer", "its") if count == 1 else ("answers", "their")
-    return f"{count} {answers} failed the sanity checks: {their} times can't be right for this file"
-
-
-def kept_before_rule_change(reason: str) -> bool:
-    """Whether a decision's reason says its marker was kept through a rule change (:func:`keep_published`)."""
-    return (reason or "").startswith(KEPT_BEFORE_RULE_CHANGE)
+    return Rule.SANITY_FAILED.phrase.format(count=count, answers=answers, their=their)
 
 
 def overlap_ms(a: TypeDecision, b: TypeDecision) -> int:
@@ -629,8 +631,8 @@ def overlap_ms(a: TypeDecision, b: TypeDecision) -> int:
     )
 
 
-def demote(decision: TypeDecision, reason: str) -> TypeDecision:
-    return no_evidence(decision.type, decision.markers[0] if decision.markers else None, reason)
+def demote(decision: TypeDecision, rule: Rule) -> TypeDecision:
+    return no_evidence(decision.type, decision.markers[0] if decision.markers else None, rule)
 
 
 def length_ms(candidate: Candidate, duration_ms: int) -> int:

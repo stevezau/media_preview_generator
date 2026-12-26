@@ -444,6 +444,10 @@ ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("theintrodb_shares", "tidb_episode", "INTEGER"),
     ("decisions", "told_by_others", "INTEGER NOT NULL DEFAULT 0"),
     ("decisions", "answers", "TEXT NOT NULL DEFAULT '[]'"),
+    # What the reason says, for code to ask (``decision_rules``); NULL rule: a row from a build before these.
+    ("decisions", "rule", "TEXT"),
+    ("decisions", "notes", "TEXT NOT NULL DEFAULT '[]'"),
+    ("decisions", "shortening_servers", "TEXT NOT NULL DEFAULT '[]'"),
 )
 
 

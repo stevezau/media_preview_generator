@@ -42,9 +42,9 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import NamedTuple, TypeGuard
 
-from .decide import INTRO_RECAP_MAX_OVERLAP_MS, PREVIEW_CREDITS_MAX_OVERLAP_MS, UNCONFIRMED_OPENING_REASON
+from .decide import INTRO_RECAP_MAX_OVERLAP_MS, PREVIEW_CREDITS_MAX_OVERLAP_MS
 from .decide_model import EOF_CLAMP_MS, MIN_SEGMENT_MS, DecisionStatus, TypeDecision
-from .decide_sources import NO_EVIDENCE_REASON
+from .decision_rules import Rule
 from .models import SERVER_SOURCES, Marker, MarkerType, Source
 from .store import MarkerStore
 from .store_files import REPLACED_LENGTH_TOLERANCE_MS
@@ -52,7 +52,7 @@ from .store_rows import FileRecord, PreviousDecision
 
 # ``Marker.decided_by`` of a carried marker (not a source: nothing answered for this file).
 CARRIED_OVER = "carried_over"
-CARRIED_OVER_REASON = "carried over from the file it replaced (same length)"
+CARRIED_OVER_REASON = Rule.CARRIED_OVER.phrase
 _START_SEGMENTS = (MarkerType.INTRO, MarkerType.RECAP)
 # Per type detection decides, the type it must not overlap once both are decided (decide's cross-type checks) and how
 # far it may. A preview comes only from the user, so it is never carried; the user's own still bounds the credits.
@@ -176,7 +176,7 @@ def carry_over(
     wanted = frozenset(
         mtype
         for mtype, d in decisions.items()
-        if d.status is DecisionStatus.NO_EVIDENCE and d.reason in (NO_EVIDENCE_REASON, UNCONFIRMED_OPENING_REASON)
+        if d.status is DecisionStatus.NO_EVIDENCE and d.rule in (Rule.NO_EVIDENCE, Rule.UNCONFIRMED_OPENING)
     )
     if not wanted:
         return out
@@ -199,7 +199,9 @@ def carry_over(
             markers = tuple(m for times in held.spans if (m := _fitted(mtype, times, duration_ms)) is not None)
         markers = tuple(m for m in markers if not _overlaps(m, out))
         if markers:
-            out[mtype] = TypeDecision(mtype, DecisionStatus.DECIDED, markers, None, CARRIED_OVER_REASON)
+            out[mtype] = TypeDecision(
+                mtype, DecisionStatus.DECIDED, markers, None, CARRIED_OVER_REASON, rule=Rule.CARRIED_OVER
+            )
     return out
 
 

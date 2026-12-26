@@ -7,6 +7,7 @@ from enum import Enum
 
 from ..job_kinds import PARTLY_FAILED
 from .decide_model import DecisionStatus
+from .decision_rules import Rule
 from .models import Marker, MarkerType
 
 
@@ -133,23 +134,20 @@ def kept_own_reason(vendors: Iterable[str]) -> str:
     """
     names = list(dict.fromkeys(vendors))
     owners = " and ".join(f"{name}'s" for name in names)
-    return f"kept {owners} own marker{'s' if len(names) > 1 else ''}"
+    return Rule.KEPT_OWN.phrase.format(owners=owners, plural="s" if len(names) > 1 else "")
 
 
-def is_kept_own(status: DecisionStatus, reason: str | None) -> bool:
-    """Whether a stored decision is the kept status (``kept_own_reason``), not detection turned off.
+def is_kept_own(status: DecisionStatus, rule: Rule | None) -> bool:
+    """Whether a decision is the kept status (``kept_own_reason``), not detection turned off.
 
     Args:
         status: The decision's status.
-        reason: Its reason.
+        rule: Its rule.
 
     Returns:
         True for a type a run left to every server's own marker.
     """
-    text = reason or ""
-    return (
-        status is DecisionStatus.DISABLED and text.startswith("kept ") and text.endswith(("own marker", "own markers"))
-    )
+    return status is DecisionStatus.DISABLED and rule is Rule.KEPT_OWN
 
 
 def with_kept_note(message: str, note: str) -> str:

@@ -11,7 +11,7 @@ from .decide_model import DecisionStatus
 from .models import SERVER_SOURCES, Marker, MarkerType
 from .outcomes import is_kept_own
 from .store_base import StoreBase
-from .store_rows import SERVER_SOURCE_VALUES, ItemPublishStateRow, KeptOwnFile, PublishStateRow
+from .store_rows import SERVER_SOURCE_VALUES, ItemPublishStateRow, KeptOwnFile, PublishStateRow, decision_said
 
 # A file Check servers took for a server isn't taken for it again sooner (it may not have run: gone from disk,
 # cancelled).
@@ -235,12 +235,13 @@ class PublishMixin(StoreBase):
             kept_own_rows = [
                 r
                 for r in conn.execute(
-                    "SELECT p.item_id, d.type, d.reason, f.canonical_path, f.size, f.mtime_ns FROM publish_state p "
+                    "SELECT p.item_id, d.type, d.reason, d.rule, d.notes, d.shortening_servers, f.canonical_path, "
+                    "f.size, f.mtime_ns FROM publish_state p "
                     "JOIN decisions d ON d.file_id = p.file_id JOIN files f ON f.id = p.file_id "
                     "WHERE p.server_id=? AND p.item_id IS NOT NULL AND d.status=?",
                     (server_id, DecisionStatus.DISABLED.value),
                 )
-                if is_kept_own(DecisionStatus.DISABLED, r["reason"])
+                if is_kept_own(DecisionStatus.DISABLED, decision_said(r).rule)
             ]
         own: dict[str, list[KeptOwnFile]] = {}
         for r in kept_own_rows:

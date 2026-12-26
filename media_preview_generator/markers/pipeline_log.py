@@ -16,7 +16,7 @@ from ..utils import log_swallowed
 from . import share
 from .credits.detector_due import CUT_SHORT
 from .decide_model import DecisionStatus, TypeDecision
-from .decide_sources import NO_EVIDENCE_REASON
+from .decision_rules import Rule
 from .external_ids import ids_from_path
 from .job_log import (
     TIME_RANGE_DASH,
@@ -68,7 +68,7 @@ def decisions_summary(
         elif d.status is DecisionStatus.DISABLED:
             # Only a type every server keeps its own of is off among the enabled types (``kept_own_reason``).
             parts.append(f"{mtype.value}: {d.reason}")
-        elif d.reason == NO_EVIDENCE_REASON:
+        elif d.rule is Rule.NO_EVIDENCE:
             parts.append(f"{mtype.value}: none")
         else:
             parts.append(f"{mtype.value}: none ({d.reason})")

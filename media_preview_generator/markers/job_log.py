@@ -44,10 +44,10 @@ from ..logging_config import PER_FILE_LOG
 from .carry_over import CARRIED_OVER
 from .decide import rests_on_a_disagreement
 from .decide_agreement import TEXT_START_NOTE
-from .decide_chapters import TEXT_MOVES_CHAPTER_REASON, TEXT_OVER_CHAPTER_REASON, read_chapter_hint, story_chapter_ms
-from .decide_model import KEPT_BEFORE_RULE_CHANGE, DecisionStatus, TypeDecision, kept_before_rule_change
-from .decide_refine import shortened_by
+from .decide_chapters import read_chapter_hint, story_chapter_ms
+from .decide_model import KEPT_BEFORE_RULE_CHANGE, DecisionStatus, TypeDecision
 from .decide_sources import season_audio_overruled_chapter, took_start_from_text
+from .decision_rules import Note, Rule
 from .external_ids import ids_from_path, show_folder
 from .models import (
     SEASON_AUDIO_SOURCES,
@@ -89,8 +89,6 @@ ASKED_NOW = "asked now"
 # "asked now".
 DROPPED_NOW = "dropped now"
 _SEP = " · "
-# The decision reason of a type a chapter decides alone (``decide_chapters.decide_from_chapters``).
-_CHAPTER_RULE = "chapters"
 # Release tags and ids in a folder or file name ("{tvdb-275274}", "[imdbid-tt0944947]", "[1080p]").
 _TAG_RE = re.compile(r"[\{\[][^\}\]]*[\}\]]")
 # A resolution or cut a file's own name gives ("Heat (1995) - [Bluray-1080p]…", "…2160p…", "…Extended…"): the only
@@ -566,9 +564,9 @@ def type_phrase(decision: TypeDecision, chapters: Mapping[MarkerType, Mapping[in
         overruled = f'the "{overruled}" chapter' if overruled else "the chapters"
         if marker.locked:
             core = f"{span} (locked by you)"
-        elif decision.reason.startswith(TEXT_MOVES_CHAPTER_REASON):
+        elif decision.rule is Rule.TEXT_MOVES_CHAPTER:
             core = f"{span} ({overruled}, moved to the first credit card by credit text)"
-        elif rests_on_a_disagreement(decision.reason):
+        elif rests_on_a_disagreement(decision.notes):
             used = "the part they share is" if decision.type is MarkerType.INTRO else "the latest start is"
             core = f"{span} ({_and(names)} disagree, so only {used} used)"
         elif len(names) > 1:
@@ -580,20 +578,20 @@ def type_phrase(decision: TypeDecision, chapters: Mapping[MarkerType, Mapping[in
         else:
             core = f"{span} ({names[0] if names else decision.reason})"
         notes = []
-        if not marker.locked and took_start_from_text(decision.reason):
+        if not marker.locked and took_start_from_text(decision.notes):
             notes.append(TEXT_START_NOTE)
-        if not marker.locked and season_audio_overruled_chapter(decision.reason):
+        if not marker.locked and season_audio_overruled_chapter(decision.rule, decision.notes):
             notes.append(f"used instead of {overruled}")
-        if not marker.locked and decision.reason.startswith(TEXT_OVER_CHAPTER_REASON):
+        if not marker.locked and decision.rule is Rule.TEXT_OVER_CHAPTER:
             notes.append(f"{overruled} is off the credit roll")
-        if not marker.locked and shortened_by(decision.reason) is not None:
+        if not marker.locked and Note.SHORTENED in decision.notes:
             notes.append("start moved to the server's own marker")
-        if kept_before_rule_change(decision.reason):
+        if decision.rule is Rule.KEPT_BEFORE_RULE_CHANGE:
             notes.append(KEPT_BEFORE_RULE_CHANGE)
         return _with_notes(core, notes)
     if decision.status is DecisionStatus.NO_EVIDENCE:
-        return f"{mtype} nothing found" + ("" if decision.reason == "no evidence" else f" ({decision.reason})")
-    if is_kept_own(decision.status, decision.reason):
+        return f"{mtype} nothing found" + ("" if decision.rule is Rule.NO_EVIDENCE else f" ({decision.reason})")
+    if is_kept_own(decision.status, decision.rule):
         return f"{mtype} {decision.reason.removesuffix(' markers').removesuffix(' marker')}"
     return f"{mtype}: {decision.reason}"
 
@@ -866,7 +864,9 @@ def _already_decided(
         and decisions[t].status is DecisionStatus.DECIDED
         and decisions[t].markers
     ]
-    names = [_chapter_of(chapters, d.type, d.markers[0].start_ms) for d in decided if d.reason == _CHAPTER_RULE]
+    names = [
+        _chapter_of(chapters, d.type, d.markers[0].start_ms) for d in decided if d.rule is Rule.CHAPTERS and not d.notes
+    ]
     if decided and len(names) == len(decided) and all(names):
         if len(names) == 1:
             return f"{verb} (a chapter named {names[0]} is used as-is)"
@@ -1124,8 +1124,7 @@ def kept_types(decisions: Mapping[MarkerType, TypeDecision], item_kept: Iterable
     return frozenset(
         mtype
         for mtype, decision in decisions.items()
-        if (mtype in kept and decision.status is DecisionStatus.DECIDED)
-        or is_kept_own(decision.status, decision.reason)
+        if (mtype in kept and decision.status is DecisionStatus.DECIDED) or is_kept_own(decision.status, decision.rule)
     )
 
 
