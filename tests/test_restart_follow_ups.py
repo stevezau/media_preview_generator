@@ -282,7 +282,7 @@ class TestRunnersRecordWhenASlotWaitBegins:
         # It began waiting for a start-up slot 13 h ago and was still waiting when the app went down: its age at the
         # restart is the downtime, not the 13 h it waited, so it's revived, not failed.
         import media_preview_generator.jobs.start as jr_mod
-        from media_preview_generator.jobs import preview_job
+        from media_preview_generator.jobs import preview_wait
         from media_preview_generator.web import app as app_mod
 
         real_now = datetime.now(UTC)
@@ -294,7 +294,7 @@ class TestRunnersRecordWhenASlotWaitBegins:
                 return clock["now"]
 
         monkeypatch.setattr(job_models, "utc_now", lambda: clock["now"])
-        monkeypatch.setattr(preview_job, "datetime", Clock)
+        monkeypatch.setattr(preview_wait, "datetime", Clock)
         jm = jobs_mod.get_job_manager()
         job = jm.create_job(library_name="Sonarr: S01E01", config={"source": "sonarr", "webhook_paths": [EPISODE]})
         _rewrite(jm, job, created_at=clock["now"].isoformat())

@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
-from media_preview_generator.jobs import group_runtime, lifecycle, preview_job
+from media_preview_generator.jobs import group_runtime, lifecycle, preview_run
 from media_preview_generator.jobs.dispatcher import reset_dispatcher
 from media_preview_generator.markers import job_runner, pipeline, triggers
 from media_preview_generator.markers.credits import detector
@@ -107,7 +107,7 @@ def env(monkeypatch):
     registry = MagicMock()
     monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
     gpus = [("nvidia", "/dev/nvidia0", {"workers": 1})]
-    for module in (job_runner, preview_job, group_runtime):
+    for module in (job_runner, preview_run, group_runtime):
         monkeypatch.setattr(module, "build_selected_gpus", lambda settings, **kw: gpus)
     ctx = MagicMock()
     ctx.take_missing.return_value = 0

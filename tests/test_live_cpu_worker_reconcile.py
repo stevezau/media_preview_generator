@@ -291,7 +291,7 @@ class TestSaveSettingsReconcilesCpuWorkers:
         three_gpu_workers = [("nvidia", GPU_DEVICE, {**GPU_INFO, "workers": 3})]
 
         with patch(
-            "media_preview_generator.jobs.preview_job.build_selected_gpus",
+            "media_preview_generator.jobs.preview_run.build_selected_gpus",
             return_value=three_gpu_workers,
         ):
             resp = _save(

@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from loguru import logger
 
-from media_preview_generator.jobs import preview_job
+from media_preview_generator.jobs import preview_retry, preview_run, preview_wait
 from media_preview_generator.jobs.run_result import RunResult
 from media_preview_generator.jobs.start import start_job_async
 from media_preview_generator.web.app import create_app, run_scheduled_job
@@ -260,7 +260,7 @@ class TestStartFailures:
         assert os.listdir(tmp_path / "tmp") == []
 
     def test_a_gpu_detection_error_leaves_no_temp_folder(self, app, tmp_path):
-        with patch.object(preview_job, "build_selected_gpus", side_effect=RuntimeError("no gpu")):
+        with patch.object(preview_run, "build_selected_gpus", side_effect=RuntimeError("no gpu")):
             job, _ = _start()
 
         assert job.status == JobStatus.FAILED
@@ -405,7 +405,7 @@ class TestRetryChain:
                 return datetime.now(tz) + clock_ahead[0]
 
         monkeypatch.setattr("time.sleep", sleep)
-        monkeypatch.setattr(preview_job, "datetime", _Clock)
+        monkeypatch.setattr(preview_wait, "datetime", _Clock)
 
         with _processing(lambda *a, **k: {}):
             start_job_async(child.id, overrides)
@@ -452,7 +452,7 @@ class TestResumeMissedWhileStarting:
     ],
 )
 def test_a_jobs_own_retry_values_have_the_same_limits_as_the_global_ones(job_config, settings, expected):
-    assert preview_job._job_retry_budget(job_config, settings) == expected
+    assert preview_retry._job_retry_budget(job_config, settings) == expected
 
 
 def test_a_redo_whose_scan_couldnt_list_a_library_stays_unfinished_after_a_clean_retry(app, monkeypatch):
@@ -478,3 +478,71 @@ def test_a_redo_whose_scan_couldnt_list_a_library_stays_unfinished_after_a_clean
     assert len(configs) == 2
     assert get_job_manager().get_job(head.id).status == JobStatus.COMPLETED
     assert marked == []
+
+
+class TestParkedRun:
+    def test_a_job_parked_for_lack_of_workers_runs_again_from_its_checkpoint(self, app):
+        from media_preview_generator.jobs.parking import JobParked
+
+        jm = get_job_manager()
+        checkpoint = {"bookkeeping": {"failures": []}}
+        passes = []
+
+        def run(config, *args, **kwargs):
+            passes.append((kwargs["continuation"], jm.get_job(kwargs["job_id"]).status))
+            if kwargs["continuation"] is None:
+                kwargs["tracker_wait"](MagicMock(), MagicMock())
+            return RunResult(outcome={"generated": 1})
+
+        def park(dispatcher, tracker, manager, job_id, kind, bookkeeping):
+            assert (kind, bookkeeping()) == ("previews", {"failures": []})
+            manager.park_job(job_id, "checkpoint.json", "No workers are open")
+            raise JobParked()
+
+        with (
+            patch("media_preview_generator.jobs.parking.park_if_unavailable", side_effect=park),
+            patch("media_preview_generator.jobs.checkpoints.read_checkpoint", return_value=checkpoint) as read,
+        ):
+            job, _ = _start(run=run)
+
+        assert passes == [(None, JobStatus.RUNNING), (checkpoint, JobStatus.RUNNING)]
+        read.assert_called_once_with(jm.config_dir, job.id, "checkpoint.json")
+        assert job.status == JobStatus.COMPLETED
+        assert "resource_wait" not in job.config
+
+
+class TestAConfigThatBreaksWhileTheJobWaits:
+    def test_the_job_fails_without_running(self, app):
+        from media_preview_generator.config import ConfigValidationError, load_config
+
+        loads = []
+
+        def break_after_the_first(*args, **kwargs):
+            loads.append(1)
+            if len(loads) > 1:
+                raise ConfigValidationError(["broke meanwhile"])
+            return load_config(*args, **kwargs)
+
+        with patch("media_preview_generator.config.load_config", side_effect=break_after_the_first):
+            job, configs = _start()
+
+        assert (job.status, configs) == (JobStatus.FAILED, [])
+        assert job.error == "Configuration validation failed: broke meanwhile"
+
+
+class TestAChainRowThatCannotBeSaved:
+    """The retry itself still happens; only the head's chip is lost, and the log says which state."""
+
+    def test_the_first_retry_is_still_queued(self, app, warnings):
+        def unresolved(config, *args, **kwargs):
+            if config.webhook_paths == ["/m/a.mkv"] and len(get_job_manager().get_all_jobs()) == 1:
+                return RunResult(webhook_resolution={"unresolved_paths": ["/m/a.mkv"], "total_paths": 1})
+            return RunResult(outcome={"generated": 1})
+
+        with patch.object(get_job_manager(), "upsert_retry_chain_job", side_effect=OSError("disk full")):
+            job, configs = _start({"webhook_paths": ["/m/a.mkv"]}, run=unresolved)
+
+        assert len(configs) == 2
+        logged = "".join(warnings)
+        for state in ("scheduled", "running", "completed"):
+            assert f"upsert_retry_chain_job({state}) failed for parent {job.id}: OSError: disk full" in logged
