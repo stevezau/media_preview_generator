@@ -146,7 +146,8 @@ def build_report(key: str) -> FeatureReport:
     line = _line(key, feature.label, count, since) if entry else ""
     offer = entry.offer if entry else None
     show = enabled and offer is not None and bool(line)
-    if show and not counted and entry is not None:
+    if show and entry is not None:
+        # A clean redo reached every result it could: what still counts as older belongs to files it leaves out.
         redone = parse_utc(entry.redone)
         show = redone is None or since is None or redone < since
     return FeatureReport(

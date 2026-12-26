@@ -78,6 +78,7 @@ def test_retry_countdown_after_global_pause_is_mirrored_to_visible_head(monkeypa
     clock = [now]
     settings = SimpleNamespace(processing_paused=True)
     manager = MagicMock()
+    manager.get_job.return_value = None
     monkeypatch.setattr(shared, "get_job_manager", lambda: manager)
     monkeypatch.setattr(lifecycle, "get_job_manager", lambda: manager)
     monkeypatch.setattr(shared, "get_settings_manager", lambda: settings)
@@ -106,6 +107,7 @@ def test_retry_countdown_after_global_pause_is_mirrored_to_visible_head(monkeypa
 
 def test_retry_now_clears_the_countdown_on_the_job_and_its_mirror(monkeypatch):
     manager = MagicMock()
+    manager.get_job.return_value = None
     monkeypatch.setattr(shared, "get_job_manager", lambda: manager)
     monkeypatch.setattr(lifecycle, "get_job_manager", lambda: manager)
     monkeypatch.setattr(shared, "get_job_gate", lambda: MagicMock())
@@ -128,8 +130,10 @@ def test_retry_now_clears_the_countdown_on_the_job_and_its_mirror(monkeypatch):
 def test_a_saved_retry_time_without_a_zone_is_waited_for_as_utc(monkeypatch):
     now = datetime(2026, 10, 4, tzinfo=UTC)
     clock = [now]
-    monkeypatch.setattr(shared, "get_job_manager", lambda: MagicMock())
-    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: MagicMock())
+    manager = MagicMock()
+    manager.get_job.return_value = None
+    monkeypatch.setattr(shared, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: manager)
     monkeypatch.setattr(shared, "get_job_gate", lambda: MagicMock())
     monkeypatch.setattr(lifecycle, "get_job_gate", lambda: MagicMock())
     monkeypatch.setattr(shared, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
@@ -174,7 +178,7 @@ def _parent_and_spec(monkeypatch, tmp_path, created):
     parent = manager.create_job(kind="loudness")
     monkeypatch.setattr(audio_runner, "get_job_manager", lambda: manager)
     monkeypatch.setattr(audio_runner, "retry_policy", lambda _sm: (3, 10))
-    monkeypatch.setattr(audio_runner, "_chain_state", lambda *a, **k: None)
+    monkeypatch.setattr(audio_runner, "set_chain_state", lambda *a, **k: None)
 
     def create(**kw):
         child = manager.create_job(

@@ -12,7 +12,7 @@ from loguru import logger
 from ..job_kinds import JOB_KIND_PREVIEWS
 from ..utils import parse_utc
 from ..web import job_gate
-from ..web.job_models import TERMINAL_STATUSES, JobStatus
+from ..web.job_models import RETRY_HELD_UNTIL, RETRY_WAIT_LEFT, TERMINAL_STATUSES, JobStatus
 
 if TYPE_CHECKING:
     from ..web.job_models import Job
@@ -52,7 +52,8 @@ def _policy(manager: JobManager, job_id: str, preflight_complete: bool) -> tuple
             deadline = cfg.get("scheduled_at")
             if not deadline and not cfg.get("parked_checkpoint"):
                 return priority, False
-        if _future(deadline) or _future(cfg.get("webhook_fire_at")):
+        due_times = (deadline, cfg.get(RETRY_HELD_UNTIL), cfg.get("webhook_fire_at"))
+        if RETRY_WAIT_LEFT in cfg or any(_future(when) for when in due_times):
             return priority, False
     return priority, True
 

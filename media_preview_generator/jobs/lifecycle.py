@@ -10,11 +10,20 @@ from typing import Any
 
 from loguru import logger
 
-from ..utils import JOB_LOG_SKIP, parse_utc
+from ..utils import JOB_LOG_SKIP, log_swallowed, parse_utc, redact_secrets
 from ..utils import utcnow as _utcnow
 from ..web.job_gate import get_job_gate, release_slot
 from ..web.job_logs import JobLogSink
-from ..web.job_models import PAUSED_BY_SCHEDULE, TERMINAL_STATUSES, Job, JobStatus, WorkerStatus
+from ..web.job_models import (
+    PAUSED_BY_SCHEDULE,
+    RETRY_HELD_UNTIL,
+    RETRY_WAIT_LEFT,
+    TERMINAL_STATUSES,
+    Job,
+    JobStatus,
+    WorkerStatus,
+    due_time,
+)
 from ..web.jobs import JobManager, get_job_manager
 from ..web.settings_manager import get_settings_manager
 from .file_results import set_file_result_callback
@@ -25,9 +34,6 @@ from .worker import is_job_thread_for
 
 # How often a waiting job looks again.
 POLL_S = 1.0
-
-# How far a pause may move a retry's due time before it is saved again: the most a restart during the pause can lose.
-DUE_SAVE_STEP = timedelta(minutes=1)
 
 # A follow-up's config key once its runner has read its files: nothing joins it after that.
 FILES_SEALED = "files_sealed"
@@ -189,6 +195,35 @@ def another_retry_is_live(jm: JobManager, head_id: str, job_id: str) -> bool:
     )
 
 
+def set_chain_state(
+    jm: JobManager, head_id: str, outcome: str, *, attempt: int, max_attempts: int, **details: Any
+) -> None:
+    """Show what a job's retries are doing on its own row, the only one the user sees. Never raises: the retry runs
+    either way, the row just doesn't show it.
+
+    Args:
+        jm: The job manager.
+        head_id: The job the retries belong to.
+        outcome: ``scheduled``, ``queued_for_slot``, ``running``, ``completed`` or ``exhausted``.
+        attempt: The retry this state is about.
+        max_attempts: The retry count in force.
+        details: What only some states take (``JobManager.upsert_retry_chain_job``).
+    """
+    try:
+        jm.upsert_retry_chain_job(
+            originating_job_id=head_id, outcome=outcome, attempt=attempt, max_attempts=max_attempts, **details
+        )
+    except Exception as exc:
+        log_swallowed(
+            "WARNING",
+            "Couldn't update the retry status ({}) of job {}: {}",
+            outcome,
+            head_id,
+            redact_secrets(f"{type(exc).__name__}: {exc}"),
+            exc=exc,
+        )
+
+
 def retry_chain_is_over(jm: JobManager, head_id: str, job_id: str) -> bool:
     """Whether a retry that has just completed was the last of its chain, so the head gets its final status.
 
@@ -309,9 +344,13 @@ def give_back_slot_and_flags(jm: JobManager, job_id: str, slot: dict) -> None:
     jm.clear_active_worker_pool(job_id)
 
 
-def _due_time(cfg: dict) -> datetime | None:
-    """When a job may start (its ``retry_not_before``); None when it has no due time that can be read."""
-    return parse_utc(cfg.get("retry_not_before"))
+def countdown_end(cfg: dict, now: datetime) -> datetime | None:
+    """When a waiting job may start: its due time, or once what a pause left of its countdown has passed from ``now``.
+    None when it has no due time that can be read."""
+    due, left = due_time(cfg), cfg.get(RETRY_WAIT_LEFT)
+    if due is None or not isinstance(left, int | float):
+        return due
+    return max(due, now + timedelta(seconds=left))
 
 
 def seal_if_due(jm: JobManager, job_id: str, lock: threading.Lock) -> bool:
@@ -330,7 +369,7 @@ def seal_if_due(jm: JobManager, job_id: str, lock: threading.Lock) -> bool:
     """
     with lock:
         job = jm.get_job(job_id)
-        due = _due_time((job.config or {}) if job is not None else {})
+        due = due_time(job.config if job is not None else {})
         if due is not None and _utcnow() < due:
             return False
         jm.merge_job_config(job_id, {FILES_SEALED: True})
@@ -346,8 +385,8 @@ def wait_for_retry_time(
 ) -> bool:
     """Hold a retry, a verify or a webhook's job until it is due. Runs before the gate, so waiting costs no slot.
 
-    The due time is read from the job on every poll: a file that joins the job moves it (``markers.triggers``). A pause
-    moves it too, and that is saved, so a restart keeps what was left of the wait.
+    The due time is read from the job on every poll: a file that joins the job moves it (``markers.triggers``). The
+    countdown stands still while everything is paused (Pause all, quiet hours), over any restart.
 
     Args:
         job_id: The job that waits.
@@ -359,29 +398,29 @@ def wait_for_retry_time(
     Returns:
         False if the job was cancelled while waiting.
     """
-    due = _due_time(cfg)
-    if due is None:
-        return True
-    saved = due
     jm = get_job_manager()
 
-    def follow_a_move() -> bool:
-        nonlocal saved, due
+    def live_config() -> dict:
         job = jm.get_job(job_id)
-        moved = _due_time((job.config or {}) if job is not None else {})
-        if moved is None or moved == saved:
+        return (job.config or {}) if job is not None else cfg
+
+    config = live_config()
+    end = countdown_end(config, _utcnow())
+    if end is None or _utcnow() >= end:
+        return True
+    due, listed, stopped = end, parse_utc(config.get("retry_not_before")), RETRY_WAIT_LEFT in config
+
+    def follow_a_move() -> bool:
+        nonlocal listed, due
+        moved = parse_utc(live_config().get("retry_not_before"))
+        if moved is None or moved == listed:
             return False
-        saved = due = moved
+        listed, due = moved, max(due, moved)
         return True
 
-    def save_due() -> None:
-        nonlocal saved
-        saved = due
-        jm.merge_job_config(job_id, {"retry_not_before": due.isoformat()})
+    def save_what_is_left() -> None:
+        jm.merge_job_config(job_id, {RETRY_WAIT_LEFT: (due - _utcnow()).total_seconds()})
 
-    follow_a_move()
-    if _utcnow() >= due:
-        return True
     get_job_gate().defer_preflight(job_id)
 
     def update_wait(**kwargs: Any) -> None:
@@ -409,28 +448,31 @@ def wait_for_retry_time(
         )
 
     show_countdown()
-    was_paused = False
     while _utcnow() < due:
         if cancel_check():
             return False
         # The chain head's "Retry now" (POST /api/jobs/<head>/retry-now) flags this retry, as for preview retries.
         if is_force_fire_now_set(jm, job_id):
             jm.add_log(job_id, "INFO - Retry started now, as you asked")
+            jm.merge_job_config(job_id, {}, remove=(RETRY_WAIT_LEFT,))
             break
-        paused = get_settings_manager().processing_paused
-        if was_paused and not paused:
-            save_due()
-            update_wait(retry_eta=due.isoformat())
-        was_paused = paused
         slept_from = _utcnow()
-        time.sleep(POLL_S)
-        if paused:
-            # The countdown stands still while everything is paused (Pause all, quiet hours), as a preview retry's does.
+        if get_settings_manager().processing_paused:
+            if not stopped:
+                stopped = True
+                save_what_is_left()
+            time.sleep(POLL_S)
             due += _utcnow() - slept_from
+        else:
+            if stopped:
+                stopped = False
+                jm.merge_job_config(job_id, {RETRY_HELD_UNTIL: due.isoformat()}, remove=(RETRY_WAIT_LEFT,))
+                update_wait(retry_eta=due.isoformat())
+            time.sleep(POLL_S)
         if follow_a_move():
+            if stopped:
+                save_what_is_left()
             show_countdown()
-        elif due - saved >= DUE_SAVE_STEP:
-            save_due()
     update_wait(retry_eta=None)
     return True
 

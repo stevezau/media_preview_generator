@@ -547,4 +547,4 @@ class TestAChainRowThatCannotBeSaved:
         assert len(configs) == 2
         logged = "".join(warnings)
         for state in ("scheduled", "running", "completed"):
-            assert f"upsert_retry_chain_job({state}) failed for parent {job.id}: OSError: disk full" in logged
+            assert f"Couldn't update the retry status ({state}) of job {job.id}: OSError: disk full" in logged

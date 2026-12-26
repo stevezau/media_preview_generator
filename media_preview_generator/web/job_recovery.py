@@ -22,6 +22,7 @@ from .job_models import (
     Job,
     JobProgress,
     JobStatus,
+    due_time,
     job_pause_reasons,
 )
 from .job_retention import JobRetentionMixin
@@ -34,18 +35,6 @@ def _past_heartbeat(config: dict | None, key: str) -> datetime | None:
     """
     when = parse_utc((config or {}).get(key))
     return when if when is not None and when <= job_models.utc_now() else None
-
-
-def _due_time(config: dict | None) -> datetime | None:
-    """The moment a job that hasn't started could first run: its due time (``retry_not_before`` of an Intro & Credits
-    job queued to wait, ``scheduled_at`` of a preview retry).
-
-    Returns:
-        That time (UTC), or None when the job has none that can be read.
-    """
-    cfg = config or {}
-    times = [when for key in ("retry_not_before", "scheduled_at") if (when := parse_utc(cfg.get(key)))]
-    return max(times, default=None)
 
 
 class JobRecoveryMixin(JobControlMixin, JobRetentionMixin):
@@ -145,7 +134,7 @@ class JobRecoveryMixin(JobControlMixin, JobRetentionMixin):
                 # A job that never started is only as old as the moment it could first run: its due time (a
                 # TheIntroDB recheck waits for the next UTC day) or its preview job's end (a follow-up waits for
                 # that first).
-                ref_time = max(ref_time, _due_time(job.config) or ref_time, self._followed_job_end(job) or ref_time)
+                ref_time = max(ref_time, due_time(job.config) or ref_time, self._followed_job_end(job) or ref_time)
             # A job waiting for a gate slot is as old as the last time it was seen waiting (the runners refresh it
             # while they wait), so a job queued behind a long scan is aged by the downtime only.
             for key in (SLOT_WAIT_SINCE, LAST_ACTIVE_AT):
@@ -407,8 +396,8 @@ class JobRecoveryMixin(JobControlMixin, JobRetentionMixin):
         basename: str = "",
         attempt: int,
         max_attempts: int,
-        next_run_at: str | None,
-        wait_seconds: int | None,
+        next_run_at: str | None = None,
+        wait_seconds: int | None = None,
         outcome: str,  # "scheduled" | "queued_for_slot" | "running" | "completed" | "exhausted"
         server_id: str | None = None,
         server_name: str | None = None,

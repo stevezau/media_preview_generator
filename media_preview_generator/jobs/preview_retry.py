@@ -22,7 +22,7 @@ from .job_messages import (
     retry_reason_text,
     server_wait_reason,
 )
-from .lifecycle import RetryStart, another_retry_is_live, start_one_retry
+from .lifecycle import RetryStart, another_retry_is_live, set_chain_state, start_one_retry
 from .orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 
 if TYPE_CHECKING:
@@ -487,29 +487,20 @@ def _mark_chain_scheduled(
     #
     # ``source`` comes from the head, not ``current_job``: that may itself be a retry, without the trigger label.
     head = job_manager.get_job(parent_id) if parent_id != job_id else current_job
-    try:
-        job_manager.upsert_retry_chain_job(
-            basename=basename,
-            attempt=attempt,
-            max_attempts=budget.max_retries,
-            next_run_at=scheduled_at,
-            wait_seconds=wait_seconds,
-            outcome="scheduled",
-            originating_job_id=parent_id,
-            server_id=server_id,
-            server_name=server_name,
-            server_type=server_type,
-            source=(head.config or {}).get("source") if head else None,
-        )
-    except Exception as exc:
-        # Best-effort: the retry still runs, the head's chip just won't tick down. WARNING so a
-        # silently broken chip shows in normal logs.
-        logger.warning(
-            "upsert_retry_chain_job(scheduled) failed for parent {}: {}: {}",
-            parent_id,
-            type(exc).__name__,
-            exc,
-        )
+    set_chain_state(
+        job_manager,
+        parent_id,
+        "scheduled",
+        attempt=attempt,
+        max_attempts=budget.max_retries,
+        next_run_at=scheduled_at,
+        wait_seconds=wait_seconds,
+        basename=basename,
+        server_id=server_id,
+        server_name=server_name,
+        server_type=server_type,
+        source=(head.config or {}).get("source") if head else None,
+    )
 
 
 def _retry_parent_title(current_job: Job | None, paths: list[str], basenames: list[str]) -> str:
@@ -593,14 +584,13 @@ def end_unstarted_retry_chain(job_manager: JobManager, job_id: str, budget: Retr
         return
     # Ends the run's own bookkeeping: left counted as running, the job can't be deleted until a restart.
     job_manager.complete_job(job_id, error=message)
-    job_manager.upsert_retry_chain_job(
-        basename=head.library_name or "",
+    set_chain_state(
+        job_manager,
+        job_id,
+        "exhausted",
         attempt=1,
         max_attempts=budget.max_retries,
-        next_run_at=None,
-        wait_seconds=None,
-        outcome="exhausted",
-        originating_job_id=job_id,
+        basename=head.library_name or "",
         reason=message,
         successes=count_successes(head.progress.outcome),
     )
@@ -652,30 +642,18 @@ def end_retry_chain(
     if chapter_warning:
         reason = " ".join(part for part in (reason, chapter_warning) if part)
 
-    try:
-        job_manager.upsert_retry_chain_job(
-            basename=(head.library_name or ""),
-            attempt=budget.attempt,
-            max_attempts=budget.max_retries,
-            next_run_at=None,
-            wait_seconds=None,
-            outcome=outcome,
-            originating_job_id=head_id,
-            reason=reason,
-            source=(head.config or {}).get("source"),
-            publishers=publishers,
-            successes=max(tally.successes, count_successes(head.progress.outcome)),
-        )
-    except Exception as exc:
-        # WARNING (not DEBUG): a terminal-state upsert failure leaves the head stuck PENDING/RUNNING
-        # forever even though no further retries will fire.
-        logger.warning(
-            "upsert_retry_chain_job({}) failed for parent {}: {}: {}",
-            outcome,
-            head_id,
-            type(exc).__name__,
-            exc,
-        )
+    set_chain_state(
+        job_manager,
+        head_id,
+        outcome,
+        attempt=budget.attempt,
+        max_attempts=budget.max_retries,
+        basename=head.library_name or "",
+        reason=reason,
+        source=(head.config or {}).get("source"),
+        publishers=publishers,
+        successes=max(tally.successes, count_successes(head.progress.outcome)),
+    )
 
 
 def _chain_publishers(job_manager: JobManager, head_id: str) -> tuple[list[dict] | None, bool]:
@@ -726,14 +704,13 @@ def settle_ended_retry_chain(job_manager: JobManager, job_id: str) -> None:
     if child.status == JobStatus.CANCELLED:
         job_manager.cancel_job(head.id)
         return
-    job_manager.upsert_retry_chain_job(
+    set_chain_state(
+        job_manager,
+        head.id,
+        "exhausted",
+        attempt=int(cfg.get("retry_attempt") or 0),
+        max_attempts=int(cfg.get("max_retries") or 0),
         basename=head.library_name or "",
-        attempt=int(cfg.get("retry_attempt", 0)),
-        max_attempts=int(cfg.get("max_retries", 0)),
-        next_run_at=None,
-        wait_seconds=None,
-        outcome="exhausted",
-        originating_job_id=head.id,
         reason=f"A retry of this job failed: {child.error}",
         successes=count_successes(head.progress.outcome),
     )

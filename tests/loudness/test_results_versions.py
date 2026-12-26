@@ -191,7 +191,7 @@ def test_a_retry_carries_redo_older_and_the_redo_marker(monkeypatch):
     )
     monkeypatch.setattr(audio_runner, "retry_policy", lambda _sm: (3, 10))
     monkeypatch.setattr(audio_runner, "get_job_manager", lambda: NoLiveRetryJobManager())
-    monkeypatch.setattr(audio_runner, "_chain_state", lambda *a, **k: None)
+    monkeypatch.setattr(audio_runner, "set_chain_state", lambda *a, **k: None)
     parent = MagicMock(id="j1", priority=3)
     queued = audio_runner._queue_retry(
         parent, {"redo_older": True, "source": "manual"}, ["/m/a.mkv"], {}, spec=job.LOUDNESS_KIND

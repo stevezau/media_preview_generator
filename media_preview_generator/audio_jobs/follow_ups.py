@@ -193,8 +193,8 @@ def _join_waiting_audio_job(
         if len(listed) + len(new) > MAX_RETRY_FILES:
             continue
         if new:
-            joined = {**cfg, "file_paths": listed + new, **start_after_join(job, cfg, delay_s)}
-            if not jm.update_job_config_if_pending(job.id, joined):
+            updates = {"file_paths": listed + new, **start_after_join(job, cfg, delay_s)}
+            if not jm.update_job_config_if_pending(job.id, updates):
                 continue
             jm.update_job_library_name(job.id, files_name(spec.label, len(listed) + len(new)))
         return job.id

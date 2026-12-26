@@ -7,25 +7,24 @@ from datetime import UTC, datetime, timedelta
 
 from loguru import logger
 
-from ..utils import parse_utc
 from ..web.job_gate import format_wait_message
-from ..web.job_models import Job
+from ..web.job_models import RETRY_WAIT_LEFT, Job
 from ..web.jobs import JobManager
 from .job_messages import format_retry_wait_server_label, retry_wait_reasons
-from .lifecycle import DUE_SAVE_STEP, is_force_fire_now_set
+from .lifecycle import countdown_end, is_force_fire_now_set, set_chain_state
 
 
 def _preview_retry_deadline(config: dict, now: datetime) -> datetime:
     """Return the saved retry deadline so a restart does not renew the backoff.
 
     Args:
-        config: Persisted retry configuration, including its scheduled time.
-        now: Current UTC time, used for legacy retries without a valid deadline.
+        config: Persisted retry configuration, including its scheduled time and what a pause left of its countdown.
+        now: Current UTC time.
 
     Returns:
         The retry deadline as an aware UTC datetime.
     """
-    due = parse_utc(config.get("scheduled_at"))
+    due = countdown_end(config, now)
     if due is not None:
         return due
     return now + timedelta(seconds=max(1, int(config.get("retry_delay", 30))))
@@ -36,7 +35,7 @@ def _preview_retry_deadline(config: dict, now: datetime) -> datetime:
 def wait_before_retry(job_manager: JobManager, job_id: str, retry_job: Job, retry_head_id: str | None) -> bool:
     """Count down a retry job's backoff. It holds no start-up slot meanwhile.
 
-    The countdown stands still while processing is paused, and "Retry now" ends it.
+    The countdown stands still while processing is paused, over any restart, and "Retry now" ends it.
 
     Args:
         job_manager: The job manager.
@@ -61,7 +60,6 @@ def wait_before_retry(job_manager: JobManager, job_id: str, retry_job: Job, retr
     cancelled = False
     elapsed = 0
     was_paused = False
-    saved_due = retry_due
     while elapsed < delay_sec:
         if job_manager.is_cancellation_requested(job_id):
             cancelled = True
@@ -76,22 +74,21 @@ def wait_before_retry(job_manager: JobManager, job_id: str, retry_job: Job, retr
                 job_id,
                 "INFO - Retry started now, as you asked",
             )
+            job_manager.merge_job_config(job_id, {}, remove=(RETRY_WAIT_LEFT,))
             break
         if get_settings_manager().processing_paused:
-            was_paused = True
+            if not was_paused:
+                was_paused = True
+                job_manager.merge_job_config(job_id, {RETRY_WAIT_LEFT: delay_sec - elapsed})
             paused_from = datetime.now(UTC)
             time.sleep(0.5)
             retry_due += datetime.now(UTC) - paused_from
-            if retry_due - saved_due >= DUE_SAVE_STEP:
-                saved_due = retry_due
-                job_manager.merge_job_config(job_id, {"scheduled_at": retry_due.isoformat()})
             continue
         if was_paused:
             # The countdown stood still, so the due time moved: show it, and keep it over a restart.
             was_paused = False
-            saved_due = retry_due
             retry_eta = retry_due.isoformat()
-            job_manager.merge_job_config(job_id, {"scheduled_at": retry_eta})
+            job_manager.merge_job_config(job_id, {"scheduled_at": retry_eta}, remove=(RETRY_WAIT_LEFT,))
             job_manager.update_progress(job_id, retry_eta=retry_eta)
             if retry_head_id:
                 job_manager.update_progress(retry_head_id, retry_eta=retry_eta)
@@ -123,7 +120,7 @@ def _show_retry_wait_start(
     """Say in the job's log why it waits, and start the countdown on its card."""
     retry_eta = retry_due.isoformat()
     # Seal legacy deadlines too: restarting during their first wait must not reset it.
-    job_manager.merge_job_config(job_id, {"scheduled_at": retry_eta})
+    job_manager.merge_job_config(job_id, {"scheduled_at": retry_eta}, remove=(RETRY_WAIT_LEFT,))
     parent_job_id = (retry_job.config or {}).get("parent_job_id")
     parent_job = job_manager.get_job(parent_job_id) if parent_job_id else None
     server_label = format_retry_wait_server_label(parent_job, retry_job)
@@ -174,24 +171,14 @@ def slot_wait_reporter(job_manager: JobManager, job: Job, retry_head_id: str | N
         # Each chain state is saved and announced, so only a changed count is worth one.
         if retry_head_id and head_shows != active:
             head_shows = active
-            try:
-                job_manager.upsert_retry_chain_job(
-                    attempt=int(job.config.get("retry_attempt") or 0),
-                    max_attempts=int(job.config.get("max_retries") or 0),
-                    next_run_at=None,
-                    wait_seconds=None,
-                    outcome="queued_for_slot",
-                    originating_job_id=retry_head_id,
-                    wait_active=active,
-                )
-            except Exception as exc:
-                # As the other chain states: the retry still runs, its row just doesn't show this.
-                logger.warning(
-                    "upsert_retry_chain_job(queued_for_slot) failed for parent {}: {}: {}",
-                    retry_head_id,
-                    type(exc).__name__,
-                    exc,
-                )
+            set_chain_state(
+                job_manager,
+                retry_head_id,
+                "queued_for_slot",
+                attempt=int(job.config.get("retry_attempt") or 0),
+                max_attempts=int(job.config.get("max_retries") or 0),
+                wait_active=active,
+            )
 
     return on_wait
 
@@ -207,25 +194,13 @@ def mark_retry_chain_running(job_manager: JobManager, job_id: str) -> None:
     parent_id = (job.config or {}).get("parent_job_id") if job and job.config.get("is_retry") else None
     if job is None or not parent_id:
         return
-    try:
-        parent = job_manager.get_job(parent_id)
-        job_manager.upsert_retry_chain_job(
-            basename=(parent.library_name or "") if parent else "",
-            attempt=int(job.config.get("retry_attempt", 0)),
-            max_attempts=int(job.config.get("max_retries", 0)),
-            next_run_at=None,
-            wait_seconds=None,
-            outcome="running",
-            originating_job_id=parent_id,
-            source=(parent.config or {}).get("source") if parent else None,
-        )
-    except Exception as exc:
-        # WARNING (not DEBUG): operator-visible. A
-        # regression here silently leaves the parent's
-        # chip stuck on the previous attempt's state.
-        logger.warning(
-            "upsert_retry_chain_job(running) failed for parent {}: {}: {}",
-            parent_id,
-            type(exc).__name__,
-            exc,
-        )
+    parent = job_manager.get_job(parent_id)
+    set_chain_state(
+        job_manager,
+        parent_id,
+        "running",
+        attempt=int(job.config.get("retry_attempt") or 0),
+        max_attempts=int(job.config.get("max_retries") or 0),
+        basename=(parent.library_name or "") if parent else "",
+        source=(parent.config or {}).get("source") if parent else None,
+    )

@@ -485,15 +485,15 @@ class JobManager(JobRecoveryMixin, JobControlMixin, JobLogsMixin, JobRetentionMi
                 return False
             return self.merge_job_config(job_id, {"chapter_warning_dismissed": job.completed_at})
 
-    def update_job_config_if_pending(self, job_id: str, config: dict[str, Any]) -> bool:
-        """Update stored config for a job only while it is still PENDING.
+    def update_job_config_if_pending(self, job_id: str, updates: dict[str, Any]) -> bool:
+        """Set some keys of a job's stored config only while it is still PENDING, keeping every other key as it is now.
 
         The status check and the write happen under one hold of the manager's lock, so a cancel (or a start) can't
         land between them: files joining a waiting job are never written into a job that will no longer run them.
 
         Args:
             job_id: Job identifier.
-            config: The job's new config.
+            updates: Keys to set.
 
         Returns:
             True when the config was written; False when the job is missing or no longer pending.
@@ -502,7 +502,7 @@ class JobManager(JobRecoveryMixin, JobControlMixin, JobLogsMixin, JobRetentionMi
             job = self._jobs.get(job_id)
             if job is None or job.status != JobStatus.PENDING:
                 return False
-            job.config = dict(config)
+            job.config = {**(job.config or {}), **updates}
             self._persist_job(job)
             self._emit_event("job_updated", job.to_dict())
             return True

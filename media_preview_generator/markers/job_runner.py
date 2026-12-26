@@ -47,6 +47,7 @@ from ..jobs.lifecycle import (
     retry_chain_is_over,
     seal_if_due,
     server_pin,
+    set_chain_state,
     start_one_retry,
     take_start_slot,
     wait_for_retry_time,
@@ -110,7 +111,7 @@ RETRY_HEAD_PATHS = "retry_head_paths"
 # Serialises webhook episodes joining a waiting follow-up with its runner reading them.
 FOLLOW_UP_LOCK = threading.Lock()
 # Config keys updated by webhook joins or the runner's file seal.
-_JOINED_KEYS = ("file_paths", "webhook_item_id_hints", FILES_SEALED)
+_JOINED_KEYS = ("file_paths", "webhook_item_id_hints", "retry_not_before", FILES_SEALED)
 
 
 class _Pin(TypedDict, total=False):
@@ -180,56 +181,6 @@ def _retry_reason(waiting: dict[str, set[str]]) -> str:
     return f"{listed} yet"
 
 
-def _upsert_chain(
-    jm,
-    head_id: str,
-    *,
-    attempt: int,
-    max_attempts: int,
-    outcome: str,
-    next_run_at: str | None = None,
-    wait_seconds: int | None = None,
-    reason: str | None = None,
-    **details: int,
-) -> None:
-    """Move the chain head's row through the preview retries' chain states (``upsert_retry_chain_job``). Never raises.
-
-    Args:
-        jm: The job manager.
-        head_id: The job whose row the chain is.
-        attempt: The retry this state is about.
-        max_attempts: The retry count in force.
-        outcome: ``scheduled``, ``queued_for_slot``, ``running``, ``completed`` or ``exhausted``.
-        next_run_at: When the scheduled retry starts.
-        wait_seconds: Its delay (the countdown bar).
-        reason: What to say about a chain that ended with something left to say.
-        details: What only some states take: ``wait_active``, the busy start-up slots, for ``queued_for_slot``;
-            ``successes``, the chain's files that ended well, for its end.
-    """
-    try:
-        jm.upsert_retry_chain_job(
-            attempt=attempt,
-            max_attempts=max_attempts,
-            next_run_at=next_run_at,
-            wait_seconds=wait_seconds,
-            outcome=outcome,
-            originating_job_id=head_id,
-            reason=reason,
-            **details,
-        )
-    except Exception as exc:
-        # As the preview runner: the retry still runs, the row just doesn't show it.
-        log_swallowed(
-            "WARNING",
-            "Couldn't update the retry status ({}) of Intro & Credits job {}: {}: {}",
-            outcome,
-            head_id,
-            type(exc).__name__,
-            exc,
-            exc=exc,
-        )
-
-
 def _results_from_rows(jm, head_id: str, store) -> ChainResults:
     """A chain's results as the chain head's Files-panel rows say, which its retries update: for a retry queued before
     retries carried what the chain's other files came to (``CHAIN_BASELINE``).
@@ -249,7 +200,7 @@ def _results_from_rows(jm, head_id: str, store) -> ChainResults:
 
 def _count_chain(jm, cfg: dict, own: ChainResults, store) -> ChainResults:
     """What the whole chain of a retry came to, now that the retry ran, shown on the chain head. Never raises; the next
-    chain state (``_upsert_chain``) stores the counts.
+    chain state (``set_chain_state``) stores the counts.
 
     Args:
         jm: The job manager.
@@ -323,12 +274,12 @@ def _end_chain(jm, cfg: dict, results: ChainResults, waiting: dict[str, set[str]
         left=Counter(ended_as.get(path, FileOutcome.WAITING.value) for path in left),
         left_text=left_text,
     )
-    _upsert_chain(
+    set_chain_state(
         jm,
         cfg["parent_job_id"],
+        "exhausted" if left else "completed",
         attempt=attempt,
         max_attempts=int(cfg.get("max_retries") or attempt),
-        outcome="exhausted" if left else "completed",
         reason=verdict.text,
         successes=verdict.successes,
     )
@@ -437,12 +388,12 @@ def _queue_retry(
         if started is RetryStart.NOT_STARTED:
             jm.add_log(job.id, f"WARNING - {len(paths)} file(s) {reason}; their retry couldn't be started, so {again}")
             return []
-        _upsert_chain(
+        set_chain_state(
             jm,
             head_id,
+            "scheduled",
             attempt=attempt,
             max_attempts=count,
-            outcome="scheduled",
             next_run_at=retry.config.get("retry_not_before"),
             wait_seconds=delay,
         )
@@ -1059,12 +1010,12 @@ def _end_chain_of_ended_retry(jm, job_id: str, cfg: dict) -> None:
         results = ChainResults.from_baseline(baseline) if baseline else ChainResults(head.progress.outcome or {}, {})
         waiting = {FileOutcome.WAITING.value: results.outcome.get(FileOutcome.WAITING.value, 0)}
         attempt = int(cfg.get("retry_attempt") or 0)
-        _upsert_chain(
+        set_chain_state(
             jm,
             head_id,
+            "exhausted",
             attempt=attempt,
             max_attempts=int(cfg.get("max_retries") or attempt),
-            outcome="exhausted",
             reason=" | ".join([retry.error or "The retry failed", *results.warnings]),
             successes=job_verdict(results.outcome, [], left=waiting).successes,
         )
@@ -1107,12 +1058,12 @@ def _wait_for_job_slot(
         # Called every second, and each chain state is saved and announced: only a changed count is worth one.
         if chain_head and head_shows != active:
             head_shows = active
-            _upsert_chain(
+            set_chain_state(
                 jm,
                 chain_head,
+                "queued_for_slot",
                 attempt=int(cfg.get("retry_attempt") or 0),
                 max_attempts=int(cfg.get("max_retries") or 0),
-                outcome="queued_for_slot",
                 wait_active=active,
             )
 
@@ -1525,12 +1476,12 @@ def _run_job(
     # A retry in a chain shows its run on the chain head's row, and records its files there (below).
     chain_head = cfg.get("parent_job_id")
     if chain_head:
-        _upsert_chain(
+        set_chain_state(
             jm,
             chain_head,
+            "running",
             attempt=int(cfg.get("retry_attempt") or 0),
             max_attempts=int(cfg.get("max_retries") or 0),
-            outcome="running",
         )
 
     def progress_callback(current, total, message, percent_override=None):

@@ -278,15 +278,16 @@ def _join(jm, job: Job, paths: list[str], hints: dict[str, dict[str, str]] | Non
     live = jm.get_job(job.id)
     if live is None:
         return False
-    cfg = dict(live.config or {})
-    cfg["file_paths"] = list(dict.fromkeys([*(cfg.get("file_paths") or []), *paths]))
-    joined_hints = dict(cfg.get("webhook_item_id_hints") or {})
-    joined_hints.update({p: h for p, h in (hints or {}).items() if p in paths})
-    cfg["webhook_item_id_hints"] = joined_hints
-    cfg.update(start_after_join(live, cfg, delay_s))
-    if not jm.update_job_config_if_pending(job.id, cfg):
+    cfg = live.config or {}
+    files = list(dict.fromkeys([*(cfg.get("file_paths") or []), *paths]))
+    joined_hints = {
+        **(cfg.get("webhook_item_id_hints") or {}),
+        **{p: h for p, h in (hints or {}).items() if p in paths},
+    }
+    updates = {"file_paths": files, "webhook_item_id_hints": joined_hints, **start_after_join(live, cfg, delay_s)}
+    if not jm.update_job_config_if_pending(job.id, updates):
         return False
-    jm.update_job_library_name(job.id, files_name(JOB_KIND_LABELS[JOB_KIND_INTRO_CREDITS], len(cfg["file_paths"])))
+    jm.update_job_library_name(job.id, files_name(JOB_KIND_LABELS[JOB_KIND_INTRO_CREDITS], len(files)))
     return True
 
 

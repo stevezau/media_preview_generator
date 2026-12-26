@@ -39,6 +39,22 @@ PAUSED_BY_SCHEDULE = "paused_by_schedule"
 JOB_PAUSE_REASONS = "pause_reasons"
 
 
+def due_time(config: dict | None) -> datetime | None:
+    """When a job that waits may start.
+
+    That is ``retry_not_before`` (every kind but previews), ``scheduled_at`` (a preview retry) or, when a pause stopped
+    its countdown, the later ``RETRY_HELD_UNTIL``.
+
+    Returns:
+        That time (UTC), or None when the job has none that can be read.
+    """
+    cfg = config or {}
+    times = [
+        when for key in ("retry_not_before", "scheduled_at", RETRY_HELD_UNTIL) if (when := parse_utc(cfg.get(key)))
+    ]
+    return max(times, default=None)
+
+
 def job_pause_reasons(job: "Job") -> set[str]:
     """Who holds the job paused: its ``pause_reasons``."""
     raw = (job.config or {}).get(JOB_PAUSE_REASONS)
@@ -47,6 +63,11 @@ def job_pause_reasons(job: "Job") -> set[str]:
     return set()
 
 
+# A waiting job's config keys for a countdown that Pause all or quiet hours stopped: the seconds it had left, saved when
+# the pause starts, and the moment they run out, saved when it ends. Restarts in between don't touch either.
+RETRY_WAIT_LEFT = "retry_wait_left_s"
+RETRY_HELD_UNTIL = "retry_held_until"
+
 # The config keys a running job writes about its own holds and saved progress. A start call's overrides are a snapshot
 # of the config, so every runner leaves these as they are now.
 RUNNER_STATE_CONFIG_KEYS: tuple[str, ...] = (
@@ -54,6 +75,8 @@ RUNNER_STATE_CONFIG_KEYS: tuple[str, ...] = (
     "paused_by_schedule",
     "resource_wait",
     "parked_checkpoint",
+    RETRY_WAIT_LEFT,
+    RETRY_HELD_UNTIL,
 )
 
 # The config keys that record what a job's own run did (its retry chain, waits, holds and saved progress), as

@@ -400,6 +400,8 @@ class TestStartAsync:
             ({"force": False}, None),
             ({"force": True, "libraries": []}, {"force": True}),
             ({"retry_not_before": "t"}, {"retry_not_before": "t"}),
+            # What a pause left of the countdown is the waiting job's own.
+            ({"retry_wait_left_s": 90, "retry_held_until": "t"}, None),
             # A resume's snapshot must not bring back an old pause, resource wait or checkpoint.
             (
                 {
@@ -423,6 +425,15 @@ class TestStartAsync:
             jm.merge_job_config.assert_not_called()
         else:
             jm.merge_job_config.assert_called_once_with("start-5", updated)
+
+    def test_an_older_snapshot_does_not_move_a_due_time_back(self, monkeypatch):
+        jm = MagicMock()
+        jm.get_job.return_value = MagicMock(config={"force": False, "retry_not_before": "later"})
+        monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
+        monkeypatch.setattr(lifecycle, "get_job_manager", lambda: jm)
+        monkeypatch.setattr(job_runner, "run_intro_credits_job", lambda jid: None)
+        job_runner.start_intro_credits_job_async("start-7", {"force": False, "retry_not_before": "earlier"})
+        jm.merge_job_config.assert_not_called()
 
     def test_a_key_another_thread_writes_while_the_overrides_merge_is_kept(self, tmp_path, monkeypatch):
         from media_preview_generator.web.job_models import PAUSED_BY_SCHEDULE

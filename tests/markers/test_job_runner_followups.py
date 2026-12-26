@@ -103,7 +103,6 @@ class TestRetryChain:
                 "wait_seconds": 60,
                 "outcome": "scheduled",
                 "originating_job_id": "j1",
-                "reason": None,
             }
         ]
         # complete_job then keeps the row pending ("chain drives lifecycle") and only settles the run.

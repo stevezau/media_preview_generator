@@ -43,6 +43,7 @@ from ..jobs.lifecycle import (
     retry_chain_is_over,
     seal_if_due,
     server_pin,
+    set_chain_state,
     start_one_retry,
     take_start_slot,
     wait_for_retry_time,
@@ -468,12 +469,16 @@ def _wait_for_kind_slot(
     """
     job_id = job.id
     chain_head = cfg.get("parent_job_id")
+    head_shows: int | None = None
 
     def on_wait(active: int) -> None:
+        nonlocal head_shows
         jm.update_progress(job_id, current_item=format_wait_message(active))
         jm.note_slot_wait(job_id)
-        if chain_head:
-            _chain_state(jm, chain_head, cfg, "queued_for_slot", wait_active=active)
+        # Called every second, and each chain state is saved and announced: only a changed count is worth one.
+        if chain_head and head_shows != active:
+            head_shows = active
+            set_chain_state(jm, chain_head, "queued_for_slot", **_attempt_of(cfg), wait_active=active)
 
     while True:
         taken = take_start_slot(
@@ -583,7 +588,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                     else:
                         jm.start_job(job_id)
                 if chain_head:
-                    _chain_state(jm, chain_head, cfg, "running")
+                    set_chain_state(jm, chain_head, "running", **_attempt_of(cfg))
                 if cfg.get(WEBHOOK_FILES):
                     cfg = _seal_files(jm, job_id, cfg)
                 config = load_config()
@@ -768,7 +773,7 @@ def _merge_start_overrides(job_id: str, config_overrides: dict) -> None:
             key: value
             for key, value in config_overrides.items()
             if key not in RUNNER_STATE_CONFIG_KEYS
-            and not (key in ("file_paths", FILES_SEALED) and key in live)
+            and not (key in ("file_paths", "retry_not_before", FILES_SEALED) and key in live)
             and live.get(key) != value
         }
         if updates:
@@ -897,26 +902,9 @@ def create_kind_job(
     return job
 
 
-def _chain_state(jm, head_id: str, cfg: dict, state: str, **kwargs) -> None:
-    """Use the shared retry lifecycle: one visible original job, hidden attempt jobs. Never raises."""
-    kwargs.setdefault("next_run_at", None)
-    kwargs.setdefault("wait_seconds", None)
-    try:
-        jm.upsert_retry_chain_job(
-            originating_job_id=head_id,
-            attempt=int(cfg.get("retry_attempt") or 0),
-            max_attempts=int(cfg.get("max_retries") or 0),
-            outcome=state,
-            **kwargs,
-        )
-    except Exception as exc:
-        # As in the other runners: the retry still runs, the row just doesn't show it.
-        logger.warning(
-            "Couldn't update the retry status ({}) of job {}: {}",
-            state,
-            head_id,
-            redact_secrets(f"{type(exc).__name__}: {exc}"),
-        )
+def _attempt_of(cfg: dict) -> dict[str, int]:
+    """Which retry a job is and how many there can be, as ``set_chain_state`` takes them."""
+    return {"attempt": int(cfg.get("retry_attempt") or 0), "max_attempts": int(cfg.get("max_retries") or 0)}
 
 
 def _publisher_rows(row: dict) -> list[dict]:
@@ -1073,7 +1061,8 @@ def _finish_chain(
         return
     outcome = _recount_chain(jm, head_id, cfg, attempt_id, completion_ledger=completion_ledger)
     successes, reason = _completion(outcome, warnings, spec, gave_up_after)
-    _chain_state(jm, head_id, cfg, "exhausted" if reason else "completed", successes=successes, reason=reason)
+    state = "exhausted" if reason else "completed"
+    set_chain_state(jm, head_id, state, **_attempt_of(cfg), successes=successes, reason=reason)
 
 
 def _servers_waited_on(rows: list[dict] | None, spec: AudioJobKind) -> list[str]:
@@ -1159,11 +1148,11 @@ def _queue_retry(
         if started is RetryStart.ALREADY_QUEUED:
             return list((retry.config or {}).get("file_paths") or paths)
         if started is RetryStart.STARTED:
-            _chain_state(
+            set_chain_state(
                 get_job_manager(),
                 head_id,
-                retry.config,
                 "scheduled",
+                **_attempt_of(retry.config),
                 next_run_at=retry.config.get("retry_not_before"),
                 wait_seconds=delay,
             )

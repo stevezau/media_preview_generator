@@ -106,12 +106,15 @@ def test_counted_feature_with_nothing_older_is_hidden(world, monkeypatch, key):
     assert report.build_report(key).show is False
 
 
-def test_previews_hidden_once_redone_after_since(world):
-    _seed(previews={"redone": "2026-12-08T00:00:00+00:00"})
-    assert report.build_report("previews").show is False
+@pytest.mark.parametrize("key", FEATURE_KEYS)
+def test_hidden_once_redone_after_since(world, monkeypatch, key):
+    """Also a counted feature: a clean redo leaves out files whose servers all keep their own markers."""
+    _count_older_is(monkeypatch, 3)
+    _seed(**{key: {"redone": "2026-12-08T00:00:00+00:00"}})
+    assert report.build_report(key).show is False
 
-    _seed(previews={"redone": "2026-12-01T00:00:00+00:00"})
-    assert report.build_report("previews").show is True
+    _seed(**{key: {"redone": "2026-12-01T00:00:00+00:00"}})
+    assert report.build_report(key).show is True
 
 
 def test_no_offer_means_hidden(world):

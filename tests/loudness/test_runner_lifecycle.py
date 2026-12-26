@@ -21,7 +21,7 @@ from media_preview_generator.jobs.lifecycle import FILES_SEALED
 from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.loudness import job
 from media_preview_generator.servers.base import ServerConfig, ServerType
-from media_preview_generator.web.job_models import Job, JobStatus
+from media_preview_generator.web.job_models import RETRY_HELD_UNTIL, RETRY_WAIT_LEFT, Job, JobStatus
 
 from .conftest import Lifecycle
 
@@ -192,6 +192,46 @@ def test_a_start_from_an_older_config_snapshot_keeps_files_that_joined_since(lif
     assert entry.config[FILES_SEALED] is True
     assert entry.config["force_fire_now"] is True
     assert locked == [True]
+
+
+def test_a_start_from_an_older_config_snapshot_keeps_the_due_time_and_what_a_pause_left(
+    lifecycle: Lifecycle, monkeypatch
+) -> None:
+    entry = _pending(lifecycle, file_paths=["/m/a.mkv"], retry_not_before="2026-10-06T01:02:00+00:00")
+    snapshot = {**entry.config, RETRY_WAIT_LEFT: 90, RETRY_HELD_UNTIL: "2026-10-06T01:01:00+00:00"}
+    moved = {"retry_not_before": "2026-10-06T01:10:00+00:00", RETRY_HELD_UNTIL: "2026-10-06T01:12:00+00:00"}
+    lifecycle.manager.merge_job_config(entry.id, moved)
+    monkeypatch.setattr(admission, "_inflight_jobs", {entry.id})  # merge only: no thread
+
+    audio_runner.start_kind_job_async(entry.id, job.LOUDNESS_KIND, snapshot)
+
+    assert {key: entry.config.get(key) for key in (*moved, RETRY_WAIT_LEFT)} == {**moved, RETRY_WAIT_LEFT: None}
+
+
+def test_a_retry_waiting_for_its_slot_saves_its_jobs_row_only_when_the_count_changes(
+    lifecycle: Lifecycle, monkeypatch
+) -> None:
+    parent = lifecycle.start([lifecycle.add_file("a.mkv")])
+    (child,) = lifecycle.children(parent)
+    states: list[int] = []
+    save = lifecycle.manager.upsert_retry_chain_job
+
+    def record(**kwargs: object) -> Job | None:
+        if kwargs["outcome"] == "queued_for_slot":
+            states.append(kwargs["wait_active"])
+        return save(**kwargs)
+
+    def acquire(**kwargs: object) -> bool:
+        for busy in (3, 3, 2):  # the gate calls this every second
+            kwargs["on_wait"](busy)
+        return True
+
+    monkeypatch.setattr(lifecycle.manager, "upsert_retry_chain_job", record)
+    monkeypatch.setattr(job_lifecycle, "get_job_gate", lambda: MagicMock(acquire=acquire))
+
+    lifecycle.retry(child)
+
+    assert states == [3, 2]
 
 
 @pytest.mark.parametrize("resumed", [True, False], ids=["resumed before its thread ended", "still paused"])
