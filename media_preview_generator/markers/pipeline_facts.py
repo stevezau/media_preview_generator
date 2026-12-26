@@ -24,8 +24,9 @@ from .audio.season_members import frame_rate_of
 from .credits.detector_due import readable_end_from_reason
 from .decide_agreement import file_clock_may_matter
 from .decide_model import DecisionStatus, FileLimits, TypeDecision
+from .decision_rules import RowState
 from .importers import imported_detail, importer_plugin
-from .models import SERVER_SOURCES, STALE_SERVER_MARKERS_DETAIL, Candidate, Marker, MarkerType, Source
+from .models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source
 from .outcomes import FileOutcome, ServerStatus
 from .ownership import marker_matches, owning_servers
 from .pipeline_context import LocalDetectorSpec, PipelineContext
@@ -44,17 +45,6 @@ EMPTY_SERVER_MARKERS_RETRY = timedelta(days=1)
 RECHECK_AFTER = tuple(timedelta(days=days) for days in (1, 2, 4, 8, 16))
 # Servers where a plugin can import a crowd skip database into the server's own markers; Plex detects its own.
 _IMPORTER_PLUGIN_SERVERS = frozenset({ServerType.JELLYFIN, ServerType.EMBY})
-PLUGINS_UNKNOWN_DETAIL = "Couldn't read this server's plugins, so its markers aren't used"
-# A Plex answer stored while Plex couldn't tell which of its markers were made for an earlier file (a busy database):
-# counted as before, and asked again like an unusable answer until Plex can tell.
-STALENESS_UNKNOWN_DETAIL = "Plex couldn't tell yet whether these markers were made for this file; asked again"
-UNUSABLE_SERVER_MARKERS_DETAIL = (
-    "Couldn't read this server's markers, they may describe another cut, or its library hides a type in Plex"
-)
-# What a reader older than ``PLEX_CHECKED_SINCE`` stored from a Plex server that shows our markers now: it can't be read
-# again (Plex can't tell ours from its own), so it is never checked for markers made for an earlier file, and counts for
-# nothing.
-OURS_SHOWN_DETAIL = "This server shows our markers now; what an older version read from it isn't used"
 # A ready Plex whose Plex Pass didn't answer (usually restarting): files within this long share the answer instead of
 # each running the whole check (lock probe, Plex's HTTP connect with its retries, schema and library scans).
 PLEX_PASS_UNKNOWN_TTL_S = 5.0
@@ -300,8 +290,10 @@ def _importer_plugin(ctx: PipelineContext, owner: Owning) -> tuple[bool, str | N
     return found is not None, found or None
 
 
-def counted_as(ctx: PipelineContext, owner: Owning, found: list[Candidate]) -> tuple[Source, list[Candidate], str]:
-    """The source a server's markers count as, the markers, and the detail stored with them.
+def counted_as(
+    ctx: PipelineContext, owner: Owning, found: list[Candidate]
+) -> tuple[Source, list[Candidate], str, RowState | None]:
+    """The source a server's markers count as, the markers, and the detail and state stored with them.
 
     Markers on a server with an importer plugin are that database's copy; on one whose plugin list couldn't be read
     they may be, so they count as "none there" and are read again like an empty answer.
@@ -309,14 +301,14 @@ def counted_as(ctx: PipelineContext, owner: Owning, found: list[Candidate]) -> t
     if found and owner.config.type in _IMPORTER_PLUGIN_SERVERS:
         readable, importer = _importer_plugin(ctx, owner)
         if not readable:
-            return Source.SERVER_MARKERS, [], PLUGINS_UNKNOWN_DETAIL
+            return Source.SERVER_MARKERS, [], "", RowState.PLUGINS_UNKNOWN
         if importer:
-            return Source.SERVER_MARKERS_IMPORTED, found, imported_detail(importer)
-    return Source.SERVER_MARKERS, found, ""
+            return Source.SERVER_MARKERS_IMPORTED, found, imported_detail(importer), None
+    return Source.SERVER_MARKERS, found, "", None
 
 
 def drop_older_reader_answer(
-    ctx: PipelineContext, rec: FileRecord, server_id: str, detail: str = OURS_SHOWN_DETAIL
+    ctx: PipelineContext, rec: FileRecord, server_id: str, state: RowState = RowState.OURS_SHOWN
 ) -> bool:
     """Stop counting a Plex answer stored before answers were checked for markers made for an earlier file
     (``PLEX_CHECKED_SINCE``), once the server shows (or its item may show) our markers.
@@ -324,14 +316,14 @@ def drop_older_reader_answer(
     Such an answer can't be read again to be checked, so, as when the reader can't read the server
     (``refresh_server_markers``), it goes: kept, a stale Plex marker would still confirm online times timed on another
     release. A checked answer stays as it was stored, whatever ``READER_VERSION`` is now: counted, flagged as made for
-    an earlier file (``Candidate.stale``), or counted while Plex couldn't tell (``STALENESS_UNKNOWN_DETAIL``). It is
+    an earlier file (``Candidate.stale``), or counted while Plex couldn't tell (``RowState.STALENESS_UNKNOWN``). It is
     recorded as today's reader's, so it isn't due, and its item looked up, on every run after a version bump.
 
     Args:
         ctx: The job's context.
         rec: The file.
         server_id: The Plex server.
-        detail: Why, as stored with the empty answer.
+        state: Why, as stored with the empty answer.
 
     Returns:
         Whether the stored answer was replaced.
@@ -349,7 +341,7 @@ def drop_older_reader_answer(
         Source.SERVER_MARKERS,
         [],
         origin=server_id,
-        detail=detail,
+        state=state,
         version=READER_VERSION,
         also_replaces=SERVER_SOURCES - {Source.SERVER_MARKERS},
     )
@@ -360,9 +352,7 @@ def server_rows(ctx: PipelineContext, rec: FileRecord, server_id: str) -> list[E
     return [r for r in ctx.store.evidence_rows(rec.id) if r.source in SERVER_SOURCES and r.origin == server_id]
 
 
-_ASKED_AGAIN_DETAILS = frozenset(
-    {UNUSABLE_SERVER_MARKERS_DETAIL, STALE_SERVER_MARKERS_DETAIL, STALENESS_UNKNOWN_DETAIL}
-)
+_ASKED_AGAIN = frozenset({RowState.UNUSABLE, RowState.MADE_FOR_EARLIER_FILE, RowState.STALENESS_UNKNOWN})
 
 
 def server_markers_due(ctx: PipelineContext, rec: FileRecord, server_id: str, *, first_read_only: bool) -> bool:
@@ -374,7 +364,7 @@ def server_markers_due(ctx: PipelineContext, rec: FileRecord, server_id: str, *,
             return False
         # Check servers: an empty answer is asked again on its backoff (RECHECK_AFTER), then no more.
         return ctx.store.server_recheck_due(rec.id, server_id, now=ctx.now(), after=RECHECK_AFTER)
-    if any(r.detail in _ASKED_AGAIN_DETAILS for r in rows):
+    if any(r.state in _ASKED_AGAIN for r in rows):
         # Unreadable, another cut, a Plex library hiding a type, markers made for an earlier file, or Plex couldn't tell
         # whether they were, last time: asked again on every run that still needs evidence.
         return True

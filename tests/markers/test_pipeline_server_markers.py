@@ -17,6 +17,7 @@ from media_preview_generator.markers import (
     pipeline_lookups,
 )
 from media_preview_generator.markers.decide_model import DecisionStatus
+from media_preview_generator.markers.decision_rules import RowState
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import (
     FileOutcome,
@@ -630,7 +631,7 @@ class TestServerMarkersFromVendors:
         run(force=True)  # the webhook run: credits decided, Plex's answer unusable
         rec = store.get_file(media)
         [answer] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert answer.detail == pipeline_facts.UNUSABLE_SERVER_MARKERS_DETAIL
+        assert answer.detail == RowState.UNUSABLE.phrase
         reads = plex_server.get_markers.call_count
         passes = []
         for day in range(1, 61):
@@ -685,9 +686,7 @@ class TestServerMarkersFromVendors:
         run()  # everything decided: an unusable answer at this version waits for Check servers' backoff
 
         rows = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert [(r.source, r.type, r.detail) for r in rows] == [
-            (Source.SERVER_MARKERS, None, pipeline_facts.UNUSABLE_SERVER_MARKERS_DETAIL)
-        ]
+        assert [(r.source, r.type, r.detail) for r in rows] == [(Source.SERVER_MARKERS, None, RowState.UNUSABLE.phrase)]
         assert store.evidence_version(rec.id, Source.SERVER_MARKERS, "plex-1") == READER_VERSION
         assert plex_server.get_markers.call_count == reads + 1
 
@@ -855,7 +854,7 @@ class TestServerMarkersFromVendors:
             # that couldn't be done (asked again while the file still needs evidence).
             assert stored == []
             rows_stored = [r for r in store.evidence_rows(rec.id) if r.origin == "emby-1"]
-            assert [(r.type, r.detail) for r in rows_stored] == [(None, pipeline_facts.UNUSABLE_SERVER_MARKERS_DETAIL)]
+            assert [(r.type, r.detail) for r in rows_stored] == [(None, RowState.UNUSABLE.phrase)]
             assert decision.reason == "only IntroDB has the intro; an online answer needs a check against the file"
 
     @pytest.mark.parametrize(

@@ -135,12 +135,11 @@ from .decide_sources import (
     openings,
     without_audio_openings,
 )
-from .decision_rules import Note, Rule
+from .decision_rules import Note, RowState, Rule
 from .models import (
     ONLINE_SOURCES,
     SEASON_AUDIO_SOURCES,
     SERVER_SOURCES,
-    STALE_SERVER_MARKERS_DETAIL,
     Candidate,
     Marker,
     MarkerType,
@@ -763,7 +762,7 @@ def _outcome(
 
     kind, source = candidate.type.value, candidate.source
     if candidate.stale:
-        return set_aside(STALE_SERVER_MARKERS_DETAIL)
+        return set_aside(RowState.MADE_FOR_EARLIER_FILE.phrase)
     if source.value not in ctx.source_order:
         return set_aside("this source is turned off")
     if decision.status is DecisionStatus.DISABLED:

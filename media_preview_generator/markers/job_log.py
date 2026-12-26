@@ -47,13 +47,12 @@ from .decide_agreement import TEXT_START_NOTE
 from .decide_chapters import read_chapter_hint, story_chapter_ms
 from .decide_model import KEPT_BEFORE_RULE_CHANGE, DecisionStatus, TypeDecision
 from .decide_sources import season_audio_overruled_chapter, took_start_from_text
-from .decision_rules import Note, Rule
+from .decision_rules import Note, RowState, Rule
 from .external_ids import ids_from_path, show_folder
 from .models import (
     SEASON_AUDIO_SOURCES,
     SERVER_SOURCES,
     SOURCE_LABELS,
-    STALE_SERVER_MARKERS_DETAIL,
     Marker,
     MarkerType,
     Source,
@@ -813,7 +812,7 @@ def _row_phrase(row: EvidenceRow, chapters: Mapping[MarkerType, Mapping[int, str
     if row.source is Source.CREDITS_TEXT:
         return phrase, _chapter_check(row.label, start_ms, chapters)
     # A server's marker made for an earlier file is shown, but counted for nothing (``Candidate.stale``).
-    return phrase, "made for an earlier file" if row.detail == STALE_SERVER_MARKERS_DETAIL else ""
+    return phrase, "made for an earlier file" if row.state is RowState.MADE_FOR_EARLIER_FILE else ""
 
 
 def _answer(
@@ -827,7 +826,7 @@ def _answer(
     unique: dict[tuple, EvidenceRow] = {}
     for r in rows:
         if r.type is not None and r.start_ms is not None:
-            unique.setdefault((r.type, r.start_ms, r.end_ms, r.label, r.detail == STALE_SERVER_MARKERS_DETAIL), r)
+            unique.setdefault((r.type, r.start_ms, r.end_ms, r.label, r.state is RowState.MADE_FOR_EARLIER_FILE), r)
     typed = sorted(
         unique.values(),
         key=lambda r: (
@@ -1057,14 +1056,14 @@ def last_seasons_audio_line(view: _SourceView) -> str | None:
     return source_line(Source.SEASON_AUDIO_PREVIOUS, view)
 
 
-def server_source_line(server_id: str, name: str, view: _SourceView, server_details: Mapping[str, str]) -> str:
+def server_source_line(server_id: str, name: str, view: _SourceView, server_details: Mapping[RowState, str]) -> str:
     """One server's own-markers line, right when it has its turn.
 
     Args:
         server_id: The server's id.
         name: The server's display name.
         view: The file's current state.
-        server_details: Plain words for a server's stored detail that says its markers weren't usable.
+        server_details: Plain words for a server's stored state that says its markers weren't usable.
 
     Returns:
         E.g. ``Checking Plex's own markers… none (asked now)``, ``Checking Plex's own markers… not read (this server
@@ -1087,7 +1086,7 @@ def server_source_line(server_id: str, name: str, view: _SourceView, server_deta
         extras = [f"couldn't be used now, using the answer {_saved_note(own)}"]
     else:
         extras = [_saved_note(own)]
-    unusable = next((server_details[r.detail] for r in own if r.detail in server_details), None)
+    unusable = next((server_details[r.state] for r in own if r.state and r.state in server_details), None)
     if unusable:
         return f"Checking {label}… {_with_notes(unusable, extras)}"
     return f"Checking {label}… {_answer(own, 'none', extras)}"

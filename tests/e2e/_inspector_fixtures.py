@@ -25,7 +25,7 @@ from playwright.sync_api import Page, Response, Route, expect
 
 from media_preview_generator.markers import inspect
 from media_preview_generator.markers.models import Marker, MarkerType, Source
-from media_preview_generator.markers.store_rows import EvidenceRow
+from media_preview_generator.markers.store_rows import EvidenceRow, read_detail
 
 from ._helpers import settle
 from ._mocks import _fulfill_json, save_evidence
@@ -172,6 +172,7 @@ def as_served(item: dict) -> dict:
             detail=row["detail"],
             fetched_at=row["fetched_at"],
             label=row["label"],
+            state=read_detail(row["detail"]),
         )
         worked_out = inspect._evidence_dict(stored, decided, item["duration_ms"])
         # A row's own ``verdict`` stands, as a recorded one does.

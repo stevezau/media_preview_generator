@@ -86,7 +86,8 @@ Inside `media_preview_generator/`:
   servers), `credits/` (credit text) and `audio/` (`season.py` and `season_*.py`: what a season's episodes share).
   `decide.py` and `decide_*.py` turn stored answers into markers, `store.py` and `store_*.py` keep both in
   `markers.db`, and `publishers/` has one publisher per server.
-  Each decision carries a rule id and notes (`decision_rules.py`); code asks those, never the words of its reason.
+  Each decision carries a rule id and notes (`decision_rules.py`); code asks those, never the words of its reason. A stored
+  answer's `state` works the same way.
   The order of the intro rules is written as two lists: `_INTRO_PASSES` in `intro_passes.py` (which stored answers are
   asked, until one gives an intro) and `_INTRO_STAGES` in `decide.py` (what one asking tries).
 - `plex_db/`: reading and writing Plex's own database safely (locks, value encoding, what to write). Markers, loudness
