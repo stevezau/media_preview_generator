@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -79,7 +80,8 @@ class TestLinkedNode:
 
     @pytest.mark.parametrize(("today", "shown"), [(True, "%H:%M"), (False, "%Y-%m-%d %H:%M")])
     def test_one_that_stopped_calling_names_the_time_and_address(self, links, monkeypatch, today, shown):
-        called = datetime.fromtimestamp(CALLED_AT)
+        monkeypatch.setenv("TZ", "Asia/Kathmandu")  # the app's clock, not this process's
+        called = datetime.fromtimestamp(CALLED_AT, ZoneInfo("Asia/Kathmandu"))
 
         class Now(datetime):
             @classmethod
