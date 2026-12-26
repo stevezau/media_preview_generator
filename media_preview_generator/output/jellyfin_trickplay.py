@@ -65,7 +65,7 @@ from PIL import Image
 from ..config import PREVIEW_WIDTH
 from ..servers.base import MediaServer
 from .base import BifBundle, OutputAdapter, log_write_denied
-from .journal import META_TEMP_SUFFIX, meta_path_for
+from .journal import meta_path_for
 from .temp_files import remove_stale_temps
 
 # Jellyfin's native format groups thumbnails into 10x10 sheets. The
@@ -82,7 +82,6 @@ _SHEET_COPY_SUFFIX = ".new"
 # The hidden folders a publish works through, ``.<trickplay folder>.staging`` and ``.old``: beside the video, where the
 # trickplay folder is ``<basename>.trickplay``, and in Jellyfin's data folder, where it is the item's GUID.
 _MEDIA_WRITE_FOLDER = re.compile(r"\..+\.trickplay\.(?:staging|old)", re.DOTALL)
-_SHEET_FOLDER = re.compile(r"\d+ - \d+x\d+")
 _OFFMEDIA_WRITE_FOLDER = re.compile(r"\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:staging|old)")
 
 # Jellyfin's off-media (``SaveTrickplayWithMedia=false``) trickplay folder,
@@ -392,9 +391,7 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         return orphans
 
     def sweep_stale_write_temps(self, folder: Path) -> list[Path]:
-        """Remove what killed publishes left in ``folder``; return the paths removed.
-
-        That is the staging and set-aside folders, and a half-written ``0.jpg.meta.tmp`` in a sheet folder.
+        """Remove the staging and set-aside folders killed publishes left in ``folder``; return the ones removed.
 
         A set-aside ``.old`` folder is removed, not put back: its name doesn't say which width it held, and while the
         sheet folder is missing the preview counts as missing and is made again.
@@ -402,15 +399,7 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         Args:
             folder: A folder of media files this adapter writes trickplay folders into.
         """
-        removed = remove_stale_temps(folder, folders=_MEDIA_WRITE_FOLDER.fullmatch)
-        note_temp = meta_path_for(Path("0.jpg")).with_suffix(META_TEMP_SUFFIX).name
-        for sheets in folder.glob("*.trickplay/*"):
-            # Real folders only: a link is never followed to delete something.
-            if sheets.parent.name.startswith(".") or sheets.parent.is_symlink() or sheets.is_symlink():
-                continue
-            if _SHEET_FOLDER.fullmatch(sheets.name):
-                removed += remove_stale_temps(sheets, files=note_temp.__eq__)
-        return removed
+        return remove_stale_temps(folder, folders=_MEDIA_WRITE_FOLDER.fullmatch)
 
     def _log_write_denied(self, folder: Path, exc: OSError) -> None:
         """Log how to fix a trickplay folder this app isn't allowed to write to.

@@ -15,12 +15,9 @@ from loguru import logger
 from ..output.temp_files import STALE_WRITE_TEMP_SECONDS, bif_temp_path
 from ..utils import (
     JOB_CONTINUES,
+    PROCESS_STARTED,
     server_log_prefix,
 )
-
-# A temp of the same target untouched since before this process started was left behind too, however young: a restart
-# cuts a write off and starts that file again at once.
-_PROCESS_STARTED = time.time()
 
 
 def _remove_leftover_temps(bif_filename: str) -> None:
@@ -38,7 +35,9 @@ def _remove_leftover_temps(bif_filename: str) -> None:
         os.remove(fixed_name)
     stem = os.path.basename(fixed_name).removesuffix(".bif-tmp")
     unique_name = re.compile(re.escape(stem) + r"\.[0-9a-f]{32}\.bif-tmp")
-    stale_before = max(time.time() - STALE_WRITE_TEMP_SECONDS, _PROCESS_STARTED)
+    # One untouched since before this process started was left behind too, however young: a restart cuts a write off
+    # and starts that file again at once.
+    stale_before = max(time.time() - STALE_WRITE_TEMP_SECONDS, PROCESS_STARTED)
     try:
         with os.scandir(os.path.dirname(fixed_name) or ".") as entries:
             temps = [entry for entry in entries if unique_name.fullmatch(entry.name)]

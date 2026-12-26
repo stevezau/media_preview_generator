@@ -10,6 +10,8 @@ import errno
 import os
 import stat
 import struct
+import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -135,14 +137,24 @@ class TestCrashLeftovers:
 
     def test_a_temp_from_before_this_process_started_is_removed(self, tmp_path, bif):
         """The interrupted file starts again right after a restart, while its leftover is still young."""
-        _unique_temp(bif, mtime=bif_writer._PROCESS_STARTED - 5)
+        _unique_temp(bif, mtime=bif_writer.PROCESS_STARTED - 5)
 
         self._publish(tmp_path)
 
         assert os.listdir(bif.parent) == ["index-sd.bif"]
 
+    def test_the_start_is_when_the_app_loaded_not_the_first_publish(self):
+        """Otherwise two first publishes into one Plex bundle could take each other's live temp for a leftover."""
+        code = (
+            "import time, media_preview_generator.jobs.dispatcher\n"
+            "loaded = time.time()\n"
+            "from media_preview_generator.processing import bif_writer\n"
+            "print(bif_writer.PROCESS_STARTED <= loaded)"
+        )
+        assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout.strip() == "True"
+
     def test_a_temp_untouched_for_an_hour_is_removed(self, tmp_path, bif, monkeypatch):
-        monkeypatch.setattr(bif_writer, "_PROCESS_STARTED", time.time() - 3 * 3600)
+        monkeypatch.setattr(bif_writer, "PROCESS_STARTED", time.time() - 3 * 3600)
         _unique_temp(bif, mtime=time.time() - 3601)
 
         self._publish(tmp_path)
@@ -150,7 +162,7 @@ class TestCrashLeftovers:
         assert os.listdir(bif.parent) == ["index-sd.bif"]
 
     def test_a_temp_another_worker_may_be_writing_is_kept(self, tmp_path, bif, monkeypatch):
-        monkeypatch.setattr(bif_writer, "_PROCESS_STARTED", time.time() - 3 * 3600)
+        monkeypatch.setattr(bif_writer, "PROCESS_STARTED", time.time() - 3 * 3600)
         writing = _unique_temp(bif, mtime=time.time() - 3500)
 
         self._publish(tmp_path)

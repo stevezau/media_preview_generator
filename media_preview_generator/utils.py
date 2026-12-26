@@ -35,6 +35,9 @@ from loguru import logger
 # here: its header's ``Token="…"`` is matched by its own name.
 # A name starts only where a run of word characters and dashes starts, and its prefix is capped: starting at every
 # ``\b`` inside a long dash-joined run (UUIDs, base64url) made each match attempt rescan the run, quadratic per line.
+# Every entry point loads this module first, so nothing this process wrote is older.
+PROCESS_STARTED = time.time()
+
 _NAME_START = r"(?<![\w-])"
 _SECRET_NAME = r"[\w-]{0,64}?(?:token|api[_-]?key|passw(?:or)?d|secret)"
 _SECRET_RE = re.compile(

@@ -507,25 +507,6 @@ class TestInterruptedWritesSwept:
 
         assert [p.name for p in folder.iterdir()] == ["Foo.mkv"]
 
-    def test_a_note_temp_in_a_sheet_folder_goes_after_an_hour(self, folder, an_hour_later):
-        sheets = self._write_folder(folder / "Foo.trickplay") / "320 - 10x10"
-        (sheets / "0.jpg.meta").write_text("{}")
-        leftover = sheets / "0.jpg.meta.tmp"
-        leftover.write_text("{")
-        os.utime(leftover, (time.time() - 7200,) * 2)
-
-        assert JellyfinTrickplayAdapter().sweep_stale_write_temps(folder) == [leftover]
-
-        assert sorted(p.name for p in sheets.iterdir()) == ["0.jpg", "0.jpg.meta"]
-
-    def test_a_note_temp_being_written_stays(self, folder):
-        sheets = self._write_folder(folder / "Foo.trickplay") / "320 - 10x10"
-        (sheets / "0.jpg.meta.tmp").write_text("{")
-
-        assert JellyfinTrickplayAdapter().sweep_stale_write_temps(folder) == []
-
-        assert (sheets / "0.jpg.meta.tmp").exists()
-
     @pytest.mark.parametrize("name", [".Other.trickplay.staging", ".Other.trickplay.old"])
     def test_a_folder_another_worker_may_be_using_stays(self, folder, name):
         in_use = self._write_folder(folder / name)
