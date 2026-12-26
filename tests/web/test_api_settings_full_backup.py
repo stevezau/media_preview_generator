@@ -344,6 +344,20 @@ class TestRestore:
         assert "Nothing was changed" in resp.get_json()["error"]
         check()
 
+    def test_a_worker_pool_that_cannot_be_refreshed_is_warned_about(self, post, config_dir, monkeypatch):
+        monkeypatch.setattr(
+            "media_preview_generator.jobs.group_settings.reconcile_group_settings",
+            lambda _settings: "Restart to apply the worker groups.",
+        )
+
+        full = _restore(post, _backup_entries(**{"auth.json": _json_bytes({"token": TOKEN_LIVE})}))
+        single = post(
+            "/api/settings/backups/restore", json={"file": "settings.json"}, headers={"X-Auth-Token": TOKEN_LIVE}
+        )
+
+        assert full.get_json()["warning"] == "Restart to apply the worker groups."
+        assert single.get_json()["warning"] == "Restart to apply the worker groups."
+
     def test_failure_part_way_names_what_was_restored(self, post, config_dir, monkeypatch):
         from media_preview_generator.web.routes import api_settings
 
