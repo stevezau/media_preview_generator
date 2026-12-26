@@ -1126,7 +1126,9 @@ How a file is decided:
 
 Markers already on a Plex, Jellyfin or Emby server only confirm another source. They never publish on their own. They can
 shorten a skip (a later intro start, an earlier credits end), or take an intro's start back to where another source has
-it. When credits are already decided, credits a server marks again after a scene are added to them. Plex keeps one
+it. When credits are already decided, credits a server marks again after a scene are added to them. The frames are
+checked against a server's credits marks when the file is read, so marks a server adds after this app has found the
+credits are used only as above until the file is read again. Plex keeps one
 marker set per item, so when a Plex item has another version whose length differs from this file's by more than 2
 seconds, that server's markers aren't used for this file. If you lose or reset the app's config folder, or remove and add the Plex server again, markers this app wrote to
 Plex before that read back as Plex's own for those files. They can shorten a marker, be the second opinion that publishes

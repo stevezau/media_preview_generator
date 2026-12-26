@@ -2768,6 +2768,12 @@ def credits_text_due(rec: FileRecord, ctx: PipelineContext) -> bool:
     that didn't check the servers' credits sections the file has now (:func:`server_credits_sections_ms`; once per set
     of sections; a check that couldn't finish is tried again ``TIMEOUT_RETRY`` later, as after any timeout).
 
+    Known behaviour: a found start is never read again for a server's marks, though a found answer also takes in the
+    servers' sections it was handed (:func:`_proven_server_sections`). Marks that arrive after the read, and sections
+    the check didn't get to (``server_sections_unread``), are not added until the file is read again, so the answer
+    depends on whether the app or the server got to the file first. Reading again would decode the tail a second time
+    for every file a server marks after this app, mostly to add nothing.
+
     Args:
         rec: The file.
         ctx: The job's context.
