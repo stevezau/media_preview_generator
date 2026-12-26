@@ -34,9 +34,9 @@ from media_preview_generator.plex_db.errors import (
     Capability,
     CapabilityReport,
     ItemNotFoundError,
-    NodeHeldError,
     PublishError,
 )
+from media_preview_generator.plex_db.remote import NodeHeldError
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers.fakes import (
     FakeClient,

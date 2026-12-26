@@ -28,11 +28,11 @@ from media_preview_generator.nodes.protocol import KIND_WRONG_NODE, NODE_UID_HEA
 from media_preview_generator.plex_db import remote as remote_mod
 from media_preview_generator.plex_db.database import LocalPlexDb, PlexDatabase
 from media_preview_generator.plex_db.errors import (
+    AgentUnreachableError,
     Capability,
     CapabilityReport,
     DatabaseBusyError,
     ItemNotFoundError,
-    NodeHeldError,
     PublishError,
     raise_unless_ready,
 )
@@ -752,7 +752,7 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
             "machine_identifier": "",
         }
         # A write that starts with this check waits for the node too, instead of failing.
-        with pytest.raises(NodeHeldError, match="Can't reach the Plex database node"):
+        with pytest.raises(AgentUnreachableError, match="Can't reach the Plex database node"):
             raise_unless_ready(report)
 
     def test_an_agent_that_goes_away_mid_publish_fails_the_write_and_says_so(self):
@@ -1069,12 +1069,23 @@ class TestWhetherAFailedWriteMayHaveLanded:
             remote.write_item(self.REQUEST, deadline=_deadline())
         assert caught.value.nothing_written is nothing_written
 
-    def test_a_node_lost_before_the_write_is_sent(self):
-        remote, session = _remote(
-            _envelope({"report": {"state": "ready", "message": "", "details": {}}}), requests.ReadTimeout("timed out")
-        )
+    @pytest.mark.parametrize(
+        "answers",
+        [
+            (requests.ReadTimeout("timed out"),),
+            (_envelope({"report": {"state": "unreachable", "message": "busy", "details": {"db_busy": True}}}),),
+            (
+                _envelope({"report": {"state": "ready", "message": "", "details": {}}}),
+                requests.ReadTimeout("timed out"),
+            ),
+            (_envelope({"report": {"state": "ready", "message": "", "details": {}}}), FakeResponse(502, {})),
+        ],
+        ids=["check-lost", "check-busy", "read-lost", "read-proxy"],
+    )
+    def test_a_failure_before_the_write_is_sent(self, answers):
+        remote, session = _remote(*answers)
         publisher = _publisher(remote)
-        with pytest.raises(NodeHeldError) as caught:
+        with pytest.raises(PublishError) as caught:
             publisher.write("7", [INTRO], previous=[], duration_ms=1_320_000, canonical_path="/m/a.mkv")
         assert caught.value.nothing_written
         assert not [c for c in session.calls if c["url"].endswith("/v1/item/write")]
