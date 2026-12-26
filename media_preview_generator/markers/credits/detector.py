@@ -1048,9 +1048,15 @@ def _proven_server_sections(
         return found
     merged = _joined(_kept([*sections, *added]), added)
     logger.debug("{}: credits sections with {} {}", name, kind.name, [(s.start_s, s.end_s, s.words) for s in merged])
-    if found.start_s is None:
-        return dataclasses.replace(found, start_s=merged[0].start_s, end_s=merged[0].end_s, sections=tuple(merged))
-    return dataclasses.replace(found, sections=tuple(merged))
+    roll = merged[0] if found.start_s is None else _section_holding(merged, found.start_s)
+    if roll is None:
+        return dataclasses.replace(found, sections=tuple(merged))
+    return dataclasses.replace(found, start_s=roll.start_s, end_s=roll.end_s, sections=tuple(merged))
+
+
+def _section_holding(sections: Sequence[Section], at_s: float) -> Section | None:
+    """The section covering ``at_s``, or None."""
+    return next((s for s in sections if s.start_s <= at_s < (math.inf if s.end_s is None else s.end_s)), None)
 
 
 def _uncovered(start_s: float, stop_s: float, sections: Sequence[Section]) -> list[tuple[float, float]]:
@@ -1863,7 +1869,7 @@ def _sections(
     sections = _bridged(_kept(sections), read, name)
     if not sections:
         return dataclasses.replace(found, start_s=None, end_s=None, sections=())
-    roll = next((s for s in sections if s.start_s <= roll_start < (math.inf if s.end_s is None else s.end_s)), None)
+    roll = _section_holding(sections, roll_start)
     if roll is None and no_roll:
         roll = sections[-1]
     if roll is None:
@@ -2506,9 +2512,10 @@ def _section_candidates(result: CreditsTextResult, chapter_label: str) -> tuple[
         The candidates.
     """
     sections = result.sections or (Section(cast(float, result.start_s), result.end_s),)
+    roll = _section_holding(sections, cast(float, result.start_s))
     candidates = []
     for section in sections:
-        holds_roll = section.start_s == result.start_s
+        holds_roll = section is roll
         origin = chapter_label if holds_roll and chapter_label else ", ".join(section.words)
         end_ms = None if section.end_s is None else int(round(section.end_s * 1000))
         candidates.append(

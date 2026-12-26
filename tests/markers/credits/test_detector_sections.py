@@ -757,6 +757,14 @@ def test_a_chosen_window_ignores_the_files_length() -> None:
     assert detector.frames.tail_length_s(is_episode=False, duration_ms=180 * 60_000, movie_s=600) == 600.0
 
 
+def test_a_server_part_joined_before_the_roll_moves_start_s_with_the_section() -> None:
+    result = CreditsTextResult(760.0, None, (), (), (), sections=(Section(600.0, None, ("cast",)),))
+
+    found = detector._section_candidates(result, "the frames keep the credits chapter at 600000 ms")
+
+    assert [(c.credit_roll, c.origin) for c in found] == [(True, "the frames keep the credits chapter at 600000 ms")]
+
+
 def test_version_is_eighteen() -> None:
     assert detector.CREDITS_TEXT_VERSION == 18
 
@@ -1074,7 +1082,7 @@ class TestServerSections:
 
         assert all(700.0 <= at_s < 760.0 for at_s in fake.reads)
         assert len(result.sections) == 1 and 700.0 <= result.sections[0].start_s <= 702.0
-        assert result.sections[0].end_s is None and result.start_s == 760.0
+        assert result.sections[0].end_s is None and result.start_s == result.sections[0].start_s
 
     def test_a_part_of_story_text_before_the_answers_section_is_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         epilogue = ["He served eight years.", "He was released in 2019 and lives in Ohio."]
@@ -1135,6 +1143,15 @@ class TestServerSections:
         result, _ = self._check(monkeypatch, words, [(600.0, 660.0)])
 
         assert 629.0 <= result.sections[0].start_s <= 632.0
+
+    def test_a_proven_part_joined_before_the_roll_moves_the_start_with_the_section(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        result, _ = self._check(monkeypatch, spoken((600, 700, DARK_ROLE)), [(600.0, 760.0)])
+
+        [section] = result.sections
+        assert (result.start_s, result.end_s) == (section.start_s, section.end_s)
+        assert [c.credit_roll for c in detector._section_candidates(result, "label")] == [True]
 
     def test_a_scene_between_the_answers_section_and_a_proven_part_keeps_them_apart(
         self, monkeypatch: pytest.MonkeyPatch
