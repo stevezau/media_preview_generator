@@ -416,7 +416,8 @@ jobs:
     # 24.04 (noble): the image's base, and the only Ubuntu the noble jellyfin-ffmpeg8 below installs on.
     runs-on: ubuntu-24.04
     timeout-minutes: 75
-    needs: [lint, test]
+    # Not `test`: whoever asks for this run wants the real servers' answer, whatever a unit test says, and 7 minutes sooner.
+    needs: lint
     if: |
       github.event_name == 'workflow_dispatch' ||
       contains(github.event.pull_request.labels.*.name, 'e2e-real-vendors')
