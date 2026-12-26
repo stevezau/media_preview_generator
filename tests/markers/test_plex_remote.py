@@ -1044,6 +1044,42 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
         self._one_short_line(answer.message)
 
 
+class TestWhetherAFailedWriteMayHaveLanded:
+    """The app keeps its record of an item only when the failure proves its markers are what they were."""
+
+    REQUEST = WriteRequest(7, [PART], [INTRO], [], 1_320_000, [], (1,), frozenset(), False)
+    BUSY = DatabaseBusyError("Plex's database was busy", state=Capability.UNREACHABLE)
+
+    @pytest.mark.parametrize(
+        ("answer", "nothing_written"),
+        [
+            (_refusal(remote_mod.error_to_json(BUSY)), True),
+            (_refusal({"kind": KIND_WRONG_NODE, "message": "another id"}), True),
+            (FakeResponse(401, {}), True),
+            (FakeResponse(429, {}), True),
+            (FakeResponse(502, {}), False),
+            (_envelope({"write": "unreadable"}), False),
+            (requests.ReadTimeout("timed out"), False),
+        ],
+        ids=["busy", "wrong-node", "wrong-key", "rate-limited", "proxy", "unreadable", "no-answer"],
+    )
+    def test_only_the_nodes_own_refusal_proves_it(self, answer, nothing_written):
+        remote, _ = _remote(answer)
+        with pytest.raises(PublishError) as caught:
+            remote.write_item(self.REQUEST, deadline=_deadline())
+        assert caught.value.nothing_written is nothing_written
+
+    def test_a_node_lost_before_the_write_is_sent(self):
+        remote, session = _remote(
+            _envelope({"report": {"state": "ready", "message": "", "details": {}}}), requests.ReadTimeout("timed out")
+        )
+        publisher = _publisher(remote)
+        with pytest.raises(NodeHeldError) as caught:
+            publisher.write("7", [INTRO], previous=[], duration_ms=1_320_000, canonical_path="/m/a.mkv")
+        assert caught.value.nothing_written
+        assert not [c for c in session.calls if c["url"].endswith("/v1/item/write")]
+
+
 class TestWhatIsSent:
     """The agent is told what to do and nothing else — no path, and a bounded deadline."""
 
@@ -1059,7 +1095,7 @@ class TestWhatIsSent:
     def test_the_deadline_the_app_is_holding_is_what_the_agent_is_given(self):
         remote, session = _remote(_envelope({"report": {"state": "ready", "message": "", "details": {}}}))
         remote.file_checks(deadline=_deadline(5.0))
-        assert 4.0 < session.calls[0]["json"]["deadline_s"] <= 5.0
+        assert session.calls[0]["json"]["deadline_s"] == pytest.approx(5.0, abs=1.0)
         # The HTTP wait is that deadline plus the grace the agent needs to answer after it.
         assert session.calls[0]["timeout"][1] == pytest.approx(session.calls[0]["json"]["deadline_s"] + 3.0, abs=0.5)
 

@@ -24,9 +24,11 @@ from ...plex_db import locks
 from ...plex_db.codec import numeric_rating_key, shown_by_plex
 from ...plex_db.database import LOCAL_CHECK_TRUST_S, LocalPlexDb, PlexDatabase, trust_guard
 from ...plex_db.errors import (
+    AgentUnreachableError,
     Capability,
     CapabilityReport,
     ItemNotFoundError,
+    NodeHeldError,
     PublishError,
     beside_another_plex,
     node_wording,
@@ -394,7 +396,10 @@ class PlexMarkerPublisher(MarkerPublisher):
         deadline = self._db_deadline()
         # capability() is cached per job; these checks (lock probe included) guard every write on their own.
         raise_unless_ready(self._local_checks(deadline=deadline))
-        item = self._db.read_item(rating_key, deadline=deadline)
+        try:
+            item = self._db.read_item(rating_key, deadline=deadline)
+        except AgentUnreachableError as exc:
+            raise NodeHeldError(str(exc), state=exc.state) from exc  # it went away before the write was sent
         if not item.exists:
             raise ItemNotFoundError(f"Plex item {rating_key} not found in the database")
         if not item.parts:

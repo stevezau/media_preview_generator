@@ -1039,7 +1039,7 @@ class TestFailedItems:
         _run(_ctx(store, registry), path, {"plex-1": pub}, probe=_probe(CHAPTERS_BOTH))
         pub.write.side_effect = PublishError("Plex is busy writing its database", state=Capability.UNREACHABLE)
         _run(_ctx(store, registry, force=True), path, {"plex-1": pub}, probe=_probe(CHAPTERS_BOTH))
-        assert store.get_item_publish_state("plex-1", "item-plex-1").status == "failed"
+        assert store.get_item_publish_state("plex-1", "item-plex-1").status == "not_written"
         pub.shows_many.side_effect = lambda items, cancel_check=None: {i[0]: Shown.OURS for i in items}
 
         def check_servers(days):

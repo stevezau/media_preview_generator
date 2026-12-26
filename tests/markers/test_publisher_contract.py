@@ -682,7 +682,7 @@ def test_a_publish_plex_s_busy_database_refuses_fails_with_the_cause_and_its_ret
     assert row["message"] == f"Plex's database was busy (held by another program) for 1 s; {then}"
     assert item.store.get_publish_state(item.store.get_file(item.paths["1080p"]).id, "plex-1").message == row["message"]
     assert job_runner.retry_reason(row) == PLEX_DB_BUSY  # the job queues the file's retry, minutes away
-    assert item.store.get_item_publish_state("plex-1", "7").status == "failed"
+    assert item.store.get_item_publish_state("plex-1", "7").status == "not_written"
     assert item.served() == [] and item.commits == 0
     # The retry, once the other program let go, writes what a publish never refused writes.
     assert _outcomes(item.run("1080p")) == ["published"]
@@ -757,7 +757,7 @@ def test_a_transient_failure_keeps_the_item_row_so_the_next_run_removes_the_cred
     assert _outcomes(out) == ["failed"]
     # Only a wait for the database that ran out is retried by the job; any other failure waits for the next run.
     assert "reason_code" not in out.publisher_rows[0] and job_runner.retry_reason(out.publisher_rows[0]) is None
-    assert item.store.get_item_publish_state("plex-1", "7").status == "failed"
+    assert item.store.get_item_publish_state("plex-1", "7").status == "not_written"
     assert item.served() == item.recorded() == [SHOWN_INTRO, SHOWN_CREDITS]
     assert _outcomes(item.run("1080p"), item.run("1080p")) == ["published", "up_to_date"]
     assert item.served() == item.recorded() == [SHOWN_INTRO] and item.commits == 2

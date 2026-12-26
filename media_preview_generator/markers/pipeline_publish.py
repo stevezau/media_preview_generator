@@ -21,7 +21,6 @@ from ..plex_db.errors import (
     Capability,
     DatabaseBusyError,
     ItemNotFoundError,
-    NodeHeldError,
     PublishError,
 )
 from ..plex_db.locks import WAIT_CANCELLED, WORKER_BUSY_TIMEOUT_S, wait_cancelled
@@ -119,9 +118,9 @@ def _one_version_shows_other_times(cfg: ServerConfig, item_row: ItemPublishState
 def _previous_on_item(item_row: ItemPublishStateRow | None, publisher: MarkerPublisher) -> list[Marker] | None:
     """What this app last left on the server item, from any file (None = unknown).
 
-    Plex serves one set per item across its versions, so this is the item's record, not the file's. After a failed
-    write it is still exact for an atomic publisher (Plex: one transaction); the Jellyfin plugin may have stored data
-    before its error, so there it is unknown, and a publisher then clears what it can prove is ours.
+    Plex serves one set per item across its versions, so this is the item's record, not the file's. It is still exact
+    after a write that changed nothing. The Jellyfin plugin may have stored data before its error, and a Plex database
+    node's answer can be lost after it wrote: then it is unknown, and a publisher clears what it can prove is ours.
     """
     if item_row is None:
         return []
@@ -598,9 +597,8 @@ class _ServerPublish:
                 # The server stopped being able to take markers (DB moved, Plex down, schema changed): check it again.
                 # Per-item failures carry no state and say nothing about the server.
                 ctx._capabilities.pop(cfg.id, None)
-            # A write that never left this app changed nothing: what the item is known to hold still stands.
-            if not isinstance(exc, NodeHeldError):
-                store.set_item_publish_state(cfg.id, item_id, None, "failed")
+            unchanged = publisher.atomic_writes or exc.nothing_written
+            store.set_item_publish_state(cfg.id, item_id, None, "not_written" if unchanged else "failed")
             if isinstance(exc, AgentUnreachableError):
                 return self._not_written(
                     ServerStatus.WAITING, str(exc), item_id=attempted_item, reason_code=PLEX_DB_NODE_AWAY
