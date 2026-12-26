@@ -72,7 +72,7 @@ class TestBuildWorkerStatusesContract:
         pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         try:
-            worker = pool._snapshot_workers()[0]
+            worker = pool.snapshot_workers()[0]
             _leave_task_fields(worker)
             worker.is_busy = True
 
@@ -99,7 +99,7 @@ class TestBuildWorkerStatusesContract:
         pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         try:
-            worker = pool._snapshot_workers()[0]
+            worker = pool.snapshot_workers()[0]
             _leave_task_fields(worker)
             worker.is_busy = False
 
@@ -117,7 +117,7 @@ class TestBuildWorkerStatusesContract:
         pool = counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
         dispatcher = JobDispatcher(pool)
         try:
-            worker = pool._snapshot_workers()[0]
+            worker = pool.snapshot_workers()[0]
             worker.is_busy = is_busy
             worker.media_title = "AV1 Clip 3 (2019)"
             worker.current_task = "/media/AV1 Clip 3.mkv" if is_busy else None
@@ -138,7 +138,7 @@ class TestBuildWorkerStatusesContract:
         pool = counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
         dispatcher = JobDispatcher(pool)
         try:
-            worker = pool._snapshot_workers()[0]
+            worker = pool.snapshot_workers()[0]
             worker.is_busy = False
             worker.media_title = "Marvel's The Punisher S01E11"
             worker.fallback_active = True
@@ -156,7 +156,7 @@ class TestBuildWorkerStatusesContract:
         pool = counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
         dispatcher = JobDispatcher(pool)
         try:
-            worker = pool._snapshot_workers()[0]
+            worker = pool.snapshot_workers()[0]
             worker.is_busy = is_busy
             worker.current_task = "/media/a.mkv" if is_busy else None
             worker.fallback_active = True
@@ -194,7 +194,7 @@ class TestBuildWorkerStatusesContract:
 
     def test_a_finished_task_stamps_when_it_ended(self):
         pool = counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
-        worker = pool._snapshot_workers()[0]
+        worker = pool.snapshot_workers()[0]
         thread = threading.Thread(target=lambda: None)
         thread.start()
         thread.join()
@@ -207,7 +207,7 @@ class TestBuildWorkerStatusesContract:
         pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         try:
-            worker = pool._snapshot_workers()[0]
+            worker = pool.snapshot_workers()[0]
             worker.is_busy = True
             worker.media_title = "Some movie"
 
@@ -222,7 +222,7 @@ class TestBuildWorkerStatusesContract:
         pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
         dispatcher = JobDispatcher(pool)
         try:
-            worker = pool._snapshot_workers()[0]
+            worker = pool.snapshot_workers()[0]
             worker.is_busy = True
             worker.current_task = None
             worker.current_job_id = "previous-job"

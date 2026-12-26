@@ -274,11 +274,11 @@ class ClaimMixin(DispatcherState):
 
     @staticmethod
     def _find_worker(pool: WorkerPool, kind: str, *, cpu_first: bool, **limits: Any) -> Worker | None:
-        """Claim a free worker for ``kind`` within ``limits`` (``WorkerPool._find_available_worker``'s); a CPU worker
+        """Claim a free worker for ``kind`` within ``limits`` (``WorkerPool.find_available_worker``'s); a CPU worker
         first with ``cpu_first``, else a GPU worker first."""
-        if cpu_first and (worker := pool._find_available_worker(claim=True, kind=kind, cpu_only=True, **limits)):
+        if cpu_first and (worker := pool.find_available_worker(claim=True, kind=kind, cpu_only=True, **limits)):
             return worker
-        return pool._find_available_worker(claim=True, kind=kind, **limits)
+        return pool.find_available_worker(claim=True, kind=kind, **limits)
 
     def _claim_worker(
         self,
@@ -319,7 +319,7 @@ class ClaimMixin(DispatcherState):
         pool = self.worker_pool
         requirements = tracker.needed if idle else tracker.requirements
         if not (tracker.node_limited or tracker.refused_keys or requirements):
-            worker = pool._find_available_worker(claim=True, kind=tracker.kind)
+            worker = pool.find_available_worker(claim=True, kind=tracker.kind)
             if worker is None:
                 return None
             item = take_queued(tracker, None)
@@ -334,7 +334,7 @@ class ClaimMixin(DispatcherState):
         # is worked out once per pass, not once per file.
         any_node_limits = bool(tracker.node_limited)
         gpu_waits = bool(tracker.refused_keys or requirements)
-        sweep = gpu_waits and pool._find_available_worker(kind=tracker.kind) is not None
+        sweep = gpu_waits and pool.find_available_worker(kind=tracker.kind) is not None
         if gpu_waits and not sweep and not any_node_limits:
             return None  # no free worker for this kind at all
         state = (len(tracker.item_queue), tuple(worker.is_busy for worker in pool.workers))
@@ -460,7 +460,7 @@ class ClaimMixin(DispatcherState):
             for key in set(keys)
             if key is not None
             and pool.runs_kind_on_other_gpu(tracker.kind, key, (), frozen_jobs)
-            and pool._find_available_worker(kind=tracker.kind, exclude_gpus=key, gpu_only=True) is None
+            and pool.find_available_worker(kind=tracker.kind, exclude_gpus=key, gpu_only=True) is None
         }
         free = map(operator.not_, map(busy_gpus.__contains__, keys))
         return next(itertools.compress(itertools.count(), free), None)

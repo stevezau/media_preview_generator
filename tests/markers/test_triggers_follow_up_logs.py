@@ -6,7 +6,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.audio_jobs import follow_ups
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
+from media_preview_generator.loudness.job import LOUDNESS_KIND
 from media_preview_generator.markers import triggers
 
 LIBRARY = {"id": "1", "name": "Movies", "remote_paths": ["/media/movies"], "enabled": True}
@@ -56,9 +58,9 @@ def test_the_join_log_says_why_the_files_joined(
 
 
 def test_a_failed_loudness_follow_up_is_logged_with_its_traceback(monkeypatch, loguru_caplog):
-    monkeypatch.setattr(triggers, "_server_configs", MagicMock(side_effect=KeyError("libraries")))
+    monkeypatch.setattr(follow_ups, "saved_server_configs", MagicMock(side_effect=KeyError("libraries")))
 
-    assert triggers.submit_loudness_follow_up(None, ["/m/a.mkv"], "sonarr", None) == []
+    assert follow_ups.submit_audio_follow_up(LOUDNESS_KIND, None, ["/m/a.mkv"], "sonarr", None) == []
 
     (record,) = [r for r in loguru_caplog.records if "Couldn't create the Plex loudness job" in r.getMessage()]
     assert record.levelname == "ERROR"

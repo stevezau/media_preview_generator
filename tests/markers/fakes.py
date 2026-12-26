@@ -6,7 +6,9 @@ import pathlib
 from dataclasses import dataclass, field
 from unittest.mock import MagicMock
 
+from media_preview_generator.jobs.job_files import build_items
 from media_preview_generator.markers import job_runner
+from media_preview_generator.markers.ownership import marker_libraries
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 from media_preview_generator.plex_db.plan import Shown
@@ -95,6 +97,17 @@ class FakeRegistry:
 
     def find_owning_servers(self, path):
         return find_owning_servers(path, self.configs())
+
+
+def list_marker_files(job_config, **listing):
+    """``build_items`` as an Intro & Credits job calls it."""
+    return build_items(
+        job_config,
+        enabled=job_runner.markers_on,
+        libraries=marker_libraries,
+        label="Intro & Credits",
+        **listing,
+    )
 
 
 class FakeClient:

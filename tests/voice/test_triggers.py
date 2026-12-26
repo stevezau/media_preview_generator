@@ -39,14 +39,19 @@ def _server(sid="plex", server_type=ServerType.PLEX, voice=None, loudness=None):
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     manager = jobs.JobManager(config_dir=str(tmp_path))
-    for module in (triggers, audio_runner, jobs):
+    for module in (triggers, follow_ups, audio_runner, jobs):
         monkeypatch.setattr(module, "get_job_manager", lambda: manager)
     monkeypatch.setattr(voice_job, "start_voice_job_async", lambda *_: None)
     monkeypatch.setattr(loudness_job, "start_loudness_job_async", lambda *_: None)
     monkeypatch.setattr(triggers, "markers_enabled_anywhere", lambda: False)
     configs = [_server()]
-    monkeypatch.setattr(triggers, "_server_configs", lambda: configs)
+    _serve(monkeypatch, configs)
     return SimpleNamespace(manager=manager, configs=configs)
+
+
+def _serve(monkeypatch, configs):
+    monkeypatch.setattr(triggers, "_server_configs", lambda: configs)
+    monkeypatch.setattr(follow_ups, "saved_server_configs", lambda _entries: configs)
 
 
 def _voice(manager):
@@ -65,7 +70,7 @@ def _voice(manager):
     ids=["plex-on", "plex-off", "emby", "jellyfin", "emby-and-plex-on"],
 )
 def test_webhook_queues_voice_only_where_on(world, monkeypatch, configs, expected):
-    monkeypatch.setattr(triggers, "_server_configs", lambda: configs)
+    _serve(monkeypatch, configs)
     triggers.submit_webhook_jobs(paths=[A], source="sonarr", pin=None)
     queued = _voice(world.manager)
     assert len(queued) == expected
@@ -127,7 +132,7 @@ def test_webhook_pin_respected(world, monkeypatch, pin, second_voice, expected, 
     configs = [_server(), _server("plex-off", voice=second_voice), _server("emby", ServerType.EMBY, voice={})]
     if pin == "plex-off":
         configs[0] = _server(voice={"enabled": False})
-    monkeypatch.setattr(triggers, "_server_configs", lambda: configs)
+    _serve(monkeypatch, configs)
     triggers.submit_webhook_jobs(paths=[A], source="sonarr", pin=pin)
     queued = _voice(world.manager)
     assert len(queued) == expected

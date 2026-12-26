@@ -215,8 +215,8 @@ class TestReconcile:
         registry.put("tower")
         pool = WorkerPool(LOCAL_GPU)
         pool.reconcile_groups(node_groups(gpu_count=1), LOCAL_GPU)
-        local = pool._find_available_worker(kind="previews", claim=True)
-        remote = pool._find_available_worker(kind="previews", claim=True)
+        local = pool.find_available_worker(kind="previews", claim=True)
+        remote = pool.find_available_worker(kind="previews", claim=True)
         assert {local.group_resource, remote.group_resource} == {"gpu:cuda:0", "node:tower:gpu:cuda:0"}
 
     def test_offline_node_gives_zero_workers_with_its_reason(self, registry):

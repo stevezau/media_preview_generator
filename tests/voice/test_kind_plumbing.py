@@ -16,5 +16,5 @@ def test_only_a_cpu_worker_takes_voice_even_when_a_gpu_group_lists_it(resource):
     device_member = member("m1", resource, "cuda:0" if resource == "gpu" else None, 1, ["previews", "voice"])
     pool.reconcile_groups([group("g1", device_member)], GPU)
 
-    assert pool._find_available_worker(kind="previews") is not None
-    assert (pool._find_available_worker(kind="voice") is not None) == (resource == "cpu")
+    assert pool.find_available_worker(kind="previews") is not None
+    assert (pool.find_available_worker(kind="voice") is not None) == (resource == "cpu")

@@ -220,7 +220,7 @@ class TestOneFileUnderTwoLocalMounts:
 
 
 def test_an_intro_and_credits_job_says_a_path_outside_media_root_was_not_processed():
-    from media_preview_generator.markers.job_runner import build_items
+    from tests.markers.fakes import list_marker_files
 
     registry = MagicMock()
     registry.configs.return_value = [_server("plex-1", "plex", "/plex-mount")]
@@ -231,7 +231,7 @@ def test_an_intro_and_credits_job_says_a_path_outside_media_root_was_not_process
             side_effect=lambda paths, mappings, cancel_check=None: paths,
         ),
     ):
-        items, warnings, _ = build_items({"file_paths": ["/plex-mount/Movies/X.mkv"]}, registry=registry)
+        items, warnings, _ = list_marker_files({"file_paths": ["/plex-mount/Movies/X.mkv"]}, registry=registry)
 
     assert items == []
     assert any("/plex-mount/Movies/X.mkv" in warning for warning in warnings), warnings

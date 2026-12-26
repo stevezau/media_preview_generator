@@ -929,7 +929,7 @@ class TestCreditTextOnTheWorkers:
     def _worker():
         from media_preview_generator.jobs.dispatcher import get_dispatcher
 
-        (worker,) = get_dispatcher().worker_pool._snapshot_workers()
+        (worker,) = get_dispatcher().worker_pool.snapshot_workers()
         return worker
 
     def _released(self, engine):

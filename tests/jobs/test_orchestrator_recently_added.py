@@ -131,8 +131,7 @@ def test_the_dispatch_queues_only_the_follow_up_kinds_the_schedule_ticked(ticked
     with (
         patch("media_preview_generator.web.jobs.get_job_manager") as manager,
         patch("media_preview_generator.jobs.dispatcher.get_or_create_dispatcher", return_value=dispatcher),
-        patch("media_preview_generator.markers.triggers.submit_loudness_follow_up", return_value=["l"]) as loudness,
-        patch("media_preview_generator.markers.triggers.submit_voice_follow_up", return_value=["v"]) as voice,
+        patch("media_preview_generator.audio_jobs.follow_ups.submit_audio_follow_up", return_value=["a"]) as audio,
     ):
         manager.return_value.get_job.return_value = preview
         orchestrator._dispatch_processable_items(
@@ -143,7 +142,7 @@ def test_the_dispatch_queues_only_the_follow_up_kinds_the_schedule_ticked(ticked
             job_id="ra-1",
         )
 
-    called = {name for name, submit in (("loudness", loudness), ("voice", voice)) if submit.called}
+    called = {submitted.args[0].kind for submitted in audio.call_args_list}
     assert called == queued
 
 

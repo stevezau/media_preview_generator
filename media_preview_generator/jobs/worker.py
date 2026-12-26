@@ -459,7 +459,7 @@ class Worker:
                 the file to another GPU.
         """
         # Pre-claimed workers (is_busy=True but no current_task yet) are
-        # acceptable — _find_available_worker(claim=True) atomically reserves
+        # acceptable — find_available_worker(claim=True) atomically reserves
         # the worker before this call to close the race between dispatcher
         # and per-job consumer threads. Only raise if the worker is mid-task.
         if self.is_busy and self.current_task is not None:
@@ -1232,7 +1232,7 @@ class WorkerPool:
         with self._workers_lock:
             return any(worker.is_busy for worker in self.workers)
 
-    def _snapshot_workers(self) -> list["Worker"]:
+    def snapshot_workers(self) -> list["Worker"]:
         """Return a stable snapshot of workers for safe iteration."""
         with self._workers_lock:
             return list(self.workers)
@@ -1242,7 +1242,7 @@ class WorkerPool:
 
         The part about nodes is there only when a worker runs on one.
         """
-        workers = self._snapshot_workers()
+        workers = self.snapshot_workers()
 
         def count(worker_type: str, on_node: bool) -> int:
             return sum(1 for w in workers if w.worker_type == worker_type and (w.node_id is not None) == on_node)
@@ -1702,7 +1702,7 @@ class WorkerPool:
         """Remove currently idle workers that are pending deferred retirement."""
         retired = 0
         # Work on a snapshot to avoid mutating the list while iterating.
-        for worker in self._snapshot_workers():
+        for worker in self.snapshot_workers():
             if self._retire_idle_worker_if_scheduled(worker):
                 retired += 1
         return retired
@@ -1746,7 +1746,7 @@ class WorkerPool:
         until = self._suspect_nodes.get(node_id)
         return until is not None and now < until
 
-    def _find_available_worker(
+    def find_available_worker(
         self,
         cpu_only: bool = False,
         *,
@@ -1851,6 +1851,6 @@ class WorkerPool:
     def shutdown(self) -> None:
         """Shutdown all workers gracefully."""
         logger.info("Shutting down worker pool...")
-        for worker in self._snapshot_workers():
+        for worker in self.snapshot_workers():
             worker.shutdown()
         logger.info("Worker pool shutdown complete")

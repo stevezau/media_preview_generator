@@ -64,9 +64,9 @@ class VoicePlexDb(LocalVoiceDb, ProvenPlexDb):
         self._identity(trust_recent=False)
 
     @contextmanager
-    def _blobs_database(self, *, deadline: float) -> Iterator[sqlite3.Connection]:
+    def blobs_database(self, *, deadline: float) -> Iterator[sqlite3.Connection]:
         self._identity(trust_recent=True)
-        with super()._blobs_database(deadline=deadline) as conn:
+        with super().blobs_database(deadline=deadline) as conn:
             yield conn
 
     def file_checks(self, *, deadline: float) -> CapabilityReport:
@@ -76,7 +76,7 @@ class VoicePlexDb(LocalVoiceDb, ProvenPlexDb):
 
     def _check_databases(self, *, deadline: float) -> None:
         super()._check_databases(deadline=deadline)
-        with self._blobs_database(deadline=deadline) as conn:
+        with self.blobs_database(deadline=deadline) as conn:
             check_blobs_schema(conn)
 
 

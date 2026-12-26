@@ -211,10 +211,10 @@ class TestWorkerSelection:
         pool = named_pool("quadro", "cpu", "intel")
         intel = pool.workers[2]
 
-        assert pool._find_available_worker(kind="intro_credits", exclude_gpus={f"gpu:{QUADRO}"}) is intel
+        assert pool.find_available_worker(kind="intro_credits", exclude_gpus={f"gpu:{QUADRO}"}) is intel
         intel.is_busy = True
-        assert pool._find_available_worker(kind="intro_credits", exclude_gpus={f"gpu:{QUADRO}"}) is None
-        assert pool._find_available_worker(kind="intro_credits") is pool.workers[0]
+        assert pool.find_available_worker(kind="intro_credits", exclude_gpus={f"gpu:{QUADRO}"}) is None
+        assert pool.find_available_worker(kind="intro_credits") is pool.workers[0]
 
     def test_runs_kind_on_other_gpu_counts_busy_gpus_but_not_the_cpu(self):
         pool = named_pool("quadro", "intel", "cpu")

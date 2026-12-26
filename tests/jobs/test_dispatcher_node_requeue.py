@@ -962,7 +962,7 @@ class TestClaimWorker:
         join(pool, busy_b)
         tracker = self._tracker("/m/1.mkv", "/m/2.mkv")
         tracker.node_record("/m/1.mkv").excluded_nodes = {"a": "A"}
-        find = pool._find_available_worker
+        find = pool.find_available_worker
         appended: list[str] = []
 
         def find_while_a_check_thread_appends(*args, **kwargs):
@@ -971,7 +971,7 @@ class TestClaimWorker:
             tracker.item_queue.extend(queued_items(appended[-1]))
             return find(*args, **kwargs)
 
-        pool._find_available_worker = find_while_a_check_thread_appends
+        pool.find_available_worker = find_while_a_check_thread_appends
         stranded: list = []
 
         worker, item = JobDispatcher(pool)._claim_worker(tracker, stranded)
@@ -982,7 +982,7 @@ class TestClaimWorker:
     @staticmethod
     def _cancel_after_the_claim(pool: WorkerPool, tracker: JobTracker) -> None:
         """A web thread cancels the job right after the pool claims a worker, before the file leaves the queue."""
-        find = pool._find_available_worker
+        find = pool.find_available_worker
 
         def find_then_cancel(*args, **kwargs):
             worker = find(*args, **kwargs)
@@ -990,7 +990,7 @@ class TestClaimWorker:
                 tracker.cancel()
             return worker
 
-        pool._find_available_worker = find_then_cancel
+        pool.find_available_worker = find_then_cancel
 
     @pytest.mark.parametrize("excluded", [False, True], ids=["plain-queue", "files-some-nodes-cant-see"])
     def test_a_cancel_between_the_claim_and_taking_the_file_frees_the_worker(self, excluded):
@@ -1008,7 +1008,7 @@ class TestClaimWorker:
         pool = _pool(("a", "A"))
         tracker = self._tracker("/m/1.mkv")
         tracker.node_record("/m/1.mkv").excluded_nodes = {"b": "B"}
-        find = pool._find_available_worker
+        find = pool.find_available_worker
 
         def find_then_cancel_and_append(*args, **kwargs):
             worker = find(*args, **kwargs)
@@ -1016,7 +1016,7 @@ class TestClaimWorker:
             tracker.item_queue.extend(queued_items("/m/late.mkv"))
             return worker
 
-        pool._find_available_worker = find_then_cancel_and_append
+        pool.find_available_worker = find_then_cancel_and_append
 
         assert JobDispatcher(pool)._claim_worker(tracker, []) is None
         assert [i.canonical_path for i in tracker.item_queue] == ["/m/late.mkv"]

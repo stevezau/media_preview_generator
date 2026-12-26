@@ -5,21 +5,29 @@ every follow-up job (Intro & Credits too) takes.
 from __future__ import annotations
 
 import os
+import threading
 from datetime import timedelta
 from typing import Any
 
+from loguru import logger
+
 from ..job_kinds import PRIORITY_NORMAL
+from ..jobs.job_files import MAX_RETRY_FILES
 from ..jobs.lifecycle import FILES_SEALED, WEBHOOK_FILES, server_pin
 from ..join_delay import joined_start_in_s, max_join_wait_s
-from ..markers.job_runner import MAX_RETRY_FILES
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import webhook_path_candidates
+from ..servers.registry import saved_server_configs
 from ..utils import parse_utc
 from ..utils import utcnow as _utcnow
 from ..web.job_models import Job, incoming_job_priority
-from ..web.jobs import JobManager
+from ..web.jobs import JobManager, get_job_manager
+from ..web.settings_manager import get_settings_manager
 from .inputs import read_file_paths
 from .kind import AudioJobKind
+
+# A webhook joining a waiting job's files takes this; so does the runner sealing them.
+WEBHOOK_JOIN_LOCK = threading.Lock()
 
 
 def local_candidates(path: str, configs: list[ServerConfig]) -> set[str]:
@@ -166,8 +174,7 @@ def _join_waiting_audio_job(
 ) -> str | None:
     """Add a webhook's files to a waiting job of the kind from the same sender with the same pin.
 
-    Call under ``runner.WEBHOOK_JOIN_LOCK``, which the runner holds to seal its files (voice jobs run on the
-    same runner).
+    Call under ``WEBHOOK_JOIN_LOCK``, which the runner holds to seal its files (voice jobs run on the same runner).
 
     Returns:
         The id of the job that now lists the files; None when no waiting job could take them.
@@ -192,3 +199,37 @@ def _join_waiting_audio_job(
             jm.update_job_library_name(job.id, files_name(spec.label, len(listed) + len(new)))
         return job.id
     return None
+
+
+def submit_audio_follow_up(
+    spec: AudioJobKind,
+    preview_job_id: str | None,
+    paths: list[str],
+    source: str,
+    pin: str | None,
+    *,
+    delay_s: int = 0,
+) -> list[str]:
+    """Queue a loudness or voice activity job for a webhook's files, or for eligible files a preview run listed.
+
+    Never raises: a failure here must not cost the files their Intro & Credits job.
+
+    Returns:
+        The id of the job queued, as a list; empty when nothing was queued.
+
+    The job starts as soon as a worker is free; it doesn't wait for the preview or Intro & Credits jobs. A file
+    Plex hasn't added yet comes back "Not in Plex yet" and is retried.
+    """
+    try:
+        configs = saved_server_configs(get_settings_manager().get("media_servers"))
+        wanted = audio_follow_up_files(spec, configs, paths, pin)
+        if wanted is None:
+            return []
+        paths, pin = wanted
+        jm = get_job_manager()
+        with WEBHOOK_JOIN_LOCK:
+            return queue_audio_paths(jm, configs, preview_job_id, paths, source, pin, spec, delay_s=delay_s)
+    except Exception:
+        origin = f"preview job {preview_job_id[:8]}" if preview_job_id else f"a {source} webhook"
+        logger.exception("Couldn't create the {} job for {}", spec.label, origin)
+        return []

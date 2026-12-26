@@ -15,6 +15,7 @@ from tests.markers.fakes import (
     NOT_IN_LIBRARY_ROW,
     FakeRegistry,
     job_item,
+    list_marker_files,
     server_row,
     while_files_run,
 )
@@ -619,7 +620,7 @@ class TestRetryCarriesTheSenderPath:
         landed.write_bytes(b"x")
         kwargs = disks.create.call_args.kwargs
         retry_config = {"file_paths": kwargs["file_paths"], "webhook_item_id_hints": kwargs["item_id_hints"] or {}}
-        items, _warnings, _sent = job_runner.build_items(retry_config, registry=disks.registry)
+        items, _warnings, _sent = list_marker_files(retry_config, registry=disks.registry)
         assert [(i.canonical_path, i.item_id_by_server) for i in items] == [(str(landed), hints)]
 
     def test_files_from_a_library_listing_are_retried_by_their_local_path(self, env, disks):
@@ -637,11 +638,11 @@ class TestRetryCarriesTheSenderPath:
         (disks.tmp / "other.mkv").write_bytes(b"x")
         local_pick = str(disks.tmp / "other.mkv")
 
-        items, _warnings, sent = job_runner.build_items({"file_paths": [self.RAW, local_pick]}, registry=disks.registry)
+        items, _warnings, sent = list_marker_files({"file_paths": [self.RAW, local_pick]}, registry=disks.registry)
 
         assert sent == {self._local(disks, "disk1"): self.RAW, local_pick: local_pick}
         assert sorted(i.canonical_path for i in items) == sorted(sent)
-        _items, _warnings, listed = job_runner.build_items({}, registry=disks.registry)
+        _items, _warnings, listed = list_marker_files({}, registry=disks.registry)
         assert listed == {}
 
 

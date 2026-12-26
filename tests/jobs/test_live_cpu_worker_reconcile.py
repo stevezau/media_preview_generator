@@ -38,11 +38,11 @@ def app(shared_flask_app):
 
 
 def _cpu_workers(pool: WorkerPool) -> list:
-    return [w for w in pool._snapshot_workers() if w.worker_type == "CPU"]
+    return [w for w in pool.snapshot_workers() if w.worker_type == "CPU"]
 
 
 def _gpu_workers(pool: WorkerPool) -> list:
-    return [w for w in pool._snapshot_workers() if w.worker_type == "GPU"]
+    return [w for w in pool.snapshot_workers() if w.worker_type == "GPU"]
 
 
 def _groups(cpu: int, gpu: int = 0) -> list[dict]:
@@ -86,7 +86,7 @@ def _groups(cpu: int, gpu: int = 0) -> list[dict]:
 
 
 def _retiring(pool: WorkerPool, resource="CPU") -> int:
-    return sum(w._pending_removal for w in pool._snapshot_workers() if w.worker_type == resource)
+    return sum(w._pending_removal for w in pool.snapshot_workers() if w.worker_type == resource)
 
 
 def _group_count(value, resource="cpu") -> int | None:

@@ -48,7 +48,7 @@ class ProgressMixin(DispatcherState):
         # Build a snapshot of (worker_id → is_busy) so we can detect
         # state changes regardless of which worker is doing what for
         # which tracker. Cheap — same lock as the worker_pool snapshot.
-        current_busy = {w.worker_id: bool(w.is_busy) for w in self.worker_pool._snapshot_workers()}
+        current_busy = {w.worker_id: bool(w.is_busy) for w in self.worker_pool.snapshot_workers()}
         state_changed = current_busy != self._last_worker_busy_snapshot
         worker_statuses: list[dict] | None = None  # the same for every job: built once, for the first one due
         for tracker in active:
@@ -202,7 +202,7 @@ class ProgressMixin(DispatcherState):
             Sum of fractional item progress across busy workers.
         """
         fraction = 0.0
-        for worker in self.worker_pool._snapshot_workers():
+        for worker in self.worker_pool.snapshot_workers():
             with self.worker_pool._progress_lock:
                 is_busy = worker.is_busy
                 wjob = worker.current_job_id
@@ -218,7 +218,7 @@ class ProgressMixin(DispatcherState):
         labels stay the same whether or not nodes are in use. Each row carries ``node`` (``{"id", "name"}``, ``None``
         for this app) and ``node_state`` (the node's registry state).
         """
-        all_workers = self.worker_pool._snapshot_workers()
+        all_workers = self.worker_pool.snapshot_workers()
         nodes = self.worker_pool._node_hardware
 
         type_counters: dict[tuple[str | None, str], int] = {}
@@ -324,7 +324,7 @@ class ProgressMixin(DispatcherState):
             done_ids = [jid for jid, t in self._trackers.items() if t.done_event.is_set()]
             for jid in done_ids:
                 still_referenced = any(
-                    w.current_job_id == jid and w.is_busy for w in self.worker_pool._snapshot_workers()
+                    w.current_job_id == jid and w.is_busy for w in self.worker_pool.snapshot_workers()
                 )
                 if not still_referenced:
                     tracker = self._trackers[jid]

@@ -42,6 +42,9 @@ class TestRun:
 
         assert build.call_args.args == (env.job.config,)
         assert build.call_args.kwargs["registry"] is env.registry
+        assert build.call_args.kwargs["enabled"] is job_runner.markers_on
+        assert build.call_args.kwargs["libraries"] is job_runner.marker_libraries
+        assert build.call_args.kwargs["label"] == "Intro & Credits"
         env.get_dispatcher.assert_called_once_with(env.config, env.gpus)
         kwargs = env.dispatcher.submit_items.call_args.kwargs
         assert kwargs["job_id"] == "j1" and kwargs["items"] == items
@@ -468,7 +471,7 @@ class TestRun:
         dispatcher = JobDispatcher(pool)
         for method in ("update_worker_status", "prune_worker_statuses", "emit_worker_statuses"):
             monkeypatch.setattr(env.jm, method, getattr(manager, method))
-        preview, marker = pool._snapshot_workers()
+        preview, marker = pool.snapshot_workers()
         preview.is_busy = marker.is_busy = True
         preview.current_job_id = "preview-job"
         marker.current_job_id = "j1"
@@ -632,6 +635,7 @@ class TestRun:
         env.jm.get_running_jobs.return_value = [MagicMock()] if others_running else []
         with (
             patch.object(job_runner, "set_file_result_callback") as set_cb,
+            patch.object(lifecycle, "set_file_result_callback", set_cb),
             patch.object(job_runner, "clear_failures") as clear_failures,
         ):
             self._run()

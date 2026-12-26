@@ -211,9 +211,9 @@ class TestPoolExcludesNodes:
         local = Worker(0, "CPU")
         on_a = Worker(1, "CPU", node_id="a", node_name="A")
         on_b = Worker(2, "CPU", node_id="b", node_name="B")
-        assert self._pool(on_a, on_b)._find_available_worker(exclude_nodes={"a"}) is on_b
-        assert self._pool(on_a)._find_available_worker(exclude_nodes={"a"}) is None
-        assert self._pool(local, on_a)._find_available_worker(exclude_nodes={"a", "b"}) is local
+        assert self._pool(on_a, on_b).find_available_worker(exclude_nodes={"a"}) is on_b
+        assert self._pool(on_a).find_available_worker(exclude_nodes={"a"}) is None
+        assert self._pool(local, on_a).find_available_worker(exclude_nodes={"a", "b"}) is local
 
     def test_can_run_outside_is_false_only_when_every_slot_is_on_an_excluded_node(self):
         on_a = Worker(1, "CPU", node_id="a")
@@ -416,18 +416,18 @@ class TestSuspectNodes:
 
     def test_a_node_that_dropped_a_file_gets_none_until_a_check_begun_since_comes_back_ready(self, registry):
         pool, on_a, local = self._pool()
-        assert pool._find_available_worker() is on_a  # an idle GPU wins
+        assert pool.find_available_worker() is on_a  # an idle GPU wins
         pool.mark_node_suspect("a")
-        assert pool._find_available_worker() is local
+        assert pool.find_available_worker() is local
         registry.set("a", STATE_OFFLINE, seen_now=True)  # the re-check: still down
         pool.refresh_suspect_nodes()
-        assert pool._find_available_worker() is local
+        assert pool.find_available_worker() is local
         registry.set("a", STATE_READY, seen_now=True)  # ready, from a check that began before the drop
         pool.refresh_suspect_nodes()
-        assert pool._find_available_worker() is local
+        assert pool.find_available_worker() is local
         registry.checked_since_drop.add("a")
         pool.refresh_suspect_nodes()
-        assert pool._find_available_worker() is on_a
+        assert pool.find_available_worker() is on_a
 
     def test_the_hold_outlasts_the_time_a_hung_node_takes_to_read_offline(self):
         # Seen live: a paused node took up to 197 s to read offline but its hold ended after 60 s, so it got a new
@@ -444,7 +444,7 @@ class TestSuspectNodes:
         pool, on_a, local = self._pool()
         monkeypatch.setattr(worker_mod, "SUSPECT_NODE_S", 0.0)
         pool.mark_node_suspect("a")
-        assert pool._find_available_worker() is on_a
+        assert pool.find_available_worker() is on_a
         pool.refresh_suspect_nodes()
         assert pool._suspect_nodes == {}
 
@@ -453,7 +453,7 @@ class TestSuspectNodes:
         on_b = Worker(2, "GPU", "NVIDIA", "cuda:0", 0, "RTX", node_id="b", node_name="B")
         join(pool, on_b)
         pool.mark_node_suspect("a")
-        assert pool._find_available_worker() is on_b
+        assert pool.find_available_worker() is on_b
 
 
 class TestNodeWorkerConstruction:

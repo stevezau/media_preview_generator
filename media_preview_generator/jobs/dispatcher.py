@@ -60,7 +60,7 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
         self._worker_done = threading.Event()
         worker_pool._worker_done_event = self._worker_done
         # Backfill existing workers that were created before this event existed
-        for w in worker_pool._snapshot_workers():
+        for w in worker_pool.snapshot_workers():
             w._done_event = self._worker_done
         # Snapshot of {worker_id: is_busy} from the previous emit pass —
         # used by _emit_worker_updates to detect state changes and
@@ -190,7 +190,7 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
             cfg = max(0, int(getattr(config, "scan_workers", 0) or 0))
         except (TypeError, ValueError):
             cfg = 0
-        generators = max(1, len(self.worker_pool._snapshot_workers()))
+        generators = max(1, len(self.worker_pool.snapshot_workers()))
         return cfg if cfg > 0 else max(32, generators)
 
     def _ensure_check_pool_running(self, config: Config) -> None:
@@ -421,7 +421,7 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
             Number of workers that completed since last check.
         """
         reaped = 0
-        for worker in self.worker_pool._snapshot_workers():
+        for worker in self.worker_pool.snapshot_workers():
             # Read before check_completion frees the worker: once it's idle another assignment can replace it.
             canonical_path = worker.media_file
             # The file as it was queued: progress on a file found on a sibling mount names that path in media_file, but

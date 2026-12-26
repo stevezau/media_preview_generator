@@ -263,7 +263,7 @@ def test_worker_rows_keep_coming_after_the_clock_is_set_back(dispatcher):
 
 def test_a_workers_progress_line_keeps_coming_after_the_clock_is_set_back(dispatcher, loguru_caplog):
     pool = dispatcher.worker_pool
-    (worker,) = pool._snapshot_workers()
+    (worker,) = pool.snapshot_workers()
     worker.media_title = "Dune"
     pool._update_worker_progress(worker, 10, 1.0, 10.0)
     worker.last_verbose_log_time -= 6.0

@@ -988,12 +988,12 @@ class TestGpuLost:
         join(pool, worker)
         pool.mark_node_suspect("n1")
         self._drop(h)
-        assert pool._find_available_worker(kind="intro_credits") is None
+        assert pool.find_available_worker(kind="intro_credits") is None
 
         check_now(h.registry, "n1")
         pool.refresh_suspect_nodes()
 
-        assert pool._find_available_worker(kind="intro_credits") is worker
+        assert pool.find_available_worker(kind="intro_credits") is worker
 
     def test_a_plex_database_only_node_with_a_detection_error_stays_ready(self, h):
         failing = _info(roles=(ROLE_PLEX_DB,))

@@ -28,6 +28,7 @@ from .run_result import RunResult
 from .worker import WorkerPool
 
 if TYPE_CHECKING:
+    from ..audio_jobs.kind import AudioJobKind
     from ..config import Config
     from ..processing.publish_results import MultiServerResult, MultiServerStatus, PublisherResult
     from ..processing.types import ProcessableItem
@@ -1255,9 +1256,9 @@ def _queue_loudness_follow_up(
 
     See :func:`_queue_audio_follow_up`.
     """
-    from ..markers.triggers import submit_loudness_follow_up
+    from ..loudness.job import LOUDNESS_KIND
 
-    return _queue_audio_follow_up(submit_loudness_follow_up, JOB_KIND_LOUDNESS, job_id, items, pin, source)
+    return _queue_audio_follow_up(LOUDNESS_KIND, job_id, items, pin, source)
 
 
 def _queue_voice_follow_up(
@@ -1271,14 +1272,13 @@ def _queue_voice_follow_up(
 
     See :func:`_queue_audio_follow_up`.
     """
-    from ..markers.triggers import submit_voice_follow_up
+    from ..voice.job import VOICE_KIND
 
-    return _queue_audio_follow_up(submit_voice_follow_up, JOB_KIND_VOICE, job_id, items, pin, source)
+    return _queue_audio_follow_up(VOICE_KIND, job_id, items, pin, source)
 
 
 def _queue_audio_follow_up(
-    submit: Callable[..., list[str]],
-    kind: str,
+    spec: "AudioJobKind",
     job_id: str,
     items: list,
     pin: str | None,
@@ -1295,6 +1295,7 @@ def _queue_audio_follow_up(
         The id of the job queued, as a list; empty when none was.
     """
     try:
+        from ..audio_jobs.follow_ups import submit_audio_follow_up
         from ..job_kinds import JOB_KIND_PREVIEWS
         from ..web.jobs import get_job_manager
 
@@ -1305,7 +1306,7 @@ def _queue_audio_follow_up(
         if cfg.get("is_retry") or cfg.get("retry_attempt"):
             return []
         ticked = cfg.get("follow_up_kinds")
-        if ticked is not None and kind not in ticked:
+        if ticked is not None and spec.kind not in ticked:
             return []
         if cfg.get("webhook_paths"):
             # The webhook queued its own job when it arrived (``markers.triggers.submit_webhook_jobs``).
@@ -1314,10 +1315,10 @@ def _queue_audio_follow_up(
         if origin == "manual":
             # A manual run does exactly what its dialog ticked; each feature is its own job there.
             return []
-        return submit(job_id, [item.canonical_path for item in items], origin, pin)
+        return submit_audio_follow_up(spec, job_id, [item.canonical_path for item in items], origin, pin)
     except Exception:
         logger.exception(
-            "Could not queue the {} job for the files preview job {} listed", JOB_KIND_LABELS[kind], job_id
+            "Could not queue the {} job for the files preview job {} listed", JOB_KIND_LABELS[spec.kind], job_id
         )
         return []
 

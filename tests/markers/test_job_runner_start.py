@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS
-from media_preview_generator.jobs import admission, lifecycle, preview_job
+from media_preview_generator.jobs import admission, job_files, lifecycle, preview_job
 from media_preview_generator.jobs import start as preview_runner
 from media_preview_generator.markers import job_runner
 from media_preview_generator.processing.types import ProcessableItem
@@ -13,6 +13,7 @@ from media_preview_generator.scan_filters import ScanFilters
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from tests.markers.fakes import (
     FakeRegistry,
+    list_marker_files,
     server_config,
 )
 
@@ -62,7 +63,7 @@ class TestBuildItems:
             "media_preview_generator.jobs.orchestrator.resolve_webhook_path_to_canonical",
             side_effect=lambda p, configs, log_resolution=True: (p, []),
         ) as resolve:
-            items, warnings, _sent = job_runner.build_items(cfg, registry=reg)
+            items, warnings, _sent = list_marker_files(cfg, registry=reg)
         assert [i.canonical_path for i in items] == [
             str(other / "S01E01.mkv"),
             str(season / "S01E01.mkv"),
@@ -82,7 +83,7 @@ class TestBuildItems:
     def test_job_of_a_retired_type_builds_nothing_and_lists_no_library(self, key):
         reg = FakeRegistry({"jf-1": server_config("jf-1", ServerType.JELLYFIN)})
         with patch("media_preview_generator.jobs.orchestrator.enumerate_items_for_servers") as enumerate_items:
-            items, warnings, sent = job_runner.build_items({key: True}, registry=reg)
+            items, warnings, sent = list_marker_files({key: True}, registry=reg)
         assert items == [] and sent == {}
         assert warnings == ["This job type was retired; nothing to do"]
         enumerate_items.assert_not_called()
@@ -101,7 +102,7 @@ class TestBuildItems:
             "media_preview_generator.jobs.orchestrator.resolve_webhook_path_to_canonical",
             return_value=("/media/tv/Show/S01E01.mkv", []),
         ):
-            items, _, sent = job_runner.build_items(cfg, registry=reg)
+            items, _, sent = list_marker_files(cfg, registry=reg)
         assert [(i.canonical_path, i.item_id_by_server) for i in items] == [
             ("/media/tv/Show/S01E01.mkv", {"jf-1": "jf-item", "plex-1": "4242"})  # the first sender's id wins a clash
         ]
@@ -113,7 +114,7 @@ class TestBuildItems:
             "media_preview_generator.jobs.orchestrator.resolve_webhook_path_to_canonical",
             return_value=("/media/tv/Show/S01E01.mkv", []),
         ):
-            items, _, _sent = job_runner.build_items(
+            items, _, _sent = list_marker_files(
                 {"file_paths": ["/data/tv/Show/S01E01.mkv"], "webhook_item_id_hints": {}}, registry=reg
             )
         assert [(i.canonical_path, i.server_id) for i in items] == [("/media/tv/Show/S01E01.mkv", "")]
@@ -137,7 +138,7 @@ class TestBuildItems:
         with patch(
             "media_preview_generator.jobs.orchestrator.enumerate_items_for_servers", side_effect=fake_enumerate
         ) as enum:
-            items, warnings, _sent = job_runner.build_items(
+            items, warnings, _sent = list_marker_files(
                 cfg, registry=reg, cancel_check=cancel, progress_callback=progress
             )
         assert list(seen) == ["plex-1"]
@@ -170,9 +171,9 @@ class TestBuildItems:
         shuffled = MagicMock(side_effect=lambda seq: seq.reverse())
         with (
             patch("media_preview_generator.jobs.orchestrator.enumerate_items_for_servers", side_effect=fake_enumerate),
-            patch.object(job_runner.random, "Random", return_value=MagicMock(shuffle=shuffled)),
+            patch.object(job_files.random, "Random", return_value=MagicMock(shuffle=shuffled)),
         ):
-            items, _, _ = job_runner.build_items({"libraries": []}, registry=reg, sort_by=sort_by)
+            items, _, _ = list_marker_files({"libraries": []}, registry=reg, sort_by=sort_by)
         paths = [i.canonical_path for i in items]
         assert seen["plex-1"]["sort_by"] == sort_by
         assert shuffled.called == (sort_by == "random")
@@ -194,7 +195,7 @@ class TestBuildItems:
             "movie_year_to": None,
         }
         with patch("media_preview_generator.jobs.orchestrator.enumerate_items_for_servers", side_effect=fake_enumerate):
-            job_runner.build_items(cfg, registry=reg)
+            list_marker_files(cfg, registry=reg)
 
         filters = seen["plex-1"]["filters"]
         assert (filters.added_filter, filters.added_last_days, filters.latest_seasons) == ("last_days", 7, 2)
@@ -227,7 +228,7 @@ class TestBuildItems:
             ]
         }
         with patch("media_preview_generator.jobs.orchestrator.enumerate_items_for_servers", side_effect=fake_enumerate):
-            _items, warnings, _sent = job_runner.build_items(cfg, registry=reg)
+            _items, warnings, _sent = list_marker_files(cfg, registry=reg)
         assert {sid: kw["library_ids"] for sid, kw in seen.items()} == {"jf-1": ["tv"]}
         assert warnings == [
             "Skipped Sports: Intro & Credits isn't on for it",
@@ -258,7 +259,7 @@ class TestBuildItems:
         with patch(
             "media_preview_generator.jobs.orchestrator.enumerate_items_for_servers", side_effect=fake_enumerate
         ) as enum:
-            items, warnings, _sent = job_runner.build_items({}, registry=reg)
+            items, warnings, _sent = list_marker_files({}, registry=reg)
         assert [c.id for c in enum.call_args.args[0]] == ["plex-1"]
         assert {sid: kw["library_ids"] for sid, kw in seen.items()} == {"plex-1": ["1"]}
         assert items == [] and warnings == []
@@ -277,7 +278,7 @@ class TestBuildItems:
         with patch(
             "media_preview_generator.jobs.orchestrator.enumerate_items_for_servers", return_value=([], [])
         ) as enum:
-            items, warnings, _sent = job_runner.build_items(
+            items, warnings, _sent = list_marker_files(
                 {"libraries": [{"server_id": "jf-1", "library_id": "1"}]}, registry=FakeRegistry(servers)
             )
         assert enum.call_args.args[0] == []
@@ -311,7 +312,7 @@ class TestBuildItems:
         reg = FakeRegistry({"jf-1": cfg})
         raw = "/data/anime/Show/Show - S01E01.mkv" if sender_view else str(episode)
 
-        items, warnings, sent = job_runner.build_items({"file_paths": [raw]}, registry=reg)
+        items, warnings, sent = list_marker_files({"file_paths": [raw]}, registry=reg)
 
         assert [i.canonical_path for i in items] == [str(episode)]
         assert sent == {str(episode): raw}
@@ -324,7 +325,7 @@ class TestBuildItems:
         (season / "S01E01.mkv").write_bytes(b"x")
         reg = FakeRegistry({"jf-1": server_config("jf-1", ServerType.JELLYFIN)})
 
-        items, _warnings, sent = job_runner.build_items(
+        items, _warnings, sent = list_marker_files(
             {"file_paths": [str(tmp_path / "tv" / "Show")]}, registry=reg, cancel_check=lambda: True
         )
 
@@ -337,7 +338,7 @@ class TestBuildItems:
             "media_preview_generator.jobs.orchestrator.enumerate_items_for_servers",
             return_value=([(None, first), (None, ProcessableItem("/media/tv/S/a.mkv", "jf-1"))], []),
         ):
-            items, _, _sent = job_runner.build_items({}, registry=reg)
+            items, _, _sent = list_marker_files({}, registry=reg)
         assert items == [first]
 
 

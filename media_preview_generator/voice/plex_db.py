@@ -112,7 +112,7 @@ class LocalVoiceDb(LocalPlexDb):
         """Prove the files are the connected Plex's before a write (a guarded database overrides this)."""
 
     @contextmanager
-    def _write_connections(self, *, deadline: float) -> Iterator[tuple[sqlite3.Connection, sqlite3.Connection]]:
+    def write_connections(self, *, deadline: float) -> Iterator[tuple[sqlite3.Connection, sqlite3.Connection]]:
         """Write connections to the library database and ``blobs.db`` at once, both files proven ready first.
 
         The file checks run before either opens: their lock probe would drop the POSIX locks of a connection already
@@ -135,8 +135,8 @@ class LocalVoiceDb(LocalPlexDb):
             yield library, blobs
 
     @contextmanager
-    def _blobs_database(self, *, deadline: float) -> Iterator[sqlite3.Connection]:
-        """A read-only connection to ``blobs.db``; writes go through ``_write_connections``.
+    def blobs_database(self, *, deadline: float) -> Iterator[sqlite3.Connection]:
+        """A read-only connection to ``blobs.db``; writes go through ``write_connections``.
 
         Raises:
             PublishError: ``blobs.db`` isn't in WAL mode.
@@ -389,7 +389,7 @@ def read_parts(db: LocalVoiceDb, plex_paths: list[str], *, deadline: float) -> l
 def blob_part_ids(db: LocalVoiceDb, *, deadline: float) -> frozenset[int]:
     """The ids of the parts that have a voice activity blob, in one query."""
     try:
-        with db._blobs_database(deadline=deadline) as conn:
+        with db.blobs_database(deadline=deadline) as conn:
             check_blobs_schema(conn)
             rows = conn.execute(
                 "SELECT linked_id FROM blobs WHERE linked_type = ? AND blob_type = ?",
@@ -588,7 +588,7 @@ def _write_both(
 
 def _read_back(db: LocalVoiceDb, part_id: int, blob: bytes, deadline: float) -> str | None:
     """What Plex's database doesn't show of the write, or None when it shows all of it."""
-    with db._blobs_database(deadline=deadline) as conn:
+    with db.blobs_database(deadline=deadline) as conn:
         row = _blob_row(conn, part_id)
     if row is None or row[1] != blob:
         return "Plex's database doesn't hold the voice activity blob just written"
@@ -644,14 +644,14 @@ def write_part(
         with db.database(read_only=True, deadline=deadline) as conn:
             _check_schema_for_read(db, conn)
             current = _same_part(_read_part(conn, part_id), expected)
-        with db._blobs_database(deadline=deadline) as conn:
+        with db.blobs_database(deadline=deadline) as conn:
             check_blobs_schema(conn)
             existing = _blob_row(conn, part_id)
         if _already_done(current, existing, replace_own):
             return False
         if cancel_check and cancel_check():
             raise PublishError(CANCELLED)
-        with db._write_connections(deadline=deadline) as (library, blobs):
+        with db.write_connections(deadline=deadline) as (library, blobs):
             written = _write_both(
                 db,
                 library,

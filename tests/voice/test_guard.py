@@ -129,7 +129,7 @@ def test_write_connections_refuse_a_database_out_of_wal_mode(guarded, monkeypatc
     _ready(monkeypatch, db)
     _out_of_wal(db, which)
     with pytest.raises(PublishError, match="Voice activity writes require") as caught:
-        with db._write_connections(deadline=1e12):
+        with db.write_connections(deadline=1e12):
             pytest.fail("a database out of WAL mode was opened for writing")
     assert caught.value.state is Capability.NEEDS_LOCAL_DB
 

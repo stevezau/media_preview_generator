@@ -25,6 +25,7 @@ from ..jobs.group_runtime import (
     runtime_capacity,
     wait_for_capacity,
 )
+from ..jobs.job_files import build_items
 from ..jobs.lifecycle import (
     FILES_SEALED,
     RETRY_WITHOUT_FILES,
@@ -32,6 +33,7 @@ from ..jobs.lifecycle import (
     RetryStart,
     SlotWait,
     add_job_log,
+    give_back_slot_and_flags,
     has_ended,
     hold_pause_from_before_restart,
     job_freeze_check,
@@ -51,7 +53,6 @@ from ..jobs.orchestrator import build_multi_server_registry, fold_publisher_rows
 from ..jobs.parking import JobParked, park_if_unavailable
 from ..jobs.worker import JOB_LOG_SKIP, register_job_thread, unregister_job_thread
 from ..markers.job_log import display_name
-from ..markers.job_runner import build_items
 from ..processing.failures import clear_failures, failure_scope
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
@@ -65,13 +66,10 @@ from ..web.jobs import get_job_manager
 from ..web.settings_manager import get_settings_manager
 from . import chain
 from .deleted_sources import confirmed_deleted_paths
+from .follow_ups import WEBHOOK_JOIN_LOCK
 from .inputs import load_file_input
 from .kind import FAILED, FILE_NOT_FOUND, AudioJobKind, read_source, trusts_server_hash
 from .ledger import CompletionLedger, delete_ledger
-
-# Serialises a webhook's files joining a waiting loudness job with its runner sealing the files it runs.
-WEBHOOK_JOIN_LOCK = threading.Lock()
-
 
 # Jobs whose thread stopped for Pause all, until it has given up its in-flight claim.
 _stopped_for_pause: set[str] = set()
@@ -374,11 +372,7 @@ def _tear_down_kind_pass(
                 logger.warning("Couldn't remove {} continuation for {}: {}", spec.noun, job_id, exc)
     if chain_head and job.status is JobStatus.CANCELLED:
         jm.cancel_job(chain_head)
-    release_slot(slot, get_job_gate())
-    set_file_result_callback(None, job_id=job_id)
-    jm.clear_pause_flag(job_id)
-    jm.clear_cancellation_flag(job_id)
-    jm.clear_active_worker_pool(job_id)
+    give_back_slot_and_flags(jm, job_id, slot)
     try:
         if not jm.get_running_jobs():
             jm.clear_worker_statuses()
