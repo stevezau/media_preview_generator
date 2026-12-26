@@ -17,6 +17,7 @@ on:
       - "nodes/macos/micromamba.pins"
       - "nodes/macos/lock-worker-env.sh"
       - "media_preview_generator/nodes/link/**"
+      - "media_preview_generator/nodes/server/app.py"
       - "media_preview_generator/nodes/server/identity.py"
       - "media_preview_generator/nodes/server/link.py"
       - "media_preview_generator/nodes/server/wsgi.py"

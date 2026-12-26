@@ -1101,7 +1101,7 @@ Each entry in `servers` has `name`, `machine_id`, `host`, `port`, `ssl`, `uri`, 
 ### Nodes endpoints
 
 A `NODE_ROW` has `id`, `name`, `url`, `enabled`, `state`, `reason`, `version`, `roles`, `legacy`, `platform`, `gpus`,
-`cpu`, `busy`, `last_seen`, `connects` (`address` or `node`), `last_called`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
+`cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
 (`{"must_fix", "recommended"}`) and `edit_tag`. It never holds the key.
 
 | Method | Endpoint | Description |
@@ -1118,9 +1118,6 @@ A `NODE_ROW` has `id`, `name`, `url`, `enabled`, `state`, `reason`, `version`, `
 | GET | `/api/nodes/{id}/suggested-mappings` | Suggested `path_mappings`, one per library folder. |
 | GET | `/api/nodes/{id}/health` | Its Setup Health. |
 | GET | `/api/nodes/{id}/log` | `{"lines": [{time, level, message}]}`, oldest first. `?lines=` 1-2000, default 200. `502` if it can't be read. |
-
-| POST | `/api/nodes/pairing` | Make a code for **Add node**, or with `{"node_id"}` for one node. `201` with `id`, `code`, `expires_at`, `version`, `released`, `puid` and `pgid`. |
-| GET | `/api/nodes/pairing/{id}` | `state` (`waiting`, `refused`, `connected` or `expired`), `kind`, `message`, `node_id`, `name`, `gpu` and `was_here`. |
 
 An unknown `id` is `404`.
 

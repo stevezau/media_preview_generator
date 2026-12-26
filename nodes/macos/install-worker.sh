@@ -1,8 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-# Install a worker node for this macOS user and start it now and at every login. With --app the node calls the app; without
-# it, this prints the address and key to paste into the app. usage() is the --help text. It sources _common.sh and micromamba.pins and reads worker-env.lock, which must sit next to it.
+# Install a worker node for this macOS user and start it now and at every login. With --app the node calls the app;
+# without it, this prints the address and key to paste into the app. usage() is the --help text. It sources _common.sh
+# and micromamba.pins and reads worker-env.lock, which must sit next to it.
 #
 # Docker on a Mac can't reach the GPU, so the node runs natively and FFmpeg decodes with VideoToolbox. A pinned
 # micromamba builds a private conda-forge Python environment from worker-env.lock (every package with its URL and
@@ -11,8 +12,8 @@ umask 077
 # (fetched by its tag's commit) and its models go into the environment, and a launchd agent (no admin needed) runs it.
 # It mounts nothing: the user mounts the media and maps it in the app.
 #
-# macOS asks to let a program reach network volumes per binary, and every new environment has new binaries. So an
-# update keeps $install_dir/env while the hash of worker-env.lock recorded in it (env/.mpg-lock-sha256) matches the lock next
+# macOS asks to let a program reach network volumes per binary, and every new environment has new binaries. So an update
+# keeps $install_dir/env while the hash of worker-env.lock recorded in it (env/.mpg-lock-sha256) matches the lock next
 # to this script, and only replaces the app in it. Everything is downloaded and built while the old node runs: the
 # release and its dependencies become wheels (and, when the environment is rebuilt, a throwaway one proves the solve and
 # fills micromamba's cache). Then the node stops for the install and starts again.
@@ -349,8 +350,6 @@ keep_link_settings() {
 }
 kept_code=""
 keep_link_settings
-# The key the node has now: a new code gets it another one.
-old_link_key="$(plist_value app.key "$config_dir/node.json")"
 old_real_python="$(real_python "$old_python" || true)"
 listed_before=false
 firewall_lists "$old_real_python" && listed_before=true
@@ -593,8 +592,6 @@ install_wheels "$wheels" || fail "Couldn't install version $version."
     || fail "Test failure requested (MPG_WORKER_TEST_FAIL_AFTER_STOP=1)."
 mkdir -p "$(dirname "$agent")"
 mv -f "$src_dir/$label.plist" "$agent"
-# app.log's time format: only what the new node logs explains why it didn't connect.
-started_at="$(date '+%Y-%m-%d %H:%M:%S')"
 load_agent "$agent"
 
 new_real_python="$(real_python "$env_dir/bin/python")"
@@ -624,81 +621,43 @@ fi
 # micromamba's download cache goes too.
 "$micromamba" clean --no-rc --no-env -a -y -q >/dev/null 2>&1 || true
 
-# link_paired: node.json holds a connection to the app, and after --code it is the one that code made. The node keeps a
-# hash of the code it used, so the same command run again counts too.
-link_paired() {
-    local _file="$config_dir/node.json" _key _hash _plain _form
-    _key="$(plist_value app.key "$_file")"
-    [[ -n "$_key" ]] || return 1
-    [[ -n "$code" && "$_key" == "$old_link_key" ]] || return 0
-    _hash="$(plist_value app.code_hash "$_file")"
-    _plain="$(printf '%s' "$code" | tr -d ' -' | tr '[:lower:]' '[:upper:]')"
-    for _form in "$code" "$_plain" "${_plain:0:4}-${_plain:4}"; do
-        [[ "$(printf '%s' "$_form" | shasum -a 256 | cut -d' ' -f1)" != "$_hash" ]] || return 0
-    done
-    return 1
-}
-
-# app_answers: the app is at the address. It refuses a request without a key in words nothing else uses, which proves
-# a new address for a node that was paired before.
-app_answers() {
-    local _body _refusal='"kind": *"(auth|request|rate_limited)"'
-    _body="$(curl -sS --connect-timeout 5 --max-time 10 -X POST -H 'Content-Type: application/json' -d '{}' \
-        "$app_url/api/node-link/bye" 2>/dev/null)" || return 1
-    [[ "$_body" =~ $_refusal ]]
-}
-
-# node_last_error: the newest warning or error the node logged since it started, one from its connection to the app
-# before any other. The code is blanked, should a message ever carry it.
-node_last_error() {
-    "$env_dir/bin/python" -I -c '
+# link_status: the node's own word on its connection to the app, from its health answer: the state (connecting,
+# connected or refused) on the first line, then what is wrong, if anything. Nothing when the node doesn't say.
+link_status() {
+    curl -fsS --max-time 2 "$health" 2>/dev/null | "$env_dir/bin/python" -I -c '
 import json, sys
-path, since, code = sys.argv[1:]
-found = {}
 try:
-    lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
-except OSError:
-    lines = []
-for line in lines:
-    try:
-        entry = json.loads(line)
-        if entry["level"] not in ("WARNING", "ERROR", "CRITICAL") or entry["ts"] < since:
-            continue
-        message = entry["msg"].strip()
-        found[entry.get("mod") == "link"] = message.replace(code, "XXXX-XXXX") if code else message
-    except (ValueError, KeyError, TypeError, AttributeError):
-        continue
-print(found.get(True) or found.get(False) or "")
-' "$config_dir/logs/app.log" "$started_at" "${code:-$kept_code}"
+    app = json.load(sys.stdin)["app"]
+    print(app["state"])
+    print(app.get("problem") or "")
+except (ValueError, KeyError, TypeError, AttributeError):
+    pass
+'
 }
 
-# wait_for_link: up to link_wait_s for the node to be connected to the app.
-wait_for_link() {
-    local _deadline=$((SECONDS + link_wait_s))
+# report_link: waits up to link_wait_s for the node to be connected to the app, and says how it went. A refusal is final.
+report_link() {
+    local _deadline=$((SECONDS + link_wait_s)) _status _state="" _problem=""
     echo "Connecting to $app_url."
     while true; do
-        if link_paired && app_answers; then
-            return 0
-        fi
-        (( SECONDS < _deadline )) || return 1
+        _status="$(link_status || true)"
+        _state="${_status%%$'\n'*}"
+        _problem=""
+        [[ "$_status" != *$'\n'* ]] || _problem="${_status#*$'\n'}"
+        [[ "$_state" != connected && "$_state" != refused ]] || break
+        (( SECONDS < _deadline )) || break
         sleep 1
     done
-}
-
-report_link() {
-    local _error
-    if wait_for_link; then
+    if [[ "$_state" == connected ]]; then
         echo
         echo "Connected to $app_url"
+        [[ -z "$_problem" ]] || echo "$_problem"
         echo "The worker node is running and starts at every login of $(id -un)."
         return 0
     fi
-    _error="$(node_last_error || true)"
     echo >&2
     echo "The worker node is installed, but it didn't connect to $app_url." >&2
-    if [[ -n "$_error" ]]; then
-        echo "The node says: $_error" >&2
-    fi
+    [[ -z "$_problem" ]] || echo "The node says: $_problem" >&2
     echo "Check that this Mac can open $app_url, then copy a new command from Add node in the app and run it." >&2
     echo "The node's log: $log_dir/node.err.log" >&2
     return 1

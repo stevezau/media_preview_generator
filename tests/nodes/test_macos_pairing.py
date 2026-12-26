@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import plistlib
@@ -149,7 +148,7 @@ def _login_item(tmp_path: Path, mac: Path, *, old: dict[str, str] | None = None,
     values = {"app_url": "", "code": "", "node_name": "", **given}
     assignments = "\n".join(f'{key}="{value}"' for key, value in values.items())
     block = TEXT[TEXT.index('extra="    <key>EnvironmentVariables</key>') : TEXT.index("# Standard + Nice")]
-    keep = TEXT[TEXT.index('kept_code=""\n') : TEXT.index("# The key the node has now")]
+    keep = TEXT[TEXT.index('kept_code=""\n') : TEXT.index('old_real_python="$(real_python')]
     script = f"""set -euo pipefail
 source ./_common.sh
 agent="{agent}"; ffmpeg_dir=/f; env_dir=/e; config_dir=/c; temp_dir=/t; port=9494; git_sha=""; model_env=()
@@ -188,93 +187,77 @@ def test_a_node_added_by_address_gets_none_of_them(tmp_path, mac):
 
 
 def _ending(
-    tmp_path: Path,
-    mac: Path,
-    *,
-    app_url: str = APP,
-    code: str = "",
-    old_key: str = "",
-    link: dict | None = None,
-    answers: str = '{"error": {"kind": "auth", "message": "no"}}',
-    log: list[dict] | None = None,
+    tmp_path: Path, mac: Path, *, app_url: str = APP, health: list[dict] | None = None
 ) -> subprocess.CompletedProcess[str]:
-    """Run the installer's last block with node.json holding ``link``, the app answering ``answers``."""
-    config = tmp_path / "config"
-    (config / "logs").mkdir(parents=True)
-    node = {"id": "n", "key": "localkey", **({"app": link} if link else {})}
-    (config / "node.json").write_text(json.dumps(node))
-    (config / "logs" / "app.log").write_text("".join(json.dumps(line) + "\nnot json\n" for line in log or []))
-    _stub(mac / "bin", "curl", f"#!/bin/sh\nprintf '%s' '{answers}'\n")
-    block = TEXT[TEXT.index("# link_paired: node.json") : TEXT.index('if [[ "$keep_env" != true && "$env_was_there"')]
-    script = f"""set -euo pipefail
-source ./_common.sh
-config_dir="{config}"; env_dir="{tmp_path}/env"; log_dir=/logs; link_wait_s=1
-started_at="2030-01-01 00:00:00"; port=9494; old_port=""; key=localkey; label=x
-app_url="{app_url}"; code="{code}"; kept_code=""; old_link_key="{old_key}"
-{function_source(INSTALLER, "plist_value")}
-{block}
-"""
+    """Run the installer's last block with the node's health answering each of ``health`` in turn, then the last."""
+    answers = tmp_path / "answers"
+    answers.mkdir()
+    for number, body in enumerate(health or [{"ok": True}]):
+        (answers / str(number)).write_text(json.dumps(body))
+    _stub(
+        mac / "bin",
+        "curl",
+        f"""#!/bin/sh
+echo "$@" >>"{tmp_path}/asked"
+n=$(($(wc -l <"{tmp_path}/asked") - 1))
+[ -f "{answers}/$n" ] || n=$(($(ls "{answers}" | wc -l) - 1))
+cat "{answers}/$n"
+""",
+    )
     (tmp_path / "env").mkdir()
     _stub(tmp_path / "env" / "bin", "python", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    block = TEXT[
+        TEXT.index("# link_status: the node's own") : TEXT.index('if [[ "$keep_env" != true && "$env_was_there"')
+    ]
+    script = f"""set -euo pipefail
+source ./_common.sh
+env_dir="{tmp_path}/env"; log_dir=/logs; link_wait_s=2; health="http://127.0.0.1:9494/v1/health"
+port=9494; old_port=""; key=localkey; label=x; app_url="{app_url}"; code="{CODE}"
+{block}
+"""
     env = {**os.environ, "PATH": f"{mac / 'bin'}:{os.environ['PATH']}"}
     return run_bash(script, env=env)
 
 
-def _link(code: str = CODE, key: str = "linkkey") -> dict:
-    return {"url": APP, "key": key, "node_id": "x", "code_hash": hashlib.sha256(code.encode()).hexdigest()}
+def _health(state: str, problem: str = "") -> dict:
+    return {"ok": True, "app": {"url": APP, "state": state, "problem": problem}}
 
 
 def test_a_connected_node_says_so_without_the_address_or_key_advice(tmp_path, mac):
-    result = _ending(tmp_path, mac, code=CODE, link=_link())
+    result = _ending(tmp_path, mac, health=[_health("connecting"), _health("connected")])
     assert result.returncode == 0, result.stderr
     assert f"Connected to {APP}\n" in result.stdout
-    for secret in ("localkey", "linkkey", CODE, "Paste"):
-        assert secret not in result.stdout + result.stderr
+    for unwanted in ("localkey", CODE, "Paste"):
+        assert unwanted not in result.stdout + result.stderr
+    asked = (tmp_path / "asked").read_text().splitlines()
+    assert len(asked) == 2
+    assert asked[0].endswith(" http://127.0.0.1:9494/v1/health")
 
 
-@pytest.mark.parametrize("hashed", ["k7qf29xm", "K7QF29XM", "K7QF-29XM"])
-def test_the_same_command_again_counts_as_connected(tmp_path, mac, hashed):
-    result = _ending(tmp_path, mac, code="k7qf29xm", old_key="linkkey", link=_link(hashed))
+def test_a_connected_node_with_a_problem_shows_it(tmp_path, mac):
+    result = _ending(tmp_path, mac, health=[_health("connected", "This code no longer works.")])
     assert result.returncode == 0, result.stderr
+    assert f"Connected to {APP}\nThis code no longer works.\n" in result.stdout
 
 
-def test_a_new_code_that_gave_a_new_key_counts_as_connected(tmp_path, mac):
-    result = _ending(tmp_path, mac, code=CODE, old_key="oldkey", link=_link("other", key="newkey"))
-    assert result.returncode == 0, result.stderr
-
-
-def _line(message: str, *, level: str = "ERROR", mod: str = "link", ts: str = "2030-01-01 00:00:05.000") -> dict:
-    return {"ts": ts, "level": level, "msg": message, "mod": mod}
-
-
-@pytest.mark.parametrize(
-    ("code", "old_key", "link", "answers"),
-    [
-        (CODE, "", None, '{"error": {"kind": "auth"}}'),
-        (CODE, "linkkey", _link("AAAA-2222"), '{"error": {"kind": "auth"}}'),
-        ("", "linkkey", _link(), "<html>Sign in</html>"),
-    ],
-    ids=["never-paired", "new-code-refused", "new-address-is-not-the-app"],
-)
-def test_a_node_that_did_not_connect_shows_its_own_error_and_fails(tmp_path, mac, code, old_key, link, answers):
-    log = [
-        _line("an old one", ts="2029-12-31 23:59:59.000"),
-        _line(f"This code no longer works ({CODE}).", level="WARNING"),
-        _line("a GPU warning", level="WARNING", mod="info"),
-        _line("just news", level="INFO"),
-    ]
-    result = _ending(tmp_path, mac, code=code, old_key=old_key, link=link, answers=answers, log=log)
+@pytest.mark.parametrize("state", ["refused", "connecting"])
+def test_a_node_that_did_not_connect_shows_its_problem_and_fails(tmp_path, mac, state):
+    result = _ending(tmp_path, mac, health=[_health(state, f"Can't reach {APP} (refused).")])
     assert result.returncode == 1
-    assert "Connected to" not in result.stdout.replace("Connecting to", "")
-    shown = "XXXX-XXXX" if code else CODE
-    assert f"The node says: This code no longer works ({shown})." in result.stderr
+    assert f"The node says: Can't reach {APP} (refused).\n" in result.stderr
     assert f"didn't connect to {APP}" in result.stderr
+    assert "copy a new command" in result.stderr
     assert "/logs/node.err.log" in result.stderr
+    asked = len((tmp_path / "asked").read_text().splitlines())
+    # A refusal is final; anything else is asked again until the time is up.
+    assert asked == 1 if state == "refused" else asked > 1
 
 
-def test_an_error_from_elsewhere_is_shown_when_the_link_logged_none(tmp_path, mac):
-    result = _ending(tmp_path, mac, log=[_line("The node didn't start: no FFmpeg", mod="wsgi")])
-    assert "The node says: The node didn't start: no FFmpeg" in result.stderr
+def test_a_node_that_says_nothing_about_the_app_fails_without_quoting_it(tmp_path, mac):
+    result = _ending(tmp_path, mac)
+    assert result.returncode == 1
+    assert "didn't connect" in result.stderr
+    assert "The node says" not in result.stderr
 
 
 def test_without_an_app_address_the_installer_ends_as_before(tmp_path, mac):
@@ -282,6 +265,7 @@ def test_without_an_app_address_the_installer_ends_as_before(tmp_path, mac):
     assert result.returncode == 0, result.stderr
     assert "Key:     localkey" in result.stdout
     assert "Connect" not in result.stdout
+    assert not (tmp_path / "asked").exists()
 
 
 @pytest.fixture
@@ -313,9 +297,3 @@ def test_the_stand_in_app_speaks_the_contract(stand_in):
     assert _post(url + wire.ROUTE_NEXT, {}, auth) == (200, {"messages": []})
     assert _post(f"{url}{wire.ROUTE_ANSWER}/m1", {}, auth) == (200, {})
     assert _post(url + wire.ROUTE_BYE, {}, auth) == (200, {})
-
-
-def test_the_installers_probe_recognises_the_stand_in(stand_in):
-    _, url = stand_in
-    result = run_bash(f'app_url="{url}"\n{function_source(INSTALLER, "app_answers")}\napp_answers')
-    assert result.returncode == 0

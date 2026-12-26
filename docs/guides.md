@@ -515,9 +515,9 @@ docker run -d --name media-preview-node -p 9494:9494 \
 
 ### A node behind a reverse proxy
 
-This is for a node added by address. Send only this app's traffic to the node through the proxy. The node counts every request as coming from the proxy, so
-after too many wrong keys it holds back everyone behind it for a while, and it limits the connections open from one
-address.
+This is for a node added by address. Send only this app's traffic to the node through the proxy. The node counts every
+request as coming from the proxy, so after too many wrong keys it holds back everyone behind it for a while, and it
+limits the connections open from one address.
 
 If the node's https certificate is self-signed or from your own certificate authority, put a file in the app's container
 with the usual public authorities plus yours (for example your host's `/etc/ssl/certs/ca-certificates.crt` with your
