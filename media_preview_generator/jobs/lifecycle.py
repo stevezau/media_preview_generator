@@ -4,7 +4,7 @@ waiting to start (due time, pause, worker capacity, start-up slot), freezing, wo
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum, auto
 from typing import Any
 
@@ -25,6 +25,9 @@ from .worker import is_job_thread_for
 
 # How often a waiting job looks again.
 POLL_S = 1.0
+
+# How far a pause may move a retry's due time before it is saved again: the most a restart during the pause can lose.
+DUE_SAVE_STEP = timedelta(minutes=1)
 
 # A follow-up's config key once its runner has read its files: nothing joins it after that.
 FILES_SEALED = "files_sealed"
@@ -343,7 +346,8 @@ def wait_for_retry_time(
 ) -> bool:
     """Hold a retry, a verify or a webhook's job until it is due. Runs before the gate, so waiting costs no slot.
 
-    The due time is read from the job on every poll: a file that joins the job moves it (``markers.triggers``).
+    The due time is read from the job on every poll: a file that joins the job moves it (``markers.triggers``). A pause
+    moves it too, and that is saved, so a restart keeps what was left of the wait.
 
     Args:
         job_id: The job that waits.
@@ -355,20 +359,25 @@ def wait_for_retry_time(
     Returns:
         False if the job was cancelled while waiting.
     """
-    listed, due = cfg.get("retry_not_before"), _due_time(cfg)
+    due = _due_time(cfg)
     if due is None:
         return True
+    saved = due
     jm = get_job_manager()
 
     def follow_a_move() -> bool:
-        nonlocal listed, due
+        nonlocal saved, due
         job = jm.get_job(job_id)
-        latest = (job.config or {}) if job is not None else {}
-        moved = _due_time(latest)
-        if moved is None or latest.get("retry_not_before") == listed:
+        moved = _due_time((job.config or {}) if job is not None else {})
+        if moved is None or moved == saved:
             return False
-        listed, due = latest.get("retry_not_before"), moved
+        saved = due = moved
         return True
+
+    def save_due() -> None:
+        nonlocal saved
+        saved = due
+        jm.merge_job_config(job_id, {"retry_not_before": due.isoformat()})
 
     follow_a_move()
     if _utcnow() >= due:
@@ -395,7 +404,7 @@ def wait_for_retry_time(
             processed_items=0,
             total_items=0,
             current_item=waiting_for,
-            retry_eta=listed,
+            retry_eta=due.isoformat(),
             retry_wait_total=int(cfg.get("retry_delay") or remaining),
         )
 
@@ -410,6 +419,7 @@ def wait_for_retry_time(
             break
         paused = get_settings_manager().processing_paused
         if was_paused and not paused:
+            save_due()
             update_wait(retry_eta=due.isoformat())
         was_paused = paused
         slept_from = _utcnow()
@@ -419,6 +429,8 @@ def wait_for_retry_time(
             due += _utcnow() - slept_from
         if follow_a_move():
             show_countdown()
+        elif due - saved >= DUE_SAVE_STEP:
+            save_due()
     update_wait(retry_eta=None)
     return True
 

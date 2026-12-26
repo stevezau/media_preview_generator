@@ -12,7 +12,7 @@ from ..web.job_gate import format_wait_message
 from ..web.job_models import Job
 from ..web.jobs import JobManager
 from .job_messages import format_retry_wait_server_label, retry_wait_reasons
-from .lifecycle import is_force_fire_now_set
+from .lifecycle import DUE_SAVE_STEP, is_force_fire_now_set
 
 
 def _preview_retry_deadline(config: dict, now: datetime) -> datetime:
@@ -31,8 +31,8 @@ def _preview_retry_deadline(config: dict, now: datetime) -> datetime:
     return now + timedelta(seconds=max(1, int(config.get("retry_delay", 30))))
 
 
-# Not ``lifecycle.wait_for_retry_time``: this one saves the due time, so a restart keeps it even when a pause moved it,
-# and logs why it waits; that one follows a due time that joining files move, and words its countdown per kind of wait.
+# Not ``lifecycle.wait_for_retry_time``: this one logs why it waits and gives a retry without a due time its full delay;
+# that one follows a due time that joining files move, and words its countdown per kind of wait.
 def wait_before_retry(job_manager: JobManager, job_id: str, retry_job: Job, retry_head_id: str | None) -> bool:
     """Count down a retry job's backoff. It holds no start-up slot meanwhile.
 
@@ -61,6 +61,7 @@ def wait_before_retry(job_manager: JobManager, job_id: str, retry_job: Job, retr
     cancelled = False
     elapsed = 0
     was_paused = False
+    saved_due = retry_due
     while elapsed < delay_sec:
         if job_manager.is_cancellation_requested(job_id):
             cancelled = True
@@ -81,10 +82,14 @@ def wait_before_retry(job_manager: JobManager, job_id: str, retry_job: Job, retr
             paused_from = datetime.now(UTC)
             time.sleep(0.5)
             retry_due += datetime.now(UTC) - paused_from
+            if retry_due - saved_due >= DUE_SAVE_STEP:
+                saved_due = retry_due
+                job_manager.merge_job_config(job_id, {"scheduled_at": retry_due.isoformat()})
             continue
         if was_paused:
             # The countdown stood still, so the due time moved: show it, and keep it over a restart.
             was_paused = False
+            saved_due = retry_due
             retry_eta = retry_due.isoformat()
             job_manager.merge_job_config(job_id, {"scheduled_at": retry_eta})
             job_manager.update_progress(job_id, retry_eta=retry_eta)

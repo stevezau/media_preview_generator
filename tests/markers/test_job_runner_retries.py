@@ -784,6 +784,7 @@ class TestRetryWait:
         due = start + timedelta(seconds=120)
         env.job.config = {"file_paths": ["/m/a.mkv"], "retry_attempt": 1, "retry_delay": 120,
                           "retry_not_before": due.isoformat()}  # fmt: skip
+        env.jm.merge_job_config.side_effect = lambda _id, updates, **_kw: env.job.config.update(updates)
         sleeps: list[bool] = []
 
         def fake_sleep(_seconds):
@@ -803,6 +804,7 @@ class TestRetryWait:
         env.gate.acquire.assert_called_once()
         moved = (due + timedelta(seconds=180)).isoformat()
         env.jm.update_progress.assert_any_call("j1", retry_eta=moved)  # the countdown shows the moved time
+        assert env.job.config["retry_not_before"] == moved  # and a restart keeps it
 
     def test_cancelled_while_waiting_never_takes_a_slot(self, env, monkeypatch):
         start = datetime(2026, 9, 14, 10, 0, tzinfo=UTC)
