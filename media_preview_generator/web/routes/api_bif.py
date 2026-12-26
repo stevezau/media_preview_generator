@@ -1,6 +1,7 @@
 """BIF viewer API routes for troubleshooting thumbnail quality."""
 
 import os
+import threading
 from datetime import UTC, datetime
 
 from flask import Response, jsonify, request
@@ -13,6 +14,10 @@ from ..auth import api_token_required
 from . import api
 from ._helpers import SERVER_NOT_FOUND
 from ._shared_requests import get_plex_config_folder
+
+# A Jellyfin sheet is decoded whole (about 17 MB for 10 x 10 thumbnails of 320 pixels) to cut one thumbnail out, and a
+# page asks for dozens at once.
+_sheet_slots = threading.BoundedSemaphore(4)
 
 
 def _rejection_error(user_path: str) -> str:
@@ -209,7 +214,7 @@ def trickplay_frame():
         return jsonify({"error": f"Sheet {sheet_n} missing on disk"}), 404
 
     try:
-        with Image.open(sheet_path) as sheet:
+        with _sheet_slots, Image.open(sheet_path) as sheet:
             sheet_w, sheet_h = sheet.size
             thumb_w = sheet_w // tile_w
             thumb_h = sheet_h // tile_h

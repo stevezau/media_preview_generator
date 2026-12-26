@@ -131,12 +131,14 @@ def dynamic_range(
 
 
 def track_dynamic_range(track: object) -> DynamicRange:
-    """:func:`dynamic_range` of a MediaInfo video track, reading its fields in one place."""
-    return dynamic_range(
-        getattr(track, "hdr_format", None),
-        getattr(track, "hdr_format_profile", None),
-        getattr(track, "transfer_characteristics", None),
-    )
+    """:func:`dynamic_range` of a MediaInfo video track (``read_media_info``), reading its fields in one place.
+
+    A Profile 5 video that declares its real matrix, IPTPQc2, declares PQ beside it and is still a true one.
+    """
+    profile = getattr(track, "hdr_format_profile", None)
+    if is_profile_5(profile) and getattr(track, "matrix_coefficients", None) == "IPT-PQ-C2":
+        return "dv_profile5"
+    return dynamic_range(getattr(track, "hdr_format", None), profile, getattr(track, "transfer_characteristics", None))
 
 
 def detect_dolby_vision_rpu_error(stderr_lines: list[str]) -> bool:
