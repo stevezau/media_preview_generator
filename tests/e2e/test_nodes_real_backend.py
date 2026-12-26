@@ -348,9 +348,8 @@ def test_a_tab_opened_before_another_tabs_save_cant_undo_it(
     tab_a.locator("#nodeSettingsSave").click()
     expect(tab_a.locator("#nodeSettingsResult")).to_have_text("Saved", timeout=15000)
 
-    # Tab B still shows the old name; switching the node off there would save that name too.
+    # Tab B still shows the old name; saving there would put that name back.
     expect(tab_b.locator("#nodeSetName")).to_have_value(NODE_NAME)
-    tab_b.locator("label[for='nodeSetEnabled']").click()
     tab_b.locator("#nodeSettingsSave").click()
 
     expect(tab_b.locator("#nodeSettingsResult")).to_have_text(
@@ -363,11 +362,23 @@ def test_a_tab_opened_before_another_tabs_save_cant_undo_it(
     tab_b.goto(f"{real_app}/nodes")
     expect(tab_b.locator("#nodeList .nd-row .nd-name")).to_have_text("e2e-node-renamed", timeout=10000)
     _open_node_settings(tab_b)
-    tab_b.locator("label[for='nodeSetEnabled']").click()
+    tab_b.locator("#nodeSetName").fill("e2e-node-again")
     tab_b.locator("#nodeSettingsSave").click()
     expect(tab_b.locator("#nodeSettingsResult")).to_have_text("Saved", timeout=15000)
     (stored,) = tab_b.request.get(f"{real_app}/api/nodes").json()["nodes"]
-    assert (stored["name"], stored["enabled"]) == ("e2e-node-renamed", False)
+    assert (stored["name"], stored["enabled"]) == ("e2e-node-again", True)
+
+    # The card's Pause saves through the real app, and Resume puts it back.
+    tab_b.locator("#nodeModal .btn-close").first.click()
+    expect(tab_b.locator("#nodeModal")).to_be_hidden()
+    card = tab_b.locator("#nodeList .nd-row")
+    for press, chip, enabled in (("Pause", "Paused", False), ("Resume", None, True)):
+        card.get_by_role("button", name=f"{press} e2e-node-again").click()
+        if chip:
+            expect(card.locator(".nd-status .pill")).to_have_text(chip, timeout=15000)
+        expect(card.locator('[data-act="pause"]')).to_have_text("Resume" if not enabled else "Pause", timeout=15000)
+        (stored,) = tab_b.request.get(f"{real_app}/api/nodes").json()["nodes"]
+        assert stored["enabled"] is enabled
 
 
 @pytest.mark.e2e

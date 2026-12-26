@@ -1102,7 +1102,8 @@ Each entry in `servers` has `name`, `machine_id`, `host`, `port`, `ssl`, `uri`, 
 
 A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `state`, `reason`, `version`, `roles`, `legacy`, `platform`, `gpus`,
 `cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
-(`{"must_fix", "recommended"}`) and `edit_tag`. It never holds the key. `connects` is `node` for one that calls the app,
+(`{"must_fix", "recommended"}`), `edit_tag` and `running`. It never holds the key. `enabled` is `false` for a paused
+node. `running` lists the files its workers hold, each `{"title", "kind", "percent"}`. `connects` is `node` for one that calls the app,
 `address` for one the app calls. `last_called` is when a node last called, in seconds since the epoch, or `null`. In
 `used_by`, a group's `only_node` is `true` when all its devices are on this node.
 
@@ -1135,6 +1136,7 @@ them.
 | POST | `/api/node-link/next` | Asks for work. The app holds the request for up to 10 seconds. |
 | POST | `/api/node-link/answer/{message_id}` | Sends an answer back, in pieces. |
 | POST | `/api/node-link/bye` | Says it is stopping. |
+| POST | `/api/node-link/enabled` | `{"link", "enabled"}` pauses (`false`) or resumes its own node. Answers `{"enabled"}`. |
 
 ### Processing state (Pause all)
 

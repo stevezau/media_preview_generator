@@ -450,6 +450,7 @@ def _link_runner(state: Any, port: int) -> Any:
         state.roles,
     )
     state.link_status = runner.status
+    state.link = runner
     return runner
 
 

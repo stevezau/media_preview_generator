@@ -50,7 +50,7 @@ def _error(response) -> tuple[int, str]:
 class TestMessages:
     def test_a_call_goes_out_and_its_answer_comes_back(self, client, link_clock):
         _links, clock = link_clock
-        assert client.post(NEXT, headers=_headers(), json=_next_body()).get_json() == {"messages": []}
+        assert client.post(NEXT, headers=_headers(), json=_next_body()).get_json() == {"messages": [], "enabled": True}
         clock.real = Waits()
         calling = Background(lambda: reg.client_for(get_settings_manager().nodes[0]).log(7))
         clock.real.of(calling)

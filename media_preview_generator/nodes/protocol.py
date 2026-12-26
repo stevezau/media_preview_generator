@@ -133,6 +133,12 @@ ROUTE_GPUS_RESCAN = "/v1/gpus/rescan"
 ROUTE_ACCESS_CHECK = "/v1/access-check"
 ROUTE_TASKS = "/v1/tasks"
 ROUTE_LOG = "/v1/log"
+# What the node's own machine asks it (the node's key opens them); the app never asks, and they aren't served over a
+# link.
+ROUTE_STATUS = "/v1/status"
+ROUTE_PAUSE = "/v1/pause"
+# Set by the node on every request it runs for the app over a link.
+LINK_HEADER = "X-MPG-Node-Link"
 
 # Task statuses.
 STATUS_RUNNING = "running"

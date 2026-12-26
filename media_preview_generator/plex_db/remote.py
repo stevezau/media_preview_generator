@@ -930,8 +930,8 @@ def node_refusal(settings: NodeSettings, live_node_id: Callable[[], str | None] 
     name = name or "This server's Plex database node"
     if not enabled:
         return NodeRefusal(
-            f"{name} is turned off on the Nodes page, so this app doesn't read or write this Plex server's database "
-            "through it. Turn it on there to continue.",
+            f"{name} is paused on the Nodes page, so this app doesn't read or write this Plex server's database "
+            "through it. Resume it there to continue.",
             Capability.AGENT_UNAVAILABLE,
             AGENT_DISABLED,
         )

@@ -97,7 +97,7 @@ def test_voice_node_turned_off_after_the_database_was_opened(node, nothing_sent,
     node(enabled=False)
     with pytest.raises(PublishError) as caught:
         _write(db)
-    assert str(caught.value).startswith("Plex box is turned off on the Nodes page")
+    assert str(caught.value).startswith("Plex box is paused on the Nodes page")
     assert caught.value.state is Capability.AGENT_UNAVAILABLE
     nothing_sent.assert_not_called()
 

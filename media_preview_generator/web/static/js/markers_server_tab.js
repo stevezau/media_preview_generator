@@ -79,7 +79,7 @@
         return url ? `Through the Plex database node at ${url}` : "Through a Plex database node that isn't on the Nodes page";
     }
 
-    // A node's roles are known once it has answered; until then (just started, or turned off) it may be one.
+    // A node's roles are known once it has answered; until then (just started, or paused) it may be one.
     function isPlexDbNode(node) {
         if (!node) return false;
         const roles = Array.isArray(node.roles) ? node.roles : [];
@@ -87,7 +87,7 @@
     }
 
     function dbNodeOptionText(name, node) {
-        return `Through a Plex database node: ${name}${node && node.enabled === false ? ' · turned off' : ''}`;
+        return `Through a Plex database node: ${name}${node && node.enabled === false ? ' · paused' : ''}`;
     }
 
     // ---------- status block ---------------------------------------------------
@@ -163,7 +163,7 @@
         unreachable: ['bad', "Can't reach it"],
         rejected: ['bad', 'Key refused'],
         incompatible: ['warn', 'Update needed'],
-        disabled: ['warn', 'Turned off'],
+        disabled: ['warn', 'Paused'],
         no_role: ['bad', 'Role off'],
         no_node: ['bad', 'No node'],
         unconfirmed_node: ['bad', 'Not confirmed'],

@@ -99,6 +99,7 @@ class Node:
                 app_url, code, config_dir, self.state.identity, self.url, self.state.roles, timing=TIMING
             )
             self.state.link_status = self.runner.status
+            self.state.link = self.runner
             self.runner.start()
         self._stopped = False
 
@@ -448,3 +449,45 @@ class TestOneEntryOneMachine:
         assert record["enabled"] is False and record["name"] == "Den box"
         assert record["connects"] == "node" and record["url"] == "" and record["key"] != before["key"]
         assert load_link(moved.config_dir).node_id == added["id"]
+
+
+class TestPause:
+    def _own(self, link, node, method: str, path: str, **kwargs) -> dict:
+        """What the person at the node's machine asks the node, with the node's own key."""
+        headers = {"Authorization": f"Bearer {node.state.identity.key}", protocol.PROTOCOL_HEADER: "1"}
+        # Closed with each request: a connection left open would keep the node's server from stopping.
+        with direct_session() as session:
+            response = session.request(method, node.url + path, headers=headers, timeout=WAIT_S, **kwargs)
+        assert response.ok, f"{method} {path}: {response.status_code} {response.text}"
+        return response.json()
+
+    def test_pausing_from_the_nodes_machine_is_what_the_app_and_the_node_say(self, link):
+        node, node_id = link.pair()
+
+        for paused in (True, False):
+            answer = self._own(link, node, "POST", protocol.ROUTE_PAUSE, json={"paused": paused})
+
+            assert answer["enabled"] is not paused
+            assert find_node(link.records(), node_id)["enabled"] is not paused
+            (row,) = link.api("GET", "/nodes")["nodes"]
+            assert row["enabled"] is not paused and (row["state"] == "disabled") is paused
+            assert self._own(link, node, "GET", protocol.ROUTE_STATUS)["app"]["enabled"] is not paused
+        link.wait_ready(node_id)
+
+    def test_pausing_in_the_app_lets_the_running_file_finish_once(self, link):
+        node, node_id = link.pair()
+        running, frames = link.run_task(node_id)
+        assert link.step.started.wait(WAIT_S)
+
+        link.api("PUT", f"/nodes/{node_id}", json={"enabled": False})
+
+        wait_for(
+            lambda: self._own(link, node, "GET", protocol.ROUTE_STATUS)["app"]["enabled"] is False,
+            timeout=WAIT_S,
+            what="the node to hear it is paused",
+        )
+        assert [t["file"] for t in self._own(link, node, "GET", protocol.ROUTE_STATUS)["running"]] == ["a.mkv"]
+        assert not link.step.cancelled.is_set() and not link.step.paused
+        link.step.release.set()
+        link.assert_ran_once(running, frames)
+        assert get_registry().capacity(node_id).cpu is False

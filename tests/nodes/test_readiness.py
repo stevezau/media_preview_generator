@@ -192,7 +192,7 @@ def test_a_disabled_node_is_one_neutral_note_and_nothing_else():
     assert [c["id"] for s in envelope["sections"] for c in s["checks"]] == ["node_disabled"]
     row = _check(envelope, "node_disabled")
     assert (row["label"], row["severity"], row["ok"], row["informational"]) == (
-        "Turned off: no work is sent",
+        "Paused: no new work is sent",
         "info",
         False,
         True,
