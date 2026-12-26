@@ -1763,8 +1763,8 @@ every 5 minutes). If a node goes away mid-file, another worker takes the file.
 A worker node added by address can call the app instead. It keeps its name, mappings and worker groups.
 
 1. Open the node's **Settings** tab and click **Let the node connect to this app**.
-2. On Docker, add the `APP_URL` and `NODE_CODE` it shows to the node's settings and recreate its container. On a Mac, run
-   the installer command it shows.
+2. On Docker, add the `APP_URL` and `NODE_CODE` it shows to the container's environment variables and recreate the
+   container. On a Mac, run the installer command it shows.
 
 For a node that already calls the app, **New command** on the same tab makes a new code. Use it to replace the machine,
 or after the node lost its `/config`.

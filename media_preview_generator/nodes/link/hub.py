@@ -32,7 +32,7 @@ class Dropped(Exception):
 
 
 def _gone() -> wire.Refused:
-    return wire.Refused(wire.KIND_GONE, "This app no longer waits for that answer")
+    return wire.Refused(wire.KIND_GONE, "This app isn't waiting for that answer")
 
 
 @dataclass(eq=False)
@@ -264,7 +264,8 @@ class NodeLinks:
                 raise
             return Answer(self, node, message)
 
-    def _read(self, message: _Message, amount: int, timeout: float) -> bytes:
+    def read(self, message: _Message, amount: int, timeout: float) -> bytes:
+        """For :meth:`Answer.read`."""
         with self._lock:
             if not self._wait_until(
                 message.changed, lambda: bool(message.pieces) or message.complete or message.gone, timeout
@@ -281,7 +282,8 @@ class NodeLinks:
             message.changed.notify_all()
             return piece
 
-    def _close(self, node: _Node, message: _Message) -> None:
+    def close(self, node: _Node, message: _Message) -> None:
+        """For :meth:`Answer.close`."""
         with self._lock:
             self._discard(node, message)
 
@@ -404,11 +406,11 @@ class Answer:
             NoAnswer: Nothing more came within ``timeout``.
             Dropped: The node was removed partway.
         """
-        return self._links._read(self._message, amount, timeout)
+        return self._links.read(self._message, amount, timeout)
 
     def close(self) -> None:
         """Stop reading: the node is told ``gone`` for whatever it still sends."""
-        self._links._close(self._node, self._message)
+        self._links.close(self._node, self._message)
 
 
 _links: NodeLinks | None = None

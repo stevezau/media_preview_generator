@@ -14,10 +14,9 @@ from dataclasses import dataclass
 
 from loguru import logger
 
-from ...web.release_notes import is_release
 from .. import protocol
 from ..registry import app_version, get_registry
-from ..settings import find_node, is_linked, linked_record, server_agent
+from ..settings import find_node, is_linked, linked_record, node_record, server_agent
 from . import wire
 from .hub import get_links
 
@@ -87,6 +86,8 @@ class _Code:
 
 def _check_node(hello: Hello) -> None:
     """Refuse a node this app can't work with, whichever code it shows."""
+    from ...web.release_notes import is_release
+
     version = app_version()
     same_version = hello.version == version
     same_link = hello.link == wire.LINK_VERSION
@@ -167,12 +168,6 @@ def _take_up(node_id: str) -> None:
     get_links().forget(node_id)
     get_registry().report_unavailable(node_id)
     forget_node_capability(node_id)
-
-
-def _saved_node(node_id: str) -> dict | None:
-    from ...web.settings_manager import get_settings_manager
-
-    return find_node(get_settings_manager().nodes, node_id)
 
 
 class Pairings:
@@ -270,7 +265,7 @@ class Pairings:
     def _may_repeat(entry: _Code, node_uid: str) -> bool:
         if node_uid != entry.node_uid or Pairings._has_called(entry):
             return False
-        record = _saved_node(entry.node_id)
+        record = node_record(entry.node_id)
         return record is not None and record.get("key") == entry.key
 
 

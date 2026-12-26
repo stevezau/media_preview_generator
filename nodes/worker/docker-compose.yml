@@ -1,8 +1,8 @@
 # A worker node: another machine that lends the app its GPU (or CPU) for previews, loudness, voice activity and Intro & Credits.
 #
 # It is the app's own image started with MODE=node. It only reads your media and sends results back; the app does
-# every write. Mount the media read-only. If you mount it at the same path as in the app's container, the mappings
-# Add node fills in are right as they are. At any other path, set them on the node's Media tab (Settings → Nodes).
+# every write. Mount the media read-only. At /media, or at the same path as in the app's container, Add node finds your
+# library folders by itself. At any other path, set them on the node's Media tab (Settings → Nodes).
 #
 # Start: in the app, open Settings → Nodes → Add node. Set APP_URL and NODE_CODE below to the values in the command it
 # shows, then run docker compose up -d.
@@ -47,7 +47,7 @@ services:
       - NODE_CODE=
       # The name the app shows for this node.
       - NODE_NAME=gpu-box
-      # For a node added by address: take out APP_URL and NODE_CODE and publish the port above.
+      # For a node added by address: take out APP_URL and NODE_CODE, and uncomment the ports lines above.
       # The key the app must send. Left empty, the node makes one (printed once in `docker logs`).
       # - NODE_KEY=${NODE_KEY:-}
       # - NODE_PORT=9494

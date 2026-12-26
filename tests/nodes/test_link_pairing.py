@@ -198,14 +198,14 @@ class TestTheCode:
     def test_two_machines_racing_for_it_give_one_node(self, codes, monkeypatch):
         offer = codes.offer(None)
         sm = _sm()
-        saving, saved = threading.Event(), sm.update_nodes
+        saving, let_go, saved = threading.Event(), threading.Event(), sm.update_nodes
 
-        def slow_save(nodes):
+        def held_save(nodes):
             saving.set()
-            threading.Event().wait(0.1)
+            assert let_go.wait(5)
             return saved(nodes)
 
-        monkeypatch.setattr(sm, "update_nodes", slow_save)
+        monkeypatch.setattr(sm, "update_nodes", held_save)
         results: dict[str, object] = {}
 
         def join(uid):
@@ -214,11 +214,15 @@ class TestTheCode:
             except wire.Refused as exc:
                 results[uid] = exc.kind
 
-        first = threading.Thread(target=join, args=("uid-1",))
+        first, second = (threading.Thread(target=join, args=(uid,)) for uid in ("uid-1", "uid-2"))
         first.start()
         assert saving.wait(5)
-        join("uid-2")
+        second.start()
+        second.join(0.1)
+        assert second.is_alive(), "it waits for the first machine's save"
+        let_go.set()
         first.join(5)
+        second.join(5)
 
         assert results["uid-2"] == wire.KIND_CODE
         assert [n["node_uid"] for n in sm.nodes] == ["uid-1"]
