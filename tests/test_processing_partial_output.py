@@ -563,7 +563,7 @@ class TestTheRunnersFailureLines:
             monkeypatch.delenv("MODE", raising=False)
         if temp_root_refuses:
             monkeypatch.setattr(
-                "media_preview_generator.nodes.server.tasks.probe_temp_folder",
+                "media_preview_generator.nodes.temp_problem.probe_temp_folder",
                 lambda temp_root: TempProblem(
                     f"The node can't write to its temp folder {temp_root} (Permission denied)", "permission"
                 ),

@@ -597,7 +597,7 @@ def test_existing_bif_chapter_backfill_does_not_extract_or_pack_bif(
     generate = MagicMock(side_effect=AssertionError("BIF extraction must not run"))
     pack = MagicMock(side_effect=AssertionError("BIF packing must not run"))
     monkeypatch.setattr("media_preview_generator.processing.preview_frames.generate_images", generate)
-    monkeypatch.setattr("media_preview_generator.processing.bif_writer.generate_bif", pack)
+    monkeypatch.setattr("media_preview_generator.output.bif_writer.generate_bif", pack)
     progress = []
     previews = preview_publish.process_canonical_path_previews
 

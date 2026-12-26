@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from loguru import logger
 
 from ..logging_config import per_file_logger
+from ..nodes.temp_problem import blames_temp_folder
 from ..utils import (
     FFMPEG_LOG_PREFIX,
     JOB_CONTINUES,
@@ -968,8 +969,6 @@ def _report_failed_run(settings: _RunSettings, run: _FinishedRun) -> None:
     # say, not a failed file, so one warning and no stderr lines. Its own rule, so the two can't disagree.
     handed_back = False
     if refused is not None and is_node_mode():
-        from ..nodes.server.tasks import blames_temp_folder
-
         handed_back = blames_temp_folder(node_temp_root(), refused, settings.output_folder)
     if refused is not None:
         # The folder's, not the file's or the GPU's: no hardware or codec advice.

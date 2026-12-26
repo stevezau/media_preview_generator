@@ -8,7 +8,7 @@ import pytest
 
 from media_preview_generator.job_kinds import PRIORITY_LOW
 from media_preview_generator.library_health import runner as runner_module
-from media_preview_generator.library_health.markers_db import path_key
+from media_preview_generator.library_health.markers_db import nfc_path
 from media_preview_generator.library_health.models import (
     Cell,
     CellState,
@@ -150,7 +150,7 @@ def test_counter_chosen_by_server_type(
     broken.write_bytes(b"x")
     info = broken.stat()
     store.record_failure(Feature.PREVIEWS, str(broken), info.st_size, info.st_mtime_ns, "no video stream")
-    found = {path_key("/m/searched.mkv"): {Feature.CREDITS}}
+    found = {nfc_path("/m/searched.mkv"): {Feature.CREDITS}}
     asked = []
     monkeypatch.setattr(runner_module, "nothing_found", lambda db: asked.append(db) or found)
     plex_mock = MagicMock(return_value=_result("a"))
@@ -168,7 +168,7 @@ def test_counter_chosen_by_server_type(
     counter = plex_mock if server_type is ServerType.PLEX else embyish_mock
     assert counter.call_args.kwargs["nothing_found"] == found
     if server_type is ServerType.PLEX:
-        assert counter.call_args.kwargs["unreadable"] == {Feature.PREVIEWS: frozenset({path_key(str(broken))})}
+        assert counter.call_args.kwargs["unreadable"] == {Feature.PREVIEWS: frozenset({nfc_path(str(broken))})}
 
 
 def test_cancel_stops_and_clears_progress(store, monkeypatch, plex_server):

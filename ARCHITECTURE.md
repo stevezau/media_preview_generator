@@ -74,7 +74,7 @@ Inside `media_preview_generator/`:
   `preview_frames.py` (its frames and their cache), `preview_sources.py` (what exists already and can be reused),
   `preview_cleanup.py`, `publish_results.py`, `generator.py` (`generate_images`: a file's frames),
   `ffmpeg_runner.py`, `filter_chain.py`, `hdr_detection.py`, `frame_cache.py`, `retry_cascade.py`, `ffmpeg_exits.py`
-  (what an FFmpeg failure means), `keyframes.py`, `bif_writer.py`.
+  (what an FFmpeg failure means), `keyframes.py`.
 - `output/`: `OutputAdapter` in `base.py` and one publisher per layout: `plex_bundle.py`, `emby_sidecar.py`,
   `jellyfin_trickplay.py`, built by `factory.py` from a server's settings. `journal.py` keeps the `.meta` notes that
   tell whether an output is current, `temp_files.py` the temp files writes go through, `delete_preview.py` removes a

@@ -879,10 +879,10 @@ def test_voice_no_audio_not_counted(monkeypatch, tmp_path):
 
 
 def test_voice_cant_do(monkeypatch, tmp_path):
-    from media_preview_generator.library_health.markers_db import path_key
+    from media_preview_generator.library_health.markers_db import nfc_path
 
     items = [_movie("A", "/m/a.mkv", audio=[None]), _movie("B", "/m/b.mkv", audio=[None])]
-    unreadable = {Feature.VOICE: frozenset({path_key("/m/a.mkv")})}
+    unreadable = {Feature.VOICE: frozenset({nfc_path("/m/a.mkv")})}
 
     result = _voice_run(monkeypatch, tmp_path, items, _VoiceDb(), unreadable=unreadable)
 

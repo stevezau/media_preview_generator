@@ -19,7 +19,7 @@ import uuid
 
 import pytest
 
-from media_preview_generator.nodes.server import winplatform
+from media_preview_generator.plex_db import winplatform
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="calls the Windows API")
 

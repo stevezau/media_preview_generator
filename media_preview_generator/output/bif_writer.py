@@ -12,12 +12,12 @@ from collections.abc import Callable, Iterator
 
 from loguru import logger
 
-from ..output.temp_files import STALE_WRITE_TEMP_SECONDS, bif_temp_path
 from ..utils import (
     JOB_CONTINUES,
     PROCESS_STARTED,
     server_log_prefix,
 )
+from .temp_files import STALE_WRITE_TEMP_SECONDS, bif_temp_path
 
 
 def _remove_leftover_temps(bif_filename: str) -> None:

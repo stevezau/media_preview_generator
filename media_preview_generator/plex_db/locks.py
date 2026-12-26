@@ -56,7 +56,7 @@ def wait_cancelled() -> bool:
         return False
 
 
-# Windows has no fcntl: there the Plex database role asks ``nodes.server.winplatform`` instead (``load_winplatform``).
+# Windows has no fcntl: there the Plex database role asks ``plex_db.winplatform`` instead (``load_winplatform``).
 if sys.platform != "win32":
     import fcntl
 
@@ -339,14 +339,14 @@ def shm_lock_held_elsewhere(db_path: str, *, deadline: float | None = None) -> b
 
 def load_winplatform() -> ModuleType:
     # Imported on Windows only: the node server package never loads in the app's (Linux) web process.
-    from ..nodes.server import winplatform
+    from . import winplatform
 
     return winplatform
 
 
 def _macplatform() -> ModuleType:
     # Imported on macOS only, like load_winplatform.
-    from ..nodes.server import macplatform
+    from . import macplatform
 
     return macplatform
 

@@ -23,6 +23,7 @@ from typing import Any
 from loguru import logger
 
 from ..config.limits import DEFAULT_SERVER_TIMEOUT
+from ..setting_values import list_setting
 from ..utils import parse_bool
 from .base import Library, MediaServer, ServerConfig, ServerType
 from .ownership import OwnershipMatch, find_owning_servers
@@ -35,11 +36,6 @@ class UnsupportedServerTypeError(RuntimeError):
     or unsupported ``type`` value. Such entries are skipped with a warning
     rather than crashing the whole registry load.
     """
-
-
-def _list_value(value: object) -> list:
-    """A stored list; a hand-edited value of any other type reads as empty."""
-    return list(value) if isinstance(value, list) else []
 
 
 def _dict_value(value: object) -> dict:
@@ -60,7 +56,7 @@ def server_config_from_dict(data: dict[str, Any]) -> ServerConfig:
         UnsupportedServerTypeError: The entry's ``type`` isn't a server type this app knows.
     """
     libs: list[Library] = []
-    for raw in _list_value(data.get("libraries")):
+    for raw in list_setting(data.get("libraries")):
         if not isinstance(raw, dict):
             continue
         try:
@@ -114,8 +110,8 @@ def server_config_from_dict(data: dict[str, Any]) -> ServerConfig:
         verify_ssl=parse_bool(data.get("verify_ssl", True), True),
         timeout=timeout,
         libraries=libs,
-        path_mappings=_list_value(data.get("path_mappings")),
-        exclude_paths=_list_value(data.get("exclude_paths")),
+        path_mappings=list_setting(data.get("path_mappings")),
+        exclude_paths=list_setting(data.get("exclude_paths")),
         output=_dict_value(data.get("output")),
         server_identity=server_identity,
         markers=_dict_value(data.get("markers")),
@@ -135,7 +131,7 @@ def saved_server_configs(entries: object) -> list[ServerConfig]:
         The configs, in settings order, disabled servers included.
     """
     configs: list[ServerConfig] = []
-    for entry in _list_value(entries):
+    for entry in list_setting(entries):
         if not isinstance(entry, dict):
             continue
         try:
@@ -182,7 +178,7 @@ class ServerRegistry:
             media_servers: The ``media_servers`` setting's value; anything but a list reads as no servers.
         """
         registry = cls()
-        for raw in _list_value(media_servers):
+        for raw in list_setting(media_servers):
             try:
                 cfg = server_config_from_dict(raw)
             except Exception as exc:

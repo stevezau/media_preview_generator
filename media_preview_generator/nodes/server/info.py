@@ -24,9 +24,8 @@ from ...gpu import vulkan_check
 from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError
 from ...gpu.vulkan_check import clear_vulkan_check_cache, log_vulkan_warnings
 from ...utils import available_cores
-from ..temp_problem import TempProblem
+from ..temp_problem import TempProblem, probe_temp_folder
 from . import nodelog
-from .tasks import probe_temp_folder
 
 GPU_RECHECK_S = 300.0
 FFMPEG_VERSION_TIMEOUT_S = 30.0

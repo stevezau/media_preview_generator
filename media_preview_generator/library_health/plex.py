@@ -43,7 +43,7 @@ from ..servers.plex_library import photo_videos_key
 from ..voice.guard import create_voice_db
 from ..voice.plex_db import mark_done, mark_of
 from .disk import DiskLook, unseen_previews
-from .markers_db import path_key
+from .markers_db import nfc_path
 from .models import (
     Cell,
     CellState,
@@ -486,12 +486,12 @@ def _tally_library(
             if part.bif_ok:
                 cell.done += 1
                 if not preview_flag_shown(part.extra_data):
-                    if path_key(part.path) in waiting_paths:
+                    if nfc_path(part.path) in waiting_paths:
                         cell.waiting += 1
                     else:
                         cell.not_showing += 1
                         add_todo(Feature.PREVIEWS, part, not_showing=True)
-            elif path_key(part.path) in unreadable.get(Feature.PREVIEWS, ()):
+            elif nfc_path(part.path) in unreadable.get(Feature.PREVIEWS, ()):
                 cell.cant_do += 1
             else:
                 add_todo(Feature.PREVIEWS, part)
@@ -504,7 +504,7 @@ def _tally_library(
             elif chapter_state == "none":
                 cell.nothing_found += 1
             # Chapter thumbnails come from the same decode as previews: a video no job could read can't have them.
-            elif chapter_state == "cant_do" or path_key(part.path) in unreadable.get(Feature.PREVIEWS, ()):
+            elif chapter_state == "cant_do" or nfc_path(part.path) in unreadable.get(Feature.PREVIEWS, ()):
                 cell.cant_do += 1
             else:
                 add_todo(Feature.CHAPTERS, part)
@@ -513,7 +513,7 @@ def _tally_library(
             cell.total += 1
             if _loudness_done(part.part_id, part.bundle_hash, rows):
                 cell.done += 1
-            elif path_key(part.path) in unreadable.get(Feature.LOUDNESS, ()):
+            elif nfc_path(part.path) in unreadable.get(Feature.LOUDNESS, ()):
                 cell.cant_do += 1
             else:
                 add_todo(Feature.LOUDNESS, part)
@@ -522,7 +522,7 @@ def _tally_library(
             cell.total += 1
             if _voice_done(part, voice_blobs):
                 cell.done += 1
-            elif path_key(part.path) in unreadable.get(Feature.VOICE, ()):
+            elif nfc_path(part.path) in unreadable.get(Feature.VOICE, ()):
                 cell.cant_do += 1
             else:
                 add_todo(Feature.VOICE, part)
@@ -533,9 +533,9 @@ def _tally_library(
             cell.total += 1
             if feature.value in rows.markers.get(part.item_id, ()):
                 cell.done += 1
-            elif feature in nothing_found.get(path_key(part.path), ()):
+            elif feature in nothing_found.get(nfc_path(part.path), ()):
                 cell.nothing_found += 1
-            elif path_key(part.path) in unreadable.get(feature, ()):
+            elif nfc_path(part.path) in unreadable.get(feature, ()):
                 cell.cant_do += 1
             else:
                 add_todo(feature, part)
@@ -595,7 +595,7 @@ def _count_from_db(
         else (frozenset(), "")
     )
     asked = plex_held_rereads.held_paths(cfg.id) | queued_plex_refresh_paths(cfg.id)
-    waiting_paths = frozenset(path_key(path) for path in asked)
+    waiting_paths = frozenset(nfc_path(path) for path in asked)
 
     # Asked after the rows: their answer lists what the node can do.
     photo_needs_newer_node = isinstance(db, RemotePlexDb) and not db.can(PHOTO_LIBRARY_CAPABILITY)
@@ -678,7 +678,7 @@ def _count_from_api(
                         cell.total += 1
                         if part.get("indexes") == "sd":
                             cell.done += 1
-                        elif path_key(path) in no_preview_possible:
+                        elif nfc_path(path) in no_preview_possible:
                             cell.cant_do += 1
                         else:
                             library_todo.append(

@@ -16,10 +16,8 @@ from ..utils import get_config_dir, is_docker_environment, parse_bool
 from .limits import DEFAULT_SERVER_TIMEOUT, VALID_LOG_LEVELS
 from .limits import MAX_CPU_THREADS as MAX_CPU_THREADS
 from .paths import (  # noqa: F401
-    detect_unhealthy_media_mounts,
     get_path_mapping_pairs,
     is_path_excluded,
-    legacy_settings_to_path_mappings,
     media_mount_issues,
     split_library_selectors,
 )

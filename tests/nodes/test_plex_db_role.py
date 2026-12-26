@@ -32,8 +32,7 @@ from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.server import app as app_module
 from media_preview_generator.nodes.server import plex_db as plex_db_role
-from media_preview_generator.nodes.server import winplatform
-from media_preview_generator.plex_db import database, locks, plan, remote
+from media_preview_generator.plex_db import database, locks, plan, remote, winplatform
 from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError, PublishError
 from media_preview_generator.plex_db.plan import Shown
 from media_preview_generator.plex_db.remote import RemotePlexDb

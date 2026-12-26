@@ -60,7 +60,7 @@ NETWORK_FS_TYPES: frozenset[str] = frozenset(
         "afpfs",
         "webdav",
         # Not a mountinfo type (those never hold a space): what the Windows Plex database node reports for a mapped
-        # drive or UNC path (``nodes.server.winplatform.DRIVE_LABELS``).
+        # drive or UNC path (``plex_db.winplatform.DRIVE_LABELS``).
         "network drive",
     }
 )

@@ -12,7 +12,7 @@ import time
 import pytest
 from loguru import logger
 
-from media_preview_generator.nodes import protocol
+from media_preview_generator.nodes import protocol, temp_problem
 from media_preview_generator.nodes.protocol import OpError
 from media_preview_generator.nodes.server import tasks
 from media_preview_generator.nodes.temp_problem import TempProblem
@@ -340,11 +340,11 @@ class TestTempFolder:
         blocker = tmp_path / "a-file"
         blocker.write_text("x")
 
-        problem = tasks.probe_temp_folder(str(blocker / "node-tmp"))
+        problem = temp_problem.probe_temp_folder(str(blocker / "node-tmp"))
 
         assert problem is not None and problem.message.startswith("The node can't write to its temp folder")
         assert problem.kind == "other"  # a file stands where a folder should be
-        assert tasks.probe_temp_folder(str(tmp_path / "fine")) is None
+        assert temp_problem.probe_temp_folder(str(tmp_path / "fine")) is None
         assert os.listdir(tmp_path / "fine") == []
 
     def test_a_node_without_the_worker_role_makes_no_temp_folder(self, tmp_path):

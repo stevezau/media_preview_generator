@@ -63,7 +63,7 @@ from ...markers.publishers.plex_chapters import (
     target_to_json,
 )
 from ...plex_db import database as database_mod
-from ...plex_db import remote
+from ...plex_db import remote, winplatform
 from ...plex_db.database import LIBRARY_HEALTH_CAPABILITY, REMOVE_OWN_CAPABILITY, LocalPlexDb
 from ...plex_db.errors import NEXT_RUN, Capability, PublishError, publish_error_from_sqlite
 from ...plex_db.locks import plex_db_path, plex_machine_identifier
@@ -79,7 +79,6 @@ from ..protocol import (
     NODE_UID_HEADER,
     whole_number,
 )
-from . import winplatform
 from .app import MAX_REQUEST_BODY_BYTES, SERVER_THREADS
 from .identity import WrongKeyLimit, check_key, key_accepted, wrong_key_limit
 

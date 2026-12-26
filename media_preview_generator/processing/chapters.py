@@ -39,10 +39,9 @@ from ..servers.plex_chapters import (
     chapter_url,
     is_our_chapter_url,
 )
-from ..utils import atomic_write_bytes
+from ..utils import PERMISSION_ERRNOS, atomic_write_bytes
 from .chapter_recovery import CHAPTER_IMAGE_WIDTH, inspect_seek_index, recover_bif_frame
 from .ffmpeg_exits import (
-    FOLDER_PERMISSION_ERRNOS,
     FOLDER_WRITE_ERRNOS,
     FOLDER_WRITE_TEXT,
     STALL_WATCHDOG_LINE,
@@ -155,7 +154,7 @@ def _refused_bundle_write(exc: OSError, folder: Path) -> ChapterFolderError | No
     """
     if exc.errno not in FOLDER_WRITE_ERRNOS:
         return None
-    if exc.errno in FOLDER_PERMISSION_ERRNOS:
+    if exc.errno in PERMISSION_ERRNOS:
         refused = Path(os.fsdecode(exc.filename)) if exc.filename else None
         if refused is None or not (refused.is_relative_to(folder) or folder.is_relative_to(refused)):
             return None
