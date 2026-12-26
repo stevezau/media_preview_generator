@@ -542,6 +542,18 @@ def test_a_node_beside_another_plex_is_sent_no_operation():
         _remote(Client(), "register", MACHINE, VERSION, target={})
 
 
+def test_a_node_too_old_isnt_asked_again_for_each_file():
+    class Client(AgentClient):
+        def ping(self, *, timeout):
+            return self._read(200, {"ok": True, "agent": {"version": "1.2.3", "protocols": [1], "capabilities": []}})
+
+    with pytest.raises(ChapterError, match="Update the node") as refused:
+        _remote(Client("http://plex-host.lan:9494", "key"), "check", MACHINE, VERSION)
+
+    assert refused.value.state is Capability.PLUGIN_OUTDATED
+    assert not chapter_failure(refused.value).retryable
+
+
 def test_a_node_that_cant_say_which_plex_it_is_beside_answers_for_itself():
     """It can't read Plex's Preferences.xml (another user than Plex's): its own checks say what it can't read or write,
     and it refuses every operation itself until it can prove which Plex it is beside."""

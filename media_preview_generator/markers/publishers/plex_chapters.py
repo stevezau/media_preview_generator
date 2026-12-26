@@ -50,6 +50,8 @@ from .plex_remote import (
     CHAPTERS_WAIT_FOR_THE_NODE,
     PING_TIMEOUT_S,
     AgentClient,
+    AgentError,
+    agent_too_old,
     node_connection,
     node_refusal,
     report_from_json,
@@ -777,7 +779,12 @@ def _remote(
         server_name: The server's name, for the refusal of a node beside a different Plex.
         **body: The operation's own fields.
     """
-    identity = client.ping(timeout=PING_TIMEOUT_S)
+    try:
+        identity = client.ping(timeout=PING_TIMEOUT_S)
+    except AgentError as exc:
+        if agent_too_old(client.version):  # until someone updates it, so the file isn't tried again
+            raise ChapterError(str(exc), state=Capability.PLUGIN_OUTDATED) from exc
+        raise
     if not machine:
         raise ChapterError(
             f"Plex didn't say which server it is, so this app can't tell whether the Plex database node "
