@@ -699,6 +699,20 @@ class TestProgressIncludesInFlightWork:
                 release.set()
             assert tracker.wait(timeout=10)
 
+    def test_the_jobs_percent_never_goes_back(self):
+        shown: list[float] = []
+        tracker = JobTracker(
+            "bar",
+            [_pi("k1", "F1"), _pi("k2", "F2")],
+            config=_make_config(),
+            registry=MagicMock(),
+            callbacks={"progress_callback": lambda *_args, percent_override: shown.append(percent_override)},
+        )
+        for in_progress in (0.8, 0.0, 0.9):  # the second: its worker is free, the file not counted yet
+            tracker.in_progress_fraction_getter = lambda in_progress=in_progress: in_progress
+            tracker.emit_progress(0, force=True)
+        assert shown == pytest.approx([40.0, 40.0, 45.0])
+
 
 # ---------------------------------------------------------------------------
 # Sub-second worker visibility (state-change throttle bypass)

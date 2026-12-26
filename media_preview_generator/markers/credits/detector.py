@@ -178,8 +178,8 @@ def find_credits(
         ffmpeg_threads: The GPU worker's own ``ffmpeg_threads`` (``frames.decode_command``); None on a CPU worker.
         read_text: The words on luma planes (``TextDetectorPool.read_text``): the card the start lands on is read, and
             a start on prose cards moves past them (:func:`past_prose`). None reads no card.
-        progress_callback: The worker row's progress callback; each decode reports its own percent, speed and ETA
-            through it (``frames.run_decode``), starting over with the next decode.
+        progress_callback: The file's progress callback; each decode reports its own percent, speed and ETA to it
+            (``frames.run_decode``).
         online_starts_s: Where the online sources put the credits start (:func:`online_credits_starts_ms`), in the
             order to read them; empty for none. Only an episode's, inside its tail, are read at.
         server_sections_s: The servers' own credits sections (start, end or None for the file's end), in seconds; the

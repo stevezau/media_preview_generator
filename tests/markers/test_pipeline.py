@@ -334,6 +334,29 @@ class TestStages:
         out, _ = _run(_ctx(store, reg, detectors=(spec,), settings_raw=raw), media, {"plex-1": ready_publisher()})
         assert out is not None and out.outcome_key == FileOutcome.NO_MARKERS.value
 
+    @pytest.mark.parametrize(
+        ("raw", "percents"),
+        [
+            pytest.param({}, [0, 25, 25, 62.5, 100], id="both-read-the-file"),
+            pytest.param({"sources": [{"id": "credits_text", "enabled": False}]}, [0, 50, 100], id="one-switched-off"),
+        ],
+    )
+    def test_a_files_readers_share_one_bar(self, store, media, raw, percents):
+        progress = MagicMock()
+
+        def detect(_rec, *, progress_callback, **_kwargs):
+            for percent in (0.0, 100.0):
+                progress_callback(percent, 0.0, 60.0, None, None)
+            return detector_answer()
+
+        specs = (
+            LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), detect),
+            LocalDetectorSpec(Source.CREDITS_TEXT, frozenset({T.CREDITS}), detect),
+        )
+        ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=specs, settings_raw=raw)
+        _run(ctx, media, {"plex-1": ready_publisher()}, stage="process", progress_callback=progress)
+        assert [call.args[0] for call in progress.call_args_list] == percents
+
     def test_process_forwards_worker_gpu_and_callbacks_to_detectors_and_lookups(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         detected = [Candidate(T.INTRO, 126_000, 158_000, Source.SEASON_AUDIO)]
@@ -363,7 +386,9 @@ class TestStages:
         assert rec.canonical_path == media and rec.duration_ms == DUR
         assert kwargs["ctx"] is ctx and kwargs["gpu"] == "NVIDIA" and kwargs["gpu_device_path"] == "cuda:0"
         assert kwargs["cancel_check"] is cancel
-        assert kwargs["progress_callback"] is progress
+        # The only source that reads the file has the whole bar; a step fills half of it.
+        kwargs["progress_callback"](100.0, 30.0, 60.0, "2.0x", 0.0)
+        progress.assert_called_once_with(50.0, 30.0, 60.0, "2.0x", 0.0)
         # The phase reaches the worker row; the pipeline also keeps it for the detector's job log line.
         kwargs["phase_callback"]("Reading the credits…")
         phase.assert_called_with("Reading the credits…")

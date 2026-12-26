@@ -78,8 +78,8 @@ class LocalDetectorSpec:
             on the worker's row, and ``gpu_worker`` says whether a GPU worker runs it (its CPU rerun after a failed GPU
             decode included, where ``gpu`` is None); on the checking thread the first three are None and ``gpu_worker``
             False. ``progress_callback`` is the worker's row progress ``(percent, done_s, total_s, speed,
-            remaining_s)``, which each FFmpeg run of the detector reports its own step through
-            (:class:`.progress.StepProgress`); None on the checking thread.
+            remaining_s)`` as one bar for the file (:class:`.progress.FileProgress`), which each FFmpeg run of the
+            detector reports its own percent to; None on the checking thread.
         stores: Sources its candidates are stored under, each candidate under its own ``source``; empty = ``source``.
         version: Stored with its answer; an answer from another version is asked again, even for decided types.
         version_of: ``version_of(file, ctx)``: the version for this file when it depends on the file or the settings

@@ -1,12 +1,102 @@
-"""StepProgress: one FFmpeg step's percent, speed and ETA for the worker row."""
+"""A file's one bar over all its steps (FileProgress), and a step's own percent, speed and ETA (StepProgress)."""
 
 from __future__ import annotations
 
 import io
 from unittest.mock import MagicMock, call
 
-from media_preview_generator.markers.progress import StepProgress, read_progress
+from media_preview_generator.markers.progress import FileProgress, StepProgress, one_of, read_progress
 from tests.markers.fakes import SettableClock
+
+
+def _bar(report) -> list[float]:
+    """The file's percent after each value ``report`` sends."""
+    callback = MagicMock()
+    report(FileProgress(callback))
+    return [call.args[0] for call in callback.call_args_list]
+
+
+def _step(progress, *percents: float) -> None:
+    for percent in percents:
+        progress(percent, 1.0, 2.0, "3.0x", 4.0)
+
+
+def test_each_step_goes_on_from_where_the_last_one_ended():
+    def report(progress):
+        _step(progress, 0, 50, 100)
+        _step(progress, 0, 100)
+        _step(progress, 10, 100)
+
+    assert _bar(report) == [0, 25, 50, 50, 75, 76.25, 87.5]
+
+
+def test_a_step_run_again_on_the_cpu_never_moves_the_bar_back():
+    def report(progress):
+        _step(progress, 0, 60)
+        _step(progress, 0, 100)
+
+    assert _bar(report) == [0, 30, 30, 65]
+
+
+def test_a_source_leaves_room_for_the_ones_still_to_come():
+    def report(progress):
+        progress.next_source(later=1)
+        _step(progress, 0, 100)
+        progress.next_source(later=0)
+        _step(progress, 0, 100)
+
+    assert _bar(report) == [0, 25, 25, 62.5]
+
+
+def test_a_source_starts_a_new_step_even_when_its_first_report_is_past_the_last_ones():
+    def report(progress):
+        progress.next_source(later=1)
+        _step(progress, 20)
+        progress.next_source(later=0)
+        _step(progress, 40)
+
+    assert _bar(report) == [5, 24]
+
+
+def test_a_reader_that_counts_all_its_work_fills_its_share_and_holds_while_a_part_is_read_once_more():
+    callback = MagicMock()
+    progress = FileProgress(callback, step_fills=1.0)
+    progress.next_source(later=1)
+    _step(progress, 0, 80, 0, 50, 100)
+    progress.next_source(later=0)
+    _step(progress, 50, 100)
+    progress.finish()  # already full: nothing more to say
+    assert [call.args[0] for call in callback.call_args_list] == [0, 40, 40, 45, 50, 75, 100]
+
+
+def test_the_bar_is_full_once_nothing_is_left_to_read():
+    def report(progress):
+        _step(progress, 0, 100)
+        progress.finish()
+
+    assert _bar(report) == [0, 50, 100]
+
+
+def test_a_file_that_needed_no_step_shows_no_bar():
+    assert _bar(lambda progress: progress.finish()) == []
+
+
+def test_the_steps_own_speed_and_eta_are_passed_on():
+    callback = MagicMock()
+    FileProgress(callback)(50.0, 30.0, 60.0, "2.0x", 15.0)
+    assert callback.call_args == call(25.0, 30.0, 60.0, "2.0x", 15.0)
+
+
+def test_a_percent_out_of_range_stays_on_the_bar():
+    assert _bar(lambda progress: _step(progress, -5, 250)) == [0, 50]
+
+
+def test_runs_that_make_one_step_share_its_percent():
+    callback = MagicMock()
+    for n in (1, 2, 4):
+        one_of(callback, n, 4)(50.0, 30.0, 60.0, None, None)
+    assert callback.call_args_list == [call(p, 30.0, 60.0, None, None) for p in (12.5, 37.5, 87.5)]
+    assert one_of(None, 1, 4) is None
 
 
 def test_percent_is_clamped_to_the_steps_length():

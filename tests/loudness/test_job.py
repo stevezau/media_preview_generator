@@ -299,6 +299,49 @@ def test_worker_reports_percent_scaled_across_streams_in_the_previews_callback_s
     ]
 
 
+@pytest.mark.parametrize(
+    ("missing", "percents"),
+    [
+        pytest.param((True, True), [25, 50, 75, 100], id="both"),
+        pytest.param((True, False), [25, 50, 100], id="only-the-first"),
+        pytest.param((False, True), [50, 100], id="only-the-second"),
+    ],
+)
+def test_two_servers_share_the_files_one_bar(ctx, media, missing, percents):
+    calls = []
+
+    def run_many(ffmpeg, path, tracks, *, on_progress, **kwargs):
+        on_progress(212.0, 2.0)  # half of the 424 s file
+        return BATCH_FIELDS
+
+    (cfg,) = job.owners(str(media), ctx.registry, ctx.server_id)
+    to_read = job._lookup(ctx, cfg, str(media), job.read_source(str(media)))
+    done = (job.server_row(cfg, job.UP_TO_DATE), [], [])
+    with (
+        _batch_gives(side_effect=run_many),
+        patch.object(job, "owners", return_value=[cfg, cfg]),
+        patch.object(job, "_lookup", side_effect=[to_read if needed else done for needed in missing]),
+    ):
+        job.process_item(_item(media), ctx=ctx, progress_callback=lambda *a: calls.append(a[0]))
+    assert calls == percents
+
+
+def test_tracks_read_one_by_one_after_their_batch_failed_go_on_from_there(ctx, media):
+    calls = []
+
+    def run_many(ffmpeg, path, tracks, *, on_progress, **kwargs):
+        on_progress(339.2, 2.0)  # 80% of the 424 s file
+        raise job.analyze.LoudnessError("batch failed")
+
+    def run(ffmpeg, path, index, *, on_progress, **kwargs):
+        on_progress(212.0, 2.0)  # half of the 424 s stream
+        return FIELDS
+
+    with _batch_gives(side_effect=run_many), patch.object(job.analyze, "run", side_effect=run):
+        job.process_item(_item(media), ctx=ctx, progress_callback=lambda *a: calls.append(a[0]))
+    assert calls == pytest.approx([80, 85, 90, 95, 100])
+
+
 def test_a_batch_reports_one_span_covering_both_streams(ctx, media):
     calls = []
 

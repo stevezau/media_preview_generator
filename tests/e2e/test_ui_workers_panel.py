@@ -125,6 +125,33 @@ class TestWorkerCardPhaseRendering:
         # Speed chip is hidden during pre-FFmpeg phase (no meaningful value).
         assert result["speedShown"] is False, "Speed chip must be hidden during pre-FFmpeg phase"
 
+    @pytest.mark.parametrize("kind", ["intro_credits", "loudness", "voice"])
+    def test_the_bar_stays_where_the_file_is_between_two_steps(
+        self, authed_page: Page, app_url: str, kind: str
+    ) -> None:
+        mock_dashboard_defaults(authed_page)
+        authed_page.goto(f"{app_url}/")
+        authed_page.wait_for_load_state("domcontentloaded")
+        widths = authed_page.evaluate(
+            """
+            (kind) => [[false, 0], [true, 40], [false, 40], [true, 55]].map(([ffmpeg_started, progress_percent]) => {
+                window.updateWorkerStatuses([{
+                    worker_id: 'gpu-0', worker_type: 'GPU', worker_name: 'GPU 0', status: 'processing',
+                    current_title: 'Some episode', job_kind: kind, current_phase: 'A step…',
+                    ffmpeg_started, progress_percent, speed: '2.0x',
+                }]);
+                const card = document.querySelector('[data-worker-key$="_gpu-0"]');
+                const bar = card.querySelector('[data-progress]');
+                return [
+                    bar.classList.contains('worker-indeterminate') ? 'moving' : bar.style.width,
+                    card.querySelector('[data-progress-wrap]').getAttribute('aria-valuenow'),
+                ];
+            })
+            """,
+            kind,
+        )
+        assert widths == [["moving", None], ["40%", "40.0"], ["40%", "40.0"], ["55%", "55.0"]]
+
     def test_ffmpeg_started_phase_shows_percent_and_speed_normally(self, authed_page: Page, app_url: str) -> None:
         """Mirror test for the contract floor: when FFmpeg HAS started,
         percent + speed render normally (NOT phase text). Without this,

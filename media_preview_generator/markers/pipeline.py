@@ -142,6 +142,7 @@ from .pipeline_lookups import (
 )
 from .pipeline_publish import publish_to
 from .pipeline_server_markers import kept_by_every_destination, refresh_server_markers
+from .progress import FileProgress
 from .source_counts import decided_groups
 from .sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from .sources.online import LookupResult, Refusal
@@ -230,7 +231,7 @@ class _FileRun:
         self.ffmpeg_threads = ffmpeg_threads
         self.fallback_callback = fallback_callback
         self.gpu_worker = gpu_worker
-        self.progress_callback = progress_callback
+        self.progress = None if progress_callback is None else FileProgress(progress_callback)
         self.owning: list[Owning] = []
         self.owners: list[Owning] = []
         # The file's row as it was before this run, and whether the file is still the one it describes.
@@ -281,6 +282,8 @@ class _FileRun:
             turns is _Turns.CANCELLED or self._cancelled()
         ):  # a detector stopped part way decides nothing: the file is left for the next run
             return self._cancelled_outcome()
+        if self.progress is not None:
+            self.progress.finish()
         if self.deferred_types:
             self._note_title()  # the worker's pickup line names the file
             # A later source (a server's own markers) can take away the evidence the types were decided with: then
@@ -460,8 +463,14 @@ class _FileRun:
         # asked for this file is still read once everything is decided: its own markers can shorten decided credits.
         # Once we publish to a server its markers are never read again, but for Jellyfin's when the file is redone.
         self.decisions = decide_from_stored(ctx, self.rec, self.types, self.intro_limit)
+        to_read = {
+            spec.source
+            for spec in ctx.local_detectors
+            if spec.types & self.types and ctx.settings.source_enabled(spec.source.value)
+        }
 
         for source in self._sources_in_order():
+            to_read.discard(source)
             refresh = refreshing(ctx, path, source)
             ran, read_deferred = False, False
             if self._not_needed(source):
@@ -491,6 +500,8 @@ class _FileRun:
                     read_deferred = True
                     self.deferred_types |= frozenset(t for spec in pending for t in spec.types & self.types)
                     pending = []
+                if pending and self.progress is not None:
+                    self.progress.next_source(later=len(to_read))
                 for spec in pending:
                     self._run_local_detector(source, spec)
                 ran = bool(pending)
@@ -650,7 +661,7 @@ class _FileRun:
                 ffmpeg_threads=self.ffmpeg_threads,
                 fallback_callback=noting(fell_back, self.fallback_callback),
                 gpu_worker=self.gpu_worker,
-                progress_callback=self.progress_callback,
+                progress_callback=self.progress,
             )
         except Exception as exc:
             # The worker reruns the file on the CPU and names the reason; what ffmpeg itself said on the GPU
@@ -1062,8 +1073,8 @@ def process_item(
         ctx: The job's context.
         gpu: The worker's GPU type, None on a CPU worker.
         gpu_device_path: The worker's device.
-        progress_callback: The worker row's progress ``(percent, done_s, total_s, speed, remaining_s)``; handed to the
-            detectors, each FFmpeg run of which reports its own step through it.
+        progress_callback: The worker row's progress ``(percent, done_s, total_s, speed, remaining_s)``; the detectors'
+            FFmpeg runs report through it as one bar for the file (:class:`.progress.FileProgress`).
         phase_callback: Shows the current step on the worker row.
         cancel_check: True once the job is cancelled.
         pause_check: The dispatcher's pause for the job (its own pause included). Only a wait for another job's run of

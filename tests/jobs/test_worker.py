@@ -1095,7 +1095,7 @@ class TestBuildSelectedGpus:
 
 
 class TestCustomKindPhaseResetsTheRow:
-    def test_a_new_phase_starts_a_new_step_with_its_progress_reset(self):
+    def test_a_new_phase_resets_the_steps_speed_and_keeps_the_files_percent(self):
         from media_preview_generator.job_kinds import ItemOutcome
         from media_preview_generator.jobs.worker import Worker
         from media_preview_generator.processing.types import ProcessableItem
@@ -1127,9 +1127,39 @@ class TestCustomKindPhaseResetsTheRow:
                 outcome_keys=("markers_published", "failed"),
             )
             worker.current_thread.join(timeout=5)
-        assert seen == [(True, 45.0, "3.2x"), (False, 0, "0.0x", 0.0)]
+        assert seen == [(True, 45.0, "3.2x"), (False, 45.0, "0.0x", 0.0)]
 
-    def test_started_processing_is_logged_once_though_each_phase_restarts_the_progress(self):
+    def test_a_cpu_rerun_starts_the_files_percent_again(self):
+        from media_preview_generator.job_kinds import ItemOutcome
+        from media_preview_generator.jobs.worker import Worker
+        from media_preview_generator.processing.types import ProcessableItem
+
+        worker = Worker(0, "GPU", gpu="NVIDIA", gpu_device="cuda:0", gpu_name="Test GPU")
+        at_start: list[float] = []
+
+        def process_fn(_item, *, gpu, **_kwargs):
+            at_start.append(worker.progress_percent)
+            if gpu is not None:
+                worker.progress_percent = 60.0
+                raise CodecNotSupportedError("GPU processing failed", kind="hwaccel")
+            return ItemOutcome("markers_published")
+
+        with patch("media_preview_generator.jobs.worker.notify_file_result"):
+            worker.assign_task(
+                ProcessableItem(canonical_path="/m/t.mkv", server_id="s1", title="t"),
+                MagicMock(cpu_threads=0),
+                MagicMock(),
+                job_id="j",
+                process_fn=process_fn,
+                outcome_keys=("markers_published", "failed"),
+            )
+            worker.current_thread.join(timeout=5)
+        assert at_start == [0, 0]
+        worker.progress_percent = 100.0
+        assert worker.check_completion() is True
+        assert worker.progress_percent == 0  # a worker claimed for the next file doesn't count at this one's percent
+
+    def test_started_processing_is_logged_once_though_a_file_has_several_steps(self):
         from loguru import logger
 
         from media_preview_generator.job_kinds import ItemOutcome

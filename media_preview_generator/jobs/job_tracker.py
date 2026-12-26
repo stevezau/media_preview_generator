@@ -269,6 +269,7 @@ class JobTracker:
 
         # Throttle timestamps for callbacks
         self._last_progress_update = 0.0
+        self._shown_percent = 0.0
         self._last_worker_update = 0.0
         # One progress emit at a time (see emit_progress). Taken before _counts_lock and never the other way round.
         self._progress_emit_lock = threading.Lock()
@@ -439,6 +440,9 @@ class JobTracker:
                 except Exception:
                     fraction = 0.0
             percent = ((completed + fraction) / self.total_items * 100) if self.total_items > 0 else 0
+            # A finished file is counted a moment after its worker is free, and a CPU rerun starts its file again:
+            # neither moves the job's bar back.
+            percent = self._shown_percent = max(percent, self._shown_percent)
             # Push the live per-file outcome BEFORE the progress callback
             # fires, so the file-level footnote (not found, no media
             # parts, …) rides the same throttled job_progress emit.

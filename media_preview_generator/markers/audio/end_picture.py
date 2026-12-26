@@ -298,7 +298,7 @@ def decode_frames(
         ffmpeg_threads: The GPU worker's own ``ffmpeg_threads`` for the GPU decode (``frames.decode_command``); the
             CPU fallback runs with ffmpeg's own thread count, as previews' does.
         fallback_callback: Told why, when the GPU decode fell back to the CPU.
-        progress_callback: The worker row's progress callback (``frames.run_decode``); a CPU fallback starts it over.
+        progress_callback: The file's progress callback (``frames.run_decode``); a CPU fallback counts as another step.
 
     Returns:
         (seconds from the start of the file, 64×36 grey frame) per decoded frame.

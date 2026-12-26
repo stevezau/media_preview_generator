@@ -33,7 +33,7 @@ from ...marker_types import SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source
 from ...shutdown import is_shutting_down
 from ..credits import frames
 from ..decide_model import is_short_opening, season_support_label
-from ..progress import StepProgress, WorkerProgress
+from ..progress import StepProgress, WorkerProgress, one_of
 from . import end_picture, season_files, title_pictures, title_text
 from .fingerprint import (
     FingerprintBusyError,
@@ -623,8 +623,8 @@ def detect_season_audio(
         fallback_callback: Shows on the worker's row that an end-picture decode fell back to the CPU.
         gpu_worker: Whether the worker is a GPU worker, for the text detection a short opening's frames are read with
             (``TextDetectorPool.detect_boxes``).
-        progress_callback: The worker row's progress callback; each fingerprint and end-picture decode reports its own
-            percent, speed and ETA through it (:class:`..progress.StepProgress`).
+        progress_callback: The file's progress callback; each fingerprint and end-picture decode reports its own
+            percent, speed and ETA to it (:class:`..progress.StepProgress`).
 
     Returns:
         At most one intro candidate (season audio, or the previous-season hint), with the signature of the season files
@@ -654,7 +654,10 @@ def detect_season_audio(
         raise DetectorUnavailableError(f"{', '.join(sorted(view.unreadable))} can't be read")
 
     def fingerprint_of(
-        member: FileRecord, retime: float | None = None, span_s: tuple[float, float] | None = None
+        member: FileRecord,
+        retime: float | None = None,
+        span_s: tuple[float, float] | None = None,
+        progress: WorkerProgress | None = progress_callback,
     ) -> np.ndarray | None:
         """A group file's fingerprint (retimed by ``retime``, or of one stretch ``span_s``), computed when missing; None
         leaves it out. Only the episode's own opening is needed for an answer."""
@@ -672,7 +675,7 @@ def detect_season_audio(
                     on_failure=functools.partial(record_fingerprint_failure, ctx, member, span_s),
                     retime=retime,
                     pause_check=pause_check,
-                    progress=lambda total_s, clock: StepProgress.maybe(progress_callback, total_s, clock=clock),
+                    progress=lambda total_s, clock: StepProgress.maybe(progress, total_s, clock=clock),
                     span_s=span_s,
                 )
         except FileNotVisibleError as exc:
@@ -740,7 +743,7 @@ def detect_season_audio(
         cached = cached_points(ctx, member)
         if cached is None:
             phase(f"Fingerprinting season audio {n}/{len(others)}…")
-            cached = fingerprint_of(member)
+            cached = fingerprint_of(member, progress=one_of(progress_callback, n, len(others)))
         if cached is not None:
             records[path], points[path] = member, cached
 

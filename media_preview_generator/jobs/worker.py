@@ -304,7 +304,7 @@ class Worker:
         self.media_title = ""
         self.media_file = ""  # Actual file path being processed
         self.ffmpeg_started = False  # Track if FFmpeg has started outputting progress
-        self.start_logged = False  # "Started processing" once per file, though a step-by-step kind restarts progress
+        self.start_logged = False  # "Started processing" once per file, though a file can have several steps
         # Free-form sub-phase string emitted by the multi-server
         # processor (e.g. "Looking up the file on EmbyTest…"). Surfaced
         # to the UI so the user sees what the worker is actually doing
@@ -1018,14 +1018,13 @@ class Worker:
             self._log_pickup(item, display_name)
 
             def _phase_cb(text: str) -> None:
-                # A new phase is a new step with its own FFmpeg run (or none), so the row starts it over: the progress
-                # callback shows its percent, speed and ETA again once that run reports. Plain writes, not the pool's
-                # ``_progress_lock`` (a worker has no handle on it): each is one attribute store. A reporter of the
-                # previous step is normally done by now (its reader is joined, bounded); one that outlives that join
-                # could write once over the reset, and the next report from the new step corrects it.
+                # A new phase is a new step with its own FFmpeg run (or none): its speed and ETA show once that run
+                # reports, and the file's percent stays where it is. Plain writes, not the pool's ``_progress_lock``
+                # (a worker has no handle on it): each is one attribute store. A reporter of the previous step is
+                # normally done by now (its reader is joined, bounded); one that outlives that join could write once
+                # over the reset, and the next report from the new step corrects it.
                 self.current_phase = text or ""
                 self.ffmpeg_started = False
-                self.progress_percent = 0
                 self.speed = "0.0x"
                 self.remaining_time = 0.0
                 # A step's own CPU decode ends with the step; a whole-item CPU rerun stays on the CPU throughout.
@@ -1042,6 +1041,7 @@ class Worker:
                 self._blame_gpu_for(self.fallback_reason)
 
             def _run(gpu: str | None, gpu_device: str | None) -> ItemOutcome:
+                self.progress_percent = 0  # a whole-item CPU rerun starts the file again
                 return process_fn(
                     item,
                     gpu=gpu,
@@ -1116,6 +1116,7 @@ class Worker:
 
         if self.current_thread and (self._task_finished or not self.current_thread.is_alive()):
             self.task_ended_at = time.monotonic()  # before is_busy: a poll then never sees idle with the old time
+            self.progress_percent = 0  # nor the next file's worker counted at this one's percent
             self.is_busy = False
             self.current_task = None
             self.current_phase = ""

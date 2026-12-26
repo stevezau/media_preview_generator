@@ -241,7 +241,8 @@ class TestEndPictureCheck:
         assert len(audio.progress) == 3
         for make in audio.progress:
             make(60.0, time.monotonic).update(30.0)  # the factory's step reports through the worker's callback
-        assert [call.args[:3] for call in sentinel.call_args_list] == [(50.0, 30.0, 60.0)] * 3
+        # The other episodes' fingerprints are one step: 1 of 2 half done, then 2 of 2 half done.
+        assert [call.args[:3] for call in sentinel.call_args_list] == [(p, 30.0, 60.0) for p in (50.0, 25.0, 75.0)]
 
     def test_a_cpu_workers_fingerprints_have_no_thread_cap(self, store, show):
         e1, _e2, _e3 = show(1, 3)

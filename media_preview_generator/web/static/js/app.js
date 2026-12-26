@@ -2955,9 +2955,9 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     const progressPercent = isChapterWork
         ? (chapterTotal ? chapterProcessed / chapterTotal * 100 : 0)
         : (isProcessing ? (worker.progress_percent || 0) : 0);
-    const indeterminate = (isLoudnessWork || isVoiceWork) && (!ffmpegStarted || !(progressPercent > 0)) || isChapterWork && !chapterDeterminate || isProcessing && !ffmpegStarted && !isChapterWork;
-    const showProgress = isChapterWork ? chapterDeterminate : isProcessing && ffmpegStarted;
-    const desiredWidth = indeterminate ? '35%' : (showProgress ? `${progressPercent.toFixed(1)}%` : '0%');
+    // Between two steps of a file no FFmpeg runs, and the bar stays where the file is.
+    const indeterminate = isChapterWork ? !chapterDeterminate : isProcessing && !(progressPercent > 0) && (!ffmpegStarted || isLoudnessWork || isVoiceWork);
+    const desiredWidth = indeterminate ? '35%' : (isProcessing ? `${progressPercent.toFixed(1)}%` : '0%');
     if (progress.style.width !== desiredWidth) {
         progress.style.width = desiredWidth;
     }
@@ -3031,7 +3031,7 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
         speed.parentElement.hidden = true;
         eta.parentElement.hidden = true;
     } else {
-        // An Intro & Credits step names itself beside its own percent: the bar restarts with each step.
+        // An Intro & Credits file has several steps: the running one is named beside the file's percent.
         const stepLabel = isProcessing && worker.job_kind === 'intro_credits' ? (worker.current_phase || '').trim() : '';
         const stepped = !!stepLabel;
         const percentText = stepped ? `${stepLabel} · ${progressPercent.toFixed(0)}%` : `${progressPercent.toFixed(1)}%`;

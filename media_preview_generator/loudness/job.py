@@ -44,6 +44,7 @@ from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..markers.external_ids import is_extra
 from ..markers.job_log import display_name, write_line
+from ..markers.progress import FileProgress
 from ..markers.settings import saved_server_node_id
 from ..nodes import remote_ops
 from ..nodes.executor import current_placement
@@ -791,10 +792,14 @@ def process_item(
     path = item.canonical_path
     rows = []
     unmeasurable = False
-    for cfg in owners(path, ctx.registry, ctx.server_id):
+    progress = None if progress_callback is None else FileProgress(progress_callback, step_fills=1.0)
+    servers = owners(path, ctx.registry, ctx.server_id)
+    for n, cfg in enumerate(servers, 1):
         source = read_source(path)
         row, streams, needed = _lookup(ctx, cfg, path, source)
         if row is None:
+            if progress is not None:
+                progress.next_source(later=len(servers) - n)
             run = _ServerRun(
                 ctx,
                 cfg,
@@ -804,11 +809,13 @@ def process_item(
                 cancel_check=cancel_check,
                 pause_check=pause_check,
                 phase_callback=phase_callback,
-                progress_callback=progress_callback,
+                progress_callback=progress,
             )
             row, cant_measure = run.run(source)
             unmeasurable = unmeasurable or cant_measure
         rows.append(row)
+    if progress is not None:
+        progress.finish()
     if not rows:
         return ItemOutcome(NO_OWNERS, "No Plex server has loudness on for its library")
     outcome = settle(rows, LOUDNESS_KIND)

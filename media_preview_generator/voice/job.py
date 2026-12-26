@@ -41,6 +41,7 @@ from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..markers.external_ids import is_extra
 from ..markers.job_log import display_name, titled, write_line
+from ..markers.progress import FileProgress
 from ..markers.settings import saved_server_node_id
 from ..nodes import remote_ops
 from ..nodes.executor import current_placement
@@ -542,7 +543,9 @@ def process_item(
     if cancel_check and cancel_check():
         return ItemOutcome(FAILED, "Voice activity analysis cancelled")
     path = item.canonical_path
-    run = _FileRun(ctx, path, cancel_check, phase_callback, progress_callback, pause_check)
+    # One analysis serves every server; when another is needed (a file of another length), the bar stays full.
+    progress = None if progress_callback is None else FileProgress(progress_callback, step_fills=1.0)
+    run = _FileRun(ctx, path, cancel_check, phase_callback, progress, pause_check)
     rows = []
     unanalysable = False
     for cfg in owners(path, ctx.registry, ctx.server_id):
@@ -551,6 +554,8 @@ def process_item(
             row, cant = run.serve(cfg, todo)
             unanalysable = unanalysable or cant
         rows.append(row)
+    if progress is not None:
+        progress.finish()
     if not rows:
         return ItemOutcome(NO_OWNERS, "No Plex server has voice activity on for its library")
     outcome = settle(rows, VOICE_KIND)

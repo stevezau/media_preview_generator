@@ -119,6 +119,9 @@ def test_none_from_check_routes_item_to_worker_with_kwargs(make_dispatcher):
         seen["kwargs"] = kwargs
         kwargs["phase_callback"]("Detecting intro")
         seen["phase_on_worker"] = worker.current_phase
+        kwargs["progress_callback"](90.0, 1.0, 2.0, "3.0x", 4.0)
+        kwargs["progress_callback"](40.0, 1.0, 2.0, "3.0x", 4.0)  # a file replaced while it was read starts over
+        seen["progress_on_worker"] = (worker.progress_percent, worker.speed, worker.remaining_time)
         return ItemOutcome("markers_none", "No markers found", [_row("markers_none")])
 
     picked_up = []
@@ -167,9 +170,7 @@ def test_none_from_check_routes_item_to_worker_with_kwargs(make_dispatcher):
     assert picked_up == [("/m/b.mkv", worker.display_name)]
     assert kwargs["cancel_check"] == tracker.is_cancelled
     assert kwargs["pause_check"] is pause_cb
-    # The dispatcher hands each worker partial(pool._update_worker_progress, worker); the worker forwards it as-is.
-    assert kwargs["progress_callback"].func == pool._update_worker_progress
-    assert kwargs["progress_callback"].args == (worker,)
+    assert seen["progress_on_worker"] == (40.0, "3.0x", 4.0)
     assert seen["phase_on_worker"] == "Detecting intro"
     assert tracker.outcome_counts["markers_none"] == 1
 

@@ -233,7 +233,9 @@ def test_check_after_process_is_up_to_date(env):
 def test_process_reports_progress(env):
     reports = []
     env.process(progress_callback=lambda *args: reports.append(args), phase_callback=lambda text: None)
-    assert reports and reports[0][0] == 50.0 and reports[0][1:3] == (SECONDS / 2, SECONDS)
+    assert reports[0][1:3] == (SECONDS / 2, SECONDS)
+    # The analysis last reports up to 10 s before its end; the bar still fills.
+    assert [report[0] for report in reports] == [50.0, 100.0]
 
 
 def _progress_reports(monkeypatch, steps, seconds=3600):

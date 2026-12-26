@@ -1,5 +1,5 @@
-"""Progress of one FFmpeg step of an Intro & Credits file, shown on the worker's row as that step's percent, speed and
-ETA, and the reader of ffmpeg's ``-progress`` output both it and loudness analysis use."""
+"""Progress of a file on the worker's row, for Intro & Credits, loudness analysis and voice activity: one bar for the
+file, and the running FFmpeg step's own speed and ETA. Also the reader of ffmpeg's ``-progress`` output."""
 
 from __future__ import annotations
 
@@ -19,18 +19,66 @@ WorkerProgress = Callable[[float, float, float, "str | None", "float | None"], N
 StepFactory = Callable[[float, Callable[[], float]], "StepProgress | None"]
 
 
-class StepProgress:
-    """Turns "this many seconds of the step's window are done" into the worker row's progress callback.
+class FileProgress:
+    """A ``WorkerProgress`` that puts a file's steps end to end on one bar, which only moves forward.
 
-    One per FFmpeg run. The bar is the step's own percent, so the next step starts it over.
+    What a file needs is only known once it is done. So each source that reads the file (for loudness analysis, each
+    server it is read for) gets an even share of the bar that is left when its turn comes, and each of its steps fills
+    ``step_fills`` of what is left of that share.
     """
+
+    def __init__(self, callback: WorkerProgress, *, step_fills: float = 0.5) -> None:
+        """
+        Args:
+            callback: The worker's progress callback, given the file's percent and the step's own other values.
+            step_fills: Half, as more steps may follow. 1.0 for percents that already cover the whole share: only a
+                part read once more follows, and the bar goes on from where it was.
+        """
+        self._callback = callback
+        self._step_fills = step_fills
+        self._at = 0.0
+        self._share_end = 100.0
+        self._step_start = 0.0
+        self._step_percent = 0.0
+
+    def next_source(self, later: int) -> None:
+        """Start the share of a source about to read the file, ``later`` others perhaps reading it after this one."""
+        self._share_end = self._at + (100.0 - self._at) / (later + 1)
+        self._step_start, self._step_percent = self._at, 0.0
+
+    def __call__(
+        self, percent: float, done_s: float, total_s: float, speed: str | None, remaining_s: float | None
+    ) -> None:
+        percent = min(max(percent, 0.0), 100.0)
+        if percent < self._step_percent:  # the next step, or this one once more
+            self._step_start = self._at
+        self._step_percent = percent
+        self._at = self._step_start + (self._share_end - self._step_start) * self._step_fills * percent / 100.0
+        self._callback(self._at, done_s, total_s, speed, remaining_s)
+
+    def finish(self) -> None:
+        """Fill the bar once nothing is left to read. A file that needed no step never had one."""
+        if 0 < self._at < 100:
+            StepProgress(self._callback, total_s=1.0).update(1.0)
+
+
+def one_of(callback: WorkerProgress | None, n: int, total: int) -> WorkerProgress | None:
+    """``callback`` for run ``n`` (1-based) of ``total`` that together are one step."""
+    if callback is None:
+        return None
+    return lambda percent, *step: callback((n - 1 + percent / 100.0) / total * 100.0, *step)
+
+
+class StepProgress:
+    """Turns "this many seconds of the step's window are done" into the step's percent, speed and ETA. One per FFmpeg
+    run."""
 
     def __init__(
         self, callback: WorkerProgress, *, total_s: float, clock: Callable[[], float] = time.monotonic
     ) -> None:
         """
         Args:
-            callback: The worker's progress callback ``(percent, done_s, total_s, speed, remaining_s)``.
+            callback: Told the step's ``(percent, done_s, total_s, speed, remaining_s)``.
             total_s: Seconds of media the step covers.
             clock: Wall clock for the computed speed; a paused job's ``Freeze.clock`` keeps paused time out of it.
         """
