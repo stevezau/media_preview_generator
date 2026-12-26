@@ -545,14 +545,12 @@ def update_node(node_id: str):
             twin = _twin(others, record["url"], uid)
             if twin is not None:
                 return _already_added(twin)
-        reconnect = any(record[k] != existing.get(k) for k in ("url", "key", "path_mappings", "enabled"))
         nodes[nodes.index(existing)] = record
         try:
             sm.update_nodes(nodes)
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
-    if reconnect:
-        switch.after_change(node_id)
+    switch.after_change(existing, record, "on the Nodes page")
     return jsonify(_row_for(node_id))
 
 

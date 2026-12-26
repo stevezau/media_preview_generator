@@ -251,11 +251,10 @@
     // One line per file a worker here holds: title, job type as the Dashboard names it, and how far it is.
     function runningLines(node) {
         const files = running(node);
-        const labels = window.JOB_KIND_LABELS || {};
         const lines = files.slice(0, RUNNING_LINES_MAX).map((file) => {
             const percent = Math.min(100, Math.max(0, Math.round(Number(file.percent) || 0)));
             return `<div class="nd-run"><span class="nd-run-title" title="${esc(file.title)}">${esc(file.title)}</span>`
-                + `<span class="nd-faint nd-run-kind">${esc(labels[file.kind] || labels.previews || file.kind)}</span>`
+                + `<span class="nd-faint nd-run-kind">${esc(window._jobKindLabel(file.kind))}</span>`
                 + `<span class="nd-run-pct">${percent}%</span>`
                 + `<span class="nd-run-bar" aria-hidden="true"><span style="width: ${percent}%"></span></span></div>`;
         });

@@ -1,6 +1,8 @@
-"""The on/off switch of a node (``nodes.switch``) and the route a linked node flips its own with."""
+"""What follows a change to a node (``nodes.switch``) and the route a linked node flips its own switch with."""
 
 from __future__ import annotations
+
+from types import SimpleNamespace
 
 import pytest
 
@@ -29,10 +31,14 @@ def _record(node_id: str, key: str, **fields) -> dict:
 
 @pytest.fixture
 def changed(monkeypatch):
-    """The nodes ``after_change`` was asked about."""
-    asked: list[str] = []
-    monkeypatch.setattr(switch, "after_change", asked.append)
-    return asked
+    """What the app was told to act on: the nodes checked again, and those whose cached answers were dropped."""
+    seen: list[tuple[str, str]] = []
+    registry = SimpleNamespace(report_unavailable=lambda i: seen.append(("registry", i)))
+    monkeypatch.setattr(switch, "get_registry", lambda: registry)
+    monkeypatch.setattr(
+        "media_preview_generator.markers.inspect.forget_node_capability", lambda i: seen.append(("markers", i))
+    )
+    return seen
 
 
 @pytest.fixture
@@ -47,38 +53,47 @@ def _enabled() -> list[bool]:
 class TestSetEnabled:
     @pytest.mark.parametrize("enabled", [False, True], ids=["pause", "resume"])
     def test_it_saves_the_switch_and_acts_on_it(self, two_nodes, changed, enabled):
-        switch.set_enabled("n1", not enabled)
+        switch.set_enabled("n1", not enabled, "in a test")
         changed.clear()
 
-        assert switch.set_enabled("n1", enabled) is True
+        assert switch.set_enabled("n1", enabled, "in a test") is True
 
         assert _enabled() == [enabled, True]
-        assert changed == ["n1"]
+        assert changed == [("registry", "n1"), ("markers", "n1")]
 
     def test_the_value_it_has_is_not_written_again(self, two_nodes, changed):
         revision = get_settings_manager().nodes_revision
 
-        assert switch.set_enabled("n1", True) is True
+        assert switch.set_enabled("n1", True, "in a test") is True
 
         assert get_settings_manager().nodes_revision == revision
         assert changed == []
 
     def test_a_node_that_is_gone(self, two_nodes, changed):
-        assert switch.set_enabled("nope", False) is False
+        assert switch.set_enabled("nope", False, "in a test") is False
         assert changed == []
 
 
-def test_after_a_change_the_node_is_checked_and_its_cached_answers_dropped(monkeypatch):
-    seen: list[tuple[str, str]] = []
-    registry = type("Registry", (), {"report_unavailable": lambda self, i: seen.append(("registry", i))})()
-    monkeypatch.setattr(switch, "get_registry", lambda: registry)
-    monkeypatch.setattr(
-        "media_preview_generator.markers.inspect.forget_node_capability", lambda i: seen.append(("markers", i))
+class TestAfterChange:
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [("url", "http://new:9494"), ("key", "k2"), ("path_mappings", [{"app_prefix": "/a"}]), ("enabled", False)],
     )
+    def test_a_change_of_how_it_is_reached_or_used_has_the_app_act(self, changed, field, value):
+        before = _record("n1", KEY)
 
-    switch.after_change("n1")
+        switch.after_change(before, {**before, field: value}, "in a test")
 
-    assert seen == [("registry", "n1"), ("markers", "n1")]
+        assert changed == [("registry", "n1"), ("markers", "n1")]
+
+    @pytest.mark.parametrize("name", ["box-n1", "den"], ids=["no-change", "renamed"])
+    def test_another_name_changes_nothing_about_it(self, changed, loguru_caplog, name):
+        before = _record("n1", KEY)
+
+        switch.after_change(before, {**before, "name": name}, "in a test")
+
+        assert changed == []
+        assert "Paused" not in loguru_caplog.text and "Resumed" not in loguru_caplog.text
 
 
 class TestTheRoute:
@@ -88,7 +103,7 @@ class TestTheRoute:
 
     @pytest.mark.parametrize(("enabled", "word"), [(False, "Paused"), (True, "Resumed")], ids=["pause", "resume"])
     def test_it_flips_its_own_node_and_logs_it(self, flask_app, two_nodes, changed, loguru_caplog, enabled, word):
-        switch.set_enabled("n1", not enabled)
+        switch.set_enabled("n1", not enabled, "in a test")
 
         response = self._post(flask_app, {"link": wire.LINK_VERSION, "enabled": enabled})
 
@@ -129,7 +144,7 @@ class TestTheRoute:
         def wait(node_id, process, got, app_url, *, generation):
             # Flipped while the request was held.
             if paused:
-                switch.set_enabled(node_id, False)
+                switch.set_enabled(node_id, False, "in a test")
             return []
 
         monkeypatch.setattr(links, "next", wait)

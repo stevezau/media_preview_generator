@@ -295,6 +295,9 @@ class FakeLink:
         self.asked: list[bool] = []
         self.problem = problem
 
+    def status(self) -> dict:
+        return dict(APP_STATUS)
+
     def set_enabled(self, enabled: bool) -> bool:
         from media_preview_generator.nodes.server.link_app import AppProblem
 
@@ -309,7 +312,7 @@ APP_STATUS = {"url": "http://app:8080", "state": "connected", "problem": ""}
 
 def _linked(app, link: FakeLink):
     state = app.extensions[node_app.EXTENSION]
-    state.link, state.link_status = link, lambda: dict(APP_STATUS)
+    state.link = link
     return state
 
 
@@ -340,9 +343,18 @@ class TestOwnMachine:
             "roles": ["worker"],
             "stopping": False,
             "running": [],
-            "app": {**APP_STATUS, "enabled": True} if linked else None,
+            "app": {**APP_STATUS, "paused": False} if linked else None,
             "asked_s": None,
         }
+
+    @pytest.mark.parametrize(("enabled", "paused"), [(True, False), (False, True), (None, None)])
+    def test_status_says_whether_the_app_paused_it(self, make_app, enabled, paused):
+        app = make_app()
+        link = FakeLink()
+        link.enabled = enabled  # None until the app has said
+        _linked(app, link)
+
+        assert app.test_client().get("/v1/status", headers=HEADERS).get_json()["app"]["paused"] is paused
 
     def test_status_lists_the_tasks_that_run(self, make_app, media):
         release = threading.Event()
@@ -388,7 +400,7 @@ class TestOwnMachine:
 
         response = app.test_client().post("/v1/pause", headers=HEADERS, json={"paused": paused})
 
-        assert (response.status_code, response.get_json()["enabled"]) == (200, not paused)
+        assert (response.status_code, response.get_json()["paused"]) == (200, paused)
         assert link.asked == [not paused]
 
     def test_pause_on_a_node_added_by_address_says_where_to_do_it(self, make_app):

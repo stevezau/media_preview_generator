@@ -116,6 +116,7 @@ cancel or delete several at once. Cancelling a job that is waiting to retry canc
 | **Pause** in the **Workers** header | Stops all processing. No new jobs start (manual, scheduled or webhook), and files already running stop where they are and carry on when you resume. It survives restarts. |
 | **Resume** in the **Workers** header | Clears your manual pause. A [pause schedule](#pause-schedule) window can still hold processing until it ends. |
 | **Pause** / **Resume** on a job row | Pauses that job only, whatever its type. Its running files finish and no new ones start. A schedule's stop time or **Pause** in the Workers header still stops running files where they are. |
+| **Pause** / **Resume** on a node's card | Stops new files going to that node. See [Pausing a node](#pausing-a-node). |
 
 Holds you set by hand and holds a schedule sets are independent. Resuming by hand can't clear a schedule stop, and a
 schedule start can't clear a manual pause. **Resume** in the Workers header does not resume a job you paused on its own.
@@ -450,8 +451,8 @@ On the node's **Media** tab, each row pairs a folder this app uses with the fold
 Only a **Ready** node gets work. The other states on its card are **Connecting…**, **Offline**, **Key refused**, **Update
 needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost** (only that GPU's workers stop),
 **Added twice** (one machine at two addresses) and **Paused**. Its **Setup Health** tab says what is wrong. Three
-files it can't see within 10 minutes pause it with **Access problem** until **Test access** passes (the app also re-checks
-every 5 minutes). If a node goes away mid-file, another worker takes the file.
+files it can't see within 10 minutes stop new work to it, with **Access problem** until **Test access** passes (the app
+also re-checks every 5 minutes). If a node goes away mid-file, another worker takes the file.
 
 ### Pausing a node
 

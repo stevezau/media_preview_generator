@@ -1249,7 +1249,7 @@ class NodeRegistry:
 
     def _state(self, live: _Live) -> tuple[str, str]:
         if not live.record.get("enabled", True):
-            return STATE_DISABLED, "Paused on the Nodes page or on its own machine"
+            return STATE_DISABLED, "Paused. Resume it on the Nodes page."
         if live.probe_state == STATE_CONNECTING:
             return STATE_CONNECTING, "Checking the node"
         if live.probe_state != STATE_READY:

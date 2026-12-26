@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -700,7 +701,7 @@ class TestStatus:
         state = made.extensions[node_app.EXTENSION]
         status = {"url": "http://app:8080", "state": "connected", "problem": ""}
         if linked:
-            state.link_status = lambda: status
+            state.link = SimpleNamespace(status=lambda: status)
         try:
             body = made.test_client().get("/v1/health").get_json()
         finally:

@@ -1,30 +1,41 @@
-"""A node's on/off switch, which the app holds: the Nodes page and the node's own machine both flip it here."""
+"""What follows a saved change to a node, and the on/off switch its own machine may flip."""
 
 from __future__ import annotations
+
+from loguru import logger
 
 from .registry import get_registry
 from .settings import find_node
 
+# What decides how a node is reached and whether it gets work.
+_RECONNECTS = ("url", "key", "path_mappings", "enabled")
 
-def after_change(node_id: str) -> None:
-    """Have the app act on a saved change to how a node is reached or whether it gets work.
+
+def after_change(before: dict, after: dict, where: str) -> None:
+    """Have the app act on a saved change to a node record.
 
     Args:
-        node_id: The node.
+        before: The record as it was.
+        after: The record as saved.
+        where: Where it was changed, for the log ("on the Nodes page").
     """
     from ..markers.inspect import forget_node_capability
 
-    get_registry().report_unavailable(node_id)
-    # The servers' configs name only the node, so their cached Intro & Credits answers don't see the change.
-    forget_node_capability(node_id)
+    if before.get("enabled", True) != after["enabled"]:
+        logger.info("{} {} {}", "Resumed" if after["enabled"] else "Paused", after.get("name"), where)
+    if any(before.get(field) != after.get(field) for field in _RECONNECTS):
+        get_registry().report_unavailable(after["id"])
+        # The servers' configs name only the node, so their cached Intro & Credits answers don't see the change.
+        forget_node_capability(after["id"])
 
 
-def set_enabled(node_id: str, enabled: bool) -> bool:
+def set_enabled(node_id: str, enabled: bool, where: str) -> bool:
     """Turn a node's switch on or off. Files already running on it are left to finish.
 
     Args:
         node_id: The node.
         enabled: False pauses it: it gets no more files.
+        where: Where it was flipped, for the log.
 
     Returns:
         False when there is no such node.
@@ -40,9 +51,10 @@ def set_enabled(node_id: str, enabled: bool) -> bool:
         record = find_node(nodes, node_id)
         if record is None:
             return False
-        if bool(record.get("enabled", True)) == enabled:
+        if record.get("enabled", True) == enabled:
             return True
+        before = dict(record)
         record["enabled"] = enabled
         sm.update_nodes(nodes)
-    after_change(node_id)
+    after_change(before, record, where)
     return True

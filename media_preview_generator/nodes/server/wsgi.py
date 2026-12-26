@@ -449,7 +449,6 @@ def _link_runner(state: Any, port: int) -> Any:
         f"http://{host_port(LINKED_HOST, port)}",
         state.roles,
     )
-    state.link_status = runner.status
     state.link = runner
     return runner
 
