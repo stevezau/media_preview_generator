@@ -88,7 +88,9 @@ LOOKUP_FAILED = "lookup_failed"
 PLEX_PASS_UNKNOWN = "plex_pass_unknown"
 # Another job kept running the file past a worker's wait for it (``pipeline.WORKER_FILE_WAIT_S``): nothing was done.
 FILE_BUSY = "file_busy"
-RETRY_REASON_CODES = frozenset({NOT_IN_LIBRARY, LOOKUP_FAILED, PLEX_PASS_UNKNOWN, FILE_BUSY})
+# The server's Plex database node didn't answer, is paused or is still to be checked: the row's message says which.
+PLEX_DB_NODE_AWAY = "plex_db_node_away"
+RETRY_REASON_CODES = frozenset({NOT_IN_LIBRARY, LOOKUP_FAILED, PLEX_PASS_UNKNOWN, FILE_BUSY, PLEX_DB_NODE_AWAY})
 # ``reason_code`` of a failed row the job retries: the write gave up waiting for Plex's database (another program, or
 # another task of this app, held it past the wait). The row stays failed, and so does the file once the retries run out.
 PLEX_DB_BUSY = "plex_db_busy"

@@ -84,6 +84,18 @@ class TestSetEnabled:
         assert _enabled() == [False, True]
         assert sorted(p.name for p in folder.glob("settings.json.*")) == kept
 
+    def test_pausing_backs_up_a_file_edited_by_hand_since_it_was_read(self, two_nodes, changed):
+        """This save replaces the edit, which would otherwise be nowhere."""
+        saved = get_settings_manager().settings_file
+        edited = saved.read_text().replace('"n2"', '"n2-by-hand"')
+        saved.write_text(edited)
+        for backup in saved.parent.glob("settings.json.*"):
+            backup.unlink()  # one made this second would stand for the next too
+
+        switch.set_enabled(_record("n1", KEY), False, "in a test")
+
+        assert edited in [p.read_text() for p in saved.parent.glob("settings.json.*")]
+
 
 class TestAfterChange:
     @pytest.mark.parametrize(

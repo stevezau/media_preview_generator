@@ -29,7 +29,13 @@ from media_preview_generator.markers.outcomes import (
 from media_preview_generator.markers.pipeline import check_item
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.media.ffprobe import Chapter
-from media_preview_generator.plex_db.errors import Capability, CapabilityReport, ItemNotFoundError, PublishError
+from media_preview_generator.plex_db.errors import (
+    AgentUnreachableError,
+    Capability,
+    CapabilityReport,
+    ItemNotFoundError,
+    PublishError,
+)
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers.fakes import (
     FakeClient,
@@ -871,6 +877,42 @@ class TestPlexPassUnknown:
             "2 marker(s)",
         )
         assert [c.kwargs["canonical_path"] for c in plex.write.call_args_list] == [other]
+
+
+class TestThePlexDatabaseNodeIsAway:
+    """Down, or paused on the Nodes page: the file waits with a retry code, and what was found is written once it is
+    back. Without the code it waited for whichever later job covered the file."""
+
+    PAUSED = "Plex box is paused on the Nodes page"
+
+    def _outcome(self, store, media, plex):
+        ctx = _ctx(store, _registry(media, ServerType.PLEX))
+        away, _ = _run(ctx, media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
+        row = away.publisher_rows[0]
+        assert (away.outcome_key, row["status"]) == (FileOutcome.WAITING.value, ServerStatus.WAITING.value)
+        assert (row["message"], row["reason_code"]) == (self.PAUSED, "plex_db_node_away")
+        return _run(ctx, media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))[0].publisher_rows[0]
+
+    def test_before_the_file_is_sent(self, store, media):
+        plex = ready_publisher()
+        ready = CapabilityReport(Capability.READY, "", {"plex_pass": True})
+        paused = CapabilityReport(Capability.AGENT_UNAVAILABLE, self.PAUSED, {"node_waits": True})
+        plex.capability.side_effect = [paused, ready]
+
+        assert self._outcome(store, media, plex)["status"] == ServerStatus.WRITTEN.value
+        assert plex.write.call_count == 1
+
+    def test_while_the_file_is_sent(self, store, media):
+        plex = ready_publisher()
+
+        def write(*args, **kwargs):
+            if plex.write.call_count == 1:
+                raise AgentUnreachableError(self.PAUSED, state=Capability.AGENT_UNAVAILABLE)
+            return plex.succeed(*args, **kwargs)
+
+        plex.write.side_effect = write
+
+        assert self._outcome(store, media, plex)["status"] == ServerStatus.WRITTEN.value
 
 
 class TestPartsKeptAsksPlexOnce:
