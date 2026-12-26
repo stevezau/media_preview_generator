@@ -426,3 +426,106 @@ class TestTheRecapBesideALateIntro:
     def test_a_recap_undecided_for_another_reason_is_left(self):
         undecided = TypeDecision(T.RECAP, DecisionStatus.NO_EVIDENCE, (), None, "given", rule=Rule.NO_EVIDENCE)
         assert self._recap_after(undecided) is undecided
+
+
+def _credits_from(start_ms):
+    return {T.CREDITS: (Marker(T.CREDITS, start_ms, DUR, ("user",), locked=True),)}
+
+
+@pytest.mark.parametrize(("before_ms", "accepted"), [(120_000, True), (119_999, False)])
+def test_a_card_told_by_its_name_must_end_two_minutes_before_the_credits(before_ms, accepted):
+    start, end = at(55)
+    named = intro(S.SEASON_AUDIO, start, end)
+    found = late([intro(S.INTRODB, start, end)], locked=_credits_from(end + before_ms), named=named)
+    assert (found is not None) is accepted
+
+
+@pytest.mark.parametrize(("into_ms", "accepted"), [(5_000, True), (5_001, False)])
+def test_a_late_intro_may_run_five_seconds_into_the_credits_and_no_more(into_ms, accepted):
+    start, end = at(55)
+    heard = intro(S.SEASON_AUDIO, start, end)
+    found = late([intro(S.INTRODB, start, end)], locked=_credits_from(end - into_ms), heard=heard)
+    assert (found is not None) is accepted
+
+
+def test_only_an_intro_listing_is_the_second_proof_beside_the_sound():
+    start, end = at(85)
+    assert late([credits(S.INTRODB, start, end)], heard=intro(S.SEASON_AUDIO, start, end)) is None
+
+
+def test_a_listing_that_starts_before_35_percent_is_no_proof_of_a_late_intro():
+    line = DUR * 35 // 100
+    heard = intro(S.SEASON_AUDIO, line + 1_000, line + 90_000)
+    assert late([intro(S.INTRODB, line - 20_000, line + 90_000)], heard=heard) is None
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [(-100_000, -40_000), (-60_000, 0), (60_000, 120_000)],
+    ids=["wholly-before", "ends-where-the-sound-starts", "starts-where-the-sound-ends"],
+)
+def test_a_listing_that_doesnt_overlap_the_sound_isnt_it(listed):
+    start, end = at(55)
+    listing = intro(S.INTRODB, start + listed[0], start + listed[1])
+    assert late([listing], heard=intro(S.SEASON_AUDIO, start, end)) is None
+
+
+def test_two_sources_that_agree_before_35_percent_are_no_late_intro_beside_one_late_answer():
+    cands = [intro(S.INTRODB, 100_000, 160_000), intro(S.SKIPDB, 100_300, 160_300), intro(S.CHAPTERS, *at(55))]
+    assert late_intro(cands, ctx(), decide([], ctx(), {}), None) is None
+
+
+def test_two_servers_markers_and_a_database_with_the_same_times_are_one_proof():
+    start, end = at(55)
+    cands = [intro(S.SERVER_MARKERS, start + apart, end + apart, origin=str(apart)) for apart in (-50, 50)]
+    assert late([*cands, intro(S.INTRODB, start, end)]) is None
+
+
+@pytest.mark.parametrize(
+    ("credits_at", "accepted"),
+    [((-20_000, 100_000), False), ((-100_000,), True), ((300,), True)],
+    ids=["the-earliest-after-the-intro-counts", "before-the-intro", "where-the-intro-starts"],
+)
+def test_undecided_credits_start_at_the_earliest_answer_after_the_intro_starts(credits_at, accepted):
+    start, end = at(80)
+    # ``credits_at`` is from the intro's end for the two answers, from its start for a lone one.
+    base = end if len(credits_at) == 2 else start
+    answers = [credits(src, base + off) for src, off in zip((S.INTRODB, S.SKIPDB), credits_at, strict=False)]
+    cands = [intro(S.INTRODB, start, end), intro(S.SKIPDB, start + 300, end + 300), *answers]
+    assert decide(cands, ctx(), {})[T.CREDITS].status is not DecisionStatus.DECIDED
+    assert (late(cands) is not None) is accepted
+
+
+def test_a_recap_chapter_gives_way_to_a_late_intro_the_sound_and_a_listing_back():
+    line = DUR * 35 // 100
+    heard = intro(S.SEASON_AUDIO, line - 60_000, line + 60_000)
+    cands = [intro(S.INTRODB, line + 5_000, line + 90_000), recap(S.CHAPTERS, line - 120_000, line - 20_000)]
+    decisions = decide(cands, ctx(), {})
+    found = late_intro(cands, ctx(), decisions, heard)
+    assert found is not None
+    assert with_late_intro(decisions, found)[T.RECAP].rule is Rule.INTRO_RECAP_OVERLAP
+
+
+@pytest.mark.parametrize(
+    "decision",
+    [
+        decide([recap(S.CHAPTERS, 10_000, 60_000)], ctx(), {})[T.RECAP],
+        decide([], ctx(), {})[T.INTRO],
+    ],
+    ids=["a-recap-chapter", "an-undecided-intro"],
+)
+def test_only_a_decided_intro_rests_on_an_intro_chapter(decision):
+    assert not rests_on_an_intro_chapter(decision)
+
+
+def test_a_locked_short_opening_of_season_audios_doesnt_give_way():
+    locked = {T.INTRO: (Marker(T.INTRO, 0, 15_000, ("season_audio",), locked=True),)}
+    assert late([intro(S.INTRODB, *at(55)), intro(S.SKIPDB, at(55)[0] + 300, at(55)[1] + 300)], locked=locked) is None
+
+
+def test_a_short_opening_a_second_source_confirmed_doesnt_give_way():
+    start, end = at(55)
+    cands = [intro(S.INTRODB, 0, 16_000), intro(S.SEASON_AUDIO, 0, 17_000)]
+    cands += [intro(S.THEINTRODB, start, end), intro(S.SKIPDB, start + 300, end + 300)]
+    assert decide(cands, ctx(), {})[T.INTRO].status is DecisionStatus.DECIDED
+    assert late(cands) is None

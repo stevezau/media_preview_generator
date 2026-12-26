@@ -13,6 +13,11 @@ from media_preview_generator.markers.decide import (
 from media_preview_generator.markers.decide_chapters import (
     AUDIO_OVER_CHAPTER_REASON,
     TEXT_CHECKS_CHAPTER_REASON,
+    chapter_hint,
+    chapter_over_story,
+    credits_chapter_start_ms,
+    decide_from_chapters,
+    without_story_chapters,
 )
 from media_preview_generator.markers.decide_model import (
     DecisionContext,
@@ -25,6 +30,7 @@ from media_preview_generator.markers.decide_sources import (
 )
 from media_preview_generator.markers.decision_rules import Rule
 from tests.markers.decision_helpers import DUR, ORDER, SHORT_DUR, S, T, credits, ctx, intro, the_marker
+from tests.markers.pipeline_helpers import SOURCE_ORDER
 
 
 class TestChapters:
@@ -890,3 +896,93 @@ class TestSeasonAudioChecksAnIntroChapter:
         cands += [Candidate(T.RECAP, 84_000, 114_000, S.SERVER_MARKERS_IMPORTED, origin="plex", copied_from="skipdb")]
         d = decide(cands, ctx(types=(T.INTRO, T.RECAP)), {})[T.INTRO]
         assert (d.rule, d.proposed.start_ms, d.proposed.end_ms) == (Rule.INTRO_RECAP_OVERLAP, 70_000, 115_000)
+
+
+class TestCreditsChapterEdges:
+    START = 1_200_000
+    CHAPTER = credits(S.CHAPTERS, START)
+
+    def _decide(self, *others):
+        return decide([self.CHAPTER, *others], ctx(), {})[T.CREDITS]
+
+    def test_a_contradicting_pair_with_credit_text_is_weighed_at_credit_texts_start(self):
+        others = [credits(S.INTRODB, self.START + 8_000), credits(S.CREDITS_TEXT, self.START + 14_000)]
+        d = decide_from_chapters(T.CREDITS, [self.CHAPTER], others, ctx())
+        assert (d.rule, the_marker(d).start_ms) == (Rule.TEXT_OVER_CHAPTER, self.START + 14_000)
+
+    def test_contradicting_pairs_that_disagree_with_each_other_leave_the_chapter_contradicted(self):
+        others = (
+            credits(S.CREDITS_TEXT, 1_100_000),
+            credits(S.INTRODB, 1_100_000),
+            credits(S.CREDITS_TEXT, 1_260_000),
+            credits(S.SKIPDB, 1_260_000),
+        )
+        d = decide_from_chapters(T.CREDITS, [self.CHAPTER], list(others), ctx())
+        assert d.rule is Rule.CHAPTERS_CONTRADICTED
+
+    def test_a_chapter_a_read_confirms_is_confirmed_by_the_read_alone(self):
+        d = self._decide(
+            credits(S.CREDITS_TEXT, self.START), credits(S.INTRODB, 1_100_000), credits(S.SKIPDB, 1_100_000)
+        )
+        assert (d.rule, d.confirmed_by) == (Rule.CHAPTERS_CONFIRMED, ("credits_text",))
+
+    def test_credit_texts_own_other_section_doesnt_keep_a_chapter_it_moved(self):
+        hint = chapter_hint(self.START, moves=True)
+        d = self._decide(credits(S.CREDITS_TEXT, self.START + 30_000, origin=hint), credits(S.CREDITS_TEXT, self.START))
+        assert d.rule is Rule.TEXT_MOVES_CHAPTER
+
+    def test_a_source_exactly_10_s_from_the_chapter_keeps_it_from_being_moved(self):
+        hint = chapter_hint(self.START, moves=True)
+        d = self._decide(
+            credits(S.CREDITS_TEXT, self.START + 30_000, origin=hint), credits(S.SKIPDB, self.START + 10_000)
+        )
+        assert d.rule is Rule.CHAPTERS
+
+    def test_a_chapter_isnt_moved_to_where_no_credits_would_fit(self):
+        hint = chapter_hint(self.START, moves=True, to_ms=DUR - 1_000)
+        d = self._decide(credits(S.CREDITS_TEXT, self.START + 30_000, origin=hint))
+        assert d.rule is Rule.CHAPTERS
+
+
+class TestIntroChapterWaitingForSeasonAudio:
+    @staticmethod
+    def _decide(*others):
+        chapter = intro(S.CHAPTERS, 60_000, 150_000)
+        return decide([chapter, *others], ctx(order=SOURCE_ORDER), {})[T.INTRO]
+
+    def test_an_answer_ending_exactly_5_s_before_the_chapters_end_agrees_with_it(self):
+        d = self._decide(intro(S.SKIPDB, 60_000, 145_000), intro(S.INTRODB, 60_000, 120_000))
+        assert d.rule is Rule.CHAPTERS
+
+    def test_an_answer_ending_where_the_chapter_starts_isnt_inside_it(self):
+        assert self._decide(intro(S.INTRODB, 20_000, 60_000)).rule is Rule.CHAPTERS
+
+    def test_season_audio_pairs_that_disagree_with_each_other_leave_the_chapter_contradicted(self):
+        others = [
+            intro(S.SEASON_AUDIO, 180_000, 240_000),
+            intro(S.INTRODB, 180_000, 240_000),
+            intro(S.SEASON_AUDIO, 300_000, 360_000),
+            intro(S.SKIPDB, 300_000, 360_000),
+        ]
+        chapter = intro(S.CHAPTERS, 60_000, 150_000)
+        d = decide_from_chapters(T.INTRO, [chapter], others, ctx(order=SOURCE_ORDER))
+        assert d.rule is Rule.CHAPTERS_CONTRADICTED
+
+
+def test_a_hint_that_keeps_the_chapter_names_no_new_start():
+    assert chapter_hint(5_000, moves=False, to_ms=9_000) == chapter_hint(5_000, moves=False)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [intro(S.CHAPTERS, 60_000, 150_000), credits(S.CHAPTERS, 100_000)],
+    ids=["an-intro-chapter", "a-credits-chapter-too-early"],
+)
+def test_only_a_sane_credits_chapter_is_the_one_credit_text_reads_against(answer):
+    assert credits_chapter_start_ms([answer], duration_ms=DUR, is_movie=False) is None
+
+
+def test_only_the_chapters_credit_text_read_as_story_are_left_out():
+    story = chapter_over_story(1_200_000, DUR)
+    sane = [credits(S.CHAPTERS, 1_200_000), credits(S.SKIPDB, 1_200_000)]
+    assert without_story_chapters([story, *sane], sane) == sane[1:]

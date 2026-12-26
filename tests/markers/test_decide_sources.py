@@ -14,6 +14,10 @@ from media_preview_generator.markers.decide_model import (
 )
 from media_preview_generator.markers.decide_sources import (
     SHARED_PART_REASON,
+    _holds_the_opening,
+    _part_both_have,
+    decide_short_opening,
+    openings,
 )
 from media_preview_generator.markers.decision_rules import Rule
 from tests.markers.decision_helpers import DUR, ORDER, S, T, credits, ctx, intro, the_marker
@@ -562,3 +566,37 @@ class TestALoneSkipDbAnswerNeverDecides:
             d = decide(order, ctx(duration=1_721_472, types=(T.INTRO,)), {})[T.INTRO]
             assert (d.status, d.reason) == (DecisionStatus.DECIDED, "sources agree: skipdb, season_audio")
             assert the_marker(d) == Marker(T.INTRO, 66_300, 76_700, ("skipdb", "season_audio"))
+
+
+def test_only_intros_count_as_openings():
+    assert openings([Candidate(T.RECAP, 0, 15_000, S.INTRODB)], DUR) == []
+
+
+def test_a_listing_running_past_season_audio_never_confirms_an_opening_too_long_to_be_a_short_one():
+    cands = [intro(S.SEASON_AUDIO, 0, 25_000), intro(S.INTRODB, 0, 32_000)]
+    assert decide_short_opening(cands, ctx(order=SOURCE_ORDER)) is None
+
+
+@pytest.mark.parametrize(
+    ("start", "past_ms", "holds"),
+    [(0, 5_000, False), (0, 5_001, True), (5_000, -5_000, True), (0, 15_000, True), (0, 15_001, False)],
+)
+def test_how_far_past_a_short_opening_a_listing_holds_it(start, past_ms, holds):
+    listing = intro(S.INTRODB, start, 20_000 + past_ms)
+    assert _holds_the_opening(listing, 20_000, DUR) is holds
+
+
+class TestWhichSharedPart:
+    AUDIO = intro(S.SEASON_AUDIO, 100_000, 200_000)
+
+    def _shared(self, *others):
+        return _part_both_have(T.INTRO, [self.AUDIO, *others], ctx(order=SOURCE_ORDER))
+
+    def test_the_longest_is_used_not_the_latest(self):
+        d = self._shared(intro(S.INTRODB, 90_000, 150_000), intro(S.SKIPDB, 170_000, 230_000))
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == [(100_000, 150_000)]
+
+    def test_equally_long_parts_go_to_the_source_listed_first(self):
+        d = self._shared(intro(S.SKIPDB, 50_000, 190_000), intro(S.INTRODB, 110_000, 250_000))
+        first = min((S.SKIPDB, S.INTRODB), key=list(S).index)
+        assert set(the_marker(d).decided_by) == {"season_audio", first.value}

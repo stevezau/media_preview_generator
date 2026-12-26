@@ -765,3 +765,12 @@ class TestBudgetRecheck:
 
 def test_the_job_log_names_the_file_it_replaced():
     assert job_log.type_phrase(_carried(T.INTRO, *INTRO)) == "intro 0:00–1:32 (from the file it replaced)"
+
+
+@pytest.mark.parametrize(("overlap_ms", "carried"), [(10_000, True), (10_001, False)])
+def test_carried_credits_may_run_ten_seconds_into_a_preview_and_no_more(overlap_ms, carried):
+    preview = _decided(T.PREVIEW, 1_380_000, 1_417_000)
+    decisions = _decisions(credits=_none(T.CREDITS), preview=preview)
+    held = _previous(T.CREDITS, (1_330_000, 1_380_000 + overlap_ms))
+    out = co.carry_over(decisions, DUR, lambda wanted: {T.CREDITS: held})
+    assert (out[T.CREDITS].status is DecisionStatus.DECIDED) is carried

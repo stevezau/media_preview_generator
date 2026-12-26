@@ -8,14 +8,18 @@ from media_preview_generator.marker_types import Candidate, Marker
 from media_preview_generator.markers import decide as decide_module
 from media_preview_generator.markers import decide_model
 from media_preview_generator.markers.decide import (
+    answer_outcomes,
     decide,
 )
 from media_preview_generator.markers.decide_model import (
+    DecisionContext,
     DecisionStatus,
     TypeDecision,
+    sanity_problem,
 )
 from media_preview_generator.markers.decision_rules import Rule
 from tests.markers.decision_helpers import DUR, S, T, credits, ctx, intro, the_marker
+from tests.markers.pipeline_helpers import SOURCE_ORDER
 
 
 class TestLockAndDisabled:
@@ -316,3 +320,100 @@ class TestKeepPublishedThroughARuleChange:
             read_by=(S.SEASON_AUDIO,),
         )
         assert out.status is DecisionStatus.DECIDED
+
+
+def test_a_marker_every_never_alone_source_decided_together_still_needs_the_files_check():
+    sources = (S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED, S.INTRODB, S.THEINTRODB, S.SKIPDB)
+    sources += (S.SEASON_AUDIO_PREVIOUS,)
+    published = Marker(T.INTRO, 60_000, 90_000, tuple(s.value for s in sources))
+    undecided = TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "why")
+    out = decide_module.keep_published(
+        undecided,
+        published,
+        candidates=[intro(S.SKIPDB, 60_000, 90_000)],
+        changed=(),
+        duration_ms=DUR,
+        read_by=(S.SEASON_AUDIO,),
+    )
+    assert out is undecided
+
+
+@pytest.mark.parametrize(
+    "lock",
+    [[Marker(T.INTRO, 1_000, 30_000, ("user",))], (), (Marker(T.INTRO, 1_000, 30_000, ("user",)), "junk")],
+    ids=["a-list", "empty", "holds-a-non-marker"],
+)
+def test_a_lock_that_isnt_a_non_empty_tuple_of_markers_is_ignored(lock):
+    assert decide([], ctx(), {T.INTRO: lock})[T.INTRO].status is DecisionStatus.NO_EVIDENCE
+
+
+class TestAnswerOutcomes:
+    """``answer_outcomes``: what the file page says each stored answer did."""
+
+    FILM = 24000 / 1001
+
+    @staticmethod
+    def _outcomes(cands, context, mtype):
+        return answer_outcomes(cands, context, decide(cands, context, {}))[mtype]
+
+    def _early(self, online, order=SOURCE_ORDER):
+        context = DecisionContext(DUR, False, frozenset({T.CREDITS}), order, credits_scan_window_ms=600_000)
+        text = credits(S.CREDITS_TEXT, 900_000)
+        # The decision sees the sources turned on; the file page is told about every stored answer.
+        decisions = decide([c for c in (text, online) if c.source.value in order], context, {})
+        return context, text, answer_outcomes([text, online], context, decisions)[T.CREDITS][0]
+
+    def test_early_credits_two_sources_confirm_show_as_used(self):
+        assert self._early(credits(S.SKIPDB, 901_000))[2]["kind"] == "used"
+
+    def test_confirmed_early_credits_were_read_even_where_nothing_was_decided(self):
+        context = DecisionContext(DUR, False, frozenset({T.CREDITS}), SOURCE_ORDER, credits_scan_window_ms=600_000)
+        cands = [credits(S.CREDITS_TEXT, 900_000), credits(S.SKIPDB, 901_000)]
+        stored = {T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "stored reason")}
+        records = answer_outcomes(cands, context, stored)[T.CREDITS]
+        # Weighed and undecided, not failing the position rule.
+        assert [r["why"] for r in records] == ["stored reason"] * 2
+
+    @pytest.mark.parametrize("why_left_out", ["stale", "turned-off"])
+    def test_an_answer_left_out_of_the_decision_confirms_nothing_on_the_file_page(self, why_left_out):
+        online = replace(credits(S.SKIPDB, 901_000), stale=why_left_out == "stale")
+        order = tuple(s for s in SOURCE_ORDER if why_left_out == "stale" or s != "skipdb")
+        context, text, record = self._early(online, order)
+        assert (record["kind"], record["why"]) == ("set_aside", sanity_problem(text, context))
+
+    def test_an_answer_read_at_the_other_speed_is_judged_at_the_times_it_was_read_at(self):
+        context = DecisionContext(2_700_000, False, frozenset({T.INTRO}), SOURCE_ORDER, frame_rate=25.0)
+        cands = [intro(S.THEINTRODB, 362_000, 455_000), intro(S.SERVER_MARKERS, 341_000, 432_000)]
+        record = self._outcomes(cands, context, T.INTRO)[0]
+        assert record["kind"] == "used"
+        assert "start" in record["edges"]
+        assert record["gap_ms"] <= 5_000
+
+    @pytest.mark.parametrize(
+        ("unreadable", "read_at_the_other_speed"),
+        [(S.SKIPDB, True), (S.SKIPDB, False), (S.THEINTRODB, False)],
+        ids=["another-source-beside-a-moved-answer", "another-source", "its-own-source"],
+    )
+    def test_an_answer_that_fails_the_checks_borrows_no_other_answers_times(self, unreadable, read_at_the_other_speed):
+        frame_rate = self.FILM if read_at_the_other_speed else None
+        context = DecisionContext(2_700_000, False, frozenset({T.INTRO}), SOURCE_ORDER, frame_rate=frame_rate)
+        # Within 5 s as they are; at the other speed the ends may be further apart.
+        server_end = 136_000 if read_at_the_other_speed else 133_000
+        cands = [intro(S.THEINTRODB, 20_000, 130_000), intro(S.SERVER_MARKERS, 19_000, server_end)]
+        cands.append(intro(unreadable, 50_000, 51_000))
+        assert self._outcomes(cands, context, T.INTRO)[-1]["kind"] == "set_aside"
+
+    def test_an_answer_that_fails_the_checks_doesnt_show_the_same_sources_moved_times(self):
+        context = DecisionContext(2_700_000, False, frozenset({T.INTRO}), SOURCE_ORDER, frame_rate=25.0)
+        moved, too_short = intro(S.THEINTRODB, 362_000, 455_000), intro(S.THEINTRODB, 50_000, 51_000)
+        cands = [moved, intro(S.SERVER_MARKERS, 341_000, 432_000), too_short]
+        first, _server, last = self._outcomes(cands, context, T.INTRO)
+        assert first["kind"] == "used"
+        assert (last["kind"], last.get("why")) == ("set_aside", sanity_problem(too_short, context))
+
+    def test_an_answer_timed_on_another_release_says_why_it_was_set_aside(self):
+        context = ctx(order=SOURCE_ORDER)
+        cands = [intro(S.INTRODB, 60_000, 120_000), intro(S.SEASON_AUDIO, 100_000, 160_000)]
+        record = self._outcomes(cands, context, T.INTRO)[0]
+        assert record["kind"] == "set_aside"
+        assert record["why"]
