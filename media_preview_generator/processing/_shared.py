@@ -133,7 +133,8 @@ class MediaServerProcessor:
                 library.name,
             )
             if progress_callback is not None:
-                progress_callback(position, len(targets), f"Querying {library.name} ({position}/{len(targets)})…")
+                # No count: the job's counts are files, and none is known until every library is listed.
+                progress_callback(0, 0, f"Querying {library.name} ({position}/{len(targets)})…")
             self._warn_if_unscannable(server_config, library.name, library.kind)
 
             media_items = client.list_items(library.id, sort_by=sort_by, cancel_check=cancel_check)

@@ -147,9 +147,9 @@ Other machines that run work, added on the **Nodes** page and stored in `setting
 | `node_uid` | The id the machine reported last. Set by the app, not posted. A Plex database node with another id refuses requests and writes nothing. |
 | `name` | 1-80 characters, no line breaks, tabs or hidden characters. Unique: names that look the same (`Café`, `CAFÉ`) count as one. |
 | `url` | `http` or `https` address, for example `http://nuc.lan:9494`. A trailing `/` is dropped and the scheme and host are lower-cased. `400` for a query string, fragment, user name, password or an unusable host name. Empty for a node that calls the app. |
-| `connects` | `node` for a worker node that calls the app. Set by the app, and only for such a node. A `NODE_ROW` says `address` for the others. |
+| `connects` | `node` for a worker node that calls the app, `address` for any other node. Set by the app, not posted. |
 | `key` | The node's `NODE_KEY`, or the key it made on first start. The app makes it for a node that calls the app. Up to 200 printable ASCII characters, no spaces. Never returned or logged. Posting `****`, or leaving it out, keeps the stored key. |
-| `enabled` | Boolean. A node that is off is never checked and gets no work. |
+| `enabled` | Boolean. A paused node (`false`) is never checked and gets no work. |
 | `path_mappings` | Up to 50 rows of `{"app_prefix", "node_prefix"}`: a folder as this app sees it (starts with `/`) and the same folder as the node sees it. |
 | `added_at` | When the node was added. |
 
@@ -1126,9 +1126,9 @@ node. `running` lists the files its workers hold, each `{"title", "kind", "perce
 
 An unknown `id` is `404`.
 
-A worker node that calls the app uses these. `/api/node-link/pair` takes the code from **Add node** and no sign-in, and
-answers a key. The others take that key, as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`. The access token doesn't open
-them.
+A worker node that calls the app uses these. `/api/node-link/pair` takes the code from **Add node** with no sign-in, and
+returns the node's key. The others take that key, as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`.
+The access token doesn't open them.
 
 | Method | Endpoint | What the node does |
 |---|---|---|
@@ -1695,7 +1695,7 @@ These need the access token unless marked "No token needed".
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/library-health` | `servers` (cached results), `servers_configured`, `running`, `last_error`, `next_nightly_at`, `nightly_enabled`, `path_job_limit`. |
+| GET | `/api/library-health` | `servers` (cached results; `intro` and `credits` cells add `older` and `redo_running`), `servers_configured`, `running`, `last_error`, `next_nightly_at`, `nightly_enabled`, `path_job_limit`. |
 | POST | `/api/library-health/check` | Check every server. `202` `{"started", "progress"}`; `started` is `false` if one is running. |
 | POST | `/api/library-health/cancel` | Stop the check. `{"cancelled": bool}`. |
 | GET | `/api/library-health/files` | A library's to-do files. `server_id`, `library_id` and `feature` (`previews`, `chapters`, `loudness`, `voice`, `intro`, `credits`) are required; optional `q` (200 characters), `offset`, `limit` (default 100, max 500), `not_showing` (`1`, `0`). Returns `total`, `files` (`path`, `title`). `400` for a bad value. |
@@ -1710,7 +1710,7 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/api/results-versions` | `features`: `key`, `label`, `count`, `since`, `line`, `offer`, `show`, `enabled`. |
-| POST | `/api/results-versions/{feature}/redo` | Redo only the older results. `202` `{"job_ids"}`. `400` when the feature is off everywhere, `404` for an unknown one. |
+| POST | `/api/results-versions/{feature}/redo` | Redo only the older results. For `intro_credits`, an optional `{"server_id", "library_id"}` redoes one library. `202` `{"job_ids"}`. `400` when the feature is off everywhere or the library can't be redone, `404` for an unknown feature. |
 | POST | `/api/results-versions/{feature}/keep` | Keep them. `{"ok": true}`, `404` for an unknown feature. |
 
 ### Pause schedule
@@ -1772,7 +1772,7 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 | GET | `/api/system/version` | `current_version`, `latest_version` (may be `null`), `update_available`, `install_type`, `label`, `state` (`update`, `current`, `unreleased`, `unknown`). |
 | GET | `/api/system/browse` | Sub-folders of `?path=` (default `/`). `?include_files=1` adds videos, `?show_hidden=1` dot entries. System folders are refused (`403`). |
 | GET | `/api/system/notifications` | `notifications`. |
-| POST | `/api/system/notifications/{id}/dismiss` | Until the next restart. `400` for an unknown id. |
+| POST | `/api/system/notifications/{id}/dismiss` | Until the next restart. `media_mount_unhealthy` also comes back when a folder has a new problem. `400` for an unknown id. |
 | POST | `/api/system/notifications/{id}/dismiss-permanent` | For good. `400` for an unknown id or a card that only dismisses until restart: `media_mount_unhealthy`, `library_health_check_failed`, `results_versions`, `gpu_keeps_failing_<device>`, `credits_on_cpu_<device>`, `node:<id>:<kind>`. |
 | POST | `/api/system/notifications/reset-dismissed` | Bring dismissed ones back. |
 | GET | `/api/system/whats-new` | `{has_new, entries}`: release notes since you last looked. |

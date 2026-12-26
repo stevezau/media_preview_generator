@@ -315,6 +315,9 @@ job covers the whole library.
 - A preview counts when its file exists (Jellyfin: when Jellyfin says it has one). On Emby and Jellyfin, this page doesn't
   check that it was made from the current video. A preview job does, for previews this app made.
 - A file a job found broken counts as **can't be read** until the file changes.
+- **N from an older version** under Intro or Credits counts results an earlier version of this app made. **Redo** reads
+  both intros and credits again for those files in that library. The number changes at the next check, not when the redo
+  ends. The nightly check never redoes them. Files where the server keeps its own marker aren't in this number.
 - Checking only reads. **Check again** runs it, as does the [nightly check](#built-in-jobs).
 
 Without access to Plex's database (directly or through a
@@ -436,8 +439,8 @@ quick setup.
   the node work. Give the app a fixed address, or use `https`.
 - If the app's `https` certificate is self-signed or from your own certificate authority, mount a file that has it into
   the node's container and set `REQUESTS_CA_BUNDLE` to the file's path there. On a Mac, use the app's `http` address.
-- For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml)
-  and copy the app's address and the code from the command into it.
+- For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml).
+  Set `APP_URL` to the app's address and `NODE_CODE` to the code in the command.
 - About 20 worker nodes can call one app at once. With more, its pages get slow.
 
 ### Media folders and node states
@@ -451,8 +454,8 @@ On the node's **Media** tab, each row pairs a folder this app uses with the fold
 Only a **Ready** node gets work. The other states on its card are **Connecting…**, **Offline**, **Key refused**, **Update
 needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost** (only that GPU's workers stop),
 **Added twice** (one machine at two addresses) and **Paused**. Its **Setup Health** tab says what is wrong. Three
-files it can't see within 10 minutes stop new work to it, with **Access problem** until **Test access** passes (the app
-also re-checks every 5 minutes). If a node goes away mid-file, another worker takes the file.
+files it can't see within 10 minutes stop new work to it: the card shows **Access problem** until **Test access** passes
+(the app also re-checks every 5 minutes). If a node goes away mid-file, another worker takes the file.
 
 ### Pausing a node
 
@@ -461,7 +464,8 @@ Click **Pause** on the node's card. It finishes the files it has, then takes no 
 The card lists the files the node is working on, with how far each one is.
 
 A paused Plex database node gets no work either: this app doesn't read or write Plex's database through it until you
-resume it. Jobs that need the database wait and try their files again later.
+resume it. Jobs that need the database try their files again a few times. Files still left after that wait for the next
+job that covers them.
 
 ### Moving a node to connect to the app
 
@@ -869,8 +873,8 @@ A database that had no entry for a file is asked again after 14 to 28 days, by t
 regular re-checks, create a schedule with **Intro & Credits** ticked under **Automation → Schedules**.
 
 After an update that improves detection, choose **Redo them** on the card in the bell, or **Redo** under **Settings → Intro &
-Credits** ([After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)). Locked markers stay
-unchanged.
+Credits**. **Redo** on [Library Health](#library-health) does one library. No redo changes a locked marker. See
+[After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone).
 
 When a file is replaced by one of the same length and no source finds a marker in the new one, the old marker stays.
 
@@ -1168,6 +1172,7 @@ Set it in **Settings → Processing options → Thumbnails → HDR tone mapping*
 | Files fail with "isn't Jellyfin's config folder, or it isn't mounted" | Off-media trickplay is on and Jellyfin's config folder isn't mounted at the path on the server's **Connection** tab. | Mount Jellyfin's config folder read-write and check the path. |
 | `Connection failed` on a server card | Wrong URL, unreachable host, or wrong token. | Use the server's IP address (not `localhost` in Docker), check the server is running, and test the URL and token with curl. |
 | Job waits for workers | No compatible enabled group, outside group hours, unavailable GPU, or busy workers. | Read the waiting reason. In **Settings → Workers**, check job permissions, hours and hardware. Loudness and voice activity need a CPU device. |
+| Notification **Can't read a media folder** | A share or disk is offline, wasn't mounted when the container started, or has hung for 30 seconds or more. Or a volume mount or [path mapping](reference.md#path-mappings) is wrong. | The card names each folder and what to check. It goes away once the folder can be read. |
 | Notification **Worker groups switched off** | A worker group in `settings.json` has a value this app can't use. | The card names the group and the problem. Add the group again under **Settings → Workers**. |
 | Job shows **Waiting to start** | Three other jobs are listing their files. | It starts when one finishes listing. High-priority jobs go first. Also check for Pause or a job pause. |
 | Job shows **Waiting for a free worker** | Every worker for this job type is busy, or the job is paused. | Wait, add workers or turn on a worker group for this job type under **Settings → Workers**, or **Resume** the job. |

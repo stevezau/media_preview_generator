@@ -12,6 +12,7 @@ from loguru import logger
 
 from .errors import (
     PLEX_BUSY_PREFIX,
+    AgentUnreachableError,
     Capability,
     CapabilityReport,
     DatabaseBusyError,
@@ -95,8 +96,6 @@ class RemoteNodeDb:
         That is what a Plex this app can't reach in-process is (UNREACHABLE): the file waits and is tried again,
         instead of failing as a refusal does.
         """
-        from .remote import AgentUnreachableError
-
         try:
             return self._node(operation, body, deadline=deadline)
         except AgentUnreachableError as exc:
@@ -135,7 +134,7 @@ class RemoteNodeDb:
         return result
 
     def _report(self, operation: str, body: dict, *, deadline: float, identity: bool) -> CapabilityReport:
-        from .remote import NodeRefusedError, report_from_json
+        from .remote import report_from_json, unsent_details
 
         try:
             if identity:
@@ -147,9 +146,9 @@ class RemoteNodeDb:
             if another:
                 report = CapabilityReport(Capability.MISCONFIGURED, another, report.details)
         except PublishError as exc:
-            sent_nothing = isinstance(exc, NodeRefusedError) or isinstance(exc.__cause__, NodeRefusedError)  # ``_send``
-            refused = {"node_refused": True} if sent_nothing else {}
-            report = CapabilityReport(exc.state or Capability.AGENT_UNAVAILABLE, str(exc), refused)
+            # ``_send`` raises the node's own error as another one.
+            details = unsent_details(exc) or unsent_details(exc.__cause__)
+            report = CapabilityReport(exc.state or Capability.AGENT_UNAVAILABLE, str(exc), details)
         except ValueError as exc:
             logger.debug("Plex database node: unreadable {} report: {}", self.WHAT, exc)
             report = CapabilityReport(Capability.AGENT_UNAVAILABLE, self.UNREADABLE)

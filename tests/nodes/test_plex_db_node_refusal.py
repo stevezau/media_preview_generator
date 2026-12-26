@@ -51,6 +51,15 @@ from tests.nodes.registry_harness import Harness, _info, check_now
 held = plex_db_refusal_harness.held
 node = plex_db_refusal_harness.node
 
+# A paused node, or one still to be checked, reads as one that doesn't answer: the job waits for it.
+WAITS = (AGENT_DISABLED, AGENT_UNREACHABLE)
+
+
+def _assert_says_nothing_was_sent(report: errors.CapabilityReport, refused: str) -> None:
+    """Every feature's report has the same keys, whichever of them its reader looks at."""
+    said = {key: report.details.get(key, False) for key in ("node_refused", "node_waits")}
+    assert said == {"node_refused": True, "node_waits": refused in WAITS}
+
 
 @pytest.mark.parametrize(("enabled", "refused"), CELLS)
 def test_markers(node, enabled, refused):
@@ -65,6 +74,7 @@ def test_markers(node, enabled, refused):
     assert report.state is Capability.AGENT_UNAVAILABLE
     assert report.message.startswith(MESSAGES[refused])
     assert report.details["agent"]["state"] == refused
+    _assert_says_nothing_was_sent(report, refused)
     session.post.assert_not_called()
     session.get.assert_not_called()
 
@@ -98,11 +108,9 @@ def test_loudness(node, tmp_path, monkeypatch, enabled, refused):
         assert db._remote._client.refusal() is None
         return
     report = loudness_capability(server, cfg)
-    # A paused node, or one still to be checked, reads as one that doesn't answer: the loudness job waits for it
-    # (job.py WAITING).
-    waits = refused in (AGENT_DISABLED, AGENT_UNREACHABLE)
-    assert report.state is (Capability.UNREACHABLE if waits else Capability.AGENT_UNAVAILABLE)
+    assert report.state is (Capability.UNREACHABLE if refused in WAITS else Capability.AGENT_UNAVAILABLE)
     assert report.message.startswith(MESSAGES[refused])
+    _assert_says_nothing_was_sent(report, refused)
     sent.assert_not_called()
 
 

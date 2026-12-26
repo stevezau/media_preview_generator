@@ -1620,6 +1620,9 @@ job covers the whole library.
 - A preview counts when its file exists (Jellyfin: when Jellyfin says it has one). On Emby and Jellyfin, this page doesn't
   check that it was made from the current video. A preview job does, for previews this app made.
 - A file a job found broken counts as **can't be read** until the file changes.
+- **N from an older version** under Intro or Credits counts results an earlier version of this app made. **Redo** reads
+  both intros and credits again for those files in that library. The number changes at the next check, not when the redo
+  ends. The nightly check never redoes them. Files where the server keeps its own marker aren't in this number.
 - Checking only reads. **Check again** runs it, as does the [nightly check](https://mediapreviewgenerator.dev/guides/#built-in-jobs).
 
 Without access to Plex's database (directly or through a
@@ -1741,8 +1744,8 @@ quick setup.
   the node work. Give the app a fixed address, or use `https`.
 - If the app's `https` certificate is self-signed or from your own certificate authority, mount a file that has it into
   the node's container and set `REQUESTS_CA_BUNDLE` to the file's path there. On a Mac, use the app's `http` address.
-- For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml)
-  and copy the app's address and the code from the command into it.
+- For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml).
+  Set `APP_URL` to the app's address and `NODE_CODE` to the code in the command.
 - About 20 worker nodes can call one app at once. With more, its pages get slow.
 
 ### Media folders and node states
@@ -1756,8 +1759,8 @@ On the node's **Media** tab, each row pairs a folder this app uses with the fold
 Only a **Ready** node gets work. The other states on its card are **Connecting…**, **Offline**, **Key refused**, **Update
 needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost** (only that GPU's workers stop),
 **Added twice** (one machine at two addresses) and **Paused**. Its **Setup Health** tab says what is wrong. Three
-files it can't see within 10 minutes stop new work to it, with **Access problem** until **Test access** passes (the app
-also re-checks every 5 minutes). If a node goes away mid-file, another worker takes the file.
+files it can't see within 10 minutes stop new work to it: the card shows **Access problem** until **Test access** passes
+(the app also re-checks every 5 minutes). If a node goes away mid-file, another worker takes the file.
 
 ### Pausing a node
 
@@ -1766,7 +1769,8 @@ Click **Pause** on the node's card. It finishes the files it has, then takes no 
 The card lists the files the node is working on, with how far each one is.
 
 A paused Plex database node gets no work either: this app doesn't read or write Plex's database through it until you
-resume it. Jobs that need the database wait and try their files again later.
+resume it. Jobs that need the database try their files again a few times. Files still left after that wait for the next
+job that covers them.
 
 ### Moving a node to connect to the app
 
@@ -2174,8 +2178,8 @@ A database that had no entry for a file is asked again after 14 to 28 days, by t
 regular re-checks, create a schedule with **Intro & Credits** ticked under **Automation → Schedules**.
 
 After an update that improves detection, choose **Redo them** on the card in the bell, or **Redo** under **Settings → Intro &
-Credits** ([After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/faq/#after-an-upgrade-will-files-be-redone)). Locked markers stay
-unchanged.
+Credits**. **Redo** on [Library Health](https://mediapreviewgenerator.dev/guides/#library-health) does one library. No redo changes a locked marker. See
+[After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/faq/#after-an-upgrade-will-files-be-redone).
 
 When a file is replaced by one of the same length and no source finds a marker in the new one, the old marker stays.
 
@@ -2473,6 +2477,7 @@ Set it in **Settings → Processing options → Thumbnails → HDR tone mapping*
 | Files fail with "isn't Jellyfin's config folder, or it isn't mounted" | Off-media trickplay is on and Jellyfin's config folder isn't mounted at the path on the server's **Connection** tab. | Mount Jellyfin's config folder read-write and check the path. |
 | `Connection failed` on a server card | Wrong URL, unreachable host, or wrong token. | Use the server's IP address (not `localhost` in Docker), check the server is running, and test the URL and token with curl. |
 | Job waits for workers | No compatible enabled group, outside group hours, unavailable GPU, or busy workers. | Read the waiting reason. In **Settings → Workers**, check job permissions, hours and hardware. Loudness and voice activity need a CPU device. |
+| Notification **Can't read a media folder** | A share or disk is offline, wasn't mounted when the container started, or has hung for 30 seconds or more. Or a volume mount or [path mapping](https://mediapreviewgenerator.dev/reference/#path-mappings) is wrong. | The card names each folder and what to check. It goes away once the folder can be read. |
 | Notification **Worker groups switched off** | A worker group in `settings.json` has a value this app can't use. | The card names the group and the problem. Add the group again under **Settings → Workers**. |
 | Job shows **Waiting to start** | Three other jobs are listing their files. | It starts when one finishes listing. High-priority jobs go first. Also check for Pause or a job pause. |
 | Job shows **Waiting for a free worker** | Every worker for this job type is busy, or the job is paused. | Wait, add workers or turn on a worker group for this job type under **Settings → Workers**, or **Resume** the job. |
@@ -2804,7 +2809,7 @@ Plex's library-setting and detection rows have buttons (**Turn on**, **Set serve
 | **Skip buttons need Plex Pass** (critical) / **Plex Pass is active** | Without Plex Pass, Plex shows no markers and this app writes none. Get Plex Pass on the server. Viewers need Plex Pass or to be in your Plex Home. |
 | **Plex hasn't made its marker list yet** (critical) / **Plex's marker list is ready** | Turn on Plex's own intro detection for one library, play a file, then check again. After that you can set Plex's server-wide detection back to Never. Leave the library's own setting on. |
 | **Plex's library database isn't on this machine** (critical) / **…is on this machine** | Run this app on the Plex machine, or run the [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) next to Plex. With a node picked, the row reads **The Plex database node isn't on the machine with Plex's database**, with the badge **Fix on the node**. Give the node Plex's config folder from one of that machine's own disks. |
-| **The Plex database node** (critical, shown only when a node is picked) | **…is connected** is the good state. Otherwise it reads **isn't answering** (markers wait, nothing is lost), **refused this app's key** (set the same key on the node and on the Nodes page), **and this app are different versions** (the message says which to update) or **is beside a different Plex** (check the address, or markers would go into the wrong database). While it is red no marker reaches this server, and the badge reads **Fix on the node**. A node that is paused on the Nodes page, or no longer exists, reads **Fix in this app**. |
+| **The Plex database node** (critical, shown only when a node is picked) | **…is connected** is the good state. Otherwise it reads **isn't answering** (markers wait, nothing is lost), **refused this app's key** (set the same key on the node and on the Nodes page), **and this app are different versions** (the message says which to update) or **is beside a different Plex** (check the address, or markers would go into the wrong database). While it is red no marker reaches this server, and the badge reads **Fix on the node**. A node that is paused, or isn't on the Nodes page, reads **Fix in this app**. |
 | **TV Shows: skip buttons are hidden** (critical, one row per library, named after it) / **Plex shows skip buttons in your Intro & Credits libraries** | Each library has its own *Intro markers* and *Credits markers* setting in Plex (**Edit library → Advanced**; only TV libraries have the intro one). While one is off, Plex hides every marker of that type in the library. **Turn on** switches it back on after you confirm, and **Fix must-fix items** turns on all of them. |
 | **Plex's own detection can replace your markers** (recommended) | When Plex analyses a file again it replaces the markers on it with its own, this app's included. The next Intro & Credits job puts this app's markers back, but the file shows Plex's times until then. **Set server-wide to Never** sets Plex's *Generate intro video markers* and *Generate credits video markers* to Never for the types Plex detects in your Intro & Credits libraries, after you confirm. It changes every library on the server, so **Fix all** leaves it out. |
 
@@ -3155,9 +3160,9 @@ Other machines that run work, added on the **Nodes** page and stored in `setting
 | `node_uid` | The id the machine reported last. Set by the app, not posted. A Plex database node with another id refuses requests and writes nothing. |
 | `name` | 1-80 characters, no line breaks, tabs or hidden characters. Unique: names that look the same (`Café`, `CAFÉ`) count as one. |
 | `url` | `http` or `https` address, for example `http://nuc.lan:9494`. A trailing `/` is dropped and the scheme and host are lower-cased. `400` for a query string, fragment, user name, password or an unusable host name. Empty for a node that calls the app. |
-| `connects` | `node` for a worker node that calls the app. Set by the app, and only for such a node. A `NODE_ROW` says `address` for the others. |
+| `connects` | `node` for a worker node that calls the app, `address` for any other node. Set by the app, not posted. |
 | `key` | The node's `NODE_KEY`, or the key it made on first start. The app makes it for a node that calls the app. Up to 200 printable ASCII characters, no spaces. Never returned or logged. Posting `****`, or leaving it out, keeps the stored key. |
-| `enabled` | Boolean. A node that is off is never checked and gets no work. |
+| `enabled` | Boolean. A paused node (`false`) is never checked and gets no work. |
 | `path_mappings` | Up to 50 rows of `{"app_prefix", "node_prefix"}`: a folder as this app sees it (starts with `/`) and the same folder as the node sees it. |
 | `added_at` | When the node was added. |
 
@@ -4132,9 +4137,9 @@ node. `running` lists the files its workers hold, each `{"title", "kind", "perce
 
 An unknown `id` is `404`.
 
-A worker node that calls the app uses these. `/api/node-link/pair` takes the code from **Add node** and no sign-in, and
-answers a key. The others take that key, as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`. The access token doesn't open
-them.
+A worker node that calls the app uses these. `/api/node-link/pair` takes the code from **Add node** with no sign-in, and
+returns the node's key. The others take that key, as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`.
+The access token doesn't open them.
 
 | Method | Endpoint | What the node does |
 |---|---|---|
@@ -4701,7 +4706,7 @@ These need the access token unless marked "No token needed".
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/library-health` | `servers` (cached results), `servers_configured`, `running`, `last_error`, `next_nightly_at`, `nightly_enabled`, `path_job_limit`. |
+| GET | `/api/library-health` | `servers` (cached results; `intro` and `credits` cells add `older` and `redo_running`), `servers_configured`, `running`, `last_error`, `next_nightly_at`, `nightly_enabled`, `path_job_limit`. |
 | POST | `/api/library-health/check` | Check every server. `202` `{"started", "progress"}`; `started` is `false` if one is running. |
 | POST | `/api/library-health/cancel` | Stop the check. `{"cancelled": bool}`. |
 | GET | `/api/library-health/files` | A library's to-do files. `server_id`, `library_id` and `feature` (`previews`, `chapters`, `loudness`, `voice`, `intro`, `credits`) are required; optional `q` (200 characters), `offset`, `limit` (default 100, max 500), `not_showing` (`1`, `0`). Returns `total`, `files` (`path`, `title`). `400` for a bad value. |
@@ -4716,7 +4721,7 @@ See [After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/api/results-versions` | `features`: `key`, `label`, `count`, `since`, `line`, `offer`, `show`, `enabled`. |
-| POST | `/api/results-versions/{feature}/redo` | Redo only the older results. `202` `{"job_ids"}`. `400` when the feature is off everywhere, `404` for an unknown one. |
+| POST | `/api/results-versions/{feature}/redo` | Redo only the older results. For `intro_credits`, an optional `{"server_id", "library_id"}` redoes one library. `202` `{"job_ids"}`. `400` when the feature is off everywhere or the library can't be redone, `404` for an unknown feature. |
 | POST | `/api/results-versions/{feature}/keep` | Keep them. `{"ok": true}`, `404` for an unknown feature. |
 
 ### Pause schedule
@@ -4778,7 +4783,7 @@ See [After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/
 | GET | `/api/system/version` | `current_version`, `latest_version` (may be `null`), `update_available`, `install_type`, `label`, `state` (`update`, `current`, `unreleased`, `unknown`). |
 | GET | `/api/system/browse` | Sub-folders of `?path=` (default `/`). `?include_files=1` adds videos, `?show_hidden=1` dot entries. System folders are refused (`403`). |
 | GET | `/api/system/notifications` | `notifications`. |
-| POST | `/api/system/notifications/{id}/dismiss` | Until the next restart. `400` for an unknown id. |
+| POST | `/api/system/notifications/{id}/dismiss` | Until the next restart. `media_mount_unhealthy` also comes back when a folder has a new problem. `400` for an unknown id. |
 | POST | `/api/system/notifications/{id}/dismiss-permanent` | For good. `400` for an unknown id or a card that only dismisses until restart: `media_mount_unhealthy`, `library_health_check_failed`, `results_versions`, `gpu_keeps_failing_<device>`, `credits_on_cpu_<device>`, `node:<id>:<kind>`. |
 | POST | `/api/system/notifications/reset-dismissed` | Bring dismissed ones back. |
 | GET | `/api/system/whats-new` | `{has_new, entries}`: release notes since you last looked. |
@@ -5024,7 +5029,7 @@ When you start a job, choose **Regenerate all** instead of **Missing only**.
 
 No. An upgrade never redoes a finished file on its own. When an upgrade improves a feature's results, the bell shows **This update improves results** with **Redo them** and **Keep**. **Redo them** redoes only the older results. **Keep** leaves them, until a later upgrade improves results again.
 
-The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and under **Job execution** (loudness analysis and voice activity). A line appears while older results exist and the feature is on, until a redo finishes without errors.
+The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and under **Job execution** (loudness analysis and voice activity). A line appears while older results exist and the feature is on, until a redo of every library finishes without errors. A redo of one library from [Library Health](https://mediapreviewgenerator.dev/guides/#library-health) leaves the line in place.
 
 **Regenerate preview** and **Re-detect Intro & Credits** in the Inspector always use the newest version. Locked markers, Plex's own chapter images and Plex's own loudness analysis are never redone.
 

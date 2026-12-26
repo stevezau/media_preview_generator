@@ -163,6 +163,16 @@ class NodeHeldError(NodeRefusedError, AgentUnreachableError):
     (``NodeRefusal.waits``)."""
 
 
+def unsent_details(exc: BaseException | None) -> dict[str, bool]:
+    """What a check that ended in ``exc`` tells its reader about the Plex database node.
+
+    ``node_waits``: the work waits for the node, which didn't answer, is paused or is still to be checked.
+    ``node_refused``: this app sent nothing, so the answer may change before the job's next file. A paused node is both.
+    """
+    details = {"node_waits": isinstance(exc, AgentUnreachableError), "node_refused": isinstance(exc, NodeRefusedError)}
+    return {key: True for key, applies in details.items() if applies}
+
+
 class NodeFullError(DatabaseBusyError):
     """The Plex database node ran nothing: as many of its requests as it lets wait for Plex's database already do.
 
@@ -931,8 +941,7 @@ def node_refusal(settings: NodeSettings, live_node_id: Callable[[], str | None] 
     name = name or "This server's Plex database node"
     if not enabled:
         return NodeRefusal(
-            f"{name} is paused on the Nodes page, so this app doesn't read or write this Plex server's database "
-            "through it. Resume it there to continue.",
+            f"{name} is paused on the Nodes page. Resume it there to continue.",
             Capability.AGENT_UNAVAILABLE,
             AGENT_DISABLED,
             waits=True,
@@ -1463,17 +1472,13 @@ class RemotePlexDb(PlexDatabase):
     def _failed_check(self, exc: PublishError) -> CapabilityReport:
         """The report of a check the node couldn't run.
 
-        A node that stayed full is a busy database (``db_busy``), and one that didn't answer, is paused, or is held
-        until a check hears its id (``node_refusal``) is work that waits for it (``node_waits``). One this app refuses
-        (``NodeRefusedError``: its record is gone, or a new id held until its key is typed again) is ``node_refused``.
-        A job reuses none of them for its next files: a check, or the user on the Nodes page, may lift it seconds later.
+        A node that stayed full is a busy database (``db_busy``); :func:`unsent_details` tells the rest. A job reuses
+        none of them for its next files: a check, or the user on the Nodes page, may lift it seconds later.
         """
         report = report_of_failure(exc, Capability.AGENT_UNAVAILABLE)
-        if isinstance(exc, AgentUnreachableError):
-            report = CapabilityReport(report.state, report.message, {**report.details, "node_waits": True})
-        elif isinstance(exc, NodeRefusedError):
-            report = CapabilityReport(report.state, report.message, {**report.details, "node_refused": True})
-        return self._with_agent(report)
+        return self._with_agent(
+            CapabilityReport(report.state, report.message, {**report.details, **unsent_details(exc)})
+        )
 
     def file_checks(self, *, deadline: float) -> CapabilityReport:
         """Ask the node to check the database file on its own machine.

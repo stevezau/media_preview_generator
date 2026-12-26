@@ -147,9 +147,7 @@ class TestNodeList:
         _node_tab(authed_page, "overview")
         # One plain line that says how to undo it, not the chip's words twice.
         state = authed_page.locator("#nodeOverview .markers-kv > div").nth(1)
-        expect(state).to_have_text(
-            "PausedNo new files go to it and it isn't checked. To use it again, click Resume on its card."
-        )
+        expect(state).to_have_text("PausedNo new files go to it. To use it again, click Resume on its card.")
         pane = _node_tab(authed_page, "health")
         expect(pane.locator(".nd-note")).to_have_text("Paused: no new work is sent.")
         expect(pane.locator(".readiness-bucket")).to_have_count(0)
@@ -782,8 +780,9 @@ class TestPauseAndRunningFiles:
 
         if not running:
             authed_page.clock.run_for(3_500)
-            authed_page.wait_for_timeout(300)
-            assert len(api.bodies("GET", "/nodes")) == reads
+            authed_page.evaluate("fetch('/api/nodes').then((r) => r.status)")
+            # That one alone: a read the page had sent before it would have been counted by now.
+            assert len(api.bodies("GET", "/nodes")) == reads + 1
         with authed_page.expect_request(lambda r: r.method == "GET" and r.url.endswith("/api/nodes"), timeout=5000):
             authed_page.clock.run_for(wait_ms if running else wait_ms - 3_500)
 

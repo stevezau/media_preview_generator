@@ -1094,6 +1094,22 @@ class TestFailedItems:
         later = clock.now + timedelta(days=1, minutes=1)
         assert store.failed_items_due(["plex-1"], now=later, after=RECHECK_AFTER) == [("plex-1", "7")]
 
+    @pytest.mark.parametrize("status", ["not_written", "failed"])
+    def test_an_item_whose_new_markers_never_arrived_is_sent_again_and_not_read_back_as_done(
+        self, clocked_store, media, status
+    ):
+        store, clock = clocked_store
+        clock.now = NOW
+        _published(store, "plex-1", "7", media("a.mkv"))
+        shown = store.get_item_publish_state("plex-1", "7").markers
+
+        store.set_item_publish_state("plex-1", "7", None, status)
+
+        assert store.get_item_publish_state("plex-1", "7").markers == shown  # what the server still shows
+        assert store.published_items("plex-1") == []
+        tomorrow = NOW + timedelta(days=1, minutes=1)
+        assert store.failed_items_due(["plex-1"], now=tomorrow, after=RECHECK_AFTER) == [("plex-1", "7")]
+
     def test_a_retry_is_counted_once_per_listing(self, clocked_store, media):
         # Each of an item's files counts it once it ran, and a revived run counts again what it runs again.
         store, clock = clocked_store

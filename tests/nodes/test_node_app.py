@@ -432,8 +432,17 @@ class TestOwnMachine:
 
         assert response.status_code == 400 and link.asked == []
 
-    @pytest.mark.parametrize("path", ["/v1/status", "/v1/pause", "/v1/st%61tus", "/v1/./pause"])
-    def test_neither_is_answered_over_a_link(self, make_app, path):
+    @pytest.mark.parametrize(
+        ("path", "refused"),
+        [
+            ("/v1/status", (403,)),
+            ("/v1/pause", (403,)),
+            # Spelt another way it is the same route, or none.
+            ("/v1/st%61tus", (403, 404)),
+            ("/v1/./pause", (403, 404)),
+        ],
+    )
+    def test_neither_is_answered_over_a_link(self, make_app, path, refused):
         app = make_app()
         link = FakeLink()
         _linked(app, link)
@@ -445,7 +454,7 @@ class TestOwnMachine:
         else:
             response = client.get(path, headers=headers)
 
-        assert response.status_code in (403, 404, 405) and link.asked == []
+        assert response.status_code in refused and link.asked == []
         assert "running" not in (response.get_json(silent=True) or {})
 
 

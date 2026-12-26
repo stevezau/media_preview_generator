@@ -295,6 +295,9 @@ class TestPairing:
 
         fake.wait_for(lambda: len(fake.pairs) >= 3)  # the other wait is a minute
 
+    def test_another_version_is_tried_again_once_a_minute(self):
+        assert Timing().refused_retry_s == 60.0
+
 
 class TestWhatItSays:
     def test_connected_is_said_once(self, fake, start, lines):

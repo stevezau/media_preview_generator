@@ -89,6 +89,18 @@ class TestFullScan:
 
         assert _drain(get_processor_for(server_type).list_canonical_paths(_config(server_type))) == ([], None)
 
+    def test_listing_a_library_names_it_without_counting_libraries_as_the_jobs_files(self, server_type, client):
+        """A count of 1 of 1 libraries would show a job that hasn't started a file at 100%."""
+        client(server_type, {"films": ["film-1"], "shows": ["show-1"]})
+        progress = MagicMock()
+
+        _drain(get_processor_for(server_type).list_canonical_paths(_config(server_type), progress_callback=progress))
+
+        assert [call.args for call in progress.call_args_list] == [
+            (0, 0, "Querying Films (1/2)…"),
+            (0, 0, "Querying Shows (2/2)…"),
+        ]
+
     def test_a_failure_never_shows_the_servers_token(self, server_type, client):
         client(server_type, {"films": [RuntimeError("no route to http://plex/x?X-Plex-Token=s3cret")]})
 
