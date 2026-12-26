@@ -91,6 +91,22 @@
         return !OLD_FACTS.includes(node.state);
     }
 
+    // A linked node calls this app, which has no address for it.
+    function isLinked(node) {
+        return node.connects === 'node';
+    }
+
+    function connectionText(node) {
+        const called = ago(node.last_called);
+        if (factsAreCurrent(node)) return called ? `Connected · last called ${called}` : 'Connected';
+        return called ? `Last called ${called}` : 'Not called yet';
+    }
+
+    // Where the node is: its address, or when it last called.
+    function whereText(node) {
+        return isLinked(node) ? connectionText(node) : (node.url || '');
+    }
+
     function filesRunningText(node) {
         return isWorker(node) && TAKES_FILES.includes(node.state) ? busyText(node.busy) : '';
     }
@@ -187,7 +203,8 @@
     function versionLine(node) {
         const bits = [];
         if (node.version) bits.push(`v${node.version}`);
-        const seen = ago(node.last_seen);
+        // A linked node's card already says when it last called.
+        const seen = isLinked(node) ? '' : ago(node.last_seen);
         if (seen) bits.push(`seen ${seen}`);
         return bits.join(' · ');
     }
@@ -230,7 +247,7 @@
                 <div class="nd-ico" aria-hidden="true"><i class="bi ${nodeIcon(node)}"></i></div>
                 <div class="nd-id">
                     <h2 class="nd-name" title="${name}">${name}</h2>
-                    <div class="nd-url" title="${esc(node.url)}">${esc(node.url)}</div>
+                    <div class="nd-url" title="${esc(whereText(node))}">${esc(whereText(node))}</div>
                 </div>
                 <div class="nd-chips">${roleChips(node)}${hardware}${busy ? `<span class="nd-faint nd-busy">${esc(busy)}</span>` : ''}${used.length ? `<span class="nd-faint">used by ${esc(used.join(', '))}</span>` : ''}</div>
                 <div class="nd-status">${pill(tone, text)}${badge ? `<span class="pill ${badge.tone} nd-to-fix" title="Open Setup Health to see what to fix">${badge.count} to fix</span>` : ''}${reason}${atOnce}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
@@ -769,7 +786,12 @@
     // finished: step 2 was saved with Finish; closing it any other way still keeps its rows. opening / probing: bumped
     // when the dialog opens or closes / when the address or key changes, so a late answer knows it is out of date.
     // finishing: Finish's save is under way, so closing the dialog must not send the same rows a second time.
-    const add = { probe: null, node: null, editor: null, finished: false, finishing: false, opening: 0, probing: 0 };
+    // byAddress: the address and key fields are shown, not the command. paired: the app's answer once a node that ran
+    // the command has connected.
+    const add = {
+        probe: null, node: null, editor: null, pairing: null, byAddress: false, paired: null,
+        finished: false, finishing: false, opening: 0, probing: 0,
+    };
 
     const CONNECT_FAILED = "Couldn't connect to the node.";
 
@@ -858,15 +880,21 @@
     }
 
     function setAddStep(step) {
-        const worker = add.probe && infoRoles(add.probe).includes(ROLE_WORKER);
-        $('#addNodeStep1').classList.toggle('d-none', step !== 1);
+        const pairing = step === 1 && !add.byAddress;
+        // Only a worker node is added with a command.
+        const worker = !add.byAddress || (add.probe && infoRoles(add.probe).includes(ROLE_WORKER));
+        $('#addNodePair').classList.toggle('d-none', !pairing);
+        $('#addNodeByAddress').classList.toggle('d-none', !pairing);
+        $('#addNodeStep1').classList.toggle('d-none', step !== 1 || pairing);
         $('#addNodeStep2').classList.toggle('d-none', step !== 2);
-        $('#addNodeConnect').classList.toggle('d-none', step !== 1);
-        $('#addNodeNext').classList.toggle('d-none', step !== 1 || !add.probe);
+        $('#addNodeConnect').classList.toggle('d-none', step !== 1 || pairing);
+        $('#addNodeNext').classList.toggle('d-none', step !== 1 || (!pairing && !add.probe));
+        $('#addNodeNext').disabled = pairing && !add.paired;
         $('#addNodeFinish').classList.toggle('d-none', step !== 2);
         $('#addNodeNext').textContent = worker ? 'Next: where it sees your media →' : 'Add node';
         const label = $('#addNodeStepLabel');
-        label.textContent = add.probe && !worker ? '' : `Step ${step} of 2`;
+        label.textContent = worker || !add.probe ? `Step ${step} of 2` : '';
+        $('#addNodeCancel').classList.toggle('d-none', pairing);
         $('#addNodeCancel').textContent = step === 2 ? 'Finish later' : 'Cancel';
         $('#addNodeFootMsg').textContent = step === 2 ? 'The node is saved. You can set this later on its Media tab.' : '';
     }
@@ -881,7 +909,9 @@
     function openAdd() {
         add.opening++;
         endProbe();
-        ['#addNodeNext', '#addNodeFinish'].forEach((sel) => { $(sel).disabled = false; });
+        $('#addNodeFinish').disabled = false;
+        add.byAddress = false;
+        add.paired = null;
         add.probe = null;
         add.node = null;
         add.finished = add.finishing = false;
@@ -895,7 +925,64 @@
         $('#addNodeProbe').classList.add('d-none');
         $('#addNodeProbe').innerHTML = '';
         setAddStep(1);
+        add.pairing.start();
         openModal($('#addNodeModal'));
+    }
+
+    function connectByAddress() {
+        add.byAddress = true;
+        const name = add.pairing.typedName();
+        if (name) $('#addNodeName').value = name;
+        add.pairing.clear();
+        setAddStep(1);
+        $('#addNodeUrl').focus();
+    }
+
+    // The node as the app lists it now, put in the list; null when it couldn't be read.
+    async function fetchNode(id) {
+        const r = await api('GET', '/api/nodes');
+        const row = r.ok && r.data && (r.data.nodes || []).find((n) => String(n.id) === String(id));
+        if (row) replaceNode(row);
+        return row || null;
+    }
+
+    function nodeConnected(state) {
+        add.paired = state;
+        setAddStep(1);
+        loadNodes();
+    }
+
+    // The app saved the node when it connected: step 2 only maps its folders.
+    async function showPairedStep2() {
+        const btn = $('#addNodeNext');
+        btn.disabled = true;
+        const opening = add.opening;
+        const node = await fetchNode(add.paired.node_id);
+        let suggested = node && node.path_mappings;
+        let setup;
+        if (node && !(suggested && suggested.length)) {
+            const r = await api('GET', `/api/nodes/${encodeURIComponent(node.id)}/suggested-mappings`);
+            suggested = (r.ok && r.data && r.data.path_mappings) || [];
+            setup = r.ok && r.data && r.data.media_setup;
+        }
+        if (opening !== add.opening) return;
+        enable(btn);
+        if (!node) {
+            showFailure('open the node', "This app couldn't list it. Set its folders on its Media tab.");
+            return;
+        }
+        add.pairing.stop();
+        showStep2(node, suggested, setup);
+    }
+
+    function showStep2(node, suggested, setup) {
+        add.node = node;
+        add.editor.setName(node.name || node.id);
+        add.editor.set(suggested);
+        if (!suggested.length && setup && !Number(setup.libraries)) add.editor.note(noLibrariesHtml(setup));
+        setAddStep(2);
+        // Step 1's field or Next button had focus and is hidden now.
+        (firstField($('#addNodeStep2')) || $('#addNodeModal')).focus();
     }
 
     // Editing the address or key after connecting means the result shown is no longer about these values.
@@ -991,17 +1078,10 @@
             showToast('Node added', `${r.data.name || name} is set up.`, 'success');
             return;
         }
-        add.node = r.data;
-        const suggested = Array.isArray(add.node.path_mappings) && add.node.path_mappings.length
-            ? add.node.path_mappings
-            : (Array.isArray(add.probe.suggested_path_mappings) ? add.probe.suggested_path_mappings : []);
-        add.editor.setName(add.node.name || name);
-        add.editor.set(suggested);
-        const setup = add.probe.media_setup;
-        if (!suggested.length && setup && !Number(setup.libraries)) add.editor.note(noLibrariesHtml(setup));
-        setAddStep(2);
-        // Step 1's field or Next button had focus and is hidden now.
-        (firstField($('#addNodeStep2')) || $('#addNodeModal')).focus();
+        const suggested = Array.isArray(r.data.path_mappings) && r.data.path_mappings.length
+            ? r.data.path_mappings
+            : (Array.isArray(probe.suggested_path_mappings) ? probe.suggested_path_mappings : []);
+        showStep2(r.data, suggested, probe.media_setup);
     }
 
     async function finishAdd() {
@@ -1061,7 +1141,7 @@
     // Setup Health was last read. editedField: the field last typed in, where Keep editing puts the cursor back.
     // opening: bumped each time the dialog opens a node.
     const detail = {
-        editor: null, opening: 0, healthSeq: 0, healthStartedAt: 0, mapDirty: false, setDirty: false, discardOk: false, editTag: undefined,
+        editor: null, linking: null, opening: 0, healthSeq: 0, healthStartedAt: 0, mapDirty: false, setDirty: false, discardOk: false, editTag: undefined,
         rescanning: false, healthState: undefined, editedField: null,
     };
 
@@ -1131,7 +1211,7 @@
         const state = $('#nodeModalState');
         state.className = `pill${tone !== 'off' ? ` ${tone}` : ''}`;
         state.textContent = text;
-        $('#nodeModalUrl').textContent = node.url || '';
+        $('#nodeModalUrl').textContent = whereText(node);
         $('#nodeModalIcon').innerHTML = `<i class="bi ${nodeIcon(node)}"></i>`;
     }
 
@@ -1164,7 +1244,7 @@
                 : (same ? '<span class="text-muted">same as this app</span>' : `<span class="text-muted">this app is ${esc(page.appVersion)}</span>`);
             rows.push(kv('Version', `<span class="nd-mono">${esc(node.version)}</span>${compared}`));
         }
-        const seen = ago(node.last_seen);
+        const seen = isLinked(node) ? '' : ago(node.last_seen);
         if (seen) rows.push(kv('Last answered', esc(seen)));
         const platform = node.platform || {};
         if (platform.os) rows.push(kv('System', esc([platform.os, platform.arch].filter(Boolean).join(' · '))));
@@ -1234,6 +1314,46 @@
         // The API never returns the key; posting the mask keeps the stored one.
         $('#nodeSetKey').value = '****';
         $('#nodeSetEnabled').checked = node.enabled !== false;
+        renderConnection(node);
+    }
+
+    // A node that also opens Plex's database is always called by its address.
+    function renderConnection(node) {
+        const linked = isLinked(node);
+        $('#nodeSetUrlFld').classList.toggle('d-none', linked);
+        $('#nodeSetKeyFld').classList.toggle('d-none', linked);
+        $('#nodeConnSec').classList.toggle('d-none', !linked && (!isWorker(node) || isPlexDb(node)));
+        const state = $('#nodeConnState');
+        state.classList.toggle('d-none', !linked);
+        state.textContent = linked ? connectionText(node) : '';
+        $('#nodeLinkBtn').textContent = linked ? 'New command' : 'Let the node connect to this app';
+        $('#nodeLinkHint').textContent = linked
+            ? 'For a node that lost its config folder, or to move it to another machine.'
+            : 'The node then needs no open port, and its address can change.';
+    }
+
+    function showLinkPanel(show) {
+        $('#nodeLinkBtn').classList.toggle('d-none', show);
+        $('#nodeLinkHint').classList.toggle('d-none', show);
+        if (!show) detail.linking.clear();
+    }
+
+    function openLinkPanel() {
+        const node = openNodeObj();
+        if (!node) return;
+        showLinkPanel(true);
+        detail.linking.start({ mode: isLinked(node) ? 'new' : 'move', node });
+        detail.linking.focus();
+    }
+
+    async function nodeLinked(state) {
+        const current = thisOpening();
+        const node = await fetchNode(state.node_id);
+        if (!node || !current()) return;
+        // Connecting changed the node: a later Save is about the node as it is now.
+        detail.editTag = node.edit_tag;
+        renderHeader(node);
+        renderConnection(node);
     }
 
     // Result lines and busy buttons left by the node opened before.
@@ -1261,6 +1381,7 @@
         hideDiscard();
         renderHeader(node);
         renderOverview(node);
+        showLinkPanel(false);
         renderSettings(node);
         $('#nodeTabMediaLi').classList.toggle('d-none', !isWorker(node));
         detail.editor.setName(node.name || node.id);
@@ -1306,6 +1427,7 @@
         }
         renderHeader(node);
         renderOverview(node);
+        renderConnection(node);
         if (health || node.state !== detail.healthState) loadHealth();
     }
 
@@ -1413,21 +1535,19 @@
         const nameEl = $('#nodeSetName');
         const urlEl = $('#nodeSetUrl');
         const keyEl = $('#nodeSetKey');
+        const linked = isLinked(node);
         nameEl.classList.toggle('is-invalid', !nameEl.value.trim());
         urlEl.classList.toggle('is-invalid', !urlEl.value.trim());
         keyEl.classList.toggle('is-invalid', !keyEl.value.trim());
         const result = $('#nodeSettingsResult');
-        if (!nameEl.value.trim() || !urlEl.value.trim() || !keyEl.value.trim()) {
+        if (!nameEl.value.trim() || (!linked && (!urlEl.value.trim() || !keyEl.value.trim()))) {
             result.className = 'sm-tres bad';
-            result.textContent = 'Name, address and key are all needed.';
+            result.textContent = linked ? 'A name is needed.' : 'Name, address and key are all needed.';
             return;
         }
-        const body = {
-            name: nameEl.value.trim(),
-            url: urlEl.value.trim(),
-            key: keyEl.value.trim(),
-            enabled: $('#nodeSetEnabled').checked,
-        };
+        const body = { name: nameEl.value.trim() };
+        if (!linked) Object.assign(body, { url: urlEl.value.trim(), key: keyEl.value.trim() });
+        body.enabled = $('#nodeSetEnabled').checked;
         const btn = $('#nodeSettingsSave');
         btn.disabled = true;
         // Both taken now: the dialog may show another node by the time the node has answered.
@@ -1446,7 +1566,7 @@
         // A new key or address is tried first: a key the node refuses is never saved (it used to show "Saved", then
         // "Key refused" on the next check). A node that doesn't answer may just be down, so that still saves.
         let unanswered = '';
-        if (body.key !== '****' || body.url !== (node.url || '')) {
+        if (!linked && (body.key !== '****' || body.url !== (node.url || ''))) {
             result.className = 'sm-tres';
             result.innerHTML = '<span class="sm-spin"></span>Asking the node…';
             const probe = await api('POST', '/api/nodes/probe', { id: node.id, url: body.url, key: body.key });
@@ -1683,6 +1803,8 @@
         // The Settings phone picker: every entry but Nodes is a section of the Settings page.
         const settingsPicker = $('#settingsMobileSection');
         if (settingsPicker) settingsPicker.addEventListener('change', () => { window.location.href = settingsPicker.value; });
+        add.pairing = window.NodePairing.create($('#addNodePair'), { onConnected: nodeConnected });
+        detail.linking = window.NodePairing.create($('#nodeLinkPanel'), { onConnected: nodeLinked });
         add.editor = createMappingEditor($('#addNodeMappings'), { getNodeId: async () => add.node && add.node.id });
         detail.editor = createMappingEditor($('#nodeMediaEditor'), {
             getNodeId: async () => page.openId,
@@ -1709,22 +1831,26 @@
         });
 
         $('#addNodeConnect').addEventListener('click', connect);
-        $('#addNodeNext').addEventListener('click', saveNewNode);
+        $('#addNodeNext').addEventListener('click', () => (add.byAddress ? saveNewNode() : showPairedStep2()));
+        $('#addNodeByAddress').addEventListener('click', connectByAddress);
+        $('#nodeLinkBtn').addEventListener('click', openLinkPanel);
         $('#addNodeFinish').addEventListener('click', finishAdd);
         ['#addNodeUrl', '#addNodeKey'].forEach((sel) => $(sel).addEventListener('input', () => {
             $(sel).classList.remove('is-invalid');
             forgetProbe();
         }));
         $('#addNodeModal').addEventListener('keydown', (event) => {
-            if (event.key === 'Enter' && event.target.matches('#addNodeStep1 input')) {
+            if (event.key === 'Enter' && add.paired && event.target.matches('#addNodePair input')) {
+                event.preventDefault();
+                showPairedStep2();
+            } else if (event.key === 'Enter' && event.target.matches('#addNodeStep1 input')) {
                 event.preventDefault();
                 if (add.probe) saveNewNode();
                 else connect();
             }
         });
-        // The name is optional (the node's own is used), so typing starts at the address.
         $('#addNodeModal').addEventListener('shown.bs.modal', () => {
-            if (!$('#addNodeStep1').classList.contains('d-none')) $('#addNodeUrl').focus();
+            if (!$('#addNodePair').classList.contains('d-none')) add.pairing.focus();
         });
         // Finish later, Esc and the backdrop save the rows shown (keepStep2Rows). A row with one side filled in is
         // refused as Save refuses it ("Fill in both paths, or remove the row."): closing on it saved no row at all.
@@ -1735,6 +1861,7 @@
         });
         $('#addNodeModal').addEventListener('hidden.bs.modal', async () => {
             add.opening++;
+            add.pairing.stop();
             if (window.location.hash === '#add') history.replaceState(null, '', window.location.pathname);
             // Opened from code, the dialog gives focus back to nothing: the page's Add node button takes it.
             $('#nodesAddBtn').focus();
@@ -1758,6 +1885,7 @@
             detail.mapDirty = detail.setDirty = detail.discardOk = false;
             hideDiscard();
             page.openId = null;
+            detail.linking.stop();
             if (window.location.hash.startsWith('#node-')) history.replaceState(null, '', window.location.pathname);
             // Opened from code, the dialog gives focus back to nothing: back to the node's own button (found by id, as
             // a poll may have redrawn its row), or Add node once the node was removed.
