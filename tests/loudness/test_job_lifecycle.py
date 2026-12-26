@@ -89,7 +89,7 @@ def test_verified_retry_replaces_parent_file_and_outcome_counts(lifecycle: Lifec
 
 
 def test_successful_retry_updates_counts_when_initial_files_panel_was_capped(lifecycle: Lifecycle) -> None:
-    lifecycle.manager._FILE_RESULTS_PER_OUTCOME_CAP = 1
+    lifecycle.manager.FILE_RESULTS_PER_OUTCOME_CAP = 1
     paths = [lifecycle.add_file("first.mkv"), lifecycle.add_file("second.mkv")]
     parent = lifecycle.start(paths)
     (child,) = lifecycle.children(parent)
@@ -103,7 +103,7 @@ def test_successful_retry_updates_counts_when_initial_files_panel_was_capped(lif
 
 
 def test_retry_preserves_success_totals_omitted_by_files_panel_cap(lifecycle: Lifecycle) -> None:
-    lifecycle.manager._FILE_RESULTS_PER_OUTCOME_CAP = 1
+    lifecycle.manager.FILE_RESULTS_PER_OUTCOME_CAP = 1
     completed = [lifecycle.add_file("first.mkv"), lifecycle.add_file("second.mkv")]
     waiting = lifecycle.add_file("waiting.mkv")
     lifecycle.verified_paths.update(completed)

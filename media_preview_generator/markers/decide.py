@@ -276,7 +276,8 @@ def _unchecked_by_the_file(
 def _recap_gives_way(intro: TypeDecision, recap: TypeDecision) -> bool:
     """Whether a recap that overlaps an intro is the one to drop, not both (rule 9): the recap is labelled by a chapter,
     and the intro is one season audio heard in this file with a second independent source agreeing. A release's chapter
-    labels can name the title sequence "Recap" (Smoke S01, Severance S02E10)."""
+    labels can name the title sequence "Recap" (Smoke S01, Severance S02E10). Two databases alone don't move it: what
+    they list can be the logos in front of a right recap, and it would win back an intro in 3 of 126,983 files."""
     marker = decided_marker(recap)
     if recap.is_locked or Source.CHAPTERS.value not in marker.decided_by:
         return False

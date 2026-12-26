@@ -335,7 +335,7 @@ class TestRetryRowPastTheFileResultsCap:
 
         with (
             _chain_env(app, fake_run_processing, backoff=False),
-            patch.object(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 2),
+            patch.object(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 2),
         ):
             jm = get_job_manager()
             job = jm.create_job(library_name="TV Shows", config={})
@@ -394,7 +394,7 @@ class TestRetryRowPastTheFileResultsCap:
 
         with (
             _chain_env(app, fake_run_processing, backoff=False),
-            patch.object(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 2),
+            patch.object(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 2),
         ):
             jm = get_job_manager()
             job = jm.create_job(library_name="TV Shows", config={})

@@ -332,7 +332,8 @@ def compose_cluster(
 
     An intro left under ``MIN_SHARED_INTRO_MS`` by another answer's late start, where season audio heard titles at
     least that long from more than ``INTRO_END_TOLERANCE_MS`` earlier, takes season audio's start: the few seconds
-    left aren't the titles.
+    left aren't the titles. Without season audio the later start stands, however short the intro: of 162 such intros
+    in one library all but two kept 8 s or more, so a least length would mostly cost right ones.
     """
     non_server = [c for c in cluster if c.source not in SERVER_SOURCES]
     rank = sort_key(ctx)

@@ -34,7 +34,7 @@ class FileResultsMixin(JobManagerBase):
     # practice rare outcomes (failed, unresolved_vendor, etc.) sit at
     # double-digit row counts while only the noisy happy-path outcomes
     # (generated, skipped_bif_exists) ever hit cap.
-    _FILE_RESULTS_PER_OUTCOME_CAP = 5000
+    FILE_RESULTS_PER_OUTCOME_CAP = 5000
 
     @staticmethod
     def _file_result_bucket(outcome: str, servers: list[dict] | None) -> str:
@@ -132,7 +132,7 @@ class FileResultsMixin(JobManagerBase):
 
             counts = self._file_result_counts[job_id]
             current = counts.get(bucket, 0)
-            if current >= self._FILE_RESULTS_PER_OUTCOME_CAP and not uncapped:
+            if current >= self.FILE_RESULTS_PER_OUTCOME_CAP and not uncapped:
                 # One-shot per-outcome truncation marker on the first
                 # dropped record only; subsequent calls for the same
                 # outcome are silent O(1) returns. Other outcomes keep
@@ -145,7 +145,7 @@ class FileResultsMixin(JobManagerBase):
                         "file": "",
                         "outcome": marker_key,
                         "reason": (
-                            f"Only the first {self._FILE_RESULTS_PER_OUTCOME_CAP} files with the outcome "
+                            f"Only the first {self.FILE_RESULTS_PER_OUTCOME_CAP} files with the outcome "
                             f"{bucket!r} are listed. All files were processed, and the job summary "
                             "counts are complete."
                         ),

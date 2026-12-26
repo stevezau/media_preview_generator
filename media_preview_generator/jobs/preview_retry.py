@@ -638,7 +638,7 @@ def end_retry_chain(
         # Rows stop at the per-outcome cap; the head's own tally doesn't. A file past the
         # cap has no row, so no retry ran it: it is still as the head's run left it.
         head_tally = head.progress.outcome or {}
-        row_cap = job_manager._FILE_RESULTS_PER_OUTCOME_CAP
+        row_cap = job_manager.FILE_RESULTS_PER_OUTCOME_CAP
         reason = chain_leftover_warning(
             len(tally.not_found_on_disk) + max(0, head_tally.get("skipped_file_not_found", 0) - row_cap),
             tally.failed + max(0, head_tally.get("failed", 0) - row_cap),

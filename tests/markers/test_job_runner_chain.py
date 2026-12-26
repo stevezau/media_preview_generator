@@ -208,7 +208,7 @@ class TestHowAChainEnds:
         assert world.outcome(head) == {PUBLISHED: 2}
 
     def test_a_retry_result_is_listed_although_its_outcome_reached_the_row_limit(self, world, monkeypatch):
-        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 1)
+        monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 1)
         world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": NOT_INDEXED}
         head = world.run(world.job(world.files))
         world.files["/m/b.mkv"] = WRITTEN
@@ -407,7 +407,7 @@ class TestWhatAChainCounts:
         assert head.progress.marker_sources == {"intro": {"chapters": 2}}
 
     def test_a_job_past_the_files_panels_row_limit_counts_its_retried_file(self, world, monkeypatch):
-        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 2)
+        monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 2)
         world.files = {**{f"/m/{n}.mkv": WRITTEN for n in range(4)}, "/m/b.mkv": NOT_INDEXED}
         head = world.run(world.job(world.files))
         world.files["/m/b.mkv"] = WRITTEN

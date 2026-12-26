@@ -129,7 +129,7 @@ def test_files_chapter_filter_matches_artifact_status_across_outcomes(app, auth_
 
 
 def test_chapter_problem_rows_survive_a_full_routine_outcome_bucket(app, auth_headers, monkeypatch):
-    monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 2)
+    monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 2)
     manager = get_job_manager()
     job = manager.create_job(library_name="Capped")
     for index in range(4):

@@ -99,7 +99,7 @@ class TestFileResultRecording:
                 time.tzset()
                 jm = JobManager(config_dir=config_dir)
                 job = jm.create_job(library_name="Test")
-                patched.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 1)
+                patched.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 1)
                 with patch.object(job_models, "datetime", FixedClock):
                     jm.record_file_result(job.id, "/media/a.mkv", "generated")
                     jm.record_file_result(job.id, "/media/b.mkv", "generated")
@@ -725,7 +725,7 @@ class TestFileResultsCap:
         job = jm.create_job(library_name="Big scan")
 
         # Tighten the cap so the test runs fast.
-        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 10)
+        monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 10)
         for i in range(15):
             jm.record_file_result(job.id, f"/media/v{i}.mkv", "skipped_bif_exists", "", "GPU 1")
 
@@ -754,7 +754,7 @@ class TestFileResultsCap:
         """
         job = jm.create_job(library_name="Huge scan")
 
-        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 50)
+        monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 50)
         # 100 generated rows would have filled the old single-cap of 50
         # and dropped every later row, including the 30 failures below.
         for i in range(100):
@@ -786,7 +786,7 @@ class TestFileResultsCap:
         """Two noisy outcomes capping in parallel each get their own marker."""
         job = jm.create_job(library_name="Mixed huge scan")
 
-        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 10)
+        monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 10)
         for i in range(15):
             jm.record_file_result(job.id, f"/media/g-{i}.mkv", "generated", "", "")
         for i in range(15):
@@ -802,7 +802,7 @@ class TestFileResultsCap:
         """Why retries need ``uncapped``: past the cap a file's new row is dropped, so its older row still reads as
         its latest result."""
         job = jm.create_job(library_name="Big scan")
-        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 3)
+        monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 3)
         jm.record_file_result(job.id, "/media/late.mkv", "skipped_not_indexed", "not indexed yet", "GPU 1")
         for i in range(5):
             jm.record_file_result(job.id, f"/media/v{i}.mkv", "skipped_bif_exists", "", "GPU 1")
@@ -819,7 +819,7 @@ class TestFileResultsCap:
         retry's row (``uncapped=True``) must be written whatever the cap, and must not add a second marker.
         """
         job = jm.create_job(library_name="Big scan")
-        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 3)
+        monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 3)
         jm.record_file_result(job.id, "/media/late.mkv", "skipped_not_indexed", "not indexed yet", "GPU 1")
         for i in range(5):
             jm.record_file_result(job.id, f"/media/v{i}.mkv", "skipped_bif_exists", "", "GPU 1")
@@ -838,7 +838,7 @@ class TestFileResultsCap:
         """The bucket is exactly full (no row dropped yet, so no marker) when a retry's uncapped row takes the count
         past the cap. The first row dropped after that still writes the marker, and only that one does."""
         job = jm.create_job(library_name="Big scan")
-        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 3)
+        monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 3)
         for i in range(3):
             jm.record_file_result(job.id, f"/media/v{i}.mkv", "skipped_bif_exists", "", "GPU 1")
         jm.record_file_result(job.id, "/media/late.mkv", "skipped_bif_exists", "", "GPU 1", uncapped=True)
@@ -867,7 +867,7 @@ class TestFileResultsCap:
         assert not any(r["outcome"].startswith("truncated") for r in rows)
 
     def test_rows_written_before_a_restart_count_towards_their_own_outcomes_cap(self, config_dir, monkeypatch):
-        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 3)
+        monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 3)
         before = JobManager(config_dir=config_dir)
         job = before.create_job(library_name="Pre-existing")
         for i in range(2):
@@ -948,7 +948,7 @@ class TestFileResultsAPI:
         jm = get_job_manager()
         # Shrink the cap to exercise the truncation path fast. The sentinel
         # marker is written exactly once on the 4th call; the 5th is dropped.
-        monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 3)
+        monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 3)
         job = jm.create_job(library_name="Truncated Test")
         for i in range(5):
             jm.record_file_result(job.id, f"/media/{i}.mkv", "generated")

@@ -79,7 +79,7 @@ def test_mixed_servers_count_outputs_without_double_counting_successes():
 
 @pytest.mark.parametrize("reseed", [False, True], ids=["same run", "after a restart"])
 def test_large_success_scan_does_not_drop_chapter_failure_or_its_later_repair(tmp_path, monkeypatch, reseed):
-    monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 3)
+    monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 3)
     manager = JobManager(config_dir=str(tmp_path))
     job = manager.create_job(library_name="Movies")
     for index in range(200):
@@ -104,7 +104,7 @@ def test_large_success_scan_does_not_drop_chapter_failure_or_its_later_repair(tm
 
 
 def test_chapter_bucket_is_bounded_and_omitted_failures_keep_chain_warning(tmp_path, monkeypatch):
-    monkeypatch.setattr(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 2)
+    monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 2)
     manager = JobManager(config_dir=str(tmp_path))
     job = manager.create_job(library_name="Movies")
     for index in range(20):
