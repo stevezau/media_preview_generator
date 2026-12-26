@@ -18,8 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from media_preview_generator import freeze as freeze_mod
-from media_preview_generator.freeze import Freeze
+from media_preview_generator.subprocesses import freeze as freeze_mod
+from media_preview_generator.subprocesses.freeze import Freeze
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import process_state as _state
 from tests.markers.fakes import read_count as _count

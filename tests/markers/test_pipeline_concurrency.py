@@ -9,7 +9,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.ffprobe import MediaProbe
 from media_preview_generator.marker_types import Candidate, Marker, Source
 from media_preview_generator.markers import (
     pipeline,
@@ -27,6 +26,7 @@ from media_preview_generator.markers.pipeline import check_item, process_item
 from media_preview_generator.markers.pipeline_context import LocalDetectorSpec
 from media_preview_generator.markers.sources import ratelimit
 from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.media.ffprobe import MediaProbe
 from media_preview_generator.plex_db import locks as locks_mod
 from media_preview_generator.plex_db.errors import ItemNotFoundError, PublishError
 from media_preview_generator.servers.base import ServerType

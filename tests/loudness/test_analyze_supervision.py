@@ -7,8 +7,8 @@ import time
 
 import pytest
 
-from media_preview_generator import supervise
 from media_preview_generator.loudness import analyze
+from media_preview_generator.subprocesses import supervise
 from tests.helpers.waiting import wait_for
 from tests.loudness.fake_ffmpeg import fake_ffmpeg
 
@@ -60,7 +60,9 @@ def test_a_cancel_kills_ffmpegs_whole_process_group(monkeypatch, tmp_path):
 def test_output_held_outside_the_group_is_left_to_finish_without_holding_the_caller(monkeypatch, tmp_path):
     monkeypatch.setattr(analyze, "KILL_WAIT_S", 0.3)
     # A session of its own, out of the group kill's reach, holding both pipes as a stalled mount would.
-    body = f"setsid sleep 30 &\necho $! > {tmp_path}/pid\nmv {tmp_path}/pid {tmp_path}/child\nexec sleep 30"
+    # The holder itself says it is ready, so the kill can't come before it has left the group.
+    holder = f"echo $$ > {tmp_path}/pid; mv {tmp_path}/pid {tmp_path}/child; exec sleep 30"
+    body = f"setsid sh -c '{holder}' &\nexec sleep 30"
     before = supervise.stuck_processes(analyze.REAPER)
     collected: list = []
     monkeypatch.setattr(supervise, "kill_and_collect", lambda proc, **kwargs: collected.append(proc))

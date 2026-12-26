@@ -5,18 +5,13 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from media_preview_generator.ffprobe import (
-    MediaProbe,
-    ProbeError,
-    ProbeStalledError,
-    ProbeTimeoutError,
-)
 from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.credits.frames import (
     DecodeCancelledError,
     DecodeTimeoutError,
     FrameDecodeError,
 )
+from media_preview_generator.media.ffprobe import MediaProbe, ProbeError, ProbeStalledError, ProbeTimeoutError
 from tests.markers.credits.frames_helpers import FF, MOVIE
 
 

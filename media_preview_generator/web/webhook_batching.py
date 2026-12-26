@@ -12,7 +12,7 @@ from flask import g, jsonify, request
 from loguru import logger
 
 from ..config.limits import SETTING_INT_RANGES
-from ..join_delay import MAX_JOIN_WAIT_S, joined_start_in_s, max_join_wait_s
+from ..jobs.join_delay import MAX_JOIN_WAIT_S, joined_start_in_s, max_join_wait_s
 from ..markers.external_ids import EPISODE_CODE_RE
 from ..processing.retry_queue import retry_policy
 from ..servers.ownership import find_library_matches, find_owning_servers, webhook_path_candidates

@@ -6,8 +6,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator import supervise
 from media_preview_generator.loudness import analyze
+from media_preview_generator.subprocesses import supervise
 
 
 def test_each_run_is_limited_by_the_length_of_the_tracks_it_reads(monkeypatch):

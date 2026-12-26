@@ -176,7 +176,7 @@ def _reset_process_state():
     - The text-detection pool's CPU limit source: a node's credits op sizes the pool by its own tasks, the app's tests
       by the settings. Looked up, not imported: most tests never load text detection.
     """
-    from media_preview_generator import plex_client, shutdown
+    from media_preview_generator import shutdown
     from media_preview_generator.gpu import vulkan_probe
     from media_preview_generator.inspector import lookups
     from media_preview_generator.jobs import worker
@@ -184,7 +184,7 @@ def _reset_process_state():
     from media_preview_generator.markers.publishers import plex_db
     from media_preview_generator.plex_db import database
     from media_preview_generator.processing.frame_cache import reset_frame_cache
-    from media_preview_generator.servers import jellyfin_connection, plex_scheduled_jobs
+    from media_preview_generator.servers import jellyfin_connection, plex_client, plex_scheduled_jobs
 
     def reset() -> None:
         get_gpu_fallback_tracker().reset()
@@ -397,7 +397,7 @@ def write_bif(
     """
     import struct
 
-    from media_preview_generator.bif_reader import BIF_MAGIC
+    from media_preview_generator.output.bif_reader import BIF_MAGIC
 
     if timestamps is None:
         timestamps = list(range(len(jpegs) if jpegs is not None else frames or 0))
@@ -924,8 +924,8 @@ def _neutralize_real_world_calls(request, monkeypatch):
     server) keeps the real ``plex_server`` too, so a forgotten marker can't
     let a live-server test pass against the stand-in.
     """
-    from media_preview_generator import plex_client
     from media_preview_generator.gpu import detect, ffmpeg_capabilities
+    from media_preview_generator.servers import plex_client
 
     # The ``tonemap_cuda`` and ``tonemap_videotoolbox`` probes run FFmpeg; no test wants the host's answer. Every test
     # starts with both "not available", so NVIDIA Dolby Vision Profile 5 takes the libplacebo path unless the test

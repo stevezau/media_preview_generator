@@ -29,7 +29,7 @@ from __future__ import annotations
 import pytest
 import requests
 
-from media_preview_generator.bif_reader import BIF_MAGIC, read_bif_metadata
+from media_preview_generator.output.bif_reader import BIF_MAGIC, read_bif_metadata
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherStatus
 from tests.integration.conftest import JPEG_SOI, movie_path

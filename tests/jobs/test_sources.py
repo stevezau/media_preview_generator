@@ -4,14 +4,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from media_preview_generator.job_sources import (
+from media_preview_generator.jobs.preview_config import RECENTLY_ADDED_JOB_SOURCE
+from media_preview_generator.jobs.sources import (
     JOB_SOURCES,
     RECENTLY_ADDED_SOURCE,
     sent_by_a_sender,
     source_label,
     source_words,
 )
-from media_preview_generator.jobs.preview_config import RECENTLY_ADDED_JOB_SOURCE
 from media_preview_generator.library_health.runner import CATCH_UP_SOURCE
 from media_preview_generator.markers import job_runner, triggers
 from media_preview_generator.markers.reconcile import RECONCILE_SOURCE

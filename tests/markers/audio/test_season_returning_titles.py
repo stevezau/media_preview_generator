@@ -15,7 +15,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from media_preview_generator.ffprobe import MediaProbe
 from media_preview_generator.marker_types import Source
 from media_preview_generator.markers import pipeline_detectors
 from media_preview_generator.markers.audio import (
@@ -31,6 +30,7 @@ from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.decide import UNCONFIRMED_OPENING_REASON
 from media_preview_generator.markers.season_cache import SeasonCache
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
+from media_preview_generator.media.ffprobe import MediaProbe
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers.audio.helpers import DUR, N_POINTS, SIL, Audio, Plant, noise, pts, season_spec
 from tests.markers.audio.season_helpers import (

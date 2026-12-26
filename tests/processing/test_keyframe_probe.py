@@ -393,6 +393,8 @@ def test_windows_at_minimum_spacing_measure_the_true_gap(interval, anchored):
     [
         ("Matroska", True),
         ("WebM", True),
+        ("MP4", True),
+        ("QuickTime", True),
         ("MPEG-4", True),
         ("AVI", True),
         ("MPEG-TS", False),

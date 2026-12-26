@@ -69,7 +69,7 @@ class TestWebhookPhaseRetriesTheFailedPaths:
         self.dispatched = []
         with (
             patch(
-                "media_preview_generator.plex_client.expand_directory_to_media_files",
+                "media_preview_generator.servers.plex_client.expand_directory_to_media_files",
                 autospec=True,
                 side_effect=lambda p, m, cancel_check=None: p,
             ) as self.walk,

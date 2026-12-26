@@ -67,7 +67,7 @@ def make_chapter_plan(tmp_path):
 
 def make_chapter_extraction(monkeypatch):
     """The ``chapter_extraction`` fixture: the frame grab and the registration replaced, each a mock to assert."""
-    monkeypatch.setattr(MediaInfo, "parse", lambda _path: object())
+    monkeypatch.setattr(MediaInfo, "parse", lambda _path: SimpleNamespace(video_tracks=[]))
     run = MagicMock(side_effect=lambda _source, _start, path, *_args, **_kw: write_chapter_image(path))
     monkeypatch.setattr(chapters, "extract_chapter_frame", run)
     register = MagicMock()

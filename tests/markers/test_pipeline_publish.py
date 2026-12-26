@@ -13,7 +13,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.ffprobe import Chapter
 from media_preview_generator.marker_types import Marker
 from media_preview_generator.markers import (
     pipeline,
@@ -29,6 +28,7 @@ from media_preview_generator.markers.outcomes import (
 )
 from media_preview_generator.markers.pipeline import check_item
 from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.media.ffprobe import Chapter
 from media_preview_generator.plex_db.errors import Capability, CapabilityReport, ItemNotFoundError, PublishError
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers.fakes import (

@@ -268,7 +268,7 @@ class TestWhatTheJobHears:
             plex.library.sections.side_effect = requests.ConnectionError("Plex went away")
         monkeypatch.setattr(client, "connect", lambda: plex)
         monkeypatch.setattr(client, "list_libraries", lambda: config.libraries)
-        monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda _seconds: None)
+        monkeypatch.setattr("media_preview_generator.servers.plex_client.time.sleep", lambda _seconds: None)
 
         items, errors = self._collect(monkeypatch, config, client)
 

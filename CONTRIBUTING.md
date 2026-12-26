@@ -33,7 +33,7 @@ pre-commit install        # optional: runs the checks on every commit
 Run the web app (add `--reload` for live reload):
 
 ```bash
-gunicorn --bind 127.0.0.1:8080 --worker-class gthread --workers 1 --threads 8 \
+gunicorn --bind 127.0.0.1:8080 --worker-class gthread --workers 1 --threads 32 \
   "media_preview_generator.web.wsgi:app"
 ```
 
@@ -134,7 +134,7 @@ the bare version (`5.2.3`, no `v`). The plugins and the Plex database node have 
 Pick the Jellyfin version with `-p:JellyfinAbi` (default `10.11`):
 
 ```bash
-cd jellyfin-plugin
+cd plugins/jellyfin
 # Jellyfin 10.11 (.NET 9)
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src mcr.microsoft.com/dotnet/sdk:9.0 \
     dotnet build -c Release -p:JellyfinAbi=10.11 -o out/10.11

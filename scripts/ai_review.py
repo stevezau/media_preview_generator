@@ -61,7 +61,7 @@ GATE_FILES = {
 GATE_PREFIXES = (
     ".github/workflows/",
     ".github/actions/",
-    "tools/issue-bot/",
+    "scripts/claude-cli/",
     ".github/instructions/",
     ".claude/",
     ".agents/",

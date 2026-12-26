@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 import numpy as np
 from loguru import logger
 
-from ...ffprobe import AudioStream, ProbeError, ProbeStalledError, audio_streams, ffprobe_path_for
-from ...freeze import Freeze
+from ...media.ffprobe import AudioStream, ProbeError, ProbeStalledError, audio_streams, ffprobe_path_for
+from ...subprocesses.freeze import Freeze
 from ...voice import analyze as voice_analyze
 from ...voice.analyze import VoiceCancelled, VoiceError, VoiceNoDecoder
 from ...voice.tracks import language_key

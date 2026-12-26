@@ -13,7 +13,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.ffprobe import Chapter, MediaProbe, ProbeError, ProbeStalledError
 from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import (
     intro_passes,
@@ -36,6 +35,7 @@ from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.media.ffprobe import Chapter, MediaProbe, ProbeError, ProbeStalledError
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import (
     DUR,

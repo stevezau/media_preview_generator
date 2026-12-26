@@ -2,8 +2,8 @@
 
 import pytest
 
-from media_preview_generator.bif_reader import interval_from_index, read_bif_metadata
 from media_preview_generator.inspector.previews import interval_for
+from media_preview_generator.output.bif_reader import interval_from_index, read_bif_metadata
 from tests.conftest import write_bif as _write_bif
 
 

@@ -10,7 +10,6 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from media_preview_generator.ffprobe import StreamStarts
 from media_preview_generator.marker_types import FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.audio import (
     end_picture,
@@ -24,6 +23,7 @@ from media_preview_generator.markers.audio import (
 )
 from media_preview_generator.markers.decide_model import DecisionStatus
 from media_preview_generator.markers.outcomes import FileOutcome
+from media_preview_generator.media.ffprobe import StreamStarts
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.executor import FileNotVisibleError, Placement, placed_on
 from media_preview_generator.nodes.registry import set_registry

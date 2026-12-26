@@ -322,7 +322,9 @@ class TestResolveScopedToLibraries:
     @pytest.mark.parametrize("tv_previews", [False, True], ids=["tv-previews-off", "tv-previews-on"])
     def test_markers_caller_finds_the_episode_in_its_library(self, tv_previews):
         server, plex = self._server(tv_previews=tv_previews)
-        with patch("media_preview_generator.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)):
+        with patch(
+            "media_preview_generator.servers.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)
+        ):
             assert server.resolve_remote_path_to_item_id(self.EPISODE, library_ids=["2"]) == "42"
         sections = [c.args[0].split("/library/sections/")[1].split("/")[0] for c in plex.fetchItems.call_args_list]
         assert sections == ["2"]
@@ -330,7 +332,9 @@ class TestResolveScopedToLibraries:
     @pytest.mark.parametrize(("tv_previews", "expected"), [(False, None), (True, "42")])
     def test_preview_caller_keeps_the_preview_library_filter(self, tv_previews, expected):
         server, plex = self._server(tv_previews=tv_previews)
-        with patch("media_preview_generator.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)):
+        with patch(
+            "media_preview_generator.servers.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)
+        ):
             assert server.resolve_remote_path_to_item_id(self.EPISODE) == expected
         sections = [c.args[0].split("/library/sections/")[1].split("/")[0] for c in plex.fetchItems.call_args_list]
         assert sections == (["1"] if not tv_previews else ["1", "2"])

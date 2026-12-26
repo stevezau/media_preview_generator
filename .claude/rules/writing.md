@@ -11,8 +11,7 @@ paths:
   - "docs/**"
   - "unraid-templates/**"
   - "nodes/**/README*.md"
-  - "emby-plugin/**/README.md"
-  - "jellyfin-plugin/**/README.md"
+  - "plugins/**/README.md"
   - "media_preview_generator/**"
 ---
 

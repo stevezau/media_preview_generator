@@ -88,7 +88,7 @@ class TestReviewersFor:
         "path",
         [
             "scripts/run.sh",
-            "jellyfin-plugin/Plugin.cs",
+            "plugins/jellyfin/Plugin.cs",
             "pyproject.toml",
             "requirements.txt",
             "Dockerfile",
@@ -120,7 +120,7 @@ class TestReviewersFor:
     def test_a_prose_file_gets_only_the_docs_review(self, path):
         assert self.reviewers((path, 1, 0)) == ["docs-review"]
 
-    @pytest.mark.parametrize("path", ["nodes/README.md", "emby-plugin/readme.MD", "docs/guide.md"])
+    @pytest.mark.parametrize("path", ["nodes/README.md", "plugins/emby/readme.MD", "docs/guide.md"])
     def test_a_readme_in_any_folder_and_docs_markdown_need_no_code_review(self, path):
         assert "code-review" not in self.reviewers((path, 1, 0))
 
@@ -409,8 +409,8 @@ def test_every_module_that_writes_plex_s_database_is_a_safety_path():
         "CONTRIBUTING.md",
         "DOCKERHUB_README.md",
         "unraid-templates/media-preview-generator.xml",
-        "emby-plugin/README.md",
-        "jellyfin-plugin/README.md",
+        "plugins/emby/README.md",
+        "plugins/jellyfin/README.md",
         "nodes/README.md",
         "nodes/macos/README-worker.md",
     ],

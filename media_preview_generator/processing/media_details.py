@@ -11,9 +11,10 @@ from typing import Any
 
 from loguru import logger
 
-from .. import bounded_process
-from ..display_rotation import display_matrix, rotation_filter
-from ..ffprobe import FFPROBE_REAPER, ffprobe_path_for
+from ..media.display_rotation import display_matrix, rotation_filter
+from ..media.ffprobe import FFPROBE_REAPER, ffprobe_path_for
+from ..subprocesses import bounded_process
+from .hdr_detection import is_profile_5
 
 try:
     from pymediainfo import MediaInfo
@@ -60,9 +61,9 @@ def ffprobe_output(
     """What ffprobe prints about a file, or None when it can't say; never held up much past ``timeout_s``.
 
     One stuck in a read on a stalled mount is left to a reaper thread
-    (:func:`~media_preview_generator.bounded_process.run_bounded`). Unlike the calls in ``ffprobe`` this starts
-    one however many are stuck: their caller can put a file off, but a preview made without its answer lies on its side
-    or has the wrong colors.
+    (:func:`~media_preview_generator.subprocesses.bounded_process.run_bounded`). Unlike the calls in ``ffprobe`` this
+    starts one however many are stuck: their caller can put a file off, but a preview made without its answer lies on
+    its side or has the wrong colors.
 
     Args:
         args: ffprobe's arguments, without ``-v`` and the file.
@@ -203,9 +204,28 @@ def _video_details_from_ffprobe(video_file: str, *, ffmpeg_path: str | None = No
     return details
 
 
+def _keep_declared_colours(track: Any) -> None:
+    """Give a Dolby Vision Profile 5 track only the colours its video declares.
+
+    A newer MediaInfo (26.12) answers PQ for every Profile 5 file, from its Dolby Vision record. The app tells a true
+    one, whose picture isn't PQ, from a mislabelled HDR10 one by what the video itself declares: without this a true one
+    takes the HDR10 path and its thumbnails come out green and purple.
+    """
+    if not is_profile_5(getattr(track, "hdr_format_profile", None)):
+        return
+    # pymediainfo spells the field "color" and the notes on it "colour".
+    for field, notes in (
+        ("transfer_characteristics", "transfer_characteristics"),
+        ("matrix_coefficients", "matrix_coefficients"),
+        ("color_primaries", "colour_primaries"),
+    ):
+        if getattr(track, f"{notes}_source", None) == "Container":
+            setattr(track, field, getattr(track, f"{notes}_original", None))
+
+
 def read_media_info(video_file: str, *, ffmpeg_path: str | None = None, **parse_options: Any) -> MediaInfo:
     """The file's details as MediaInfo reads them; a file it can't read gets its length and HDR details from ffprobe,
-    and one warning.
+    and one warning. A Dolby Vision Profile 5 track keeps only the colours its video declares.
 
     MediaInfo copies a tag into its XML as it is, so a title holding U+FFFF makes the XML unreadable and pymediainfo
     raises ``ParseError``. FFmpeg reads the file fine, so it is processed on what ffprobe says about its HDR (an HDR
@@ -225,7 +245,7 @@ def read_media_info(video_file: str, *, ffmpeg_path: str | None = None, **parse_
         RuntimeError: MediaInfo couldn't open the file.
     """
     try:
-        return MediaInfo.parse(video_file, **parse_options)
+        media_info = MediaInfo.parse(video_file, **parse_options)
     except ET.ParseError as exc:
         logger.warning(
             "MediaInfo couldn't read the details of {} ({}); using what ffprobe says about its length and HDR.",
@@ -235,6 +255,9 @@ def read_media_info(video_file: str, *, ffmpeg_path: str | None = None, **parse_
         details = _video_details_from_ffprobe(video_file, ffmpeg_path=ffmpeg_path)
         fields = "".join(f"<{name}>{value}</{name}>" for name, value in details.items())
         return MediaInfo(f'<Mediainfo><File><track type="Video">{fields}</track></File></Mediainfo>')
+    for track in media_info.video_tracks:
+        _keep_declared_colours(track)
+    return media_info
 
 
 def display_turn(video_file: str, *, ffmpeg_path: str | None = None) -> str | None:

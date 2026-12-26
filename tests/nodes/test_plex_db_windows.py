@@ -434,7 +434,7 @@ class TestTheWindowsEntryPoint:
         assert "No loudness undo record" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("path", ["nodes/plex-db/Dockerfile", "wrapper.sh"])
+@pytest.mark.parametrize("path", ["nodes/plex-db/Dockerfile", "docker/wrapper.sh"])
 def test_no_start_command_gives_the_node_its_own_thread_count(path):
     # wsgi.DEFAULT_THREADS is the one number. A start command with its own drifts from it: with 4 an app's workers
     # queued their requests, and the node's health check behind them.

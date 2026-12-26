@@ -8,8 +8,8 @@ import subprocess
 import pytest
 from loguru import logger
 
-from media_preview_generator import bounded_process
 from media_preview_generator.gpu import detect
+from media_preview_generator.subprocesses import bounded_process
 
 
 @pytest.fixture

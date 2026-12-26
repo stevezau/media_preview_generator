@@ -13,8 +13,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.ffprobe import AudioStream, ProbeError
-from media_preview_generator.freeze import Freeze
 from media_preview_generator.marker_types import Candidate, MarkerType, Source
 from media_preview_generator.markers.credits import cards as cards_mod
 from media_preview_generator.markers.credits import (
@@ -29,6 +27,8 @@ from media_preview_generator.markers.credits import (
     roll_rule,
 )
 from media_preview_generator.markers.credits.detector_reads import CreditsTextResult, Section
+from media_preview_generator.media.ffprobe import AudioStream, ProbeError
+from media_preview_generator.subprocesses.freeze import Freeze
 from tests.markers.credits import helpers
 from tests.markers.credits.helpers import cards
 

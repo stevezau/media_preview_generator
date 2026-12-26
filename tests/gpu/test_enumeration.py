@@ -8,8 +8,8 @@ import sys
 
 import pytest
 
-from media_preview_generator import bounded_process
 from media_preview_generator.gpu import enumeration
+from media_preview_generator.subprocesses import bounded_process
 
 
 class TestScanDevDri:

@@ -965,7 +965,7 @@ def test_a_mapped_file_is_looked_up_under_the_spelling_plex_stores(chapter_plan,
 def test_empty_plex_rows_never_complete_after_probe_failure_or_source_race(
     chapter_plan, chapter_config, monkeypatch, failure
 ):
-    from media_preview_generator.ffprobe import ProbeTimeoutError
+    from media_preview_generator.media.ffprobe import ProbeTimeoutError
 
     chapter_plan.server.path_mappings = []
     monkeypatch.setattr(

@@ -16,7 +16,7 @@ from contextlib import contextmanager
 
 from loguru import logger
 
-from .. import bounded_process
+from ..subprocesses import bounded_process
 
 # Minimum required FFmpeg version.  Everything below this is likely to
 # be missing hwaccel features we rely on (libplacebo apply_dolbyvision,

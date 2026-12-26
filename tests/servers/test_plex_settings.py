@@ -275,7 +275,9 @@ class TestPlexVendorExtractionStatus:
         plex.library.sections.return_value = [broken]
         plex_wrapper._plex = plex
 
-        with patch("media_preview_generator.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)):
+        with patch(
+            "media_preview_generator.servers.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)
+        ):
             status = plex_wrapper.get_vendor_extraction_status()
 
         assert status["libraries"] == [{"key": "99", "name": "Broken", "state": "unreadable", "reason": reason}]
@@ -287,7 +289,9 @@ class TestPlexVendorExtractionStatus:
         plex.library.sections.side_effect = RuntimeError("unauthorized")
         plex_wrapper._plex = plex
 
-        with patch("media_preview_generator.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)):
+        with patch(
+            "media_preview_generator.servers.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)
+        ):
             with pytest.raises(RuntimeError, match="unauthorized"):
                 plex_wrapper.get_vendor_extraction_status()
 
@@ -692,7 +696,9 @@ class TestPlexPreviewsReadiness:
         with (
             patch.object(PlexServer, "test_connection", return_value=ConnectionResult(ok=True, message="Connected")),
             patch("media_preview_generator.servers.plex_connection.requests.get") as get,
-            patch("media_preview_generator.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)),
+            patch(
+                "media_preview_generator.servers.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)
+            ),
         ):
             get.return_value = _prefs_response(**self._FSEVENTS_ON)
             payload = plex_wrapper.previews_readiness()

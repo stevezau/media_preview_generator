@@ -592,7 +592,7 @@ class TestGetVersionInfo:
         monkeypatch.setenv("GIT_BRANCH", "unknown")
         monkeypatch.setenv("GIT_SHA", "unknown")
         monkeypatch.setattr(
-            "media_preview_generator.version_check.get_latest_github_release",
+            "media_preview_generator.web.version_check.get_latest_github_release",
             lambda: "3.4.1",
         )
 
@@ -610,7 +610,7 @@ class TestGetVersionInfo:
         monkeypatch.setenv("GIT_BRANCH", "3.4.0")
         monkeypatch.setenv("GIT_SHA", "abc1234")
         monkeypatch.setattr(
-            "media_preview_generator.version_check.get_latest_github_release",
+            "media_preview_generator.web.version_check.get_latest_github_release",
             lambda: "3.4.1",
         )
 
@@ -628,7 +628,7 @@ class TestGetVersionInfo:
         monkeypatch.setenv("GIT_BRANCH", "3.4.1")
         monkeypatch.setenv("GIT_SHA", "def5678")
         monkeypatch.setattr(
-            "media_preview_generator.version_check.get_latest_github_release",
+            "media_preview_generator.web.version_check.get_latest_github_release",
             lambda: "3.4.1",
         )
 
@@ -645,7 +645,7 @@ class TestGetVersionInfo:
         monkeypatch.setenv("GIT_BRANCH", "dev")
         monkeypatch.setenv("GIT_SHA", "abc1234")
         monkeypatch.setattr(
-            "media_preview_generator.version_check.get_branch_head_sha",
+            "media_preview_generator.web.version_check.get_branch_head_sha",
             lambda _branch: "def5678901",
         )
 
@@ -663,7 +663,7 @@ class TestGetVersionInfo:
         monkeypatch.setenv("GIT_SHA", "abc1234")
         # head starts with git_sha → already at HEAD
         monkeypatch.setattr(
-            "media_preview_generator.version_check.get_branch_head_sha",
+            "media_preview_generator.web.version_check.get_branch_head_sha",
             lambda _branch: "abc1234567890",
         )
 
@@ -685,7 +685,7 @@ class TestGetVersionInfo:
             asked.append(branch)
             return "ed07876fedcba"
 
-        monkeypatch.setattr("media_preview_generator.version_check.get_branch_head_sha", _branch_head)
+        monkeypatch.setattr("media_preview_generator.web.version_check.get_branch_head_sha", _branch_head)
 
         from media_preview_generator.web.system_info import read_version_info
 
@@ -702,7 +702,7 @@ class TestGetVersionInfo:
         monkeypatch.setenv("GIT_BRANCH", "pr-123")
         monkeypatch.setenv("GIT_SHA", "abc1234")
         monkeypatch.setattr(
-            "media_preview_generator.version_check.get_latest_github_release",
+            "media_preview_generator.web.version_check.get_latest_github_release",
             lambda: "3.7.2",
         )
 
@@ -713,7 +713,7 @@ class TestGetVersionInfo:
             return None
 
         monkeypatch.setattr(
-            "media_preview_generator.version_check.get_branch_head_sha",
+            "media_preview_generator.web.version_check.get_branch_head_sha",
             _unexpected_branch_head,
         )
 
@@ -736,11 +736,11 @@ class TestGetVersionInfo:
             lambda: False,
         )
         monkeypatch.setattr(
-            "media_preview_generator.version_check.get_current_version",
+            "media_preview_generator.web.version_check.get_current_version",
             lambda: "3.4.0",
         )
         monkeypatch.setattr(
-            "media_preview_generator.version_check.get_latest_github_release",
+            "media_preview_generator.web.version_check.get_latest_github_release",
             lambda: "3.4.1",
         )
 
@@ -764,7 +764,7 @@ class TestGetVersionInfo:
             return "3.4.1"
 
         monkeypatch.setattr(
-            "media_preview_generator.version_check.get_latest_github_release",
+            "media_preview_generator.web.version_check.get_latest_github_release",
             counting_release,
         )
 

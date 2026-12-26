@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator import plex_client
 from media_preview_generator.config import Config
 from media_preview_generator.job_kinds import JOB_KINDS
 from media_preview_generator.jobs.admission import start_job_thread
+from media_preview_generator.servers import plex_client
 from media_preview_generator.web.jobs import JobManager
 from tests.helpers.probe_run import run_probe
 
@@ -23,13 +23,12 @@ import os
 import threading
 import time
 
-from media_preview_generator import plex_client
 from media_preview_generator.gpu import cache, vulkan_probe
 from media_preview_generator.inspector import lookups
 from media_preview_generator.jobs import worker
 from media_preview_generator.library_health import store as health_store
 from media_preview_generator.markers import store as marker_store
-from media_preview_generator.servers import plex_scheduled_jobs
+from media_preview_generator.servers import plex_client, plex_scheduled_jobs
 from media_preview_generator.web import (
     jobs,
     notifications,

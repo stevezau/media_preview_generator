@@ -9,8 +9,8 @@ import threading
 
 import pytest
 
-from media_preview_generator import bounded_process
-from media_preview_generator.bounded_process import run_bounded
+from media_preview_generator.subprocesses import bounded_process
+from media_preview_generator.subprocesses.bounded_process import run_bounded
 
 
 class UnkillableProcess:

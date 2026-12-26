@@ -29,9 +29,8 @@ from typing import Any, BinaryIO, NamedTuple
 import numpy as np
 from loguru import logger
 
-from ...bounded_process import reap_in_background
-from ...ffmpeg_text import SAYS_NOTHING_RE, extract_ffmpeg_error_summary
-from ...ffprobe import (
+from ...media.ffmpeg_text import SAYS_NOTHING_RE, extract_ffmpeg_error_summary
+from ...media.ffprobe import (
     ProbeError,
     ProbeStalledError,
     ProbeTimeoutError,
@@ -41,7 +40,6 @@ from ...ffprobe import (
     probe_media,
     video_packets,
 )
-from ...freeze import Freeze
 from ...processing.ffmpeg_exits import (
     DAMAGED_VIDEO_SUMMARY,
     FALLBACK_CODEC,
@@ -62,6 +60,8 @@ from ...processing.ffmpeg_exits import (
 )
 from ...processing.hwaccel import hwaccel_decode_args
 from ...processing.media_details import is_greyscale_h264, read_media_info
+from ...subprocesses.bounded_process import reap_in_background
+from ...subprocesses.freeze import Freeze
 from ...utils import cause_chain, dies_with_caller, scratch_dir, setpriv_could_not_start
 from ..progress import StepProgress, WorkerProgress
 from .roll_rule import FRAME_H, FRAME_W, Box, Row

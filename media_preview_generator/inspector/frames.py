@@ -22,7 +22,7 @@ import time
 
 from loguru import logger
 
-from ..ffprobe import ffprobe_path_for, kill_and_collect
+from ..media.ffprobe import ffprobe_path_for, kill_and_collect
 from ..processing.filter_chain import build_fps_filter, build_hdr10_zscale_chain
 from ..utils import niced
 

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, cast
 from loguru import logger
 
 from ...marker_types import ONLINE_SOURCES, SERVER_SOURCES, Candidate, FileIdentity, MarkerType, Source
-from ...media_length import is_cut_short
+from ...media.media_length import is_cut_short
 from ..decide_agreement import CREDITS_START_TOLERANCE_MS
 from ..decide_chapters import chapter_hint, chapter_over_story, credits_chapter_start_ms
 from ..decide_model import (

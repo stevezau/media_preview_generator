@@ -12,7 +12,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.ffprobe import MediaProbe, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.marker_types import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers.credits import (
     detector,
@@ -29,6 +28,7 @@ from media_preview_generator.markers.decide_chapters import chapter_hint, chapte
 from media_preview_generator.markers.pipeline_context import DetectorAnswer, DetectorUnavailableError
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_rows import FileRecord
+from media_preview_generator.media.ffprobe import MediaProbe, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers

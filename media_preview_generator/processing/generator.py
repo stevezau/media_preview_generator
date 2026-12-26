@@ -16,7 +16,7 @@ from loguru import logger
 
 from .. import utils
 from ..config import Config
-from ..ffmpeg_text import extract_ffmpeg_error_summary
+from ..media.ffmpeg_text import extract_ffmpeg_error_summary
 from ..shutdown import is_shutting_down
 from ..utils import (
     JOB_CONTINUES,

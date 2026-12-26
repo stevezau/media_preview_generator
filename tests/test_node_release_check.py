@@ -55,7 +55,7 @@ class TestTheDecision:
 
             def git(*args: str) -> str:
                 calls["git"].append(args)
-                return changed
+                return changed and f"M\t{changed}"
 
             def bump(current: str) -> str:  # the real one writes the repo's version files
                 calls["bumped"].append(current)
@@ -99,7 +99,13 @@ class TestTheDecision:
 
         check.main(["--ref", "dev"])
 
-        assert calls["git"] == [("diff", "--name-only", f"{self.TAG}..dev", "--", self.CHANGED, *check.NODE_FOLDERS)]
+        assert calls["git"] == [("diff", "--name-status", "-M", f"{self.TAG}..dev")]
+
+    @pytest.mark.parametrize("other", ["media_preview_generator/web/app.py", "nodes/worker/docker-compose.yml"])
+    def test_a_change_the_node_does_not_ship_needs_no_release(self, release, other):
+        release(changed=other)
+
+        assert check.main(["--ref", "dev"]) == 0
 
 
 class TestThePlugins:
@@ -120,7 +126,7 @@ class TestThePlugins:
             check._git("add", "-A")
             check._git("commit", "--quiet", "-m", "c")
 
-        commit("emby-plugin/Plugin.cs", "jellyfin-plugin/Plugin.cs")
+        commit("plugins/emby/Plugin.cs", "plugins/jellyfin/Plugin.cs")
         check._git("tag", "emby-plugin-v1.0.0.9")
         check._git("tag", "plugin-v10.11.0.9")
         return commit
@@ -132,7 +138,7 @@ class TestThePlugins:
 
     @pytest.mark.parametrize(
         ("changed", "needed", "unchanged"),
-        [("emby-plugin/Api/A.cs", "Emby", "Jellyfin"), ("jellyfin-plugin/Api/A.cs", "Jellyfin", "Emby")],
+        [("plugins/emby/Api/A.cs", "Emby", "Jellyfin"), ("plugins/jellyfin/Api/A.cs", "Jellyfin", "Emby")],
     )
     def test_a_change_in_a_plugins_folder_needs_that_plugins_release(self, repo, capsys, changed, needed, unchanged):
         repo(changed)
@@ -143,12 +149,42 @@ class TestThePlugins:
         assert f"{unchanged} plugin unchanged since" in out
 
     def test_tests_and_readmes_are_not_in_the_dll(self, repo):
-        repo("jellyfin-plugin/tests/T.cs", "jellyfin-plugin/README.md", "emby-plugin/README.md")
+        repo("plugins/jellyfin/tests/T.cs", "plugins/jellyfin/README.md", "plugins/emby/README.md")
 
         assert check.main(["--plugins"]) == 0
 
+    def test_a_file_that_only_moved_is_unchanged_and_one_edited_as_it_moved_is_not(self, repo, tmp_path, capsys):
+        (tmp_path / "old").mkdir()
+        (tmp_path / "old" / "Kept.cs").write_text("a line of code\n" * 20)
+        (tmp_path / "old" / "Edited.cs").write_text("some other code\n" * 20)
+        repo()
+        check._git("tag", "emby-plugin-v1.0.1.0")
+        check._git("mv", "old/Kept.cs", "plugins/emby/Kept.cs")
+        repo()
+        assert check.main(["--plugins"]) == 0
+
+        check._git("mv", "old/Edited.cs", "plugins/emby/Edited.cs")
+        repo("plugins/emby/Edited.cs")
+
+        assert check.main(["--plugins"]) == 1
+        out = capsys.readouterr().out
+        assert "plugins/emby/Edited.cs" in out and "Kept.cs" not in out
+
+    @pytest.mark.parametrize("target", ["plugins/emby/tests/A.cs", "elsewhere/A.cs"])
+    def test_a_file_that_moved_out_of_the_dll_is_a_change(self, repo, tmp_path, capsys, target):
+        (tmp_path / "plugins" / "emby").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "plugins" / "emby" / "A.cs").write_text("a line of code\n" * 20)
+        repo()
+        check._git("tag", "emby-plugin-v1.0.1.0")
+        (tmp_path / target).parent.mkdir(parents=True, exist_ok=True)
+        check._git("mv", "plugins/emby/A.cs", target)
+        repo()
+
+        assert check.main(["--plugins"]) == 1
+        assert "plugins/emby/A.cs" in capsys.readouterr().out
+
     def test_the_newest_version_tag_counts_not_the_newest_by_text(self, repo):
-        repo("emby-plugin/Api/A.cs")
+        repo("plugins/emby/Api/A.cs")
         check._git("tag", "emby-plugin-v1.0.0.10")
 
         assert check.main(["--plugins"]) == 0

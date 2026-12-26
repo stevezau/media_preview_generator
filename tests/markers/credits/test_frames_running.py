@@ -15,12 +15,12 @@ import numpy as np
 import pytest
 from pymediainfo import MediaInfo
 
-from media_preview_generator import bounded_process
 from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.credits.frames import (
     DecodeCancelledError,
     GpuDecodeError,
 )
+from media_preview_generator.subprocesses import bounded_process
 from tests.helpers.waiting import wait_for
 from tests.markers.credits.frames_helpers import MOVIE, _assert_gone, _detector, _reapers
 from tests.markers.credits.helpers import fake_ffmpeg
@@ -194,7 +194,7 @@ class TestAFirstFrameTheGpuDecodedWrong:
 @pytest.fixture
 def group_signals(monkeypatch):
     """The signals sent to a process group by the pause, still sent."""
-    from media_preview_generator import freeze
+    from media_preview_generator.subprocesses import freeze
 
     sent: list[tuple[int, int]] = []
     real = os.killpg
@@ -211,7 +211,7 @@ def group_signals(monkeypatch):
 @pytest.fixture
 def held_time(monkeypatch):
     """Moves the freeze's monotonic clock on by the seconds asked for, as a long pause would."""
-    from media_preview_generator import freeze
+    from media_preview_generator.subprocesses import freeze
 
     moved = [0.0]
     monkeypatch.setattr(

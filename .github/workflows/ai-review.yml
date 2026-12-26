@@ -13,7 +13,7 @@ name: AI review
 # A release pull request (dev into main, from this repository) gets architecture-review alone and is exempt from the
 # gate-files rule below: those changes already passed this check on dev.
 #
-# Each reviewer runs the Claude Code CLI installed from the lockfile in tools/issue-bot/ (as triage.yml does), not
+# Each reviewer runs the Claude Code CLI installed from the lockfile in scripts/claude-cli/ (as triage.yml does), not
 # claude-code-action. The CLI needs no GitHub App token and no `id-token: write`, so the job keeps `contents: read`
 # only. The model gets Read, Grep and Glob and no Bash. Its `--output-format json` reports the structured answer,
 # turns, tokens and cost, which the summary prints. Each reviewer's first 10 high-severity findings are then
@@ -26,7 +26,7 @@ name: AI review
 #
 # Where the code comes from: every job checks out the pull request's BASE commit into gate/ and runs the gate from
 # there (`python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py"`, which reads the path rules from
-# gate/.claude/hooks, the agent prompts from gate/.claude/agents and the CLI from the gate/tools/issue-bot
+# gate/.claude/hooks, the agent prompts from gate/.claude/agents and the CLI from the gate/scripts/claude-cli
 # lockfile). The pull request head is checked out beside it in pr/, only to be read and diffed. So a pull request
 # can't swap the gate's scripts, prompts or CLI. A release is the one exception (the `gate` step of select): it takes
 # gate/ from its own head, dev. This file always comes from the head, so with main's gate/ a file that dev had moved
@@ -42,14 +42,14 @@ name: AI review
 #   reviewers, unless the fork edits this workflow (see the known limit). The owner reads every fork pull request,
 #   and any change under .github/workflows/, before merging. Dependabot pull requests read the Dependabot copy of
 #   CLAUDE_CODE_OAUTH_TOKEN, so they are reviewed like any same-repo pull request; if that secret is removed they
-#   fail closed. A bump under .github/workflows/ or tools/issue-bot/ still needs the owner's override.
+#   fail closed. A bump under .github/workflows/ or scripts/claude-cli/ still needs the owner's override.
 # - The override: the owner adds the `ai-review-override` label. Only that run passes, and the notice and comment
 #   name the commit that was overridden: check it is the commit you read. Any later event on the same commit (another
 #   label, say) runs the review again and fails closed; add the override label again. A label added while a review
 #   runs waits for it to finish rather than cancelling it (the concurrency block says why). The workflow compares the
 #   label's sender with `github.repository_owner`, so the override works for user-owned repositories only.
 # - The gate-files rule: a pull request that changes anything under .github/workflows/, .github/actions/,
-#   tools/issue-bot/, .github/instructions/, .claude/, .agents/, .codex/, .gemini/ or .cursor/, or changes
+#   scripts/claude-cli/, .github/instructions/, .claude/, .agents/, .codex/, .gemini/ or .cursor/, or changes
 #   scripts/ai_review.py, ARCHITECTURE.md, .github/copilot-instructions.md, .mcp.json, .pre-commit-config.yaml or an
 #   agent instruction file in any folder (AGENTS.md, AGENTS.override.md, CLAUDE.md, CLAUDE.local.md, GEMINI.md), fails
 #   until the owner reads those files and overrides. Paths match without regard to case.
@@ -93,7 +93,7 @@ jobs:
       mode: ${{ steps.select.outputs.mode }}
       gate_files: ${{ steps.select.outputs.gate_files }}
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           disable-sudo-and-containers: true
@@ -169,7 +169,7 @@ jobs:
       DISABLE_ERROR_REPORTING: "1"
     steps:
       # The model job reaches only GitHub, npm (the locked CLI) and the Anthropic API.
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           disable-sudo-and-containers: true
@@ -234,9 +234,9 @@ jobs:
         # (its platform binary is already a locked dependency). The lockfile is the gate commit's, from gate/.
         run: |
           set -euo pipefail
-          npm ci --prefix gate/tools/issue-bot --ignore-scripts --no-audit --no-fund
-          node gate/tools/issue-bot/node_modules/@anthropic-ai/claude-code/install.cjs
-          gate/tools/issue-bot/node_modules/.bin/claude --version
+          npm ci --prefix gate/scripts/claude-cli --ignore-scripts --no-audit --no-fund
+          node gate/scripts/claude-cli/node_modules/@anthropic-ai/claude-code/install.cjs
+          gate/scripts/claude-cli/node_modules/.bin/claude --version
           # Nothing later in the job can rewrite the CLI or its lockfile.
           chmod -R a-w "$GITHUB_WORKSPACE/gate"
       - id: prompt
@@ -270,7 +270,7 @@ jobs:
           # The attempt is in the file name so a re-run's result is told from the earlier attempt's.
           [[ "$ATTEMPT" =~ ^[0-9]+$ ]] || { echo "::error::run_attempt is not a number"; exit 0; }
           # The aggregate job decides what a failed or invalid result means, so this step never fails the job.
-          "$GITHUB_WORKSPACE/gate/tools/issue-bot/node_modules/.bin/claude" -p --model "$MODEL" --max-turns 40 \
+          "$GITHUB_WORKSPACE/gate/scripts/claude-cli/node_modules/.bin/claude" -p --model "$MODEL" --max-turns 40 \
             --tools "Read,Grep,Glob" --add-dir "$RUNNER_TEMP/ai-review" \
             --disallowedTools "Read(//proc/**),Read(//sys/**),Read(./.git/config),Grep(//proc/**),Grep(//sys/**),Glob(//proc/**),Glob(//sys/**),Read(//dev/**),Grep(//dev/**),Glob(//dev/**),Grep(./.git/config),Glob(./.git/config)" \
             --strict-mcp-config --setting-sources "" --no-session-persistence --output-format json \
@@ -297,7 +297,7 @@ jobs:
           # Each high finding is re-checked once. Only a clear "not confirmed" removes it; any error leaves it.
           python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" verify --reviewer "$REVIEWER" --slice "$SLICE" \
             --attempt "$ATTEMPT" --model "$MODEL" --out "$RUNNER_TEMP/ai-review" \
-            --cli "$GITHUB_WORKSPACE/gate/tools/issue-bot/node_modules/.bin/claude" || true
+            --cli "$GITHUB_WORKSPACE/gate/scripts/claude-cli/node_modules/.bin/claude" || true
           exit 0
       # Lets the check say why the reviewer never ran. The file stays an invalid result, so the check still fails.
       - name: Name the step that stopped the reviewer
@@ -330,7 +330,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           disable-sudo-and-containers: true
@@ -406,7 +406,7 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           disable-sudo-and-containers: true

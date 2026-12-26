@@ -772,7 +772,7 @@ def _init_extensions(app: Flask) -> None:
     #      and breaks worker.py subprocess.* calls (GitHub #154).
     #   2. With async_mode="threading", every WebSocket connection pins one
     #      gunicorn thread for its lifetime. Page refreshes leave CLOSE_WAIT
-    #      sockets that exhaust the 8-thread pool — the entire UI then
+    #      sockets that exhaust the thread pool — the entire UI then
     #      freezes and Pause/Refresh fetches fail with "Failed to fetch".
     # HTTP long-polling sidesteps both: short-lived requests release threads
     # naturally; dead clients simply stop polling. allow_upgrades=False

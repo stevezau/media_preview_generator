@@ -80,10 +80,10 @@ updates:
     commit-message:
       prefix: "test(deps)"
 
-  # The Claude Code CLI that triage.yml and ai-review.yml install from tools/issue-bot/package-lock.json.
-  # GitHub refuses Dependabot npm pull requests that change files under .github/, so it lives in tools/.
+  # The Claude Code CLI that triage.yml and ai-review.yml install from scripts/claude-cli/package-lock.json.
+  # GitHub refuses Dependabot npm pull requests that change files under .github/, so it lives in scripts/.
   - package-ecosystem: npm
-    directory: /tools/issue-bot
+    directory: /scripts/claude-cli
     target-branch: dev
     schedule:
       interval: weekly

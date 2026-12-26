@@ -10,7 +10,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.ffprobe import ProbeError
 from media_preview_generator.marker_types import FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import missing, pipeline
 from media_preview_generator.markers.audio import fingerprint as fpmod
@@ -20,6 +19,7 @@ from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.pipeline import check_item
 from media_preview_generator.markers.pipeline_context import PipelineContext
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.media.ffprobe import ProbeError
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.markers import pipeline_helpers

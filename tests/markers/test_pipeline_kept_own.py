@@ -1244,8 +1244,8 @@ class TestRealPlexDatabase:
 
     @pytest.mark.parametrize("kind", ["movie", "episode"])
     def test_an_undecided_type_writes_the_item_byte_for_byte_as_before(self, tmp_path, monkeypatch, request, kind):
-        from media_preview_generator.ffprobe import Chapter
         from media_preview_generator.markers.store import MarkerStore
+        from media_preview_generator.media.ffprobe import Chapter
         from media_preview_generator.plex_db import codec, locks
         from tests.markers.plex_db_fixture import (
             CREDITS_ROW_EXTRA,

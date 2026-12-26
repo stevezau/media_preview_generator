@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from loguru import logger
 
-from ...freeze import Freeze
+from ...subprocesses.freeze import Freeze
 from . import cards, frames, roll_rule
 from .textdet_helper import TextDetUnavailableError
 

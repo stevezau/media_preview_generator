@@ -91,7 +91,7 @@ class TestLookupConnectsAsTheSendingServer:
         two_plex_servers[1].update(verify_ssl=False, timeout=17)
         get_settings_manager().set("media_servers", two_plex_servers)
 
-        with patch("media_preview_generator.plex_client.plex_server") as connect:
+        with patch("media_preview_generator.servers.plex_client.plex_server") as connect:
             resolve_plex_files_from_rating_key("777", server_id="plex-b")
 
         used = (*connect.call_args.args, connect.call_args.kwargs["verify_ssl"], connect.call_args.kwargs["timeout"])
@@ -104,7 +104,7 @@ class TestLookupConnectsAsTheSendingServer:
 
         get_settings_manager().set("media_servers", two_plex_servers)
 
-        with patch("media_preview_generator.plex_client.plex_server") as connect:
+        with patch("media_preview_generator.servers.plex_client.plex_server") as connect:
             assert resolve_plex_files_from_rating_key("777") == ([], None)
 
         connect.assert_not_called()

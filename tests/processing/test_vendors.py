@@ -414,7 +414,7 @@ class TestPlexRecentlyAddedPhotoLibraries:
         movies.search.return_value = []
         warnings: list[str] = []
         sink = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
-        monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda *_: None)
+        monkeypatch.setattr("media_preview_generator.servers.plex_client.time.sleep", lambda *_: None)
         try:
             with patch("media_preview_generator.servers.plex.PlexServer") as klass:
                 plex_obj = klass.return_value.connect.return_value
@@ -430,7 +430,7 @@ class TestPlexRecentlyAddedPhotoLibraries:
 
     @pytest.mark.parametrize("failing", ["connect", "sections"])
     def test_a_plex_that_cannot_be_asked_is_raised_not_listed_as_empty(self, failing, monkeypatch):
-        monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda *_: None)
+        monkeypatch.setattr("media_preview_generator.servers.plex_client.time.sleep", lambda *_: None)
         with patch("media_preview_generator.servers.plex.PlexServer") as klass:
             plex_obj = klass.return_value.connect.return_value
             if failing == "connect":

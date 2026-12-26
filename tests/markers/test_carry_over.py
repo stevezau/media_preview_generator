@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import carry_over as co
 from media_preview_generator.markers import job_log, missing, pipeline_currency, pipeline_log
@@ -24,6 +23,7 @@ from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.pipeline_context import DetectorAnswer
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.store_rows import PreviousDecision
+from media_preview_generator.media.ffprobe import Chapter, MediaProbe
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import SettableClock, ready_publisher
 from tests.markers.pipeline_helpers import _clients, _ctx, _registry, _run, detector_answer, store_file

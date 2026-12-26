@@ -14,7 +14,7 @@ import subprocess
 
 from loguru import logger
 
-from .. import bounded_process
+from ..subprocesses import bounded_process
 from ..utils import gpu_details_hint, gpu_settings_hint, is_macos
 from .enumeration import (
     NVIDIA_CONTROL_NODE,

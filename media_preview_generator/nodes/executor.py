@@ -25,10 +25,10 @@ from typing import Any, NamedTuple
 
 from loguru import logger
 
-from ..freeze import Freeze
 from ..logging_config import per_file_logger
 from ..processing.ffmpeg_exits import FALLBACK_CODEC, FALLBACK_HWACCEL, CodecNotSupportedError
 from ..shutdown import is_shutting_down, request_shutdown
+from ..subprocesses.freeze import Freeze
 from . import protocol
 from .client import (
     MAX_ARTIFACT_BYTES,

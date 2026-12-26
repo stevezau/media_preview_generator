@@ -39,7 +39,7 @@ OUT_PATH = ROOT / "media_preview_generator" / "release_notes.json"
 # Run from a checkout with nothing installed: the package is beside this folder and release_notes needs no third party.
 sys.path.insert(0, str(ROOT))
 
-from media_preview_generator import release_notes  # noqa: E402
+from media_preview_generator.web import release_notes  # noqa: E402
 
 
 def fetch_releases() -> list[dict]:

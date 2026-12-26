@@ -15,9 +15,9 @@ from typing import TYPE_CHECKING, NamedTuple, cast
 import numpy as np
 from loguru import logger
 
-from ...ffprobe import ProbeError, ProbeStalledError, probe_media
 from ...filesystem import disk_identity
 from ...marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
+from ...media.ffprobe import ProbeError, ProbeStalledError, probe_media
 from ...shutdown import is_shutting_down
 from ..carry_over import is_carried_over
 from ..decide_agreement import AUDIO_OR_SERVER

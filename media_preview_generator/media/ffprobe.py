@@ -2,8 +2,8 @@
 the main video stream's codec, first packet headers and last readable timestamp, and the bounded kill it shares with the
 fingerprint ffmpeg.
 
-Every ffprobe is killed with a bounded wait (:mod:`media_preview_generator.bounded_process`), and no new one is
-started while ``MAX_STUCK_PROCESSES`` are still stuck.
+Every ffprobe is killed with a bounded wait (:mod:`media_preview_generator.subprocesses.bounded_process`), and no new
+one is started while ``MAX_STUCK_PROCESSES`` are still stuck.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Any
 
 from loguru import logger
 
-from .bounded_process import kill_and_collect, stuck_processes
+from ..subprocesses.bounded_process import kill_and_collect, stuck_processes
 from .display_rotation import display_matrix, rotation_filter
 
 FFPROBE_REAPER = "ffprobe-reaper"

@@ -21,10 +21,11 @@ One FFmpeg pass serves every server that owns the file. A job pinned to one serv
 ```
 media_preview_generator/        the Python package
 nodes/                          installers and images for worker nodes and Plex database nodes
-emby-plugin/ jellyfin-plugin/   C# plugins for the two servers
+plugins/                        C# plugins for Emby and Jellyfin
+docker/                         what the image starts with, and the loudness analyser it builds
 tests/                          one folder per area of the package; tests/e2e drives the web UI with Playwright
-tools/issue-bot/                the locked Claude Code CLI the CI bots run
-scripts/                        repo checks, docs generation, model downloads, release and CI helpers
+scripts/                        repo checks, docs generation, model downloads, release and CI helpers;
+                                claude-cli/ locks the Claude Code version the CI bots run
 docs/                           the user docs site (mediapreviewgenerator.dev)
 .claude/ .agents/               the AI agents, their rules and skills
 ```
@@ -42,6 +43,7 @@ Inside `media_preview_generator/`, start here:
 - `output/`: one publisher per file layout behind `OutputAdapter` (`base.py`). `journal.py` keeps the `.meta` notes that
   say whether an output is current.
 - `gpu/`: finds the graphics cards and what each can do.
+- `media/`: what ffprobe and FFmpeg say about a file. `subprocesses/`: starts, watches, pauses and kills them.
 - `markers/`: `pipeline.py` takes a file through its steps. Answers come from `sources/`, `credits/` and `audio/`;
   `decide.py` turns stored answers into markers; `publishers/` writes them to each server. The order of the intro rules is
   two lists: `_INTRO_PASSES` (`intro_passes.py`, which answers are asked) and `_INTRO_STAGES` (`decide.py`, what one asking

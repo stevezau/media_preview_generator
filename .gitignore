@@ -70,13 +70,13 @@ media_preview_generator/release_notes.json
 # Real docs screenshots should live under docs/ and be added explicitly.
 *.png
 !docs/**/*.png
-!emby-plugin/thumb.png
-!jellyfin-plugin/thumb.png
+!plugins/emby/thumb.png
+!plugins/jellyfin/thumb.png
 
 # Emby plugin build output (`dotnet build` locally and in CI)
-emby-plugin/bin/
-emby-plugin/obj/
-emby-plugin/out/
+plugins/emby/bin/
+plugins/emby/obj/
+plugins/emby/out/
 
 # Docs site build output (docs.yml builds into site/; a local Jekyll build into docs/_site/)
 site/
@@ -86,7 +86,7 @@ docs/.bundle/
 docs/vendor/
 
 # The issue bot's locked Claude Code CLI, installed by CI only
-tools/issue-bot/node_modules/
+scripts/claude-cli/node_modules/
 
 # pytest-split unit durations (CI splits unit by count)
 .test_durations

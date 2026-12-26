@@ -19,12 +19,12 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-from media_preview_generator import ffprobe
-from media_preview_generator.ffprobe import AudioStream, ProbeError, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.marker_types import FileIdentity
 from media_preview_generator.markers.audio import POINT_S
 from media_preview_generator.markers.audio import fingerprint as fpmod
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.media import ffprobe
+from media_preview_generator.media.ffprobe import AudioStream, ProbeError, ProbeStalledError, ProbeTimeoutError
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import SettableClock
 from tests.markers.fakes import process_state as _state
@@ -287,7 +287,7 @@ def test_a_mount_that_stalled_during_a_pause_before_the_start_starts_no_ffmpeg(m
         )  # other files' reads got stuck on the mount while everything was paused
         paused[0] = False
 
-    from media_preview_generator import freeze
+    from media_preview_generator.subprocesses import freeze
 
     monkeypatch.setattr(freeze, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
     with (
@@ -456,7 +456,7 @@ def test_a_cancel_between_runs_starts_no_retry():
 
 def test_the_retries_share_the_calls_time_limit(monkeypatch):
     # One time limit for the whole call, so a waiter's LOCK_WAIT_S still covers it however many ffmpegs it ran.
-    from media_preview_generator import freeze
+    from media_preview_generator.subprocesses import freeze
 
     clock = SettableClock(1_000.0)
     monkeypatch.setattr(freeze, "time", SimpleNamespace(monotonic=clock, sleep=time.sleep))
@@ -499,13 +499,15 @@ def test_an_ffmpeg_whose_output_outlives_the_kill_never_holds_the_worker(tmp_pat
     monkeypatch.setattr(fpmod, "KILL_WAIT_S", 0.5)
     pid_file = tmp_path / "holder.pid"
     script = tmp_path / "ffmpeg"
-    script.write_text(f'#!/bin/sh\nsetsid sleep 60 &\necho $! > "{pid_file}"\nexec sleep 60\n')
+    script.write_text(f"#!/bin/sh\nsetsid sh -c 'echo $$ > \"{pid_file}\"; exec sleep 60' &\nexec sleep 60\n")
     script.chmod(0o755)
     started_procs: list[subprocess.Popen] = []
     real_popen = subprocess.Popen
 
     def popen(*args, **kwargs):
         started_procs.append(real_popen(*args, **kwargs))
+        # Until the holder has left it, the kill of ffmpeg's whole group would take the holder too.
+        wait_for(lambda: pid_file.exists() and pid_file.read_text().strip(), what="the holder to start")
         return started_procs[-1]
 
     monkeypatch.setattr(fpmod.subprocess, "Popen", popen)
@@ -523,10 +525,6 @@ def test_an_ffmpeg_whose_output_outlives_the_kill_never_holds_the_worker(tmp_pat
         (proc,) = started_procs
         assert proc.returncode is None  # handed on, not collected on the worker thread
     finally:
-        for _ in range(50):
-            if pid_file.exists() and pid_file.read_text().strip():
-                break
-            time.sleep(0.1)
         os.kill(int(pid_file.read_text()), 9)
     assert elapsed < 0.5 + 0.5 + 3.0  # bounded, not the 60 s the pipe is held
     # Once the pipe is let go, the reaper collects the killed ffmpeg: no zombie is left behind.
@@ -561,7 +559,7 @@ class TestPause:
 
     @pytest.fixture
     def group_signals(self, monkeypatch):
-        from media_preview_generator import freeze
+        from media_preview_generator.subprocesses import freeze
 
         monkeypatch.setattr(fpmod, "_POLL_S", 0.05)
         sent: list[tuple[int, int]] = []
@@ -628,7 +626,7 @@ class TestPause:
     def test_no_ffmpeg_starts_while_paused(self, tmp_path, monkeypatch, group_signals):
         # The freeze's clock is moved on past the time limit while paused, so the limit itself can stay long enough for
         # a busy host to start the stand-in ffmpeg.
-        from media_preview_generator import freeze
+        from media_preview_generator.subprocesses import freeze
 
         moved = [0.0]
         clock = SimpleNamespace(monotonic=lambda: time.monotonic() + moved[0], sleep=time.sleep)

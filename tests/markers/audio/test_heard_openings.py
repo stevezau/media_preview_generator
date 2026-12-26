@@ -15,7 +15,6 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
-from media_preview_generator.ffprobe import MediaProbe
 from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import intro_passes, pipeline_context, pipeline_detectors
 from media_preview_generator.markers.audio import (
@@ -45,6 +44,7 @@ from media_preview_generator.markers.importers import imported_detail
 from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
+from media_preview_generator.media.ffprobe import MediaProbe
 from tests.markers.audio.helpers import DUR, N_POINTS, Audio, Plant, noise, pts, season_spec
 from tests.markers.audio.season_helpers import (
     BY_TWO,

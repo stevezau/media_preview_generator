@@ -10,11 +10,11 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-from media_preview_generator.ffprobe import ProbeError, ProbeStalledError, ProbeTimeoutError, StreamStarts
 from media_preview_generator.markers.audio import end_picture as ep
 from media_preview_generator.markers.audio import gpu_decode
 from media_preview_generator.markers.audio.matcher import Hit
 from media_preview_generator.markers.credits import frames
+from media_preview_generator.media.ffprobe import ProbeError, ProbeStalledError, ProbeTimeoutError, StreamStarts
 from tests.markers.credits.helpers import VENDORS, cant_decode_lines, fake_ffmpeg
 
 

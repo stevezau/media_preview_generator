@@ -16,8 +16,6 @@ from loguru import logger
 from ..config import load_config
 from ..filesystem import disk_identity
 from ..job_kinds import JOB_KIND_INTRO_CREDITS
-from ..job_sources import RECENTLY_ADDED_SOURCE as RECENTLY_ADDED_SOURCE  # ``jobs.orchestrator`` reads it from here
-from ..job_sources import sent_by_a_sender, source_words
 from ..jobs.admission import start_job_thread
 from ..jobs.checkpoints import checkpoint_items, read_checkpoint
 from ..jobs.dispatcher import get_or_create_dispatcher
@@ -57,6 +55,8 @@ from ..jobs.lifecycle import (
 )
 from ..jobs.orchestrator import build_multi_server_registry
 from ..jobs.parking import JobParked, park_if_unavailable
+from ..jobs.sources import RECENTLY_ADDED_SOURCE as RECENTLY_ADDED_SOURCE  # ``jobs.orchestrator`` reads it from here
+from ..jobs.sources import sent_by_a_sender, source_words
 from ..jobs.worker import JOB_LOG_SKIP, job_thread, register_job_thread, unregister_job_thread
 from ..marker_types import Source
 from ..processing.failures import clear_failures, failure_scope

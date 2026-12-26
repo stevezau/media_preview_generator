@@ -31,5 +31,7 @@ def plex_server_under_test(mock_config, monkeypatch):
     server = PlexServer(plex_server_config(mock_config))
     server.connect = MagicMock()
     server.connect.return_value.put = record_pref_writes(monkeypatch)
-    with patch("media_preview_generator.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)):
+    with patch(
+        "media_preview_generator.servers.plex_client.retry_plex_call", side_effect=lambda f, *a, **k: f(*a, **k)
+    ):
         yield server

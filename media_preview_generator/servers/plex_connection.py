@@ -13,8 +13,8 @@ import requests
 import urllib3
 from loguru import logger
 
-from .. import plex_client
 from ..utils import redact_secrets
+from . import plex_client
 from .base import (
     MediaServer,
     ServerConfig,
