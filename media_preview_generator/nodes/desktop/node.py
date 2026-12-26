@@ -14,7 +14,15 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Protocol
 
-from ..protocol import DEFAULT_PORT, NODE_PROTOCOL, PROTOCOL_HEADER, ROUTE_HEALTH, ROUTE_STATUS, sendable_key
+from ..protocol import (
+    DEFAULT_PORT,
+    IDENTITY_FILE,
+    NODE_PROTOCOL,
+    PROTOCOL_HEADER,
+    ROUTE_HEALTH,
+    ROUTE_STATUS,
+    sendable_key,
+)
 from .status import Reply, View, describe
 
 STARTER_LOGON = "logon"
@@ -22,7 +30,7 @@ STARTER_TASK = "task"
 STARTER_NONE = "none"
 
 # How long after a start no answer still reads as starting, and how long a stop may take.
-STARTING_S = 30.0
+STARTING_S = 60.0
 STOP_WAIT_S = 10.0
 _ANSWER_MAX_BYTES = 64 * 1024
 
@@ -36,6 +44,9 @@ class System(Protocol):
         """The command line of the node's logon entry, or None without one."""
 
     def has_boot_task(self) -> bool: ...
+
+    def task_running(self) -> bool | None:
+        """Whether the boot task is running, or None when this user can't read it."""
 
     def own_processes(self) -> list[int]:
         """The ids of this user's installed node processes."""
@@ -63,16 +74,18 @@ def log_file(folder: str) -> str:
     return os.path.join(folder, "logs", "node.log")
 
 
+def _stored(folder: str, field: str) -> str:
+    """One text field of the node's own file, or "" when the file or the field is missing or malformed."""
+    try:
+        with open(os.path.join(folder, IDENTITY_FILE), encoding="utf-8") as handle:
+            return json.load(handle)[field].strip()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return ""
+
+
 def read_key(folder: str, environ: Mapping[str, str]) -> str:
     """The key the node expects, in the node's own order, or "" when there is none to send."""
-    key = environ.get("NODE_KEY", "").strip() or environ.get("AGENT_TOKEN", "").strip()
-    if not key:
-        try:
-            with open(os.path.join(folder, "node.json"), encoding="utf-8") as handle:
-                stored = json.load(handle)
-            key = stored["key"].strip()
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-            return ""
+    key = environ.get("NODE_KEY", "").strip() or environ.get("AGENT_TOKEN", "").strip() or _stored(folder, "key")
     return key if sendable_key(key) else ""
 
 
@@ -137,19 +150,41 @@ class Node:
             return STARTER_LOGON
         return STARTER_TASK if self.system.has_boot_task() else STARTER_NONE
 
-    def _answers(self) -> bool:
-        return self._ask(self.port, ROUTE_HEALTH).code == 200
+    def _health(self) -> Reply:
+        return self._ask(self.port, ROUTE_HEALTH)
+
+    def _is_own(self, health: Reply) -> bool:
+        """Whether ``health`` carries the id in this node's own file."""
+        body = health.body
+        block = body.get("node") if isinstance(body, dict) else None
+        own = _stored(self.folder, "id")
+        return health.code == 200 and bool(own) and isinstance(block, dict) and block.get("id") == own
 
     def running(self) -> bool:
         if self.system.own_processes():
             return True
+        if self.starter() != STARTER_TASK:
+            return False
         # The boot task's process is in another sign-in session, where this one may not read what it is.
-        return self.starter() == STARTER_TASK and self._answers()
+        state = self.system.task_running()
+        return self._is_own(self._health()) if state is None else state
 
     def look(self) -> View:
-        """Ask once. The key is sent only while this user's node runs: a stopped node's port is anyone's to take."""
+        """Ask once.
+
+        The key is sent only when both hold: the node runs (one of this user's installed node processes, or the boot
+        task read as running, or, where its state can't be read, the port answering as below), and ``/v1/health``,
+        asked without the key, names the id in this node's own file. A stopped node's port is anyone's to take.
+        """
         running = self.running()
-        reply = self._ask(self.port, ROUTE_STATUS, read_key(self.folder, self._environ)) if running else Reply()
+        reply = Reply()
+        if running:
+            health = self._health()
+            if self._is_own(health):
+                reply = self._ask(self.port, ROUTE_STATUS, read_key(self.folder, self._environ))
+            else:
+                # The code alone: whatever answered isn't taken at its word about this node.
+                reply = Reply(health.code)
         self.refused = reply.code in (401, 429)
         if reply.code == 200:
             self._starting_until = 0.0
@@ -200,10 +235,10 @@ class Node:
                 refused = refused or f"{exc.strerror or exc}."
         deadline = self._clock() + STOP_WAIT_S
         # A task's process may not show among this user's own, so its port has to go quiet too.
-        while self.system.own_processes() or (task and self._answers()):
+        while self.system.own_processes() or (task and (self.system.task_running() or self._is_own(self._health()))):
             if self._clock() >= deadline:
                 why = f"Windows didn't allow it: {refused}" if refused else "it is still running."
-                raise ActionFailed(f"{why} Restart the PC to stop it, or run install.ps1 again.")
+                raise ActionFailed(f"{why} Restart the PC, then try again.")
             self._sleep(0.5)
         self._starting_until = 0.0
 

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import logging
 import sys
 
 import pytest
@@ -127,7 +126,7 @@ def test_show_log_opens_the_nodes_log_or_says_there_is_none(parts, tmp_path):
     assert opened == [node.log]
 
 
-def test_a_look_that_goes_wrong_does_not_end_the_loop(parts, monkeypatch, caplog):
+def test_a_look_that_goes_wrong_does_not_end_the_loop(parts, monkeypatch, loguru_caplog):
     tray, node, _opened, _said = parts
     looks = []
 
@@ -140,9 +139,8 @@ def test_a_look_that_goes_wrong_does_not_end_the_loop(parts, monkeypatch, caplog
 
     monkeypatch.setattr(node, "look", look)
     monkeypatch.setattr(tray_module, "POLL_S", 0.01)
-    with caplog.at_level(logging.ERROR, logger="mpg.node.tray"):
-        tray.poll()
-    assert len(looks) == 2 and "Couldn't look at the node" in caplog.text
+    tray.poll()
+    assert len(looks) == 2 and "Couldn't look at the node" in loguru_caplog.text
 
 
 def test_the_self_test_draws_every_look():

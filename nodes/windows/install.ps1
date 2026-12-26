@@ -238,17 +238,20 @@ try {
         $shortcut.Arguments = "--start --port $Port"
         $shortcut.WorkingDirectory = $InstallDir
         $shortcut.Save()
-        # From an elevated prompt, through Explorer: an elevated icon couldn't be stopped by a later normal update.
+        # An elevated icon couldn't be stopped by a later normal update: from an elevated prompt it goes through
+        # Explorer, and without one it waits for the next sign-in.
         $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
         $elevatedHere = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-        if ($elevatedHere -and (Get-Process -Name explorer -ErrorAction SilentlyContinue)) {
-            Start-Process -FilePath "explorer.exe" -ArgumentList (ConvertTo-Argument $TrayShortcut)
+        if ($elevatedHere) {
+            if (Get-Process -Name explorer -ErrorAction SilentlyContinue) {
+                Start-Process -FilePath "explorer.exe" -ArgumentList (ConvertTo-Argument $TrayShortcut)
+            }
         } else {
             Start-Process -FilePath $TrayExe -ArgumentList "--port $Port" -WorkingDirectory $InstallDir
         }
     }
 } catch {
-    Write-Warning "The node is installed, but its notification area icon isn't: $($_.Exception.Message)"
+    Write-Warning "The node is installed, but its notification area icon isn't: $($_.Exception.Message) Run install.ps1 again."
 }
 
 $address = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |

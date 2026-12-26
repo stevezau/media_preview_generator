@@ -26,10 +26,9 @@ from typing import Any
 from loguru import logger
 
 from ...utils import atomic_json_save, get_config_dir
-from ..protocol import KEY_MAX_LEN, ROLE_PLEX_DB, ROLE_WORKER, sendable_key
+from ..protocol import IDENTITY_FILE, KEY_MAX_LEN, ROLE_PLEX_DB, ROLE_WORKER, sendable_key
 from .nodelog import SECRET_EXTRA
 
-IDENTITY_FILE = "node.json"
 # The examples in the docs and compose files once carried keys with this in them; a key copied from there is public.
 PLACEHOLDER_MARK = "change-me"
 # A key set with NODE_KEY is new, so it must be long enough not to be guessed. A Plex helper's AGENT_TOKEN predates the

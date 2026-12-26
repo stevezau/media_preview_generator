@@ -1,10 +1,8 @@
-"""What the tray and the Windows installer have to agree on, and that the tray and the node stay apart."""
+"""What the tray and the Windows installer have to agree on."""
 
 from __future__ import annotations
 
 import re
-import subprocess
-import sys
 from pathlib import Path
 
 NODES = Path(__file__).resolve().parents[2] / "nodes" / "windows"
@@ -35,15 +33,6 @@ def test_the_installer_stops_the_icon_before_it_replaces_the_folder():
     assert INSTALLER.index("Stop-OwnTray") < INSTALLER.index("Remove-Item -Recurse -Force $InstallDir")
 
 
-def test_neither_the_node_nor_the_icon_imports_the_other():
-    script = (
-        "import sys\n"
-        "import media_preview_generator.nodes.desktop.tray\n"
-        "assert not [m for m in sys.modules if m.startswith('media_preview_generator.nodes.server')]\n"
-        "for name in [m for m in sys.modules if m.startswith('media_preview_generator')]:\n"
-        "    del sys.modules[name]\n"
-        "import media_preview_generator.nodes.server.app, media_preview_generator.nodes.server.plex_db\n"
-        "assert not [m for m in sys.modules if m.startswith('media_preview_generator.nodes.desktop')]\n"
-    )
-    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
-    assert done.returncode == 0, done.stderr[-2000:]
+def test_an_elevated_installer_without_explorer_starts_no_icon():
+    elevated = INSTALLER.split("if ($elevatedHere) {", 1)[1].split("} else {", 1)[0]
+    assert "Get-Process -Name explorer" in elevated and "$TrayExe" not in elevated

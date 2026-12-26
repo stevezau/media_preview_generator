@@ -14,8 +14,11 @@ if sys.platform != "win32":
     raise ImportError("The tray runs on Windows only.")
 
 import ctypes
+import uuid
 import winreg
+from collections.abc import Callable
 from ctypes import wintypes
+from typing import Any
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "MediaPreviewGeneratorPlexDbNode"
@@ -103,6 +106,83 @@ def _image_path(pid: int) -> str:
         _kernel32.CloseHandle(handle)
 
 
+class _Variant(ctypes.Structure):
+    # An empty VARIANT (VT_EMPTY) is all this passes.
+    _fields_ = [("vt", wintypes.WORD), ("reserved", wintypes.WORD * 3), ("data", ctypes.c_void_p * 2)]
+
+
+_CLSID_TASK_SCHEDULER = "0f87369f-a4e5-4cfc-bd3e-73e6154572dd"
+_IID_TASK_SERVICE = "2faba4c7-4da9-4013-9697-20cc3fd40f85"
+_TASK_STATE_RUNNING = 4
+_CLSCTX_INPROC_SERVER = 0x1
+
+
+def _guid(text: str) -> ctypes.Array:
+    return (ctypes.c_char * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
+
+
+def _table(interface: ctypes.c_void_p) -> Any:
+    """A COM interface's table of methods."""
+    return ctypes.cast(interface, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+
+
+def _call(interface: ctypes.c_void_p, index: int, types: tuple, *arguments: Any) -> None:
+    """Call the method at ``index`` of a COM interface's table; OSError when it fails."""
+    method = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types)(_table(interface)[index])
+    result = method(interface, *arguments)
+    if result < 0:
+        raise OSError(f"COM call {index} failed: {result & 0xFFFFFFFF:#010x}")
+
+
+def _task_state(name: str) -> int:
+    """Task Scheduler's own state number for a task, asked over COM: ``schtasks`` only prints it translated."""
+    ole32, oleaut32 = ctypes.WinDLL("ole32"), ctypes.WinDLL("oleaut32")
+    oleaut32.SysAllocString.restype = ctypes.c_void_p
+    oleaut32.SysAllocString.argtypes = (wintypes.LPCWSTR,)
+    oleaut32.SysFreeString.argtypes = (ctypes.c_void_p,)
+    initialised = ole32.CoInitializeEx(None, 0) >= 0
+    interfaces: list[ctypes.c_void_p] = []
+    strings: list[int] = []
+
+    def new() -> ctypes.c_void_p:
+        interfaces.append(ctypes.c_void_p())
+        return interfaces[-1]
+
+    def bstr(text: str) -> int:
+        strings.append(oleaut32.SysAllocString(text))
+        return strings[-1]
+
+    pointer = ctypes.POINTER(ctypes.c_void_p)
+    try:
+        service, folder, task = new(), new(), new()
+        result = ole32.CoCreateInstance(
+            _guid(_CLSID_TASK_SCHEDULER),
+            None,
+            _CLSCTX_INPROC_SERVER,
+            _guid(_IID_TASK_SERVICE),
+            ctypes.byref(service),
+        )
+        if result < 0:
+            raise OSError(f"No Task Scheduler: {result & 0xFFFFFFFF:#010x}")
+        # ITaskService::Connect (this PC, this user), ::GetFolder, ITaskFolder::GetTask, IRegisteredTask::get_State.
+        empty = _Variant()
+        _call(service, 10, (_Variant,) * 4, empty, empty, empty, empty)
+        _call(service, 7, (ctypes.c_void_p, pointer), bstr("\\"), ctypes.byref(folder))
+        _call(folder, 13, (ctypes.c_void_p, pointer), bstr(name), ctypes.byref(task))
+        state = ctypes.c_int()
+        _call(task, 9, (ctypes.POINTER(ctypes.c_int),), ctypes.byref(state))
+        return state.value
+    finally:
+        release: Callable[..., Any] = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)
+        for interface in reversed(interfaces):
+            if interface:
+                release(_table(interface)[2])(interface)
+        for string in strings:
+            oleaut32.SysFreeString(string)
+        if initialised:
+            ole32.CoUninitialize()
+
+
 def _schtasks(*arguments: str) -> str:
     """Run one Task Scheduler command: "" when it worked, else what it said."""
     program = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "schtasks.exe")
@@ -141,6 +221,13 @@ class WindowsSystem:
         if os.path.exists(os.path.join(self.install_dir, TASK_MARKER)):
             return True
         return not _schtasks("/Query", "/TN", self.task)
+
+    def task_running(self) -> bool | None:
+        try:
+            state = _task_state(self.task)
+        except OSError:
+            return None  # hidden from this user (registered from an elevated prompt), or no such task
+        return None if state == 0 else state == _TASK_STATE_RUNNING
 
     def own_processes(self) -> list[int]:
         folder = os.path.normcase(os.path.abspath(self.install_dir)) + os.sep

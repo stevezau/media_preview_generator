@@ -63,11 +63,14 @@ function Get-OwnNode {
         Where-Object { $_.Path -and $_.Path.StartsWith("$InstallDir\", [StringComparison]::OrdinalIgnoreCase) }
 }
 
+function Get-OwnTray {
+    Get-Process -Name "MediaPreviewNode" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith("$InstallDir\", [StringComparison]::OrdinalIgnoreCase) }
+}
+
 function Stop-OwnTray {
     # Never an error: an icon that can't be stopped mustn't stop an install or uninstall of the node.
-    $trays = @(Get-Process -Name "MediaPreviewNode" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and $_.Path.StartsWith("$InstallDir\", [StringComparison]::OrdinalIgnoreCase) })
-    foreach ($tray in $trays) {
+    foreach ($tray in @(Get-OwnTray)) {
         Stop-Process -InputObject $tray -Force -ErrorAction SilentlyContinue
         Wait-Process -InputObject $tray -Timeout 10 -ErrorAction SilentlyContinue
     }

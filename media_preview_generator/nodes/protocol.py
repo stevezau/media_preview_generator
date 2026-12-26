@@ -35,6 +35,10 @@ APP_INSTANCE_HEADER = "X-MPG-App-Instance"
 # address never writes into its Plex what was meant for this node's (agent protocol 2, ``plex_db.remote``).
 NODE_UID_HEADER = "X-MPG-Node-Uid"
 
+# A node's own file in its config folder: ``id`` and ``key`` among others (``nodes/server/identity.py`` writes it, the
+# tray beside the node reads it).
+IDENTITY_FILE = "node.json"
+
 # The port a node listens on unless it is told another one (NODE_PORT).
 DEFAULT_PORT = 9494
 

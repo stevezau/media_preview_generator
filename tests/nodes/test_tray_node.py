@@ -11,7 +11,7 @@ import pytest
 from media_preview_generator.nodes.desktop import node as tray_node
 from media_preview_generator.nodes.desktop.node import ActionFailed, Node
 from media_preview_generator.nodes.desktop.status import Reply, View, describe
-from tests.nodes.tray_fakes import KEY, STATUS, FakeSystem, stand_in_node
+from tests.nodes.tray_fakes import KEY, NODE_ID, STATUS, FakeSystem, stand_in_node
 
 COMMAND = r'"C:\Users\a b\PlexDbNode\PlexDbNode.exe" "--port" "9495"'
 
@@ -102,18 +102,41 @@ def test_the_nodes_folder_and_log_are_the_entry_points(monkeypatch):
     assert tray_node.log_file("d") == os.path.join("d", "logs", "node.log")
 
 
+def _write_identity(folder) -> None:
+    (folder / "node.json").write_text(json.dumps({"id": NODE_ID, "key": KEY}), encoding="utf-8")
+
+
 def _node(system, port, tmp_path, **kwargs) -> Node:
-    (tmp_path / "node.json").write_text(json.dumps({"id": "a", "key": KEY}), encoding="utf-8")
+    _write_identity(tmp_path)
     return Node(system, folder=str(tmp_path), port=port, environ={}, **kwargs)
 
 
 class TestLooking:
-    def test_a_running_node_is_asked_with_its_key(self, tmp_path):
+    def test_a_node_that_names_its_own_id_is_asked_with_its_key(self, tmp_path):
         with stand_in_node() as server:
             node = _node(FakeSystem(command=COMMAND, processes=[5]), server.port, tmp_path)
             view = node.look()
         assert view == View("ready", "Ready. The app asked 1 min ago", "PlexPC, version 1.4.0")
-        assert server.seen == [("/v1/status", f"Bearer {KEY}")]
+        assert server.seen == [("/v1/health", None), ("/v1/status", f"Bearer {KEY}")]
+
+    @pytest.mark.parametrize(
+        "health",
+        [{"ok": True, "node": {"id": "another"}}, {"ok": True}, {"node": "x"}, {"node": {"id": None}}, b"<html>"],
+        ids=["another-id", "no-node", "not-a-block", "no-id", "not-json"],
+    )
+    def test_whatever_else_answers_on_the_port_is_never_sent_the_key(self, tmp_path, health):
+        with stand_in_node() as server:
+            server.health = health
+            view = _node(FakeSystem(command=COMMAND, processes=[5]), server.port, tmp_path).look()
+        assert view == View("trouble", "Not answering")
+        assert server.seen == [("/v1/health", None)]
+
+    def test_without_its_own_id_on_file_no_key_is_sent(self, tmp_path):
+        with stand_in_node() as server:
+            server.health = {"node": {"id": ""}}
+            node = Node(FakeSystem(processes=[5]), folder=str(tmp_path), port=server.port, environ={"NODE_KEY": KEY})
+            assert node.look().line == "Not answering"
+        assert server.seen == [("/v1/health", None)]
 
     def test_the_key_is_not_sent_to_whatever_holds_a_stopped_nodes_port(self, tmp_path):
         with stand_in_node() as server:
@@ -121,11 +144,30 @@ class TestLooking:
         assert view.line == "Stopped"
         assert server.seen == []
 
-    def test_a_boot_tasks_node_is_found_by_its_health_answer(self, tmp_path):
+    @pytest.mark.parametrize("state", [True, None], ids=["running", "state-unreadable"])
+    def test_a_boot_tasks_node_is_found_and_asked(self, tmp_path, state):
+        system = FakeSystem(task=True)
+        system.task_state = state
         with stand_in_node() as server:
-            view = _node(FakeSystem(task=True), server.port, tmp_path).look()
+            view = _node(system, server.port, tmp_path).look()
         assert view.look == "ready"
-        assert server.seen == [("/v1/health", None), ("/v1/status", f"Bearer {KEY}")]
+        assert server.seen[-1] == ("/v1/status", f"Bearer {KEY}")
+        assert all(sent is None for _path, sent in server.seen[:-1])
+
+    def test_a_task_that_is_not_running_gets_no_key_even_for_the_same_id(self, tmp_path):
+        system = FakeSystem(task=True)
+        system.task_state = False
+        with stand_in_node() as server:
+            view = _node(system, server.port, tmp_path).look()
+        assert view.line == "Stopped"
+        assert server.seen == []
+
+    def test_a_running_task_whose_port_is_quiet_is_not_answering(self, tmp_path):
+        system = FakeSystem(task=True)
+        system.task_state = True
+        with stand_in_node() as server:
+            port = server.port
+        assert _node(system, port, tmp_path).look().line == "Not answering"
 
     def test_a_refused_key_is_remembered(self, tmp_path):
         with stand_in_node() as server:
@@ -150,6 +192,21 @@ class TestLooking:
         assert _node(FakeSystem(processes=[5]), port, tmp_path).look().line == "Not answering"
 
 
+@pytest.mark.parametrize(
+    ("environ", "key"),
+    [({}, KEY), ({"AGENT_TOKEN": "a" * 32}, "a" * 32), ({"NODE_KEY": "n" * 32, "AGENT_TOKEN": "a" * 32}, "n" * 32)],
+    ids=["file", "agent-token", "node-key"],
+)
+def test_the_key_and_id_are_read_from_the_file_the_node_itself_writes(tmp_path, environ, key):
+    from media_preview_generator.nodes.server import identity
+
+    identity.store_key(str(tmp_path), KEY)
+    written = identity.load_identity(str(tmp_path), announce_key=False)
+    assert tray_node.read_key(str(tmp_path), environ) == key
+    node = Node(FakeSystem(), folder=str(tmp_path), port=1, environ=environ)
+    assert node._is_own(Reply(200, {"node": {"id": written.id}}))
+
+
 class _Clock:
     def __init__(self):
         self.now = 100.0
@@ -161,15 +218,15 @@ class _Clock:
         self.now += seconds
 
 
-def _quiet(system, *, answers=lambda: False, **kwargs):
-    """A Node whose port answers only while ``answers`` says so."""
+def _quiet(system, *, folder="nowhere", answers=lambda: False):
+    """A Node whose port answers as that node only while ``answers`` says so."""
     clock = _Clock()
     node = Node(
         system,
-        folder="nowhere",
+        folder=str(folder),
         port=1,
         environ={},
-        ask=lambda *a: Reply(200, {}) if answers() else Reply(),
+        ask=lambda *a: Reply(200, {"node": {"id": NODE_ID}}) if answers() else Reply(),
         clock=clock,
         sleep=clock.sleep,
     )
@@ -201,7 +258,7 @@ class TestTheLogonEntrysNode:
         system = FakeSystem(command=COMMAND, processes=[5])
         system.kill_error = PermissionError(13, "Access is denied")
         node, _ = _quiet(system)
-        with pytest.raises(ActionFailed, match=r"Access is denied\. Restart the PC"):
+        with pytest.raises(ActionFailed, match=r"Access is denied\. Restart the PC, then try again\.$"):
             node.restart()
         assert system.calls == [("kill", 5)]
 
@@ -222,10 +279,11 @@ class TestTheBootTasksNode:
         _quiet(system)[0].start()
         assert system.calls == [("run_task",)]
 
-    def test_stop_ends_the_task_and_waits_for_the_port_to_go_quiet(self):
+    def test_stop_ends_the_task_and_waits_for_the_port_to_go_quiet(self, tmp_path):
+        _write_identity(tmp_path)
         system = FakeSystem(task=True)
         asked = iter([True, True, False])
-        node, clock = _quiet(system, answers=lambda: next(asked))
+        node, clock = _quiet(system, folder=tmp_path, answers=lambda: next(asked))
         node.stop()
         assert system.calls == [("end_task",)]
         assert clock.now == 101.0
@@ -234,12 +292,19 @@ class TestTheBootTasksNode:
         ("refusal", "said"),
         [("Access is denied.", "Windows didn't allow it: Access is denied."), ("", "it is still running.")],
     )
-    def test_a_task_node_that_keeps_answering_is_a_failure(self, refusal, said):
+    def test_a_task_node_that_keeps_answering_is_a_failure(self, tmp_path, refusal, said):
+        _write_identity(tmp_path)
         system = FakeSystem(task=True)
         system.task_refusal = refusal
-        node, _ = _quiet(system, answers=lambda: True)
+        node, _ = _quiet(system, folder=tmp_path, answers=lambda: True)
         with pytest.raises(ActionFailed, match=said):
             node.stop()
+
+    def test_a_task_still_read_as_running_after_stop_is_a_failure(self):
+        system = FakeSystem(task=True)
+        system.task_state = True
+        with pytest.raises(ActionFailed, match="it is still running"):
+            _quiet(system)[0].stop()
 
     def test_a_task_windows_wont_start_says_why(self):
         system = FakeSystem(task=True)

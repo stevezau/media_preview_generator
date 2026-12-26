@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KEY = "k" * 32
+NODE_ID = "node-id-1"
 STATUS = {
     "name": "PlexPC",
     "version": "1.4.0",
@@ -25,6 +26,7 @@ class StandInNode:
         self.status: object = dict(STATUS)
         self.code: int | None = None
         self.seen: list[tuple[str, str | None]] = []
+        self.health: object = {"ok": True, "node": {"id": NODE_ID}}
         self.port = 0
 
 
@@ -37,7 +39,7 @@ def stand_in_node() -> Iterator[StandInNode]:
             authorization = self.headers.get("Authorization")
             node.seen.append((self.path, authorization))
             if self.path == "/v1/health":
-                code, body = 200, {"ok": True}
+                code, body = 200, node.health
             elif self.path != "/v1/status":
                 code, body = 404, {}
             elif authorization != f"Bearer {KEY}":
@@ -75,12 +77,16 @@ class FakeSystem:
         self.kill_error: OSError | None = None
         self.spawn_error: OSError | None = None
         self.task_refusal = ""
+        self.task_state: bool | None = None
 
     def logon_command(self) -> str | None:
         return self.command
 
     def has_boot_task(self) -> bool:
         return self.task
+
+    def task_running(self) -> bool | None:
+        return self.task_state
 
     def own_processes(self) -> list[int]:
         return list(self.processes)

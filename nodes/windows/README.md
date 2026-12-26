@@ -58,7 +58,7 @@ No, when:
 version.
 
 - **Show log** opens `node.log`.
-- **Restart** restarts the node.
+- **Restart** stops the node and starts it again. It also starts a stopped node.
 - **Quit** stops the node and removes the icon. The node starts again the next time you sign in, or when you open
   **Media Preview Node** from the Start menu.
 

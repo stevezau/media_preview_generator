@@ -62,6 +62,9 @@ def main() -> int:
 
     check(node.starter() == args.starter, f"the node's starter is read as {args.starter} ({node.starter()})")
     wait("the node answers")
+    # Read from Task Scheduler itself; None would mean the COM call doesn't work, and the tray would do without it.
+    if args.starter == "task":
+        check(system.task_running() is True, f"the boot task reads as running ({system.task_running()})")
     said_running = line()
     check(said_running.startswith("Ready."), f"the status line from the real node: {said_running!r}")
 
@@ -85,6 +88,8 @@ def main() -> int:
 
     press("Quit")
     check(not answers() and not system.own_processes(), "Quit stopped the node")
+    if args.starter == "task":
+        check(system.task_running() is False, f"and reads as not running ({system.task_running()})")
     said_stopped = line()
     check(said_stopped == "Stopped", f"a stopped node reads Stopped ({said_stopped!r})")
 

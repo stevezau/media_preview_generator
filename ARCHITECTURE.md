@@ -53,8 +53,10 @@ Inside `media_preview_generator/`, start here:
 - `loudness/` and `voice/` don't import each other. What they share is in `audio_jobs/`.
 - `library_health/`, `inspector/`, `search/`: the data behind those pages.
 - `results_versions/`: which version of a feature made a result, and the offer to redo older ones.
-- `nodes/`: the app's side of nodes; `server/` is the program a node runs. A Plex database node installs only a few
-  packages, so the modules it loads may import no others (`tests/nodes/test_plex_db_node_imports.py`).
+- `nodes/`: the app's side of nodes; `server/` is the program a node runs; `desktop/` is the Windows tray beside a
+  Plex database node, which talks to the node only over its local address and may not import `server/`. A Plex database
+  node installs only a few packages, so the modules it loads may import no others
+  (`tests/nodes/test_plex_db_node_imports.py`).
 - `config/` loads settings into `Config`; `upgrade.py` migrates them; `allowed_paths.py` holds the folders a path from a
   browser or webhook may be in; `job_kinds.py` is the contract for job types other than previews.
 

@@ -39,11 +39,6 @@ function Wait-Until([scriptblock]$Condition) {
     return $false
 }
 
-function Get-Tray {
-    Get-Process -Name "MediaPreviewNode" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and $_.Path.StartsWith("$InstallDir\", [StringComparison]::OrdinalIgnoreCase) }
-}
-
 function Test-Node {
     try { [bool](Invoke-RestMethod "http://127.0.0.1:$Port/v1/health" -TimeoutSec 2) } catch { $false }
 }
@@ -109,7 +104,7 @@ public static class Windows32 {
 
 # One icon, with the window pystray gives it: the process got as far as its message loop.
 function Test-TrayWindow {
-    $trays = @(Get-Tray)
+    $trays = @(Get-OwnTray)
     $trays.Count -eq 1 -and [bool]([Windows32]::ClassesOf($trays[0].Id) -like "MediaPreviewNode*SystemTrayIcon")
 }
 
@@ -118,7 +113,7 @@ function Test-TrayWindow {
 
 # An install without the icon, as an earlier version left it, then an update that adds it.
 & (Join-Path $Package "install.ps1") -Port $Port -PlexConfigDir $plex -NoIcon
-Check (-not (Get-Tray)) "-NoIcon starts no icon"
+Check (-not (Get-OwnTray)) "-NoIcon starts no icon"
 Check (-not (Test-Path -LiteralPath $TrayShortcut)) "-NoIcon leaves no Start menu shortcut"
 Check (-not (Get-ItemProperty $RunKey -Name $TrayRunValue -ErrorAction SilentlyContinue)) "-NoIcon leaves no logon entry"
 
@@ -135,7 +130,7 @@ Check (Wait-Until { (Test-Path $trayLog) -and (Get-Content -Raw $trayLog) -match
 Check ((Get-Content -Raw $trayLog) -notmatch $key) "the icon's log doesn't hold the key"
 
 # The running icon's own menu, opened as a right click opens it, then read while the icon keeps looking at the node.
-$first = @(Get-Tray)[0].Id
+$first = @(Get-OwnTray)[0].Id
 function Get-Popup { @([Windows32]::WindowsOf($first, "#32768", $true)) }
 function Save-Screen([string]$Name) {
     try {
@@ -169,7 +164,7 @@ Check (Wait-Until { @(Get-Popup).Count -eq 0 }) "and closes"
 
 $second = Start-Process -FilePath $TrayExe -ArgumentList "--port $Port" -PassThru
 Check ($second.WaitForExit(30000)) "a second start exits"
-Check (@(Get-Tray).Count -eq 1 -and @(Get-Tray)[0].Id -eq $first) "and leaves the first icon alone"
+Check (@(Get-OwnTray).Count -eq 1 -and @(Get-OwnTray)[0].Id -eq $first) "and leaves the first icon alone"
 
 # The icon's own Restart, Show log, Quit and start, on the node the logon entry starts.
 & $Python $Proof --install-dir $InstallDir --port $Port --starter logon
@@ -184,13 +179,13 @@ Check (Wait-Until { Test-Node }) "the Start menu shortcut starts the stopped nod
 Check (Wait-Until { Test-TrayWindow }) "and shows the icon"
 
 # An update over a running icon.
-$old = @(Get-Tray)[0].Id
+$old = @(Get-OwnTray)[0].Id
 & (Join-Path $Package "install.ps1") -Port $Port -PlexConfigDir $plex
-Check (Wait-Until { (Test-TrayWindow) -and @(Get-Tray)[0].Id -ne $old }) "an update replaces the running icon"
+Check (Wait-Until { (Test-TrayWindow) -and @(Get-OwnTray)[0].Id -ne $old }) "an update replaces the running icon"
 Check (Test-Node) "and the node runs"
 
 & (Join-Path $Package "install.ps1") -Port $Port -PlexConfigDir $plex -NoIcon
-Check (-not (Get-Tray) -and -not (Test-Path -LiteralPath $TrayShortcut)) "-NoIcon removes an icon that was there"
+Check (-not (Get-OwnTray) -and -not (Test-Path -LiteralPath $TrayShortcut)) "-NoIcon removes an icon that was there"
 Check (Test-Node) "and the node runs"
 
 # A download whose icon program is missing still installs a working node.
@@ -214,29 +209,31 @@ Check (Wait-Until { -not (Test-Node) }) "the task's node is stopped"
 Start-Process -FilePath $TrayExe -ArgumentList "--port $Port"
 Check (Wait-Until { Test-Node }) "the icon starting at sign-in starts the boot task's node"
 
-# For information, not asserted: may a token without administrator rights end and run the task?
+# A token whose Administrators group is deny-only, as a normal window of an administrator has: it may still stop and
+# start the boot task's node, which is what Quit and Restart do.
 $out = Join-Path $env:RUNNER_TEMP "restricted.txt"
 $probe = Join-Path $env:RUNNER_TEMP "restricted.cmd"
 Set-Content -Path $probe -Encoding ascii -Value @(
     "@echo off",
     "whoami /groups | findstr S-1-5-32-544 > `"$out`" 2>&1",
     "schtasks /End /TN `"$TaskName`" >> `"$out`" 2>&1",
+    "echo ended with %errorlevel%. >> `"$out`"",
     "schtasks /Run /TN `"$TaskName`" >> `"$out`" 2>&1",
-    "echo done >> `"$out`""
+    "echo ran with %errorlevel%. >> `"$out`""
 )
 Start-Process -FilePath "runas.exe" -ArgumentList "/trustlevel:0x20000", "`"$probe`""
-if (Wait-Until { (Test-Path $out) -and (Get-Content -Raw $out) -match "done" }) {
-    "--- restricted token (its administrators group, then schtasks /End and /Run) ---"
-    Get-Content $out
-} else {
-    "The restricted-token probe didn't finish."
-}
+Check (Wait-Until { (Test-Path $out) -and (Get-Content -Raw $out) -match "ran with \d+\." }) "the restricted token's commands ran"
+$said = Get-Content -Raw $out
+$said
+Check ($said -match "deny only") "they ran without administrator rights"
+Check ($said -match "ended with 0\." -and $said -match "ran with 0\.") "and ended and started the boot task"
+Check (Wait-Until { Test-Node }) "its node answers again"
 
 $installed = Join-Path $InstallDir "uninstall.ps1"
 Push-Location $env:RUNNER_TEMP
 & $installed -RemoveData -RemoveUndoRecord
 Pop-Location
-Check (-not (Get-Tray) -and -not (Test-Node)) "uninstall stops the icon and the node"
+Check (-not (Get-OwnTray) -and -not (Test-Node)) "uninstall stops the icon and the node"
 Check (-not (Test-Path $InstallDir)) "removes the program folder"
 Check (-not (Test-Path -LiteralPath $TrayShortcut)) "removes the Start menu shortcut"
 Check (-not (Get-ItemProperty $RunKey -Name $TrayRunValue -ErrorAction SilentlyContinue)) "removes the icon's logon entry"

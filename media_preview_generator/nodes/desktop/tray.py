@@ -7,14 +7,14 @@ shortcut); ``--self-test`` checks the build has what the icon needs, then exits.
 from __future__ import annotations
 
 import argparse
-import logging
-import logging.handlers
 import os
 import sys
 import threading
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
+
+from loguru import logger
 
 from . import status
 from .node import STARTER_TASK, ActionFailed, Node, node_dir, port_of
@@ -28,8 +28,6 @@ _TOOLTIP_MAX = 127
 WM_TRAY_NOTIFY = 0x400 + 11
 WM_RBUTTONUP = 0x205
 _DOT = {status.LOOK_READY: (46, 160, 67), status.LOOK_STARTING: (140, 140, 140), status.LOOK_TROUBLE: (215, 58, 73)}
-
-log = logging.getLogger("mpg.node.tray")
 
 
 def draw(look: str) -> Any:
@@ -114,7 +112,7 @@ class Tray:
                 return
             look_changed = view.look != self.view.look
             if look_changed or view.node != self.view.node:
-                log.info("%s (%s)", view.line, view.node)
+                logger.info("{} ({})", view.line, view.node)
             self.view = view
             if self.icon is not None:
                 if look_changed:
@@ -123,12 +121,12 @@ class Tray:
 
     def show_log(self) -> None:
         if not os.path.isfile(self.node.log):
-            self._message(APP_NAME, f"Couldn't open the log: there is no file at {self.node.log} yet.")
+            self._message(APP_NAME, f"Couldn't show the log: there is no file at {self.node.log} yet.")
             return
         try:
             self._open_log(self.node.log)
         except OSError as exc:
-            self._message(APP_NAME, f"Couldn't open the log: {exc}. It is at {self.node.log}.")
+            self._message(APP_NAME, f"Couldn't show the log: {exc}. It is at {self.node.log}.")
 
     def _act(self, what: str, work: Callable[[], None], then: Callable[[], None]) -> None:
         if self.action is not None and self.action.is_alive():
@@ -138,13 +136,13 @@ class Tray:
             try:
                 work()
             except ActionFailed as exc:
-                log.warning("Couldn't %s the node: %s", what, exc)
+                logger.warning("Couldn't {} the node: {}", what, exc)
                 self._message(APP_NAME, f"Couldn't {what} the node: {exc}")
             except Exception as exc:
-                log.exception("Couldn't %s the node", what)
+                logger.exception("Couldn't {} the node", what)
                 self._message(APP_NAME, f"Couldn't {what} the node: {exc}")
             else:
-                log.info("Did %s the node", what)
+                logger.info("Did {} the node", what)
                 then()
 
         self.action = threading.Thread(target=run, name=f"tray-{what}")
@@ -171,7 +169,7 @@ class Tray:
             try:
                 self.refresh()
             except Exception:
-                log.exception("Couldn't look at the node")
+                logger.exception("Couldn't look at the node")
             self._wake.wait(REFUSED_POLL_S if self.node.refused else POLL_S)
             self._wake.clear()
 
@@ -193,17 +191,22 @@ class Tray:
 
 def _log_to(folder: str) -> None:
     """The icon's own log, beside the node's. It holds the status lines and actions, never the key."""
-    logs = os.path.join(folder, "logs")
+    logger.remove()
+    # The windowed build has no console: sys.stderr is None there. diagnose=False: a traceback's variable values could
+    # hold the key.
+    if sys.stderr is not None:
+        logger.add(sys.stderr, level="INFO", diagnose=False)
     try:
-        os.makedirs(logs, exist_ok=True)
-        handler: logging.Handler = logging.handlers.RotatingFileHandler(
-            os.path.join(logs, "tray.log"), maxBytes=500_000, backupCount=1, encoding="utf-8"
+        logger.add(
+            os.path.join(folder, "logs", "tray.log"),
+            level="INFO",
+            rotation="500 KB",
+            retention=1,
+            encoding="utf-8",
+            diagnose=False,
         )
     except OSError:
-        handler = logging.NullHandler()
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-    log.addHandler(handler)
-    log.setLevel(logging.INFO)
+        pass  # an icon without a log still works
 
 
 def self_test() -> int:
@@ -245,12 +248,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.start or (first and node.starter() == STARTER_TASK):
         tray.start()
     if not first:
-        log.info("Another icon is already showing")
+        logger.info("Another icon is already showing")
         return 0
     try:
         tray.run()
     except Exception:
-        log.exception("The icon stopped with an error")
+        logger.exception("The icon stopped with an error")
         return 1
     return 0
 
