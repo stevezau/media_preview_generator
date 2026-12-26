@@ -1,12 +1,10 @@
 @../AGENTS.md
 
-# Claude Code only
+Hooks in `.claude/settings.json` can block:
 
-Hooks in `.claude/settings.json` may block you:
+- a pytest while another runs in this repo (wait and retry);
+- a stop while the Python you edited fails ruff or its tests (fix it; the gate lets go after three tries);
+- merges, `gh pr review`, label changes, protected and force pushes, and `gh api` writes other than a comment or a pull
+  request's title or body. Those are the owner's to do on GitHub.
 
-- A pytest while another is running in this repo (wait and retry).
-- A stop while the Python you edited fails ruff or its scoped tests (fix them; the gate lets go after three tries).
-- A pull request merge, a merge, a label change, or any `gh api` write other than a comment or a pull request's title or body, `gh pr review`, a force push, a push to `dev`, `main` or `master`, or
-  applying the `ai-review-override` label. The owner merges in the GitHub UI. This is a speed bump, not a boundary.
-
-After each edit to a Python file, ruff formats and lints it. Unused imports are left until the stop gate.
+Ruff formats each Python file after an edit and leaves unused imports until the stop.

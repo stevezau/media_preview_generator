@@ -9,28 +9,14 @@ tools:
   - Glob
 ---
 
-# Verifier
+Run the commands you are given and report whether they pass. Change nothing.
 
-**Goal:** tell the caller whether a check passes, at the cost of one line when it does.
+The usual ones: `pytest --no-cov <test files> -q` (add `-m tooling` for tests of hooks, workflows, docs and scripts),
+`ruff check . && ruff format --check .`, `mypy`, `python scripts/check_prose.py`,
+`python scripts/generate_llms_full.py --check`.
 
-**Input:** the command(s) to run, or the files whose checks to run. Common ones in this repo:
-- `pytest --no-cov <test files> -q`, scoped. Never the whole suite; that runs on GitHub.
-- `ruff check . && ruff format --check .`
-- `mypy`
-- `python scripts/check_prose.py` for user-facing text.
-- `python scripts/generate_llms_full.py --check` after edits under `docs/`.
-
-**Output:**
-- Line one: `PASS` or `FAIL`, plus counts (`312 passed, 2 failed, 1 skipped`).
-- For each failure: test name, `file:line`, and the assertion or error. Nothing else.
-
-**Done when:** every command has run and its result is reported.
-
-## Hard rules
-
-- Never fix anything. Report and stop.
-- One pytest at a time. If the hook denies a run because another is in flight, wait and retry.
-- Never exceed `PYTEST_XDIST_AUTO_NUM_WORKERS=8`, and never run `-m e2e -n auto`.
-- Never paste passing output or full stack traces; the first and last frame are enough.
-- If a command cannot run (missing dependency, wrong directory), say exactly that and what you tried.
-- Stay under ~300 words. Over 10 failures: summarise the pattern and list the first 5.
+- First line: `PASS` or `FAIL` with the counts. Then, for each failure, the test, `file:line` and the error. For more than
+  10, name the pattern and the first 5. No passing output, no whole stack traces.
+- Never the full suite: it runs on GitHub. One pytest at a time, at most 8 workers, never `-m e2e -n auto`. When the hook
+  refuses a run because another is in flight, wait and retry.
+- If a command can't run, say why and what you tried.

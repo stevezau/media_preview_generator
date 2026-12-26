@@ -86,7 +86,8 @@ that break them.
    the servers whose enabled libraries contain it. `resolve_per_item_pin` (`jobs/worker.py`) narrows that: a job's
    `server_id_filter` always wins, and a notification from a server publishes only to that server (Plex, Emby or
    Jellyfin). The exception is a Plex event sent to the shared `/api/webhooks/incoming` URL, which publishes to every
-   owning server, as do Sonarr, Radarr and path-only bodies sent there. Test every server type (Plex, Emby, Jellyfin) for new routing, not one.
+   owning server, as do Sonarr, Radarr and path-only bodies sent there. Test new routing with every server type (Plex,
+   Emby, Jellyfin), not one.
 
 7. **Never log tokens.** Plex tokens, access tokens and webhook secrets stay out of log lines, error text and URLs
    that reach a log.

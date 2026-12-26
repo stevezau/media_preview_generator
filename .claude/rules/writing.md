@@ -18,10 +18,9 @@ paths:
 
 # Writing for users
 
-Applies to every word a user reads: README, CONTRIBUTING, `DOCKERHUB_README.md`, SECURITY.md, AI_POLICY.md, the
-compose files, the Unraid templates and `ca_profile.xml`, plugin and node READMEs, `docs/`, the app's templates and JS strings, and Python strings that reach a
-user (API errors, job logs, notifications, readiness cards, Library Health reasons, the container log). Release
-notes too. Code comments, docstrings, `.claude/` and commit messages are not covered.
+Applies to every word a user reads: the files listed above, the app's templates and JS strings, release notes, and Python
+strings that reach a user (API errors, job logs, notifications, readiness cards, Library Health reasons, the container
+log). Code comments, docstrings, `.claude/` and commit messages are not covered.
 
 The test for every sentence: does the reader need it to decide or do something? If not, cut it.
 
@@ -96,6 +95,5 @@ when they must do something. No migration numbers, internal names, `@` mentions 
 
 ## Checking
 
-`python scripts/check_prose.py` flags dashes, padding words, American spellings of "analysed" and doubled words; CI
-runs it. It finds the mechanical tells only.
-Reread what you wrote as someone who has never seen this app.
+`python scripts/check_prose.py` finds the mechanical slips only, and CI runs it. Reread what you wrote as someone who has
+never seen this app.
