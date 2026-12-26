@@ -377,6 +377,10 @@ class _TaskRun:
         # (node's path, app's path) of the file: the job log names it by this app's path throughout.
         self._path_swap = path_swap
 
+    def _gone_after_s(self) -> float:
+        """How long the node may be silent before it counts as gone: longer for one that calls this app."""
+        return getattr(self._client, "gone_after_s", None) or NODE_GONE_AFTER_S
+
     def _refused_key(self) -> Exception:
         """The file's end once the node refused the key: queued again with no drop counted (not the file's doing),
         and the node checked now, whose check then reads the refused key for its card."""
@@ -560,7 +564,7 @@ class _TaskRun:
                 if failed_polls == 0:
                     failing_since = asked_at
                 failed_polls += 1
-                if failed_polls >= MAX_FAILED_POLLS and time.monotonic() - failing_since >= NODE_GONE_AFTER_S:
+                if failed_polls >= MAX_FAILED_POLLS and time.monotonic() - failing_since >= self._gone_after_s():
                     raise self._unavailable(f"{name} stopped answering: {exc}") from exc
                 self._sleep()
                 continue
@@ -658,7 +662,7 @@ class _TaskRun:
                     and not isinstance(exc, NodeStoppingError)
                     and exc.reason != UNREACHABLE_TIMEOUT
                 )
-                if passing and (failed < MAX_FAILED_POLLS or time.monotonic() - failing_since < NODE_GONE_AFTER_S):
+                if passing and (failed < MAX_FAILED_POLLS or time.monotonic() - failing_since < self._gone_after_s()):
                     logger.debug("{}frames not fetched yet: {}", self._prefix, exc)
                     time.sleep(POLL_INTERVAL_S)
                     continue

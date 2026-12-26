@@ -33,6 +33,7 @@ from ...nodes.registry import (
     STATE_UPDATE_NEEDED,
     NodeDetails,
     app_version,
+    client_for,
     get_registry,
     legacy_ping,
     library_outcome,
@@ -42,6 +43,7 @@ from ...nodes.registry import (
 from ...nodes.settings import (
     KEY_MASK,
     find_node,
+    is_linked,
     node_mappings,
     node_users,
     normalise_key,
@@ -154,7 +156,7 @@ def _not_found() -> tuple[Any, int]:
 
 def _no_address(record: dict) -> tuple[Any, int] | None:
     """A 400 for a node saved with no address (written by hand), which can't be asked anything; None when it has one."""
-    if record.get("url"):
+    if record.get("url") or is_linked(record):
         return None
     return jsonify({"error": f"{record.get('name') or 'This node'} has no address. Enter it on the Nodes page."}), 400
 
@@ -588,7 +590,7 @@ def test_node_access(node_id: str):
         mappings = node_mappings(record)
     try:
         result = run_test_access(
-            make_client(record["url"], record["key"]),
+            client_for(record, make_client),
             mappings,
             sm.get("media_servers") or [],
             node_name=str(record.get("name") or "This node"),
@@ -653,7 +655,7 @@ def node_log(node_id: str):
     except ValueError:
         return jsonify({"error": "lines must be a number"}), 400
     try:
-        answer = make_client(record["url"], record["key"]).log(lines)
+        answer = client_for(record, make_client).log(lines)
     except NodeError as exc:
         if isinstance(exc, NodeProtocolError) and exc.node is None:
             # An older Plex helper (the check found one here) has no log to share, which is how it is, not a failure

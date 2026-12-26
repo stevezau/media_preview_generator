@@ -23,6 +23,7 @@ from loguru import logger
 from . import protocol
 from .access_results import AccessResultStore
 from .client import (
+    UNREACHABLE_NOT_CALLING,
     NodeAddress,
     NodeAuthError,
     NodeClient,
@@ -32,8 +33,10 @@ from .client import (
     NodeTimeoutError,
     unreachable_advice,
 )
+from .link.hub import get_links
+from .link.session import link_session
 from .protocol import PathMapping
-from .settings import KEY_PLACES, find_node, node_mappings, server_agent
+from .settings import KEY_PLACES, find_node, is_linked, node_mappings, server_agent
 from .temp_problem import TEMP_FULL, TEMP_MISSING, TEMP_PERMISSION, TEMP_READ_ONLY
 
 STATE_CONNECTING = "connecting"
@@ -86,6 +89,10 @@ RESTART_WINDOW_S = 120.0
 # then one every 3 s) on this app's address, so the node held back the right key pasted next too.
 KEY_REFUSED_RECHECK_S = 10.0
 CHECK_ATTEMPTS = 3
+# The silence a node that calls this app is allowed before a task on it is given up (by address: the executor's
+# NODE_GONE_AFTER_S). Longer, as its requests may have to find a new connection; under the node's own
+# TASK_UNPOLLED_EXPIRY_S.
+LINKED_GONE_AFTER_S = 40.0
 ATTEMPT_GAP_S = 4.0
 NOT_VISIBLE_WINDOW_S = 600.0
 NOT_VISIBLE_LIMIT = 3
@@ -243,6 +250,8 @@ class _Live:
     seen_url: str = ""
     offline_streak: int = 0
     next_check: float = 0.0
+    # How many checks had begun when a linked node last connected: one of those is followed by another.
+    connected_at_check: int = 0
     # When (``clock``) the node last said it is stopping, until it answers again; None meanwhile.
     restarting_since: float | None = None
     # When (``clock``) a check last found the node refusing the key.
@@ -308,8 +317,21 @@ def make_client(url: str, key: str) -> NodeClient:
     return NodeClient(NodeAddress(url, key))
 
 
-def _default_client(record: dict) -> NodeClient:
-    return make_client(str(record.get("url") or ""), str(record.get("key") or ""))
+def client_for(record: dict, by_address: Callable[[str, str], NodeClient] | None = None) -> NodeClient:
+    """The client for a stored node: at its address, or over the link for one that calls this app.
+
+    Args:
+        record: The node's record.
+        by_address: Builds a client from an address and key; :func:`make_client` by default.
+    """
+    if not is_linked(record):
+        return (by_address or make_client)(str(record.get("url") or ""), str(record.get("key") or ""))
+    node_id = str(record.get("id") or "")
+    return NodeClient(
+        NodeAddress(f"node:{node_id}", "", label=str(record.get("name") or "")),
+        session=link_session(node_id),
+        gone_after_s=LINKED_GONE_AFTER_S,
+    )
 
 
 def legacy_ping(url: str, key: str) -> tuple[str, str]:
@@ -589,7 +611,7 @@ class NodeRegistry:
         *,
         revision_provider: Callable[[], object] = _default_revision,
         nodes_provider: Callable[[], list[dict]] = _default_nodes,
-        client_factory: Callable[[dict], NodeClient] = _default_client,
+        client_factory: Callable[[dict], NodeClient] = client_for,
         legacy_ping: Callable[[str, str], tuple[str, str]] = legacy_ping,
         record_uid: Callable[[str, str, str], None] = _default_record_uid,
         quick_access: Callable[[NodeClient, list[PathMapping], list[str]], bool] = _default_quick_access,
@@ -813,6 +835,22 @@ class NodeRegistry:
         else:
             self._submit(self._run_check, node_id)
 
+    def node_connected(self, node_id: str) -> None:
+        """A linked node began asking for messages: check it now, without waiting out its offline back-off."""
+        self._sync()
+        with self._lock:
+            live = self._nodes.get(node_id)
+            if live is None or not is_linked(live.record):
+                return
+            live.connected_at_check = live.checks_begun
+            live.offline_streak = 0
+            live.next_check = 0.0
+            checking = live.checking
+        if self._running():
+            self._wake.set()
+        elif not checking:
+            self._submit(self._run_check, node_id)
+
     def work_waiting(self, node_ids: Iterable[str]) -> None:
         """A job waits for these nodes alone: an offline one is checked within ``WAITING_RECHECK_S``.
 
@@ -991,6 +1029,7 @@ class NodeRegistry:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop.clear()
+            get_links().on_connected(self.node_connected)
             self._executor = ThreadPoolExecutor(max_workers=MAX_PARALLEL_CHECKS, thread_name_prefix="node-check")
             self._thread = threading.Thread(target=self._loop, name="node-health", daemon=True)
             self._thread.start()
@@ -1128,7 +1167,7 @@ class NodeRegistry:
                 store_work.append(("load", str(record.get("id")), (url, mappings)))
             return live
         old = live.record
-        address_changed = (old.get("url"), old.get("key")) != (record.get("url"), record.get("key"))
+        address_changed = any(old.get(k) != record.get(k) for k in ("url", "key", "connects"))
         reconnect = (
             address_changed
             or old.get("path_mappings") != record.get("path_mappings")
@@ -1157,7 +1196,8 @@ class NodeRegistry:
             # Whoever answers there now (or the id a restored settings file names) is still to be checked.
             live.heard_uid = None
             live.next_check = 0.0
-        if address_changed:
+        # A linked node's client names it in its messages.
+        if address_changed or (is_linked(record) and old_name != new_name):
             live.client = self._client_factory(record)
         if reconnect:
             # A new address, key or mapping set is a different node as far as anything learnt before goes.
@@ -1481,6 +1521,7 @@ class NodeRegistry:
             live.key_refused_at = now
         # Tasks report the refused key as it reaches each of their polls; checking again would only be refused again.
         recheck = number <= live.reported_at_check and outcome.state != STATE_KEY_REFUSED
+        recheck = recheck or number <= live.connected_at_check
         live.next_check = 0.0 if recheck else now + delay
         if outcome.info is not None or outcome.roles:
             live.info = outcome.info
@@ -1538,6 +1579,7 @@ class NodeRegistry:
     def _probe(self, record: dict, client: NodeClient, *, seen_before: bool = False) -> _Outcome:
         name = str(record.get("name") or "The node")
         url = str(record.get("url") or "")
+        linked = is_linked(record)
         info: dict | None = None
         timeouts = 0
         rate_limited = False
@@ -1555,8 +1597,16 @@ class NodeRegistry:
                 if exc.node is not None:
                     block = _node_answer({"node": exc.node}).get("node", {})
                     return self._other_protocol(name, block)
+                if linked:
+                    return _Outcome(
+                        STATE_OFFLINE,
+                        f"{name} answered in a way this app couldn't read. Check that it runs this app's version.",
+                        cause=OFFLINE_UNREADABLE,
+                    )
                 return self._probe_legacy(record)
             except NodeError as exc:
+                if getattr(exc, "reason", "") == UNREACHABLE_NOT_CALLING:
+                    return self._not_calling(record)
                 # A wait (429) is tried again too: the node lets one more key through every few seconds, so a check
                 # held back once by something else sharing this app's address mustn't read the node as offline.
                 logger.debug("Node {} check attempt {} failed: {}", name, attempt + 1, exc)
@@ -1573,6 +1623,12 @@ class NodeRegistry:
                 "there (another app, an old copy) has an old key: give it the right one, or stop it.",
                 cause=OFFLINE_RATE_LIMITED,
             )
+        if info is None and linked:
+            return _Outcome(
+                STATE_OFFLINE,
+                f"{name} calls this app but doesn't answer. It may be stuck or overloaded: restart it.",
+                cause=OFFLINE_STUCK if timeouts == CHECK_ATTEMPTS else OFFLINE_UNREACHABLE,
+            )
         # Over https, timeouts are what a node without an https proxy in front looks like: the address is wrong.
         if info is None and timeouts == CHECK_ATTEMPTS and not url.lower().startswith("https:"):
             return _Outcome(STATE_OFFLINE, unreachable_advice(why, url, name, connected=True), cause=OFFLINE_STUCK)
@@ -1581,6 +1637,18 @@ class NodeRegistry:
                 STATE_OFFLINE, unreachable_advice(why, url, name, was_seen=seen_before), cause=OFFLINE_UNREACHABLE
             )
         return self._read_info(record, info)
+
+    def _not_calling(self, record: dict) -> _Outcome:
+        """A linked node that isn't asking for messages: nothing to try again, its next request brings a check."""
+        links, node_id = get_links(), str(record.get("id") or "")
+        called = links.last_called(node_id)
+        since = "it started" if called is None else time.strftime("%H:%M", time.localtime(called))
+        return _Outcome(
+            STATE_OFFLINE,
+            f"Hasn't called this app since {since}. Check that it's on and can reach "
+            f"{links.app_url(node_id) or 'this app'}.",
+            cause=OFFLINE_UNREACHABLE,
+        )
 
     def _other_protocol(self, name: str, block: dict) -> _Outcome:
         """A node that refused this app's node protocol: one of the two needs an update (it is a node: no ping)."""
