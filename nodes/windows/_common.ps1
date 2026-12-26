@@ -10,6 +10,10 @@ $RuleName = "Media Preview Generator Plex database node ($env:USERNAME)"
 $TaskName = "Media Preview Generator Plex database node ($env:USERNAME)"
 # Left in the program folder by -AtStartup: a task registered from an elevated prompt may be hidden from this user.
 $TaskMarker = Join-Path $InstallDir "starts-at-boot"
+# The notification area icon: its program, its own logon entry and its Start menu shortcut.
+$TrayExe = Join-Path $InstallDir "MediaPreviewNode.exe"
+$TrayRunValue = "MediaPreviewGeneratorNodeTray"
+$TrayShortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Media Preview Node.lnk"
 
 function ConvertTo-Literal([string]$Value) {
     # A single-quoted PowerShell string. PowerShell also ends one at a typographic quote (U+2018 to U+201B),
@@ -57,4 +61,22 @@ function Get-OwnNode {
     # Only this user's copy: another Windows user's node isn't ours to stop, and its path can't even be read here.
     Get-Process -Name "PlexDbNode", "PlexDbNode-debug" -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -and $_.Path.StartsWith("$InstallDir\", [StringComparison]::OrdinalIgnoreCase) }
+}
+
+function Get-OwnTray {
+    Get-Process -Name "MediaPreviewNode" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith("$InstallDir\", [StringComparison]::OrdinalIgnoreCase) }
+}
+
+function Stop-OwnTray {
+    # Never an error: an icon that can't be stopped mustn't stop an install or uninstall of the node.
+    foreach ($tray in @(Get-OwnTray)) {
+        Stop-Process -InputObject $tray -Force -ErrorAction SilentlyContinue
+        Wait-Process -InputObject $tray -Timeout 10 -ErrorAction SilentlyContinue
+    }
+}
+
+function Remove-TrayEntries {
+    Remove-ItemProperty -Path $RunKey -Name $TrayRunValue -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $TrayShortcut -Force -ErrorAction SilentlyContinue
 }

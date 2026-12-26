@@ -1768,9 +1768,9 @@ Click **Pause** on the node's card. It finishes the files it has, then takes no 
 
 The card lists the files the node is working on, with how far each one is.
 
-A paused Plex database node gets no work either: this app doesn't read or write Plex's database through it until you
-resume it. Jobs that need the database try their files again a few times. Files still left after that wait for the next
-job that covers them.
+A paused Plex database node doesn't finish its files first: this app stops reading and writing Plex's database through
+it at once, until you resume it. Jobs that need the database try their files again a few times. Files still left after
+that wait for the next job that covers them.
 
 ### Moving a node to connect to the app
 
