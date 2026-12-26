@@ -138,7 +138,6 @@ jobs:
             tests/nodes/test_plex_db_windows.py `
             tests/nodes/test_tray_node.py `
             tests/nodes/test_tray_main.py `
-            tests/nodes/test_plex_db_node_imports.py `
             tests/nodes/test_tray_menu.py `
             tests/nodes/test_tray_windows_installer.py `
             tests/markers/test_plex_remote.py

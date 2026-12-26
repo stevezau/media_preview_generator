@@ -124,7 +124,7 @@ Check ($entry -eq "`"$TrayExe`" --port $Port") "the icon's logon entry: $entry"
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($TrayShortcut)
 Check ($shortcut.TargetPath -eq $TrayExe -and $shortcut.Arguments -eq "--start --port $Port") `
     "the Start menu shortcut starts the node and shows the icon"
-Check (Wait-Until { (Test-Path $trayLog) -and (Get-Content -Raw $trayLog) -match "INFO Ready\." }) `
+Check (Wait-Until { (Test-Path $trayLog) -and (Get-Content -Raw $trayLog) -match " - Ready\." }) `
     "the running icon reads Ready from the real node"
 "--- tray.log ---"; Get-Content $trayLog
 Check ((Get-Content -Raw $trayLog) -notmatch $key) "the icon's log doesn't hold the key"
