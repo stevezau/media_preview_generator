@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.marker_types import Marker
+from media_preview_generator.marker_types import Marker, MarkerType
 from media_preview_generator.markers import (
     pipeline,
     pipeline_context,
@@ -34,6 +34,7 @@ from media_preview_generator.plex_db.errors import (
     Capability,
     CapabilityReport,
     ItemNotFoundError,
+    NodeHeldError,
     PublishError,
 )
 from media_preview_generator.servers.base import Library, ServerType
@@ -885,34 +886,45 @@ class TestThePlexDatabaseNodeIsAway:
 
     PAUSED = "Plex box is paused on the Nodes page"
 
-    def _outcome(self, store, media, plex):
-        ctx = _ctx(store, _registry(media, ServerType.PLEX))
+    def _waits(self, ctx, media, plex):
         away, _ = _run(ctx, media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
         row = away.publisher_rows[0]
         assert (away.outcome_key, row["status"]) == (FileOutcome.WAITING.value, ServerStatus.WAITING.value)
         assert (row["message"], row["reason_code"]) == (self.PAUSED, "plex_db_node_away")
-        return _run(ctx, media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))[0].publisher_rows[0]
+
+    def _is_written(self, ctx, media, plex):
+        out, _ = _run(ctx, media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
+        assert out.publisher_rows[0]["status"] == ServerStatus.WRITTEN.value
 
     def test_before_the_file_is_sent(self, store, media):
+        ctx = _ctx(store, _registry(media, ServerType.PLEX))
         plex = ready_publisher()
         ready = CapabilityReport(Capability.READY, "", {"plex_pass": True})
         paused = CapabilityReport(Capability.AGENT_UNAVAILABLE, self.PAUSED, {"node_waits": True})
         plex.capability.side_effect = [paused, ready]
 
-        assert self._outcome(store, media, plex)["status"] == ServerStatus.WRITTEN.value
-        assert plex.write.call_count == 1
+        self._waits(ctx, media, plex)
+        plex.write.assert_not_called()
+        self._is_written(ctx, media, plex)
 
-    def test_while_the_file_is_sent(self, store, media):
+    @pytest.mark.parametrize(
+        ("error", "item_status"), [(NodeHeldError, "written"), (AgentUnreachableError, "failed")], ids=["held", "lost"]
+    )
+    def test_while_the_file_is_sent(self, store, media, error, item_status):
+        """Nothing was sent: what the item is known to hold stands, so the retry can replace it. A lost answer may have
+        been a write, so the item's content is unknown."""
+        ctx = _ctx(store, _registry(media, ServerType.PLEX))
+        before = [Marker(MarkerType.INTRO, 1_000, 30_000, ("chapters",))]
+        store.set_item_publish_state("plex-1", "item-plex-1", before, "written")
         plex = ready_publisher()
+        plex.write.side_effect = error(self.PAUSED, state=Capability.AGENT_UNAVAILABLE)
 
-        def write(*args, **kwargs):
-            if plex.write.call_count == 1:
-                raise AgentUnreachableError(self.PAUSED, state=Capability.AGENT_UNAVAILABLE)
-            return plex.succeed(*args, **kwargs)
+        self._waits(ctx, media, plex)
+        item = store.get_item_publish_state("plex-1", "item-plex-1")
+        assert (item.status, [(m.type, m.start_ms) for m in item.markers]) == (item_status, [(MarkerType.INTRO, 1_000)])
 
-        plex.write.side_effect = write
-
-        assert self._outcome(store, media, plex)["status"] == ServerStatus.WRITTEN.value
+        plex.write.side_effect = plex.succeed
+        self._is_written(ctx, media, plex)
 
 
 class TestPartsKeptAsksPlexOnce:

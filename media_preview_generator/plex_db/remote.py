@@ -43,6 +43,8 @@ from .errors import (
     ChapterError,
     DatabaseBusyError,
     ItemNotFoundError,
+    NodeHeldError,
+    NodeRefusedError,
     NotAnalysedError,
     PublishError,
     SourceChangedError,
@@ -132,7 +134,7 @@ AGENT_REJECTED = "rejected"
 AGENT_INCOMPATIBLE = "incompatible"
 # A node answers, but it doesn't have the Plex database role turned on.
 AGENT_NO_ROLE = "no_role"
-# The app refuses to send anything (``node_refusal``): the node is turned off, or the server's node record is gone.
+# The app refuses to send anything (``node_refusal``): the node is paused, or the server's node record is gone.
 AGENT_DISABLED = "disabled"
 AGENT_NO_NODE = "no_node"
 # The node reports a new id this app can't tie to the server's Plex (``NodeRegistry.plex_db_hold``).
@@ -143,19 +145,6 @@ LOUDNESS_WAITS_FOR_THE_NODE = "Loudness waits until it answers again; nothing is
 VOICE_WAITS_FOR_THE_NODE = "Voice activity waits until it answers again; nothing is lost."
 CHAPTERS_WAIT_FOR_THE_NODE = "Chapter thumbnails are tried again once it answers."
 LIBRARY_HEALTH_WAITS_FOR_THE_NODE = "Library Health counts these once it answers again."
-
-
-class NodeRefusedError(AgentError):
-    """This app sent nothing: the node's record is gone, or its new id is held (``node_refusal``).
-
-    The Nodes page or the registry's next check lifts it at any moment, so a check that ends in one is never reused for
-    a job's next file (``details["node_refused"]``).
-    """
-
-
-class NodeHeldError(NodeRefusedError, AgentUnreachableError):
-    """This app sent nothing, and the work waits as for a node that is down: the node is paused, or still to be checked
-    (``NodeRefusal.waits``)."""
 
 
 class NodeFullError(DatabaseBusyError):
@@ -1814,9 +1803,9 @@ def plex_database(
 
     Returns:
         A ``RemotePlexDb`` when the server has a Plex database node switched on, else a ``LocalPlexDb``. A node that
-        mustn't be used (``node_refusal``: there is none, its record is gone, or it is turned off) still gets a
-        ``RemotePlexDb``, which refuses every call: falling back to this app's own copy of the
-        folder would write a database Plex isn't reading.
+        mustn't be used (``node_refusal``: there is none, its record is gone, or it is paused) still gets a
+        ``RemotePlexDb``, which refuses every call: falling back to this app's own copy of the folder would write a
+        database Plex isn't reading.
     """
     if settings.agent_enabled:
         return RemotePlexDb(
