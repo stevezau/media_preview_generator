@@ -3946,7 +3946,7 @@ function appConfirm(message, opts = {}) {
         let resolved = false;
         const onOk = () => {
             resolved = true;
-            modal.hide();
+            hideModalSafely(modalEl);
             // Resolve AFTER hide so callers running follow-up DOM work
             // (e.g. removing a row) don't fight the modal's own teardown.
             resolve(true);
@@ -3963,12 +3963,12 @@ function appConfirm(message, opts = {}) {
         }, { once: true });
         // A destructive answer takes a deliberate move: Cancel holds focus until the user picks the other button.
         modalEl.addEventListener('shown.bs.modal', () => (variant === 'danger' ? cancelBtn : okBtn).focus(), { once: true });
-        const modal = openModal(modalEl);
+        openModal(modalEl);
     });
 }
 
 // Bootstrap ignores hide() while a dialog is still opening (the backdrop fades in, then the dialog), so hiding one on
-// a quick answer — a save that returns within that ~0.5 s — left it on screen over finished work. Dialogs are tracked
+// a quick click or a save that returns within that ~0.5 s left it on screen over finished work. Dialogs are tracked
 // from their own events, which bubble to the document: still opening, open (from show until hide), still closing, and
 // how many times each has opened, so a late answer can tell whether the dialog it was for is still the one on screen.
 const _openingModals = new WeakSet();
@@ -4005,11 +4005,10 @@ function modalOpening(modalEl) {
 }
 
 /**
- * Hide a Bootstrap modal, waiting for it to finish opening first when it hasn't yet.
+ * Hide a Bootstrap modal, waiting for it to finish opening first when it hasn't yet. Every dialog closes through this.
  *
- * Use it wherever a dialog is hidden after an async answer rather than a click, passing the opening the request
- * started in ({@link modalOpening}): an answer that comes after the user closed that dialog (and maybe opened it
- * again) leaves it alone.
+ * After an async answer, pass the opening the request started in ({@link modalOpening}): an answer that comes after
+ * the user closed that dialog (and maybe opened it again) leaves it alone.
  *
  * @param {HTMLElement|null} modalEl - The modal's element; nothing happens when it's missing.
  * @param {{count: number}|null} [opening] - The opening the request started in; omitted: hide whatever is open.

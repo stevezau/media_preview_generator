@@ -78,6 +78,16 @@ class TestNotificationsToastsAndInfo:
         page.keyboard.press("Escape")
         page.wait_for_function("window._answer === false")
 
+    def test_a_question_answered_while_it_still_opens_closes(self, overlay_page) -> None:
+        page, _ = overlay_page
+        page.evaluate(
+            "() => { appConfirm('Quick?').then(v => { window._answer = v; });"
+            " document.getElementById('appConfirmModalOkBtn').click(); }"
+        )
+        page.wait_for_function("window._answer === true")
+        expect(page.locator("#appConfirmModal")).to_be_hidden()
+        expect(page.locator(".modal-backdrop")).to_have_count(0)
+
     def test_a_question_asked_while_the_last_one_still_closes_gets_its_own_answer(self, overlay_page) -> None:
         page, _ = overlay_page
         watch_modal_shown(page, "appConfirmModal")

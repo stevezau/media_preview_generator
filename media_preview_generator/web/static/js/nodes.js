@@ -987,7 +987,7 @@
         replaceNode(r.data);
         // With the dialog closed there is no step 2: the node's Media tab suggests the folders.
         if (!current || !infoRoles(probe).includes(ROLE_WORKER)) {
-            if (current) bootstrap.Modal.getOrCreateInstance($('#addNodeModal')).hide();
+            if (current) hideModalSafely($('#addNodeModal'));
             showToast('Node added', `${r.data.name || name} is set up.`, 'success');
             return;
         }
@@ -1033,7 +1033,7 @@
         if (!current) return;
         errorEl.classList.add('d-none');
         add.finished = true;
-        bootstrap.Modal.getOrCreateInstance($('#addNodeModal')).hide();
+        hideModalSafely($('#addNodeModal'));
         showToast('Node added', `${(r.data && r.data.name) || node.name} is set up.`, 'success');
     }
 
@@ -1315,7 +1315,7 @@
         if (page.openId === String(id)) {
             page.openId = null;
             detail.discardOk = true;
-            bootstrap.Modal.getOrCreateInstance($('#nodeModal')).hide();
+            hideModalSafely($('#nodeModal'));
         }
         dropNode(id);
         showToast('Node removed', `${name} was removed in another tab.`, 'warning');
@@ -1530,7 +1530,7 @@
         if (current()) {
             // Cleared first: a poll landing while the dialog fades out would read this as removed in another tab.
             page.openId = null;
-            bootstrap.Modal.getOrCreateInstance($('#nodeModal')).hide();
+            hideModalSafely($('#nodeModal'));
         }
         dropNode(node.id);
         showToast('Node removed', `${node.name || node.id} was removed.`, 'success');
@@ -1748,7 +1748,7 @@
         $('#nodeModal').addEventListener('input', (event) => { detail.editedField = event.target; });
         $('#nodeDiscardConfirm').addEventListener('click', () => {
             detail.discardOk = true;
-            bootstrap.Modal.getOrCreateInstance($('#nodeModal')).hide();
+            hideModalSafely($('#nodeModal'));
         });
         ['input', 'change'].forEach((type) => $('#node-tab-settings').addEventListener(type, (event) => {
             if (event.target.matches('#nodeSetName, #nodeSetUrl, #nodeSetKey, #nodeSetEnabled')) setSettingsDirty(true);

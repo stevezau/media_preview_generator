@@ -202,6 +202,16 @@ def test_the_visible_job_shows_the_new_time_after_a_restart_during_the_pause(wor
     assert (shown - NOW).total_seconds() == _about(HOUR + WAIT_S - 30)
 
 
+def test_the_visible_job_shows_no_time_once_nothing_is_left_to_wait_for(world):
+    """It may go on to wait for workers, which has no time to show: also after "Retry now" and a restart."""
+    world.joins = {20: {"force_fire_now": True}}
+    assert world.wait(mirror=partial(world.jm.update_progress, world.head_id)) is True
+    assert world.jm.get_job(world.head_id).progress.retry_eta is None
+    world.restart()
+    assert world.wait(mirror=partial(world.jm.update_progress, world.head_id)) is True
+    assert world.jm.get_job(world.head_id).progress.retry_eta is None
+
+
 def test_a_second_pause_after_a_restart_stops_it_again(world):
     world.pauses = [(30, HOUR), (HOUR + 40, 2 * HOUR)]
     world.wait_until_the_app_stops(at=600)

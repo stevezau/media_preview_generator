@@ -85,8 +85,7 @@
             if (_onPickCallback) {
                 try { picks.forEach((p) => _onPickCallback(p.path, { isDir: p.isDir })); } catch (e) { console.error(e); }
             }
-            const modal = bootstrap.Modal.getInstance(document.getElementById(MODAL_ID));
-            if (modal) modal.hide();
+            hideModalSafely(document.getElementById(MODAL_ID));
         });
 
         // Path input — Enter key navigates to the typed path, mirroring the

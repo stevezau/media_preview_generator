@@ -2720,7 +2720,7 @@
         }
 
         newSubmit.addEventListener('click', () => {
-            window.bootstrap.Modal.getInstance(modalEl).hide();
+            hideModalSafely(modalEl);
             onConfirm();
         });
 
@@ -2983,7 +2983,7 @@
         if (discardBtn) {
             discardBtn.addEventListener('click', () => {
                 _editDiscardOk = true;
-                window.bootstrap.Modal.getOrCreateInstance(modalEl).hide();
+                hideModalSafely(modalEl);
             });
         }
 
@@ -3008,7 +3008,7 @@
                 if (await deleteServerWithConfirm(server.id, server.name || server.id)) {
                     _editDiscardOk = true;
                     setEditDirty(false);
-                    window.bootstrap.Modal.getOrCreateInstance(modalEl).hide();
+                    hideModalSafely(modalEl);
                 }
             });
         }

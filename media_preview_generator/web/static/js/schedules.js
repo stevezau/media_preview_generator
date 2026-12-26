@@ -919,7 +919,7 @@ async function saveBuiltinJob() {
     }
     try {
         await _saveBuiltinChanges(jobId, changes);
-        bootstrap.Modal.getOrCreateInstance(document.getElementById('builtinJobModal')).hide();
+        hideModalSafely(document.getElementById('builtinJobModal'));
         showToast('Job saved', 'Built-in job saved', 'success');
     } catch (error) {
         errorBox.querySelector('span').textContent = error.message;

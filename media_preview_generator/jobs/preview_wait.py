@@ -114,6 +114,8 @@ def wait_before_retry(job_manager: JobManager, job_id: str, retry_job: Job, retr
         retry_eta=None,
         retry_wait_total=None,
     )
+    if retry_head_id:
+        job_manager.update_progress(retry_head_id, retry_eta=None)
     return cancelled
 
 
