@@ -12,7 +12,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
 from datetime import UTC, datetime
 from typing import Any
 
@@ -103,26 +102,6 @@ def _edit_tag(record: dict) -> str:
     return hashlib.sha256(json.dumps(edited, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
-def _running_on(node_id: str) -> list[dict[str, Any]]:
-    """``[{"title", "kind", "percent"}]`` for each file a worker on the node holds, in slot order."""
-    rows = [
-        w
-        for w in get_job_manager().get_worker_statuses()
-        if (w.node or {}).get("id") == node_id and w.status == "processing" and w.current_file
-    ]
-    return [
-        {
-            # A file with no title of its own carries its path there.
-            "title": w.current_title
-            if w.current_title and w.current_title != w.current_file
-            else os.path.basename(w.current_file),
-            "kind": w.job_kind or "",
-            "percent": float(w.progress_percent or 0),
-        }
-        for w in sorted(rows, key=lambda w: w.worker_id)
-    ]
-
-
 def _node_row(record: dict, details: NodeDetails | None) -> dict[str, Any]:
     """``NODE_ROW`` for one stored node and its live details (None before the registry has it)."""
     view = details.view if details else None
@@ -148,7 +127,7 @@ def _node_row(record: dict, details: NodeDetails | None) -> dict[str, Any]:
         "used_by": _used_by(record["id"]),
         "to_fix": _to_fix(record, details),
         "edit_tag": _edit_tag(record),
-        "running": _running_on(record["id"]),
+        "running": get_job_manager().files_on_node(record["id"]),
     }
 
 

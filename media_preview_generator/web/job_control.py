@@ -1,5 +1,6 @@
 """Worker rows, cancel and pause requests, and the worker pool of each running job."""
 
+import os
 import time
 from dataclasses import replace
 from typing import Any
@@ -49,6 +50,25 @@ class JobControlMixin(JobLogsMixin):
                     )
                 )
             return statuses
+
+    def files_on_node(self, node_id: str) -> list[dict[str, Any]]:
+        """``[{"title", "kind", "percent"}]`` for each file a worker on the node holds, in slot order."""
+        rows = [
+            w
+            for w in self.get_worker_statuses()
+            if (w.node or {}).get("id") == node_id and w.status == "processing" and w.current_file
+        ]
+        return [
+            {
+                # A file with no title of its own carries its path there.
+                "title": w.current_title
+                if w.current_title and w.current_title != w.current_file
+                else os.path.basename(w.current_file),
+                "kind": w.job_kind or "",
+                "percent": float(w.progress_percent or 0),
+            }
+            for w in sorted(rows, key=lambda w: w.worker_id)
+        ]
 
     def clear_worker_statuses(self) -> None:
         """Clear all worker statuses."""

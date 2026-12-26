@@ -436,8 +436,8 @@ quick setup.
   the node work. Give the app a fixed address, or use `https`.
 - If the app's `https` certificate is self-signed or from your own certificate authority, mount a file that has it into
   the node's container and set `REQUESTS_CA_BUNDLE` to the file's path there. On a Mac, use the app's `http` address.
-- For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml)
-  and copy the app's address and the code from the command into it.
+- For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml).
+  Set `APP_URL` to the app's address and `NODE_CODE` to the code in the command.
 - About 20 worker nodes can call one app at once. With more, its pages get slow.
 
 ### Media folders and node states
