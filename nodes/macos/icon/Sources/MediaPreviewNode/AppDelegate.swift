@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var model: MenuModel?
     private var timer: Timer?
     private var asking = false
+    /// When each node last began to give no status. Only the refresh under way touches it.
+    private var silentSince: [NodeKind: Date] = [:]
     /// An action is under way: a second press does nothing.
     private var busy = false
 
@@ -62,7 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.autoenablesItems = false
         item.menu = menu
         statusItem = item
-        render(MenuModel(nodes: NodeClient.installedNodes().map { ($0.kind, summarize(.silent(processRunning: true))) }))
+        let starting = summarize(.silent(processRunning: true, starting: true))
+        render(MenuModel(nodes: NodeClient.installedNodes().map { ($0.kind, starting) }))
         refresh()
         schedule(every: 5)
     }
@@ -88,12 +91,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !asking else { return }
         asking = true
         DispatchQueue.global().async {
-            let summaries = NodeClient.installedNodes().map { ($0.kind, summarize(NodeClient.observe($0))) }
+            let summaries = NodeClient.installedNodes().map { ($0.kind, summarize(self.observe($0))) }
             DispatchQueue.main.async {
                 self.asking = false
                 self.render(MenuModel(nodes: summaries))
             }
         }
+    }
+
+    private func observe(_ node: InstalledNode) -> Observation {
+        if let status = NodeClient.status(of: node) {
+            silentSince[node.kind] = nil
+            return .answered(status)
+        }
+        guard Launchctl.state(node.kind.label) == .running else {
+            silentSince[node.kind] = nil
+            return .silent(processRunning: false, starting: false)
+        }
+        let since = silentSince[node.kind] ?? Date()
+        silentSince[node.kind] = since
+        return .silent(processRunning: true, starting: isStarting(silentFor: Date().timeIntervalSince(since)))
     }
 
     private func render(_ model: MenuModel) {

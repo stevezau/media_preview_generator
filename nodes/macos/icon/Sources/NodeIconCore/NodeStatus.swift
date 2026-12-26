@@ -18,13 +18,13 @@ public struct AppConnection: Equatable {
     public let state: String
     public let problem: String
     /// The app's switch for this node; nil until the app has said.
-    public let enabled: Bool?
+    public let paused: Bool?
 
-    public init(url: String, state: String, problem: String, enabled: Bool?) {
+    public init(url: String, state: String, problem: String, paused: Bool?) {
         self.url = url
         self.state = state
         self.problem = problem
-        self.enabled = enabled
+        self.paused = paused
     }
 }
 
@@ -32,14 +32,20 @@ public struct AppConnection: Equatable {
 public struct NodeStatus: Equatable {
     public let name: String
     public let version: String
+    /// The node is shutting down.
+    public let stopping: Bool
     public let running: [RunningFile]
     public let app: AppConnection?
     /// Seconds since the app last called the node.
     public let askedSeconds: Double?
 
-    public init(name: String, version: String, running: [RunningFile], app: AppConnection?, askedSeconds: Double?) {
+    public init(
+        name: String, version: String, stopping: Bool = false, running: [RunningFile], app: AppConnection?,
+        askedSeconds: Double?
+    ) {
         self.name = name
         self.version = version
+        self.stopping = stopping
         self.running = running
         self.app = app
         self.askedSeconds = askedSeconds
@@ -51,6 +57,7 @@ public struct NodeStatus: Equatable {
         let node = object["node"] as? [String: Any] ?? [:]
         name = object["name"] as? String ?? node["name"] as? String ?? ""
         version = object["version"] as? String ?? node["version"] as? String ?? ""
+        stopping = boolean(object["stopping"]) ?? false
         self.running = running.compactMap { entry in
             guard let fields = entry as? [String: Any], let file = fields["file"] as? String else { return nil }
             return RunningFile(
@@ -59,7 +66,7 @@ public struct NodeStatus: Equatable {
         app = (object["app"] as? [String: Any]).map { fields in
             AppConnection(
                 url: fields["url"] as? String ?? "", state: fields["state"] as? String ?? "",
-                problem: fields["problem"] as? String ?? "", enabled: boolean(fields["enabled"]))
+                problem: fields["problem"] as? String ?? "", paused: boolean(fields["paused"]))
         }
         askedSeconds = number(object["asked_s"])
     }
@@ -82,7 +89,7 @@ private func number(_ value: Any?) -> Double? {
 public func pauseFailure(status: Int?, body: Data?) -> String? {
     guard let status else { return "The node didn't answer." }
     let object = body.flatMap(jsonObject) ?? [:]
-    if status == 200, boolean(object["enabled"]) != nil { return nil }
+    if status == 200, boolean(object["paused"]) != nil { return nil }
     let error = object["error"] as? [String: Any]
     return nonEmpty(error?["message"] as? String) ?? "The node answered HTTP \(status)."
 }

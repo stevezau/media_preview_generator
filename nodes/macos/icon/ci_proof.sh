@@ -1,46 +1,60 @@
 #!/bin/bash
-# The menu bar icon on a real Mac: installed by the installers' own helpers beside a stand-in worker node, then driven
-# through its menu. macos-worker-node.yml runs this. It needs Accessibility and Screen Recording for osascript and
-# screencapture, which GitHub's Mac runners have.
+# Drives the menu bar icon on a real Mac, beside a real node that an installer has just set up with it. It leaves the
+# node and the icon installed and running. It needs Accessibility and Screen Recording for osascript and screencapture,
+# which GitHub's Mac runners have.
 #
-# Usage: nodes/macos/icon/ci_proof.sh <icon zip> <folder for screenshots>
+# Usage: nodes/macos/icon/ci_proof.sh worker <folder for screenshots> <stand-in app's output> <icon zip>
+#        nodes/macos/icon/ci_proof.sh plex-db <folder for screenshots>
+#
+# worker: a worker node connected to tests/nodes/stand_in_app.py (macos-worker-node.yml).
+# plex-db: a Plex database node (macos-node.yml).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-root="$(cd "$here/../../.." && pwd)"
 # shellcheck source=nodes/macos/_common.sh
 source "$here/../_common.sh"
 
-zip="$1"
+mode="$1"
 shots="$2"
 mkdir -p "$shots"
-readonly node_label="dev.mediapreviewgenerator.workernode"
-readonly node_agent="$HOME/Library/LaunchAgents/$node_label.plist"
-readonly support="$HOME/Library/Application Support/MediaPreviewGenerator/WorkerNode"
-readonly node_log="$support/logs/node.out.log"
-readonly port=9498
+case "$mode" in
+    worker)
+        readonly node_label="dev.mediapreviewgenerator.workernode"
+        app_log="$3"
+        zip="$4"
+        ready='Connected, waiting for work'
+        ;;
+    plex-db)
+        readonly node_label="dev.mediapreviewgenerator.plexdbnode"
+        ready="Ready\. The app (asked .*|hasn't asked yet)"
+        ;;
+    *) fail "The first argument is worker or plex-db." ;;
+esac
 
 ok() { echo "ok   $*"; }
 bad() {
     echo "::error::$*"
-    screencapture -x "$shots/failure.png" || true
+    screencapture -x "$shots/$mode-failure.png" || true
+    menu_items || true
     exit 1
 }
 loaded() { launchctl print "gui/$(id -u)/$1" >/dev/null 2>&1; }
-# wait_for <what> <command...>: up to 30 s.
+# wait_for <what> <command...>: up to 90 s, for a node that is still starting.
 wait_for() {
-    local _what="$1"
+    local _what="$1" _end=$((SECONDS + 90))
     shift
-    for _ in $(seq 1 60); do
+    while ((SECONDS < _end)); do
         "$@" && return 0
-        sleep 0.5
+        sleep 1
     done
-    bad "waited 30 s for $_what"
+    bad "waited 90 s for $_what"
 }
 gone() { ! loaded "$1"; }
 job_pid() { launchctl print "gui/$(id -u)/$1" 2>/dev/null | awk '$1 == "pid" {print $3}'; }
 icon_running() { [[ -n "$(job_pid "$icon_label")" ]]; }
+one_icon() { [[ "$(pgrep -x MediaPreviewNode | wc -l | tr -d ' ')" == 1 ]]; }
 
+# An app with no menus of its own has its menu bar item in its only menu bar.
 tell_icon() {
     osascript -e "tell application \"System Events\" to tell process \"MediaPreviewNode\" to $1"
 }
@@ -57,7 +71,7 @@ set AppleScript's text item delimiters to linefeed
 return found as text
 APPLESCRIPT
 }
-menu_has() { menu_items | grep -Fx "$1" >/dev/null; }
+menu_has() { menu_items | grep -Ex "$1" >/dev/null; }
 choose() {
     osascript <<APPLESCRIPT
 tell application "System Events" to tell process "MediaPreviewNode"
@@ -68,54 +82,43 @@ end tell
 APPLESCRIPT
 }
 picture() {
-    sleep 1
+    sleep 2
     tell_icon "click menu bar item 1 of last menu bar" >/dev/null
     sleep 1
-    screencapture -x "$shots/$1.png"
+    screencapture -x "$shots/$mode-$1.png"
     tell_icon "key code 53" >/dev/null
 }
 
-mkdir -p "$support/config" "$support/logs"
-printf '{"id":"ci","key":"ci-icon-key-0123456789"}\n' >"$support/config/node.json"
-cp "$root/tests/nodes/stand_in_node.py" "$support/stand_in_node.py"
-extra="    <key>EnvironmentVariables</key>
-    <dict>
-$(plist_env_entry CONFIG_DIR "$support/config")
-$(plist_env_entry NODE_PORT "$port")
-    </dict>
-    <key>StandardOutPath</key><string>$(xml "$node_log")</string>
-    <key>StandardErrorPath</key><string>$(xml "$support/logs/node.err.log")</string>
-$icon_association"
-write_agent "$node_agent" "$node_label" "$support" Standard "$extra" /usr/bin/python3 "$support/stand_in_node.py"
-load_agent "$node_agent"
-wait_healthy "http://127.0.0.1:$port/v1/health" 60 || bad "the stand-in node didn't start"
-
-install_icon "$zip" || bad "install_icon failed"
-[[ -x "$icon_app/Contents/MacOS/MediaPreviewNode" ]] || bad "no app in ~/Applications"
-codesign --verify --strict "$icon_app" || bad "the installed app's signature is broken"
 wait_for "the icon to run" icon_running
 [[ "$(ps -o ppid= -p "$(job_pid "$icon_label")" | tr -d ' ')" == 1 ]] || bad "the icon isn't launchd's child"
-ok "the icon runs from launchd"
-
-tell_icon "get {count of menu bars, description of menu bar items of last menu bar}" || true
+codesign --verify --strict "$icon_app" || bad "the installed app's signature is broken"
+ok "the installer's icon runs from launchd"
 wait_for "the menu bar item" tell_icon "get menu bar item 1 of last menu bar"
-ok "the menu bar item exists"
-wait_for "the status line" menu_has "Connected, waiting for work"
-menu_items | tee "$shots/menu.txt"
-for row in "ci-mac · 0.0.0" "Pause" "Open the app" "Show log" "Restart" "Quit"; do
-    grep -Fx "$row" "$shots/menu.txt" >/dev/null || bad "the menu has no '$row'"
+wait_for "the status line" menu_has "$ready"
+menu_items | tee "$shots/$mode-menu.txt"
+rows=("Show log" "Restart" "Quit")
+[[ "$mode" != worker ]] || rows+=("Pause" "Open the app")
+for row in "${rows[@]}"; do
+    grep -Fx "$row" "$shots/$mode-menu.txt" >/dev/null || bad "the menu has no '$row'"
 done
-ok "the menu says what the node says"
+grep -E ', version [0-9]' "$shots/$mode-menu.txt" >/dev/null || bad "the menu doesn't name the node and its version"
+if [[ "$mode" == plex-db ]] && grep -Ex "Pause|Resume|Open the app" "$shots/$mode-menu.txt" >/dev/null; then
+    bad "a Plex database node's menu offers what it can't do"
+fi
+ok "the menu says what the real node says"
 picture menu
 
-choose "Pause"
-wait_for "the pause to reach the node" grep -Fx "paused true" "$node_log"
-wait_for "the menu to say paused" menu_has "Paused. Takes no new files"
-picture paused
-choose "Resume"
-wait_for "the resume to reach the node" grep -Fx "paused false" "$node_log"
-wait_for "the menu to say connected" menu_has "Connected, waiting for work"
-ok "Pause and Resume reach the node and come back"
+if [[ "$mode" == worker ]]; then
+    choose "Pause"
+    wait_for "the pause to reach the app" grep -Fx "enabled false" "$app_log"
+    wait_for "the menu to say paused" menu_has "Paused\. Takes no new files"
+    wait_for "Resume in the menu" menu_has "Resume"
+    picture paused
+    choose "Resume"
+    wait_for "the resume to reach the app" grep -Fx "enabled true" "$app_log"
+    wait_for "the menu to say connected" menu_has "$ready"
+    ok "Pause and Resume go through the node to the app and back"
+fi
 
 before="$(job_pid "$node_label")"
 choose "Restart"
@@ -125,6 +128,7 @@ new_node() {
     [[ -n "$_now" && "$_now" != "$before" ]]
 }
 wait_for "a new node process" new_node
+wait_for "the restarted node" menu_has "$ready"
 ok "Restart starts the node again"
 
 choose "Quit"
@@ -136,9 +140,8 @@ ok "Quit stops the node and the icon"
 open "$icon_app"
 wait_for "the node to start" loaded "$node_label"
 wait_for "the icon to come back under launchd" icon_running
-one_icon() { [[ "$(pgrep -x MediaPreviewNode | wc -l | tr -d ' ')" == 1 ]]; }
 wait_for "one icon" one_icon
-wait_for "the status line" menu_has "Connected, waiting for work"
+wait_for "the status line" menu_has "$ready"
 ok "opening the app starts the node and the icon"
 
 # Stopped by hand, then the app opened while it runs: the node starts again.
@@ -147,22 +150,15 @@ wait_for "the menu to say stopped" menu_has "Stopped"
 picture stopped
 open "$icon_app"
 wait_for "the node to start" loaded "$node_label"
+wait_for "the status line" menu_has "$ready"
 ok "opening the running app starts a stopped node"
 
-# An update over a running icon, and a download that is no icon: the node and the old icon stay.
-install_icon "$zip" || bad "installing over the icon failed"
-wait_for "the updated icon to run" icon_running
-if install_icon "$0" 2>/dev/null; then bad "a broken download was installed"; fi
-icon_running || bad "a broken download stopped the icon"
-loaded "$node_label" || bad "installing the icon stopped the node"
-ok "updating keeps the icon, a broken download leaves it"
-
-remove_icon_unless "$node_agent"
-[[ -e "$icon_app" ]] || bad "the icon went while a node is installed"
-bootout_agent "$node_label"
-rm -f "$node_agent"
-remove_icon_unless "$node_agent"
-[[ ! -e "$icon_app" && ! -e "$icon_agent" ]] || bad "uninstall left the app or its login item"
-if loaded "$icon_label" || pgrep -x MediaPreviewNode >/dev/null; then bad "uninstall left the icon running"; fi
-rm -rf "$support"
-ok "uninstall leaves nothing"
+if [[ "$mode" == worker ]]; then
+    # An update over a running icon, and a download that is no icon: the node and the old icon stay.
+    install_icon "$zip" || bad "installing over the icon failed"
+    wait_for "the updated icon to run" icon_running
+    if install_icon "$0" 2>/dev/null; then bad "a broken download was installed"; fi
+    icon_running || bad "a broken download stopped the icon"
+    loaded "$node_label" || bad "installing the icon stopped the node"
+    ok "updating keeps the icon, a broken download leaves it"
+fi

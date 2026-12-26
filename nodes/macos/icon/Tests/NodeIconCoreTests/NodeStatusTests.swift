@@ -10,14 +10,14 @@ final class NodeStatusTests: XCTestCase {
             #"""
             {"ok":true,"name":"mac","version":"5.8.0","roles":["worker"],"stopping":false,
              "running":[{"file":"a.mkv","op":"voice.analyze","percent":12.5}],
-             "app":{"url":"http://a","state":"connected","problem":"","enabled":false},"asked_s":null}
+             "app":{"url":"http://a","state":"connected","problem":"","paused":true},"asked_s":null}
             """#)
         XCTAssertEqual(
             status,
             NodeStatus(
                 name: "mac", version: "5.8.0",
                 running: [RunningFile(file: "a.mkv", op: "voice.analyze", percent: 12.5)],
-                app: AppConnection(url: "http://a", state: "connected", problem: "", enabled: false),
+                app: AppConnection(url: "http://a", state: "connected", problem: "", paused: true),
                 askedSeconds: nil))
     }
 
@@ -30,14 +30,14 @@ final class NodeStatusTests: XCTestCase {
         let status = parse(
             #"""
             {"name":5,"running":[1,{},{"file":"a","percent":"x","op":2},{"file":"b","percent":true}],
-             "app":{"url":1,"state":null,"enabled":1},"asked_s":true}
+             "app":{"url":1,"state":null,"paused":1},"asked_s":true}
             """#)
         XCTAssertEqual(
             status,
             NodeStatus(
                 name: "", version: "",
                 running: [RunningFile(file: "a", op: "", percent: 0), RunningFile(file: "b", op: "", percent: 0)],
-                app: AppConnection(url: "", state: "", problem: "", enabled: nil), askedSeconds: nil))
+                app: AppConnection(url: "", state: "", problem: "", paused: nil), askedSeconds: nil))
         XCTAssertNil(parse(#"{"running":[],"app":"x"}"#)?.app)
     }
 
@@ -51,7 +51,7 @@ final class NodeStatusTests: XCTestCase {
         func failure(_ status: Int?, _ body: String) -> String? {
             pauseFailure(status: status, body: Data(body.utf8))
         }
-        XCTAssertNil(failure(200, #"{"enabled":false}"#))
+        XCTAssertNil(failure(200, #"{"ok":true,"paused":false}"#))
         XCTAssertEqual(failure(409, #"{"error":{"message":"Pause it in the app."}}"#), "Pause it in the app.")
         XCTAssertEqual(failure(502, "nonsense"), "The node answered HTTP 502.")
         XCTAssertEqual(failure(200, "{}"), "The node answered HTTP 200.")

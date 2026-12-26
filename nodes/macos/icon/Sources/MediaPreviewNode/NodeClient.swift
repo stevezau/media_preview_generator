@@ -18,12 +18,12 @@ enum NodeClient {
         }
     }
 
-    static func observe(_ node: InstalledNode) -> Observation {
-        guard let answer = send(node, to: node.statusURL, body: nil, timeout: 3) else {
-            return .silent(processRunning: Launchctl.state(node.kind.label) == .running)
+    /// The node's status, or nil when it gave none.
+    static func status(of node: InstalledNode) -> NodeStatus? {
+        guard let answer = send(node, to: node.statusURL, body: nil, timeout: 3), answer.status == 200 else {
+            return nil
         }
-        guard answer.status == 200, let status = NodeStatus(data: answer.body) else { return .unreadable }
-        return .answered(status)
+        return NodeStatus(data: answer.body)
     }
 
     /// nil when the app took the switch, else why it didn't.

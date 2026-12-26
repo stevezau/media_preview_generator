@@ -13,10 +13,9 @@ public enum Look: Int, Comparable {
 /// What asking a node gave.
 public enum Observation: Equatable {
     case answered(NodeStatus)
-    /// Something answered, but not with a status.
-    case unreadable
-    /// No answer; whether launchd has the node's process running.
-    case silent(processRunning: Bool)
+    /// No status. Whether launchd has the node's process running, and whether it has only just stopped answering, as a
+    /// node that is starting does.
+    case silent(processRunning: Bool, starting: Bool)
 }
 
 /// What the menu says about one node.
@@ -33,14 +32,16 @@ public struct NodeSummary: Equatable {
 
 let listedFiles = 4
 
+/// A node that has just started finds its GPUs before it answers.
+public func isStarting(silentFor seconds: TimeInterval) -> Bool { seconds < 60 }
+
 public func summarize(_ observation: Observation) -> NodeSummary {
     switch observation {
-    case .silent(let processRunning):
-        return processRunning
+    case .silent(let processRunning, let starting):
+        if !processRunning { return NodeSummary(look: .trouble, statusLine: "Stopped") }
+        return starting
             ? NodeSummary(look: .idle, statusLine: "Starting…")
-            : NodeSummary(look: .trouble, statusLine: "Stopped")
-    case .unreadable:
-        return NodeSummary(look: .trouble, statusLine: "Can't reach the node")
+            : NodeSummary(look: .trouble, statusLine: "Not answering")
     case .answered(let status):
         return summarize(status)
     }
@@ -50,14 +51,19 @@ private func summarize(_ status: NodeStatus) -> NodeSummary {
     var summary = NodeSummary(look: .idle, statusLine: "")
     let count = status.running.count
     summary.files = fileLines(status.running)
-    summary.identity = nonEmpty([status.name, status.version].filter { !$0.isEmpty }.joined(separator: " · "))
+    let version = status.version.isEmpty ? "" : "version \(status.version)"
+    summary.identity = nonEmpty([status.name, version].filter { !$0.isEmpty }.joined(separator: ", "))
+    if status.stopping {
+        summary.statusLine = "Stopping…"
+        return summary
+    }
     guard let app = status.app else {
         // The app calls this node, so all it knows of the app is when that last happened.
         summary.look = count > 0 ? .working : .idle
         summary.statusLine = count > 0 ? "Working on \(files(count))" : askedLine(status.askedSeconds)
         return summary
     }
-    summary.paused = app.enabled.map { !$0 }
+    summary.paused = app.paused
     summary.appPage = appPage(app.url)
     summary.reason = nonEmpty(app.problem)
     if app.state != "connected" {
@@ -68,7 +74,7 @@ private func summarize(_ status: NodeStatus) -> NodeSummary {
             summary.look = .trouble
             summary.statusLine = "Can't reach the app. Trying again"
         }
-    } else if app.enabled == false {
+    } else if app.paused == true {
         summary.look = .paused
         summary.statusLine = count > 0 ? "Paused. Finishing \(files(count))" : "Paused. Takes no new files"
     } else {

@@ -2,10 +2,10 @@ import XCTest
 
 @testable import NodeIconCore
 
-private func app(_ state: String = "connected", enabled: Bool? = true, problem: String = "", url: String = "http://a:8080")
+private func app(_ state: String = "connected", paused: Bool? = false, problem: String = "", url: String = "http://a:8080")
     -> AppConnection
 {
-    AppConnection(url: url, state: state, problem: problem, enabled: enabled)
+    AppConnection(url: url, state: state, problem: problem, paused: paused)
 }
 
 private func status(_ app: AppConnection?, files: Int = 0, asked: Double? = nil) -> Observation {
@@ -24,16 +24,23 @@ final class PresentationTests: XCTestCase {
         check(status(app()), .idle, "Connected, waiting for work")
         check(status(app(), files: 1), .working, "Working on 1 file")
         check(status(app(), files: 2), .working, "Working on 2 files")
-        check(status(app(enabled: nil), files: 2), .working, "Working on 2 files")
-        check(status(app(enabled: false)), .paused, "Paused. Takes no new files")
-        check(status(app(enabled: false), files: 1), .paused, "Paused. Finishing 1 file")
+        check(status(app(paused: nil), files: 2), .working, "Working on 2 files")
+        check(status(app(paused: true)), .paused, "Paused. Takes no new files")
+        check(status(app(paused: true), files: 1), .paused, "Paused. Finishing 1 file")
         check(status(app("connecting")), .idle, "Starting…")
         check(status(app("connecting", problem: "no route")), .trouble, "Can't reach the app. Trying again")
         check(status(app("refused", problem: "bad code")), .trouble, "Can't reach the app. Trying again")
         check(status(app("something new")), .trouble, "Can't reach the app. Trying again")
-        check(.silent(processRunning: true), .idle, "Starting…")
-        check(.silent(processRunning: false), .trouble, "Stopped")
-        check(.unreadable, .trouble, "Can't reach the node")
+        check(.silent(processRunning: true, starting: true), .idle, "Starting…")
+        check(.silent(processRunning: true, starting: false), .trouble, "Not answering")
+        check(.silent(processRunning: false, starting: true), .trouble, "Stopped")
+        check(.silent(processRunning: false, starting: false), .trouble, "Stopped")
+        XCTAssertTrue(isStarting(silentFor: 59))
+        XCTAssertFalse(isStarting(silentFor: 60))
+        let stopping = NodeStatus(
+            name: "mac", version: "1", stopping: true, running: [], app: app(), askedSeconds: nil)
+        check(.answered(stopping), .idle, "Stopping…")
+        XCTAssertNil(summarize(.answered(stopping)).paused)
     }
 
     func testANodeTheAppCalls() {
@@ -52,8 +59,8 @@ final class PresentationTests: XCTestCase {
 
     func testPauseAndOpenTheApp() {
         XCTAssertEqual(summarize(status(app())).paused, false)
-        XCTAssertEqual(summarize(status(app(enabled: false))).paused, true)
-        XCTAssertNil(summarize(status(app(enabled: nil))).paused)
+        XCTAssertEqual(summarize(status(app(paused: true))).paused, true)
+        XCTAssertNil(summarize(status(app(paused: nil))).paused)
         XCTAssertEqual(summarize(status(app())).appPage?.absoluteString, "http://a:8080/nodes")
         XCTAssertEqual(
             summarize(status(app(url: "https://h/mpg"))).appPage?.absoluteString, "https://h/mpg/nodes")
@@ -72,7 +79,7 @@ final class PresentationTests: XCTestCase {
             askedSeconds: nil)
         XCTAssertEqual(summarize(.answered(odd)).files, ["x · 100%"])
         XCTAssertNil(summarize(.answered(odd)).identity)
-        XCTAssertEqual(summarize(status(app())).identity, "mac · 5.8.0")
+        XCTAssertEqual(summarize(status(app())).identity, "mac, version 5.8.0")
         XCTAssertEqual(shortened("abcdefghij", to: 7), "abc…hij")
         XCTAssertEqual(shortened("abc", to: 7), "abc")
     }
@@ -107,7 +114,7 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(
             model.rows,
             [
-                .text("Working on 1 file"), .text("f0.mkv · Previews 41%"), .text("mac · 5.8.0"), .separator,
+                .text("Working on 1 file"), .text("f0.mkv · Previews 41%"), .text("mac, version 5.8.0"), .separator,
                 .action("Pause", .setPaused(true, .worker)),
                 .action("Open the app", .openApp(URL(string: "http://a:8080/nodes")!)),
                 .action("Show log", .showLog(.worker)), .action("Restart", .restart(.worker)), .separator,
@@ -117,17 +124,17 @@ final class PresentationTests: XCTestCase {
 
     func testMenuOfTwoNodesNamesEachAndQuitsOnce() {
         let model = MenuModel(nodes: [
-            (.worker, summarize(status(app(enabled: false, problem: "")))),
+            (.worker, summarize(status(app(paused: true, problem: "")))),
             (.plexDatabase, summarize(status(nil))),
         ])
         XCTAssertEqual(
             model.rows,
             [
-                .header("Worker node"), .text("Paused. Takes no new files"), .text("mac · 5.8.0"), .separator,
+                .header("Worker node"), .text("Paused. Takes no new files"), .text("mac, version 5.8.0"), .separator,
                 .action("Resume", .setPaused(false, .worker)),
                 .action("Open the app", .openApp(URL(string: "http://a:8080/nodes")!)),
                 .action("Show log", .showLog(.worker)), .action("Restart", .restart(.worker)), .separator,
-                .header("Plex database node"), .text("Ready. The app hasn't asked yet"), .text("mac · 5.8.0"),
+                .header("Plex database node"), .text("Ready. The app hasn't asked yet"), .text("mac, version 5.8.0"),
                 .separator, .action("Show log", .showLog(.plexDatabase)),
                 .action("Restart", .restart(.plexDatabase)), .separator, .action("Quit", .quit),
             ])

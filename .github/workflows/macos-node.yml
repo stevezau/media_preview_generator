@@ -233,6 +233,7 @@ jobs:
           echo "ok   the node finds Plex's default folder and reads its id from Plex's preferences"
           grep -q "$key" "$agent" && { echo "::error::the key is in the agent plist"; exit 1; }
           echo "ok   the key is in node.json only"
+          nodes/macos/icon/ci_proof.sh plex-db "$RUNNER_TEMP/shots"
 
           # Again without NODE_KEY, as an update: the key stays.
           "$work/PlexDbNode-macos/install.sh" --port 9495 | tee reinstall.out
@@ -272,6 +273,14 @@ jobs:
           echo "ok   --remove-undo-record deleted the undo record"
           rm -rf "$plex"
           defaults delete com.plexapp.plexmediaserver
+      - name: Keep the pictures of the menu
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-icon-screenshots-plex-db
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Upload the build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

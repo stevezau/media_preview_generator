@@ -4,7 +4,8 @@
 
     PYTHONPATH=. python3 tests/nodes/stand_in_app.py --port 8999 --code K7QF-29XM
 
-It prints one line per request it accepts: ``paired <name>``, ``next``, ``answer``, ``bye``.
+It prints one line per request it accepts: ``paired <name>``, ``next``, ``answer``, ``bye``, and ``enabled true`` or
+``enabled false`` when the node switches itself.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ class StandInApp(ThreadingHTTPServer):
         self.code = wire.clean_code(code)
         self.key = secrets.token_urlsafe(32)
         self.hold_s = hold_s
+        self.enabled = True
 
     def server_bind(self) -> None:
         # HTTPServer's own also looks up this machine's name, which can take a Mac over 30 seconds.
@@ -79,7 +81,11 @@ class _Handler(BaseHTTPRequestHandler):
         elif self.path == wire.ROUTE_NEXT:
             print("next", flush=True)
             time.sleep(self.server.hold_s)
-            self._send(200, {"messages": [], "enabled": True})
+            self._send(200, {"messages": [], "enabled": self.server.enabled})
+        elif self.path == wire.ROUTE_ENABLED:
+            self.server.enabled = self._json(raw).get("enabled") is True
+            print(f"enabled {json.dumps(self.server.enabled)}", flush=True)
+            self._send(200, {"enabled": self.server.enabled})
         elif self.path.startswith(f"{wire.ROUTE_ANSWER}/"):
             print("answer", flush=True)
             self._send(200, {})
@@ -94,8 +100,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--code", required=True)
+    parser.add_argument("--hold", type=float, default=wire.HOLD_S, help="seconds to hold a node's request for work")
     args = parser.parse_args()
-    StandInApp(("127.0.0.1", args.port), args.code).serve_forever()
+    StandInApp(("127.0.0.1", args.port), args.code, hold_s=args.hold).serve_forever()
 
 
 if __name__ == "__main__":
