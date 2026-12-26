@@ -3,7 +3,6 @@
 from unittest.mock import patch
 
 import pytest
-from loguru import logger
 
 from media_preview_generator.gpu import VulkanProbeResult
 from media_preview_generator.processing.ffmpeg_exits import (
@@ -279,6 +278,7 @@ class TestProactiveDVSkip:
     ):
         """On a node the file's own line is the only place the fix is said; it mustn't ask for a setting already
         made."""
+        from loguru import logger
 
         if caps is None:
             monkeypatch.delenv("NVIDIA_DRIVER_CAPABILITIES", raising=False)
@@ -311,6 +311,8 @@ class TestProactiveDVSkip:
         assert doesnt_say not in hits[0]
 
     def test_a_dv5_file_during_an_unfinished_vulkan_check_says_so(self, tmp_path, mock_config):
+        from loguru import logger
+
         messages: list[str] = []
         sink_id = logger.add(lambda msg: messages.append(str(msg)), level="WARNING", format="{message}")
         try:

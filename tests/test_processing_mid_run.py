@@ -8,7 +8,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-import requests
 from loguru import logger
 
 from media_preview_generator.logging_config import _app_sink_filter
@@ -497,6 +496,8 @@ class TestSourceChangesMidRun:
 
     @staticmethod
     def _run(tmp_path, config, monkeypatch, change, when):
+        import requests
+
         from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 
         media_file = _seed_canonical_file(tmp_path / "media")
