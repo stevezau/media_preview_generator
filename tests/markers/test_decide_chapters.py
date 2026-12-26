@@ -399,6 +399,16 @@ class TestChapters:
         d = decide([*cands, credits(S.INTRODB, 1_100_000), credits(S.SKIPDB, 1_100_000)], ctx(), {})[T.CREDITS]
         assert d.rule is Rule.LATEST_START
 
+    def test_a_source_that_disagrees_with_the_chapter_start_doesnt_stop_the_frames_moving_it(self):
+        moves = decide_chapters.chapter_hint(1_055_000, moves=True)
+        cands = [
+            credits(S.CHAPTERS, 1_055_000, 1_322_000),
+            credits(S.SERVER_MARKERS, 1_095_000, origin="plex"),
+            credits(S.CREDITS_TEXT, 995_000, origin=moves),
+        ]
+        d = decide(cands, ctx(), {})[T.CREDITS]
+        assert "credits_text" in the_marker(d).decided_by
+
 
 class TestSeasonIntroChapterLimit:
     """An intro chapter far longer than the season's other intro chapters is story, not
@@ -865,3 +875,21 @@ class TestSeasonAudioChecksAnIntroChapter:
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
         assert the_marker(d).end_ms == expected
+
+    def test_season_audio_and_a_database_ending_past_an_unconfirmed_chapter_overrule_it(self):
+        cands = [intro(S.CHAPTERS, 76_250, 106_250), intro(S.SEASON_AUDIO, 70_000, 115_000)]
+        d = decide([*cands, intro(S.INTRODB, 53_750, 113_750)], ctx(), {})[T.INTRO]
+        assert (d.status, d.rule) == (DecisionStatus.DECIDED, Rule.AUDIO_OVER_CHAPTER)
+
+    def test_an_online_answer_agreeing_with_the_chapter_end_keeps_it_from_waiting_for_season_audio(self):
+        cands = [intro(S.CHAPTERS, 33_750, 93_750), intro(S.INTRODB, 23_750, 83_750)]
+        d = decide([*cands, intro(S.THEINTRODB, 35_000, 95_000)], ctx(), {})[T.INTRO]
+        assert (d.status, d.rule) == (DecisionStatus.DECIDED, Rule.CHAPTERS)
+
+    def test_an_overruled_chapter_stays_overruled_when_the_intro_then_meets_a_recap(self):
+        cands = [intro(S.CHAPTERS, 76_000, 106_000), intro(S.SEASON_AUDIO, 70_000, 115_000)]
+        cands += [intro(S.INTRODB, 54_000, 114_000)]
+        cands += [Candidate(T.RECAP, 81_000, 111_000, S.THEINTRODB)]
+        cands += [Candidate(T.RECAP, 84_000, 114_000, S.SERVER_MARKERS_IMPORTED, origin="plex", copied_from="skipdb")]
+        d = decide(cands, ctx(types=(T.INTRO, T.RECAP)), {})[T.INTRO]
+        assert (d.rule, d.proposed.start_ms, d.proposed.end_ms) == (Rule.INTRO_RECAP_OVERLAP, 70_000, 115_000)
