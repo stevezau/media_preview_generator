@@ -446,7 +446,7 @@ class TestWhatTheWorkerHandsTheDetector:
         assert kwargs["pause_check"] is None
 
     # Only a worker waits: the checking stage hands a file another job runs to a worker at once
-    # (test_pipeline's test_the_checking_stage_hands_a_file_another_job_runs_to_a_worker_without_waiting).
+    # (test_pipeline_concurrency's test_the_checking_stage_hands_a_file_another_job_runs_to_a_worker_without_waiting).
     def test_a_cancel_ends_the_wait_for_another_jobs_run_of_the_file(self, store, media):
         # Another job's run holds the file; one frozen by its schedule's stop time holds it until the next start.
         reg = _registry(media, ServerType.PLEX)
