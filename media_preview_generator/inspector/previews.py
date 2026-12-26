@@ -19,9 +19,9 @@ from PIL import Image
 from ..bif_reader import BIF_MAGIC, read_bif_metadata
 from ..config import resolve_frame_interval
 from ..output.factory import adapter_name, preview_file
+from ..path_mapping import apply_path_mappings
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
-from ..servers.path_mapping import apply_path_mappings
 from ..utils import log_failure
 from .lookups import LOOKUP_TIMEOUT_S, Owner, ask_each, find_item_id
 

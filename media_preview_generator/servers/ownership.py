@@ -25,8 +25,8 @@ import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
+from ..path_mapping import apply_path_mappings, apply_webhook_prefixes, folder_form, library_local_folders
 from .base import PHOTO_LIBRARY_KIND, Library, ServerConfig
-from .path_mapping import apply_path_mappings, apply_webhook_prefixes, folder_form, library_local_folders
 
 
 @dataclass(frozen=True)

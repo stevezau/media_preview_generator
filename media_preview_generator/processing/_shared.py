@@ -20,9 +20,9 @@ from typing import Any
 
 from loguru import logger
 
+from ..path_mapping import apply_path_mappings
 from ..scan_filters import ScanFilters
 from ..servers.base import Library, MediaServer, ServerConfig, scan_unsupported_note
-from ..servers.path_mapping import apply_path_mappings
 from ..servers.registry import ServerRegistry
 from ..utils import redact_secrets
 from .types import ProcessableItem

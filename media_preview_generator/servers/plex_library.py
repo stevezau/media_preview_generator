@@ -10,6 +10,8 @@ from urllib.parse import quote
 
 from loguru import logger
 
+from .. import plex_client
+from ..path_mapping import expand_path_mapping_candidates
 from ..rating_key import bare_rating_key
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..search import SearchQuery
@@ -26,7 +28,6 @@ from .base import (
     WebhookEvent,
     different_title,
 )
-from .path_mapping import expand_path_mapping_candidates
 from .path_match import ends_in, folder_and_name, path_key
 
 if TYPE_CHECKING:
@@ -63,10 +64,11 @@ def _search_hubs(plex: Any, query: SearchQuery, limit: int) -> list[Any]:
     The cleaned-up query has spaces for underscores, but Plex treats ``IMG_5858`` (how phones name videos) as one word
     and finds it only with the underscore. So a query with one is tried as typed first.
     """
-    from ..plex_client import retry_plex_call
 
-    as_typed = retry_plex_call(plex.search, query=query.raw.strip(), limit=limit) if "_" in query.raw else []
-    return as_typed or retry_plex_call(plex.search, query=query.title, limit=limit)
+    as_typed = (
+        plex_client.retry_plex_call(plex.search, query=query.raw.strip(), limit=limit) if "_" in query.raw else []
+    )
+    return as_typed or plex_client.retry_plex_call(plex.search, query=query.title, limit=limit)
 
 
 def _search_in_pages(section: Any, retry: Callable[..., Any], search_kwargs: dict[str, Any]) -> Iterator[Any]:
@@ -103,10 +105,9 @@ def _search_in_pages(section: Any, retry: Callable[..., Any], search_kwargs: dic
 
 def _hit_locations(hit: Any) -> list[str]:
     """A search hit's file or folder paths; empty when they can't be read (plexapi may reload the item for them)."""
-    from ..plex_client import extract_item_locations
 
     try:
-        return extract_item_locations(hit)
+        return plex_client.extract_item_locations(hit)
     except Exception as exc:
         logger.debug("Can't read a Plex search hit's locations: {}", exc)
         return []
@@ -180,11 +181,10 @@ def listing_row(item: Any, kind: str) -> ListingRow:
     ``locations`` has one entry per file: an item can hold several versions (1080p + 4K) or parts, and each gets its
     own preview.
     """
-    from ..plex_client import build_episode_title, extract_item_locations
 
-    title = build_episode_title(item) if kind == "episode" else str(getattr(item, "title", "") or "")
+    title = plex_client.build_episode_title(item) if kind == "episode" else str(getattr(item, "title", "") or "")
     original_title = different_title(_listed_original_title(item), title) if kind == "movie" else None
-    return ListingRow(_plex_item_id(item), title, original_title, extract_item_locations(item))
+    return ListingRow(_plex_item_id(item), title, original_title, plex_client.extract_item_locations(item))
 
 
 def _part_files(item: Any) -> list[str]:
@@ -199,7 +199,6 @@ def _part_files(item: Any) -> list[str]:
 
 def _leaf_items(item: Any, server_name: str) -> list[Any]:
     """The playable items under ``item``: a show or season's episodes, else the item itself."""
-    from ..plex_client import retry_plex_call
 
     item_type = (getattr(item, "type", "") or "").lower()
     if item_type in {"movie", "episode", "track", "clip"}:
@@ -207,7 +206,7 @@ def _leaf_items(item: Any, server_name: str) -> list[Any]:
     try:
         if hasattr(item, "episodes"):
             # ``.episodes()`` asks Plex, so it is retried like any other request.
-            return list(retry_plex_call(item.episodes) or [])
+            return list(plex_client.retry_plex_call(item.episodes) or [])
     except Exception as exc:
         logger.warning(
             "[{}] Couldn't list the episodes of {!r} (type={}, ratingKey={}): {}. Using the item's own files, "
@@ -236,9 +235,8 @@ class PlexLibrary(PlexConnection):
         Raises:
             Exception: Plex couldn't be reached, or refused.
         """
-        from ..plex_client import retry_plex_call
 
-        sections = retry_plex_call(self.connect().library.sections)
+        sections = plex_client.retry_plex_call(self.connect().library.sections)
 
         saved = {str(lib.id): lib for lib in self._server_config.libraries}
 
@@ -278,11 +276,10 @@ class PlexLibrary(PlexConnection):
         Raises:
             Exception: A page couldn't be read, on any try.
         """
-        from ..plex_client import retry_plex_call
 
         start = 0
         while True:
-            page = retry_plex_call(
+            page = plex_client.retry_plex_call(
                 self.connect().query,
                 key,
                 headers={"X-Plex-Container-Start": str(start), "X-Plex-Container-Size": str(_LIST_ITEMS_PAGE_SIZE)},
@@ -310,11 +307,8 @@ class PlexLibrary(PlexConnection):
             LookupError: The server has no library with that id.
             Exception: A page couldn't be read. The items yielded by then are only part of the library.
         """
-        from ..plex_client import (
-            retry_plex_call,
-        )
 
-        retry = partial(retry_plex_call, cancel_check=cancel_check)
+        retry = partial(plex_client.retry_plex_call, cancel_check=cancel_check)
         sections = retry(self.connect().library.sections)
         target = section_by_key(sections, library_id)
         if target is None:
@@ -379,7 +373,6 @@ class PlexLibrary(PlexConnection):
         Raises:
             Exception: Plex couldn't be reached, or refused.
         """
-        from ..plex_client import build_episode_title
 
         sq = SearchQuery.parse(query)
         if sq.is_empty:
@@ -389,7 +382,7 @@ class PlexLibrary(PlexConnection):
         for hit in _search_hubs(self.connect(), sq, limit) or []:
             try:
                 kind = str(getattr(hit, "type", "") or getattr(hit, "METADATA_TYPE", "")).lower()
-                title = build_episode_title(hit) if kind == "episode" else (getattr(hit, "title", "") or "")
+                title = plex_client.build_episode_title(hit) if kind == "episode" else (getattr(hit, "title", "") or "")
                 candidates.append((title, kind, (kind, hit)))
             except Exception as exc:
                 logger.debug("Skipping Plex search hit due to projection error: {}", exc)
@@ -407,14 +400,13 @@ class PlexLibrary(PlexConnection):
         Raises:
             Exception: Plex couldn't be reached, or refused.
         """
-        from ..plex_client import build_episode_title, retry_plex_call
 
         sq, ranked = self._ranked_hits(query, limit)
 
         def _suggestion(kind: str, hit: Any) -> MediaSuggestion:
             library_id = str(getattr(hit, "librarySectionID", "") or "")
             if kind == "show" and sq.has_episode:
-                hit, kind = retry_plex_call(hit.episode, season=sq.season, episode=sq.episode), "episode"
+                hit, kind = plex_client.retry_plex_call(hit.episode, season=sq.season, episode=sq.episode), "episode"
             elif kind == "show":
                 # The dispatcher expands the show's folders into episodes. leafCount (the episode count) rides
                 # along on the hub result, so it's free display metadata.
@@ -431,7 +423,7 @@ class PlexLibrary(PlexConnection):
                 kind = "movie"
             return MediaSuggestion(
                 kind=kind,
-                title=build_episode_title(hit) if kind == "episode" else (getattr(hit, "title", "") or ""),
+                title=plex_client.build_episode_title(hit) if kind == "episode" else (getattr(hit, "title", "") or ""),
                 year=getattr(hit, "year", None),
                 remote_paths=tuple(_hit_locations(hit)),
                 library_id=library_id,
@@ -459,12 +451,10 @@ class PlexLibrary(PlexConnection):
         return versions[0][1] if versions else None
 
     def _fetch_item(self, item_id: str) -> Any:
-        from ..plex_client import retry_plex_call
-
         bare = bare_rating_key(item_id)
         if bare is None:
             raise ValueError(f"Plex item id {item_id!r} is not numeric")
-        return retry_plex_call(self.connect().fetchItem, int(bare))
+        return plex_client.retry_plex_call(self.connect().fetchItem, int(bare))
 
     def resolve_item_to_remote_paths(self, item_id: str) -> list[tuple[str, str]]:
         """Return ``[(ratingKey, file)]`` for EVERY version (MediaPart) of ``item_id``.
@@ -546,7 +536,6 @@ class PlexLibrary(PlexConnection):
             ItemLookupError: Nothing was found, and Plex couldn't be asked about at least one library.
             ServerNoAnswerError: The same, when Plex gave no HTTP answer; no further library was asked.
         """
-        from ..plex_client import retry_plex_call
 
         if not server_view_path:
             return
@@ -559,7 +548,7 @@ class PlexLibrary(PlexConnection):
 
         try:
             plex = self.connect()
-            sections = retry_plex_call(plex.library.sections)
+            sections = plex_client.retry_plex_call(plex.library.sections)
         except (ConnectionError, *NO_ANSWER_ERRORS) as exc:  # ``plex_server`` raises the built-in ConnectionError
             raise ServerNoAnswerError(f"{type(exc).__name__}: {exc}") from exc
         except Exception as exc:
@@ -597,7 +586,7 @@ class PlexLibrary(PlexConnection):
                 continue
             ekey = f"/library/sections/{section_key}/all?type={type_id}&file={quote(basename)}"
             try:
-                items = retry_plex_call(plex.fetchItems, ekey)
+                items = plex_client.retry_plex_call(plex.fetchItems, ekey)
             except NO_ANSWER_ERRORS as exc:
                 unread = ServerNoAnswerError(f"{type(exc).__name__}: {exc}")
                 break
@@ -640,9 +629,8 @@ class PlexLibrary(PlexConnection):
         library section. The base class :meth:`MediaServer.trigger_refresh`
         has already looped every mapped form of the path through this hook.
         """
-        from ..plex_client import trigger_plex_partial_scan
 
-        scanned = trigger_plex_partial_scan(
+        scanned = plex_client.trigger_plex_partial_scan(
             plex_url=self._url,
             plex_token=self._token,
             unresolved_paths=[server_view_path],

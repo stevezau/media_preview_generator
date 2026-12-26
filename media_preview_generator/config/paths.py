@@ -5,7 +5,7 @@ Path mappings translate between a file's path inside Plex
 this tool can read it (``/data/movies/foo.mkv``). Different deployment
 topologies (NAS-as-Plex, Docker bind mounts, mergefs unions) need
 different mapping shapes. This module reads the settings for them and checks
-the folders they name; :mod:`..servers.path_mapping` translates the paths.
+the folders they name; :mod:`..path_mapping` translates the paths.
 
 Also holds ``split_library_selectors`` which sorts user-provided library
 strings into IDs vs. titles.

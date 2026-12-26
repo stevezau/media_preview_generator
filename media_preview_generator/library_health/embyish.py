@@ -18,9 +18,9 @@ from loguru import logger
 
 from ..output.base import BifBundle
 from ..output.factory import adapter_for_server
+from ..path_mapping import library_local_folders, path_to_canonical_local
 from ..servers._embyish import NO_BOXSET_COLLAPSE, EmbyApiClient, format_emby_title
 from ..servers.base import MediaServer, ServerConfig, ServerType
-from ..servers.path_mapping import library_local_folders, path_to_canonical_local
 from .disk import UNANSWERED_LIMIT, DiskLook, unseen_previews
 from .markers_db import path_key
 from .models import Cell, CellState, CheckCancelled, Feature, LibraryResult, ServerResult, TodoFile

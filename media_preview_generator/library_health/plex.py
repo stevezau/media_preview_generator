@@ -29,13 +29,13 @@ from ..markers.publishers.plex_chapters import (
 from ..markers.publishers.plex_db import PlexMarkerPublisher
 from ..markers.settings import load_server
 from ..output.plex_bundle import PlexBundleAdapter
+from ..path_mapping import path_to_canonical_local
 from ..plex_db.database import LocalPlexDb
 from ..plex_db.errors import PublishError
 from ..plex_db.remote import RemotePlexDb, plex_database
 from ..processing import plex_held_rereads
 from ..processing.plex_refresh import queued_plex_refresh_paths
 from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig
-from ..servers.path_mapping import path_to_canonical_local
 from ..servers.plex import PlexServer
 from ..servers.plex_chapters import chapter_images_folder, chapter_manifest_path
 from ..servers.plex_item_data import preview_flag_shown

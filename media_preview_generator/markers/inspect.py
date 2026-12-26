@@ -29,11 +29,11 @@ from ..marker_types import (
     MarkerType,
     resolve_end_ms,
 )
+from ..path_mapping import apply_path_mappings
 from ..plex_db.codec import shown_by_plex
 from ..plex_db.errors import Capability
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
-from ..servers.path_mapping import apply_path_mappings
 from ..utils import log_swallowed
 from . import share
 from .audio.season_files import season_group, season_size, season_videos

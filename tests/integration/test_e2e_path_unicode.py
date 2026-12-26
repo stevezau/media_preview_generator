@@ -3,7 +3,7 @@
 Verifies a canonical path containing non-ASCII characters (Japanese
 title, accented characters, emoji) flows through the dispatcher and
 publishes correctly. Regression guard for the NFC normalisation
-fix in ``servers/path_mapping.py::folder_form`` and ``config/paths.py::
+fix in ``path_mapping.py::folder_form`` and ``config/paths.py::
 path_matches_prefix``.
 
 Path NFD-vs-NFC differences come up when the source filesystem is

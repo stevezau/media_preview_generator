@@ -9,7 +9,7 @@ import re
 import unicodedata
 from typing import Any
 
-from ..config.paths import normalize_prefix, path_matches_prefix
+from .config.paths import normalize_prefix, path_matches_prefix
 
 # A drive letter ("D:", "D:\Media", "D:/Media") or a UNC share ("\\nas\media"): a path on a Windows server.
 _WINDOWS_PATH_RE = re.compile(r"^(?:[A-Za-z]:(?:[\\/]|$)|\\\\[^\\/])")

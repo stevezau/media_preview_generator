@@ -9,6 +9,7 @@ from typing import Any, NamedTuple
 
 from loguru import logger
 
+from .. import plex_client
 from ..utils import redact_secrets
 from ._flag_targets import flag_refusal
 from ._readiness import has_no_critical_failure
@@ -65,10 +66,9 @@ class PlexHealth(PlexConnection):
 
         ``library_ids=None`` means "every library on this server".
         """
-        from ..plex_client import retry_plex_call
 
         try:
-            sections = retry_plex_call(self.connect().library.sections)
+            sections = plex_client.retry_plex_call(self.connect().library.sections)
         except Exception as exc:
             return {"_global": f"failed to list sections: {redact_secrets(str(exc))}"}
 
@@ -105,9 +105,8 @@ class PlexHealth(PlexConnection):
         Raises:
             Exception: Plex's library list couldn't be read.
         """
-        from ..plex_client import retry_plex_call
 
-        sections = retry_plex_call(self.connect().library.sections)
+        sections = plex_client.retry_plex_call(self.connect().library.sections)
 
         extracting = stopped = unreadable = 0
         libraries: list[dict[str, Any]] = []
@@ -122,7 +121,7 @@ class PlexHealth(PlexConnection):
             libraries.append(library)
             try:
                 # ``settings()`` is the library's Advanced tab; reading it works whatever the library's agent.
-                settings = retry_plex_call(section.settings)
+                settings = plex_client.retry_plex_call(section.settings)
                 bif_setting = next(
                     (s for s in settings if str(getattr(s, "id", "")) == "enableBIFGeneration"),
                     None,

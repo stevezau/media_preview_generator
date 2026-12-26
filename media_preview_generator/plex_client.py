@@ -16,7 +16,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from . import utils
-from .servers.path_mapping import expand_path_mapping_candidates
+from .path_mapping import expand_path_mapping_candidates
 
 if TYPE_CHECKING:
     from plexapi.server import PlexServer

@@ -20,9 +20,9 @@ import requests
 from loguru import logger
 
 from ...marker_types import EOF_CLAMP_MS, Marker, MarkerType
+from ...path_mapping import apply_path_mappings
 from ...plex_db.errors import Capability, ItemNotFoundError, PublishError
 from ...plex_db.plan import Shown, compare_shown
-from ...servers.path_mapping import apply_path_mappings
 from .base import PublishResult
 from .bridge import MARKERS_FEATURE as MARKERS_FEATURE
 from .bridge import (

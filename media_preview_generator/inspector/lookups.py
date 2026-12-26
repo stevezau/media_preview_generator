@@ -18,10 +18,10 @@ from typing import Any
 
 from loguru import logger
 
+from ..path_mapping import apply_path_mappings
 from ..rating_key import bare_rating_key
 from ..servers.base import ServerConfig
 from ..servers.ownership import OwnershipMatch
-from ..servers.path_mapping import apply_path_mappings
 from ..utils import log_failure
 
 Owner = tuple[ServerConfig, Any, list[OwnershipMatch]]

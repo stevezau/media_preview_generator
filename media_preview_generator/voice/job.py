@@ -45,13 +45,13 @@ from ..markers.settings import saved_server_node_id
 from ..nodes import remote_ops
 from ..nodes.executor import current_placement
 from ..output.plex_hash import calculate_plex_hash
+from ..path_mapping import apply_inverse_path_mappings
 from ..plex_db.errors import Capability, DatabaseBusyError, PublishError, SourceChangedError, WrittenUnconfirmed
 from ..plex_db.locks import BUSY_TIMEOUT_S, cancellable_waits
 from ..plex_db.schema import ANALYSED_TYPES, PLEX_TYPE_EXTRA, PLEX_TYPE_TRACK
 from ..processing.types import ProcessableItem
 from ..results_versions import registry
 from ..servers.base import ServerConfig, ServerType
-from ..servers.path_mapping import apply_inverse_path_mappings
 from . import analyze, written
 from . import blob as voice_blob
 from .guard import create_voice_db

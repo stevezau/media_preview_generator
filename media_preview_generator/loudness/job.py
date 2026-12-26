@@ -48,6 +48,7 @@ from ..markers.settings import saved_server_node_id
 from ..nodes import remote_ops
 from ..nodes.executor import current_placement
 from ..output.plex_hash import calculate_plex_hash
+from ..path_mapping import apply_inverse_path_mappings
 from ..plex_db.database import LocalPlexDb
 from ..plex_db.errors import (
     Capability,
@@ -62,7 +63,6 @@ from ..plex_db.schema import PLEX_TYPE_EXTRA
 from ..processing.types import ProcessableItem
 from ..results_versions import registry as results_registry
 from ..servers.base import ServerConfig, ServerType
-from ..servers.path_mapping import apply_inverse_path_mappings
 from . import analyze, measured, silent, undecodable
 from .guard import GuardedLoudnessDb, RemoteLoudnessDb, create_loudness_db
 from .plex_db import (

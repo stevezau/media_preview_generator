@@ -495,7 +495,8 @@ class TestJobsApi:
 
 class TestCompiledLibraryScope:
     def test_large_selection_translates_library_roots_once(self):
-        from media_preview_generator.servers import ownership, path_mapping
+        from media_preview_generator import path_mapping
+        from media_preview_generator.servers import ownership
         from media_preview_generator.web import job_details
 
         server = _server("plex", "plex", [{"id": "1", "name": "TV", "remote_paths": ["/plex/tv"]}])

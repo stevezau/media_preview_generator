@@ -665,9 +665,9 @@ def media_search() -> Any:
     child_count, servers: [{id, name, type}]}]}`` where identical hits from
     multiple servers are collapsed into one row whose ``servers`` lists each.
     """
+    from ...path_mapping import apply_path_mappings
     from ...servers import ServerRegistry
     from ...servers.base import MediaSuggestion
-    from ...servers.path_mapping import apply_path_mappings
     from ..settings_manager import get_settings_manager
 
     query = (request.args.get("q") or "").strip()
