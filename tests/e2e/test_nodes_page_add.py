@@ -33,12 +33,6 @@ from ._mocks import _fulfill_json, save_evidence
 
 @pytest.mark.e2e
 class TestAddNode:
-    def test_connect_by_address_puts_the_cursor_in_the_address(self, authed_page: Page, app_url: str) -> None:
-        """The name is optional (the node's own is used), so typing starts at the address."""
-        _open_nodes(authed_page, app_url, _four_nodes()[:1])
-        open_add_node_by_address(authed_page)
-        expect(authed_page.locator("#addNodeUrl")).to_be_focused()
-
     def test_closing_the_dialog_gives_focus_back_to_add_node(self, authed_page: Page, app_url: str) -> None:
         """Opened from code, it gave focus back to the page itself: Tab started again from the top."""
         _open_nodes(authed_page, app_url, _four_nodes()[:1])

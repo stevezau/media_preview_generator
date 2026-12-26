@@ -4773,7 +4773,7 @@ See [After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/
 Wrong access tokens and webhook secrets are limited per client address: 10 a minute in token headers, 10 on webhooks,
 5 on the sign-in page and 10 on `POST /api/auth/login`; and 60 a minute per network connection (such as a reverse
 proxy). Over a limit, even the right one gets `429` until the minute is up, except a webhook with the right webhook
-secret. Right ones never count. Wrong codes and keys from worker nodes are limited too.
+secret and a worker node with its own key. Right ones never count. Wrong codes and keys from worker nodes are limited too.
 
 These endpoints are limited on every call, per client address:
 
