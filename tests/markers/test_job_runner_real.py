@@ -951,7 +951,7 @@ class TestCreditTextOnTheWorkers:
         assert self._released(engine)
 
     def test_a_gpu_decode_failure_reruns_the_file_on_the_cpu_in_the_same_worker(self, engine, setup):
-        from media_preview_generator.markers.credits import detector, frames
+        from media_preview_generator.markers.credits import detector_due, frames
         from media_preview_generator.markers.models import Source
 
         setup.effects["gpu"] = frames.GpuDecodeError("ffmpeg exited 1 decoding S01E01.mkv on the GPU")
@@ -963,7 +963,7 @@ class TestCreditTextOnTheWorkers:
         worker = self._worker()
         assert worker.fallback_active is True and "exited 1" in worker.fallback_reason
         rec = setup.store.get_file(setup.path)
-        assert setup.store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION
+        assert setup.store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector_due.CREDITS_TEXT_VERSION
         # Counted once, as the CPU rerun ended.
         assert job.status is JobStatus.COMPLETED and _outcome(engine.jm, job.id) == {"markers_none": 1}
         [row] = engine.jm.get_file_results(job.id)
@@ -1026,7 +1026,7 @@ class TestCreditTextOnTheWorkers:
 
     def test_a_file_cut_short_is_no_gpu_fallback_and_is_not_read_again(self, engine, setup, monkeypatch):
         # Most GPU->CPU fallbacks seen in production were files cut short, the GPU blamed for each.
-        from media_preview_generator.markers.credits import detector, frames
+        from media_preview_generator.markers.credits import detector_due, frames
         from media_preview_generator.markers.models import Source
 
         setup.effects["gpu"] = frames.GpuReadNothingError()
@@ -1065,7 +1065,7 @@ class TestCreditTextOnTheWorkers:
         assert f"INFO - {episode}: checking credits" in messages
         assert f"INFO - {episode} · Credit text: {cut_short}" in messages
         assert f"INFO - {episode} · Decided: credits nothing found" in messages
-        assert detector.credits_text_failed_here(rec, SimpleNamespace(store=setup.store)) is True
+        assert detector_due.credits_text_failed_here(rec, SimpleNamespace(store=setup.store)) is True
 
     def test_a_detector_stopped_by_a_siblings_folder_leaves_the_job_green(self, engine, setup):
         from media_preview_generator.markers.pipeline_context import DetectorUnavailableError
@@ -1444,12 +1444,12 @@ class TestACancelStopsTheFileWheneverItLands:
         # Credit text v8 reads the card the credits start lands on: a full-size one-second decode whose frame goes to
         # the helper's reader. The roll's own readings are stood in for (a start on a dark card, and the card's 1 fps
         # rows), so the file's first decode is the card read, held in the reader when the cancel lands.
-        from media_preview_generator.markers.credits import detector, frames
+        from media_preview_generator.markers.credits import detector, detector_reads, frames
 
         start_s = DURATION / 1000 - 100
         card = ((30, 70, 290, 80),)
-        found = detector.CreditsTextResult(start_s, None, ((start_s, 1, 12.0, card),), (), (), ())
-        monkeypatch.setattr(detector, "_the_roll", lambda path, read: found)
+        found = detector_reads.CreditsTextResult(start_s, None, ((start_s, 1, 12.0, card),), (), (), ())
+        monkeypatch.setattr(detector, "the_roll", lambda path, read: found)
         monkeypatch.setattr(frames, "decode_rows", lambda path, **kwargs: [
             (start_s + t, 1, 12.0, card) for t in range(5)
         ])  # fmt: skip

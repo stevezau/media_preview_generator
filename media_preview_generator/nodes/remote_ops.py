@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     import numpy as np
 
     from ..markers.audio.title_text import FramesRead
-    from ..markers.credits.detector import CreditsTextResult
+    from ..markers.credits.detector_reads import CreditsTextResult
 
 # Builds the local exception from the node's message and the error's extra fields.
 Rebuild = Callable[[str, dict], BaseException]
@@ -565,7 +565,7 @@ def _rows(raw: Sequence) -> tuple:
 
 def credits_result(raw: dict) -> CreditsTextResult:
     """A :class:`CreditsTextResult` from its JSON form (``ops._jsonable``)."""
-    from ..markers.credits.detector import CreditsTextResult, Section
+    from ..markers.credits.detector_reads import CreditsTextResult, Section
 
     def seconds(value: object) -> float | None:
         return None if value is None else float(value)  # type: ignore[arg-type]

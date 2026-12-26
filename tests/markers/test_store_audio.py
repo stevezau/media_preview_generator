@@ -591,7 +591,7 @@ def test_a_stored_credit_text_answer_forgets_the_files_timeout(store, answers, f
 )
 def test_a_stored_credit_text_answer_forgets_the_files_recorded_failure(store, answers, forgotten):
     # A file recorded cut short that a forced re-detect then read: kept, the record would make every later run give up
-    # on it (``detector._gives_up``) and rule 3 stop waiting for an answer it has. Season audio's own record stays.
+    # on it (``detector_due.gives_up``) and rule 3 stop waiting for an answer it has. Season audio's own record stays.
     rec = store.upsert_file(FileIdentity("/m/Movie.mkv", 100, 1), duration_ms=6_000_000, season_key=None, is_movie=True)
     cut_short = "the file ends before its stated length (27:10 of 1:40:00 readable)"
     store.set_detector_failure(rec.id, Source.CREDITS_TEXT, cut_short)

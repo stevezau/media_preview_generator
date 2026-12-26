@@ -8,7 +8,7 @@ from media_preview_generator.markers.audio.season_files import (
     SEASON_AUDIO_VERSION,
     season_answer_version,
 )
-from media_preview_generator.markers.credits.detector import CREDITS_TEXT_VERSION
+from media_preview_generator.markers.credits.detector_due import CREDITS_TEXT_VERSION
 from media_preview_generator.markers.models import MarkerType, Source
 
 T = MarkerType

@@ -833,6 +833,38 @@ class TestSceneTextGluedOntoTheEnd:
         assert rule_j.credits_end(rows, coarse, _UnreadRows(), 490.5) is None
 
 
+class TestCreditsStart:
+    ROWS = [*[bright(t) for t in range(0, 90, 2)], *[dark(t, 1) for t in range(92, 130, 2)]]
+    FINE = [bright(90), *[dark(t, 1) for t in range(91, 101)]]
+
+    def _start(self, rows, coarse, told: list) -> tuple | None:
+        def read_1fps(start_s: float, length_s: float) -> list[rule_j.Row]:
+            told.append("read")
+            return [row for row in self.FINE if start_s <= row[0] <= start_s + length_s]
+
+        return rule_j.credits_start(rows, rows, coarse, (), read_1fps, on_refine=lambda: told.append("refining"))
+
+    def test_no_coarse_start_reads_nothing(self):
+        told: list = []
+        assert self._start(self.ROWS, None, told) is None
+        assert told == []
+
+    def test_no_roll_reads_nothing(self, monkeypatch):
+        monkeypatch.setattr(rule_j, "no_roll", lambda *args: True)
+        told: list = []
+        assert self._start(self.ROWS, rule_j.coarse_start(self.ROWS), told) is None
+        assert told == []
+
+    def test_a_roll_says_it_is_refining_once_and_gives_the_refined_start(self):
+        coarse = rule_j.coarse_start(self.ROWS)
+        told: list = []
+        found = self._start(self.ROWS, coarse, told)
+        assert told[0] == "refining" and told.count("refining") == 1
+        assert found == rule_j.refined_start(
+            self.ROWS, coarse, (), lambda s, n: [row for row in self.FINE if s <= row[0] <= s + n]
+        )
+
+
 def _synth() -> dict:
     return {item["name"]: item for item in json.loads(gzip.decompress(SYNTH_FIXTURE.read_bytes()))["items"]}
 

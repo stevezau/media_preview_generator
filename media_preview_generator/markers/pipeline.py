@@ -252,8 +252,8 @@ class _FileRun:
         # sources, the file is published now if they are all still decided, and goes on to a worker for the read.
         self.deferred_types: frozenset[MarkerType] = frozenset()
         # The servers' markers are read ahead of the credit text when they come after it in the order (the reader
-        # checks their credits sections, ``credits.detector.server_credits_sections_ms``); their own turn reports this
-        # read.
+        # checks their credits sections, ``credits.detector_due.server_credits_sections_ms``); their own turn reports
+        # this read.
         self.servers_read = False
 
     def run(self) -> ItemOutcome | None:

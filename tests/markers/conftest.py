@@ -12,7 +12,7 @@ from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
 from media_preview_generator.jobs import group_runtime
 from media_preview_generator.jobs.dispatcher import reset_dispatcher
 from media_preview_generator.markers import job_runner, pipeline_log, pipeline_publish, pipeline_setup, triggers
-from media_preview_generator.markers.credits import detector
+from media_preview_generator.markers.credits import detector, detector_reads
 from media_preview_generator.markers.inspect import clear_capability_cache
 from media_preview_generator.markers.models import FileIdentity
 from media_preview_generator.markers.sources.ratelimit import reset_limiters
@@ -222,10 +222,10 @@ def find(monkeypatch):
         calls.append({"path": path, **kwargs})
         if isinstance(fake.answer, BaseException):
             raise fake.answer
-        if isinstance(fake.answer, detector.CreditsTextResult):
+        if isinstance(fake.answer, detector_reads.CreditsTextResult):
             return fake.answer
         start, end = fake.answer if isinstance(fake.answer, tuple) else (fake.answer, None)
-        return detector.CreditsTextResult(start, end, (), (), ())
+        return detector_reads.CreditsTextResult(start, end, (), (), ())
 
     fake.answer = CREDIT_TEXT_START_S
     fake.calls = calls

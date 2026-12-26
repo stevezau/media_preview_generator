@@ -18,7 +18,7 @@ from .audio.season_openings import (
     opening_plays_later,
     season_opening_ends,
 )
-from .credits.detector import file_credits_limits_ms
+from .credits.detector_due import file_credits_limits_ms
 from .credits.frames import tail_length_s
 from .credits.textdet_helper import TextDetState
 from .decide import (
@@ -146,7 +146,7 @@ def _file_context(
 ) -> DecisionContext:
     """What the decision rules take from the file and the settings, whichever of its answers they weigh."""
     # The window of the file's kind, chosen the way the detector chooses it (an episode has a season key); the credit
-    # text detector bounds its reads with the same two numbers (``credits.detector.file_credits_limits_ms``).
+    # text detector bounds its reads with the same two numbers (``credits.detector_due.file_credits_limits_ms``).
     is_episode = rec.season_key is not None
     credits_window_ms, movie_cap_ms = file_credits_limits_ms(rec, ctx)
     # Only episodes can use the scan window as an exception, and only when

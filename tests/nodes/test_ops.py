@@ -12,7 +12,7 @@ import pytest
 
 from media_preview_generator.loudness import analyze
 from media_preview_generator.markers.audio import end_picture, fingerprint, title_text
-from media_preview_generator.markers.credits import detector, frames, textdet_helper
+from media_preview_generator.markers.credits import detector, detector_reads, frames, textdet_helper
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.protocol import OpError
 from media_preview_generator.nodes.server import ops
@@ -525,7 +525,7 @@ class TestCredits:
     def test_find_credits_runs_with_the_nodes_own_pool_and_the_result_is_json(self, ctx, monkeypatch):
         pool = _Pool()
         seen = {}
-        result = detector.CreditsTextResult(
+        result = detector_reads.CreditsTextResult(
             start_s=2200.5,
             end_s=None,
             key_rows=((2190.0, 0, 3.5, ()), (2200.0, 4, 30.25, ((1, 2, 3, 4),))),
@@ -535,7 +535,10 @@ class TestCredits:
             scale=2,
             run_rows=((2200.0, 4, 30.25, ((1, 2, 3, 4),)),),
             prose_start_s=None,
-            sections=(detector.Section(2100.0, 2150.0, ("directed by",)), detector.Section(2200.5, None, ())),
+            sections=(
+                detector_reads.Section(2100.0, 2150.0, ("directed by",)),
+                detector_reads.Section(2200.5, None, ()),
+            ),
         )
 
         def fake(path, **kwargs):
@@ -567,7 +570,7 @@ class TestCredits:
         monkeypatch.setattr(
             detector,
             "find_credits",
-            lambda path, **kwargs: seen.update(kwargs) or detector.CreditsTextResult(None, None, (), (), ()),
+            lambda path, **kwargs: seen.update(kwargs) or detector_reads.CreditsTextResult(None, None, (), (), ()),
         )
         return seen
 
@@ -659,7 +662,7 @@ class TestCredits:
 
         def find_credits(path, *, detect_boxes, **_kwargs):
             detect_boxes(np.zeros((1, 8, 8), dtype=np.uint8))
-            return detector.CreditsTextResult(None, None, (), (), ())
+            return detector_reads.CreditsTextResult(None, None, (), (), ())
 
         monkeypatch.setattr(textdet_helper.TextDetectorPool, "_on_helper", on_helper)
         monkeypatch.setattr(detector, "find_credits", find_credits)
@@ -692,7 +695,7 @@ class TestCredits:
             detector,
             "find_credits",
             lambda path, **kw: (
-                seen.append(ops._cpu_credits_cap()) or detector.CreditsTextResult(None, None, (), (), ())
+                seen.append(ops._cpu_credits_cap()) or detector_reads.CreditsTextResult(None, None, (), (), ())
             ),
         )
 

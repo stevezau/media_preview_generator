@@ -16,7 +16,7 @@ from media_preview_generator.markers import (
     triggers,
     versions,
 )
-from media_preview_generator.markers.credits import detector
+from media_preview_generator.markers.credits import detector_due
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.pipeline_context import LocalDetectorSpec
 from media_preview_generator.servers.base import ServerType
@@ -158,12 +158,12 @@ def test_a_stored_version_is_older_only_when_the_code_part_is(key, difference, o
 def test_count_files_with_older_answers(store, tmp_path):
     from media_preview_generator.markers.audio.season_files import SEASON_AUDIO_ANSWER_VERSION
 
-    _file(store, str(tmp_path / "a.mkv"), Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1)
+    _file(store, str(tmp_path / "a.mkv"), Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION - 1)
     _file(store, str(tmp_path / "b.mkv"), Source.SEASON_AUDIO, SEASON_AUDIO_ANSWER_VERSION - 1)
-    _file(store, str(tmp_path / "c.mkv"), Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION)
+    _file(store, str(tmp_path / "c.mkv"), Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION)
     # A larger window part alone is not older.
-    _file(store, str(tmp_path / "d.mkv"), Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION + 600 * STEP)
-    gone = _file(store, str(tmp_path / "e.mkv"), Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1)
+    _file(store, str(tmp_path / "d.mkv"), Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION + 600 * STEP)
+    gone = _file(store, str(tmp_path / "e.mkv"), Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION - 1)
     store.mark_missing(gone)
 
     assert versions.count_files_with_older_answers(store.db_path) == 2
@@ -202,11 +202,11 @@ def test_the_settings_line_counts_what_a_redo_reads(app, store, media_root, monk
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     folder = media_root / "tv" / "Show"
-    _file(store, str(folder / "a.mkv"), Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1)
+    _file(store, str(folder / "a.mkv"), Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION - 1)
     _file(store, str(folder / "b.mkv"), Source.SEASON_AUDIO, SEASON_AUDIO_ANSWER_VERSION - 1)
     elsewhere = media_root / "removed library"
     elsewhere.mkdir()
-    _file(store, str(elsewhere / "c.mkv"), Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1)
+    _file(store, str(elsewhere / "c.mkv"), Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION - 1)
     monkeypatch.setenv("CONFIG_DIR", os.path.dirname(store.db_path))
     get_settings_manager().set("markers", markers)
     get_settings_manager().set("media_servers", [{**editor_server("jf-1", "jellyfin", media_root), **server}])

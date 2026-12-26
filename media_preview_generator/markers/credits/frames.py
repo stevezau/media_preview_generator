@@ -12,6 +12,7 @@ scale, a row's boxes are in the 320×180 frame's own pixels.
 from __future__ import annotations
 
 import contextlib
+import functools
 import itertools
 import os
 import queue
@@ -28,6 +29,7 @@ from typing import Any, BinaryIO, NamedTuple
 import numpy as np
 from loguru import logger
 
+from ...bounded_process import reap_in_background
 from ...ffmpeg_text import SAYS_NOTHING_RE, extract_ffmpeg_error_summary
 from ...ffprobe import (
     ProbeError,
@@ -692,13 +694,8 @@ def _release(proc: subprocess.Popen, reader: threading.Thread, stop: threading.E
     stop.set()
     reader.join(timeout=_READER_JOIN_S)
     if reader.is_alive() or proc.poll() is None:
-        logger.warning(
-            "ffmpeg for {} still holds its output after being stopped; leaving it to finish on its own", name
-        )
-        try:
-            threading.Thread(target=_reap, args=(proc, reader), daemon=True, name="credits-frames-reaper").start()
-        except RuntimeError as exc:  # no thread to be had (a process limit)
-            logger.warning("Couldn't start a thread to collect ffmpeg for {}: {}", name, exc)
+        collect = functools.partial(_reap, proc, reader)
+        reap_in_background(proc, what=f"ffmpeg for {name}", reaper_name="credits-frames-reaper", collect=collect)
         return
     with contextlib.suppress(OSError, ValueError):
         assert proc.stdout is not None

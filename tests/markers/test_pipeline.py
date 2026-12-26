@@ -34,7 +34,7 @@ from media_preview_generator.markers import (
 from media_preview_generator.markers.audio import season_files, season_members
 from media_preview_generator.markers.audio.fingerprint import ChromaprintState
 from media_preview_generator.markers.credits import frames
-from media_preview_generator.markers.credits.detector import cut_short_reason
+from media_preview_generator.markers.credits.detector_due import cut_short_reason
 from media_preview_generator.markers.decide import DECIDE_RULES, DECIDE_RULES_VERSION
 from media_preview_generator.markers.decide import decide as decide_mod
 from media_preview_generator.markers.decide_model import DecisionStatus, FittedCandidates, TypeDecision

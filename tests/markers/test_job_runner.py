@@ -2972,7 +2972,7 @@ class TestReadBackFailures:
 
 
 class TestBudgetExhaustedCompletionWarning:
-    """The job's completion warning includes ``pipeline.budget_exhausted_warnings(ctx)``."""
+    """The job's completion warning includes ``pipeline_log.budget_exhausted_warnings(ctx)``."""
 
     _TIDB_WARNING = (
         "TheIntroDB's daily lookup limit was reached: 39 files were checked without it. "

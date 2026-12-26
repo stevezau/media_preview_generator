@@ -628,9 +628,9 @@ class TestContentDetectorsReadingTheNewFile:
         assert store.get_markers(rec.id)[T.CREDITS][0] == carried_marker
 
     def test_credit_texts_spec_compares_below_the_window(self):
-        from media_preview_generator.markers.credits import detector
+        from media_preview_generator.markers.credits import detector, detector_due
 
-        assert detector.credits_text_spec().version_step == detector.WINDOW_VERSION_STEP == 1_000
+        assert detector.credits_text_spec().version_step == detector_due.WINDOW_VERSION_STEP == 1_000
 
     def test_a_due_answer_read_again_in_the_run_is_todays_verdict(self, tmp_path, store):
         # Like season audio's own hooks, ``due`` reads a season view the run keeps in its memo, made before the

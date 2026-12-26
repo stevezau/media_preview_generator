@@ -17,7 +17,7 @@ from media_preview_generator.jobs.worker import Worker, WorkerPool
 from media_preview_generator.loudness import analyze
 from media_preview_generator.loudness.job import _stream_progress_reporter
 from media_preview_generator.markers.audio import end_picture, fingerprint
-from media_preview_generator.markers.credits import detector, textdet_helper
+from media_preview_generator.markers.credits import detector, detector_reads, textdet_helper
 from media_preview_generator.nodes import executor, remote_ops
 from media_preview_generator.nodes.client import NodeAddress, NodeClient
 from media_preview_generator.nodes.registry import set_registry
@@ -147,7 +147,7 @@ class TestMarkersProgress:
             kwargs["phase"]("Reading the credits…")
             kwargs["detect_boxes"](None)
             kwargs["progress_callback"](25.0, 30.0, 120.0, "4.0x")
-            return detector.CreditsTextResult(start_s=100.0, end_s=None, key_rows=(), fine_rows=(), end_rows=(),
+            return detector_reads.CreditsTextResult(start_s=100.0, end_s=None, key_rows=(), fine_rows=(), end_rows=(),
                                               overlays=(), scale=1)  # fmt: skip
 
         monkeypatch.setattr(textdet_helper, "get_textdet_pool", Pool)

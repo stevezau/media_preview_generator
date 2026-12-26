@@ -7,7 +7,7 @@ import contextlib
 import pytest
 
 from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.credits import detector, frames
+from media_preview_generator.markers.credits import detector, detector_reads, frames
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
@@ -19,13 +19,16 @@ from tests.markers.store_seeds import lock_marker
 
 T = MarkerType
 DECIDED_START_MS = 1_289_000
-TWO_SECTIONS = detector.CreditsTextResult(
+TWO_SECTIONS = detector_reads.CreditsTextResult(
     1_291.0,
     None,
     (),
     (),
     (),
-    sections=(detector.Section(1_100.0, 1_150.0, ("DIRECTED BY",)), detector.Section(1_291.0, None, ("CAST",))),
+    sections=(
+        detector_reads.Section(1_100.0, 1_150.0, ("DIRECTED BY",)),
+        detector_reads.Section(1_291.0, None, ("CAST",)),
+    ),
 )
 SERVER_TYPES = [ServerType.PLEX, ServerType.EMBY, ServerType.JELLYFIN]
 # The fake publisher takes its write behaviour (atomic or not, item files or none) from the publisher's name.

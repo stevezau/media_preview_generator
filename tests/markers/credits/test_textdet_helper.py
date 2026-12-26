@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from media_preview_generator import bounded_process
 from media_preview_generator.gpu.vulkan_probe import VulkanProbeResult
 from media_preview_generator.markers.credits import textdet_helper as th
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
@@ -843,7 +844,7 @@ class TestCpuHelpers:
         # The path below the worker (which passes gpu_worker on its CPU rerun, test_job_runner_real): the credits
         # detector with no GPU asks the real pool as a GPU worker, so with the saved CPU worker count at 0 it gets a
         # helper of its own while a CPU worker's request holds the only one CPU workers may, and neither waits.
-        from media_preview_generator.markers.credits import detector
+        from media_preview_generator.markers.credits import detector, detector_reads
         from media_preview_generator.markers.pipeline_context import DetectorAnswer
         from media_preview_generator.markers.store import MarkerStore
         from media_preview_generator.markers.store_rows import FileRecord
@@ -854,7 +855,7 @@ class TestCpuHelpers:
 
         def find(path, **kwargs):
             boxes.append(kwargs["detect_boxes"](PLANES))
-            return detector.CreditsTextResult(None, None, (), (), ())
+            return detector_reads.CreditsTextResult(None, None, (), (), ())
 
         monkeypatch.setattr(detector, "find_credits", find)
         store = MarkerStore(str(tmp_path / "markers.db"))
@@ -2029,6 +2030,27 @@ class TestNoThreadToBeHad:
         self._refuse(monkeypatch, "textdet-helper-reaper")
         helper.close(0)
         assert "Couldn't start a thread to collect a text detection helper" in loguru_caplog.text
+
+    def test_a_helper_that_wont_die_is_counted_until_its_reaper_collects_it(self, monkeypatch, loguru_caplog):
+        let_go = threading.Event()
+
+        def wait(timeout=None):
+            if timeout is None:
+                let_go.wait(10)
+            return 0
+
+        proc = SimpleNamespace(stdout=io.BytesIO(b""), stdin=io.BytesIO(), poll=lambda: None, wait=wait, pid=4321)
+        helper = th._Helper(proc, io.BytesIO(), 5.0)
+        monkeypatch.setattr(th.os, "killpg", lambda pid, sig: None)
+        helper.close(0)
+        reapers = [t for t in threading.enumerate() if t.name == "textdet-helper-reaper"]
+        assert bounded_process.stuck_processes("textdet-helper-reaper") == 1
+        assert "A text detection helper didn't stop when killed; leaving it to finish on its own" in loguru_caplog.text
+        let_go.set()
+        for reaper in reapers:
+            reaper.join(timeout=10)
+        assert bounded_process.stuck_processes("textdet-helper-reaper") == 0
+        assert proc.stdin.closed and proc.stdout.closed
 
 
 @pytest.mark.parametrize(("saved", "expected"), [(0, 0), (1, 1), (6, 6)])

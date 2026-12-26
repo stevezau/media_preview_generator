@@ -19,7 +19,7 @@ import pytest
 
 from media_preview_generator.loudness import analyze
 from media_preview_generator.markers.audio import end_picture, fingerprint, title_text
-from media_preview_generator.markers.credits import detector, frames, textdet_helper
+from media_preview_generator.markers.credits import detector, detector_reads, frames, textdet_helper
 from media_preview_generator.nodes import executor, protocol, remote_ops
 from media_preview_generator.nodes.registry import set_registry
 from media_preview_generator.nodes.server import ops
@@ -575,16 +575,16 @@ class TestFindCredits:
             "scale": 2,
             "run_rows": ((91.0, 4, 41.0, ((1, 2, 3, 4),)),),
             "prose_start_s": 2190.0,
-            "sections": (detector.Section(**section),),
+            "sections": (detector_reads.Section(**section),),
             "server_sections_unread": True,
             "scene_start_s": 2180.0,
             "story_spans": ((2050.0, 2080.0), (2085.0, 2090.0)),
         }
         # A new field must be given a value here: one credits_result doesn't read comes back as its default.
-        for cls, values in ((detector.CreditsTextResult, sent), (detector.Section, section)):
+        for cls, values in ((detector_reads.CreditsTextResult, sent), (detector_reads.Section, section)):
             assert set(values) == {field.name for field in fields(cls)}
             assert not [field.name for field in fields(cls) if values[field.name] in (field.default, None, ())]
-        result = detector.CreditsTextResult(**sent)
+        result = detector_reads.CreditsTextResult(**sent)
 
         back = remote_ops.credits_result(json.loads(json.dumps(ops._jsonable(result))))
 
@@ -597,7 +597,7 @@ class TestFindCredits:
 
     def test_result_phase_and_cpu_notes_come_back_as_locally(self, media, monkeypatch):
         client, _ = _node(GPU)
-        result = detector.CreditsTextResult(
+        result = detector_reads.CreditsTextResult(
             start_s=100.0,
             end_s=130.5,
             key_rows=((90.0, 0, 1.0, ()), (100.0, 3, 40.0, ((1, 2, 30, 40), (5, 6, 7, 8)))),
@@ -639,7 +639,7 @@ class TestFindCredits:
 
     def test_the_servers_credits_sections_go_to_the_node(self, media, monkeypatch):
         client, _ = _node(GPU)
-        result = detector.CreditsTextResult(None, None, (), (), (), server_sections_unread=True)
+        result = detector_reads.CreditsTextResult(None, None, (), (), (), server_sections_unread=True)
         seen = {}
 
         def fake(path, **kwargs):
@@ -660,7 +660,7 @@ class TestFindCredits:
 
     def test_the_films_original_title_goes_to_the_node_only_when_there_is_one(self, media, monkeypatch):
         client, _ = _node(GPU)
-        result = detector.CreditsTextResult(None, None, (), (), ())
+        result = detector_reads.CreditsTextResult(None, None, (), (), ())
         seen = {}
 
         def fake(path, **kwargs):
@@ -686,7 +686,7 @@ class TestFindCredits:
 
     def test_the_nodes_step_text_and_cpu_notes_stay_one_line_each(self, media, monkeypatch):
         _node(GPU)
-        result = detector.CreditsTextResult(
+        result = detector_reads.CreditsTextResult(
             start_s=None, end_s=None, key_rows=(), fine_rows=(), end_rows=(), overlays=(), scale=1
         )
 

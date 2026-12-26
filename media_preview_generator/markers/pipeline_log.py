@@ -14,7 +14,7 @@ from ..processing.preview_sources import source_replaced_reason
 from ..processing.types import ProcessableItem
 from ..utils import log_swallowed
 from . import share
-from .credits.detector import CUT_SHORT
+from .credits.detector_due import CUT_SHORT
 from .decide_model import DecisionStatus, TypeDecision
 from .decide_sources import NO_EVIDENCE_REASON
 from .external_ids import ids_from_path

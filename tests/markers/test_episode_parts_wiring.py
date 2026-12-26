@@ -8,7 +8,7 @@ import pytest
 
 from media_preview_generator.markers import intro_passes
 from media_preview_generator.markers.credits import detector
-from media_preview_generator.markers.credits.detector import CreditsTextResult
+from media_preview_generator.markers.credits.detector_reads import CreditsTextResult
 from media_preview_generator.markers.models import MarkerType
 from media_preview_generator.servers.base import ServerType
 from tests.markers.pipeline_helpers import _ctx, _registry, store_file
@@ -47,9 +47,9 @@ def test_find_credits_reads_the_end_of_each_episode_but_the_last(monkeypatch, na
     seen = {}
     monkeypatch.setattr(detector.frames, "container_start_s", lambda *a, **k: 0.0)
     monkeypatch.setattr(detector.frames, "keyframe_thinning", lambda *a, **k: MagicMock())
-    monkeypatch.setattr(detector, "_the_roll", lambda path, read: CreditsTextResult(None, None, (), (), ()))
+    monkeypatch.setattr(detector, "the_roll", lambda path, read: CreditsTextResult(None, None, (), (), ()))
     monkeypatch.setattr(
-        detector, "_with_server_sections", lambda path, found, **kw: seen.update(edges=kw["edges_s"]) or found
+        detector, "with_server_sections", lambda path, found, **kw: seen.update(edges=kw["edges_s"]) or found
     )
 
     detector.find_credits(

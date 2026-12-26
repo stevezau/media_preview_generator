@@ -21,7 +21,7 @@ from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
 from ..utils import log_swallowed
 from .audio.season_members import frame_rate_of
-from .credits.detector import readable_end_from_reason
+from .credits.detector_due import readable_end_from_reason
 from .decide_agreement import file_clock_may_matter
 from .decide_model import DecisionStatus, FileLimits, TypeDecision
 from .importers import imported_detail, importer_plugin

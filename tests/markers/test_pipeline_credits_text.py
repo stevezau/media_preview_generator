@@ -11,7 +11,7 @@ import pytest
 from media_preview_generator import shutdown
 from media_preview_generator.ffprobe import Chapter
 from media_preview_generator.markers import intro_passes, pipeline_setup
-from media_preview_generator.markers.credits import detector, frames
+from media_preview_generator.markers.credits import detector, detector_due, detector_reads, frames
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
 from media_preview_generator.markers.decide_chapters import TEXT_CHECKS_CHAPTER_REASON, chapter_hint
 from media_preview_generator.markers.decide_model import DecisionStatus
@@ -39,6 +39,12 @@ def pubs():
     return {"plex-1": ready_publisher()}
 
 
+def set_credits_text_version(patched: pytest.MonkeyPatch, version: int) -> None:
+    """A release with another credits text version: the spec and the answers' version both read it."""
+    for module in (detector, detector_due):
+        patched.setattr(module, "CREDITS_TEXT_VERSION", version)
+
+
 class TestWorkerHandOff:
     def test_the_check_stage_hands_an_undecided_file_to_a_worker(self, store, media, find):
         out, _ = _run(ctx_for(store, media), media, pubs(), stage="check")
@@ -55,7 +61,7 @@ class TestWorkerHandOff:
         assert store.get_evidence(rec.id) == [
             Candidate(T.CREDITS, 1_290_250, None, Source.CREDITS_TEXT, credit_roll=True)
         ]
-        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION
+        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector_due.CREDITS_TEXT_VERSION
         assert out.outcome_key == FileOutcome.PUBLISHED.value  # credit text decides credits alone (rule 6)
 
     def test_it_publishes_the_credits_alone(self, store, media, find):
@@ -145,12 +151,12 @@ class TestWorkerHandOff:
         ctx.registry.get("jellyfin-1").get_media_segments.return_value = [
             {"Type": "Outro", "StartTicks": 1_200_000 * 10_000, "EndTicks": 1_230_000 * 10_000}
         ]
-        find.answer = detector.CreditsTextResult(None, None, (), (), (), server_sections_unread=unread)
+        find.answer = detector_reads.CreditsTextResult(None, None, (), (), (), server_sections_unread=unread)
         _run(ctx, media, pubs(), stage="process")
-        assert detector.credits_text_due(store.get_file(media), ctx) is False  # as every other timeout: not at once
-        later = ctx.now() + detector.TIMEOUT_RETRY
+        assert detector_due.credits_text_due(store.get_file(media), ctx) is False  # as every other timeout: not at once
+        later = ctx.now() + detector_due.TIMEOUT_RETRY
         ctx.now = lambda: later
-        assert detector.credits_text_due(store.get_file(media), ctx) is due
+        assert detector_due.credits_text_due(store.get_file(media), ctx) is due
 
     def test_an_unread_check_is_read_again_at_once_when_the_servers_sections_change(self, store, media, find):
         ctx = ctx_for(store, media, server_markers=True)
@@ -162,13 +168,13 @@ class TestWorkerHandOff:
         )
         segments = ctx.registry.get("jellyfin-1").get_media_segments
         segments.return_value = [{"Type": "Outro", "StartTicks": 1_200_000 * 10_000, "EndTicks": 1_230_000 * 10_000}]
-        find.answer = detector.CreditsTextResult(None, None, (), (), (), server_sections_unread=True)
+        find.answer = detector_reads.CreditsTextResult(None, None, (), (), (), server_sections_unread=True)
         _run(ctx, media, pubs(), stage="process")
         rec = store.get_file(media)
         store.replace_evidence(
             rec.id, Source.SERVER_MARKERS, [Candidate(T.CREDITS, 1_100_000, None, Source.SERVER_MARKERS)]
         )
-        assert detector.credits_text_due(rec, ctx) is True
+        assert detector_due.credits_text_due(rec, ctx) is True
 
     def test_it_publishes_with_an_agreeing_online_source(self, store, media, find):
         clients = _clients(skipdb=LookupResult("ok", (Candidate(T.CREDITS, 1_295_000, None, Source.SKIPDB),)))
@@ -235,7 +241,7 @@ class TestWorkerHandOff:
     def test_reader_never_runs_on_a_locked_answer_from_an_older_version(self, monkeypatch, store, media, find):
         clients = self._online_pair()
         with monkeypatch.context() as patched:
-            patched.setattr(detector, "CREDITS_TEXT_VERSION", detector.CREDITS_TEXT_VERSION - 1)
+            set_credits_text_version(patched, detector_due.CREDITS_TEXT_VERSION - 1)
             _run(ctx_for(store, media, clients=clients, skipdb=True, introdb=True), media, pubs(), stage="process")
         rec = store.get_file(media)
         find.calls.clear()
@@ -269,9 +275,9 @@ class TestWorkerHandOff:
     @staticmethod
     def _forget_timeouts(store, ctx):
         """What a later file's timeout does to ours a day on: ``forget_before`` drops every entry older than it."""
-        later = ctx.now() + detector.TIMEOUT_RETRY * 2
+        later = ctx.now() + detector_due.TIMEOUT_RETRY * 2
         store.record_credits_text_timeout(
-            FileIdentity("/media/other.mkv", 1, 1), later, forget_before=later - detector.TIMEOUT_RETRY
+            FileIdentity("/media/other.mkv", 1, 1), later, forget_before=later - detector_due.TIMEOUT_RETRY
         )
 
     @pytest.mark.parametrize(
@@ -294,7 +300,7 @@ class TestWorkerHandOff:
 
         assert again is not None and len(find.calls) == 1
         with monkeypatch.context() as patched:
-            patched.setattr(detector, "CREDITS_TEXT_VERSION", detector.CREDITS_TEXT_VERSION + 1)
+            set_credits_text_version(patched, detector_due.CREDITS_TEXT_VERSION + 1)
             newer, _ = _run(ctx, media, pubs(), stage="check")
         assert newer is None  # handed to a worker to read at the new version
 
@@ -360,11 +366,11 @@ class TestWorkerHandOff:
         # older version's answer beside its chapter would never get the newer version, which moves such a chapter.
         chapters = _probe((Chapter(0, 1_290_000, "Episode"), Chapter(1_290_000, None, "Credits")))
         with monkeypatch.context() as patched:
-            patched.setattr(detector, "CREDITS_TEXT_VERSION", detector.CREDITS_TEXT_VERSION - 1)
+            set_credits_text_version(patched, detector_due.CREDITS_TEXT_VERSION - 1)
             _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="process")
         rec = store.get_file(media)
         assert store.get_markers(rec.id)[T.CREDITS][0].decided_by == ("chapters",)
-        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION - 1
+        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector_due.CREDITS_TEXT_VERSION - 1
 
         held, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="check")
         assert held is not None and len(find.calls) == 1  # an update alone doesn't read the file again
@@ -373,7 +379,7 @@ class TestWorkerHandOff:
         assert out is None and len(find.calls) == 1  # handed to a worker to read at today's version
         _run(ctx_for(store, media, redo_older=True), media, pubs(), probe=chapters, stage="process")
         assert len(find.calls) == 2
-        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION
+        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector_due.CREDITS_TEXT_VERSION
 
     def test_a_locked_chapter_marker_takes_no_worker(self, store, media, find):
         # A lock decides the type whatever the frames show, so credit text isn't read to check it.
@@ -583,13 +589,13 @@ class TestCreditsWindow:
             store_file(store, media, season_key="s"),
             store_file(store, movie, is_movie=True),
         )
-        assert spec.answer_version(ep, ctx_tv) == detector.CREDITS_TEXT_VERSION + 600_000
-        assert spec.answer_version(mv, ctx_movie) == detector.CREDITS_TEXT_VERSION
+        assert spec.answer_version(ep, ctx_tv) == detector_due.CREDITS_TEXT_VERSION + 600_000
+        assert spec.answer_version(mv, ctx_movie) == detector_due.CREDITS_TEXT_VERSION
 
     def test_automatic_stores_the_answer_under_the_version_it_always_had(self, store, media):
         spec = detector.credits_text_spec()
         rec = store_file(store, media, season_key="s")
-        version = detector.CREDITS_TEXT_VERSION
+        version = detector_due.CREDITS_TEXT_VERSION
         assert spec.answer_version(rec, ctx_for(store, media)) == version
         assert (
             spec.answer_version(rec, ctx_for(store, media, credits_window={"tv_s": None, "movie_s": None})) == version
@@ -599,12 +605,12 @@ class TestCreditsWindow:
         _run(ctx_for(store, media), media, pubs(), stage="process")
         assert len(find.calls) == 1
         rec = store.get_file(media)
-        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION
+        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector_due.CREDITS_TEXT_VERSION
 
         wider = ctx_for(store, media, credits_window={"tv_s": 1200})
         _run(wider, media, pubs(), stage="process")
         assert len(find.calls) == 2 and find.calls[1]["tail_s"] == 1200.0
-        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION + 1_200_000
+        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector_due.CREDITS_TEXT_VERSION + 1_200_000
 
     def test_the_answer_for_a_window_is_not_read_again_while_that_window_stays(self, store, media, find):
         window = {"tv_s": 1200}
@@ -724,8 +730,8 @@ class TestSkipDbAgainstACreditsChapter:
     @pytest.mark.parametrize(
         ("stored_version", "status", "reason"),
         [
-            (detector.CREDITS_TEXT_VERSION, DecisionStatus.DECIDED, "chapters"),
-            (detector.CREDITS_TEXT_VERSION - 1, DecisionStatus.NO_EVIDENCE, TEXT_CHECKS_CHAPTER_REASON),
+            (detector_due.CREDITS_TEXT_VERSION, DecisionStatus.DECIDED, "chapters"),
+            (detector_due.CREDITS_TEXT_VERSION - 1, DecisionStatus.NO_EVIDENCE, TEXT_CHECKS_CHAPTER_REASON),
         ],
         ids=["this-version", "older-version"],
     )
@@ -776,7 +782,7 @@ class TestSkipDbAgainstACreditsChapter:
             store.record_credits_text_timeout(
                 FileIdentity(rec.canonical_path, rec.size, rec.mtime_ns),
                 now,
-                forget_before=now - detector.TIMEOUT_RETRY,
+                forget_before=now - detector_due.TIMEOUT_RETRY,
             )
 
         assert self._credits(ctx, store, media) == (self.WAITING if failure is None else self.DECIDED_BY_THE_CHAPTER)
@@ -829,7 +835,7 @@ class TestSkipDbAgainstACreditsChapter:
         find.answer = None
         self._process_with_chapter(store, media, self._skipdb_ctx(store, media))
         rec = store.get_file(media)
-        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=detector.CREDITS_TEXT_VERSION - 1)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=detector_due.CREDITS_TEXT_VERSION - 1)
         find.answer = error
         ctx = self._skipdb_ctx(store, media)
         ctx.redo_older = True
@@ -837,7 +843,7 @@ class TestSkipDbAgainstACreditsChapter:
         self._process_with_chapter(store, media, ctx)
 
         assert len(find.calls) == 2
-        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION - 1
+        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector_due.CREDITS_TEXT_VERSION - 1
         decision = store.get_decisions(rec.id)[T.CREDITS]
         assert (decision.status, decision.reason) == expected
 

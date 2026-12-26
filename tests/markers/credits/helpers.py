@@ -72,18 +72,17 @@ def unplaced(rows) -> list[rule_j.Row]:
 
 
 def credits_start(rows: list[rule_j.Row], fine_rows: list[rule_j.Row]) -> float | None:
-    """The credits start of rows already decoded, by the detector's own shared steps: rule J's coarse start, its two
-    "no roll" guards and the refine. The detector's look-back before the tail and larger reading are its own."""
+    """The credits start of rows already decoded, by the detector's own chain (``rule_j.credits_start``). The
+    detector's look-back before the tail and larger reading are its own."""
     overlays = rule_j.overlay_boxes(rows)
     rule_rows = rule_j.without_overlays(rows, overlays)
     coarse = rule_j.coarse_start(rows, without=rule_rows)
-    if coarse is None or rule_j.no_roll(rows, rule_rows, coarse, overlays):
-        return None
 
     def read_1fps(start_s: float, length_s: float) -> list[rule_j.Row]:
         return [row for row in fine_rows if start_s <= row[0] <= start_s + length_s]
 
-    return rule_j.refined_start(rule_rows, coarse, overlays, read_1fps)[0]
+    found = rule_j.credits_start(rows, rule_rows, coarse, overlays, read_1fps)
+    return None if found is None else found[0]
 
 
 def dark(t: float, boxes: int = 0, luma: float = 10.0) -> rule_j.Row:
