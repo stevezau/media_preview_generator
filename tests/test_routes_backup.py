@@ -14,6 +14,7 @@ from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.helpers.routes_app import (
     _api_headers,
+    app,  # noqa: F401 - fixtures
     client,  # noqa: F401 - fixtures
 )
 

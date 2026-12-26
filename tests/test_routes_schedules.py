@@ -8,6 +8,7 @@ import pytest
 
 from tests.helpers.routes_app import (
     _api_headers,
+    app,  # noqa: F401 - fixtures
     client,  # noqa: F401 - fixtures
 )
 
@@ -25,11 +26,6 @@ MODULE_APP_AUTH_TOKEN = "test-token-12345678"
 
 # The api blueprint is exempt from CSRF; tests of the forms turn it on themselves.
 MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
-
-
-# ---------------------------------------------------------------------------
-# Schedules API
-# ---------------------------------------------------------------------------
 
 
 class TestQuietHoursAPI:
@@ -280,11 +276,6 @@ class TestSchedulesAPI:
         assert updated.get_json()["server_id"] is None
 
 
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Schedule CRUD
 # ---------------------------------------------------------------------------
 
 

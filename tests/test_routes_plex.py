@@ -13,6 +13,7 @@ from tests.conftest import tls_error
 from tests.helpers.plex_server import save_plex_server
 from tests.helpers.routes_app import (
     _api_headers,
+    app,  # noqa: F401 - fixtures
     client,  # noqa: F401 - fixtures
 )
 
@@ -30,11 +31,6 @@ MODULE_APP_AUTH_TOKEN = "test-token-12345678"
 
 # The api blueprint is exempt from CSRF; tests of the forms turn it on themselves.
 MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
-
-
-# ---------------------------------------------------------------------------
-# Plex Test Connection
-# ---------------------------------------------------------------------------
 
 
 class TestPlexTestConnection:
@@ -189,11 +185,6 @@ class TestPlexTestConnection:
         assert "valid Plex data" in body["error"]
 
 
-# ---------------------------------------------------------------------------
-# Plex webhook status: loopback warning
-# ---------------------------------------------------------------------------
-
-
 class TestPlexWebhookStatusLoopbackWarning:
     """``loopback_in_docker_warning`` warns only for loopback URLs inside Docker."""
 
@@ -215,11 +206,6 @@ class TestPlexWebhookStatusLoopbackWarning:
 
         with patch("media_preview_generator.web.plex_webhook_registration.is_docker_environment", return_value=True):
             assert loopback_in_docker_warning("http://192.168.1.50:9191/x") is None
-
-
-# ---------------------------------------------------------------------------
-# Plex Libraries API
-# ---------------------------------------------------------------------------
 
 
 class TestPlexLibrariesAPI:
@@ -293,11 +279,6 @@ class TestPlexLibrariesAPI:
         resp = client.post("/api/plex/libraries", headers=_api_headers(), json={"verify_ssl": False})
         assert resp.status_code == 200
         assert mock_get.call_args.kwargs["verify"] is False
-
-
-# ---------------------------------------------------------------------------
-# /api/plex/servers — connection-list transformation
-# ---------------------------------------------------------------------------
 
 
 class TestGetPlexServersConnectionList:
@@ -472,11 +453,6 @@ class TestGetPlexServersConnectionList:
         body = resp.get_json()
         assert body["servers"] == []
         assert "token" in body["error"].lower()
-
-
-# ---------------------------------------------------------------------------
-# Per-server Plex webhook endpoints
-# ---------------------------------------------------------------------------
 
 
 class TestPerServerPlexWebhook:

@@ -9,6 +9,7 @@ import pytest
 
 from tests.helpers.routes_app import (
     _api_headers,
+    app,  # noqa: F401 - fixtures
     client,  # noqa: F401 - fixtures
 )
 from tests.helpers.skips import posix_not_root
@@ -34,11 +35,6 @@ def plex_root(tmp_path, monkeypatch):
     """``tmp_path`` as the root a Plex config folder must be inside."""
     monkeypatch.setattr("media_preview_generator.web.routes.api_settings.PLEX_DATA_ROOT", str(tmp_path))
     return tmp_path
-
-
-# ---------------------------------------------------------------------------
-# Settings API
-# ---------------------------------------------------------------------------
 
 
 class TestSettingsAPI:
@@ -766,11 +762,6 @@ class TestSettingsAPI:
         assert data["plex_token"] == ""
 
 
-# ---------------------------------------------------------------------------
-# Setup Wizard API
-# ---------------------------------------------------------------------------
-
-
 class TestSetupWizardAPI:
     """Test /api/setup/* endpoints."""
 
@@ -895,11 +886,6 @@ class TestParamToBool:
 
         for val in ("false", "0", "no", "off", "anything", ""):
             assert param_to_bool(val, True) is False, f"Expected False for {val!r}"
-
-
-# ---------------------------------------------------------------------------
-# validate-plex-config-folder endpoint
-# ---------------------------------------------------------------------------
 
 
 class TestValidatePlexConfigFolder:

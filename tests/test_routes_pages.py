@@ -11,6 +11,7 @@ import pytest
 from media_preview_generator.web.app import create_app
 from tests.helpers.routes_app import (
     _api_headers,
+    app,  # noqa: F401 - fixtures
     client,  # noqa: F401 - fixtures
 )
 from tests.helpers.sign_in import sign_in
@@ -29,11 +30,6 @@ MODULE_APP_AUTH_TOKEN = "test-token-12345678"
 
 # The api blueprint is exempt from CSRF; tests of the forms turn it on themselves.
 MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
-
-
-# ---------------------------------------------------------------------------
-# Page Routes
-# ---------------------------------------------------------------------------
 
 
 class TestPageRoutes:
@@ -214,11 +210,6 @@ class TestPageRoutes:
         assert b'id="serverList"' in resp.data
         # The connection-form partial is shared with /setup.
         assert b'id="serverUrl"' in resp.data
-
-
-# ---------------------------------------------------------------------------
-# Page Routes - Additional
-# ---------------------------------------------------------------------------
 
 
 class TestPageRoutesAdditional:

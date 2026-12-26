@@ -8,6 +8,7 @@ import pytest
 
 from tests.helpers.routes_app import (
     _api_headers,
+    app,  # noqa: F401 - fixtures
     client,  # noqa: F401 - fixtures
 )
 
@@ -25,11 +26,6 @@ MODULE_APP_AUTH_TOKEN = "test-token-12345678"
 
 # The api blueprint is exempt from CSRF; tests of the forms turn it on themselves.
 MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
-
-
-# ---------------------------------------------------------------------------
-# Libraries API
-# ---------------------------------------------------------------------------
 
 
 class TestLibrariesAPI:
@@ -125,11 +121,6 @@ class TestLibrariesAPI:
         assert body["libraries"] == []
 
 
-# ---------------------------------------------------------------------------
-# Fetch Libraries Via HTTP (unit)
-# ---------------------------------------------------------------------------
-
-
 class TestFetchLibrariesViaHTTP:
     """Test _fetch_libraries_via_http helper."""
 
@@ -175,11 +166,6 @@ class TestFetchLibrariesViaHTTP:
             verify_ssl=False,
         )
         assert mock_get.call_args.kwargs["verify"] is False
-
-
-# ---------------------------------------------------------------------------
-# Library type classification (pure function)
-# ---------------------------------------------------------------------------
 
 
 class TestClassifyLibraryType:

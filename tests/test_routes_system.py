@@ -43,11 +43,6 @@ def _allow_dev_tmp_path(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(api_system, "_BROWSE_DENYLIST", tuple(p for p in api_system._BROWSE_DENYLIST if p != "/dev"))
 
 
-# ---------------------------------------------------------------------------
-# System API
-# ---------------------------------------------------------------------------
-
-
 class TestSystemAPI:
     """Test /api/system/* endpoints."""
 
@@ -309,11 +304,6 @@ class TestSystemAPI:
         row = resp.get_json()["servers"][0]
         assert row["status"] == status, row
         assert row["error"] == message
-
-
-# ---------------------------------------------------------------------------
-# Log History API
-# ---------------------------------------------------------------------------
 
 
 class TestLogHistoryAPI:
@@ -583,11 +573,6 @@ class TestLogHistoryAPI:
         ]
 
 
-# ---------------------------------------------------------------------------
-# Version info helper (read_version_info) — install-type + TTL cache
-# ---------------------------------------------------------------------------
-
-
 class TestGetVersionInfo:
     """Test read_version_info() install-type detection and TTL caching."""
 
@@ -790,11 +775,6 @@ class TestGetVersionInfo:
 
         assert first == second
         assert call_count[0] == 1
-
-
-# ---------------------------------------------------------------------------
-# Folder browser endpoint
-# ---------------------------------------------------------------------------
 
 
 class TestFolderBrowse:

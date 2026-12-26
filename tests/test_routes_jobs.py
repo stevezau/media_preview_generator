@@ -11,10 +11,6 @@ from tests.helpers import worker_groups as shapes
 from tests.helpers.pools import counted_pool
 from tests.helpers.routes_app import _api_headers, app, client, make_job  # noqa: F401 - fixtures
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
 
 def _save_test_worker_group(resource="cpu", count=1):
     """Save one unambiguous group using the same validated policy as the UI."""
@@ -41,11 +37,6 @@ MODULE_APP_AUTH_TOKEN = "test-token-12345678"
 
 # The api blueprint is exempt from CSRF; tests of the forms turn it on themselves.
 MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
-
-
-# ---------------------------------------------------------------------------
-# Jobs API
-# ---------------------------------------------------------------------------
 
 
 class TestJobsAPI:
@@ -968,11 +959,6 @@ class TestJobsAPI:
     @pytest.mark.parametrize("path", ["/api/jobs/some-job-id/logs", "/api/jobs/workers"])
     def test_job_logs_and_workers_require_auth(self, client, path):
         assert client.get(path).status_code == 401
-
-
-# ---------------------------------------------------------------------------
-# Manual Trigger API
-# ---------------------------------------------------------------------------
 
 
 class TestManualTriggerAPI:

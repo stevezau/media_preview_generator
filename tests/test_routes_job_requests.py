@@ -9,7 +9,7 @@ import pytest
 
 from media_preview_generator.job_kinds import JOB_KINDS
 from media_preview_generator.jobs import admission
-from tests.helpers.routes_app import _api_headers, client, make_job  # noqa: F401 - fixtures
+from tests.helpers.routes_app import _api_headers, app, client, make_job  # noqa: F401 - fixtures
 
 SHARED_FLASK_APP = True
 
@@ -25,11 +25,6 @@ MODULE_APP_AUTH_TOKEN = "test-token-12345678"
 
 # The api blueprint is exempt from CSRF; tests of the forms turn it on themselves.
 MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
-
-
-# ---------------------------------------------------------------------------
-# Job config / path_mappings (settings vs config_overrides)
-# ---------------------------------------------------------------------------
 
 
 class TestJobConfigPathMappings:
@@ -176,11 +171,6 @@ class TestJobConfigPathMappings:
         assert resp.status_code == 201
         (config,) = job_run.configs
         assert config.plex_library_ids == ["1", "2"]
-
-
-# ---------------------------------------------------------------------------
-# Reprocess Job
-# ---------------------------------------------------------------------------
 
 
 class TestReprocessJob:
@@ -404,11 +394,6 @@ class TestReprocessJob:
         assert resp.status_code == 409
         # Pin error reason — bare 409 collides with any other 409 path.
         assert "running or pending" in resp.get_json()["error"]
-
-
-# ---------------------------------------------------------------------------
-# Worker Scaling Validation
-# ---------------------------------------------------------------------------
 
 
 class TestWorkerScalingValidation:

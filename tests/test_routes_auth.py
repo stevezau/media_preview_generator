@@ -25,11 +25,6 @@ MODULE_APP_AUTH_TOKEN = "test-token-12345678"
 MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
 
 
-# ---------------------------------------------------------------------------
-# Login / Logout
-# ---------------------------------------------------------------------------
-
-
 class TestLoginLogout:
     """Test login and logout flows."""
 
@@ -103,11 +98,6 @@ class TestLoginLogout:
         assert resp.status_code == 429, "11th attempt must be rate-limited"
 
 
-# ---------------------------------------------------------------------------
-# Auth API
-# ---------------------------------------------------------------------------
-
-
 class TestAuthAPI:
     """Test /api/auth/* endpoints."""
 
@@ -142,11 +132,6 @@ class TestAuthAPI:
         )
 
 
-# ---------------------------------------------------------------------------
-# Health Check
-# ---------------------------------------------------------------------------
-
-
 class TestHealthCheck:
     """Test /api/health endpoint."""
 
@@ -154,11 +139,6 @@ class TestHealthCheck:
         resp = client.get("/api/health")
         assert resp.status_code == 200
         assert resp.get_json()["status"] == "healthy"
-
-
-# ---------------------------------------------------------------------------
-# Token Endpoints
-# ---------------------------------------------------------------------------
 
 
 class TestGeneratedToken:
@@ -472,11 +452,6 @@ class TestTokenEndpoints:
             f"{method} {path} returned unexpected {resp.status_code} — "
             "wizard endpoints must reach the route and return a real status code"
         )
-
-
-# ---------------------------------------------------------------------------
-# Bearer vs Session Auth
-# ---------------------------------------------------------------------------
 
 
 class TestAuthMethods:
