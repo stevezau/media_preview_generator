@@ -746,7 +746,7 @@ def server_result_line(result: ServerResult) -> str:
         elif code == PLEX_PASS_UNKNOWN:
             text = "waiting (couldn't confirm Plex Pass)"
         elif code == PLEX_DB_NODE_AWAY:
-            text = f"waiting ({message})"  # it may begin with the node's name, whose capitals stay
+            text = f"waiting: {message}"  # sentences, which may begin with the node's name: its capitals stay
         else:
             text = f"{ours}; {_lower_first(message)}" if ours else f"waiting ({_lower_first(message)})"
     elif status == ServerStatus.SKIPPED.value:

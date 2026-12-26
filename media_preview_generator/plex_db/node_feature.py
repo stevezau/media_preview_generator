@@ -12,6 +12,7 @@ from loguru import logger
 
 from .errors import (
     PLEX_BUSY_PREFIX,
+    AgentUnreachableError,
     Capability,
     CapabilityReport,
     DatabaseBusyError,
@@ -95,8 +96,6 @@ class RemoteNodeDb:
         That is what a Plex this app can't reach in-process is (UNREACHABLE): the file waits and is tried again,
         instead of failing as a refusal does.
         """
-        from .remote import AgentUnreachableError
-
         try:
             return self._node(operation, body, deadline=deadline)
         except AgentUnreachableError as exc:
