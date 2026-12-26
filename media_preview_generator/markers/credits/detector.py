@@ -272,10 +272,8 @@ class CreditsTextResult:
             time or its reading failed): a "nothing found" doesn't count them as read (:func:`detect_credits_text`).
         scene_start_s: Where the names of the section holding the roll began when they were shown over a scene and its
             start moved to the scene's end (:func:`_without_scenes`); None when it didn't move.
-        story_start_s: Where a section that went began, because people talk behind its names until they end
-            (:func:`_without_scenes`): a credits chapter on it is story too (:func:`_chapter_over_story`). None for
-            none.
-        story_end_s: Where that section ended.
+        story_spans: ``(start, end)`` of each section that went because people talk behind its names until they end
+            (:func:`_without_scenes`): a credits chapter on one is story too (:func:`_chapter_over_story`).
     """
 
     start_s: float | None
@@ -290,8 +288,7 @@ class CreditsTextResult:
     sections: tuple[Section, ...] = ()
     server_sections_unread: bool = False
     scene_start_s: float | None = None
-    story_start_s: float | None = None
-    story_end_s: float | None = None
+    story_spans: tuple[tuple[float, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -684,8 +681,7 @@ def _without_scenes(
     kept: list[Section] = []
     roll_start_s = found.start_s
     scene_start_s: float | None = None
-    story_start_s: float | None = None
-    story_end_s: float | None = None
+    story_spans: list[tuple[float, float]] = []
     for section in sections:
         end_s = picture_end if section.end_s is None else section.end_s
         try:
@@ -714,7 +710,7 @@ def _without_scenes(
         else:
             logger.info("{}: people talk behind the names from {} until they end; that is story, so no credits there",
                         name, clock(int(section.start_s * 1000)))  # fmt: skip
-            story_start_s, story_end_s = section.start_s, end_s
+            story_spans.append((section.start_s, end_s))
         if holds_roll:
             scene_start_s = section.start_s if stays else None
             roll_start_s = max(cast(float, found.start_s), start_s) if stays else None
@@ -727,8 +723,7 @@ def _without_scenes(
     else:
         roll_end_s = found.end_s
     return dataclasses.replace(found, start_s=roll_start_s, end_s=roll_end_s, sections=tuple(kept),
-                               scene_start_s=scene_start_s, story_start_s=story_start_s,
-                               story_end_s=story_end_s)  # fmt: skip
+                               scene_start_s=scene_start_s, story_spans=tuple(story_spans))  # fmt: skip
 
 
 class _Scene(NamedTuple):
@@ -2450,7 +2445,7 @@ def detect_credits_text(
     if result.start_s is None:
         logger.debug("No credit roll in the end of {}", os.path.basename(rec.canonical_path))
         unread_at = ctx.now() if result.server_sections_unread else None
-        chapter_ms = None if result.story_end_s is None else credits_chapter_hint_ms(rec, ctx)
+        chapter_ms = credits_chapter_hint_ms(rec, ctx) if result.story_spans else None
         story = _chapter_over_story(result, chapter_ms, cast(int, rec.duration_ms))
         basis = _nothing_found_basis(online_starts_ms, server_sections_ms, chapter_ms if story else None, unread_at)
         return DetectorAnswer(story, basis)
@@ -2531,9 +2526,9 @@ def chapter_origin(result: CreditsTextResult, chapter_ms: int) -> str:
 def _chapter_over_story(result: CreditsTextResult, chapter_ms: int | None, duration_ms: int) -> tuple[Candidate, ...]:
     """What tells the rules that a credits chapter sits on story, when the reader left out the credits there because
     people talk behind them until they end (:func:`_without_scenes`); empty when it doesn't."""
-    if chapter_ms is None or result.story_start_s is None or result.story_end_s is None:
-        return ()
-    if not result.story_start_s - rule_j.CHAPTER_AGREES_S <= chapter_ms / 1000.0 < result.story_end_s:
+    if chapter_ms is None or not any(
+        start_s - rule_j.CHAPTER_AGREES_S <= chapter_ms / 1000.0 < end_s for start_s, end_s in result.story_spans
+    ):
         return ()
     return (chapter_over_story(chapter_ms, duration_ms),)
 

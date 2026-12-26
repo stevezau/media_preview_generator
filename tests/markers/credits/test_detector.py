@@ -2414,7 +2414,7 @@ class TestDetect:
             detector,
             "find_credits",
             lambda path, **kwargs: detector.CreditsTextResult(
-                None, None, (), (), (), story_start_s=5_652.0, story_end_s=rec.duration_ms / 1000
+                None, None, (), (), (), story_spans=((5_652.0, rec.duration_ms / 1000),)
             ),
         )
         assert detector.detect_credits_text(rec, ctx=ctx) == DetectorAnswer(
@@ -2430,7 +2430,7 @@ class TestDetect:
             "find_credits",
             lambda path, **kwargs: detector.CreditsTextResult(
                 5_580.0, 5_600.0, (), (), (), sections=(detector.Section(5_580.0, 5_600.0, ("casting",)),),
-                story_start_s=5_652.0, story_end_s=rec.duration_ms / 1000,
+                story_spans=((5_652.0, rec.duration_ms / 1000),),
             ),
         )  # fmt: skip
         earlier = Candidate(
