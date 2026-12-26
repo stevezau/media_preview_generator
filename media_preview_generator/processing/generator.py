@@ -31,6 +31,7 @@ from .ffmpeg_exits import (
     FALLBACK_IO_ERROR,
     FALLBACK_STALL,
     FFMPEG_IO_ERROR_EXIT,
+    FFMPEG_STALL_TIMEOUT_SEC,
     FOLDER_WRITE_TEXT,
     GPU_CANT_DECODE_LINE,
     GPU_LACKS_FORMAT,
@@ -49,6 +50,7 @@ from .ffmpeg_exits import (
     gpu_lacks_the_decoder,
     gpu_lacks_the_format,
     hwaccel_in,
+    io_cut_off,
     io_error_places,
     video_has_no_decoder,
     video_input_unreadable,
@@ -400,15 +402,6 @@ class _FileVerdict:
     input_unreadable: bool
 
 
-@dataclass(frozen=True)
-class _CpuDeadEnd:
-    """What the CPU's last tier failed on, for the one line that reports a failed file."""
-
-    reason: str
-    # ``(kind, reason)`` when the disk stopped that run, not the file.
-    disk: tuple[str, str] | None
-
-
 class _FileRuns:
     """The FFmpeg runs made for one file: where their frames go and what they leave behind.
 
@@ -722,7 +715,7 @@ def _last_tone_mapper(plan: _ToneMapping, retried: str | None) -> str:
 
 def _retry_without_tone_mapping(
     runs: _FileRuns, outcome: _Outcome, verdict: _FileVerdict, plan: _ToneMapping
-) -> tuple[_Outcome, _CpuDeadEnd | None]:
+) -> tuple[_Outcome, str | None]:
     """After a Dolby Vision or tone mapping error, try once with plain fps and scale (issue #130).
 
     ``path_kind_override="sdr"`` still gives the vendor's GPU scale and hwdownload while the GPU decodes, so the
@@ -757,12 +750,12 @@ def _retry_without_tone_mapping(
     outcome = _Outcome(run, runs.usable_frames(run))
     if not outcome.failed:
         return outcome, None
+    if runs.gpu is None:
+        return outcome, error
     cut_off = gpu_hand_off(
         run.rc, run.stderr_lines, runs.stderr_lines_all, stopped_part_way=False, hwaccel=runs.hwaccel()
     )
     disk = cut_off if cut_off and cut_off[0] in (FALLBACK_STALL, FALLBACK_IO_ERROR) else None
-    if runs.gpu is None:
-        return outcome, _CpuDeadEnd(error, disk)
     clean_output_images(runs.output_folder)
     if disk is not None:
         raise CodecNotSupportedError(
@@ -784,13 +777,18 @@ def _retry_without_tone_mapping(
 def _hand_off_failed_gpu_run(runs: _FileRuns, outcome: _Outcome) -> None:
     """Give a file the GPU couldn't preview to another GPU or the CPU, unless that would fail the same way.
 
+    A failed CPU run goes on to be reported, unless the job was cancelled: a container's stop reaches FFmpeg as soon as
+    the app, so FFmpeg may have ended before the cancel stopped it.
+
     Raises:
         CodecNotSupportedError: The worker reruns the file (``jobs/worker.py``).
         CancellationError: The job was cancelled.
     """
-    if not outcome.failed or runs.gpu is None:
+    if not outcome.failed:
         return
     runs.raise_if_cancelled()
+    if runs.gpu is None:
+        return
     rc, stderr_lines = outcome.run.rc, outcome.run.stderr_lines
     hand_off = gpu_hand_off(
         rc, stderr_lines, runs.stderr_lines_all, stopped_part_way=runs.partial_discarded, hwaccel=runs.hwaccel()
@@ -859,7 +857,7 @@ _RETRY_SUFFIXES = {
 
 
 def _report_failed_file(
-    runs: _FileRuns, outcome: _Outcome, verdict: _FileVerdict, plan: _ToneMapping, dead_end: _CpuDeadEnd | None
+    runs: _FileRuns, outcome: _Outcome, verdict: _FileVerdict, plan: _ToneMapping, dead_end: str | None
 ) -> str:
     """Log and record a file that got no thumbnails, and return its error summary."""
     video_file = runs.video_file
@@ -889,20 +887,27 @@ def _report_failed_file(
             "FFmpeg produced no preview frames for {}: {}{}. {} " + JOB_CONTINUES,
             video_file,
             reason,
-            f" ({dead_end.reason})" if dead_end else "",
-            _failed_file_advice(runs, plan, dead_end),
+            f" ({dead_end})" if dead_end else "",
+            _failed_file_advice(runs, outcome.run, plan),
         )
     record_failure(video_file, rc, reason, worker_type="GPU" if runs.gpu is not None else "CPU")
     return error_summary
 
 
-def _failed_file_advice(runs: _FileRuns, plan: _ToneMapping, dead_end: _CpuDeadEnd | None) -> str:
+def _failed_file_advice(runs: _FileRuns, run: _Run, plan: _ToneMapping) -> str:
     """What the reader of a failed file's error line can do about it."""
-    if dead_end is not None and dead_end.disk is not None:
-        places = io_error_places() if dead_end.disk[0] == FALLBACK_IO_ERROR else "the disk or network share it is on"
+    stalled = STALL_WATCHDOG_LINE in run.stderr_lines
+    if stalled or io_cut_off(run.rc, run.stderr_lines):
+        why = f"FFmpeg stopped making progress for {FFMPEG_STALL_TIMEOUT_SEC} s" if stalled else "I/O error"
+        places = "the disk or network share it is on" if stalled else io_error_places()
         return (
-            f"The last run was stopped by the disk ({dead_end.disk[1]}). If this keeps happening, check "
-            f"{places}. The file is tried again in a later job."
+            f"The last run was stopped by the disk ({why}). If this keeps happening, check {places}. "
+            "The file is tried again in a later job."
+        )
+    if was_interrupted(run.rc, run.stderr_lines):
+        return (
+            "Something outside this file stopped FFmpeg, such as the container stopping. The file is tried again in a "
+            "later job."
         )
     advice = (
         "The file may be damaged or use a codec this FFmpeg can't read. Try playing it in a media "

@@ -76,6 +76,8 @@ UNREACHABLE_TLS = "tls"
 UNREACHABLE_TLS_CERTIFICATE = "tls_certificate"
 # It answered, but holds this app's address back after too many wrong keys (429).
 UNREACHABLE_RATE_LIMITED = "rate_limited"
+# A node that calls this app (``nodes.link``) isn't asking for work.
+UNREACHABLE_NOT_CALLING = "not_calling"
 
 
 def unreachable_advice(
@@ -223,8 +225,14 @@ class NodeVersionError(NodeError):
     check, which would hold it. The task runs there until it is deleted, and other code may give another result."""
 
 
-def _unreachable(base: str, exc: requests.RequestException) -> NodeUnreachableError:
+class NotCallingError(requests.ConnectionError):
+    """A link's message the node never took (``nodes.link.session``)."""
+
+
+def unreachable(base: str, exc: requests.RequestException) -> NodeUnreachableError:
     """A request that got no answer, saying why in plain words (never the exception's class name)."""
+    if isinstance(exc, NotCallingError):
+        return NodeUnreachableError(f"{base} isn't calling this app", reason=UNREACHABLE_NOT_CALLING)
     cause = getattr(exc.args[0], "reason", None) if exc.args else None
     if isinstance(exc, requests.exceptions.SSLError) and _certificate_refused(cause):
         return NodeUnreachableError(
@@ -270,6 +278,10 @@ def _set_body_timeout(response: Any, seconds: float) -> None:
     sock = getattr(getattr(getattr(response, "raw", None), "_connection", None), "sock", None)
     if sock is not None:
         sock.settimeout(seconds)
+    # A link's answer has no socket (``nodes.link.session``).
+    set_read_timeout = getattr(getattr(response, "raw", None), "set_read_timeout", None)
+    if set_read_timeout is not None:
+        set_read_timeout(seconds)
 
 
 class _HeadersDeadline:
@@ -445,6 +457,12 @@ class NodeAddress:
 
     url: str
     key: str
+    # What messages call the node, when its address isn't something to show.
+    label: str = ""
+
+    @property
+    def name(self) -> str:
+        return self.label or self.base
 
     @property
     def base(self) -> str:
@@ -459,11 +477,15 @@ class NodeClient:
 
     Args:
         address: The node's URL and key.
-        session: For tests: used by every thread.
+        session: Used by every thread (a link's session, or a test's).
+        gone_after_s: How long the node may be silent before a task on it is given up; None for the executor's own.
     """
 
-    def __init__(self, address: NodeAddress, *, session: requests.Session | None = None) -> None:
+    def __init__(
+        self, address: NodeAddress, *, session: requests.Session | None = None, gone_after_s: float | None = None
+    ) -> None:
         self._address = address
+        self.gone_after_s = gone_after_s
         self._shared_session = session
         self._local = threading.local()
 
@@ -507,14 +529,14 @@ class NodeClient:
             )
         except requests.ConnectionError as exc:
             if _answer_lost(exc) and not isinstance(exc, requests.exceptions.SSLError):
-                raise NodeTimeoutError(f"{self._address.base} dropped the connection before answering") from exc
-            raise _unreachable(self._address.base, exc) from exc
+                raise NodeTimeoutError(f"{self._address.name} dropped the connection before answering") from exc
+            raise unreachable(self._address.name, exc) from exc
         except requests.RequestException as exc:
-            raise _unreachable(self._address.base, exc) from exc
+            raise unreachable(self._address.name, exc) from exc
         except (HTTPError, ValueError, UnicodeError) as exc:
             # urllib3 refuses some addresses requests prepared (an empty host label: LocationParseError) before it
             # connects; such a node can never answer.
-            raise NodeUnreachableError(f"{self._address.base} can't be reached: {type(exc).__name__}") from exc
+            raise NodeUnreachableError(f"{self._address.name} can't be reached: {type(exc).__name__}") from exc
         with response:
             if headers_timeout != read_timeout:
                 _set_body_timeout(response, read_timeout)
@@ -536,17 +558,17 @@ class NodeClient:
             for chunk in answer_pieces(response, 1024 * 1024, deadline, cancel_check):
                 body += chunk
                 if len(body) > limit:
-                    raise NodeProtocolError(f"{self._address.base} sent more than {limit // (1024 * 1024)} MB")
+                    raise NodeProtocolError(f"{self._address.name} sent more than {limit // (1024 * 1024)} MB")
         # The answer had started, so the node may have acted on the request.
         except AnswerTooSlowError as exc:
-            raise NodeTimeoutError(f"{self._address.base} didn't answer in time", reason=UNREACHABLE_TIMEOUT) from exc
+            raise NodeTimeoutError(f"{self._address.name} didn't answer in time", reason=UNREACHABLE_TIMEOUT) from exc
         except requests.RequestException as exc:
             if exc.args and isinstance(exc.args[0], ReadTimeoutError):
                 # It waited out its whole read timeout, like no answer at all: asking again waits as long again.
                 raise NodeStalledError(
-                    f"{self._address.base} stopped sending partway through its answer", reason=UNREACHABLE_TIMEOUT
+                    f"{self._address.name} stopped sending partway through its answer", reason=UNREACHABLE_TIMEOUT
                 ) from exc
-            raise NodeTimeoutError(f"{self._address.base} dropped the connection while answering") from exc
+            raise NodeTimeoutError(f"{self._address.name} dropped the connection while answering") from exc
         return body
 
     def _error_kind(self, response: requests.Response, deadline: float) -> str:
@@ -573,23 +595,23 @@ class NodeClient:
         app_instance = str(response.headers.get(protocol.APP_INSTANCE_HEADER) or "")
         if app_instance:
             raise NodeProtocolError(
-                f"{self._address.base} is this app's web page, not a node", app_instance=app_instance
+                f"{self._address.name} is this app's web page, not a node", app_instance=app_instance
             )
         if response.status_code == 401:
-            raise NodeAuthError(f"{self._address.base} refused the key")
+            raise NodeAuthError(f"{self._address.name} refused the key")
         if response.status_code == 429:
             raise NodeRateLimitedError(
-                f"{self._address.base} asks this app to wait: too many wrong keys came from here"
+                f"{self._address.name} asks this app to wait: too many wrong keys came from here"
             )
         if response.status_code >= 500:
             if response.status_code == 503 and self._error_kind(response, deadline) == protocol.KIND_NODE_STOPPING:
-                raise NodeStoppingError(f"{self._address.base} is restarting")
-            raise NodeUnreachableError(f"{self._address.base} answered HTTP {response.status_code}")
+                raise NodeStoppingError(f"{self._address.name} is restarting")
+            raise NodeUnreachableError(f"{self._address.name} answered HTTP {response.status_code}")
         if 300 <= response.status_code < 400:
-            raise NodeProtocolError(f"{self._address.base} answered with a redirect (HTTP {response.status_code})")
+            raise NodeProtocolError(f"{self._address.name} answered with a redirect (HTTP {response.status_code})")
         encoding = str(response.headers.get("Content-Encoding") or "identity").strip().lower()
         if encoding != "identity":
-            raise NodeProtocolError(f"{self._address.base} sent a {encoding}-compressed answer")
+            raise NodeProtocolError(f"{self._address.name} sent a {encoding}-compressed answer")
         if raw and response.status_code == 200:
             return self._read(response, MAX_ARTIFACT_BYTES, deadline, cancel_check)
         try:
@@ -597,10 +619,10 @@ class NodeClient:
         except (ValueError, RecursionError) as exc:  # RecursionError: JSON nested deeper than Python's parser goes
             web_page = "html" in str(response.headers.get("Content-Type") or "").lower()
             raise NodeProtocolError(
-                f"{self._address.base} didn't answer as a node (HTTP {response.status_code})", web_page=web_page
+                f"{self._address.name} didn't answer as a node (HTTP {response.status_code})", web_page=web_page
             ) from exc
         if not isinstance(body, dict):
-            raise NodeProtocolError(f"{self._address.base} didn't answer as a node")
+            raise NodeProtocolError(f"{self._address.name} didn't answer as a node")
         raw_error = body.get("error")
         error: dict = raw_error if isinstance(raw_error, dict) else {}
         kind = error.get("kind")
@@ -612,7 +634,7 @@ class NodeClient:
             raise NodeRequestError(message)
         if response.status_code == 404:
             # A Plex helper from before nodes existed answers its own routes but 404s the node ones.
-            raise NodeProtocolError(f"{self._address.base} doesn't know {path} (an older Plex database node?)")
+            raise NodeProtocolError(f"{self._address.name} doesn't know {path} (an older Plex database node?)")
         if response.status_code == 409 and kind == protocol.KIND_PROTOCOL:
             node = body.get("node")
             raise NodeProtocolError(message, node=node if isinstance(node, dict) else None)
@@ -623,7 +645,7 @@ class NodeClient:
         if response.status_code == 400:
             raise NodeRequestError(message)
         if response.status_code >= 400:
-            raise NodeProtocolError(f"{self._address.base} answered HTTP {response.status_code}: {message}")
+            raise NodeProtocolError(f"{self._address.name} answered HTTP {response.status_code}: {message}")
         return body
 
     def info(self) -> dict:
@@ -652,7 +674,7 @@ class NodeClient:
         body = self._call("POST", protocol.ROUTE_TASKS, json=spec)
         task_id = body.get("id")
         if not isinstance(task_id, str) or not task_id:
-            raise NodeProtocolError(f"{self._address.base} started a task without an id")
+            raise NodeProtocolError(f"{self._address.name} started a task without an id")
         self._refuse_another_version(body)
         return task_id
 
@@ -664,12 +686,12 @@ class NodeClient:
         version, build = protocol.relayed_text(node.get("version")), protocol.relayed_text(node.get("build"))
         if version != __version__:
             raise NodeVersionError(
-                f"{self._address.base} runs version {version or 'unknown'} and this app runs {__version__}"
+                f"{self._address.name} runs version {version or 'unknown'} and this app runs {__version__}"
             )
         app_build = protocol.build_sha()
         if not protocol.same_build(build, app_build):
             raise NodeVersionError(
-                f"{self._address.base} runs another build of version {version} ({build[:7]}) than this app "
+                f"{self._address.name} runs another build of version {version} ({build[:7]}) than this app "
                 f"({app_build[:7]})"
             )
 

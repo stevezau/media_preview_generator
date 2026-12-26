@@ -57,7 +57,7 @@
 
     // ---------- facts about a node ---------------------------------------------------------------------------
 
-    // The row's button says Fix for these, and opens the tab where the fix is.
+    // In these the card says what is wrong, and its Fix opens the tab where the fix is.
     const FIX_TAB = {
         access_problem: 'media',
         key_refused: 'settings',
@@ -89,6 +89,22 @@
 
     function factsAreCurrent(node) {
         return !OLD_FACTS.includes(node.state);
+    }
+
+    // A linked node calls this app, which has no address for it.
+    function isLinked(node) {
+        return node.connects === 'node';
+    }
+
+    function connectionText(node) {
+        if (factsAreCurrent(node)) return 'Connected';
+        const called = ago(node.last_called);
+        return called ? `Last called ${called}` : 'Not called yet';
+    }
+
+    // Where the node is: its address, or whether it is connected.
+    function whereText(node) {
+        return isLinked(node) ? connectionText(node) : (node.url || '');
     }
 
     function filesRunningText(node) {
@@ -141,22 +157,28 @@
         return (item && (item.name || item.id)) || '';
     }
 
-    // used_by is {groups: [{id, name}], servers: [{id, name}]} on a node row and a [{kind, id, name}] list on a
-    // refused DELETE.
-    function usedByParts(usedBy) {
-        const parts = [];
-        if (Array.isArray(usedBy)) {
-            usedBy.forEach((item) => {
-                const label = item.kind === 'server' ? 'Plex server' : 'worker group';
-                if (nameOf(item)) parts.push(`${label} "${nameOf(item)}"`);
-            });
-            return parts;
-        }
-        if (usedBy && typeof usedBy === 'object') {
-            (usedBy.servers || []).forEach((s) => { if (nameOf(s)) parts.push(`Plex server "${nameOf(s)}"`); });
-            (usedBy.groups || []).forEach((g) => { if (nameOf(g)) parts.push(`worker group "${nameOf(g)}"`); });
-        }
-        return parts;
+    // "worker group GPUs", "worker groups GPUs, CPU Workers"; '' without items.
+    function named(kind, items) {
+        const names = (items || []).map(nameOf).filter(Boolean);
+        return names.length ? `${kind}${names.length > 1 ? 's' : ''}: ${names.join(', ')}` : '';
+    }
+
+    // The same inside a sentence, where the quotes keep a name apart from its words: worker groups "GPUs", "Night".
+    function quoted(kind, items) {
+        const names = (items || []).map(nameOf).filter(Boolean).map((name) => `"${name}"`);
+        return names.length ? `${kind}${names.length > 1 ? 's' : ''} ${names.join(', ')}` : '';
+    }
+
+    // Who uses the machine, from used_by ({groups: [{id, name}], servers: [{id, name}]}): "Worker groups: GPUs, CPU
+    // Workers"; '' for nobody.
+    function usedByText(usedBy) {
+        const { groups, servers } = usedBy || {};
+        return [named('Worker group', groups), named('Plex server', servers)].filter(Boolean).join(' · ');
+    }
+
+    function notUsedText(node) {
+        if (isWorker(node)) return 'Not in a worker group yet';
+        return isPlexDb(node) ? 'Not used by a Plex server yet' : '';
     }
 
     function roleChips(node) {
@@ -187,7 +209,8 @@
     function versionLine(node) {
         const bits = [];
         if (node.version) bits.push(`v${node.version}`);
-        const seen = ago(node.last_seen);
+        // A linked node's card says when it last called.
+        const seen = isLinked(node) ? '' : ago(node.last_seen);
         if (seen) bits.push(`seen ${seen}`);
         return bits.join(' · ');
     }
@@ -202,27 +225,48 @@
         return 'bi-pc-display-horizontal';
     }
 
-    // A Ready card whose Setup Health still has rows to fix says how many, counted as the dialog's rail badge counts.
-    function toFixBadge(node) {
+    // A Ready card whose Setup Health still has rows to fix says how many, in the Servers page's words.
+    function toFixButton(node) {
         const counts = node.to_fix || {};
         const mustFix = Number(counts.must_fix) || 0;
         const recommended = Number(counts.recommended) || 0;
-        if (node.state !== 'ready' || (!mustFix && !recommended)) return null;
-        return mustFix ? { tone: 'bad', count: mustFix, fix: true } : { tone: 'warn', count: recommended, fix: false };
+        if (node.state !== 'ready' || (!mustFix && !recommended)) return '';
+        const [tone, text] = mustFix ? ['bad', `${mustFix} must fix`] : ['warn', `${recommended} recommended`];
+        return `<button type="button" class="pill ${tone} nd-to-fix" data-act="health" title="Open Setup Health" aria-label="${esc(node.name || node.id)}: ${text}">${text}</button>`;
+    }
+
+    // One line under the chips: who uses the machine and what it is doing.
+    function useLine(usedBy, unused, busy) {
+        const bits = [usedByText(usedBy) || unused, busy].filter(Boolean);
+        return bits.length ? `<span class="nd-faint nd-use">${esc(bits.join(' · '))}</span>` : '';
+    }
+
+    // What is wrong with the node, on its own line under the card's facts, with what to do about it.
+    function problemStrip(node) {
+        if (!FIX_TAB[node.state]) return '';
+        const [tone, text] = stateOf(node);
+        const name = esc(node.name || node.id);
+        const checkText = node.checking ? 'Checking…' : 'Check again';
+        // An offline node is checked less and less often: someone who just fixed it needn't wait. One that calls the
+        // app is noticed when it calls. aria-disabled keeps the focus on the button while it checks.
+        const check = node.state === 'offline' && !isLinked(node)
+            ? `<button type="button" class="btn btn-sm btn-outline-secondary" data-act="check" aria-label="${checkText}: ${name}"${node.checking ? ' aria-disabled="true"' : ''}>${checkText}</button>`
+            : '';
+        return `
+                <div class="nd-problem ${tone}">
+                    <i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i>
+                    <span>${esc(node.reason || text)}</span>
+                    ${check}
+                    <button type="button" class="btn btn-sm btn-warning" data-act="fix" aria-label="Fix ${name}">Fix</button>
+                </div>`;
     }
 
     function nodeRow(node) {
         const [tone, text] = stateOf(node);
-        const badge = toFixBadge(node);
-        const fixTab = FIX_TAB[node.state] || (badge && badge.fix ? 'health' : '');
-        const openTab = fixTab || (badge ? 'health' : 'overview');
-        const used = usedByParts(node.used_by);
-        const busy = filesRunningText(node);
         const hardware = factsAreCurrent(node) ? hardwareChips(node) : '';
-        // A turned-off node's reason ("Turned off on the Nodes page") only repeats its chip.
-        const reason = node.reason && node.state !== 'disabled' ? `<span class="nd-faint">${esc(node.reason)}</span>` : '';
-        // An offline node is checked less and less often: someone who just fixed it needn't wait.
-        const atOnce = node.state === 'offline' ? '<span class="nd-faint">Check again checks it at once.</span>' : '';
+        // A turned-off node's reason ("Turned off on the Nodes page") only repeats its chip; a problem's is in its strip.
+        const reason = node.reason && node.state !== 'disabled' && !FIX_TAB[node.state]
+            ? `<span class="nd-faint">${esc(node.reason)}</span>` : '';
         const version = versionLine(node);
         const name = esc(node.name || node.id);
         return `
@@ -230,21 +274,20 @@
                 <div class="nd-ico" aria-hidden="true"><i class="bi ${nodeIcon(node)}"></i></div>
                 <div class="nd-id">
                     <h2 class="nd-name" title="${name}">${name}</h2>
-                    <div class="nd-url" title="${esc(node.url)}">${esc(node.url)}</div>
+                    <div class="nd-url" title="${esc(whereText(node))}">${esc(whereText(node))}</div>
                 </div>
-                <div class="nd-chips">${roleChips(node)}${hardware}${busy ? `<span class="nd-faint nd-busy">${esc(busy)}</span>` : ''}${used.length ? `<span class="nd-faint">used by ${esc(used.join(', '))}</span>` : ''}</div>
-                <div class="nd-status">${pill(tone, text)}${badge ? `<span class="pill ${badge.tone} nd-to-fix" title="Open Setup Health to see what to fix">${badge.count} to fix</span>` : ''}${reason}${atOnce}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
+                <div class="nd-chips">${roleChips(node)}${hardware}${useLine(node.used_by, notUsedText(node), filesRunningText(node))}</div>
+                <div class="nd-status">${pill(tone, text)}${toFixButton(node)}${reason}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
                 <div class="nd-acts">
-                    <button type="button" class="btn btn-sm ${fixTab ? 'btn-warning' : 'btn-outline-secondary'} nd-open" data-id="${esc(node.id)}" data-tab="${openTab}" aria-label="${fixTab ? 'Fix' : 'Open'} ${name}">${fixTab ? 'Fix' : 'Open'}</button>
-                </div>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-act="edit" aria-label="Edit ${name}"><i class="bi bi-pencil me-1" aria-hidden="true"></i>Edit</button>
+                    <button type="button" class="ibtn danger" data-act="remove" aria-label="Remove ${name}" title="Remove"><i class="bi bi-trash" aria-hidden="true"></i></button>
+                </div>${problemStrip(node)}
             </article>`;
     }
 
     // This app's own machine, shown like a node so every machine with workers is on the page. It isn't one: it has
     // no id, never goes to a /api/nodes/<id> route, and has nothing to open, edit or remove here.
     function thisAppRow(app) {
-        const used = usedByParts(app.used_by);
-        const busy = busyText(app.busy);
         const version = page.appVersion ? `v${page.appVersion}` : '';
         const mainTip = "The machine running this app. It keeps the queue and settings and runs its own workers. It can't be edited or removed here.";
         return `
@@ -253,7 +296,7 @@
                 <div class="nd-id">
                     <h2 class="nd-name">This app <span class="pill role nd-main" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${esc(mainTip)}">Main <i class="bi bi-info-circle" aria-hidden="true"></i></span></h2>
                 </div>
-                <div class="nd-chips">${hardwareChips(app)}${busy ? `<span class="nd-faint nd-busy">${esc(busy)}</span>` : ''}${used.length ? `<span class="nd-faint">used by ${esc(used.join(', '))}</span>` : ''}</div>
+                <div class="nd-chips">${hardwareChips(app)}${useLine(app.used_by, '', busyText(app.busy))}</div>
                 <div class="nd-status">${pill('ok', '✓ Running')}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
                 <div class="nd-acts">
                     <a class="btn btn-sm btn-outline-secondary nd-workers" href="/settings#section-workers" aria-label="Workers settings for this app">Workers</a>
@@ -285,8 +328,8 @@
             </div>`;
     }
 
-    // A poll redraws only the rows that changed, and a redrawn row hands keyboard focus to its own new button:
-    // replacing every row every poll dropped the focus of a keyboard user to the page.
+    // A poll redraws only the rows that changed, and a redrawn row hands keyboard focus to the same button in it, or
+    // to Edit when that one is gone: replacing every row every poll dropped a keyboard user's focus to the page.
     function renderRows(list) {
         const old = new Map($$(':scope > .nd-row', list).map((el) => [el.dataset.id, el]));
         $$(':scope > :not(.nd-row)', list).forEach((el) => el.remove());
@@ -300,14 +343,14 @@
                 tpl.innerHTML = html.trim();
                 const fresh = tpl.content.firstElementChild;
                 fresh._markup = html;
-                const hadFocus = el && el.contains(document.activeElement);
+                const held = el && el.contains(document.activeElement) ? document.activeElement.dataset.act : undefined;
                 if (el) {
                     disposeTooltips(el);
                     if (before === el) before = fresh;
                     el.replaceWith(fresh);
                 }
                 initTooltips(fresh);
-                if (hadFocus) $('.nd-open', fresh).focus();
+                if (held) ($(`[data-act="${held}"]`, fresh) || $('[data-act="edit"]', fresh)).focus();
                 el = fresh;
             }
             if (el !== before) list.insertBefore(el, before);
@@ -386,6 +429,34 @@
         renderList();
     }
 
+    // Reads the list until the nodes just asked for (their rows as the app answered) are checked. Only reads begun
+    // after the request say so (a poll already under way doesn't).
+    async function untilChecked(asked) {
+        const ids = asked.map((n) => String(n.id));
+        const until = Date.now() + CHECK_WAIT_MS;
+        let rows = asked;
+        while (rows.some((n) => n.checking && ids.includes(String(n.id))) && Date.now() < until) {
+            await new Promise((resolve) => setTimeout(resolve, CHECK_POLL_MS));
+            rows = (await loadNodes()) || rows;
+        }
+    }
+
+    async function checkOne(node) {
+        if (node.checking) return;
+        const name = node.name || node.id;
+        const r = await api('POST', `/api/nodes/${encodeURIComponent(node.id)}/check`);
+        if (r.status === 404) {
+            nodeRemoved(node.id, name);
+            return;
+        }
+        if (!r.ok) {
+            showFailure(`check ${name}`, errorText(r, 'The check did not start'));
+            return;
+        }
+        replaceNode(r.data);
+        await untilChecked([r.data]);
+    }
+
     async function checkAll() {
         const btn = $('#nodesCheckNow');
         page.checking = true;
@@ -393,13 +464,7 @@
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Checking…';
         const r = await api('POST', '/api/nodes/check');
         if (!r.ok) showFailure('check the nodes', errorText(r, 'The check did not start'));
-        // Only reads begun after the request say whether its checks are done (a poll already under way doesn't).
-        let rows = r.ok && r.data && Array.isArray(r.data.nodes) ? r.data.nodes : [];
-        const until = Date.now() + CHECK_WAIT_MS;
-        while (rows.some((n) => n.checking) && Date.now() < until) {
-            await new Promise((resolve) => setTimeout(resolve, CHECK_POLL_MS));
-            rows = (await loadNodes()) || rows;
-        }
+        await untilChecked(r.ok && r.data && Array.isArray(r.data.nodes) ? r.data.nodes : []);
         page.checking = false;
         btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Check again';
         if (page.nodes.length) enable(btn);
@@ -769,7 +834,12 @@
     // finished: step 2 was saved with Finish; closing it any other way still keeps its rows. opening / probing: bumped
     // when the dialog opens or closes / when the address or key changes, so a late answer knows it is out of date.
     // finishing: Finish's save is under way, so closing the dialog must not send the same rows a second time.
-    const add = { probe: null, node: null, editor: null, finished: false, finishing: false, opening: 0, probing: 0 };
+    // byAddress: the address and key fields are shown, not the command. pairing: the NodePairing that shows the command
+    // (made in init). paired: the app's answer once a node that ran the command has connected.
+    const add = {
+        probe: null, node: null, editor: null, pairing: null, byAddress: false, paired: null,
+        finished: false, finishing: false, opening: 0, probing: 0,
+    };
 
     const CONNECT_FAILED = "Couldn't connect to the node.";
 
@@ -858,15 +928,21 @@
     }
 
     function setAddStep(step) {
-        const worker = add.probe && infoRoles(add.probe).includes(ROLE_WORKER);
-        $('#addNodeStep1').classList.toggle('d-none', step !== 1);
+        const pairing = step === 1 && !add.byAddress;
+        // Only a worker node is added with a command.
+        const worker = !add.byAddress || (add.probe && infoRoles(add.probe).includes(ROLE_WORKER));
+        $('#addNodePair').classList.toggle('d-none', !pairing);
+        $('#addNodeByAddress').classList.toggle('d-none', !pairing);
+        $('#addNodeStep1').classList.toggle('d-none', step !== 1 || pairing);
         $('#addNodeStep2').classList.toggle('d-none', step !== 2);
-        $('#addNodeConnect').classList.toggle('d-none', step !== 1);
-        $('#addNodeNext').classList.toggle('d-none', step !== 1 || !add.probe);
+        $('#addNodeConnect').classList.toggle('d-none', step !== 1 || pairing);
+        $('#addNodeNext').classList.toggle('d-none', step !== 1 || (!pairing && !add.probe));
+        $('#addNodeNext').disabled = pairing && !add.paired;
         $('#addNodeFinish').classList.toggle('d-none', step !== 2);
         $('#addNodeNext').textContent = worker ? 'Next: where it sees your media →' : 'Add node';
         const label = $('#addNodeStepLabel');
-        label.textContent = add.probe && !worker ? '' : `Step ${step} of 2`;
+        label.textContent = worker || !add.probe ? `Step ${step} of 2` : '';
+        $('#addNodeCancel').classList.toggle('d-none', pairing);
         $('#addNodeCancel').textContent = step === 2 ? 'Finish later' : 'Cancel';
         $('#addNodeFootMsg').textContent = step === 2 ? 'The node is saved. You can set this later on its Media tab.' : '';
     }
@@ -881,7 +957,9 @@
     function openAdd() {
         add.opening++;
         endProbe();
-        ['#addNodeNext', '#addNodeFinish'].forEach((sel) => { $(sel).disabled = false; });
+        $('#addNodeFinish').disabled = false;
+        add.byAddress = false;
+        add.paired = null;
         add.probe = null;
         add.node = null;
         add.finished = add.finishing = false;
@@ -895,7 +973,64 @@
         $('#addNodeProbe').classList.add('d-none');
         $('#addNodeProbe').innerHTML = '';
         setAddStep(1);
+        add.pairing.start();
         openModal($('#addNodeModal'));
+    }
+
+    function connectByAddress() {
+        add.byAddress = true;
+        const name = add.pairing.typedName();
+        if (name) $('#addNodeName').value = name;
+        add.pairing.clear();
+        setAddStep(1);
+        $('#addNodeUrl').focus();
+    }
+
+    // The node as the app lists it now, put in the list; null when it couldn't be read.
+    async function fetchNode(id) {
+        const r = await api('GET', '/api/nodes');
+        const row = r.ok && r.data && (r.data.nodes || []).find((n) => String(n.id) === String(id));
+        if (row) replaceNode(row);
+        return row || null;
+    }
+
+    function nodeConnected(state) {
+        add.paired = state;
+        setAddStep(1);
+        loadNodes();
+    }
+
+    // The app saved the node when it connected: step 2 only maps its folders.
+    async function showPairedStep2() {
+        const btn = $('#addNodeNext');
+        btn.disabled = true;
+        const opening = add.opening;
+        const node = await fetchNode(add.paired.node_id);
+        let suggested = node && node.path_mappings;
+        let setup;
+        if (node && !(suggested && suggested.length)) {
+            const r = await api('GET', `/api/nodes/${encodeURIComponent(node.id)}/suggested-mappings`);
+            suggested = (r.ok && r.data && r.data.path_mappings) || [];
+            setup = r.ok && r.data && r.data.media_setup;
+        }
+        if (opening !== add.opening) return;
+        enable(btn);
+        if (!node) {
+            showFailure('open the node', "This app couldn't list it. Set its folders on its Media tab.");
+            return;
+        }
+        add.pairing.stop();
+        showStep2(node, suggested, setup);
+    }
+
+    function showStep2(node, suggested, setup) {
+        add.node = node;
+        add.editor.setName(node.name || node.id);
+        add.editor.set(suggested);
+        if (!suggested.length && setup && !Number(setup.libraries)) add.editor.note(noLibrariesHtml(setup));
+        setAddStep(2);
+        // Step 1's field or Next button had focus and is hidden now.
+        (firstField($('#addNodeStep2')) || $('#addNodeModal')).focus();
     }
 
     // Editing the address or key after connecting means the result shown is no longer about these values.
@@ -991,17 +1126,10 @@
             showToast('Node added', `${r.data.name || name} is set up.`, 'success');
             return;
         }
-        add.node = r.data;
-        const suggested = Array.isArray(add.node.path_mappings) && add.node.path_mappings.length
-            ? add.node.path_mappings
-            : (Array.isArray(add.probe.suggested_path_mappings) ? add.probe.suggested_path_mappings : []);
-        add.editor.setName(add.node.name || name);
-        add.editor.set(suggested);
-        const setup = add.probe.media_setup;
-        if (!suggested.length && setup && !Number(setup.libraries)) add.editor.note(noLibrariesHtml(setup));
-        setAddStep(2);
-        // Step 1's field or Next button had focus and is hidden now.
-        (firstField($('#addNodeStep2')) || $('#addNodeModal')).focus();
+        const suggested = Array.isArray(r.data.path_mappings) && r.data.path_mappings.length
+            ? r.data.path_mappings
+            : (Array.isArray(probe.suggested_path_mappings) ? probe.suggested_path_mappings : []);
+        showStep2(r.data, suggested, probe.media_setup);
     }
 
     async function finishAdd() {
@@ -1061,7 +1189,7 @@
     // Setup Health was last read. editedField: the field last typed in, where Keep editing puts the cursor back.
     // opening: bumped each time the dialog opens a node.
     const detail = {
-        editor: null, opening: 0, healthSeq: 0, healthStartedAt: 0, mapDirty: false, setDirty: false, discardOk: false, editTag: undefined,
+        editor: null, linking: null, opening: 0, healthSeq: 0, healthStartedAt: 0, mapDirty: false, setDirty: false, discardOk: false, editTag: undefined,
         rescanning: false, healthState: undefined, editedField: null,
     };
 
@@ -1131,7 +1259,7 @@
         const state = $('#nodeModalState');
         state.className = `pill${tone !== 'off' ? ` ${tone}` : ''}`;
         state.textContent = text;
-        $('#nodeModalUrl').textContent = node.url || '';
+        $('#nodeModalUrl').textContent = whereText(node);
         $('#nodeModalIcon').innerHTML = `<i class="bi ${nodeIcon(node)}"></i>`;
     }
 
@@ -1164,7 +1292,7 @@
                 : (same ? '<span class="text-muted">same as this app</span>' : `<span class="text-muted">this app is ${esc(page.appVersion)}</span>`);
             rows.push(kv('Version', `<span class="nd-mono">${esc(node.version)}</span>${compared}`));
         }
-        const seen = ago(node.last_seen);
+        const seen = isLinked(node) ? '' : ago(node.last_seen);
         if (seen) rows.push(kv('Last answered', esc(seen)));
         const platform = node.platform || {};
         if (platform.os) rows.push(kv('System', esc([platform.os, platform.arch].filter(Boolean).join(' · '))));
@@ -1179,11 +1307,11 @@
         }
         const busy = filesRunningText(node);
         if (busy) rows.push(kv('Busy', esc(busy)));
-        const used = usedByParts(node.used_by);
+        const used = usedByText(node.used_by);
         let useIt = '';
         if (isWorker(node)) useIt = ' · <a href="/settings#section-workers">Add it to a worker group</a>';
         else if (isPlexDb(node)) useIt = " · <a href=\"/servers\">Pick it on a Plex server's Connection tab</a>";
-        rows.push(kv('Used by', used.length ? esc(used.join(', ')) : `<span class="text-muted">nothing yet</span>${useIt}`));
+        rows.push(kv('Used by', used ? esc(used) : `<span class="text-muted">nothing yet</span>${useIt}`));
         redrawKeepingFocus($('#nodeOverview'), `<section class="sm-sec"><div class="sm-sec-h">Node</div><div class="markers-kv">${rows.join('')}</div></section>`);
 
         const gpuSection = $('#nodeGpuSection');
@@ -1234,6 +1362,46 @@
         // The API never returns the key; posting the mask keeps the stored one.
         $('#nodeSetKey').value = '****';
         $('#nodeSetEnabled').checked = node.enabled !== false;
+        renderConnection(node);
+    }
+
+    // A node that also opens Plex's database is always called by its address.
+    function renderConnection(node) {
+        const linked = isLinked(node);
+        $('#nodeSetUrlFld').classList.toggle('d-none', linked);
+        $('#nodeSetKeyFld').classList.toggle('d-none', linked);
+        $('#nodeConnSec').classList.toggle('d-none', !linked && (!isWorker(node) || isPlexDb(node)));
+        const state = $('#nodeConnState');
+        state.classList.toggle('d-none', !linked);
+        state.textContent = linked ? connectionText(node) : '';
+        $('#nodeLinkBtn').textContent = linked ? 'New command' : 'Let the node connect to this app';
+        $('#nodeLinkHint').textContent = linked
+            ? 'For a node that lost its config folder, or to move it to another machine.'
+            : 'The node then needs no open port, and its address can change.';
+    }
+
+    function showLinkPanel(show) {
+        $('#nodeLinkBtn').classList.toggle('d-none', show);
+        $('#nodeLinkHint').classList.toggle('d-none', show);
+        if (!show) detail.linking.clear();
+    }
+
+    function openLinkPanel() {
+        const node = openNodeObj();
+        if (!node) return;
+        showLinkPanel(true);
+        detail.linking.start({ mode: isLinked(node) ? 'new' : 'move', node });
+        detail.linking.focus();
+    }
+
+    async function nodeLinked(state) {
+        const current = thisOpening();
+        const node = await fetchNode(state.node_id);
+        if (!node || !current()) return;
+        // Connecting changed the node: a later Save is about the node as it is now.
+        detail.editTag = node.edit_tag;
+        renderHeader(node);
+        renderConnection(node);
     }
 
     // Result lines and busy buttons left by the node opened before.
@@ -1261,6 +1429,7 @@
         hideDiscard();
         renderHeader(node);
         renderOverview(node);
+        showLinkPanel(false);
         renderSettings(node);
         $('#nodeTabMediaLi').classList.toggle('d-none', !isWorker(node));
         detail.editor.setName(node.name || node.id);
@@ -1306,6 +1475,7 @@
         }
         renderHeader(node);
         renderOverview(node);
+        renderConnection(node);
         if (health || node.state !== detail.healthState) loadHealth();
     }
 
@@ -1413,21 +1583,19 @@
         const nameEl = $('#nodeSetName');
         const urlEl = $('#nodeSetUrl');
         const keyEl = $('#nodeSetKey');
-        nameEl.classList.toggle('is-invalid', !nameEl.value.trim());
-        urlEl.classList.toggle('is-invalid', !urlEl.value.trim());
-        keyEl.classList.toggle('is-invalid', !keyEl.value.trim());
+        const linked = isLinked(node);
+        // A linked node has no address or key to fill in.
+        const missing = [nameEl, ...(linked ? [] : [urlEl, keyEl])].filter((el) => !el.value.trim());
+        [nameEl, urlEl, keyEl].forEach((el) => el.classList.toggle('is-invalid', missing.includes(el)));
         const result = $('#nodeSettingsResult');
-        if (!nameEl.value.trim() || !urlEl.value.trim() || !keyEl.value.trim()) {
+        if (missing.length) {
             result.className = 'sm-tres bad';
-            result.textContent = 'Name, address and key are all needed.';
+            result.textContent = linked ? 'A name is needed.' : 'Name, address and key are all needed.';
             return;
         }
-        const body = {
-            name: nameEl.value.trim(),
-            url: urlEl.value.trim(),
-            key: keyEl.value.trim(),
-            enabled: $('#nodeSetEnabled').checked,
-        };
+        const body = { name: nameEl.value.trim() };
+        if (!linked) Object.assign(body, { url: urlEl.value.trim(), key: keyEl.value.trim() });
+        body.enabled = $('#nodeSetEnabled').checked;
         const btn = $('#nodeSettingsSave');
         btn.disabled = true;
         // Both taken now: the dialog may show another node by the time the node has answered.
@@ -1446,7 +1614,7 @@
         // A new key or address is tried first: a key the node refuses is never saved (it used to show "Saved", then
         // "Key refused" on the next check). A node that doesn't answer may just be down, so that still saves.
         let unanswered = '';
-        if (body.key !== '****' || body.url !== (node.url || '')) {
+        if (!linked && (body.key !== '****' || body.url !== (node.url || ''))) {
             result.className = 'sm-tres';
             result.innerHTML = '<span class="sm-spin"></span>Asking the node…';
             const probe = await api('POST', '/api/nodes/probe', { id: node.id, url: body.url, key: body.key });
@@ -1488,43 +1656,49 @@
         result.textContent = unanswered ? `Saved. ${unanswered}` : 'Saved';
     }
 
-    function inUseText(parts) {
-        return `Still in use by ${parts.join(', ')}. Take it out of those first.`;
+    function removeQuestion(node) {
+        const groups = (node.used_by || {}).groups || [];
+        const kept = quoted('worker group', groups.filter((g) => !g.only_node));
+        const emptied = groups.filter((g) => g.only_node);
+        const bits = [`This app stops using it${kept ? ` and takes it out of ${kept}` : ''}.`];
+        if (emptied.length) {
+            const [has, is] = emptied.length > 1 ? ['have', 'they are'] : ['has', 'it is'];
+            bits.push(`${quoted('Worker group', emptied)} ${has} no other device, so ${is} removed too.`);
+        }
+        bits.push('The node itself keeps running.');
+        return bits.join(' ');
     }
 
-    async function removeNode() {
-        const node = openNodeObj();
-        if (!node) return;
+    // From a card's bin or the open dialog's Remove button. Why it can't be removed shows where it was asked: in the
+    // dialog, else as a toast.
+    async function removeNode(node) {
+        const name = node.name || node.id;
+        const current = thisOpening();
         const out = $('#nodeRemoveResult');
         out.classList.add('d-none');
-        // A node still in use can't be removed: say by what before asking, not after.
-        const inUse = usedByParts(node.used_by);
-        if (inUse.length) {
-            out.textContent = inUseText(inUse);
-            out.classList.remove('d-none');
-            return;
-        }
-        const ok = await window.appConfirm(
-            `Remove node "${node.name || node.id}"? The node keeps running. This app stops using it.`,
-            { title: 'Remove node', confirmText: 'Remove' },
-        );
-        if (!ok) return;
-        const current = thisOpening();
-        const r = await api('DELETE', `/api/nodes/${encodeURIComponent(node.id)}`);
-        if (r.status === 404) {
-            nodeRemoved(node.id, node.name || node.id);
-            return;
-        }
-        if (!r.ok) {
-            const parts = r.status === 409 ? usedByParts(r.data && r.data.used_by) : [];
-            const reason = parts.length ? inUseText(parts)
-                : errorText(r, r.status === 409 ? 'Still in use' : "Couldn't remove the node");
+        const refuse = (reason) => {
             if (!current()) {
-                showFailure(`remove the node ${node.name || node.id}`, reason);
+                showFailure(`remove ${name}`, reason);
                 return;
             }
             out.textContent = reason;
             out.classList.remove('d-none');
+        };
+        const inUse = (servers) => `It opens Plex's database for ${quoted('Plex server', servers)}. First choose something else under Plex database on the server's Connection tab.`;
+        const servers = (node.used_by || {}).servers || [];
+        if (servers.length) {
+            refuse(inUse(servers));
+            return;
+        }
+        if (!await window.appConfirm(removeQuestion(node), { title: `Remove ${name}?`, confirmText: 'Remove' })) return;
+        const r = await api('DELETE', `/api/nodes/${encodeURIComponent(node.id)}`);
+        if (r.status === 404) {
+            nodeRemoved(node.id, name);
+            return;
+        }
+        if (!r.ok) {
+            const usedBy = r.status === 409 && r.data && Array.isArray(r.data.used_by) ? r.data.used_by : [];
+            refuse(usedBy.length ? inUse(usedBy) : errorText(r, "Couldn't remove the node"));
             return;
         }
         if (current()) {
@@ -1533,7 +1707,10 @@
             hideModalSafely($('#nodeModal'));
         }
         dropNode(node.id);
-        showToast('Node removed', `${node.name || node.id} was removed.`, 'success');
+        // The bin that had the focus went with its row.
+        $('#nodesAddBtn').focus();
+        const warning = (r.data && r.data.warning) || '';
+        showToast('Node removed', [`${name} was removed.`, warning].filter(Boolean).join(' '), warning ? 'warning' : 'success');
     }
 
     async function loadLog() {
@@ -1683,6 +1860,8 @@
         // The Settings phone picker: every entry but Nodes is a section of the Settings page.
         const settingsPicker = $('#settingsMobileSection');
         if (settingsPicker) settingsPicker.addEventListener('change', () => { window.location.href = settingsPicker.value; });
+        add.pairing = window.NodePairing.create($('#addNodePair'), { onConnected: nodeConnected });
+        detail.linking = window.NodePairing.create($('#nodeLinkPanel'), { onConnected: nodeLinked });
         add.editor = createMappingEditor($('#addNodeMappings'), { getNodeId: async () => add.node && add.node.id });
         detail.editor = createMappingEditor($('#nodeMediaEditor'), {
             getNodeId: async () => page.openId,
@@ -1699,32 +1878,41 @@
 
         $('#nodesAddBtn').addEventListener('click', openAdd);
         $('#nodesCheckNow').addEventListener('click', checkAll);
+        const cardActs = {
+            edit: (node) => openNode(node.id, 'settings'),
+            health: (node) => openNode(node.id, 'health'),
+            fix: (node) => openNode(node.id, FIX_TAB[node.state]),
+            check: checkOne,
+            remove: removeNode,
+        };
         $('#nodeList').addEventListener('click', (event) => {
-            const open = event.target.closest('.nd-open');
-            if (open) {
-                openNode(open.dataset.id, open.dataset.tab);
-                return;
-            }
-            if (event.target.closest('.nd-add')) openAdd();
+            const btn = event.target.closest('[data-act]');
+            const node = btn && nodeById(btn.closest('.nd-row').dataset.id);
+            if (node) cardActs[btn.dataset.act](node);
+            else if (event.target.closest('.nd-add')) openAdd();
         });
 
         $('#addNodeConnect').addEventListener('click', connect);
-        $('#addNodeNext').addEventListener('click', saveNewNode);
+        $('#addNodeNext').addEventListener('click', () => (add.byAddress ? saveNewNode() : showPairedStep2()));
+        $('#addNodeByAddress').addEventListener('click', connectByAddress);
+        $('#nodeLinkBtn').addEventListener('click', openLinkPanel);
         $('#addNodeFinish').addEventListener('click', finishAdd);
         ['#addNodeUrl', '#addNodeKey'].forEach((sel) => $(sel).addEventListener('input', () => {
             $(sel).classList.remove('is-invalid');
             forgetProbe();
         }));
         $('#addNodeModal').addEventListener('keydown', (event) => {
-            if (event.key === 'Enter' && event.target.matches('#addNodeStep1 input')) {
+            if (event.key === 'Enter' && add.paired && event.target.matches('#addNodePair input')) {
+                event.preventDefault();
+                showPairedStep2();
+            } else if (event.key === 'Enter' && event.target.matches('#addNodeStep1 input')) {
                 event.preventDefault();
                 if (add.probe) saveNewNode();
                 else connect();
             }
         });
-        // The name is optional (the node's own is used), so typing starts at the address.
         $('#addNodeModal').addEventListener('shown.bs.modal', () => {
-            if (!$('#addNodeStep1').classList.contains('d-none')) $('#addNodeUrl').focus();
+            if (!$('#addNodePair').classList.contains('d-none')) add.pairing.focus();
         });
         // Finish later, Esc and the backdrop save the rows shown (keepStep2Rows). A row with one side filled in is
         // refused as Save refuses it ("Fill in both paths, or remove the row."): closing on it saved no row at all.
@@ -1735,6 +1923,7 @@
         });
         $('#addNodeModal').addEventListener('hidden.bs.modal', async () => {
             add.opening++;
+            add.pairing.stop();
             if (window.location.hash === '#add') history.replaceState(null, '', window.location.pathname);
             // Opened from code, the dialog gives focus back to nothing: the page's Add node button takes it.
             $('#nodesAddBtn').focus();
@@ -1758,10 +1947,11 @@
             detail.mapDirty = detail.setDirty = detail.discardOk = false;
             hideDiscard();
             page.openId = null;
+            detail.linking.stop();
             if (window.location.hash.startsWith('#node-')) history.replaceState(null, '', window.location.pathname);
             // Opened from code, the dialog gives focus back to nothing: back to the node's own button (found by id, as
             // a poll may have redrawn its row), or Add node once the node was removed.
-            const back = closed && document.querySelector(`#node-${CSS.escape(closed)} .nd-open`);
+            const back = closed && document.querySelector(`#node-${CSS.escape(closed)} [data-act="edit"]`);
             (back || $('#nodesAddBtn')).focus();
         });
         $$('#nodeModal .sm-rail [data-bs-toggle="tab"]').forEach((trigger) => {
@@ -1775,7 +1965,10 @@
         $('#nodeRescanGpus').addEventListener('click', rescanGpus);
         $('#nodeSaveMappings').addEventListener('click', saveMappings);
         $('#nodeSettingsSave').addEventListener('click', saveSettings);
-        $('#nodeRemove').addEventListener('click', removeNode);
+        $('#nodeRemove').addEventListener('click', () => {
+            const node = openNodeObj();
+            if (node) removeNode(node);
+        });
         $('#nodeLogRefresh').addEventListener('click', loadLog);
         $('#nodeHealthRefresh').addEventListener('click', loadHealth);
         $('#nodeHealthBody').addEventListener('click', (event) => {

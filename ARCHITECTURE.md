@@ -87,6 +87,11 @@ Inside `media_preview_generator/`, start here:
   Jellyfin get every section. Emby holds one credits start per item and gets the first.
 - **Voice activity matches Plex's own detector**: the same model, audio filter and track choice, so Plex's subtitle sync
   works from it as from its own. When FFmpeg can't decode that track, another one is tried.
+- **A worker node may call the app** (`APP_URL`), so it needs no open port and its address may change. It trades a
+  one-time code for a key of its own, then holds a request open for messages and posts the answers back in pieces
+  (`nodes/link/`; on the node `nodes/server/link*.py`). The messages are the ordinary node calls, run on the node's own
+  routes, so the rest of the app can't tell the two kinds of node apart. Codes and waiting
+  messages live in memory, so the app has to stay one process. Plex database nodes are always called by address.
 - **Docker only for the app.** Worker nodes also run natively on macOS, and Plex database nodes on macOS or Windows.
 
 ## CI and branches

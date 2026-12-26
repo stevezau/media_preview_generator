@@ -28,31 +28,21 @@ One container on the Plex machine can be [both](guides.md#one-node-with-both-rol
 
 ## Set up a worker node
 
-1. On the other machine, start the app's image, the **same tag** as the app, with `MODE=node`. Mount your media
-   read-only and pass the GPU the same way you pass it to the app:
-
-   ```bash
-   docker run -d --name media-preview-node -p 9494:9494 \
-     -e MODE=node -e NODE_NAME=gpu-box -e PUID=1000 -e PGID=1000 \
-     --device /dev/dri:/dev/dri \
-     -v /path/to/media:/media:ro -v /path/to/node/config:/config \
-     stevezzau/media_preview_generator:latest
-   ```
-
-   For NVIDIA, use `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` instead of `--device /dev/dri:/dev/dri`.
-2. Copy the node's key from `docker logs media-preview-node`. It is printed once.
-3. In the app, open **Settings → Nodes → Add node**. Enter a name, its address (`http://gpu-box:9494`) and its key,
-   then click **Connect**.
-4. Click **Next: where it sees your media**. Map each library's folder to the folder the node sees, click **Test
-   access** (it checks real files from each library), then click **Save**. You can change the mappings later on the
-   node's **Media** tab.
-5. In **Settings → Workers**, add the node's GPU or CPU to a worker group. Its devices are listed under the node's
+1. In the app, open **Settings → Nodes → Add node**. Choose what the other machine **Runs on**. For Docker, enter its
+   **Media folder**. Check that **This app is at** shows an address the other machine can reach.
+2. Copy the command and run it on the other machine. The dialog shows when the node connects. The node calls the app,
+   so you open no port on it. The code in the command works once, for 30 minutes.
+3. Click **Next: where it sees your media**. The app fills in where the node has each library's folder. Correct any that
+   is wrong, click **Test access** (it checks real files from each library), then click **Save**. You can change the
+   mappings later on the node's **Media** tab.
+4. In **Settings → Workers**, add the node's GPU or CPU to a worker group. Its devices are listed under the node's
    name.
 
-On a Mac with Apple silicon, install the worker node natively instead of in Docker to use the GPU. See the
-[macOS worker node](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md).
+On a Mac with Apple silicon, choose **Mac**. The command installs the
+[macOS worker node](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md), which
+can use the GPU. It needs a released version of the app.
 
-Update every worker node to the same tag whenever you update the app. Until then it says **Update needed** and gets
+Update every worker node to the same version whenever you update the app. Until then it says **Update needed** and gets
 no work.
 
 ## Set up a Plex database node
@@ -72,10 +62,23 @@ no work.
   on the same Mac, the node's address is `http://host.docker.internal:9494`. See the
   [macOS node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md).
 
-Then add it under **Settings → Nodes**, and pick it in **Servers → your Plex → Edit → Connection → Plex database**.
+Then [add it by its address](#add-a-node-by-address), and pick it in
+**Servers → your Plex → Edit → Connection → Plex database**.
+
+## Add a node by address
+
+For a Plex database node, a container with [both roles](guides.md#one-node-with-both-roles), or a worker node you
+started without `APP_URL`. The app calls the node, so the node's port must be reachable from the app.
+
+1. Open **Settings → Nodes → Add node** and click **Connect by address instead**.
+2. Enter a name, the node's address (`http://gpu-box:9494`) and its key, then click **Connect**. A node without
+   `NODE_KEY` prints its key once in its log (`docker logs media-preview-node`).
+
+If a new worker node can't reach the app but the app can reach it, start it with the command from **Add node**, changed:
+leave out `APP_URL` and `NODE_CODE`, and add `-p 9494:9494`. Then add it by its address.
 
 ## More detail
 
-The [nodes guide](guides.md#remote-nodes) covers every node state, updating and removing nodes, one node with
-both roles, and running a node behind a reverse proxy. Environment variables are in the
+The [nodes guide](guides.md#remote-nodes) covers node states, updating, moving and removing nodes, one node with
+both roles, and reverse proxies. Environment variables are in the
 [reference](reference.md#nodes).

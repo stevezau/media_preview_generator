@@ -613,8 +613,8 @@ class TestTheRunnersFailureLines:
 
     @pytest.mark.parametrize(
         "rc",
-        [-signal.SIGTERM, -signal.SIGINT, -signal.SIGHUP, 128 + signal.SIGTERM, 128 + signal.SIGHUP],
-        ids=["raw-sigterm", "raw-sigint", "raw-sighup", "143", "129"],
+        [-signal.SIGTERM, -signal.SIGINT, -signal.SIGHUP, 128 + signal.SIGTERM, 128 + signal.SIGHUP, FFMPEG_SIGNALLED],
+        ids=["raw-sigterm", "raw-sigint", "raw-sighup", "143", "129", "ffmpeg-255"],
     )
     def test_another_signal_says_it_was_stopped_from_outside(self, ffmpeg_run, tmp_path, rc):
         outcome = self._run_real(ffmpeg_run, tmp_path, rc, gpu=None)

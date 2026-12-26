@@ -610,7 +610,8 @@ def _install_csrf_protection(app: Flask) -> None:
     A signed-in browser sends its session cookie with any request to this app, including one a page on another
     site makes it send. The token (the ``csrf-token`` meta tag, or the login form's hidden field) proves the request
     came from one of this app's own pages. Two kinds of request don't use the session, so need no token: one with a
-    valid API token header (a script), and a webhook receiver, which checks its own secret on every call.
+    valid API token header (a script), and a route that checks its own credential on every call (a webhook receiver,
+    a node's).
 
     A browser request that says it came from another origin (``Sec-Fetch-Site``, which pages can't set or fake) is
     refused even with a token: another app on this host (a different port is the same site for cookies) could have
@@ -633,8 +634,9 @@ def _install_csrf_protection(app: Flask) -> None:
             request.max_content_length = MAX_UPLOAD_BYTES
         if not app.config["WTF_CSRF_ENABLED"] or request.method not in app.config["WTF_CSRF_METHODS"]:
             return
-        # First: a receiver's token header holds its webhook secret, which isn't a wrong access token.
-        if getattr(app.view_functions.get(request.endpoint), "is_webhook_receiver", False):
+        # First: a receiver's token header holds its webhook secret, and a node sends its code or key. Neither is a
+        # wrong access token.
+        if getattr(app.view_functions.get(request.endpoint), "checks_own_credential", False):
             return
         if check_token_headers():
             return

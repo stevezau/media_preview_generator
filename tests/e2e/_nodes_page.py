@@ -22,6 +22,10 @@ CHANGED_ELSEWHERE = "This node was changed in another tab. Reload the page, then
 NODE_REMOVED = "This node was removed in another tab."
 
 
+# The codes the fake hands out, one per POST /api/nodes/pairing.
+PAIR_CODES = ["K7QF-29XM", "M3TD-84HW", "P9BN-52KC", "R4VS-67JD"]
+
+
 KEY_REFUSED = {
     "id": "node_key",
     "label": "The node refused this app's key",
@@ -90,7 +94,7 @@ def _four_nodes() -> list[dict]:
             cpu={"cores": 24, "load1": 3.1, "ram_total": 64e9, "ram_available": 40e9},
             busy=2,
             path_mappings=[{"app_prefix": "/data/Movies", "node_prefix": "/mnt/nas/Movies"}],
-            used_by={"groups": [{"id": "g1", "name": "GPU box"}], "servers": []},
+            used_by={"groups": [{"id": "g1", "name": "GPU box", "only_node": False}], "servers": []},
         ),
         _node(
             "n-pc",
@@ -130,12 +134,16 @@ class NodesApi:
         self.delete_answer: tuple[int, dict] = (200, {"ok": True})
         self.rescan_answer: tuple[int, dict] | None = None
         self.suggest_answer: dict = {"path_mappings": [], "media_setup": {"servers": 1, "libraries": 1}}
-        # Make "list", "probe" or "health" answer with this status and body instead.
+        # Make "list", "probe", "health" or "pairing" answer with this status and body instead.
         self.failures: dict[str, tuple[int, dict]] = {}
         # Check again: how many list reads after it still say the nodes are being checked; the next shows what changed.
         self.check_reads = 0
         self.after_check: dict[str, dict] = {}
         self._checking = 0
+        # Pairing: what the next code carries besides its own id and code, and what asking about it answers.
+        self.pair_fields: dict = {"version": APP_VERSION, "released": True, "puid": 1000, "pgid": 1000}
+        self.pair_state: dict = _pair_state("waiting")
+        self.pair_count = 0
         page.route("**/api/nodes**", self._handle)
 
     def bodies(self, method: str, suffix: str) -> list:
@@ -173,6 +181,15 @@ class NodesApi:
         if parts == ["nodes", "check"]:
             self._checking = self.check_reads + 1
             return _fulfill_json(route, self._list(checking=True), 202)
+        if parts == ["nodes", "pairing"]:
+            code = PAIR_CODES[self.pair_count % len(PAIR_CODES)]
+            self.pair_count += 1
+            answer = {"id": f"pair-{self.pair_count}", "code": code, "expires_at": time.time() + 1800}
+            return _fulfill_json(route, {**answer, **self.pair_fields}, 201)
+        if parts[:2] == ["nodes", "pairing"]:
+            # Only the newest code: a page still asking after an older one must not see this one's node connect.
+            newest = parts[2:] == [f"pair-{self.pair_count}"] and request.method == "GET"
+            return _fulfill_json(route, self.pair_state if newest else _pair_state("expired"))
         if parts == ["nodes", "probe"]:
             return _fulfill_json(route, self.probe_answer)
         if parts == ["nodes"] and request.method == "POST":
@@ -202,7 +219,8 @@ class NodesApi:
             return _fulfill_json(route, answer, status)
         action = parts[2]
         if action == "check":
-            return _fulfill_json(route, node)
+            self._checking = self.check_reads + 1
+            return _fulfill_json(route, {**node, "checking": True}, 202)
         if action == "rescan-gpus":
             if self.rescan_answer:
                 status, answer = self.rescan_answer
@@ -218,6 +236,12 @@ class NodesApi:
         if action == "log":
             return _fulfill_json(route, self.log_answer)
         return _fulfill_json(route, {"error": "unexpected"}, 404)
+
+
+def _pair_state(state: str, **fields) -> dict:
+    """``GET /api/nodes/pairing/<id>`` as the app answers it."""
+    empty = {"kind": "", "message": "", "node_id": "", "name": "", "gpu": "", "was_here": False}
+    return {"state": state, **empty, **fields}
 
 
 def _log(time_of_day: str, message: str, level: str = "INFO") -> dict:
@@ -265,9 +289,14 @@ def _open_nodes(page: Page, app_url: str, nodes: list[dict], path: str = "/nodes
     return api
 
 
-def _open_node(page: Page, node_id: str) -> Locator:
+def _card_button(page: Page, node_id: str, act: str) -> Locator:
+    """A button on the node's card: ``edit``, ``remove``, ``fix``, ``check`` or ``health`` (the "to fix" count)."""
+    return page.locator(f'#node-{node_id} [data-act="{act}"]')
+
+
+def _open_node(page: Page, node_id: str, act: str = "edit") -> Locator:
     watch_modal_shown(page, "nodeModal")
-    page.locator(f"#node-{node_id} .nd-open").click()
+    _card_button(page, node_id, act).click()
     expect_modal_shown(page, "nodeModal")
     return page.locator("#nodeModal")
 

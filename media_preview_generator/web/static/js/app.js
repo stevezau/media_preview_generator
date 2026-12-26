@@ -3910,6 +3910,8 @@ function _pauseUnderlyingFocusTraps(topEl) {
     }), { once: true });
 }
 
+let _confirmWaiting = false;  // a question that opens once the last one has closed
+
 /**
  * Bootstrap-modal replacement for the native browser ``confirm()``.
  *
@@ -3941,6 +3943,8 @@ function appConfirm(message, opts = {}) {
         // confirm in that edge case is annoying but at least functional.
         return Promise.resolve(window.confirm(message));
     }
+    // One question at a time: a second press of the button that asked would otherwise answer the next question too.
+    if (_confirmWaiting || _openModals.has(modalEl)) return Promise.resolve(false);
     const titleEl = document.getElementById('appConfirmModalTitleText');
     const iconEl = document.getElementById('appConfirmModalIcon');
     const bodyEl = document.getElementById('appConfirmModalBody');
@@ -3974,7 +3978,9 @@ function appConfirm(message, opts = {}) {
             if (!resolved) resolve(false);
         };
         // From this opening on: the same dialog may still be closing after its last question.
+        _confirmWaiting = true;
         modalEl.addEventListener('show.bs.modal', () => {
+            _confirmWaiting = false;
             okBtn.addEventListener('click', onOk);
             modalEl.addEventListener('hidden.bs.modal', onHidden);
         }, { once: true });

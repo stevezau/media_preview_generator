@@ -15,6 +15,7 @@ import base64
 import math
 import os
 import re
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
@@ -40,6 +41,18 @@ DEFAULT_PORT = 9494
 ROLE_WORKER = "worker"
 ROLE_PLEX_DB = "plex_db"
 ROLES = (ROLE_WORKER, ROLE_PLEX_DB)
+
+
+def split_http_address(url: str) -> urllib.parse.SplitResult | None:
+    """The parts of an http(s) address with a host and a usable port, or None when ``url`` isn't one."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port  # Raises ValueError when it isn't a number from 0 to 65535.
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname or port == 0:
+        return None
+    return parts if url.isprintable() and not any(ch.isspace() for ch in url) else None
 
 
 def node_version(info: dict) -> str:

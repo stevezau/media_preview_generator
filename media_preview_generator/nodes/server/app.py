@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import platform
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,8 +18,9 @@ from loguru import logger
 from werkzeug.exceptions import HTTPException
 
 from ... import __version__
-from ...utils import node_temp_root
+from ...utils import get_config_dir, node_temp_root
 from .. import protocol
+from ..link.wire import PLEX_DB_NODE, clean_app_url
 from ..protocol import OpFn
 from . import access, identity, nodelog, tasks
 
@@ -51,6 +52,7 @@ class NodeServerState:
     tasks: tasks.TaskTable
     worker_info: Any = None
     plex_db: Any = None  # plex_db.PlexDbRole, imported only when the role is on
+    link_status: Callable[[], dict] | None = None  # link.LinkRunner.status, on a node that calls the app
 
     def close(self, wait_s: float = 0.0) -> None:
         """Stop the background threads and cancel every task.
@@ -107,7 +109,7 @@ def env_from_files(environ: MutableMapping[str, str] | None = None) -> None:
 
 
 def _resolve_roles(roles: list[str] | None) -> list[str]:
-    raw = roles if roles is not None else (os.environ.get("NODE_ROLES", "").strip() or protocol.ROLE_WORKER).split(",")
+    raw = roles if roles is not None else identity.named_roles(os.environ)
     chosen: list[str] = []
     for role in (str(r).strip() for r in raw):
         if not role:
@@ -165,6 +167,19 @@ def _plex_config_dir() -> str:
     return folder
 
 
+def _check_link_settings(config_dir: str | None) -> None:
+    """What a node that calls the app needs before it starts.
+
+    Raises:
+        SystemExit: ``APP_URL`` isn't an address, or there is no code and the node hasn't paired yet.
+    """
+    url, problem = clean_app_url(os.environ["APP_URL"])
+    if url is None:
+        raise SystemExit(problem)
+    if not os.environ.get("NODE_CODE", "").strip() and identity.load_link(config_dir or get_config_dir()) is None:
+        raise SystemExit("APP_URL needs NODE_CODE the first time. Open Add node in the app and copy a new command.")
+
+
 def create_node_app(
     *,
     config_dir: str | None = None,
@@ -191,8 +206,8 @@ def create_node_app(
 
     Raises:
         SystemExit: A ``FILE__`` variable naming a file it can't read, an unknown role, a bad key, an unreadable
-            node.json, the worker role without a temp folder it can make, or the Plex database role without
-            ``PLEX_CONFIG_DIR``.
+            node.json, the worker role without a temp folder it can make, the Plex database role without
+            ``PLEX_CONFIG_DIR``, or an ``APP_URL`` that isn't an address or has never been given a code.
     """
     env_from_files()
     chosen_roles = _resolve_roles(roles)
@@ -203,7 +218,10 @@ def create_node_app(
     # Only the worker role runs tasks: a Plex database node needs no temp folder (it may run with --read-only; the
     # server keeps answers waiting for the app in memory, wsgi.OUTBUF_OVERFLOW_BYTES).
     temp_root = _worker_temp_root() if worker else None
-    me = identity.load_identity(config_dir, key=key)
+    linked = identity.links_to_app(os.environ, chosen_roles)
+    if linked:
+        _check_link_settings(config_dir)
+    me = identity.load_identity(config_dir, key=key, announce_key=not linked)
     node_block = {
         "id": me.id,
         "name": me.name,
@@ -219,6 +237,8 @@ def create_node_app(
     app.json.sort_keys = False  # type: ignore[attr-defined]  # DefaultJSONProvider has it; the base class does not
 
     log_buffer = nodelog.install()
+    if not linked and os.environ.get("APP_URL", "").strip():
+        logger.error("{} APP_URL is ignored.", PLEX_DB_NODE)
     if worker and ops is None:
         from .ops import OPS, load_op_code
 
@@ -321,6 +341,8 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
         body: dict[str, Any] = {"stopping": table.stopping}
         if state.plex_db is not None:
             body["agent"] = state.plex_db.agent_block()
+        if state.link_status is not None:
+            body["app"] = state.link_status()
         return answer(body)
 
     @bp.get(protocol.ROUTE_INFO)
