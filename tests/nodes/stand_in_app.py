@@ -63,9 +63,8 @@ class _Handler(BaseHTTPRequestHandler):
             if wire.clean_code(body.get("code")) != self.server.code:
                 self._refuse(wire.KIND_CODE, "This code no longer works.")
                 return
-            name = str(body.get("name") or "node")
-            print(f"paired {name}", flush=True)
-            self._send(200, {"node_id": NODE_ID, "key": self.server.key, "name": name})
+            print(f"paired {body.get('name')}", flush=True)
+            self._send(200, {"node_id": NODE_ID, "key": self.server.key})
             return
         sent = self.headers.get("Authorization", "")
         known = secrets.compare_digest(sent.encode(), f"Bearer {self.server.key}".encode())

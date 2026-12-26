@@ -75,7 +75,7 @@ class FakeApp:
         @app.post(wire.ROUTE_PAIR)
         def pair() -> Any:
             self._record(self.pairs, request.get_json())
-            usual = {"node_id": NODE_ID, "key": LINK_KEY, "name": "gaming-pc"}
+            usual = {"node_id": NODE_ID, "key": LINK_KEY}
             return scripted(self.pair_script, self.pair_always) or jsonify(usual)
 
         @app.post(wire.ROUTE_NEXT)

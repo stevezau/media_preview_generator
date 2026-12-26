@@ -20,8 +20,6 @@ from .link_app import CONNECT_TIMEOUT_S, AppConnection, AppProblem, Timing
 METHODS = ("GET", "POST", "DELETE")
 # The node's slowest route is a GPU re-check, which the app waits 120 s for (``client.GPU_RESCAN_TIMEOUT_S``).
 LOCAL_READ_TIMEOUT_S = 150.0
-# The app holds a piece for up to 20 s while its reader is behind.
-PIECE_READ_TIMEOUT_S = 30.0
 # Pieces on their way to the app at once, over all messages: the app's web server has few threads.
 PIECES_AT_ONCE = 2
 
@@ -132,7 +130,9 @@ class MessageRunner:
         while not self.abandon.is_set():
             try:
                 with self._slots:
-                    self._app.post(route, data=data, headers=headers, timeout=(CONNECT_TIMEOUT_S, PIECE_READ_TIMEOUT_S))
+                    self._app.post(
+                        route, data=data, headers=headers, timeout=(CONNECT_TIMEOUT_S, wire.PIECE_READ_TIMEOUT_S)
+                    )
                 return True
             except AppProblem as problem:
                 if problem.kind not in ("", wire.KIND_BUSY, wire.KIND_RATE_LIMITED):

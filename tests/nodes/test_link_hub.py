@@ -6,7 +6,7 @@ import itertools
 
 import pytest
 
-from media_preview_generator.nodes.link import hub, wire
+from media_preview_generator.nodes.link import wire
 from media_preview_generator.nodes.link.hub import Dropped, LinkRefused, NoAnswer, NodeLinks, NotCalling
 from tests.helpers.waiting import wait_for
 from tests.nodes.link_hub_fakes import APP_URL, NODE, PROCESS, Background, Waits, ask, fake_links, reply
@@ -257,7 +257,7 @@ class TestPieces:
 
         assert _refusal(lambda: reply(links, message["id"], wire.PIECES_AHEAD, b"y")) == wire.KIND_BUSY
 
-        assert clock.now - before == pytest.approx(hub.ROOM_WAIT_S)
+        assert clock.now - before == pytest.approx(wire.PIECE_HOLD_S)
         assert answer.read(10, 1) == b"x"
         reply(links, message["id"], wire.PIECES_AHEAD, b"y")
 

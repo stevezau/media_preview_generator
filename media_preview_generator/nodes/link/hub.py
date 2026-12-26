@@ -18,10 +18,6 @@ from loguru import logger
 
 from . import wire
 
-# How long a piece waits for the reader to make room before the node is told to send it again. Under the read timeout
-# the node gives its own request.
-ROOM_WAIT_S = 20.0
-
 
 class LinkRefused(Exception):
     """A request from a node that can't be taken.
@@ -195,7 +191,7 @@ class NodeLinks:
             def room() -> bool:
                 return message.gone or piece < message.next_piece or len(message.pieces) < wire.PIECES_AHEAD
 
-            if not self._wait_until(message.changed, room, ROOM_WAIT_S):
+            if not self._wait_until(message.changed, room, wire.PIECE_HOLD_S):
                 raise LinkRefused(wire.KIND_BUSY, "This app is still reading the earlier pieces. Send this one again")
             if message.gone:
                 raise _gone()

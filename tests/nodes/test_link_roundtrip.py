@@ -16,7 +16,7 @@ from media_preview_generator.nodes.link import pairing, wire
 from media_preview_generator.nodes.link.hub import get_links, set_links
 from media_preview_generator.nodes.registry import STATE_READY, client_for, get_registry, set_registry
 from media_preview_generator.nodes.server import app as node_app
-from media_preview_generator.nodes.server import link_messages, wsgi
+from media_preview_generator.nodes.server import wsgi
 from media_preview_generator.nodes.server.identity import load_link
 from media_preview_generator.nodes.server.link import LinkRunner
 from media_preview_generator.nodes.server.link_app import Timing
@@ -40,7 +40,7 @@ def short_waits(monkeypatch):
     monkeypatch.setattr(wire, "HOLD_S", 1.0)
     monkeypatch.setattr(wire, "NEXT_READ_TIMEOUT_S", 3.0)
     monkeypatch.setattr(wire, "GONE_S", 4.0)
-    monkeypatch.setattr(link_messages, "PIECE_READ_TIMEOUT_S", 3.0)
+    monkeypatch.setattr(wire, "PIECE_READ_TIMEOUT_S", 3.0)
 
 
 class Step:

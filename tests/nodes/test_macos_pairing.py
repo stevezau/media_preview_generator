@@ -8,15 +8,15 @@ import plistlib
 import subprocess
 import sys
 import threading
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 import pytest
 
-from media_preview_generator.nodes.link import wire
+from media_preview_generator.nodes.server import identity
+from media_preview_generator.nodes.server.link import LinkRunner
+from tests.helpers.waiting import wait_for
 from tests.nodes.macos_sh import BASH_TIMEOUT_S, MACOS, function_source, needs_bash, run_bash
-from tests.nodes.stand_in_app import NODE_ID, StandInApp
+from tests.nodes.stand_in_app import StandInApp
 
 INSTALLER = MACOS / "install-worker.sh"
 TEXT = INSTALLER.read_text(encoding="utf-8")
@@ -273,27 +273,19 @@ def stand_in():
     server = StandInApp(("127.0.0.1", 0), CODE, hold_s=0)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
-    yield server, f"http://127.0.0.1:{server.server_address[1]}"
+    yield f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
     server.server_close()
 
 
-def _post(url: str, body: dict, headers: dict[str, str] | None = None) -> tuple[int, dict]:
-    request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers or {})
-    try:
-        with urllib.request.urlopen(request, timeout=5) as answer:
-            return answer.status, json.load(answer)
-    except urllib.error.HTTPError as error:
-        return error.code, json.load(error)
+def test_a_real_node_pairs_with_the_stand_in_app(stand_in, tmp_path, capsys):
+    me = identity.load_identity(str(tmp_path), announce_key=False)
+    runner = LinkRunner(stand_in, CODE, str(tmp_path), me, "http://127.0.0.1:9", ["worker"])
 
+    runner.start()
+    wait_for(lambda: runner.status()["state"] == "connected")
+    runner.stop(1.0)
 
-def test_the_stand_in_app_speaks_the_contract(stand_in):
-    server, url = stand_in
-    assert _post(url + wire.ROUTE_PAIR, {"code": "AAAA-2222"})[0] == 403
-    status, paired = _post(url + wire.ROUTE_PAIR, {"code": "k7qf29xm", "name": "ci"})
-    assert (status, paired) == (200, {"node_id": NODE_ID, "key": server.key, "name": "ci"})
-    assert _post(url + wire.ROUTE_NEXT, {})[0] == 401
-    auth = {"Authorization": f"Bearer {paired['key']}", wire.NODE_HEADER: NODE_ID}
-    assert _post(url + wire.ROUTE_NEXT, {}, auth) == (200, {"messages": []})
-    assert _post(f"{url}{wire.ROUTE_ANSWER}/m1", {}, auth) == (200, {})
-    assert _post(url + wire.ROUTE_BYE, {}, auth) == (200, {})
+    said = capsys.readouterr().out.splitlines()
+    assert said[:2] == [f"paired {me.name}", "next"]
+    assert "bye" in said
