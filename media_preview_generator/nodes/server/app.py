@@ -56,6 +56,10 @@ class NodeServerState:
     link: Any = None  # link.LinkRunner, on a node that calls the app
     asked_at: float | None = None  # when the app last sent a request with the key (time.monotonic)
 
+    def note_asked(self) -> None:
+        """The app sent a request with the key."""
+        self.asked_at = time.monotonic()
+
     def close(self, wait_s: float = 0.0) -> None:
         """Stop the background threads and cancel every task.
 
@@ -271,7 +275,9 @@ def create_node_app(
     if plex_config_dir is not None:
         from . import plex_db
 
-        state.plex_db = plex_db.register_plex_db(app, plex_config_dir=plex_config_dir, key=me.key, node_uid=me.id)
+        state.plex_db = plex_db.register_plex_db(
+            app, plex_config_dir=plex_config_dir, key=me.key, node_uid=me.id, on_asked=state.note_asked
+        )
 
     logger.info(
         "Node {} ({}) ready: version {}, roles {}, key from {}",
@@ -318,7 +324,7 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
             if request.headers.get(protocol.LINK_HEADER):
                 return refuse(protocol.KIND_REQUEST, 403, "This node only answers that on its own machine")
         else:
-            state.asked_at = time.monotonic()
+            state.note_asked()
         asked = request.headers.get(protocol.PROTOCOL_HEADER, "").strip()
         if protocol.whole_number(asked) != protocol.NODE_PROTOCOL:
             return refuse(

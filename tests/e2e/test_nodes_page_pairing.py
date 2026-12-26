@@ -633,7 +633,9 @@ class TestLinkedNode:
         command = _command(panel)
         _syntax_ok(command)
         if choice == "Docker":
-            expect(panel).to_contain_text("Add these two lines to the node's settings and recreate its container")
+            expect(panel).to_contain_text(
+                "Add these two variables to the container's environment, then recreate the container"
+            )
             assert command == f"APP_URL={APP}\nNODE_CODE=K7QF-29XM"
         else:
             expect(panel).to_contain_text("Run this on the other machine")

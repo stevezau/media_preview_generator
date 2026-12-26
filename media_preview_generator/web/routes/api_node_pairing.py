@@ -10,11 +10,11 @@ import os
 from flask import jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge, TooManyRequests
 
+from ...app_release import is_release
 from ...nodes.link import pairing, wire
 from ...nodes.registry import app_version, get_registry
 from ...nodes.settings import find_node
 from ..auth import api_token_required
-from ..release_notes import is_release
 from ..settings_manager import get_settings_manager
 from ..sign_in_limits import check_credentials
 from . import api

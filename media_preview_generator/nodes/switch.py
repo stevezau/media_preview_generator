@@ -29,16 +29,16 @@ def after_change(before: dict, after: dict, where: str) -> None:
         forget_node_capability(after["id"])
 
 
-def set_enabled(node_id: str, enabled: bool, where: str) -> bool:
+def set_enabled(node: dict, enabled: bool, where: str) -> bool:
     """Turn a node's switch on or off. Files already running on it are left to finish.
 
     Args:
-        node_id: The node.
+        node: The node's record, as it was when the request's key was checked against it.
         enabled: False pauses it: it gets no more files.
         where: Where it was flipped, for the log.
 
     Returns:
-        False when there is no such node.
+        False when the node was removed, or given another key, since.
 
     Raises:
         ValueError: The stored node list can't be saved.
@@ -48,8 +48,8 @@ def set_enabled(node_id: str, enabled: bool, where: str) -> bool:
     sm = get_settings_manager()
     with sm.locked():
         nodes = sm.nodes
-        record = find_node(nodes, node_id)
-        if record is None:
+        record = find_node(nodes, node["id"])
+        if record is None or record.get("key") != node.get("key"):
             return False
         if record.get("enabled", True) == enabled:
             return True

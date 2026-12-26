@@ -45,7 +45,7 @@ import tempfile
 import threading
 import time
 import zlib
-from collections.abc import Generator, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -570,6 +570,7 @@ class PlexDbRole:
     database: LocalPlexDb
     chapters: LocalChapters
     wrong_keys: WrongKeyLimit
+    on_asked: Callable[[], None]
     slots: RequestSlots = field(default_factory=RequestSlots)
 
     def agent_block(self) -> dict:
@@ -609,6 +610,7 @@ def _add_guard(bp: Blueprint, role: PlexDbRole) -> None:
         if not key_accepted(request.headers.get("Authorization", ""), role.shared_key, role.wrong_keys, caller):
             # No detail: an unauthenticated caller learns nothing about this Plex.
             return jsonify({"ok": False, "agent": agent_block(), "error": {"kind": KIND_AUTH}}), 401
+        role.on_asked()
         # /v1/ping is exempt from the protocol check on purpose: when the two sides disagree about the protocol,
         # "which version are you?" is the question the operator needs answered.
         if request.path != "/v1/ping" and not speaks_our_protocol():
@@ -1025,6 +1027,7 @@ def register_plex_db(
     plex_config_dir: str,
     key: str,
     node_uid: str = "",
+    on_asked: Callable[[], None] = lambda: None,
     mountinfo_path: str = PROC_MOUNTINFO,
 ) -> PlexDbRole:
     """Add the Plex database role's routes to a node app.
@@ -1040,6 +1043,7 @@ def register_plex_db(
         key: The key both sides share.
         node_uid: This node's id (its node block's ``id``). A request naming another id is refused; with none, any
             request naming an id is.
+        on_asked: Called for each request that came with the key.
         mountinfo_path: For tests.
 
     Returns:
@@ -1060,6 +1064,7 @@ def register_plex_db(
         database=LocalPlexDb(lambda: plex_db_path(folder), label="agent", mountinfo_path=mountinfo_path),
         chapters=LocalChapters(folder, mountinfo_path=mountinfo_path, on_node=True),
         wrong_keys=wrong_key_limit(app),
+        on_asked=on_asked,
     )
     bp = Blueprint("plex_db", __name__)
     for add_routes in (

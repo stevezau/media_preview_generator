@@ -53,10 +53,10 @@ def _enabled() -> list[bool]:
 class TestSetEnabled:
     @pytest.mark.parametrize("enabled", [False, True], ids=["pause", "resume"])
     def test_it_saves_the_switch_and_acts_on_it(self, two_nodes, changed, enabled):
-        switch.set_enabled("n1", not enabled, "in a test")
+        switch.set_enabled(_record("n1", KEY), not enabled, "in a test")
         changed.clear()
 
-        assert switch.set_enabled("n1", enabled, "in a test") is True
+        assert switch.set_enabled(_record("n1", KEY), enabled, "in a test") is True
 
         assert _enabled() == [enabled, True]
         assert changed == [("registry", "n1"), ("markers", "n1")]
@@ -64,14 +64,25 @@ class TestSetEnabled:
     def test_the_value_it_has_is_not_written_again(self, two_nodes, changed):
         revision = get_settings_manager().nodes_revision
 
-        assert switch.set_enabled("n1", True, "in a test") is True
+        assert switch.set_enabled(_record("n1", KEY), True, "in a test") is True
 
         assert get_settings_manager().nodes_revision == revision
         assert changed == []
 
-    def test_a_node_that_is_gone(self, two_nodes, changed):
-        assert switch.set_enabled("nope", False, "in a test") is False
+    @pytest.mark.parametrize("node", [_record("nope", KEY), _record("n1", "an older key")], ids=["removed", "new-key"])
+    def test_a_node_removed_or_paired_again_meanwhile(self, two_nodes, changed, node):
+        assert switch.set_enabled(node, False, "in a test") is False
+        assert _enabled() == [True, True]
         assert changed == []
+
+    def test_pausing_leaves_the_backups_of_real_changes(self, two_nodes, changed):
+        folder = get_settings_manager().settings_file.parent
+        kept = sorted(p.name for p in folder.glob("settings.json.*"))
+
+        switch.set_enabled(_record("n1", KEY), False, "in a test")
+
+        assert _enabled() == [False, True]
+        assert sorted(p.name for p in folder.glob("settings.json.*")) == kept
 
 
 class TestAfterChange:
@@ -103,7 +114,7 @@ class TestTheRoute:
 
     @pytest.mark.parametrize(("enabled", "word"), [(False, "Paused"), (True, "Resumed")], ids=["pause", "resume"])
     def test_it_flips_its_own_node_and_logs_it(self, flask_app, two_nodes, changed, loguru_caplog, enabled, word):
-        switch.set_enabled("n1", not enabled, "in a test")
+        switch.set_enabled(_record("n1", KEY), not enabled, "in a test")
 
         response = self._post(flask_app, {"link": wire.LINK_VERSION, "enabled": enabled})
 
@@ -130,6 +141,20 @@ class TestTheRoute:
         assert response.status_code == 401
         assert _enabled() == [True, True]
 
+    def test_a_key_replaced_while_its_request_arrives_flips_nothing(self, flask_app, two_nodes, changed, monkeypatch):
+        flip = switch.set_enabled
+
+        def paired_again_first(node, enabled, where):
+            get_settings_manager().update_nodes([_record("n1", "the new key"), _record("n2", OTHER_KEY)])
+            return flip(node, enabled, where)
+
+        monkeypatch.setattr(switch, "set_enabled", paired_again_first)
+
+        response = self._post(flask_app, {"link": wire.LINK_VERSION, "enabled": False})
+
+        assert response.status_code == 401 and response.get_json()["error"]["kind"] == wire.KIND_AUTH
+        assert _enabled() == [True, True]
+
     @pytest.mark.parametrize("value", ["false", 0, None], ids=["text", "number", "missing"])
     def test_anything_but_a_bool_is_refused(self, flask_app, two_nodes, changed, value):
         body = {"link": wire.LINK_VERSION} if value is None else {"link": wire.LINK_VERSION, "enabled": value}
@@ -144,7 +169,7 @@ class TestTheRoute:
         def wait(node_id, process, got, app_url, *, generation):
             # Flipped while the request was held.
             if paused:
-                switch.set_enabled(node_id, False, "in a test")
+                switch.set_enabled(_record(node_id, KEY), False, "in a test")
             return []
 
         monkeypatch.setattr(links, "next", wait)

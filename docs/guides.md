@@ -437,7 +437,7 @@ quick setup.
 - If the app's `https` certificate is self-signed or from your own certificate authority, mount a file that has it into
   the node's container and set `REQUESTS_CA_BUNDLE` to the file's path there. On a Mac, use the app's `http` address.
 - For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml)
-  and set `APP_URL` and `NODE_CODE` to the values in the command.
+  and copy the app's address and the code from the command into it.
 - About 20 worker nodes can call one app at once. With more, its pages get slow.
 
 ### Media folders and node states
@@ -461,7 +461,8 @@ Click **Pause** on the node's card. It finishes the files it has, then takes no 
 The card lists the files the node is working on, with how far each one is.
 
 A paused Plex database node gets no work either: this app doesn't read or write Plex's database through it until you
-resume it.
+resume it. Loudness and voice activity jobs try their files again later. Markers found meanwhile are written by the next
+Intro & Credits job that covers the file.
 
 ### Moving a node to connect to the app
 

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from loguru import logger
 
+from ...app_release import is_release
 from .. import protocol
 from ..registry import app_version, get_registry
 from ..settings import find_node, is_linked, linked_record, node_record, server_agent
@@ -86,8 +87,6 @@ class _Code:
 
 def _check_node(hello: Hello) -> None:
     """Refuse a node this app can't work with, whichever code it shows."""
-    from ...web.release_notes import is_release
-
     version = app_version()
     same_version = hello.version == version
     same_link = hello.link == wire.LINK_VERSION

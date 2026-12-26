@@ -11,6 +11,7 @@ import threading
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -43,6 +44,10 @@ def _clear_config_cache() -> None:
 
 # Real notification ids number a handful (plus one per GPU); this only bounds growth.
 MAX_DISMISSED_NOTIFICATIONS = 200
+
+
+def _without_switch(nodes: list[dict]) -> list[dict]:
+    return [{key: value for key, value in node.items() if key != "enabled"} for node in nodes]
 
 
 class SettingsManager:
@@ -249,7 +254,7 @@ class SettingsManager:
         self._write_settings_file()
         _clear_config_cache()
 
-    def _write_settings_file(self) -> None:
+    def _write_settings_file(self, *, backup: bool = True) -> None:
         """Save settings to file atomically, unless the file couldn't be read (see ``load_failed``)."""
         if self._load_failed:
             # The memory copy is empty defaults: writing it would replace the owner's real file and open setup.
@@ -264,9 +269,10 @@ class SettingsManager:
         if self._file_already_holds_these_settings():
             return
         try:
-            from ..utils import atomic_json_save_with_backup
+            from ..utils import atomic_json_save, atomic_json_save_with_backup
 
-            atomic_json_save_with_backup(str(self.settings_file), self._settings, permissions=0o600)
+            save = atomic_json_save_with_backup if backup else atomic_json_save
+            save(str(self.settings_file), self._settings, permissions=0o600)
             logger.debug("Saved settings to {}", self.settings_file)
         except Exception:
             logger.exception(
@@ -359,13 +365,13 @@ class SettingsManager:
                 raise
 
     @contextmanager
-    def _changing_settings(self) -> Iterator[None]:
+    def _changing_settings(self, *, backup: bool = True) -> Iterator[None]:
         """``_undone_unless_saved`` for settings.json.
 
         The config cache is cleared after it: a failure there comes after the write, so memory must not be put back.
         """
         with self._lock:
-            with self._undone_unless_saved(self._write_settings_file):
+            with self._undone_unless_saved(partial(self._write_settings_file, backup=backup)):
                 yield
             _clear_config_cache()
 
@@ -400,6 +406,8 @@ class SettingsManager:
         self,
         updates: dict[str, Any] | None = None,
         deletes: list[str] | None = None,
+        *,
+        backup: bool = True,
     ) -> None:
         """Apply a batch of updates and deletions atomically.
 
@@ -409,9 +417,10 @@ class SettingsManager:
         Args:
             updates: Key/value pairs to set.
             deletes: Keys to remove.
+            backup: Keep the file as it was among the backups.
 
         """
-        with self._changing_settings():
+        with self._changing_settings(backup=backup):
             self._settings.update(updates or {})
             for key in deletes or []:
                 self._settings.pop(key, None)
@@ -495,7 +504,9 @@ class SettingsManager:
             updates = self._nodes_updates(nodes)
             if expected_revision is not None and expected_revision != self.nodes_revision:
                 raise NodesConflict("Nodes changed elsewhere. Reload them before applying your edits.")
-            self.apply_changes(updates=updates)
+            # Pausing a node is no change to restore, and a node may do it itself: a few would push out every real one.
+            only_paused = _without_switch(updates["nodes"]) == _without_switch(self.nodes)
+            self.apply_changes(updates=updates, backup=not only_paused)
             return updates["nodes_revision"]
 
     def _nodes_updates(self, nodes: list[dict]) -> dict[str, Any]:

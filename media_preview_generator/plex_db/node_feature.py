@@ -147,7 +147,8 @@ class RemoteNodeDb:
             if another:
                 report = CapabilityReport(Capability.MISCONFIGURED, another, report.details)
         except PublishError as exc:
-            refused = {"node_refused": True} if isinstance(exc, NodeRefusedError) else {}
+            sent_nothing = isinstance(exc, NodeRefusedError) or isinstance(exc.__cause__, NodeRefusedError)  # ``_send``
+            refused = {"node_refused": True} if sent_nothing else {}
             report = CapabilityReport(exc.state or Capability.AGENT_UNAVAILABLE, str(exc), refused)
         except ValueError as exc:
             logger.debug("Plex database node: unreadable {} report: {}", self.WHAT, exc)

@@ -147,7 +147,7 @@ Other machines that run work, added on the **Nodes** page and stored in `setting
 | `node_uid` | The id the machine reported last. Set by the app, not posted. A Plex database node with another id refuses requests and writes nothing. |
 | `name` | 1-80 characters, no line breaks, tabs or hidden characters. Unique: names that look the same (`Café`, `CAFÉ`) count as one. |
 | `url` | `http` or `https` address, for example `http://nuc.lan:9494`. A trailing `/` is dropped and the scheme and host are lower-cased. `400` for a query string, fragment, user name, password or an unusable host name. Empty for a node that calls the app. |
-| `connects` | `node` for a worker node that calls the app. Set by the app. Left out for a node added by address. |
+| `connects` | `node` for a worker node that calls the app. Set by the app, and only for such a node. A `NODE_ROW` says `address` for the others. |
 | `key` | The node's `NODE_KEY`, or the key it made on first start. The app makes it for a node that calls the app. Up to 200 printable ASCII characters, no spaces. Never returned or logged. Posting `****`, or leaving it out, keeps the stored key. |
 | `enabled` | Boolean. A node that is off is never checked and gets no work. |
 | `path_mappings` | Up to 50 rows of `{"app_prefix", "node_prefix"}`: a folder as this app sees it (starts with `/`) and the same folder as the node sees it. |
@@ -1126,8 +1126,8 @@ node. `running` lists the files its workers hold, each `{"title", "kind", "perce
 
 An unknown `id` is `404`.
 
-A worker node that calls the app uses these. `pair` takes the code from **Add node** and no sign-in. The others take the
-key `pair` returned, as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`. The access token doesn't open
+A worker node that calls the app uses these. `/api/node-link/pair` takes the code from **Add node** and no sign-in, and
+answers a key. The others take that key, as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`. The access token doesn't open
 them.
 
 | Method | Endpoint | What the node does |
