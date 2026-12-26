@@ -425,6 +425,22 @@ class TestSectionsDeadline:
         with pytest.raises(detector.frames.DecodeTimeoutError):
             run(monkeypatch, video, words, roll_s=760.0, decode={**decode_arguments(), "pause_check": clock})
 
+    def test_the_sections_proven_before_the_time_ran_out_are_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((500, 560, (2, 10.0)), (700, 760, (2, 10.0)), (860, 1000, (3, 10.0)))
+        words = spoken((500, 560, DARK_ROLE), (700, 760, DARK_ROLE), (860, 1000, ["Cast"]))
+
+        def read(path: str, *, at_s: float, **kwargs: Any) -> list[str]:
+            if 700 <= at_s < 760:
+                raise detector.frames.DecodeTimeoutError("out of time")
+            return words(at_s)
+
+        monkeypatch.setattr(Fake, "read_text_at", lambda self, path, **kwargs: read(path, **kwargs))
+
+        result, _ = run(monkeypatch, video, words, roll_s=860.0)
+
+        assert [round(s.start_s / 100) for s in result.sections] == [5, 9]
+        assert (result.start_s, result.end_s) == (860.0, None)
+
 
 class TestWhatProvesASection:
     """A stretch that doesn't hold the roll needs more than a role word or two names (lower thirds hold both)."""
@@ -524,19 +540,20 @@ class TestSections:
         assert 858.0 <= result.sections[1].start_s <= 860.0
         assert (result.start_s, result.end_s) == (700.0, 760.0)
 
-    @pytest.mark.parametrize("short", [True, False])
-    def test_split_with_every_section_dropped_returns_no_credits(
-        self, monkeypatch: pytest.MonkeyPatch, short: bool
+    def test_a_dark_card_before_credits_over_the_picture_keeps_the_section(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        video = video_of((760, 1000, (3, 10.0)))
-        words = spoken((760, 1000, ["Cast"]))
-        monkeypatch.setattr(detector.rule_j, "short_end_run_only", lambda rows: short)
-        monkeypatch.setattr(detector, "_kept", lambda sections: [])
+        # The stretch opens on a dark card and goes on as one-line credits over the picture: only the dark card counts
+        # as a credit frame, so the refined end lands before the section's own start.
+        video = video_of((600, 602, (1, 10.0)), (602, 660, (1, 120.0)), (760, 1000, (3, 10.0)))
+        words = spoken((602, 660, DARK_ROLE), (760, 1000, ["Cast"]))
 
         result, _ = run(monkeypatch, video, words, roll_s=760.0)
 
-        assert result.start_s is None and result.end_s is None
-        assert result.sections == ()
+        first, second = result.sections
+        assert 601.0 <= first.start_s <= 650.0
+        assert first.end_s is not None and first.end_s >= 650.0
+        assert second.start_s == 760.0
 
     def test_story_stretch_without_credit_words_is_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         video = video_of((500, 530, (1, 120.0)), (760, 1000, (3, 10.0)))
@@ -738,6 +755,14 @@ def test_automatic_tail_is_at_least_a_tenth_of_the_file(is_episode: bool, durati
 
 def test_a_chosen_window_ignores_the_files_length() -> None:
     assert detector.frames.tail_length_s(is_episode=False, duration_ms=180 * 60_000, movie_s=600) == 600.0
+
+
+def test_a_server_part_joined_before_the_roll_moves_start_s_with_the_section() -> None:
+    result = CreditsTextResult(760.0, None, (), (), (), sections=(Section(600.0, None, ("cast",)),))
+
+    found = detector._section_candidates(result, "the frames keep the credits chapter at 600000 ms")
+
+    assert [(c.credit_roll, c.origin) for c in found] == [(True, "the frames keep the credits chapter at 600000 ms")]
 
 
 class TestServerSections:
@@ -1039,7 +1064,7 @@ class TestServerSections:
 
         assert all(700.0 <= at_s < 760.0 for at_s in fake.reads)
         assert len(result.sections) == 1 and 700.0 <= result.sections[0].start_s <= 702.0
-        assert result.sections[0].end_s is None and result.start_s == 760.0
+        assert result.sections[0].end_s is None and result.start_s == result.sections[0].start_s
 
     def test_a_part_of_story_text_before_the_answers_section_is_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         epilogue = ["He served eight years.", "He was released in 2019 and lives in Ohio."]
@@ -1101,6 +1126,15 @@ class TestServerSections:
 
         assert 629.0 <= result.sections[0].start_s <= 632.0
 
+    def test_a_proven_part_joined_before_the_roll_moves_the_start_with_the_section(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        result, _ = self._check(monkeypatch, spoken((600, 700, DARK_ROLE)), [(600.0, 760.0)])
+
+        [section] = result.sections
+        assert (result.start_s, result.end_s) == (section.start_s, section.end_s)
+        assert [c.credit_roll for c in detector._section_candidates(result, "label")] == [True]
+
     def test_a_scene_between_the_answers_section_and_a_proven_part_keeps_them_apart(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1124,6 +1158,11 @@ ROLL_OF_NAMES = ["Eduardo Strauch RAFAEL FEDERMAN", "VALENTINO ALONSO", "TOMÁS 
 def test_a_roll_of_names_can_start_a_servers_section(lines: list[str], starts: bool) -> None:
     assert detector.cards.is_roll(ROLL_OF_NAMES)
     assert detector._starts_section(lines) is starts
+    assert detector._opens_credits(lines) is starts
+
+
+def test_a_roll_with_a_name_ending_in_a_full_stop_opens_the_credits() -> None:
+    assert detector._opens_credits([*ROLL_OF_NAMES, "Harry J. Smith Esq."])
 
 
 class TestReadOn:
@@ -1229,6 +1268,26 @@ class TestReadOn:
 
         assert self._call(found) == found
         read_text_at.assert_not_called()
+
+    def test_running_out_of_time_keeps_what_was_read(
+        self, monkeypatch: pytest.MonkeyPatch, loguru_caplog: pytest.LogCaptureFixture
+    ) -> None:
+        clock = TestSectionsDeadline._Clock(step_s=60.0)
+        fake = Fake(video_of(), spoken((600, 700, DARK_ROLE), (495, 500, DARK_ROLE)))
+        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
+        found = CreditsTextResult(500.0, 600.0, (), (), (), sections=(Section(500.0, 600.0, ("cast",)),))
+
+        result = detector._read_on(
+            "/media/Movie.mkv", found, decode={**decode_arguments(), "pause_check": clock},
+            read_text=lambda planes: [], show=lambda text: None, picture_end=DURATION_S,
+        )  # fmt: skip
+
+        # Some extending reads happened, then the limit: the end they reached stays and no opening card is read.
+        assert result.sections[0].end_s is not None and result.sections[0].end_s > 600.0
+        assert result.end_s == result.sections[0].end_s
+        assert result.start_s == 500.0
+        assert not [at for at in fake.reads if at < 500.0]
+        assert loguru_caplog.text.count("ran past") == 1
 
 
 class TestEpisodeEdges:
@@ -1476,6 +1535,16 @@ class TestFromCardsBefore:
 
         sections = [detector.Section(100.0, None)]
         assert detector._from_cards_before(sections, read, frozenset()) == sections
+
+    def test_running_out_of_time_keeps_the_sections_already_moved(self) -> None:
+        def read(at_s: float) -> list[str]:
+            if at_s > 150.0:
+                return ["WRITTEN BY", "JANE DOE"]
+            raise detector.frames.DecodeTimeoutError("out of time")
+
+        sections = [detector.Section(200.0, 250.0), detector.Section(100.0, 140.0)]
+        out = detector._from_cards_before(sections, read, frozenset())
+        assert [s.start_s for s in out] == [188.0, 100.0]
 
     def test_a_section_after_another_walks_back_no_further_than_its_end(self) -> None:
         def read(at_s: float) -> list[str]:

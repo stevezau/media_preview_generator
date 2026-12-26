@@ -53,7 +53,7 @@ EXACT_ROLE_WORDS: tuple[str, ...] = (
     "rezija", "scenarij", "glazba", "montaza", "uloge", "prijevod",
     # Swedish, Danish, Norwegian, Finnish, Dutch
     "regi", "manus", "klippning", "i rollerna", "scenografi", "oversattning", "regissor",
-    "instruktor", "instruktør", "manuskript", "medvirkende", "klipper",
+    "instruktor", "manuskript", "medvirkende", "klipper",
     "ohjaus", "kasikirjoitus", "kuvaus", "leikkaus", "musiikki", "tuottaja", "rooleissa", "lavastus", "suomennos",
     "muziek", "vertaling", "ondertiteling",
     # Turkish, Hungarian, Romanian, Indonesian
@@ -116,10 +116,19 @@ SENTENCE_LINE_WORDS: frozenset[str] = frozenset({
 })  # fmt: skip
 
 
+# Latin letters NFKD leaves whole, to the plain letters they are written as without accents.
+_UNDECOMPOSED = str.maketrans({"ı": "i", "ø": "o", "ł": "l", "đ": "d", "æ": "ae", "œ": "oe"})
+
+
 def _plain(text: str) -> str:
     """Lower case without accents."""
     decomposed = unicodedata.normalize("NFKD", text.lower())
-    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).translate(_UNDECOMPOSED)
+
+
+def _plain_words(line: str) -> list[str]:
+    """A line's words, folded (:func:`_plain`) and without the punctuation at their edges ("MEMORIAM.")."""
+    return [_plain(word).strip("'.-") for word in _WORD.findall(line)]
 
 
 def _same_word(read: str, role: str, *, fuzzy: bool = True) -> bool:
@@ -155,7 +164,7 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
         if _CJK.search(line):
             full = line.translate(_FULL_KANA)
             found.extend(role for role in CJK_ROLE_WORDS if role.translate(_FULL_KANA) in full and role not in found)
-        words = [_plain(word).strip("'.-") for word in _WORD.findall(line)]
+        words = _plain_words(line)
         if SENTENCE_LINE_WORDS.intersection(word for word in _WORD.findall(line) if word.islower()):
             continue
         fuzzy = len(words) <= FUZZY_LINE_MAX_WORDS
@@ -396,16 +405,14 @@ PRESENTER_WORDS: frozenset[str] = frozenset({
 
 def is_presenter_line(line: str) -> bool:
     """Whether a line is only a studio's presenting words ("PRESENTS", "IN ASSOCIATION WITH")."""
-    words = [_plain(word).strip("'.-") for word in _WORD.findall(line)]
+    words = _plain_words(line)
     return bool(words) and all(word in PRESENTER_WORDS for word in words)
 
 
 def billed_words(lines: Sequence[str]) -> frozenset[str]:
     """The uncommon words of a card's billed names, lower case: what tells one billing card from another ("AND PEELE"
     and "KEYAND PEELE" are one title read twice, sharing "peele")."""
-    return frozenset(
-        _plain(word) for line in billed_names(lines) for word in _WORD.findall(line) if not is_everyday(word)
-    )
+    return frozenset(word for line in billed_names(lines) for word in _plain_words(line) if not is_everyday(word))
 
 
 def billed_names(lines: Sequence[str]) -> list[str]:
@@ -430,7 +437,7 @@ DEDICATION_WORDS: frozenset[str] = frozenset({
 
 def is_dedication(lines: Sequence[str]) -> bool:
     """Whether a card holds a dedication's words (``DEDICATION_WORDS``)."""
-    return any(_plain(word).lower() in DEDICATION_WORDS for line in lines for word in _WORD.findall(line))
+    return any(word in DEDICATION_WORDS for line in lines for word in _plain_words(line))
 
 
 def sign_lines(lines: Sequence[str]) -> int:
@@ -443,7 +450,7 @@ def sign_lines(lines: Sequence[str]) -> int:
 
 
 def name_lines(lines: Sequence[str]) -> int:
-    """How many of a card's lines read like a person's name."""
+    """How many names a card's lines hold, one line that lists several counting each (:func:`names_in`)."""
     return len(names_in(lines))
 
 

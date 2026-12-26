@@ -578,8 +578,7 @@ class TestFindCredits:
             "sections": (detector.Section(**section),),
             "server_sections_unread": True,
             "scene_start_s": 2180.0,
-            "story_start_s": 2050.0,
-            "story_end_s": 2080.0,
+            "story_spans": ((2050.0, 2080.0), (2085.0, 2090.0)),
         }
         # A new field must be given a value here: one credits_result doesn't read comes back as its default.
         for cls, values in ((detector.CreditsTextResult, sent), (detector.Section, section)):
