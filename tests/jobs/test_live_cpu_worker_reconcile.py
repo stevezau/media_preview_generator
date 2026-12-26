@@ -913,8 +913,8 @@ class TestGpuListSurvivesARescan:
         cache.clear_gpu_cache()
 
     @staticmethod
-    def _rescan_lands_after_the_warm_up(route_module: str):
-        """Clear the GPU cache as soon as the route's warm-up returns, as a re-scan landing then would."""
+    def _rescan_lands_after_the_warm_up(module: str):
+        """Clear the GPU cache as soon as the module's warm-up returns, as a re-scan landing then would."""
         from media_preview_generator.gpu import cache
 
         def warm_up_then_rescan_clears() -> list[dict]:
@@ -922,17 +922,17 @@ class TestGpuListSurvivesARescan:
             cache.clear_gpu_cache()
             return gpus
 
-        return patch(f"media_preview_generator.web.routes.{route_module}.ensure_gpu_cache", warm_up_then_rescan_clears)
+        return patch(f"media_preview_generator.{module}.ensure_gpu_cache", warm_up_then_rescan_clears)
 
     def test_rescan_response_lists_the_gpus_it_detected(self, app):
-        with self._rescan_lands_after_the_warm_up("api_system"):
+        with self._rescan_lands_after_the_warm_up("web.routes.api_system"):
             resp = app.test_client().post("/api/system/rescan-gpus", headers={"X-Auth-Token": TOKEN})
 
         assert resp.status_code == 200
         assert resp.get_json()["gpus"] == [{**self.DETECTED, "vulkan": None}]
 
     def test_system_status_lists_the_detected_gpus(self, app):
-        with self._rescan_lands_after_the_warm_up("api_system"):
+        with self._rescan_lands_after_the_warm_up("web.routes.api_system"):
             resp = app.test_client().get("/api/system/status", headers={"X-Auth-Token": TOKEN})
 
         assert resp.status_code == 200
@@ -943,7 +943,7 @@ class TestGpuListSurvivesARescan:
         with app.app_context():
             get_settings_manager().update({"worker_groups": _groups(1, 2), "gpu_config": _gpu_config(2)})
 
-        with self._rescan_lands_after_the_warm_up("api_workers"):
+        with self._rescan_lands_after_the_warm_up("jobs.idle_workers"):
             resp = app.test_client().get("/api/jobs/workers", headers={"X-Auth-Token": TOKEN})
 
         assert resp.status_code == 200
@@ -981,14 +981,14 @@ class TestGpuListSurvivesARescan:
         _reset_vulkan_device_cache()
 
     def test_vulkan_warning_names_the_detected_gpu(self, app, software_vulkan):
-        with self._rescan_lands_after_the_warm_up("api_vulkan"):
+        with self._rescan_lands_after_the_warm_up("web.routes.api_vulkan"):
             resp = app.test_client().get("/api/system/vulkan")
 
         assert resp.status_code == 200
         assert "Your GPU: Fake GPU" in resp.get_json()["warning"]
 
     def test_vulkan_debug_bundle_lists_the_detected_gpu(self, app, software_vulkan):
-        with self._rescan_lands_after_the_warm_up("api_vulkan"):
+        with self._rescan_lands_after_the_warm_up("web.routes.api_vulkan"):
             resp = app.test_client().get("/api/system/vulkan/debug")
 
         assert resp.status_code == 200

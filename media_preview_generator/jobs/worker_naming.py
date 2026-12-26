@@ -1,7 +1,7 @@
 """Worker row labels for the Workers panel.
 
-``JobDispatcher.build_worker_statuses`` builds the live rows and ``web.routes.api_workers`` the idle ones. Both name a
-row with these functions, so it keeps its name when a job starts.
+``JobDispatcher.build_worker_statuses`` builds the live rows and ``idle_workers`` the idle ones. Both name a row with
+these functions, so it keeps its name when a job starts.
 """
 
 from __future__ import annotations

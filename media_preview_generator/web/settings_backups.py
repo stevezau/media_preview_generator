@@ -365,6 +365,14 @@ class FullRestore:
     error: str = ""
 
 
+def pending_markers_restore(config_dir: str) -> str:
+    """Where a restored markers database waits for the next start, which puts it in place (``store_schema``)."""
+    from ..markers.store import markers_db_file
+    from ..markers.store_schema import RESTORE_PENDING_SUFFIX
+
+    return markers_db_file(config_dir) + RESTORE_PENDING_SUFFIX
+
+
 def restore_staged(staged: dict[str, str], config_dir: str, settings: Any) -> FullRestore:
     """Put the checked files of a full backup in place, stopping at the first that fails.
 
@@ -373,9 +381,6 @@ def restore_staged(staged: dict[str, str], config_dir: str, settings: Any) -> Fu
         config_dir: The config folder.
         settings: The settings manager.
     """
-    from ..markers.store import markers_db_file
-    from ..markers.store_schema import RESTORE_PENDING_SUFFIX
-
     outcome = FullRestore()
     # In list order, which config_backup chooses. A file added to the list also needs its reload in put_back.
     for name in FULL_BACKUP_JSON_FILES:
@@ -393,7 +398,7 @@ def restore_staged(staged: dict[str, str], config_dir: str, settings: Any) -> Fu
 
     if MARKERS_DB in staged:
         try:
-            os.replace(staged[MARKERS_DB], markers_db_file(config_dir) + RESTORE_PENDING_SUFFIX)
+            os.replace(staged[MARKERS_DB], pending_markers_restore(config_dir))
         except OSError as exc:
             outcome.error = _partial_failure(MARKERS_DB, str(exc), outcome.restored)
             return outcome

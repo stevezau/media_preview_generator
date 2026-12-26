@@ -21,7 +21,7 @@ registry = shapes.registry
 @pytest.fixture
 def client(two_cpu_worker_app, monkeypatch):
     monkeypatch.setattr("media_preview_generator.gpu.cache.ensure_gpu_cache", lambda: [LOCAL_GPU])
-    monkeypatch.setattr("media_preview_generator.web.routes.api_workers.ensure_gpu_cache", lambda: [LOCAL_GPU])
+    monkeypatch.setattr("media_preview_generator.jobs.idle_workers.ensure_gpu_cache", lambda: [LOCAL_GPU])
     with two_cpu_worker_app.app_context():
         get_settings_manager().set("nodes", [{"id": "tower", "name": "tower"}])
     client = two_cpu_worker_app.test_client()
@@ -179,10 +179,10 @@ class TestIdleWorkers:
     def test_idle_list_names_node_workers_after_their_node(self, client, registry, two_cpu_worker_app):
         registry.put("tower", name="Tower box")
         assert put(client, [mixed_group()]).status_code == 200
-        from media_preview_generator.web.routes.api_workers import _build_idle_workers_from_config
+        from media_preview_generator.jobs.idle_workers import idle_worker_statuses
 
         with two_cpu_worker_app.app_context():
-            rows = _build_idle_workers_from_config()
+            rows = idle_worker_statuses()
         names = [(row["member_id"], row["worker_name"], row["node"], row["node_state"]) for row in rows]
         assert names == [
             ("ngpu", "Tower box · GPU Worker 1 (Quadro P5000)", {"id": "tower", "name": "Tower box"}, "ready"),
@@ -198,8 +198,8 @@ class TestIdleWorkers:
         registry.put("tower")
         assert put(client, [mixed_group()]).status_code == 200
         registry.put("tower", state=STATE_OFFLINE, reason="node offline")
-        from media_preview_generator.web.routes.api_workers import _build_idle_workers_from_config
+        from media_preview_generator.jobs.idle_workers import idle_worker_statuses
 
         with two_cpu_worker_app.app_context():
-            rows = _build_idle_workers_from_config()
+            rows = idle_worker_statuses()
         assert [row["member_id"] for row in rows] == ["lgpu"]

@@ -258,7 +258,7 @@ class ProgressMixin(DispatcherState):
                 node_id = worker_node_id(worker)
 
             idx = worker_type_index[worker.worker_id]
-            # Shared label helpers, as the idle rows of /api/jobs/workers use.
+            # Shared label helpers, as ``idle_workers`` uses.
             if worker.worker_type == "GPU":
                 device_label = friendly_device_label(
                     {"name": worker.gpu_name or ""},

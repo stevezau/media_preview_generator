@@ -16,6 +16,7 @@ from ..settings_backups import (
     BACKUP_FILES,
     backup_inventory,
     list_backups_for,
+    pending_markers_restore,
     put_back,
     read_backup,
     restore_refusal,
@@ -31,11 +32,9 @@ from ._request import json_str
 @setup_or_auth_required
 def list_backups():
     """List per-file backup status for the Settings > Backups panel."""
-    from ...markers.store import markers_db_file
-    from ...markers.store_schema import RESTORE_PENDING_SUFFIX
     from ..settings_manager import get_settings_manager
 
-    pending = markers_db_file(str(get_settings_manager().config_dir)) + RESTORE_PENDING_SUFFIX
+    pending = pending_markers_restore(str(get_settings_manager().config_dir))
     return jsonify({"files": backup_inventory(), "markers_restore_pending": os.path.exists(pending)})
 
 

@@ -3,8 +3,8 @@
 from flask import jsonify
 from loguru import logger
 
-from ...gpu.cache import ensure_gpu_cache
 from ...jobs import group_settings, shared_pool
+from ...jobs.idle_workers import idle_worker_statuses
 from ..auth import api_token_required
 from ..job_models import JobStatus
 from ..jobs import get_job_manager
@@ -153,7 +153,7 @@ def get_worker_statuses():
        scheme the dispatcher will use. When the real force-emit
        lands, same keys are updated in place; no DOM swap.
     3. No job running — ask the dispatcher's pool (which itself falls
-       through to ``_build_idle_workers_from_config`` when no pool
+       through to ``idle_worker_statuses`` when no pool
        exists).
     """
     try:
@@ -162,7 +162,7 @@ def get_worker_statuses():
 
         if not workers:
             if job_manager.get_running_jobs():
-                workers = _build_idle_workers_from_config()
+                workers = idle_worker_statuses()
             else:
                 workers = _get_dispatcher_worker_statuses()
 
@@ -199,103 +199,4 @@ def _get_dispatcher_worker_statuses():
         logger.opt(exception=True).debug("Could not get dispatcher worker statuses")
         return []
 
-    return _build_idle_workers_from_config()
-
-
-def _build_idle_workers_from_config():
-    """Build idle worker status dicts from the saved worker groups.
-
-    Used before any job has been submitted (no WorkerPool exists yet)
-    so the UI still shows the configured workers as idle.
-
-    Returns:
-        List of worker status dicts.
-
-    """
-    try:
-        from ..settings_manager import get_settings_manager
-
-        groups = get_settings_manager().worker_groups
-    except Exception:
-        logger.opt(exception=True).debug("Could not read worker counts from settings")
-        return []
-
-    gpus = {info.get("device"): info for info in ensure_gpu_cache() if info.get("status") != "failed"}
-
-    # Mirror the dispatcher's build_worker_statuses() idle-branch contract
-    # so the synthesised idle list (used before any pool exists) has the
-    # SAME key set as live dispatcher rows. Without this, a regression that
-    # drops a field from one path but not the other would silently flip
-    # the UI between rendering modes when the dispatcher takes over.
-    idle_entry = {
-        "status": "idle",
-        "job_id": None,
-        "current_file": "",
-        "current_title": "",
-        "progress_percent": 0,
-        "speed": "0.0x",
-        "remaining_time": 0.0,
-        "fallback_active": False,
-        "fallback_reason": None,
-        "fallback_title": "",
-        "fallback_until": None,
-        "ffmpeg_started": False,
-        "current_phase": "",
-        "chapter_progress": None,
-        "node": None,
-        "node_state": None,
-        "node_cause": None,
-    }
-
-    # The dispatcher's own naming helpers and numbering (per device type, this app's workers and each node's
-    # apart), so a row keeps its name when the live pool takes over.
-    from ...jobs.node_members import read_node_hardware
-    from ...jobs.worker_naming import (
-        cpu_worker_label,
-        friendly_device_label,
-        gpu_worker_label,
-        node_worker_label,
-    )
-    from ...worker_groups import group_is_available, group_resource_key, member_policies
-
-    statuses: list[dict] = []
-    policies = member_policies(groups)
-    nodes = read_node_hardware(policies)
-    type_seq: dict[tuple[str | None, str], int] = {}
-    for policy in policies:
-        if not policy["enabled"] or not group_is_available(policy):
-            continue
-        node = policy.get("node")
-        hardware = nodes.member(policy) if node else None
-        if hardware is not None and not hardware.available:
-            continue
-        if not node and policy["resource"] == "gpu" and policy["device"] not in gpus:
-            continue
-        for index in range(policy["count"]):
-            seq_key = (node, policy["resource"])
-            seq = type_seq[seq_key] = type_seq.get(seq_key, 0) + 1
-            if policy["resource"] == "gpu":
-                gpu = (hardware.gpu if hardware is not None else gpus.get(policy["device"])) or {}
-                label = gpu_worker_label(seq, friendly_device_label(gpu, policy["device"], gpu.get("type")))
-            else:
-                label = cpu_worker_label(seq)
-            entry = {
-                **idle_entry,
-                "worker_id": len(statuses) + 1,
-                "slot_number": index + 1,
-                "worker_type": policy["resource"].upper(),
-                "worker_name": label,
-                "group_id": policy["group_id"],
-                "member_id": policy["member_id"],
-                "group_name": policy["name"],
-                "group_resource": policy["resource"],
-                "retiring": False,
-            }
-            if hardware is not None:
-                entry["worker_name"] = node_worker_label(hardware.node_name, label)
-                entry["group_resource"] = group_resource_key(policy)
-                entry["node"] = nodes.node_ref(node)
-                entry["node_state"] = nodes.node_state(node)
-                entry["node_cause"] = nodes.node_cause(node)
-            statuses.append(entry)
-    return statuses
+    return idle_worker_statuses()

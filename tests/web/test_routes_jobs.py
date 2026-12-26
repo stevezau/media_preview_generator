@@ -604,7 +604,7 @@ class TestJobsAPI:
         assert all(w["status"] == "idle" for w in workers), workers
 
     def test_synth_idle_workers_match_dispatcher_idle_shape(self, client):
-        """Parity guard: ``_build_idle_workers_from_config`` (used before
+        """Parity guard: ``idle_worker_statuses`` (used before
         any pool exists) and ``JobDispatcher.build_worker_statuses``
         (used once the pool is created) MUST produce the same key set
         for an idle worker. Otherwise the row's key set silently changes
@@ -612,11 +612,11 @@ class TestJobsAPI:
         present in only one path flickers on/off across that boundary.
         """
         from media_preview_generator.jobs.dispatcher import JobDispatcher, reset_dispatcher
-        from media_preview_generator.web.routes.api_workers import _build_idle_workers_from_config
+        from media_preview_generator.jobs.idle_workers import idle_worker_statuses
 
         _save_test_worker_group()
 
-        synth = _build_idle_workers_from_config()
+        synth = idle_worker_statuses()
         assert synth, "Need at least one synthesised idle worker for parity check"
         synth_keys = set(synth[0].keys())
 

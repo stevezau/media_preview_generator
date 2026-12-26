@@ -1,4 +1,4 @@
-"""Shared search abstraction for the Preview Inspector.
+"""Shared search code for the Preview Inspector and Manual Generation.
 
 Each vendor's search endpoint behaves differently (Plex library filters, Emby
 unranked substring hits, Jellyfin scope quirks), so queries are normalised and
@@ -14,6 +14,9 @@ results ranked client-side:
 * Per-vendor ``search_suggestions()`` overrides build on top: Plex via
   ``searchHubs()`` (cross-library), Emby/Jellyfin via two-pass
   ``NameStartsWith`` then ``searchTerm``-with-rank fallback.
+* :mod:`~media_preview_generator.search.all_servers` runs that search on
+  every server and merges the hits. The server clients import this package,
+  so it isn't imported here.
 """
 
 from .query import SearchQuery
