@@ -9,8 +9,9 @@ harmful instruction, link or request.
 Labels:
     needs reply       someone other than the owner is waiting on the owner. The owner's reply, or closing the
                       issue, clears it.
-    waiting response  the bot asked the issue's author for details. The author's next comment or edit swaps it for
-                      needs reply; `.github/workflows/stale.yml` closes the issue if they never answer.
+    waiting response  the owner replied, or the bot asked for details, and the issue's author hasn't answered since.
+                      Their next comment or edit swaps it for needs reply. `.github/workflows/stale.yml` closes the
+                      issue if they never answer, except a feature request.
 
 The comment job recomputes both from the issue's comments and label history every time it runs, not from the
 event that started it, so a run that GitHub cancelled cannot leave a label behind.
@@ -274,7 +275,13 @@ def plan_new_issue(
 
 
 def plan_reconcile(
-    *, labels: set[str], comments: list[Comment], author: str, waiting_since: str | None, author_edited: bool
+    *,
+    labels: set[str],
+    comments: list[Comment],
+    author: str,
+    waiting_since: str | None,
+    author_edited: bool,
+    is_open: bool,
 ) -> Actions:
     """Set `needs reply` and `waiting response` from the issue's current state.
 
@@ -284,6 +291,7 @@ def plan_reconcile(
         author: The login of the person who opened the issue.
         waiting_since: When `waiting response` was last added, or None if unknown.
         author_edited: This run was started by the author editing the issue body, which leaves no later trace.
+        is_open: The issue is open now. Closing with a comment starts this run too, and a closed issue waits on nobody.
 
     Returns:
         The changes to make. Never a comment.
@@ -304,18 +312,21 @@ def plan_reconcile(
     if wants_reply is False and NEEDS_REPLY in labels:
         actions.remove_labels.append(NEEDS_REPLY)
 
-    if WAITING in labels and author_active:
+    owner_replied = wants_reply is False and is_open and humans[-1].login != author
+    if owner_replied and WAITING not in labels:
+        actions.add_labels.append(WAITING)
+    if WAITING in labels and author_active and not owner_replied:
         actions.remove_labels.append(WAITING)
-    if STALE in labels and (author_active or WAITING not in labels):
+    if STALE in labels and (owner_replied or author_active or WAITING not in labels):
         actions.remove_labels.append(STALE)
     return actions
 
 
 def plan_closed(*, labels: set[str]) -> Actions:
-    """Clear the alert when an issue closes, so `needs reply` lists only open work.
+    """Take the reply labels off when an issue closes, so they list only open work.
 
-    The comment job skips closed issues (except stale ones), so closing with a comment would otherwise leave the
-    label behind.
+    The comment job skips closed issues (except stale ones), so closing with a comment would otherwise leave them
+    behind.
 
     Args:
         labels: The issue's current label names.
@@ -323,7 +334,7 @@ def plan_closed(*, labels: set[str]) -> Actions:
     Returns:
         The changes to make. Never a comment.
     """
-    return Actions(remove_labels=[NEEDS_REPLY] if NEEDS_REPLY in labels else [])
+    return Actions(remove_labels=[label for label in (NEEDS_REPLY, WAITING) if label in labels])
 
 
 def gh_commands(actions: Actions, *, repo: str, number: int) -> list[tuple[list[str], str | None]]:
@@ -384,11 +395,15 @@ def _comments(repo: str, number: int) -> list[Comment]:
         f"repos/{repo}/issues/{number}/comments",
         "--paginate",
         "--jq",
-        r".[] | [.user.login, .user.type, .author_association, .created_at] | @tsv",
+        r".[] | [.user.login, .user.type, .author_association, .created_at, "
+        r'((.body // "") | ascii_downcase | contains("@claude"))] | @tsv',
     )
     comments = []
     for line in out.splitlines():
-        login, kind, association, at = line.split("\t")
+        login, kind, association, at, for_the_agent = line.split("\t")
+        # "@claude go" is the owner's request to the agent, not an answer to the author.
+        if association == "OWNER" and for_the_agent == "true":
+            continue
         comments.append(Comment(login=login, is_bot=kind == "Bot", is_owner=association == "OWNER", at=at))
     return sorted(comments, key=lambda c: c.at)
 
@@ -409,6 +424,11 @@ def _author_commented(repo: str, number: int) -> bool:
     # Read now: the `comment` job may have run while the model did.
     author = _gh("api", f"repos/{repo}/issues/{number}", "--jq", ".user.login").strip()
     return any(c.login == author and not c.is_bot for c in _comments(repo, number))
+
+
+def _is_open(repo: str, number: int) -> bool:
+    # Read now: an issue closed with a comment is still open in that comment's event.
+    return _gh("api", f"repos/{repo}/issues/{number}", "--jq", ".state").strip() == "open"
 
 
 def _current_labels(repo: str, number: int) -> set[str]:
@@ -450,6 +470,7 @@ def main(argv: list[str]) -> int:
             author=os.environ["ISSUE_AUTHOR"],
             waiting_since=_waiting_since(repo, number),
             author_edited=os.environ.get("AUTHOR_EDITED") == "true",
+            is_open=_is_open(repo, number),
         )
 
     print(f"#{number}: add {actions.add_labels}, remove {actions.remove_labels}, {len(actions.comments)} comment(s)")

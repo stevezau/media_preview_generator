@@ -1157,7 +1157,7 @@ def test_the_api_count_asks_for_a_library_a_page_at_a_time(monkeypatch, tmp_path
 
 
 def test_a_page_cut_short_is_asked_for_again(monkeypatch, tmp_path):
-    monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr("media_preview_generator.servers.plex_client.time.sleep", lambda _seconds: None)
     server = _api_server()
     answer = ET.fromstring(f"<MediaContainer>{_api_video(1, '/m/a.mkv')}</MediaContainer>")
     server.connect.return_value.query.side_effect = [ET.ParseError("cut short"), answer]
@@ -1172,7 +1172,7 @@ def test_a_page_cut_short_is_asked_for_again(monkeypatch, tmp_path):
 @pytest.mark.parametrize("fails", [False, True], ids=["between-pages", "while-waiting-to-try-again"])
 def test_a_cancel_stops_the_api_count_before_the_next_page(monkeypatch, tmp_path, fails):
     monkeypatch.setattr(plex_library, "_LIST_ITEMS_PAGE_SIZE", 2)
-    monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr("media_preview_generator.servers.plex_client.time.sleep", lambda _seconds: None)
     cancelled = []
     answer = _paged_answer([_api_video(n, f"/m/{n}.mkv") for n in range(6)])
 

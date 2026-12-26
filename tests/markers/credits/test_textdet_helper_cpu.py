@@ -17,8 +17,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from media_preview_generator import bounded_process
 from media_preview_generator.markers.credits import textdet_helper as th
+from media_preview_generator.subprocesses import bounded_process
 from tests.helpers.waiting import wait_for
 from tests.markers.credits.textdet_pool_helpers import (  # noqa: F401 - fixtures
     ANSWER,

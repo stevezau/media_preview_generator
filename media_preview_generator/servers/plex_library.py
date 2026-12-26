@@ -10,13 +10,13 @@ from urllib.parse import quote
 
 from loguru import logger
 
-from .. import plex_client
 from ..path_mapping import expand_path_mapping_candidates
 from ..rating_key import bare_rating_key
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..search import SearchQuery
 from ..search.rank import filter_and_rank
 from ..utils import redact_secrets
+from . import plex_client
 from .base import (
     NO_ANSWER_ERRORS,
     PHOTO_LIBRARY_KIND,

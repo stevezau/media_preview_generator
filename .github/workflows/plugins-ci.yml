@@ -2,7 +2,7 @@ name: Plugins — build
 
 on:
   pull_request:
-    paths: ["jellyfin-plugin/**", "emby-plugin/**", ".github/workflows/plugins-ci.yml"]
+    paths: ["plugins/jellyfin/**", "plugins/emby/**", ".github/workflows/plugins-ci.yml"]
   workflow_dispatch:
 
 permissions:
@@ -29,10 +29,10 @@ jobs:
         with:
           dotnet-version: ${{ matrix.dotnet }}
       - name: Build
-        working-directory: jellyfin-plugin
+        working-directory: plugins/jellyfin
         run: dotnet build -c Release -p:JellyfinAbi=${{ matrix.abi }}
       - name: Test
-        working-directory: jellyfin-plugin
+        working-directory: plugins/jellyfin
         run: dotnet test tests -c Release -p:JellyfinAbi=${{ matrix.abi }}
 
   emby:
@@ -51,10 +51,10 @@ jobs:
         with:
           dotnet-version: "9.0.x"
       - name: Build
-        working-directory: emby-plugin
+        working-directory: plugins/emby
         run: dotnet build -c Release -p:EmbyAbi=${{ matrix.abi }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MediaPreviewBridge.Emby-${{ matrix.abi }}
-          path: emby-plugin/bin/Release/netstandard2.0/MediaPreviewBridge.Emby.dll
+          path: plugins/emby/bin/Release/netstandard2.0/MediaPreviewBridge.Emby.dll
           if-no-files-found: error

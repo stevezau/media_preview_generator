@@ -204,8 +204,8 @@ def real_api(client: FlaskClient, auth_headers: dict, tmp_path: Path, monkeypatc
     monkeypatch.setattr(f"{routes}.api_server_auth.poll_quick_connect", lambda **_: (True, "Approved"))
     monkeypatch.setattr("media_preview_generator.web.plex_libraries._fetch_libraries_via_http", lambda *_, **__: [])
     monkeypatch.setattr("media_preview_generator.web.system_info.version_cache", {"result": None, "fetched_at": 0.0})
-    monkeypatch.setattr("media_preview_generator.version_check.get_latest_github_release", lambda: "1.0.0")
-    monkeypatch.setattr("media_preview_generator.version_check.get_branch_head_sha", lambda _branch: "0" * 40)
+    monkeypatch.setattr("media_preview_generator.web.version_check.get_latest_github_release", lambda: "1.0.0")
+    monkeypatch.setattr("media_preview_generator.web.version_check.get_branch_head_sha", lambda _branch: "0" * 40)
     monkeypatch.setattr(EmbyServer, "test_connection", lambda _self: connected)
     monkeypatch.setattr(
         EmbyServer, "list_libraries", lambda _self: [Library(id="1", name="Films", remote_paths=("/m",), enabled=True)]

@@ -13,7 +13,7 @@ import subprocess
 
 from loguru import logger
 
-from .. import bounded_process
+from ..subprocesses import bounded_process
 from ..utils import gpu_settings_hint
 from .pci import drm_pci_bus_id
 from .vaapi_probe import format_driver_label

@@ -14,9 +14,9 @@ import pytest
 from loguru import logger
 from PIL import Image, ImageStat
 
-from media_preview_generator.ffprobe import ffprobe_path_for
 from media_preview_generator.inspector import frames
 from media_preview_generator.inspector.frames import FramesBusyError, FramesError, exact_frames
+from media_preview_generator.media.ffprobe import ffprobe_path_for
 
 FFMPEG = "/usr/bin/ffmpeg"
 REAL_FFMPEG = shutil.which("ffmpeg")

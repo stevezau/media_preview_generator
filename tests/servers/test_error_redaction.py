@@ -6,8 +6,7 @@ import pytest
 import requests
 from loguru import logger
 
-from media_preview_generator import plex_client
-from media_preview_generator.servers import jellyfin_auth
+from media_preview_generator.servers import jellyfin_auth, plex_client
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.connection_messages import (
     ssl_failed_message,

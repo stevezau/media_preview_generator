@@ -215,7 +215,7 @@ class TestSelect:
             **{
                 ".github__workflows__ai-review.yml": "on: x\n",
                 ".github__workflows__second.yml": "on: x\n",
-                "tools__issue-bot__package-lock.json": "{}\n",
+                "scripts__claude-cli__package-lock.json": "{}\n",
                 ".claude__agents__code-review.md": "x\n",
                 ".claude__rules__library-safety.md": "x\n",
                 ".claude__hooks___hooklib.py": "X = 1\n",
@@ -238,7 +238,7 @@ class TestSelect:
             ".github/workflows/ai-review.yml",
             ".github/workflows/second.yml",
             "scripts/ai_review.py",
-            "tools/issue-bot/package-lock.json",
+            "scripts/claude-cli/package-lock.json",
         ]
 
     @pytest.mark.parametrize(
@@ -1235,7 +1235,7 @@ class TestVerifyStep:
         assert "[0-9]" in step["run"]
         assert step["if"] == "steps.secret.outputs.present == 'true'"
         assert step["env"]["ATTEMPT"] == "${{ github.run_attempt }}"
-        assert '--cli "$GITHUB_WORKSPACE/gate/tools/issue-bot/node_modules/.bin/claude"' in step["run"]
+        assert '--cli "$GITHUB_WORKSPACE/gate/scripts/claude-cli/node_modules/.bin/claude"' in step["run"]
         assert "Bash" not in step["run"]
 
     def test_the_review_job_has_time_for_the_review_and_every_verify_call(self):
@@ -1370,9 +1370,9 @@ class TestWorkflow:
         runs = " ".join(step.get("run", "") for step in steps_of("review"))
 
         assert "npm ci --prefix gate/" in runs
-        assert '"$GITHUB_WORKSPACE/gate/tools/issue-bot/node_modules/.bin/claude" -p' in runs
+        assert '"$GITHUB_WORKSPACE/gate/scripts/claude-cli/node_modules/.bin/claude" -p' in runs
         assert 'chmod -R a-w "$GITHUB_WORKSPACE/gate"' in runs
-        assert "pr/tools/issue-bot" not in runs
+        assert "pr/scripts/claude-cli" not in runs
 
     def test_the_check_name_includes_the_base_branch_so_a_retarget_needs_a_new_review(self):
         assert workflow()["jobs"]["ai-review"]["name"] == "ai-review (${{ github.event.pull_request.base.ref }})"
@@ -1645,12 +1645,12 @@ class TestDependabot:
 
     def test_dependabot_bump_of_a_workflow_or_issue_bot_lockfile_is_a_gate_file(self, repo, tmp_path, capsys):
         base, head = commit_files(
-            repo, **{".github__workflows__ci.yml": "a: 1\n", "tools__issue-bot__package-lock.json": "{}\n"}
+            repo, **{".github__workflows__ci.yml": "a: 1\n", "scripts__claude-cli__package-lock.json": "{}\n"}
         )
 
         result = select(capsys, base, head, event_file(tmp_path, sender="dependabot[bot]"))
 
-        assert result["gate_files"] == [".github/workflows/ci.yml", "tools/issue-bot/package-lock.json"]
+        assert result["gate_files"] == [".github/workflows/ci.yml", "scripts/claude-cli/package-lock.json"]
 
 
 def test_asking_whether_a_file_is_a_gate_file_leaves_sys_path_alone():
@@ -1762,7 +1762,7 @@ class TestSlices:
         "path",
         [
             "docs/Gemfile.lock",
-            "tools/issue-bot/package-lock.json",
+            "scripts/claude-cli/package-lock.json",
             "plugin/packages.lock.json",
             "requirements.lock.txt",
             "node/worker-env.lock",

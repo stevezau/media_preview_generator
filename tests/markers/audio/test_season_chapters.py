@@ -8,7 +8,6 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import (
     intro_passes,
@@ -26,6 +25,7 @@ from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.external_ids import ids_from_path
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION
+from media_preview_generator.media.ffprobe import Chapter, MediaProbe
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import (
     DUR,

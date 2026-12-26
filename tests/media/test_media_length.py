@@ -2,7 +2,7 @@
 
 import pytest
 
-from media_preview_generator.media_length import CUT_SHORT_MIN_S, is_cut_short
+from media_preview_generator.media.media_length import CUT_SHORT_MIN_S, is_cut_short
 
 
 class TestIsCutShort:

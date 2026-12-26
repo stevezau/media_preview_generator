@@ -52,9 +52,7 @@ SAFETY_PATHS = (
     f"{PACKAGE}/jobs/",
     "Dockerfile",
     "docker/",
-    "docker-init-",
     "nodes/",
-    "wrapper.sh",
 )
 # The subset of SAFETY_PATHS where a mistake corrupts a library or opens a hole, so CI runs safety-review on opus.
 # servers/, markers/publishers/ and web/routes/ stay on the model in the agent file.
@@ -92,7 +90,7 @@ DOCS_PATHS = (
     f"{PACKAGE}/web/static/",
 )
 # Folders whose README files users read. The other READMEs (tests, .claude, docker) are for developers.
-USER_README_FOLDERS = ("emby-plugin/", "jellyfin-plugin/", "nodes/")
+USER_README_FOLDERS = ("plugins/", "nodes/")
 # Cross-module duplication and key mismatches are what per-file reviewers miss; about 400 lines is where one
 # reviewer reading file by file stops seeing the whole change.
 ARCH_MAX_LINES = 400

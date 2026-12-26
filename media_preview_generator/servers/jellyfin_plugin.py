@@ -37,7 +37,7 @@ class JellyfinPlugin(JellyfinConnection):
     # Media Preview Bridge plugin — install + status helpers
     # ------------------------------------------------------------------
     #
-    # The plugin (jellyfin-plugin/) lets us register externally-published
+    # The plugin (plugins/jellyfin/) lets us register externally-published
     # trickplay with Jellyfin's TrickplayInfos store via a single internal
     # API call. With it installed we get instant scrubbing previews + zero
     # ffmpeg burn for items we cover. Without it, our trickplay still

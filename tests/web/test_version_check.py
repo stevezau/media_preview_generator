@@ -10,7 +10,7 @@ import pytest
 import requests
 from loguru import logger
 
-from media_preview_generator.version_check import (
+from media_preview_generator.web.version_check import (
     get_branch_head_sha,
     get_current_version,
     get_latest_github_release,

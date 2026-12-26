@@ -13,8 +13,8 @@ from loguru import logger
 
 from ..job_kinds import PRIORITY_NORMAL
 from ..jobs.job_files import MAX_RETRY_FILES
+from ..jobs.join_delay import joined_start_in_s, max_join_wait_s
 from ..jobs.lifecycle import FILES_SEALED, WEBHOOK_FILES, server_pin
-from ..join_delay import joined_start_in_s, max_join_wait_s
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import webhook_path_candidates
 from ..servers.registry import saved_server_configs

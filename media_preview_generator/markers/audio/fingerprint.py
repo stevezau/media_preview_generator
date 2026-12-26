@@ -24,7 +24,8 @@ import numpy as np
 from loguru import logger
 
 from ...config import JELLYFIN_FFMPEG_PATH
-from ...ffprobe import (
+from ...filesystem import gone_from_disk
+from ...media.ffprobe import (
     NO_DECODER_HINTS,
     ProbeError,
     ProbeStalledError,
@@ -35,9 +36,8 @@ from ...ffprobe import (
     refuse_if_stalled,
     stuck_processes,
 )
-from ...filesystem import gone_from_disk
-from ...freeze import Freeze
-from ...supervise import watch
+from ...subprocesses.freeze import Freeze
+from ...subprocesses.supervise import watch
 from ...utils import setpriv_could_not_start
 from ..locks import KeyedLocks
 from ..missing import sweep_missing_files

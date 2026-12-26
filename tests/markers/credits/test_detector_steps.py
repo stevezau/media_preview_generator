@@ -8,13 +8,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.freeze import Freeze
 from media_preview_generator.markers.credits import (
     detector,
     detector_ends,
     detector_start,
     frames,
 )
+from media_preview_generator.subprocesses.freeze import Freeze
 from tests.markers.credits.detector_helpers import (
     EPISODE,
     LONG_EPISODE_S,

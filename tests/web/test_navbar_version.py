@@ -22,8 +22,8 @@ def _no_github(*_args, **_kwargs):
 
 @pytest.fixture(autouse=True)
 def _isolated_version_cache(monkeypatch):
-    monkeypatch.setattr("media_preview_generator.version_check.get_latest_github_release", _no_github)
-    monkeypatch.setattr("media_preview_generator.version_check.get_branch_head_sha", _no_github)
+    monkeypatch.setattr("media_preview_generator.web.version_check.get_latest_github_release", _no_github)
+    monkeypatch.setattr("media_preview_generator.web.version_check.get_branch_head_sha", _no_github)
     for var in ("GIT_BRANCH", "GIT_SHA"):
         monkeypatch.delenv(var, raising=False)
     system_info.version_cache["result"] = None
@@ -56,7 +56,7 @@ class TestNavbarVersionInfo:
         assert system_info.navbar_version_info() == {"label": label, "update_available": False, "latest_version": None}
 
     def test_a_source_install_shows_the_package_version(self, monkeypatch):
-        monkeypatch.setattr("media_preview_generator.version_check.get_current_version", lambda: "3.9.0")
+        monkeypatch.setattr("media_preview_generator.web.version_check.get_current_version", lambda: "3.9.0")
 
         assert system_info.navbar_version_info()["label"] == "v3.9.0"
 

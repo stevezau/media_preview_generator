@@ -25,7 +25,7 @@ from tests.helpers.plex_wrapper import plex_server_under_test, plex_wrapper  # n
 class TestConstruction:
     def test_construction_does_not_connect(self, mock_config):
         # Constructing a wrapper should be cheap; no plexapi import call yet.
-        with patch("media_preview_generator.plex_client.plex_server") as connect:
+        with patch("media_preview_generator.servers.plex_client.plex_server") as connect:
             PlexServer(plex_server_config(mock_config))
             connect.assert_not_called()
 
@@ -58,7 +58,7 @@ class TestConstruction:
             call_count["n"] += 1
             return sentinel
 
-        with patch("media_preview_generator.plex_client.plex_server", side_effect=slow_build):
+        with patch("media_preview_generator.servers.plex_client.plex_server", side_effect=slow_build):
             threads = [threading.Thread(target=lambda: results.append(wrapper.connect())) for _ in range(16)]
             for t in threads:
                 t.start()
@@ -174,7 +174,7 @@ class TestTriggerRefresh:
     @pytest.mark.parametrize("verify_ssl", [True, False])
     def test_dispatches_to_partial_scan(self, verify_ssl):
         server = _saved_server(verify_ssl=verify_ssl)
-        with patch("media_preview_generator.plex_client.trigger_plex_partial_scan") as scan:
+        with patch("media_preview_generator.servers.plex_client.trigger_plex_partial_scan") as scan:
             server.trigger_refresh(item_id=None, remote_path="/m/foo.mkv")
 
         scan.assert_called_once_with(
@@ -186,7 +186,7 @@ class TestTriggerRefresh:
         )
 
     def test_no_path_no_op(self, plex_wrapper):
-        with patch("media_preview_generator.plex_client.trigger_plex_partial_scan") as scan:
+        with patch("media_preview_generator.servers.plex_client.trigger_plex_partial_scan") as scan:
             plex_wrapper.trigger_refresh(item_id="42", remote_path=None)
             scan.assert_not_called()
 
@@ -196,7 +196,7 @@ class TestTriggerRefresh:
         "Didn't raise" alone would also pass an early return before ``trigger_plex_partial_scan``, and the library
         would never be rescanned.
         """
-        with patch("media_preview_generator.plex_client.trigger_plex_partial_scan") as scan:
+        with patch("media_preview_generator.servers.plex_client.trigger_plex_partial_scan") as scan:
             scan.side_effect = RuntimeError("network is down")
             plex_wrapper.trigger_refresh(item_id=None, remote_path="/m/foo.mkv")
             assert scan.call_count >= 1, "trigger_refresh must attempt trigger_plex_partial_scan even when it raises"

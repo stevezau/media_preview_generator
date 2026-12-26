@@ -9,10 +9,10 @@ from loguru import logger
 
 from ...allowed_paths import MEDIA_ROOT, PATH_OUTSIDE_MEDIA_ROOT, user_path_within
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KINDS, PRIORITY_NORMAL
-from ...job_sources import source_label, source_words
 from ...jobs import scan_jobs
 from ...jobs.lifecycle import RETRY_WITHOUT_FILES
 from ...jobs.scan_jobs import ScanJobRefused, text_list
+from ...jobs.sources import source_label, source_words
 from ...jobs.start import start_job_async
 from ...results_versions.registry import HEAD_WARNING_KEY, redo_scope
 from ...scan_filters import normalize_scan_filter_config

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.bif_reader import read_bif_metadata
+from media_preview_generator.output.bif_reader import read_bif_metadata
 from media_preview_generator.output.plex_hash import get_source_fingerprint
 from media_preview_generator.processing.ffmpeg_exits import (
     CancellationError,

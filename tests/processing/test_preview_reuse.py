@@ -12,7 +12,7 @@ import pytest
 import requests
 from loguru import logger
 
-from media_preview_generator.bif_reader import read_bif_metadata
+from media_preview_generator.output.bif_reader import read_bif_metadata
 from media_preview_generator.processing.frame_cache import get_frame_cache, reset_frame_cache
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherStatus

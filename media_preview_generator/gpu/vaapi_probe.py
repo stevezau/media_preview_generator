@@ -18,7 +18,7 @@ from __future__ import annotations
 import subprocess
 from functools import cache
 
-from .. import bounded_process
+from ..subprocesses import bounded_process
 
 # Kernel drivers that correspond to Intel GPUs (worth probing vainfo for
 # the user-space VA-API driver identity, since the kernel driver name

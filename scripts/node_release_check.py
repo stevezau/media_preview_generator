@@ -26,17 +26,17 @@ import os
 import re
 import subprocess  # nosec B404 - runs git and this repo's own Python
 import sys
+from collections.abc import Callable
+from functools import partial
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TAG_PREFIX = "marker-agent-v"
 VERSION_FILE = "media_preview_generator/nodes/server/plex_db.py"
 # Each plugin's tag prefix (the version after it has four parts) and the folder its DLL is built from.
 PLUGINS = (
-    ("Emby plugin", "emby-plugin-v", "emby-plugin/"),
-    ("Jellyfin plugin", "plugin-v", "jellyfin-plugin/"),
+    ("Emby plugin", "emby-plugin-v", "plugins/emby/"),
+    ("Jellyfin plugin", "plugin-v", "plugins/jellyfin/"),
 )
-# In a plugin's folder but not in its DLL: a change here alone releases nothing.
-PLUGIN_UNSHIPPED = (":(exclude,glob)*-plugin/tests/**", ":(exclude,glob)*-plugin/**/*.md")
 VERSION_RE = re.compile(r'^AGENT_VERSION = "(\d+)\.(\d+)\.(\d+)"$', re.M)
 # The other places the version is written; tests/nodes/test_plex_db_role.py keeps them equal to AGENT_VERSION.
 IMAGE_TAG_FILES = ("nodes/plex-db/README.md", "nodes/plex-db/docker-compose.yml")
@@ -74,9 +74,27 @@ def last_node_tag() -> str:
     return last_tag(TAG_PREFIX, 3)
 
 
-def changed_since(tag: str, ref: str, paths: list[str]) -> list[str]:
-    """The files under ``paths`` that differ between ``tag`` and ``ref``."""
-    return _git("diff", "--name-only", f"{tag}..{ref}", "--", *paths).splitlines()
+def changed_since(tag: str, ref: str, ships: Callable[[str], bool]) -> list[str]:
+    """The files that ship (``ships`` says so for a path) and differ between ``tag`` and ``ref``.
+
+    A file that only moved is unchanged, unless it moved out of what ships. The diff covers the whole repository: git
+    pairs a file with its old path only when it sees both.
+    """
+    changed = []
+    for line in _git("diff", "--name-status", "-M", f"{tag}..{ref}").splitlines():
+        status, *names = line.split("\t")
+        old, new = names[0], names[-1]
+        if ships(new):
+            if status != "R100":
+                changed.append(new)
+        elif ships(old):
+            changed.append(old)
+    return changed
+
+
+def _in_the_dll(folder: str, path: str) -> bool:
+    """Whether a plugin's DLL is built from ``path``: its tests and READMEs aren't in it."""
+    return path.startswith(folder) and not path.startswith(f"{folder}tests/") and not path.endswith(".md")
 
 
 def check_plugins(ref: str) -> int:
@@ -88,7 +106,7 @@ def check_plugins(ref: str) -> int:
             print(f"No {prefix}* tag found; can't tell what changed in the {name}.")
             code = 2
             continue
-        changed = changed_since(tag, ref, [folder, *PLUGIN_UNSHIPPED])
+        changed = changed_since(tag, ref, partial(_in_the_dll, folder))
         if not changed:
             print(f"{name} unchanged since {tag}: no release needed.")
             continue
@@ -161,8 +179,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"AGENT_VERSION is {current} but the last node release is {released}: tag {TAG_PREFIX}{current}.")
         return 1
 
-    paths = sorted(set(node_module_files())) + list(NODE_FOLDERS)
-    changed = changed_since(tag, args.ref, paths)
+    modules = set(node_module_files())
+    changed = changed_since(tag, args.ref, lambda path: path in modules or path.startswith(NODE_FOLDERS))
     if not changed:
         print(f"Node unchanged since {tag}: no node release needed.")
         return 0

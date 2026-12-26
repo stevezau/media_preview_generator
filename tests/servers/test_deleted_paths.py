@@ -223,7 +223,7 @@ class TestLiveFilesAreNeverReportedDeleted:
 class TestPlexDeletedPaths:
     def test_only_the_new_path_is_scanned(self):
         """Plex has no deletion request: scanning the new path's folder is enough."""
-        with patch("media_preview_generator.plex_client.trigger_plex_partial_scan") as scan:
+        with patch("media_preview_generator.servers.plex_client.trigger_plex_partial_scan") as scan:
             _plex().trigger_refresh(item_id=None, remote_path="/movies/X/NEW.mkv", deleted_paths=["/movies/X/OLD.mkv"])
 
         scan.assert_called_once()

@@ -44,8 +44,9 @@ issue -> scout (facts) -> planner (plan) -> owner approves -> implementer (tests
   writes no text: it picks from lists, code checks each pick, and the reply is built from fixed sentences. Keep it that
   way: a filter on free text was tried and let harmful replies through. `tests/test_issue_bot.py` tries every known attack
   on every field. It writes as `stevezau-bot`, a GitHub App with Issues access to this repo only.
-- **Labels:** `needs reply` waits on the owner, `waiting response` on the author. Unanswered requests close after three
-  weeks ([stale.yml](../.github/workflows/stale.yml)).
+- **Labels:** `needs reply` waits on the owner, `waiting response` on the author. The owner's reply swaps the first for
+  the second. Unanswered issues close after three weeks, feature requests don't
+  ([stale.yml](../.github/workflows/stale.yml)).
 - **`@claude`** ([claude.yml](../.github/workflows/claude.yml)) answers only the owner. It reads unless the comment says
   `@claude go`, which builds. It can't push `dev`, `main` or tags or edit `.claude/`, and secrets are scrubbed from what
   it runs.

@@ -18,7 +18,6 @@ from unittest.mock import ANY, MagicMock, create_autospec, patch
 
 import pytest
 
-from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers import job_runner, pipeline, pipeline_context, pipeline_publish, reconcile
 from media_preview_generator.markers.decide_model import (
@@ -32,6 +31,7 @@ from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.factory import publisher_for
 from media_preview_generator.markers.publishers.jellyfin import TICKS_PER_MS
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.media.ffprobe import Chapter, MediaProbe
 from media_preview_generator.plex_db import codec, database, locks
 from media_preview_generator.plex_db import plan as plan_mod
 from media_preview_generator.plex_db.errors import Capability, CapabilityReport, PublishError

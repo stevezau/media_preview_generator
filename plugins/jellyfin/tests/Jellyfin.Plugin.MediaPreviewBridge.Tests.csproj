@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Run from jellyfin-plugin/: `dotnet test tests -p:JellyfinAbi=10.11` (or 12.0). -->
+  <!-- Run from plugins/jellyfin/: `dotnet test tests -p:JellyfinAbi=10.11` (or 12.0). -->
   <PropertyGroup>
     <RootNamespace>Jellyfin.Plugin.MediaPreviewBridge.Tests</RootNamespace>
     <Nullable>enable</Nullable>

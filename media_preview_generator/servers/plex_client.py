@@ -15,8 +15,9 @@ from loguru import logger
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from . import utils
-from .path_mapping import expand_path_mapping_candidates
+from .. import utils
+from ..path_mapping import expand_path_mapping_candidates
+from .connection_messages import ssl_failed_message
 
 if TYPE_CHECKING:
     from plexapi.server import PlexServer
@@ -239,8 +240,6 @@ def _log_plex_failure(session: _PlexSession | None, error: Exception) -> None:
         logger.debug("{}Still can't reach Plex{} ({}).", prefix, address, error)
         return
     if refused_certificate:
-        from .servers.connection_messages import ssl_failed_message
-
         why = f"Couldn't connect to Plex{address}. {ssl_failed_message(error)}"
     else:
         why = (

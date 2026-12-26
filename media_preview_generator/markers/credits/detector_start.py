@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from ...freeze import Freeze
+from ...subprocesses.freeze import Freeze
 from ..decide_agreement import CREDITS_START_TOLERANCE_MS
 from ..job_log import clock
 from . import frames, roll_rule

@@ -66,7 +66,7 @@ class TestDeployOrder:
         builder = re.search(r"python scripts/build_jellyfin_manifest\.py (.+)", run.replace("\\\n", " "))
         assert builder, run
         assert '--repo "$GITHUB_REPOSITORY"' in builder.group(1)
-        assert "--template jellyfin-plugin/manifest.template.json" in builder.group(1)
+        assert "--template plugins/jellyfin/manifest.template.json" in builder.group(1)
         assert '--out "$target"' in builder.group(1)
         assert '--require-tag "$REQUIRE_TAG"' in builder.group(1)
         assert 'readonly target="site/jellyfin-plugin/manifest.json"' in run

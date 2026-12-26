@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator import release_notes
+from media_preview_generator.web import release_notes
 from scripts import refresh_release_notes as refresh
 
 pytestmark = pytest.mark.tooling

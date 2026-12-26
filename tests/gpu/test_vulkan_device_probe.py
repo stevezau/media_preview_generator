@@ -25,7 +25,7 @@ class TestProbeVulkanDevice:
         "media_preview_generator.gpu.vulkan_probe.is_hwaccel_available",
         return_value=True,
     )
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_parses_intel_hardware_device(self, mock_run, _mock_vk):
         from media_preview_generator.gpu.vulkan_probe import _probe_vulkan_device
 
@@ -45,7 +45,7 @@ class TestProbeVulkanDevice:
         "media_preview_generator.gpu.vulkan_probe.is_hwaccel_available",
         return_value=True,
     )
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_parses_llvmpipe_software_device(self, mock_run, _mock_vk):
         from media_preview_generator.gpu.vulkan_probe import _probe_vulkan_device
 
@@ -67,7 +67,7 @@ class TestProbeVulkanDevice:
         from media_preview_generator.gpu.vulkan_probe import _probe_vulkan_device
 
         # Must not invoke subprocess when Vulkan hwaccel is absent.
-        with patch("media_preview_generator.bounded_process.run_bounded") as mock_run:
+        with patch("media_preview_generator.subprocesses.bounded_process.run_bounded") as mock_run:
             assert _probe_vulkan_device() is None
             mock_run.assert_not_called()
 
@@ -75,7 +75,7 @@ class TestProbeVulkanDevice:
         "media_preview_generator.gpu.vulkan_probe.is_hwaccel_available",
         return_value=True,
     )
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_subprocess_timeout_is_no_answer(self, mock_run, _mock_vk):
         import subprocess as _sp
 
@@ -90,7 +90,7 @@ class TestProbeVulkanDevice:
         "media_preview_generator.gpu.vulkan_probe.is_hwaccel_available",
         return_value=True,
     )
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_stderr_without_device_line_returns_none(self, mock_run, _mock_vk):
         from media_preview_generator.gpu.vulkan_probe import _probe_vulkan_device
 
@@ -112,7 +112,7 @@ class TestProbeVulkanDevice:
     )
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_strategy_2_egl_vendor_override_succeeds(self, mock_run, mock_find_icd, mock_find_egl, _mock_vk):
         """Strategy 1 returns llvmpipe, Strategy 2 forces
         __EGL_VENDOR_LIBRARY_FILENAMES → subprocess picks up NVIDIA →
@@ -158,7 +158,7 @@ class TestProbeVulkanDevice:
     )
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_strategy_2b_vk_driver_files_fallback_when_egl_retry_fails(
         self, mock_run, mock_find_icd, mock_find_egl, _mock_vk
     ):
@@ -208,7 +208,7 @@ class TestProbeVulkanDevice:
     @patch("media_preview_generator.gpu.vulkan_probe.find_libegl_nvidia")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_strategy_2c_synthesises_vendor_json_when_missing_but_libegl_present(
         self,
         mock_run,
@@ -298,7 +298,7 @@ class TestProbeVulkanDevice:
     @patch("media_preview_generator.gpu.vulkan_probe.find_libegl_nvidia")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_strategy_2c_writes_vendor_json_to_a_nodes_temp_folder(
         self,
         mock_run,
@@ -343,7 +343,7 @@ class TestProbeVulkanDevice:
     @patch("media_preview_generator.gpu.vulkan_probe.find_libegl_nvidia")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_strategy_2c_skipped_when_libegl_nvidia_missing(
         self, mock_run, mock_find_icd, mock_find_egl, mock_find_libegl, _mock_vk
     ):
@@ -388,7 +388,7 @@ class TestProbeVulkanDevice:
     @patch("media_preview_generator.gpu.vulkan_probe.find_libegl_nvidia")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_strategy_2c_skipped_when_vendor_json_already_present(
         self, mock_run, mock_find_icd, mock_find_egl, mock_find_libegl, _mock_vk
     ):
@@ -426,7 +426,7 @@ class TestProbeVulkanDevice:
     @patch("media_preview_generator.gpu.vulkan_probe.find_libegl_nvidia")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_all_retries_skipped_when_nothing_to_retry(
         self, mock_run, mock_find_icd, mock_find_egl, mock_find_libegl, _mock_vk
     ):
@@ -472,7 +472,7 @@ class TestProbeVulkanDevice:
     @patch("media_preview_generator.gpu.vulkan_probe.find_libegl_nvidia")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_strategy_2d_writes_the_icd_json_when_only_the_driver_library_arrived(
         self, mock_run, mock_find_icd, mock_find_egl, mock_find_libegl, mock_find_libglx, _mock_vk, tmp_path
     ):
@@ -515,7 +515,7 @@ class TestProbeVulkanDevice:
     @patch("media_preview_generator.gpu.vulkan_probe.find_libegl_nvidia")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_strategy_2d_failing_leaves_no_override_and_the_capture_uses_its_files(
         self, mock_run, mock_find_icd, mock_find_egl, mock_find_libegl, mock_find_libglx, _mock_vk, tmp_path
     ):
@@ -551,7 +551,7 @@ class TestProbeVulkanDevice:
     @patch("media_preview_generator.gpu.vulkan_probe.find_libegl_nvidia", return_value=None)
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json", return_value=None)
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     @pytest.mark.parametrize(
         ("icd", "libglx"),
         [
@@ -582,7 +582,7 @@ class TestProbeVulkanDevice:
     )
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_strategy_3_diagnostic_capture_populates_debug_buffer(
         self, mock_run, mock_find_icd, mock_find_egl, _mock_vk
     ):
@@ -643,7 +643,7 @@ class TestProbeVulkanDevice:
     )
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_get_vulkan_env_overrides_auto_triggers_probe(self, mock_run, mock_find_icd, mock_find_egl, _mock_vk):
         """Calling get_vulkan_env_overrides() before the probe has run
         must trigger the probe synchronously so that workers on the
@@ -691,7 +691,7 @@ class TestProbeVulkanDevice:
     )
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_strategy_1_success_does_not_touch_debug_buffer_or_overrides(
         self, mock_run, mock_find_icd, mock_find_egl, _mock_vk
     ):
@@ -722,7 +722,7 @@ class TestProbeVulkanDevice:
     )
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_strategy_1_intel_with_nvidia_icd_falls_through_to_retries(
         self, mock_run, mock_find_icd, mock_find_egl, _mock_vk
     ):
@@ -775,7 +775,7 @@ class TestProbeVulkanDevice:
     )
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_egl_vendor_json")
     @patch("media_preview_generator.gpu.vulkan_probe.find_nvidia_icd_json")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_strategy_1_intel_without_nvidia_icd_accepts_intel(self, mock_run, mock_find_icd, mock_find_egl, _mock_vk):
         """Intel-only host (no NVIDIA anywhere): strategy 1 returns Intel
         and short-circuits.  NVIDIA-specific retries must NOT fire — the

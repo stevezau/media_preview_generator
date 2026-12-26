@@ -242,8 +242,10 @@ def world(shared_flask_app, clean_webhook_state, monkeypatch):
     webhook_history._server_contact.clear()
     plex = MagicMock()
     plex.fetchItem.side_effect = _fetch_item
-    monkeypatch.setattr("media_preview_generator.plex_client.plex_server", lambda *a, **kw: plex)
-    monkeypatch.setattr("media_preview_generator.plex_client.retry_plex_call", lambda fn, *a, **kw: fn(*a, **kw))
+    monkeypatch.setattr("media_preview_generator.servers.plex_client.plex_server", lambda *a, **kw: plex)
+    monkeypatch.setattr(
+        "media_preview_generator.servers.plex_client.retry_plex_call", lambda fn, *a, **kw: fn(*a, **kw)
+    )
     for vendor in ("Emby", "Jellyfin"):
         monkeypatch.setattr(
             f"media_preview_generator.servers.{vendor.lower()}.{vendor}Server.resolve_item_to_remote_paths",

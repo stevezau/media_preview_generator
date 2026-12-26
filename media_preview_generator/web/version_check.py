@@ -19,7 +19,7 @@ def get_current_version() -> str:
 
     """
     try:
-        from . import __version__
+        from .. import __version__
 
         return __version__
     except (ImportError, AttributeError):

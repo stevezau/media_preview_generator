@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Sequence
 from typing import NamedTuple
 
-from ..ffprobe import NO_DECODER_HINTS
+from ..media.ffprobe import NO_DECODER_HINTS
 from ..shutdown import is_shutting_down
 from ..utils import (
     PERMISSION_ERRNOS,

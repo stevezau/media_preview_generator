@@ -8,7 +8,6 @@ from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
 
-from media_preview_generator.ffprobe import Chapter
 from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers import (
     decide_model,
@@ -33,6 +32,7 @@ from media_preview_generator.markers.outcomes import (
 )
 from media_preview_generator.markers.pipeline_context import LocalDetectorSpec
 from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.media.ffprobe import Chapter
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import (
     ready_publisher,

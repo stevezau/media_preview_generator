@@ -16,8 +16,8 @@ from typing import Any
 from loguru import logger
 from PIL import Image
 
-from ..bif_reader import BIF_MAGIC, read_bif_metadata
 from ..config import resolve_frame_interval
+from ..output.bif_reader import BIF_MAGIC, read_bif_metadata
 from ..output.factory import adapter_name, preview_file
 from ..path_mapping import apply_path_mappings
 from ..servers.base import ServerConfig, ServerType

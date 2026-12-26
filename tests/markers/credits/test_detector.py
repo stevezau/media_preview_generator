@@ -9,7 +9,6 @@ import threading
 
 import pytest
 
-from media_preview_generator.freeze import Freeze
 from media_preview_generator.markers.credits import (
     detector,
     detector_due,
@@ -23,6 +22,7 @@ from media_preview_generator.markers.credits.textdet_helper import (
     TextDetShuttingDownError,
     TextDetUnavailableError,
 )
+from media_preview_generator.subprocesses.freeze import Freeze
 from tests.markers.credits.detector_helpers import (
     CARDS,
     DOWNLOAD,

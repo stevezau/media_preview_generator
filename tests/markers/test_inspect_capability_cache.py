@@ -163,7 +163,7 @@ class TestAUiCheckIsBounded:
         assert 0 < inspect.UI_DB_WAIT_S < locks.BUSY_TIMEOUT_S
 
     def test_a_second_load_is_served_the_stale_answer_rather_than_queueing(self):
-        """The queueing this fixes: 8 gunicorn threads all waiting on one slow server's check."""
+        """The queueing this fixes: every gunicorn thread waiting on one slow server's check."""
 
         now = [0.0]
         cache = inspect.CapabilityCache(ttl_s=60.0, clock=lambda: now[0], lock_wait_s=0.05)

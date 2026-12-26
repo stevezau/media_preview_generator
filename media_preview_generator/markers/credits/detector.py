@@ -18,9 +18,9 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 from loguru import logger
 
-from ...freeze import Freeze
 from ...marker_types import FileIdentity, MarkerType, Source
 from ...shutdown import is_shutting_down
+from ...subprocesses.freeze import Freeze
 from ..decide_model import (
     episode_parts,
     part_edges_ms,

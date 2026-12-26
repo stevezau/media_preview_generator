@@ -12,7 +12,6 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator import shutdown
-from media_preview_generator.ffprobe import ProbeError, ProbeStalledError
 from media_preview_generator.marker_types import FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import (
     pipeline_context,
@@ -29,6 +28,7 @@ from media_preview_generator.markers.audio import (
 )
 from media_preview_generator.markers.decide_model import DecisionStatus
 from media_preview_generator.markers.outcomes import FileOutcome
+from media_preview_generator.media.ffprobe import ProbeError, ProbeStalledError
 from tests.markers.audio.helpers import (
     EARLY_OFFSETS,
     INTRO,

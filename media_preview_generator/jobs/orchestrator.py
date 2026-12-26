@@ -1388,7 +1388,7 @@ def build_path_mapping_mismatch_hints(unresolved_paths: list[str], server_config
     if not unresolved_paths or not server_configs:
         return {}
 
-    from ..plex_client import mismatch_covered_by_mappings
+    from ..servers.plex_client import mismatch_covered_by_mappings
 
     locations: list[str] = []
     location_owners: dict[str, list[tuple[str, list[dict]]]] = {}
@@ -1664,8 +1664,8 @@ def _run_webhook_paths_phase(
     (:func:`other_local_forms`); a pinned one only as the pinned server sees it.
     """
     from ..allowed_paths import PATH_OUTSIDE_MEDIA_ROOT
-    from ..plex_client import expand_directory_to_media_files
     from ..processing.types import ProcessableItem as _PI
+    from ..servers.plex_client import expand_directory_to_media_files
     from .worker import resolve_per_item_pin
 
     raw_paths = list(config.webhook_paths or [])

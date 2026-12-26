@@ -12,7 +12,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.ffprobe import IMPLAUSIBLE_LENGTH_MS, Chapter, MediaProbe, ProbeError
 from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MediaIds, Source
 from media_preview_generator.markers import (
     intro_passes,
@@ -29,6 +28,7 @@ from media_preview_generator.markers.outcomes import (
 )
 from media_preview_generator.markers.pipeline import check_item
 from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.media.ffprobe import IMPLAUSIBLE_LENGTH_MS, Chapter, MediaProbe, ProbeError
 from media_preview_generator.servers.base import ServerType
 from tests.helpers.skips import posix_not_root
 from tests.markers import pipeline_helpers

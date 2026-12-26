@@ -7,7 +7,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator import bounded_process
 from media_preview_generator.gpu import (
     detect,
     detect_all_gpus,
@@ -21,6 +20,7 @@ from media_preview_generator.gpu.detect import (
 )
 from media_preview_generator.gpu.ffmpeg_capabilities import get_ffmpeg_hwaccels, is_hwaccel_available
 from media_preview_generator.gpu.vaapi_probe import _probe_vaapi_driver, format_driver_label
+from media_preview_generator.subprocesses import bounded_process
 from tests.helpers.gpu_host import _no_host_commands  # noqa: F401 - fixtures
 
 NODE = "/dev/dri/renderD128"
@@ -147,7 +147,7 @@ class TestHwaccelAvailability:
 class TestHwaccelFunctionality:
     """Test hardware acceleration functionality testing."""
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_test_hwaccel_functionality_cuda_success(self, mock_run):
         """Test CUDA functionality test success.
 
@@ -170,7 +170,7 @@ class TestHwaccelFunctionality:
         assert "-hwaccel_device" not in cmd
         assert "-i" in cmd, f"-i (input) missing from cmd: {cmd!r}"
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_test_hwaccel_functionality_cuda_failure(self, mock_run):
         """Test CUDA functionality test failure.
 
@@ -187,7 +187,7 @@ class TestHwaccelFunctionality:
         assert cmd[0].endswith("ffmpeg")
         assert "-hwaccel" in cmd and cmd[cmd.index("-hwaccel") + 1] == "cuda"
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_cuda_dev_null_error_points_at_the_nvidia_container_toolkit(self, mock_run, loguru_caplog):
         """A container without the NVIDIA runtime fails with "Operation not permitted" on /dev/null."""
         mock_run.return_value = MagicMock(
@@ -202,7 +202,7 @@ class TestHwaccelFunctionality:
 
     @patch("os.access")
     @patch("os.path.exists")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_test_hwaccel_functionality_vaapi_success(self, mock_run, mock_exists, mock_access):
         """Test VAAPI functionality test success.
 
@@ -225,7 +225,7 @@ class TestHwaccelFunctionality:
             f"-vaapi_device must be followed by the device path; got {cmd[cmd.index('-vaapi_device') + 1]!r}"
         )
 
-    @patch("media_preview_generator.bounded_process.run_bounded", return_value=MagicMock(returncode=0))
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded", return_value=MagicMock(returncode=0))
     def test_a_missing_vaapi_device_is_not_tried_and_not_warned_about(self, mock_run, loguru_caplog):
         """A missing node is expected (another vendor's GPU), unlike a node the app may not open."""
         real_exists = detect.os.path.exists
@@ -269,7 +269,7 @@ class TestHwaccelFunctionality:
 
     @patch("os.access", return_value=True)
     @patch("os.path.exists", return_value=True)
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_vaapi_permission_denied_from_ffmpeg_adds_the_device_advice(
         self, mock_run, _exists, _access, loguru_caplog
     ):
@@ -290,7 +290,7 @@ class TestHwaccelFunctionality:
 
     @patch("os.access", return_value=True)
     @patch("os.path.exists", return_value=True)
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_a_hung_vaapi_test_names_the_device_and_the_vainfo_command(self, mock_run, _exists, _access, loguru_caplog):
         mock_run.side_effect = subprocess.TimeoutExpired("ffmpeg", 20)
 
@@ -300,7 +300,7 @@ class TestHwaccelFunctionality:
         assert f"timed out after 20s on {NODE}" in warnings[0]
         assert f"vainfo --display drm --device {NODE}" in warnings[-1]
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_test_hwaccel_functionality_sigpipe(self, mock_run):
         """Test SIGPIPE handling (exit code 141 is acceptable)."""
         mock_run.return_value = MagicMock(returncode=141)
@@ -312,7 +312,7 @@ class TestHwaccelFunctionality:
 class TestGetFFmpegHwaccels:
     """Test FFmpeg hwaccel enumeration."""
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_get_ffmpeg_hwaccels(self, mock_run):
         """Test getting list of available hwaccels."""
         mock_run.return_value = MagicMock(
@@ -330,7 +330,7 @@ d3d11va
         assert "vaapi" in hwaccels
         assert "Hardware acceleration methods:" not in hwaccels
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_get_ffmpeg_hwaccels_failure(self, mock_run):
         """A failed ``-hwaccels`` is no answer, not an empty list."""
         from media_preview_generator.gpu.ffmpeg_capabilities import FFmpegNoAnswerError
@@ -344,7 +344,7 @@ d3d11va
 class TestFFmpegVersion:
     """Test FFmpeg version detection."""
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_get_ffmpeg_version_parse_error(self, mock_run):
         """Test FFmpeg version parsing with invalid output."""
         from media_preview_generator.gpu.ffmpeg_capabilities import _get_ffmpeg_version
@@ -354,7 +354,7 @@ class TestFFmpegVersion:
         result = _get_ffmpeg_version()
         assert result is None
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_get_ffmpeg_version_error(self, mock_run):
         """Test FFmpeg version with subprocess error."""
         from media_preview_generator.gpu.ffmpeg_capabilities import _get_ffmpeg_version
@@ -559,28 +559,28 @@ class TestCheckFFmpegVersion:
 class TestGetFFmpegVersionParsing:
     """Test FFmpeg version parsing edge cases."""
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_date_based_git_build(self, mock_run):
         from media_preview_generator.gpu.ffmpeg_capabilities import _get_ffmpeg_version
 
         mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 2025-10-12-git-abcdef")
         assert _get_ffmpeg_version() is None
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_two_part_version(self, mock_run):
         from media_preview_generator.gpu.ffmpeg_capabilities import _get_ffmpeg_version
 
         mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 8.0 Copyright")
         assert _get_ffmpeg_version() == (8, 0, 0)
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_version_with_suffix(self, mock_run):
         from media_preview_generator.gpu.ffmpeg_capabilities import _get_ffmpeg_version
 
         mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.1.1-1ubuntu1.2 Copyright")
         assert _get_ffmpeg_version() == (7, 1, 1)
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_ffmpeg_not_found(self, mock_run):
         from media_preview_generator.gpu.ffmpeg_capabilities import _get_ffmpeg_version
 
@@ -667,7 +667,7 @@ class TestProbeVaapiDriver:
         yield
         _probe_vaapi_driver.cache_clear()
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_probe_returns_driver_version_on_success(self, mock_run):
         """Probe extracts the Driver version line from vainfo stdout."""
         mock_run.return_value = MagicMock(
@@ -683,19 +683,19 @@ class TestProbeVaapiDriver:
         assert result == "Intel iHD driver for Intel(R) Gen Graphics - 25.3.4 ()"
         assert mock_run.call_args.args[0] == ["vainfo", "--display", "drm", "--device", "/dev/dri/renderD128"]
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_probe_returns_none_when_vainfo_missing(self, mock_run):
         """FileNotFoundError from subprocess.run collapses to None."""
         mock_run.side_effect = FileNotFoundError("vainfo not installed")
         assert _probe_vaapi_driver("/dev/dri/renderD128") is None
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_probe_returns_none_on_timeout(self, mock_run):
         """TimeoutExpired from subprocess.run collapses to None."""
         mock_run.side_effect = subprocess.TimeoutExpired(cmd="vainfo", timeout=5)
         assert _probe_vaapi_driver("/dev/dri/renderD128") is None
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_probe_returns_none_when_driver_line_absent(self, mock_run):
         """stdout that lacks a Driver version: line yields None."""
         mock_run.return_value = MagicMock(
@@ -704,7 +704,7 @@ class TestProbeVaapiDriver:
         )
         assert _probe_vaapi_driver("/dev/dri/renderD128") is None
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_probe_returns_none_when_driver_line_is_empty(self, mock_run):
         """An empty Driver version: value yields None rather than ''."""
         mock_run.return_value = MagicMock(
@@ -761,7 +761,7 @@ class TestHwaccelCudaDeviceIndex:
     """_test_hwaccel_functionality passes -hwaccel_device when a CUDA index is given."""
 
     @patch("os.path.exists", return_value=True)
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_cuda_index_flag_added(self, mock_run, _mock_exists):
         mock_run.return_value = MagicMock(returncode=0)
 

@@ -7,11 +7,12 @@ import threading
 
 import pytest
 
-from media_preview_generator import bounded_process, upgrade
+from media_preview_generator import upgrade
 from media_preview_generator.gpu import cache, detect
 from media_preview_generator.gpu.detect import detect_all_gpus as real_detect_all_gpus
 from media_preview_generator.gpu.ffmpeg_capabilities import FFmpegNoAnswerError
 from media_preview_generator.nodes.server import info
+from media_preview_generator.subprocesses import bounded_process
 from media_preview_generator.web.settings_manager import SettingsManager
 
 SILENT = FFmpegNoAnswerError("didn't answer within 30 seconds")

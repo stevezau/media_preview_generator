@@ -158,7 +158,7 @@ def cut_short(ffmpeg, tmp_path_factory):
 
 @pytest.mark.parametrize("container", ["mkv", "mp4"])
 def test_a_file_cut_short_reads_no_tail_and_is_measured_where_it_ends(cut_short, container):
-    from media_preview_generator.ffprobe import ffprobe_path_for, probe_media
+    from media_preview_generator.media.ffprobe import ffprobe_path_for, probe_media
 
     ffmpeg, files = cut_short
     whole, cut = files[container]

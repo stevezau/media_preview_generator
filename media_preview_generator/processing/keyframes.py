@@ -8,8 +8,8 @@ from collections.abc import Callable
 from loguru import logger
 
 from ..config import Config
-from ..ffprobe import ProbeError, ffprobe_path_for, last_video_time_s
-from ..media_length import is_cut_short
+from ..media.ffprobe import ProbeError, ffprobe_path_for, last_video_time_s
+from ..media.media_length import is_cut_short
 from . import media_details
 
 # Issue #238 / #256 — how many byte-identical thumbnails we tolerate before
@@ -65,8 +65,9 @@ KEYFRAME_PROBE_WINDOW_MIN_S = 15.0
 # guarantee described above with half the read.  The names are MediaInfo's General ``Format``.
 # Others keep the 3x window: MPEG-TS seeks to a timestamp, not a keyframe
 # (checked against real files), and the rest are untested.  WebM shares the
-# Matroska demuxer and QuickTime files report as MPEG-4.
-KEYFRAME_PROBE_ANCHORED_FORMATS = frozenset({"Matroska", "WebM", "MPEG-4", "AVI"})
+# Matroska demuxer.  MP4 and MOV files are both MPEG-4 to an older MediaInfo,
+# which a node can have installed.
+KEYFRAME_PROBE_ANCHORED_FORMATS = frozenset({"Matroska", "WebM", "MP4", "QuickTime", "MPEG-4", "AVI"})
 KEYFRAME_PROBE_ANCHORED_WINDOW_FACTOR = 1.5
 # Halved windows sample less of the file, so a sparse stretch is a little more
 # likely to slip through; that costs one keyframe pass, because the duplicate
@@ -288,7 +289,7 @@ def _keyframe_probe_window_length(gap_limit: float, anchored: bool = False) -> f
 
 
 def container_format(media_info) -> str | None:
-    """MediaInfo's General ``Format`` for the file (``Matroska``, ``MPEG-4``,
+    """MediaInfo's General ``Format`` for the file (``Matroska``, ``MP4``,
     ``MPEG-TS``...), or ``None`` when MediaInfo didn't report one."""
     tracks = getattr(media_info, "general_tracks", None) or []
     fmt = getattr(tracks[0], "format", None) if tracks else None

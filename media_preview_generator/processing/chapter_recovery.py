@@ -15,7 +15,7 @@ from typing import IO, TYPE_CHECKING, cast
 
 from PIL import Image
 
-from ..bif_reader import read_checked_index
+from ..output.bif_reader import read_checked_index
 from ..output.journal import outputs_have_content
 from ..output.plex_hash import (
     SourceFileChangedError,

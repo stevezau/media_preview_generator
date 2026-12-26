@@ -9,7 +9,7 @@ from enum import Enum
 from typing import NamedTuple
 
 from ..marker_types import Candidate, FileLimits, Marker, MarkerType, Source, fit_markers_to_end, unusable_server_marker
-from ..media_length import is_cut_short
+from ..media.media_length import is_cut_short
 from ..plex_versions import is_optimized_copy
 from .codec import PART_KEY, TYPE_TEXT, TaggingRow, decode_extra_data, rows_served, served_of
 from .errors import PublishError

@@ -130,7 +130,7 @@ class TestOneFileUnderTwoLocalMounts:
         dispatched: list = []
         with (
             patch(
-                "media_preview_generator.plex_client.expand_directory_to_media_files",
+                "media_preview_generator.servers.plex_client.expand_directory_to_media_files",
                 side_effect=lambda paths, mappings, cancel_check=None: paths,
             ),
             patch("media_preview_generator.jobs.orchestrator.os.path.exists", side_effect=lambda p: p in on_disk),
@@ -227,7 +227,7 @@ def test_an_intro_and_credits_job_says_a_path_outside_media_root_was_not_process
     with (
         patch("media_preview_generator.allowed_paths.MEDIA_ROOT", "/elsewhere"),
         patch(
-            "media_preview_generator.plex_client.expand_directory_to_media_files",
+            "media_preview_generator.servers.plex_client.expand_directory_to_media_files",
             side_effect=lambda paths, mappings, cancel_check=None: paths,
         ),
     ):

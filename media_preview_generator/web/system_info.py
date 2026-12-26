@@ -54,7 +54,7 @@ def _installed_build() -> dict:
         from (empty when unset or left at the Dockerfile's "unknown" default).
     """
     from ..utils import is_docker_environment
-    from ..version_check import get_current_version, parse_version
+    from .version_check import get_current_version, parse_version
 
     git_branch_raw = (os.environ.get("GIT_BRANCH") or "").strip()
     git_sha_raw = (os.environ.get("GIT_SHA") or "").strip()
@@ -107,7 +107,7 @@ def read_version_info() -> dict:
         ):
             return version_cache["result"]
 
-    from ..version_check import get_branch_head_sha, get_latest_github_release, parse_version
+    from .version_check import get_branch_head_sha, get_latest_github_release, parse_version
 
     build = _installed_build()
     install_type = build["install_type"]

@@ -102,7 +102,7 @@ class TestUrlWithoutToken:
         settings.set("plex_url", "http://saved:32400")
         settings.set("plex_token", "saved-token")
 
-        with patch("requests.get") as get, patch("media_preview_generator.plex_client.plex_server") as connect:
+        with patch("requests.get") as get, patch("media_preview_generator.servers.plex_client.plex_server") as connect:
             resp = client.post("/api/plex/libraries", headers=AUTH, json={"url": URL})
 
         assert resp.status_code == 400

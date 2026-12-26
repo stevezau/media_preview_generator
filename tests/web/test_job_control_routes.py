@@ -272,8 +272,8 @@ def test_start_now_says_whether_the_batch_was_gone_or_its_job_failed_to_start(cl
 
 
 def test_every_job_source_has_a_name():
-    from media_preview_generator.job_sources import source_label
     from media_preview_generator.jobs.preview_config import RECENTLY_ADDED_JOB_SOURCE
+    from media_preview_generator.jobs.sources import source_label
     from media_preview_generator.library_health.runner import CATCH_UP_SOURCE
     from media_preview_generator.markers import triggers
     from media_preview_generator.markers.job_runner import RECENTLY_ADDED_SOURCE

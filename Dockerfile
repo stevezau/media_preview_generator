@@ -181,7 +181,7 @@ COPY --from=model /models/ /app/models/
 COPY --from=voice-model /models/ /app/models/
 
 # Replace init-adduser with clean version (no branding)
-COPY docker-init-user.sh /etc/s6-overlay/s6-rc.d/init-adduser/run
+COPY docker/init-user.sh /etc/s6-overlay/s6-rc.d/init-adduser/run
 RUN chmod +x /etc/s6-overlay/s6-rc.d/init-adduser/run
 
 # /dev/dri/by-path/ fixup — Intel NEO (OpenCL) enumerates GPUs only via
@@ -189,7 +189,7 @@ RUN chmod +x /etc/s6-overlay/s6-rc.d/init-adduser/run
 # only for NVIDIA cards.  On mixed Intel+NVIDIA containers the Intel GPU
 # is invisible to OpenCL without this (VAAPI still works).  Idempotent /
 # no-op on single-vendor and bare-metal setups.
-COPY docker-init-dri-by-path.sh /etc/s6-overlay/s6-rc.d/init-dri-by-path/run
+COPY docker/init-dri-by-path.sh /etc/s6-overlay/s6-rc.d/init-dri-by-path/run
 RUN chmod +x /etc/s6-overlay/s6-rc.d/init-dri-by-path/run && \
     echo oneshot > /etc/s6-overlay/s6-rc.d/init-dri-by-path/type && \
     echo /etc/s6-overlay/s6-rc.d/init-dri-by-path/run \
@@ -218,7 +218,7 @@ COPY pyproject.toml ./
 COPY media_preview_generator/ ./media_preview_generator/
 
 # Copy wrapper script
-COPY wrapper.sh /app/wrapper.sh
+COPY docker/wrapper.sh /app/wrapper.sh
 RUN chmod +x /app/wrapper.sh
 
 # Persist build metadata as a JSON artifact too — startup logs read this

@@ -10,11 +10,11 @@ from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
-from .. import plex_client
 from ..markers.external_ids import ORDER_UNKNOWN
 from ..path_mapping import expand_path_mapping_candidates
 from ..rating_key import bare_rating_key
 from ..utils import redact_secrets
+from . import plex_client
 from .base import (
     ItemLookupError,
     ServerNoAnswerError,

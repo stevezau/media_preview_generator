@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 from io import BytesIO
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
+from media_preview_generator.web.routes import api_bif
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 SHARED_FLASK_APP = "signed_in"
@@ -73,6 +75,23 @@ def test_a_trickplay_frame_is_cut_from_its_place_on_its_sheet(get, sheets):
         red, green, _blue = thumbnail.convert("RGB").getpixel((8, 4))
         assert thumbnail.size == (16, 8)
     assert green > 150 > red
+
+
+def test_only_so_many_sheets_are_decoded_at_once(get, sheets, monkeypatch):
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(api_bif, "_sheet_slots", slots)
+    answers: list[int] = []
+    page = threading.Thread(
+        target=lambda: answers.append(_frame(get, sheets, index=0, tile_width=2, tile_height=2).status_code)
+    )
+
+    with slots:
+        page.start()
+        page.join(0.5)
+        assert answers == []
+    page.join(10)
+
+    assert answers == [200]
 
 
 @pytest.mark.parametrize("tiles", [{"tile_width": 33, "tile_height": 2}, {"tile_width": 2, "tile_height": 17}])

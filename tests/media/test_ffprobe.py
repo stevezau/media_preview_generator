@@ -1,4 +1,4 @@
-"""Tests for media_preview_generator.ffprobe."""
+"""Tests for media_preview_generator.media.ffprobe."""
 
 import json
 import os
@@ -10,9 +10,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator import bounded_process
-from media_preview_generator import ffprobe as ffprobe_mod
-from media_preview_generator.ffprobe import (
+from media_preview_generator.media import ffprobe as ffprobe_mod
+from media_preview_generator.media.ffprobe import (
     IMPLAUSIBLE_LENGTH_MS,
     Chapter,
     ProbeError,
@@ -26,9 +25,10 @@ from media_preview_generator.ffprobe import (
     probe_media,
     video_packets,
 )
+from media_preview_generator.subprocesses import bounded_process
 from tests.helpers.waiting import wait_for
 
-RUN = "media_preview_generator.ffprobe.subprocess.Popen"
+RUN = "media_preview_generator.media.ffprobe.subprocess.Popen"
 # Display matrices as ffprobe prints them (``-show_entries stream_side_data=displaymatrix``) for ``-display_rotation
 # 90``, for ``-display_hflip``, and for a stream shown as stored.
 TURNED_90 = "\n00000000:           0      -65536           0\n00000001:       65536           0           0\n00000002:           0           0  1073741824\n"
@@ -427,7 +427,7 @@ def test_a_stalled_ffprobe_never_holds_its_caller(tmp_path, monkeypatch, holds_o
             )
         return started[-1]
 
-    monkeypatch.setattr("media_preview_generator.ffprobe.subprocess.Popen", popen)
+    monkeypatch.setattr("media_preview_generator.media.ffprobe.subprocess.Popen", popen)
     began = time.monotonic()
     try:
         with pytest.raises(ProbeTimeoutError):
@@ -460,7 +460,7 @@ def test_ffprobe_path_prefers_sibling_of_ffmpeg(tmp_path):
 
 
 def test_ffprobe_path_falls_back_to_path_lookup(tmp_path):
-    with patch("media_preview_generator.ffprobe.shutil.which", return_value="/usr/bin/ffprobe"):
+    with patch("media_preview_generator.media.ffprobe.shutil.which", return_value="/usr/bin/ffprobe"):
         assert ffprobe_path_for(str(tmp_path / "ffmpeg")) == "/usr/bin/ffprobe"
         assert ffprobe_path_for(None) == "/usr/bin/ffprobe"
 
@@ -471,7 +471,7 @@ def test_ffprobe_path_skips_non_executable_sibling(tmp_path):
     ffmpeg.write_text("")
     ffprobe.write_text("")
     ffprobe.chmod(0o644)  # a sibling file that exists but isn't runnable must not be trusted
-    with patch("media_preview_generator.ffprobe.shutil.which", return_value="/usr/bin/ffprobe"):
+    with patch("media_preview_generator.media.ffprobe.shutil.which", return_value="/usr/bin/ffprobe"):
         assert ffprobe_path_for(str(ffmpeg)) == "/usr/bin/ffprobe"
 
 
@@ -541,7 +541,7 @@ def test_chapter_with_missing_start_time_is_skipped():
 
 
 def test_ffprobe_path_returns_literal_when_which_finds_nothing():
-    with patch("media_preview_generator.ffprobe.shutil.which", return_value=None):
+    with patch("media_preview_generator.media.ffprobe.shutil.which", return_value=None):
         assert ffprobe_path_for(None) == "ffprobe"
 
 
@@ -549,7 +549,7 @@ def test_ffprobe_path_skips_directory_named_ffprobe(tmp_path):
     ffmpeg = tmp_path / "ffmpeg"
     ffmpeg.write_text("")
     (tmp_path / "ffprobe").mkdir()  # a directory, not a binary -- os.access(X_OK) alone would pass this
-    with patch("media_preview_generator.ffprobe.shutil.which", return_value="/usr/bin/ffprobe"):
+    with patch("media_preview_generator.media.ffprobe.shutil.which", return_value="/usr/bin/ffprobe"):
         assert ffprobe_path_for(str(ffmpeg)) == "/usr/bin/ffprobe"
 
 
@@ -623,7 +623,7 @@ def test_two_stuck_ffprobes_keep_a_third_from_starting(monkeypatch):
         started.append(_Proc(released=False))
         return started[-1]
 
-    monkeypatch.setattr("media_preview_generator.ffprobe.subprocess.Popen", popen)
+    monkeypatch.setattr("media_preview_generator.media.ffprobe.subprocess.Popen", popen)
     try:
         for name in ("a.mkv", "b.mkv"):
             with pytest.raises(ProbeTimeoutError):
@@ -635,7 +635,7 @@ def test_two_stuck_ffprobes_keep_a_third_from_starting(monkeypatch):
         assert len(started) == 2  # no ffprobe started for the third file
         started[0].released.set()  # one stall ends
         wait_for(lambda: ffprobe_mod.stuck_processes(ffprobe_mod.FFPROBE_REAPER) == 1, what="one stuck ffprobe")
-        monkeypatch.setattr("media_preview_generator.ffprobe.subprocess.Popen", lambda *a, **k: _ok({}))
+        monkeypatch.setattr("media_preview_generator.media.ffprobe.subprocess.Popen", lambda *a, **k: _ok({}))
         assert probe_media("/m/c.mkv", ffprobe="ffprobe").duration_ms is None  # room again: it runs
     finally:
         for proc in started:
