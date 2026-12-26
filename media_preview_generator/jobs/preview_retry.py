@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 
 class RetryNotStartedError(Exception):
-    """A retry job was saved but its thread couldn't be started: the job is failed. The message says why."""
+    """A retry job was saved but its thread couldn't be started: the job is failed. The message is its error."""
 
 
 @dataclass(frozen=True)
@@ -448,12 +448,17 @@ def _spawn_retry_job(
             scheduled_at=scheduled_at,
             wait_seconds=backoff_delay,
         )
+        head = job_manager.get_job(parent_id)
+        if head is None or head.status is JobStatus.CANCELLED:
+            # Cancelled before it was a chain, so the cancel didn't reach this retry.
+            job_manager.cancel_job(retry_id)
+            return
         start(retry_id, overrides)
 
     retry_job, started = start_one_retry(job_manager, parent_id, attempt, create=create, start=mark_scheduled_and_start)
     if started is RetryStart.NOT_STARTED:
         failed = job_manager.get_job(retry_job.id)
-        raise RetryNotStartedError(f"A retry of this job failed: {failed.error if failed else 'it was deleted'}")
+        raise RetryNotStartedError(str(failed.error if failed else "The retry job was deleted before it started"))
     return retry_job.id
 
 
@@ -574,16 +579,20 @@ def end_unstarted_retry_chain(job_manager: JobManager, job_id: str, budget: Retr
         job_manager: The job manager.
         job_id: The job that just ran.
         budget: Where it stands in its retries.
-        reason: Why, as ``RetryNotStartedError`` says it.
+        reason: The error of the retry that didn't start.
     """
-    job_manager.add_log(job_id, f"ERROR - {reason}")
+    message = f"A retry of this job failed: {reason}"
+    job_manager.add_log(job_id, f"ERROR - {message}")
     if budget.is_retry:
+        # The head words it from this job's error.
         job_manager.complete_job(job_id, error=reason)
         settle_ended_retry_chain(job_manager, job_id)
         return
     head = job_manager.get_job(job_id)
     if head is None:
         return
+    # Ends the run's own bookkeeping: left counted as running, the job can't be deleted until a restart.
+    job_manager.complete_job(job_id, error=message)
     job_manager.upsert_retry_chain_job(
         basename=head.library_name or "",
         attempt=1,
@@ -592,7 +601,7 @@ def end_unstarted_retry_chain(job_manager: JobManager, job_id: str, budget: Retr
         wait_seconds=None,
         outcome="exhausted",
         originating_job_id=job_id,
-        reason=reason,
+        reason=message,
         successes=count_successes(head.progress.outcome),
     )
 

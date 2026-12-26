@@ -34,9 +34,10 @@ def manager(tmp_path, monkeypatch, settings):
     jm.close()
 
 
-def _finish(manager: jobs.JobManager, job_id: str, start) -> None:
+def _finish(manager: jobs.JobManager, job_id: str, start, failures: list | None = None) -> None:
     result = RunResult(webhook_resolution={"unresolved_paths": [PATH], "total_paths": 1})
-    preview_outcome.finish_preview_run(manager, job_id, PreviewRun(result, [], job_id), start_retry=start)
+    run = PreviewRun(result, failures or [], job_id)
+    preview_outcome.finish_preview_run(manager, job_id, run, start_retry=start)
 
 
 def _job(manager: jobs.JobManager, **config) -> job_models.Job:
@@ -92,11 +93,42 @@ def test_a_retry_whose_thread_cant_start_is_failed_and_the_chain_ends(manager, r
             outcome="scheduled",
             originating_job_id=head.id,
         )
+        manager.complete_job(head.id)  # its own run is over
         current = _job(manager, is_retry=True, parent_job_id=head.id, retry_attempt=1, max_retries=3)
 
-    _finish(manager, current.id, start)
+    broken = {"file": "/m/broken.mkv", "exit_code": 1, "reason": "bad header"}
+
+    _finish(manager, current.id, start, [broken])
 
     failed = next(job for job in _retries(manager, head.id) if job.id != current.id)
     assert failed.status is job_models.JobStatus.FAILED
     assert "no threads" in failed.error
     assert manager.get_job(head.id).status not in (job_models.JobStatus.PENDING, job_models.JobStatus.RUNNING)
+    assert manager.get_job(head.id).error.count("A retry of this job failed") == 1
+    assert any("/m/broken.mkv" in line for line in manager.get_logs(current.id))
+    # Nothing of the chain still counts as running, so the job can be deleted without a restart.
+    assert manager.delete_job(head.id)
+
+
+@pytest.mark.parametrize("retry_of_a_retry", [False, True])
+def test_a_job_cancelled_while_its_retry_is_made_starts_no_retry(manager, monkeypatch, retry_of_a_retry):
+    start = MagicMock()
+    head = _job(manager, server_id="plex-1")
+    current = head
+    if retry_of_a_retry:
+        current = _job(manager, is_retry=True, parent_job_id=head.id, retry_attempt=1, max_retries=3)
+    create = manager.create_job
+
+    def cancelled_meanwhile(**kwargs):
+        retry = create(**kwargs)
+        manager.cancel_job(head.id)
+        return retry
+
+    monkeypatch.setattr(manager, "create_job", cancelled_meanwhile)
+
+    _finish(manager, current.id, start)
+
+    start.assert_not_called()
+    (retry,) = [job for job in _retries(manager, head.id) if job.id != current.id]
+    assert retry.status is job_models.JobStatus.CANCELLED
+    assert manager.get_job(head.id).status is job_models.JobStatus.CANCELLED

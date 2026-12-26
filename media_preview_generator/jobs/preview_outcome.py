@@ -89,8 +89,14 @@ def finish_preview_run(
                 start=start_retry,
             )
         except RetryNotStartedError as exc:
+            _log_failures(job_manager, job_id, run.failures)
             end_unstarted_retry_chain(job_manager, job_id, budget, str(exc))
             return
+
+    # Cancelled while the retry was being made.
+    cancelled_since = retry_job_id is not None and job_manager.is_cancellation_requested(job_id)
+    if cancelled_since:
+        status = "cancelled"
 
     if budget.is_retry and not retry_job_id and status != "cancelled":
         end_retry_chain(job_manager, job_config, budget, plan, tally)
@@ -196,14 +202,7 @@ def _problem_clauses(
 ) -> list[str]:
     """The problems to name in the job's message; each failed file also gets its own log line here."""
     failures = run.failures
-    if failures:
-        job_manager.add_log(job_id, f"WARNING - {len(failures)} file(s) failed during processing")
-        for i, failure in enumerate(failures, 1):
-            worker = f"[{failure['worker_type']}] " if failure.get("worker_type") else ""
-            job_manager.add_log(
-                job_id,
-                f"ERROR - {i}. {worker}exit={failure['exit_code']} | {failure['reason']} | {failure['file']}",
-            )
+    _log_failures(job_manager, job_id, failures)
 
     # Not logged clause by clause: the joined summary is the job log's one line for them.
     parts = file_problem_clauses(
@@ -220,6 +219,19 @@ def _problem_clauses(
     if retry_job_id:
         parts.append(f"{len(plan.paths)} path(s) sent for retry")
     return parts
+
+
+def _log_failures(job_manager: JobManager, job_id: str, failures: list) -> None:
+    """A log line for each file that failed."""
+    if not failures:
+        return
+    job_manager.add_log(job_id, f"WARNING - {len(failures)} file(s) failed during processing")
+    for i, failure in enumerate(failures, 1):
+        worker = f"[{failure['worker_type']}] " if failure.get("worker_type") else ""
+        job_manager.add_log(
+            job_id,
+            f"ERROR - {i}. {worker}exit={failure['exit_code']} | {failure['reason']} | {failure['file']}",
+        )
 
 
 def _complete_without_problems(
