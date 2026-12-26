@@ -17,8 +17,8 @@ retry-cascade tier fires for each probe/validator branch:
    no slow-path line.
 5. gap just beyond the tolerance → ``use_skip=False`` + an INFO line.
 
-The integration tests deliberately do NOT use the autouse fixture from
-``test_media_processing.py`` (different module, different scope), so the
+The integration tests deliberately do NOT use the autouse fixture in
+``tests/helpers/scripted_ffmpeg.py`` (different module, different scope), so the
 real helpers and the real generate_images flow execute end-to-end with
 only the subprocess + filesystem boundary mocked.
 """

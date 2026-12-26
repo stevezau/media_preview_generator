@@ -2,7 +2,7 @@
 
 What this test catches
 ----------------------
-The unit suite in ``tests/test_media_processing.py`` asserts the filter strings.  These tests run the real production
+The unit tests in ``tests/test_processing_filter_chain.py`` assert the filter strings.  These tests run the production
 code path (``processing.generator.generate_images``) on a small HDR10 fixture and compare the output JPEG to a
 checked-in golden frame by PSNR, so they catch a chain that FFmpeg rejects, a broken scale step, a collapsed
 histogram and drift in the tone-mapped picture.
