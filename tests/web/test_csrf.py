@@ -172,12 +172,13 @@ class TestApiTokenScripts:
 
 
 class TestWebhookReceivers:
-    def test_exactly_the_webhook_receivers_are_exempt(self, app):
+    def test_exactly_the_routes_with_a_credential_of_their_own_are_exempt(self, app):
         exempt = {
-            endpoint for endpoint, view in app.view_functions.items() if getattr(view, "is_webhook_receiver", False)
+            endpoint for endpoint, view in app.view_functions.items() if getattr(view, "checks_own_credential", False)
         }
 
-        assert exempt == set(WEBHOOK_RECEIVERS)
+        # A node's code isn't a wrong access token.
+        assert exempt == {*WEBHOOK_RECEIVERS, "api.pair_node"}
 
     def test_receiver_runs_whatever_sec_fetch_site_says(self, app):
         resp = app.test_client().post(

@@ -1096,7 +1096,7 @@ Each entry in `servers` has `name`, `machine_id`, `host`, `port`, `ssl`, `uri`, 
 
 ### Nodes endpoints
 
-A `NODE_ROW` has `id`, `name`, `url`, `enabled`, `state`, `reason`, `version`, `roles`, `legacy`, `platform`, `gpus`,
+A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `state`, `reason`, `version`, `roles`, `legacy`, `platform`, `gpus`,
 `cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
 (`{"must_fix", "recommended"}`) and `edit_tag`. It never holds the key.
 
@@ -1107,6 +1107,9 @@ A `NODE_ROW` has `id`, `name`, `url`, `enabled`, `state`, `reason`, `version`, `
 | POST | `/api/nodes` | Add a node (the [`nodes`](#nodes) fields). `201` with its row. `400` for a bad field, `409` if already added. |
 | PUT | `/api/nodes/{id}` | Change `name`, `url`, `key`, `enabled` or `path_mappings`. A new `url` needs the key again. With `edit_tag`, `409` if the node changed since you read it. |
 | DELETE | `/api/nodes/{id}` | Remove it. `409` with `used_by` while a worker group or Plex server uses it. |
+| POST | `/api/nodes/pairing` | Make a one-time code, for a new node or for `{"node_id"}`. `201` with `id`, `code`, `expires_at`, `version`, `released`, `puid`, `pgid`. |
+| GET | `/api/nodes/pairing/{id}` | What became of a code: `state` (`waiting`, `refused`, `connected` or `expired`), `kind`, `message`, `node_id`, `name`, `gpu`, `was_here`. |
+| POST | `/api/node-link/pair` | What a worker node calls with its code. It needs no sign-in or access token. |
 | POST | `/api/nodes/check` | Check every enabled node in the background. `202`; rows show `checking` until done. |
 | POST | `/api/nodes/{id}/check` | Check one node the same way. |
 | POST | `/api/nodes/{id}/rescan-gpus` | Detect its GPUs again. Returns the row. `502` if it can't be asked. |

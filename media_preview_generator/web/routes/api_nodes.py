@@ -40,8 +40,10 @@ from ...nodes.registry import (
     other_protocol,
 )
 from ...nodes.settings import (
+    CONNECTS_NODE,
     KEY_MASK,
     find_node,
+    is_linked,
     node_mappings,
     node_users,
     normalise_key,
@@ -68,6 +70,7 @@ PROBE_NOT_A_NODE = "not_a_node"
 NODE_TEXT_MAX = 500
 NODE_LIST_MAX = 64
 NODE_DEPTH_MAX = 4
+NO_ADDRESS_OR_KEY = "This node connects to the app, so it has no address or key to change."
 KEY_FOR_NEW_ADDRESS = "Type the node's key again: a saved key is only sent to the address it was saved with."
 CHANGED_ELSEWHERE = "This node was changed in another tab. Reload the page, then make your change again."
 NODE_REMOVED = "This node was removed in another tab."
@@ -103,6 +106,8 @@ def _node_row(record: dict, details: NodeDetails | None) -> dict[str, Any]:
         "id": record["id"],
         "name": record.get("name", ""),
         "url": record.get("url", ""),
+        "connects": CONNECTS_NODE if is_linked(record) else "address",
+        "last_called": _last_called(record),
         "enabled": bool(record.get("enabled", True)),
         "state": view.state if view else "connecting",
         "reason": view.reason if view else "",
@@ -119,6 +124,15 @@ def _node_row(record: dict, details: NodeDetails | None) -> dict[str, Any]:
         "to_fix": _to_fix(record, details),
         "edit_tag": _edit_tag(record),
     }
+
+
+def _last_called(record: dict) -> float | None:
+    """When a node that calls the app last did; None for one reached by address."""
+    if not is_linked(record):
+        return None
+    from ...nodes.link import hub
+
+    return hub.get_links().last_called(record["id"])
 
 
 def _to_fix(record: dict, details: NodeDetails | None) -> dict[str, int]:
@@ -486,6 +500,8 @@ def update_node(node_id: str):
             return _not_found()
         if loaded_tag is not None and loaded_tag != _edit_tag(existing):
             return jsonify({"error": CHANGED_ELSEWHERE}), 409
+        if is_linked(existing) and ("url" in data or "key" in data):
+            return jsonify({"error": NO_ADDRESS_OR_KEY}), 400
         if "url" in data and data.get("key") in (None, KEY_MASK):
             new_url = normalise_url(data["url"])[0]
             if new_url is not None and not _same_address(new_url, existing):
@@ -552,6 +568,11 @@ def delete_node(node_id: str):
         # again (a restored backup) would otherwise read the gone node's cached Intro & Credits answer.
         forget_node_capability(node_id)
         _forget_switched_off_choice(sm, node_id)
+    if is_linked(existing):
+        from ...nodes.link import hub
+
+        # Its key went with the record; this ends the request it may be waiting on.
+        hub.get_links().forget(node_id)
     logger.info("Removed node {}", existing.get("name"))
     return jsonify({"ok": True})
 

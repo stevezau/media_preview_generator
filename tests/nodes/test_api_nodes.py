@@ -31,6 +31,8 @@ NODE_ROW_KEYS = {
     "id",
     "name",
     "url",
+    "connects",
+    "last_called",
     "enabled",
     "state",
     "reason",
@@ -1721,7 +1723,7 @@ class TestTheReference:
         missing = []
         for rule in client.application.url_map.iter_rules():
             if rule.rule.startswith("/api/nodes"):
-                path = rule.rule.replace("<node_id>", "{id}")
+                path = re.sub(r"<[^>]+>", "{id}", rule.rule)
                 methods = sorted(rule.methods - {"HEAD", "OPTIONS"})
                 missing += [f"{m} {path}" for m in methods if f"| {m} | `{path}` |" not in text]
         assert missing == []
