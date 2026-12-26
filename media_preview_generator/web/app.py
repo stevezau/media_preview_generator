@@ -416,7 +416,8 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
     """
     from ..config import media_mount_issues
 
-    issues = media_mount_issues(media_servers)
+    # Asked once, so a folder that hasn't answered yet is logged now: nothing asks again until a page is open.
+    issues = media_mount_issues(media_servers, stalled_after_s=0)
     for issue in issues:
         if issue["issue"] == "empty":
             logger.warning(

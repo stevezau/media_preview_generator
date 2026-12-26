@@ -157,6 +157,27 @@
 .lh-err { color: var(--bad); font-size: 0.8125rem; overflow-wrap: anywhere; }
 .lh-note { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
 
+.lh-older {
+    display: block;
+    color: var(--muted);
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.lh-older-act { white-space: nowrap; }
+
+.lh-redo {
+    min-height: 24px;
+    background: none;
+    border: 0;
+    padding: 0;
+    color: var(--bs-link-color);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.lh-redo:disabled { color: var(--faint); }
+
 .lh-warn-note {
     background: none;
     border: 0;
