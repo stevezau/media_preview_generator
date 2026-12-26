@@ -104,7 +104,7 @@ class TestNoAnswer:
 
     def test_a_message_nobody_takes_did_not_run(self):
         links, _clock = fake_links()
-        links.next(NODE, "p", [], APP_URL)
+        links.next(NODE, "p", [], APP_URL, generation=0)
 
         with pytest.raises(NodeUnreachableError) as raised:
             _client(links).start_task({"op": "x"})
@@ -127,7 +127,7 @@ class TestNoAnswer:
         links.on_connected(lambda _node_id: connected.set())
 
         def half() -> None:
-            while not (messages := links.next(NODE, "p", [], APP_URL)):
+            while not (messages := links.next(NODE, "p", [], APP_URL, generation=0)):
                 pass
             links.answer(NODE, "p", messages[0]["id"], 0, False, 200, "application/json", b"{")
 

@@ -158,16 +158,22 @@
     }
 
     // "worker group GPUs", "worker groups GPUs, CPU Workers"; '' without items.
-    function named(kind, items, separator = ' ') {
+    function named(kind, items) {
         const names = (items || []).map(nameOf).filter(Boolean);
-        return names.length ? `${kind}${names.length > 1 ? 's' : ''}${separator}${names.join(', ')}` : '';
+        return names.length ? `${kind}${names.length > 1 ? 's' : ''}: ${names.join(', ')}` : '';
+    }
+
+    // The same inside a sentence, where the quotes keep a name apart from its words: worker groups "GPUs", "Night".
+    function quoted(kind, items) {
+        const names = (items || []).map(nameOf).filter(Boolean).map((name) => `"${name}"`);
+        return names.length ? `${kind}${names.length > 1 ? 's' : ''} ${names.join(', ')}` : '';
     }
 
     // Who uses the machine, from used_by ({groups: [{id, name}], servers: [{id, name}]}): "Worker groups: GPUs, CPU
     // Workers"; '' for nobody.
     function usedByText(usedBy) {
         const { groups, servers } = usedBy || {};
-        return [named('Worker group', groups, ': '), named('Plex server', servers, ': ')].filter(Boolean).join(' · ');
+        return [named('Worker group', groups), named('Plex server', servers)].filter(Boolean).join(' · ');
     }
 
     function notUsedText(node) {
@@ -828,8 +834,8 @@
     // finished: step 2 was saved with Finish; closing it any other way still keeps its rows. opening / probing: bumped
     // when the dialog opens or closes / when the address or key changes, so a late answer knows it is out of date.
     // finishing: Finish's save is under way, so closing the dialog must not send the same rows a second time.
-    // byAddress: the address and key fields are shown, not the command. paired: the app's answer once a node that ran
-    // the command has connected.
+    // byAddress: the address and key fields are shown, not the command. pairing: the NodePairing that shows the command
+    // (made in init). paired: the app's answer once a node that ran the command has connected.
     const add = {
         probe: null, node: null, editor: null, pairing: null, byAddress: false, paired: null,
         finished: false, finishing: false, opening: 0, probing: 0,
@@ -1578,11 +1584,11 @@
         const urlEl = $('#nodeSetUrl');
         const keyEl = $('#nodeSetKey');
         const linked = isLinked(node);
-        nameEl.classList.toggle('is-invalid', !nameEl.value.trim());
-        urlEl.classList.toggle('is-invalid', !urlEl.value.trim());
-        keyEl.classList.toggle('is-invalid', !keyEl.value.trim());
+        // A linked node has no address or key to fill in.
+        const missing = [nameEl, ...(linked ? [] : [urlEl, keyEl])].filter((el) => !el.value.trim());
+        [nameEl, urlEl, keyEl].forEach((el) => el.classList.toggle('is-invalid', missing.includes(el)));
         const result = $('#nodeSettingsResult');
-        if (!nameEl.value.trim() || (!linked && (!urlEl.value.trim() || !keyEl.value.trim()))) {
+        if (missing.length) {
             result.className = 'sm-tres bad';
             result.textContent = linked ? 'A name is needed.' : 'Name, address and key are all needed.';
             return;
@@ -1652,12 +1658,12 @@
 
     function removeQuestion(node) {
         const groups = (node.used_by || {}).groups || [];
-        const kept = named('worker group', groups.filter((g) => !g.only_node));
+        const kept = quoted('worker group', groups.filter((g) => !g.only_node));
         const emptied = groups.filter((g) => g.only_node);
         const bits = [`This app stops using it${kept ? ` and takes it out of ${kept}` : ''}.`];
         if (emptied.length) {
             const [has, is] = emptied.length > 1 ? ['have', 'they are'] : ['has', 'it is'];
-            bits.push(`${named('Worker group', emptied)} ${has} no other device, so ${is} removed too.`);
+            bits.push(`${quoted('Worker group', emptied)} ${has} no other device, so ${is} removed too.`);
         }
         bits.push('The node itself keeps running.');
         return bits.join(' ');
@@ -1678,7 +1684,7 @@
             out.textContent = reason;
             out.classList.remove('d-none');
         };
-        const inUse = (servers) => `It opens Plex's database for ${named('Plex server', servers)}. First choose something else under Plex database on the server's Connection tab.`;
+        const inUse = (servers) => `It opens Plex's database for ${quoted('Plex server', servers)}. First choose something else under Plex database on the server's Connection tab.`;
         const servers = (node.used_by || {}).servers || [];
         if (servers.length) {
             refuse(inUse(servers));

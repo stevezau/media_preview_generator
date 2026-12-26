@@ -328,6 +328,18 @@ class TestForget:
             answer.read(10, 1)
         assert _refusal(lambda: reply(links, message_id, 1)) == wire.KIND_GONE
 
+    def test_a_request_whose_key_was_checked_before_it_opens_no_mailbox(self):
+        links, _clock = fake_links()
+        checked_at = links.generation(NODE)
+        links.forget(NODE)
+
+        with pytest.raises(wire.Refused) as refused:
+            links.next(NODE, "old machine", [], APP_URL, generation=checked_at)
+
+        assert refused.value.kind == wire.KIND_AUTH
+        assert links.last_called(NODE) is None
+        assert ask(links, process="new machine") == []  # not "another machine is connected"
+
     def test_a_call_still_queued_learns_nothing_ran(self):
         links, clock = fake_links()
         ask(links)
