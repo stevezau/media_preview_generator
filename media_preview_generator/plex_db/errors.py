@@ -48,8 +48,11 @@ class CapabilityReport:
 class PublishError(Exception):
     """A publisher call failed; ``state`` says which capability problem caused it (if any).
 
-    From ``write``: with ``atomic_writes`` nothing changed on the server; otherwise it may hold a partial write.
+    From ``write``: with ``atomic_writes`` nothing changed on the server; otherwise it may hold a partial write, unless
+    ``nothing_written`` says the error proves it doesn't.
     """
+
+    nothing_written = False
 
     def __init__(self, message: str, *, state: Capability | None = None) -> None:
         super().__init__(message)
@@ -87,6 +90,8 @@ class NodeRefusedError(AgentError):
     The Nodes page or the registry's next check lifts it at any moment, so a check that ends in one is never reused for
     a job's next file (``details["node_refused"]``).
     """
+
+    nothing_written = True
 
 
 class NodeHeldError(NodeRefusedError, AgentUnreachableError):
