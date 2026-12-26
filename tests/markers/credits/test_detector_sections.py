@@ -425,6 +425,22 @@ class TestSectionsDeadline:
         with pytest.raises(detector.frames.DecodeTimeoutError):
             run(monkeypatch, video, words, roll_s=760.0, decode={**decode_arguments(), "pause_check": clock})
 
+    def test_the_sections_proven_before_the_time_ran_out_are_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((500, 560, (2, 10.0)), (700, 760, (2, 10.0)), (860, 1000, (3, 10.0)))
+        words = spoken((500, 560, DARK_ROLE), (700, 760, DARK_ROLE), (860, 1000, ["Cast"]))
+
+        def read(path: str, *, at_s: float, **kwargs: Any) -> list[str]:
+            if 700 <= at_s < 760:
+                raise detector.frames.DecodeTimeoutError("out of time")
+            return words(at_s)
+
+        monkeypatch.setattr(Fake, "read_text_at", lambda self, path, **kwargs: read(path, **kwargs))
+
+        result, _ = run(monkeypatch, video, words, roll_s=860.0)
+
+        assert [round(s.start_s / 100) for s in result.sections] == [5, 9]
+        assert (result.start_s, result.end_s) == (860.0, None)
+
 
 class TestWhatProvesASection:
     """A stretch that doesn't hold the roll needs more than a role word or two names (lower thirds hold both)."""
@@ -1248,6 +1264,26 @@ class TestReadOn:
         assert self._call(found) == found
         read_text_at.assert_not_called()
 
+    def test_running_out_of_time_keeps_what_was_read(
+        self, monkeypatch: pytest.MonkeyPatch, loguru_caplog: pytest.LogCaptureFixture
+    ) -> None:
+        clock = TestSectionsDeadline._Clock(step_s=60.0)
+        fake = Fake(video_of(), spoken((600, 700, DARK_ROLE), (495, 500, DARK_ROLE)))
+        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
+        found = CreditsTextResult(500.0, 600.0, (), (), (), sections=(Section(500.0, 600.0, ("cast",)),))
+
+        result = detector._read_on(
+            "/media/Movie.mkv", found, decode={**decode_arguments(), "pause_check": clock},
+            read_text=lambda planes: [], show=lambda text: None, picture_end=DURATION_S,
+        )  # fmt: skip
+
+        # Some extending reads happened, then the limit: the end they reached stays and no opening card is read.
+        assert result.sections[0].end_s is not None and result.sections[0].end_s > 600.0
+        assert result.end_s == result.sections[0].end_s
+        assert result.start_s == 500.0
+        assert not [at for at in fake.reads if at < 500.0]
+        assert loguru_caplog.text.count("ran past") == 1
+
 
 class TestEpisodeEdges:
     """A file holding several episodes has the end of each but the last read, after the servers' sections."""
@@ -1494,6 +1530,16 @@ class TestFromCardsBefore:
 
         sections = [detector.Section(100.0, None)]
         assert detector._from_cards_before(sections, read, frozenset()) == sections
+
+    def test_running_out_of_time_keeps_the_sections_already_moved(self) -> None:
+        def read(at_s: float) -> list[str]:
+            if at_s > 150.0:
+                return ["WRITTEN BY", "JANE DOE"]
+            raise detector.frames.DecodeTimeoutError("out of time")
+
+        sections = [detector.Section(200.0, 250.0), detector.Section(100.0, 140.0)]
+        out = detector._from_cards_before(sections, read, frozenset())
+        assert [s.start_s for s in out] == [188.0, 100.0]
 
     def test_a_section_after_another_walks_back_no_further_than_its_end(self) -> None:
         def read(at_s: float) -> list[str]:

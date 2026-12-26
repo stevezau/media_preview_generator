@@ -617,6 +617,12 @@ class TestTheDetectorsStep:
         chapter = detector._chapter_over_story(result, 1_210_000, int(DURATION_S * 1000))
         assert chapter == (chapter_over_story(1_210_000, int(DURATION_S * 1000)),)
 
+    def test_nothing_starts_once_the_time_is_up(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        step = Step(monkeypatch, [SCENE] * 38)
+        monkeypatch.setattr(detector, "FINAL_SCENE_TIMEOUT_S", 0.0)
+        assert step.run() == step.found()
+        assert step.decodes == [] and step.heard == []
+
     def test_a_track_without_a_decoder_leaves_the_next_one_to_tell(self, monkeypatch: pytest.MonkeyPatch) -> None:
         step = Step(monkeypatch, [SCENE] * 30 + [CARD] * 8)
         step.voice_errors[1] = voice_analyze.VoiceNoDecoder("av3a")
