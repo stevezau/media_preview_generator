@@ -4,6 +4,7 @@ import errno
 import io
 import json
 import os
+import tempfile
 import zipfile
 
 import pytest
@@ -28,7 +29,7 @@ def test_a_download_that_does_not_fit_on_disk_says_so(signed_in, monkeypatch):
             raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
     archive = FullDisk()
-    monkeypatch.setattr(api_settings.tempfile, "TemporaryFile", lambda: archive)
+    monkeypatch.setattr(tempfile, "TemporaryFile", lambda: archive)
 
     resp = signed_in.post("/api/settings/full-backup/download")
 

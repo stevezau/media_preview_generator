@@ -359,16 +359,16 @@ class TestRestore:
         assert single.get_json()["warning"] == "Restart to apply the worker groups."
 
     def test_failure_part_way_names_what_was_restored(self, post, config_dir, monkeypatch):
-        from media_preview_generator.web.routes import api_settings
+        from media_preview_generator.web import settings_backups
 
-        real = api_settings._put_back
+        real = settings_backups.put_back
 
         def fail_on_webhooks(name, src, live, settings):
             if name == "webhook_history.json":
                 return False, "disk full", None
             return real(name, src, live, settings)
 
-        monkeypatch.setattr(api_settings, "_put_back", fail_on_webhooks)
+        monkeypatch.setattr(settings_backups, "put_back", fail_on_webhooks)
 
         resp = _restore(post, _backup_entries())
 
@@ -380,16 +380,18 @@ class TestRestore:
 
     @pytest.mark.parametrize("fails", ["the staging folder", "the staged copy"])
     def test_a_full_disk_while_staging_changes_nothing(self, post, monkeypatch, assert_unchanged, fails):
-        from media_preview_generator.web.routes import api_settings
+        import tempfile
+
+        from media_preview_generator.web.routes import api_backups
 
         def full_disk(*args, **kwargs):
             raise OSError(28, "No space left on device")
 
         check = assert_unchanged()
         if fails == "the staging folder":
-            monkeypatch.setattr(api_settings.tempfile, "mkdtemp", full_disk)
+            monkeypatch.setattr(tempfile, "mkdtemp", full_disk)
         else:
-            monkeypatch.setattr(api_settings, "extract_full_backup", full_disk)
+            monkeypatch.setattr(api_backups, "extract_full_backup", full_disk)
 
         resp = _restore(post, _backup_entries())
 
