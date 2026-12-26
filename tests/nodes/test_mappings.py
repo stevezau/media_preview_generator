@@ -779,6 +779,54 @@ def test_default_mappings_keep_a_folder_whose_read_hangs(tmp_path, stall):
     assert nm.default_mappings_for(servers, budget_s=0.2) == [{"app_prefix": tv, "node_prefix": tv}]
 
 
+class TestWhereTheNodeHasTheLibraries:
+    """The app has its libraries in ``<tmp>/media``; the command mounts the node's media at ``<tmp>/mounted``."""
+
+    @pytest.fixture
+    def suggest(self, tmp_path, monkeypatch, real_node):
+        """``suggest(libraries, on_node)``: the node's folder for each library, below ``<tmp>``."""
+        monkeypatch.setattr(nm, "COMMAND_MEDIA", str(tmp_path / "mounted"))
+        # One machine plays both here, so a folder only the app has is one that doesn't exist.
+        monkeypatch.setattr(nm, "_folders_this_app_cant_open", lambda folders, budget_s: set())
+
+        def make(libraries, on_node, client=real_node):
+            for folder in on_node:
+                (tmp_path / folder).mkdir(parents=True)
+            server = _server(
+                tmp_path, [{"id": name, "name": name, "remote_paths": [f"/plexmedia/{name}"]} for name in libraries]
+            )
+            rows = nm.suggested_mappings_for(client, [server])
+            assert [row["app_prefix"] for row in rows] == [str(tmp_path / "media" / name) for name in libraries]
+            return [os.path.relpath(row["node_prefix"], tmp_path) for row in rows]
+
+        return make
+
+    @pytest.mark.parametrize(
+        ("libraries", "on_node", "expected"),
+        [
+            (["Movies", "TV"], ["mounted/Movies", "mounted/TV"], ["mounted/Movies", "mounted/TV"]),
+            (
+                ["disk1/TV", "disk2/TV"],
+                ["mounted/disk1/TV", "mounted/disk2/TV"],
+                ["mounted/disk1/TV", "mounted/disk2/TV"],
+            ),
+            (["Movies"], ["media/Movies", "mounted/Movies"], ["media/Movies"]),
+            (["Movies", "TV"], ["mounted/Movies"], ["mounted/Movies", "media/TV"]),
+            (["disk1/TV", "disk2/TV"], ["mounted/TV"], ["media/disk1/TV", "media/disk2/TV"]),
+        ],
+        ids=["in-the-mounted-folder", "two-disks", "at-the-apps-path", "one-missing", "one-folder-for-two-libraries"],
+    )
+    def test_is_filled_in(self, suggest, libraries, on_node, expected):
+        assert suggest(libraries, on_node) == expected
+
+    def test_keeps_the_apps_paths_when_the_node_doesnt_answer(self, suggest):
+        class Gone:
+            def access_check(self, mappings, files):
+                raise NodeUnreachableError("gone")
+
+        assert suggest(["Movies"], ["mounted/Movies"], client=Gone()) == ["media/Movies"]
+
+
 class TestAStalledMount:
     """A directory read on a stalled network mount blocks in the kernel; Test access answers anyway."""
 

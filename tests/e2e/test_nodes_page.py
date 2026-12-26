@@ -7,7 +7,17 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests.e2e._nodes_page import APP_VERSION, Held, NodesApi, _four_nodes, _node, _node_tab, _open_node, _open_nodes
+from tests.e2e._nodes_page import (
+    APP_VERSION,
+    Held,
+    NodesApi,
+    _card_button,
+    _four_nodes,
+    _node,
+    _node_tab,
+    _open_node,
+    _open_nodes,
+)
 
 from ._helpers import (
     _AUDIT_JS,
@@ -54,40 +64,56 @@ class TestSettingsSidebar:
 
 @pytest.mark.e2e
 class TestNodeList:
-    def test_each_state_gets_its_chip_colour_and_button(self, authed_page: Page, app_url: str) -> None:
-        # Red is a node that gets no work (Setup Health's Must fix); every problem state's button says Fix.
+    def test_every_card_has_edit_and_a_bin_and_a_problem_says_what_to_fix(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        # Red is a node that gets no work (Setup Health's Must fix). The last value is the tab its Fix opens.
         states = {
-            "ready": ("✓ Ready", "ok", "Open"),
-            "update_needed": ("Update needed", "bad", "Fix"),
-            "access_problem": ("Access problem", "bad", "Fix"),
-            "gpu_lost": ("GPU lost", "warn", "Fix"),
-            "offline": ("Offline", "bad", "Fix"),
-            "key_refused": ("Key refused", "bad", "Fix"),
-            "no_ffmpeg": ("FFmpeg missing", "bad", "Fix"),
-            "temp_problem": ("Temp folder problem", "bad", "Fix"),
-            # It gets no work either, and its Fix opens Settings, where its Remove button is.
-            "duplicate": ("Added twice", "bad", "Fix"),
-            "connecting": ("Connecting…", "off", "Open"),
-            "disabled": ("Turned off", "off", "Open"),
+            "ready": ("✓ Ready", "ok", None),
+            "update_needed": ("Update needed", "bad", "health"),
+            "access_problem": ("Access problem", "bad", "media"),
+            "gpu_lost": ("GPU lost", "warn", "health"),
+            "offline": ("Offline", "bad", "health"),
+            "key_refused": ("Key refused", "bad", "settings"),
+            "no_ffmpeg": ("FFmpeg missing", "bad", "health"),
+            "temp_problem": ("Temp folder problem", "bad", "health"),
+            "duplicate": ("Added twice", "bad", "settings"),
+            "connecting": ("Connecting…", "off", None),
+            "disabled": ("Turned off", "off", None),
         }
         nodes = [_node(f"n-{i}", f"node{i}", state, reason=f"why {i}") for i, state in enumerate(states)]
         _open_nodes(authed_page, app_url, nodes)
-        duplicate = list(states).index("duplicate")
-        expect(authed_page.locator(f"#node-n-{duplicate} .nd-open")).to_have_attribute("data-tab", "settings")
 
-        for i, (chip, tone, button) in enumerate(states.values()):
+        for i, (chip, tone, fix_tab) in enumerate(states.values()):
             row = authed_page.locator(f"#node-n-{i}")
-            pill = row.locator(".nd-status .pill:not(.nd-to-fix)")
+            pill = row.locator(".nd-status .pill")
             expect(pill).to_have_text(chip)
-            if tone == "off":
-                expect(pill).to_have_class("pill")
-            else:
-                expect(pill).to_have_class(f"pill {tone}")
-            if chip == "Turned off":
+            expect(pill).to_have_class("pill" if tone == "off" else f"pill {tone}")
+            expect(row.get_by_role("button", name=f"Edit node{i}")).to_have_text("Edit")
+            expect(row.get_by_role("button", name=f"Remove node{i}")).to_be_visible()
+            # The reason shows once: with its Fix when something is wrong, else beside the state.
+            strip = row.locator(".nd-problem")
+            if fix_tab:
+                expect(strip).to_have_class(f"nd-problem {tone}")
+                expect(strip).to_contain_text(f"why {i}")
                 expect(row.locator(".nd-status")).not_to_contain_text(f"why {i}")
+                modal = _open_node(authed_page, f"n-{i}", "fix")
+                expect(authed_page.locator(f"#node-tab-{fix_tab}")).to_be_visible()
+                modal.locator(".btn-close").first.click()
+                expect(modal).to_be_hidden()
             else:
-                expect(row.locator(".nd-status")).to_contain_text(f"why {i}")
-            expect(row.locator(".nd-open")).to_have_text(button)
+                expect(strip).to_have_count(0)
+                shown = 0 if chip == "Turned off" else 1
+                expect(row.locator(".nd-status").get_by_text(f"why {i}")).to_have_count(shown)
+
+    @pytest.mark.parametrize("state", ["ready", "offline"])
+    def test_edit_opens_the_settings_whatever_the_nodes_state(
+        self, authed_page: Page, app_url: str, state: str
+    ) -> None:
+        _open_nodes(authed_page, app_url, [_node("n-1", "box", state, reason="Nothing answered.")])
+        _open_node(authed_page, "n-1")
+        expect(authed_page.locator("#nodeSetUrl")).to_be_visible()
+        expect(authed_page.locator("#nodeSetUrl")).to_have_value("http://box.lan:9494")
 
     def test_a_turned_off_node_says_so_once(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(
@@ -118,6 +144,7 @@ class TestNodeList:
         expect(status).not_to_contain_text("Turned off on the Nodes page")
 
         _open_node(authed_page, "n-off")
+        _node_tab(authed_page, "overview")
         # One plain line that says how to undo it, not the chip's words twice.
         state = authed_page.locator("#nodeOverview .markers-kv > div").nth(1)
         expect(state).to_have_text(
@@ -133,6 +160,7 @@ class TestNodeList:
     def test_an_unused_plex_database_node_says_where_to_pick_it(self, authed_page: Page, app_url: str) -> None:
         _open_nodes(authed_page, app_url, [_node("n-db", "plex-box", roles=["plex_db"])])
         _open_node(authed_page, "n-db")
+        _node_tab(authed_page, "overview")
         link = authed_page.locator("#nodeOverview").get_by_role(
             "link", name="Pick it on a Plex server's Connection tab"
         )
@@ -162,23 +190,16 @@ class TestNodeList:
         _open_nodes(authed_page, app_url, nodes)
 
         gpu = authed_page.locator("#node-n-gpu")
-        expect(gpu.locator(".nd-to-fix")).to_have_text("1 to fix")
+        expect(gpu.locator(".nd-to-fix")).to_have_text("1 must fix")
         expect(gpu.locator(".nd-to-fix")).to_have_class("pill bad nd-to-fix")
-        expect(gpu.locator(".nd-open")).to_have_text("Fix")
-        expect(gpu.locator(".nd-open")).to_have_attribute("data-tab", "health")
         new = authed_page.locator("#node-n-new")
-        expect(new.locator(".nd-to-fix")).to_have_text("1 to fix")
+        expect(new.locator(".nd-to-fix")).to_have_text("1 recommended")
         expect(new.locator(".nd-to-fix")).to_have_class("pill warn nd-to-fix")
-        expect(new.locator(".nd-open")).to_have_text("Open")
-        expect(new.locator(".nd-open")).to_have_attribute("data-tab", "health")
         expect(authed_page.locator("#node-n-ok .nd-to-fix")).to_have_count(0)
-        expect(authed_page.locator("#node-n-ok .nd-open")).to_have_attribute("data-tab", "overview")
         # The state chip already says what is wrong with a node that isn't ready.
         expect(authed_page.locator("#node-n-off .nd-to-fix")).to_have_count(0)
 
-        watch_modal_shown(authed_page, "nodeModal")
-        gpu.locator(".nd-open").click()
-        expect_modal_shown(authed_page, "nodeModal")
+        _open_node(authed_page, "n-gpu", "health")
         expect(authed_page.locator("#node-tab-health")).to_be_visible()
 
     def test_rows_show_roles_hardware_busy_and_who_uses_them(self, authed_page: Page, app_url: str) -> None:
@@ -189,14 +210,13 @@ class TestNodeList:
         expect(tower.locator(".nd-chips")).to_contain_text("Worker")
         expect(tower.locator(".nd-chips")).to_contain_text("Quadro P5000")
         expect(tower.locator(".nd-chips")).to_contain_text("24 CPU")
-        expect(tower.locator(".nd-chips")).to_contain_text("2 files running")
-        expect(tower.locator(".nd-chips")).to_contain_text('used by worker group "GPU box"')
+        expect(tower.locator(".nd-use")).to_have_text("Worker group: GPU box · 2 files running")
         expect(tower.locator(".nd-status")).to_contain_text(f"v{APP_VERSION} · seen")
 
         pc = authed_page.locator("#node-n-pc")
         expect(pc.locator(".nd-chips")).to_contain_text("Plex database")
         expect(pc.locator(".nd-chips")).to_contain_text("Windows")
-        expect(pc.locator(".nd-chips")).to_contain_text('used by Plex server "Home"')
+        expect(pc.locator(".nd-use")).to_have_text("Plex server: Home")
         expect(pc.locator(".nd-chips")).not_to_contain_text("Worker")
         expect(pc.locator(".nd-ico i")).to_have_class("bi bi-windows")
 
@@ -208,10 +228,11 @@ class TestNodeList:
 
         old = authed_page.locator("#node-n-old")
         expect(old.locator(".nd-status")).to_contain_text("seen 10 min ago")
-        expect(old.locator(".nd-chips")).to_have_text("Worker")
-        nuc = authed_page.locator("#node-n-nuc .nd-chips")
-        expect(nuc).to_contain_text("8 CPU")
-        expect(nuc).to_contain_text("idle")
+        expect(old.locator(".nd-chips .pill")).to_have_text("Worker")
+        expect(old.locator(".nd-use")).to_have_text("Not in a worker group yet")
+        nuc = authed_page.locator("#node-n-nuc")
+        expect(nuc.locator(".nd-chips")).to_contain_text("8 CPU")
+        expect(nuc.locator(".nd-use")).to_have_text("Not in a worker group yet · idle")
 
         _open_node(authed_page, "n-old")
         overview = authed_page.locator("#nodeOverview")
@@ -253,10 +274,10 @@ class TestNodeList:
 
         expect(button).to_have_text("Checking…")
         expect(button).to_be_disabled()
-        expect(authed_page.locator("#node-n-old .nd-status .pill:not(.nd-to-fix)")).not_to_have_text("✓ Ready")
+        expect(authed_page.locator("#node-n-old .nd-status .pill")).not_to_have_text("✓ Ready")
         expect(button).to_have_text("Check again", timeout=10000)
         expect(button).to_be_enabled()
-        expect(authed_page.locator("#node-n-old .nd-status .pill:not(.nd-to-fix)")).to_have_text("✓ Ready")
+        expect(authed_page.locator("#node-n-old .nd-status .pill")).to_have_text("✓ Ready")
         assert [path for method, path, _ in api.calls if method == "POST"] == ["/nodes/check"]
 
     def test_check_now_that_fails_says_why(self, authed_page: Page, app_url: str) -> None:
@@ -289,12 +310,38 @@ class TestNodeList:
         expect(tip).to_contain_text("checked every 30 seconds")
         expect(tip).to_contain_text("Checks every node now")
 
-    def test_an_offline_card_says_check_again_doesnt_wait(self, authed_page: Page, app_url: str) -> None:
-        nodes = [_node("n-off", "off-box", "offline", reason="Nothing answered."), _node("n-ok", "ok-box")]
-        _open_nodes(authed_page, app_url, nodes)
+    def test_an_offline_card_can_be_checked_at_once(self, authed_page: Page, app_url: str) -> None:
+        api = _open_nodes(authed_page, app_url, _four_nodes())
+        api.check_reads = 2
+        api.after_check = {"n-old": {"state": "ready", "reason": ""}}
+        check = _card_button(authed_page, "n-old", "check")
+        expect(check).to_have_text("Check again")
+        check.focus()
 
-        expect(authed_page.locator("#node-n-off .nd-status")).to_contain_text("Check again checks it at once.")
-        expect(authed_page.locator("#node-n-ok .nd-status")).not_to_contain_text("Check again")
+        authed_page.keyboard.press("Enter")
+
+        expect(check).to_have_text("Checking…")
+        # The card was redrawn meanwhile; a second press sends nothing.
+        expect(check).to_be_focused()
+        authed_page.keyboard.press("Enter")
+        expect(authed_page.locator("#node-n-old .nd-status .pill")).to_have_text("✓ Ready", timeout=10000)
+        expect(authed_page.locator("#node-n-old .nd-problem")).to_have_count(0)
+        expect(_card_button(authed_page, "n-old", "edit")).to_be_focused()
+        assert [path for method, path, _ in api.calls if method == "POST"] == ["/nodes/n-old/check"]
+
+    def test_a_check_of_one_node_that_fails_says_why(self, authed_page: Page, app_url: str) -> None:
+        _open_nodes(authed_page, app_url, _four_nodes())
+        authed_page.route("**/api/nodes/n-old/check", lambda r: _fulfill_json(r, {"error": "Busy"}, 500))
+        _card_button(authed_page, "n-old", "check").click()
+        expect(authed_page.locator("#toastTitle")).to_have_text("Couldn't check old-laptop")
+        expect(authed_page.locator("#toastBody")).to_contain_text("Busy")
+
+    def test_only_an_offline_node_this_app_calls_has_check_again(self, authed_page: Page, app_url: str) -> None:
+        # A node that calls the app is noticed when it calls: asking does nothing.
+        nodes = [_node("n-link", "link-box", "offline", connects="node", url=""), *_four_nodes()]
+        _open_nodes(authed_page, app_url, nodes)
+        expect(authed_page.locator('#nodeList [data-act="check"]')).to_have_count(1)
+        expect(_card_button(authed_page, "n-old", "check")).to_be_visible()
 
     def test_a_poll_under_way_does_not_undo_a_save(self, authed_page: Page, app_url: str) -> None:
         page = authed_page
@@ -322,7 +369,7 @@ class TestNodeList:
         nodes[3]["state"] = "ready"
         nodes[3]["reason"] = ""
         authed_page.clock.run_for(10_500)
-        expect(authed_page.locator("#node-n-old .nd-status .pill:not(.nd-to-fix)")).to_have_text("✓ Ready")
+        expect(authed_page.locator("#node-n-old .nd-status .pill")).to_have_text("✓ Ready")
 
     def test_the_url_hash_opens_that_node(self, authed_page: Page, app_url: str) -> None:
         _open_nodes(authed_page, app_url, _four_nodes(), path="/nodes#node-n-nuc")
@@ -343,9 +390,9 @@ class TestNodeList:
         expect(authed_page.locator("#node-tab-media")).to_be_visible()
         assert [path for method, path, _ in api.calls if method == "POST"] == ["/nodes/n-nuc/test-access"]
 
-    def test_fix_opens_the_tab_with_the_fix(self, authed_page: Page, app_url: str) -> None:
+    def test_an_open_node_is_in_the_page_address(self, authed_page: Page, app_url: str) -> None:
         _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-nuc")
+        _open_node(authed_page, "n-nuc", "fix")
         expect(authed_page.locator("#node-tab-media")).to_be_visible()
         assert authed_page.evaluate("() => window.location.hash") == "#node-n-nuc"
 
@@ -420,8 +467,7 @@ class TestThisAppRow:
         chips = row.locator(".nd-chips")
         expect(chips).to_contain_text("RTX 4090")
         expect(chips).to_contain_text("16 CPU")
-        expect(chips).to_contain_text("1 file running")
-        expect(chips).to_contain_text('used by worker group "Local GPU"')
+        expect(chips.locator(".nd-use")).to_have_text("Worker group: Local GPU · 1 file running")
         expect(row.locator(".nd-status .pill")).to_have_text("✓ Running")
         expect(row.locator(".nd-status .pill")).to_have_class("pill ok")
 
@@ -469,14 +515,24 @@ class TestThisAppRow:
         modal = _open_node(authed_page, "n-tower")
         expect(modal.locator("#nodeModalName")).to_have_text("tower")
 
-    def test_on_a_phone_it_fits_and_its_link_is_full_width(self, authed_page: Page, app_url: str) -> None:
-        authed_page.set_viewport_size(PHONE)
+    @pytest.mark.parametrize("size", [DESKTOP, PHONE], ids=["desktop", "phone"])
+    def test_every_cards_buttons_sit_beside_its_name_and_are_easy_to_hit(
+        self, authed_page: Page, app_url: str, size: dict
+    ) -> None:
+        authed_page.set_viewport_size(size)
         _open_nodes(authed_page, app_url, _four_nodes())
         assert authed_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-        row = authed_page.locator(".nd-this-app")
-        link = row.locator(".nd-workers")
-        expect(link).to_be_visible()
-        assert link.bounding_box()["width"] > row.bounding_box()["width"] * 0.8
+        lefts = set()
+        for row in authed_page.locator(".nd-row").all():
+            name, button = row.locator(".nd-name").bounding_box(), row.locator(".nd-acts .btn").bounding_box()
+            assert name["y"] < button["y"] + button["height"] and button["y"] < name["y"] + name["height"]
+            assert button["x"] >= name["x"] + name["width"]
+            lefts.add(round(button["x"]))
+            if size == PHONE:
+                boxes = [b.bounding_box() for b in row.locator(".nd-acts .btn, .nd-acts .ibtn, .nd-problem .btn").all()]
+                assert all(box["height"] >= 44 for box in boxes)
+        # One column of buttons, this app's own row included.
+        assert size == PHONE or len(lefts) == 1
 
 
 @pytest.mark.e2e

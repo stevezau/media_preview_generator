@@ -23,18 +23,21 @@ with the new `--version`.
 
 ## Install
 
-Download [`install-worker.sh`](install-worker.sh), [`uninstall-worker.sh`](uninstall-worker.sh),
-[`_common.sh`](_common.sh), [`micromamba.pins`](micromamba.pins) and [`worker-env.lock`](worker-env.lock) from this
-folder into one folder, then in Terminal, from that folder:
+In the app, open **Settings → Nodes → Add node**, choose **Mac**, then paste the command it shows into Terminal on this
+Mac. It downloads the installer and runs it, and the node connects to the app.
+
+To add the node by address instead, download [`install-worker.sh`](install-worker.sh),
+[`uninstall-worker.sh`](uninstall-worker.sh), [`_common.sh`](_common.sh), [`micromamba.pins`](micromamba.pins) and
+[`worker-env.lock`](worker-env.lock) from this folder into one folder, then in Terminal, from that folder:
 
 ```bash
 chmod +x install-worker.sh uninstall-worker.sh
 ./install-worker.sh --version X.Y.Z
 ```
 
-It installs Python and FFmpeg into `~/Library/Application Support/MediaPreviewGenerator/WorkerNode`, starts the node at
-every login, and prints an address and a key. Run it again with the new `--version` whenever you update the app: the
-key stays. An update stops the node for a short time while it installs.
+The installer puts Python and FFmpeg into `~/Library/Application Support/MediaPreviewGenerator/WorkerNode`, and starts
+the node at every login. A first install without `--app` prints an address and a key. Run it again with the new `--version` whenever
+you update the app: the connection and key stay. An update stops the node for a short time while it installs.
 
 The FFmpeg is jellyfin-ffmpeg's macOS build. If HDR10 files fail with "Filter not found", or Dolby Vision Profile 5
 files fail with a message about `tonemap_videotoolbox`, download `install-worker.sh` and its files again, then run
@@ -42,16 +45,19 @@ files fail with a message about `tonemap_videotoolbox`, download `install-worker
 
 | Option | What it does |
 |---|---|
-| `--port 9495` | Listens on another port (default 9494). Use another port if the Plex database node runs on the same Mac. |
-| `--allow-firewall` | Lets other machines reach the node when the macOS firewall is on. Asks for your password once. |
+| `--app http://192.168.1.10:8080` | The app's address. The node calls the app there. |
+| `--code XXXX-XXXX` | The code from **Add node**. Needed the first time with `--app`. |
+| `--name gaming-pc` | The name the app shows for this node. |
+| `--port 9495` | Uses another port (default 9494). Use another port if the Plex database node runs on the same Mac. |
+| `--allow-firewall` | Only for a node added by address: lets other machines reach it when the macOS firewall is on. Asks for your password once. |
 
 The firewall entry is for the node's own `python`.
 
-## Add it in the app
+## Finish in the app
 
-Open **Settings → Nodes → Add node** and enter a name for the node, the address and the key. On the node's **Media**
-tab, map each library's folder to where it is mounted on this Mac, then add the node's GPU to a worker group in
-**Settings → Workers**.
+For a node added by address, [enter its address and key](../../docs/remote-nodes.md#add-a-node-by-address). On the
+node's **Media** tab, map each library's folder to where it is mounted on this Mac, then add the node's GPU to a worker
+group in **Settings → Workers**.
 
 ## Uninstall
 

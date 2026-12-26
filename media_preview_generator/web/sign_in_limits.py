@@ -1,9 +1,10 @@
-"""Rate limits, and how many wrong access tokens and webhook secrets the app takes, and from whom.
+"""Rate limits, and how many wrong access tokens, webhook secrets, node keys and codes the app takes, and from whom.
 
 Every place that checks a credential counts a wrong one here: the two sign-in routes, the API's token headers and the
-webhook receivers. A right one is never counted. Over a limit, the address is answered 429 before its credential is
-looked at, or a right guess would show through the limit. The webhook secret is the one exception: a webhook receiver
-accepts it before asking here, so another sender's old token can't cost an import.
+webhook receivers, and a node's requests. A right one is never counted. Over a limit, the address is answered 429 before
+its credential is looked at, or a right guess would show through the limit. There are two exceptions. A webhook receiver
+accepts the webhook secret before asking here, so another sender's old token can't cost an import. A node's own key
+(32 random bytes, too many to guess) is accepted the same way, so a stranger at its address can't cut it off.
 """
 
 import os
@@ -53,7 +54,7 @@ def _refuse_if_used_up(scope: str, per_client: str) -> None:
     for limit, *key in _allowances(scope, per_client):
         if not limiter.limiter.test(limit, *key):
             logger.warning(
-                "Refused {} from {}: too many wrong access tokens or webhook secrets ({}). Try again in a minute.",
+                "Refused {} from {}: too many wrong access tokens, webhook secrets, node keys or codes ({}). Try again in a minute.",
                 request.path,
                 key[-1],
                 limit,
@@ -71,7 +72,7 @@ def check_credentials(matches: Callable[[], bool], *, scope: str = API_TOKENS) -
 
     Args:
         matches: Whether what was sent is right. Not called once the address is over its limit.
-        scope: The count a wrong one goes into, ``API_TOKENS`` or ``WEBHOOKS``.
+        scope: The count a wrong one goes into.
 
     Returns:
         What ``matches`` answered.

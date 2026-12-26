@@ -463,7 +463,7 @@ def test_a_switched_off_group_or_server_still_counts_as_using_the_node_for_used_
     groups, servers = _group_off("abc123"), _plex_on("abc123", enabled=True, server_enabled=False)
 
     assert node_users("abc123", groups, servers) == {
-        "groups": [{"id": "g1", "name": "Nodes"}],
+        "groups": [{"id": "g1", "name": "Nodes", "only_node": True}],
         "servers": [{"id": "p1", "name": "Home"}],
     }
     assert node_users("abc123", groups, servers, switched_on_only=True) == {"groups": [], "servers": []}

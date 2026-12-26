@@ -23,6 +23,8 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.web.release_notes import is_release
+
 SHARED_FLASK_APP = "signed_in"
 MODULE_APP_SETTINGS = {"setup_complete": True, "last_seen_version": "3.7.5"}
 
@@ -31,6 +33,11 @@ def _settings_manager():
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     return get_settings_manager()
+
+
+@pytest.mark.parametrize(("version", "released"), [("5.7.0", True), ("5.7.1.dev1", False), ("5.7.1.dev1+gabc", False)])
+def test_only_a_release_has_an_image_tag_of_its_own(version, released):
+    assert is_release(version) is released
 
 
 class TestDismissWhatsNewWriteback:

@@ -16,7 +16,7 @@ TIMEOUT_S = 5.0
 # Listening on every interface is asked on loopback. waitress takes :: as IPv6 only, so that one is asked on ::1.
 _LOOPBACK = {"0.0.0.0": "127.0.0.1", "::": "::1"}  # nosec B104
 # The settings the node's address comes from, each also readable from its FILE__ file.
-_ADDRESS_SETTINGS = ("NODE_HOST", "NODE_PORT", "AGENT_PORT")
+_ADDRESS_SETTINGS = ("NODE_HOST", "NODE_PORT", "AGENT_PORT", "APP_URL", "NODE_ROLES")
 
 
 def _node_url() -> str:

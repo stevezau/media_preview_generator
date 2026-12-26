@@ -141,6 +141,54 @@ class TestNodeJson:
         assert me.key not in repr(me)
 
 
+class TestLinkInNodeJson:
+    LINK = identity.Link(url="http://app:8080", key="link-key-0123456789", node_id="entry-1", code_hash="ab" * 32)
+
+    def test_stored_beside_the_rest_private_and_read_back(self, tmp_path):
+        me = identity.load_identity(str(tmp_path))
+
+        identity.store_link(str(tmp_path), self.LINK)
+
+        path = tmp_path / "node.json"
+        stored = json.loads(path.read_text())
+        assert (stored["id"], stored["key"], stored["announced"]) == (me.id, me.key, True)
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        assert identity.load_link(str(tmp_path)) == self.LINK
+        assert self.LINK.key not in repr(self.LINK)
+
+    @pytest.mark.parametrize("writer", ["announce", "store_key", "stored_key"])
+    def test_every_other_writer_keeps_it_and_fields_it_doesnt_know(self, tmp_path, writer):
+        identity.load_identity(str(tmp_path), key="from-arg")  # made, its key not shown yet
+        identity.store_link(str(tmp_path), self.LINK)
+        path = tmp_path / "node.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "later": 1}))
+
+        if writer == "announce":
+            identity.load_identity(str(tmp_path))
+        elif writer == "store_key":
+            identity.store_key(str(tmp_path), "a-new-key-0123456789")
+        else:
+            identity.stored_key(str(tmp_path))
+
+        stored = json.loads(path.read_text())
+        assert (stored["announced"], stored["later"]) == (True, 1)
+        assert identity.load_link(str(tmp_path)) == self.LINK
+
+    def test_no_link_without_a_node_json_and_none_is_made(self, tmp_path):
+        assert identity.load_link(str(tmp_path)) is None
+        assert not (tmp_path / "node.json").exists()
+
+    @pytest.mark.parametrize(
+        "block",
+        [None, "x", {}, {"url": "u", "key": "has space", "node_id": "n", "code_hash": "h"}],
+        ids=["left-out", "not-an-object", "empty", "unsendable-key"],
+    )
+    def test_a_block_that_isnt_a_link_is_none(self, tmp_path, block):
+        (tmp_path / "node.json").write_text(json.dumps({"id": "a" * 32, "key": "k" * 43, "app": block}))
+
+        assert identity.load_link(str(tmp_path)) is None
+
+
 class TestKeyPrecedence:
     def test_argument_beats_env_and_file(self, tmp_path, monkeypatch):
         monkeypatch.setenv("NODE_KEY", "from-node-key-0123456789")

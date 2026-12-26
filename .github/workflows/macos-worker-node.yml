@@ -3,6 +3,7 @@ name: macOS worker node
 # The native macOS worker node: install-worker.sh installs the newest app release as a launchd agent on a real Mac,
 # the node answers, and uninstall-worker.sh removes it again. It installs the latest release's fetch scripts, not the
 # pull request's, so those scripts aren't in the path filter. The weekly run shows a pin, checksum or lock gone stale.
+# The connection to the app is checked with the checkout's own node, against a stand-in app.
 # The installer scripts' tests run here too: only on a Mac do they run under macOS's own bash 3.2.
 on:
   schedule:
@@ -15,6 +16,12 @@ on:
       - "nodes/macos/worker-env.lock"
       - "nodes/macos/micromamba.pins"
       - "nodes/macos/lock-worker-env.sh"
+      - "media_preview_generator/nodes/link/**"
+      - "media_preview_generator/nodes/server/app.py"
+      - "media_preview_generator/nodes/server/identity.py"
+      - "media_preview_generator/nodes/server/link.py"
+      - "media_preview_generator/nodes/server/wsgi.py"
+      - "tests/nodes/stand_in_app.py"
       - "tests/nodes/test_macos_*.py"
       - "tests/nodes/macos_sh.py"
       - ".github/workflows/macos-worker-node.yml"
@@ -52,6 +59,7 @@ jobs:
             tests/nodes/test_macos_ffmpeg.py \
             tests/nodes/test_macos_lock.py \
             tests/nodes/test_macos_models.py \
+            tests/nodes/test_macos_pairing.py \
             tests/nodes/test_macos_uninstall.py \
             tests/nodes/test_macos_update.py
 
@@ -180,6 +188,28 @@ jobs:
           done
           "$ffmpeg_dir/ffmpeg" -hide_banner -version >/dev/null || { echo "::error::the failed update broke FFmpeg"; exit 1; }
           echo "ok   a failed update put the old node back and left no rollback copies"
+
+          # The node connects to the app. The release may be older than that, so this installs the checkout's node; the
+          # app is a stand-in that pairs one code.
+          code=K7QF-29XM
+          PYTHONPATH="$PWD" python3 tests/nodes/stand_in_app.py --port 8999 --code "$code" > standin.out 2>&1 &
+          standin=$!
+          MPG_WORKER_TEST_SOURCE="$PWD" nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" \
+            --app http://127.0.0.1:8999 --code "$code" --name ci-mac > pair.out 2>&1 \
+            || { grep -v "Key:" pair.out; cat standin.out; exit 1; }
+          cat pair.out
+          grep -Fx "Connected to http://127.0.0.1:8999" pair.out >/dev/null || { echo "::error::the node didn't connect"; exit 1; }
+          if grep -F -e "$code" -e "$key" pair.out >/dev/null; then echo "::error::the installer printed the code or a key"; exit 1; fi
+          [[ "$(plutil -extract EnvironmentVariables.APP_URL raw "$agent")" == http://127.0.0.1:8999 ]] \
+            || { echo "::error::the login item has no APP_URL"; exit 1; }
+          for _ in $(seq 1 30); do
+            grep -x next standin.out >/dev/null && break
+            sleep 1
+          done
+          { grep -x "paired ci-mac" standin.out && grep -x next standin.out; } >/dev/null \
+            || { cat standin.out; echo "::error::the node didn't pair and ask for work"; exit 1; }
+          kill "$standin"
+          echo "ok   --app and --code connected the node to the app"
 
           nodes/macos/uninstall-worker.sh
           [[ ! -e "$agent" ]] || { echo "::error::uninstall-worker.sh left the agent"; exit 1; }

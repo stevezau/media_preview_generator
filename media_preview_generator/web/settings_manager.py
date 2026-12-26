@@ -491,17 +491,40 @@ class SettingsManager:
             NodesConflict: The list changed since the editor loaded it.
             ValueError: A record is invalid.
         """
+        with self._lock:
+            updates = self._nodes_updates(nodes)
+            if expected_revision is not None and expected_revision != self.nodes_revision:
+                raise NodesConflict("Nodes changed elsewhere. Reload them before applying your edits.")
+            self.apply_changes(updates=updates)
+            return updates["nodes_revision"]
+
+    def _nodes_updates(self, nodes: list[dict]) -> dict[str, Any]:
+        """The settings to save for this node list and its next revision. Raises ValueError for an invalid record."""
         from ..nodes.settings import validate_nodes
 
+        clean, err = validate_nodes(nodes, saved=self.nodes)
+        if clean is None:
+            raise ValueError(err)
+        return {"nodes": clean, "nodes_revision": self.nodes_revision + 1}
+
+    def remove_node(self, node_id: str) -> None:
+        """Drop a node and its devices in every worker group, in one save.
+
+        Args:
+            node_id: The node to remove. A group with no other device goes with it.
+
+        Raises:
+            ValueError: Another saved node or a worker group is invalid, so the lists can't be saved.
+        """
         with self._lock:
-            clean, err = validate_nodes(nodes, saved=self.nodes)
-            if clean is None:
-                raise ValueError(err)
-            revision = self.nodes_revision
-            if expected_revision is not None and expected_revision != revision:
-                raise NodesConflict("Nodes changed elsewhere. Reload them before applying your edits.")
-            self.apply_changes(updates={"nodes": clean, "nodes_revision": revision + 1})
-            return revision + 1
+            updates = self._nodes_updates([node for node in self.nodes if str(node.get("id") or "") != node_id])
+            groups = self.get("worker_groups") or []
+            left = group_rules.without_node(groups, node_id)
+            if left != groups:
+                group_rules.validate_worker_groups(left)  # what can't be read back must not be saved
+                # The new revision refuses a save from a Workers page still showing the node.
+                updates |= {"worker_groups": left, "worker_groups_revision": self.worker_groups_revision + 1}
+            self.apply_changes(updates=updates)
 
     # =========================================================================
     # Convenience properties (settings.json is the sole source)

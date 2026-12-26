@@ -164,6 +164,8 @@ def _connection(
         label = f"This app can't read {view.name}'s answer"
     else:
         label = f"{view.name} isn't answering"
+    # A node that calls the app has no address to check.
+    fix = {"fix_tab": TAB_SETTINGS, "fix_label": "Check the address", "fix_field": FIELD_URL} if view.url else {}
     rows = [
         _row(
             "node_reachable",
@@ -172,9 +174,7 @@ def _connection(
             ok=reachable,
             explanation=_HEALTH_CHECKS,
             reason=None if reachable else view.reason,
-            fix_tab=TAB_SETTINGS,
-            fix_label="Check the address",
-            fix_field=FIELD_URL,
+            **fix,
         )
     ]
     if not reachable:

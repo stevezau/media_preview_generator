@@ -70,7 +70,7 @@ class FakeClient:
 
 
 class Harness:
-    def __init__(self, nodes=None, access_store=None, attempt_gap_s=0.0):
+    def __init__(self, nodes=None, access_store=None, attempt_gap_s=0.0, client_factory=None, legacy_ping=None):
         self.nodes = nodes if nodes is not None else [_record()]
         self.revision = 1
         self.clients: dict[str, FakeClient] = {}
@@ -85,8 +85,8 @@ class Harness:
         self.registry = reg.NodeRegistry(
             revision_provider=lambda: self.revision,
             nodes_provider=lambda: [dict(n) for n in self.nodes],
-            client_factory=self._client,
-            legacy_ping=lambda url, key: self.legacy,
+            client_factory=client_factory or self._client,
+            legacy_ping=legacy_ping or (lambda url, key: self.legacy),
             record_uid=lambda node_id, uid, url: self.uids.append((node_id, uid)),
             quick_access=lambda client, mappings, unseen: self.unseen_asked.append(unseen) or self.quick,
             library_names=lambda paths: list(self.libraries),
