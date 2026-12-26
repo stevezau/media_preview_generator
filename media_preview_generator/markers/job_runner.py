@@ -33,6 +33,7 @@ from ..jobs.lifecycle import (
     FILES_SEALED,
     POLL_S,
     WEBHOOK_FILES,
+    RetryStart,
     SlotWait,
     add_job_log,
     has_ended,
@@ -42,7 +43,7 @@ from ..jobs.lifecycle import (
     restart_if_resume_was_missed,
     seal_if_due,
     server_pin,
-    start_created_job,
+    start_one_retry,
     take_start_slot,
     wait_for_retry_time,
     wait_for_tracker,
@@ -61,7 +62,7 @@ from ..shutdown import is_shutting_down
 from ..utils import log_swallowed, redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.job_logs import wait_for_job_log
-from ..web.job_models import RUNNER_STATE_CONFIG_KEYS, JobStatus
+from ..web.job_models import RUNNER_STATE_CONFIG_KEYS, Job, JobStatus
 from ..web.jobs import get_job_manager
 from ..web.settings_manager import get_settings_manager
 from . import share
@@ -403,10 +404,8 @@ def _queue_retry(
         delay = scaled_backoff_delay(attempt, delay_setting)
         # A retry's own retry joins the same chain; any other job heads one.
         head_id = cfg.get("parent_job_id") or job.id
-        # One live retry per parent and attempt: a second one would run the same files twice.
-        with jm.retry_slot(head_id, attempt) as existing:
-            if existing is not None:
-                return list((existing.config or {}).get("file_paths") or paths)
+
+        def create() -> Job:
             retry = create_intro_credits_job(
                 library_name=_later_job_name("Retry: ", job, paths),
                 priority=job.priority,
@@ -430,8 +429,12 @@ def _queue_retry(
                 jm.merge_job_config(retry.id, {CHAIN_BASELINE: results.without(again_counted).to_baseline()})
             head_paths = {sent: path for path in waiting_paths if (sent := sender_paths.get(path, path)) in listed}
             jm.merge_job_config(retry.id, {RETRY_HEAD_PATHS: head_paths})
-        # Started outside the slot: starting takes the job gate's lock, and the gate calls back into the manager.
-        if not start_created_job(jm, retry.id, start_intro_credits_job_async):
+            return retry
+
+        retry, started = start_one_retry(jm, head_id, attempt, create=create, start=start_intro_credits_job_async)
+        if started is RetryStart.ALREADY_QUEUED:
+            return list((retry.config or {}).get("file_paths") or paths)
+        if started is RetryStart.NOT_STARTED:
             jm.add_log(job.id, f"WARNING - {len(paths)} file(s) {reason}; their retry couldn't be started, so {again}")
             return []
         _upsert_chain(

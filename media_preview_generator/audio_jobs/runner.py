@@ -28,6 +28,7 @@ from ..jobs.group_runtime import (
 from ..jobs.lifecycle import (
     FILES_SEALED,
     WEBHOOK_FILES,
+    RetryStart,
     SlotWait,
     add_job_log,
     has_ended,
@@ -37,7 +38,7 @@ from ..jobs.lifecycle import (
     restart_if_resume_was_missed,
     seal_if_due,
     server_pin,
-    start_created_job,
+    start_one_retry,
     take_start_slot,
     wait_for_retry_time,
     wait_for_tracker,
@@ -56,7 +57,7 @@ from ..scan_filters import pick_filter_config
 from ..shutdown import is_shutting_down
 from ..utils import redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
-from ..web.job_models import RUNNER_STATE_CONFIG_KEYS, TERMINAL_STATUSES, JobStatus
+from ..web.job_models import RUNNER_STATE_CONFIG_KEYS, TERMINAL_STATUSES, Job, JobStatus
 from ..web.jobs import get_job_manager
 from ..web.settings_manager import get_settings_manager
 from . import chain
@@ -838,7 +839,8 @@ def create_kind_job(
         parent_job_id: Original job whose row represents this hidden retry.
         max_retries: Global retry limit in force when this retry was queued.
         retry_baseline: Immutable aggregate and previous-file counts for this attempt.
-        retry_reason: Why this attempt was queued (``_retry_reason``); the job dialog explains the retry from it.
+        retry_reason: Why this attempt was queued (``_structured_retry_reason``); the job dialog explains the retry
+            from it.
         parent_schedule_id: Schedule that created it (a stop time pauses and resumes the job by it).
         scan_filters: Scan-filter keys (``scan_filters.FILTER_CONFIG_KEYS``) limiting which library files are listed;
             other keys are ignored. Not used with ``file_paths``.
@@ -1086,7 +1088,7 @@ def _servers_waited_on(rows: list[dict] | None, spec: AudioJobKind) -> list[str]
     ]
 
 
-def _retry_reason(paths: list[str], waits: dict[str, list[str]]) -> dict:
+def _structured_retry_reason(paths: list[str], waits: dict[str, list[str]]) -> dict:
     """The structured reason of a retry, in the shape preview retries store (``jobs.preview_retry.queue_retry``)."""
     pending_by_server: dict[str, int] = {}
     stale_paths = 0
@@ -1137,11 +1139,9 @@ def _queue_retry(
             redo_options["redo_older"] = True
         if cfg.get(results_registry.REDO_MARKER):
             redo_options["results_versions_redo"] = cfg[results_registry.REDO_MARKER]
-        # One live retry per parent and attempt: a second one would run the same files twice.
-        with jm.retry_slot(head_id, attempt) as existing:
-            if existing is not None:
-                return list((existing.config or {}).get("file_paths") or paths)
-            retry = spec.create(
+
+        def create() -> Job:
+            return spec.create(
                 library_name=f"Retry: {spec.label}: {len(paths)} file(s)",
                 priority=job.priority,
                 source=str(cfg.get("source") or "retry"),
@@ -1152,13 +1152,15 @@ def _queue_retry(
                 parent_job_id=head_id,
                 max_retries=count,
                 retry_baseline=baseline,
-                retry_reason=_retry_reason(paths, waits) if waits is not None else None,
+                retry_reason=_structured_retry_reason(paths, waits) if waits is not None else None,
                 start=False,
                 **redo_options,
             )
-        # Started outside the slot: starting takes the job gate's lock, and the gate calls back into the manager.
-        started = start_created_job(get_job_manager(), retry.id, spec.start)
-        if started:
+
+        retry, started = start_one_retry(jm, head_id, attempt, create=create, start=spec.start)
+        if started is RetryStart.ALREADY_QUEUED:
+            return list((retry.config or {}).get("file_paths") or paths)
+        if started is RetryStart.STARTED:
             _chain_state(
                 get_job_manager(),
                 head_id,
@@ -1170,6 +1172,6 @@ def _queue_retry(
     except Exception as exc:
         what = f"Couldn't queue a retry for {len(paths):,} file(s)"
         raise _RetryNotQueuedError(f"{what}: {_log_failure(what, exc)}") from exc
-    if not started:
+    if started is RetryStart.NOT_STARTED:
         raise _RetryNotQueuedError(f"Couldn't queue a retry for {len(paths):,} file(s): its job couldn't be started")
     return paths
