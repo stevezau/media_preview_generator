@@ -10,6 +10,8 @@ import json
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from tests.e2e._helpers import expect_server_dialog
+
 from ._helpers import _seeded_server, _switch_tab
 
 
@@ -42,7 +44,7 @@ class TestEditExistingServer:
         edit_btn.click()
 
         # Modal opens — assert pre-populated values match the seeded server.
-        expect(shared_backend_page.locator("#editServerModal")).to_be_visible(timeout=5000)
+        expect_server_dialog(shared_backend_page)
         expect(shared_backend_page.locator("#editServerDisplayName")).to_have_value("Original Plex", timeout=5000)
         expect(shared_backend_page.locator("#editServerUrl")).to_have_value("http://plex.invalid:32400")
         expect(shared_backend_page.locator("#editServerEnabled")).to_be_checked()
@@ -59,7 +61,7 @@ class TestEditExistingServer:
 
         def open_dialog() -> None:
             page.locator(".edit-server-btn[data-id='plex-edit-test']").click()
-            expect(page.locator("#editServerModal")).to_be_visible(timeout=5000)
+            expect_server_dialog(page)
 
         def toggle(library_id: str) -> Locator:
             return page.locator(f"#editLibraryList .edit-lib-toggle[data-id='{library_id}']")
@@ -134,7 +136,7 @@ class TestEditPathMappingPrefixKeys:
         edit_btn = shared_backend_page.locator(".edit-server-btn[data-id='plex-edit-test']")
         edit_btn.wait_for(state="visible", timeout=10000)
         edit_btn.click()
-        expect(shared_backend_page.locator("#editServerModal")).to_be_visible(timeout=5000)
+        expect_server_dialog(shared_backend_page)
         shared_backend_page.locator("button[data-bs-target='#edit-tab-paths']").click()
 
         remote_input = shared_backend_page.locator("#editPathMappingsTable tbody tr .pm-remote").first

@@ -84,7 +84,7 @@ Install the app with Docker, connect your servers and choose your GPU.
 | `/plex` | Plex's config folder, where Plex keeps its previews | `rw` | When you add a Plex server |
 | `/config` | This app's settings, schedules and job history | `rw` | Always |
 
-Emby and default-layout Jellyfin previews are written next to each video, so those need `/media` as `rw`. With `ro`, each file fails for that server with "Could not write preview file: … Read-only file system". These files are not retried: fix the mount and run the job again with **Missing only**. No setup check warns about this in advance.
+Emby and default-layout Jellyfin previews are written next to each video, so those need `/media` as `rw`. With `ro`, each file fails for that server with "Could not write preview file: … Read-only file system". Other servers that have the same file still get their previews. These files are not retried: fix the mount and run the job again with **Missing only**. No setup check warns about this in advance.
 
 To keep Jellyfin's media read-only, use [off-media mode](guides/previews-readiness.md#jellyfin-config-folder). It needs the Media Preview Bridge plugin and Jellyfin's config folder mounted read-write here.
 
@@ -270,7 +270,7 @@ Then use the Step 1 command with the [NVIDIA flags](#nvidia-gpu). Don't add `--d
 
 ### macOS
 
-Docker Desktop on macOS can't use the GPU, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run the container on a Linux host. To use the GPU of a Mac with Apple silicon, install a [worker node](remote-nodes.md) on it natively.
+Docker Desktop on macOS can't use the GPU, so processing runs on the CPU. On Apple silicon, Docker picks the native ARM64 image. Add CPU workers in **Settings → Workers**, or run the container on a Linux host. To use the GPU of a Mac with Apple silicon, install a [worker node](remote-nodes.md) on it natively.
 
 **Plex installed on the Mac (not in Docker):** previews work as they are. Intro & Credits, chapter thumbnails, loudness, voice activity and full Library Health counts need a [Plex database node for macOS](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) beside Plex, added as `http://host.docker.internal:9494`. It needs a Mac with Apple silicon.
 

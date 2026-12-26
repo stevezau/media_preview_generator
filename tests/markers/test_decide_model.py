@@ -34,7 +34,9 @@ from media_preview_generator.markers.decide_model import (
     heard_after_a_scene,
     overlap_ms,
     part_edges_ms,
+    read_season_support,
     sanity_problem,
+    season_support_label,
     support_of,
 )
 from media_preview_generator.markers.decision_rules import Rule
@@ -514,6 +516,10 @@ class TestSupportOfASeasonAudioAnswer:
     )
     def test_it_is_read_from_the_label_and_0_without_one(self, label, support):
         assert support_of(intro(S.SEASON_AUDIO, 60_000, 90_000, label)) == support
+
+    def test_the_label_written_is_the_one_read(self):
+        assert season_support_label(8, 9) == "8/9"  # stored in markers.db: another text would read every season again
+        assert read_season_support(season_support_label(8, 9)) == (8, 9)
 
     @pytest.mark.parametrize(("label", "outweighs"), [("3/9", True), ("2/9", False), ("", False), ("Titles", False)])
     def test_titles_outweigh_a_listing_only_where_three_others_play_them(self, label, outweighs):

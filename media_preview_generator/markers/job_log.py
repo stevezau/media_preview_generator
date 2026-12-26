@@ -46,7 +46,7 @@ from .carry_over import CARRIED_OVER
 from .decide import rests_on_a_disagreement
 from .decide_agreement import TEXT_START_NOTE
 from .decide_chapters import read_chapter_hint, story_chapter_ms
-from .decide_model import KEPT_BEFORE_RULE_CHANGE, DecisionStatus, TypeDecision
+from .decide_model import KEPT_BEFORE_RULE_CHANGE, DecisionStatus, TypeDecision, read_season_support
 from .decide_sources import season_audio_overruled_chapter, took_start_from_text
 from .decision_rules import Note, RowState, Rule
 from .external_ids import ids_from_path, show_folder
@@ -763,14 +763,15 @@ def _skip_reason(label: str, answer: LookupResult) -> str:
 
 
 def _season_detail(source: Source, label: str) -> str:
-    """Season audio's "support/others" label in words: the episodes that share the theme, of those compared."""
-    support, _, others = label.partition("/")
-    if not (support.isdigit() and others.isdigit()):
+    """Season audio's label (``decide_model.season_support_label``) in words: the episodes that share the
+    theme, of those compared; "" when it isn't one."""
+    found = read_season_support(label)
+    if found is None:
         return ""
     if source is Source.SEASON_AUDIO_PREVIOUS:
-        return f"same theme found in {support} of last season's {others} episodes"
+        return f"same theme found in {found.support} of last season's {found.others} episodes"
     # The label counts the episode's partners; the episode itself has the theme too.
-    return f"same theme found in {int(support) + 1} of {int(others) + 1} episodes"
+    return f"same theme found in {found.support + 1} of {found.others + 1} episodes"
 
 
 def _chapter_check(label: str, start_ms: int, chapters: Mapping[MarkerType, Mapping[int, str]]) -> str:

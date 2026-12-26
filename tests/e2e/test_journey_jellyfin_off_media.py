@@ -24,6 +24,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
+from tests.e2e._helpers import expect_server_dialog
+
 from ._backend import api
 
 
@@ -78,7 +80,7 @@ class TestJellyfinOffMediaToggleSaves:
         edit_btn = shared_backend_page.locator(".edit-server-btn[data-id='jelly-edit-test']")
         edit_btn.wait_for(state="visible", timeout=10000)
         edit_btn.click()
-        expect(shared_backend_page.locator("#editServerModal")).to_be_visible(timeout=5000)
+        expect_server_dialog(shared_backend_page)
 
         # The off-media controls are Jellyfin-only — the group must be shown.
         off_group = shared_backend_page.locator("#editJellyfinOffMediaGroup")
@@ -149,7 +151,7 @@ class TestJellyfinOffMediaPrepopulates:
         edit_btn = shared_backend_page.locator(".edit-server-btn[data-id='jelly-edit-test']")
         edit_btn.wait_for(state="visible", timeout=10000)
         edit_btn.click()
-        expect(shared_backend_page.locator("#editServerModal")).to_be_visible(timeout=5000)
+        expect_server_dialog(shared_backend_page)
 
         expect(shared_backend_page.locator("#editJellyfinSaveOffMedia")).to_be_checked(timeout=5000)
         expect(shared_backend_page.locator("#editJellyfinConfigFolderGroup")).to_be_visible()

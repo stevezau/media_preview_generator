@@ -13,6 +13,7 @@ from playwright.sync_api import Page, expect
 
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.e2e._helpers import expect_server_dialog
 from tests.helpers.plex_puts import record_pref_writes
 from tests.loudness.guard_fixtures import guarded_fixture  # noqa: F401
 from tests.markers.fakes import plex_server_entry
@@ -90,7 +91,7 @@ def _open(page: Page, native_server):
     native_server.sign_in(page)
     page.goto(f"{native_server.url}/servers")
     page.locator(".edit-server-btn[data-id='plex-1']").click()
-    expect(page.locator("#editServerModal")).to_be_visible()
+    expect_server_dialog(page)
     page.locator('#editServerModal [data-bs-target="#edit-tab-health"]').click()
     expect(page.locator("#edit-tab-health")).to_have_css("opacity", "1")
     body = page.locator("#editReadinessBody")

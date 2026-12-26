@@ -32,7 +32,7 @@ from ...freeze import Freeze
 from ...marker_types import SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source
 from ...shutdown import is_shutting_down
 from ..credits import frames
-from ..decide_model import is_short_opening
+from ..decide_model import is_short_opening, season_support_label
 from ..progress import StepProgress, WorkerProgress
 from . import end_picture, season_files, title_pictures, title_text
 from .fingerprint import (
@@ -563,7 +563,7 @@ def _candidate(segment: IntroSegment, others: int, source: Source) -> Candidate:
         int(round(segment.end_s * 1000)),
         source,
         confidence=segment.support / others,
-        origin=f"{segment.support}/{others}",
+        origin=season_support_label(segment.support, others),
     )
 
 

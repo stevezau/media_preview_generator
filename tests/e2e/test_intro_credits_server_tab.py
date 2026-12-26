@@ -17,6 +17,8 @@ from datetime import datetime
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from tests.e2e._helpers import expect_server_dialog
+
 from ._helpers import (
     CONFIRMED_AT,
     MORE,
@@ -306,7 +308,7 @@ class TestPlexTab:
 
         authed_page.keyboard.press("Escape")
         expect(modal).to_be_hidden(timeout=5000)
-        expect(authed_page.locator("#editServerModal")).to_be_visible()
+        expect_server_dialog(authed_page)
         expect(authed_page.locator("#markersEnabled")).not_to_be_checked()
         assert captured["puts"] == []
 
@@ -356,7 +358,7 @@ class TestPlexTab:
         expect(authed_page.locator("#markersPlexConfirmModal")).to_be_hidden(timeout=5000)
         settle(authed_page)  # let any stray request reach the route
         assert captured["puts"] == []
-        expect(authed_page.locator("#editServerModal")).to_be_visible()
+        expect_server_dialog(authed_page)
         expect(authed_page.locator("#editServerSave")).to_be_enabled()
 
     def test_untick_library_and_keep_plex_are_sent(self, authed_page: Page, app_url: str) -> None:
@@ -649,7 +651,7 @@ class TestPlexTab:
         edit_btn = authed_page.locator(".edit-server-btn[data-id='plex-1']")
         edit_btn.wait_for(state="visible", timeout=10000)
         edit_btn.click()
-        expect(authed_page.locator("#editServerModal")).to_be_visible(timeout=5000)
+        expect_server_dialog(authed_page)
 
         body = _save_and_read_put(authed_page, "plex-1")
         assert body["markers"] == stored
@@ -668,7 +670,7 @@ class TestPlexTab:
         edit_btn = authed_page.locator(".edit-server-btn[data-id='plex-1']")
         edit_btn.wait_for(state="visible", timeout=10000)
         edit_btn.click()
-        expect(authed_page.locator("#editServerModal")).to_be_visible(timeout=5000)
+        expect_server_dialog(authed_page)
         assert authed_page.evaluate(
             "() => bootstrap.Modal.getInstance(document.getElementById('editServerModal'))._isTransitioning"
         ), "the click must land while the dialog is still opening"
@@ -965,7 +967,7 @@ class TestEmbyTab:
             authed_page.locator("#editServerModal .btn-close").first.click()
             expect(authed_page.locator("#editServerModal")).to_be_hidden()
             authed_page.locator(f".edit-server-btn[data-id='{server['id']}']").click()
-            expect(authed_page.locator("#editServerModal")).to_be_visible()
+            expect_server_dialog(authed_page)
             wait_until(authed_page, lambda: len(asked) == 2)
         calls_before = len(asked)
 

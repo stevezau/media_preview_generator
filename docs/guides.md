@@ -43,9 +43,9 @@ job for that.
 
 Open `http://YOUR_SERVER_IP:8080` and sign in with your [access token](getting-started.md#authentication-token).
 
-The version you're running is under the app's name in the top bar. A dot beside it means a newer version is out. Click
-the version for the release notes. The **Tools** menu holds the **Inspector**, **Library Health**, **Logs** and
-**Webhook activity**.
+The version you're running is under the app's name in the top bar. A dot beside it means a newer version is out: a newer
+release or, on the `:dev` image, a newer `dev` commit. Click the version for the release notes. The **Tools** menu
+holds the **Inspector**, **Library Health**, **Logs** and **Webhook activity**.
 
 ### Dashboard
 

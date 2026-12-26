@@ -7,6 +7,7 @@ import pytest
 import requests
 from playwright.sync_api import Page, expect
 
+from tests.e2e._helpers import expect_server_dialog
 from tests.e2e._server_modal import _mock_api, _open_edit, _server, _tab
 
 from ._helpers import expect_modal_shown, open_add_server, watch_modal_shown
@@ -151,7 +152,7 @@ def test_escape_closes_the_fix_plan_and_leaves_the_edit_server_dialog_open(authe
     authed_page.keyboard.press("Escape")
 
     expect(authed_page.locator("#readinessFixPlanModal")).to_be_hidden()
-    expect(authed_page.locator("#editServerModal")).to_be_visible()
+    expect_server_dialog(authed_page)
 
 
 def test_an_expired_session_on_the_servers_page_goes_to_sign_in(authed_page: Page, app_url: str) -> None:

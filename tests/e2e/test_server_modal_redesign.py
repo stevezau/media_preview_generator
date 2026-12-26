@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from tests.e2e._helpers import expect_server_dialog
 from tests.e2e._server_modal import CONFIRMED_AT, URLS, _check, _mock_api, _open_edit, _readiness, _server, _tab
 
 from ._helpers import (
@@ -483,7 +484,7 @@ class TestEditModalBehaviour:
 
         authed_page.locator("#editServerCancel").click()
         expect(authed_page.locator("#editServerDiscardBar")).to_be_visible()
-        expect(authed_page.locator("#editServerModal")).to_be_visible()
+        expect_server_dialog(authed_page)
         authed_page.locator("#editServerKeepEditing").click()
         expect(authed_page.locator("#editServerDiscardBar")).to_be_hidden()
         expect(authed_page.locator("#editServerDisplayName")).to_have_value("Changed name")
@@ -493,7 +494,7 @@ class TestEditModalBehaviour:
         expect(authed_page.locator("#editServerModal")).to_be_hidden(timeout=5000)
 
         authed_page.locator(f".edit-server-btn[data-id='{server['id']}']").click()
-        expect(authed_page.locator("#editServerModal")).to_be_visible(timeout=5000)
+        expect_server_dialog(authed_page)
         expect(authed_page.locator("#editServerDisplayName")).to_have_value(server["name"])
         expect(save).to_be_disabled()
 
@@ -534,7 +535,7 @@ class TestEditModalBehaviour:
         authed_page.locator("#editServerSave").click()
         result = authed_page.locator("#editServerModal .modal-footer #editServerResult")
         expect(result).to_contain_text("URL is not reachable", timeout=5000)
-        expect(authed_page.locator("#editServerModal")).to_be_visible()
+        expect_server_dialog(authed_page)
         expect(authed_page.locator("#editServerSave")).to_be_enabled()
 
     def test_late_webhook_status_of_another_server_is_dropped(self, authed_page: Page, app_url: str) -> None:
@@ -683,7 +684,7 @@ class TestEditModalBehaviour:
         if enabled:
             authed_page.locator("#editServerEnabled").uncheck()
 
-        expect(authed_page.locator("#editServerModal")).to_be_visible()
+        expect_server_dialog(authed_page)
         expect(authed_page.locator("#editServerSave")).to_be_visible()
 
     def test_switching_a_server_off_shows_the_note_and_leaves_the_pane_text_alone(
@@ -1597,7 +1598,7 @@ class TestServersPageLayouts:
         expect(pill).to_contain_text("must fix", timeout=10000)
         watch_modal_shown(authed_page, "editServerModal")
         pill.click()
-        expect(authed_page.locator("#editServerModal")).to_be_visible(timeout=5000)
+        expect_server_dialog(authed_page)
         expect(authed_page.locator("#edit-tab-health")).to_be_visible(timeout=5000)
 
     def test_turning_a_server_back_on_brings_back_its_health(self, authed_page: Page, app_url: str) -> None:

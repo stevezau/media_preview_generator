@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from playwright.sync_api import Page, Route, expect
 
-from tests.e2e._helpers import _libraries, expect_modal_shown, watch_modal_shown
+from tests.e2e._helpers import _libraries, expect_modal_shown, expect_server_dialog, watch_modal_shown
 from tests.e2e._mocks import _fulfill_json
 
 CONFIRMED_AT = "2026-09-01T10:00:00+00:00"
@@ -256,7 +256,7 @@ def _open_edit(page: Page, app_url: str, server_id: str) -> None:
     button.wait_for(state="visible", timeout=10000)
     watch_modal_shown(page, "editServerModal")
     button.click()
-    expect(page.locator("#editServerModal")).to_be_visible(timeout=5000)
+    expect_server_dialog(page)
     expect_modal_shown(page, "editServerModal")
 
 

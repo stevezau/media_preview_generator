@@ -254,11 +254,28 @@ def fits_anywhere(candidate: Candidate, duration_ms: int) -> bool:
     return candidate.type is MarkerType.INTRO and sanity_problem(candidate, anywhere) is None
 
 
+class SeasonSupport(NamedTuple):
+    """How many of a season's other episodes share the sound of a season audio answer, out of how many compared."""
+
+    support: int
+    others: int
+
+
+def season_support_label(support: int, others: int) -> str:
+    """The label a season audio answer carries (``Candidate.origin``): "8/9" (:class:`SeasonSupport`)."""
+    return f"{support}/{others}"
+
+
+def read_season_support(label: str) -> SeasonSupport | None:
+    """:func:`season_support_label`'s label read back; None when it isn't one."""
+    support, _, others = label.partition("/")
+    return SeasonSupport(int(support), int(others)) if support.isdecimal() and others.isdecimal() else None
+
+
 def support_of(audio: Candidate) -> int:
-    """How many other episodes of the season share the sound of a season audio answer, read from its label
-    (``Candidate.origin``, "support/others": "8/9"); 0 when it has no such label."""
-    support, _, others = audio.origin.partition("/")
-    return int(support) if support.isdecimal() and others.isdecimal() else 0
+    """How many other episodes of the season share the sound of a season audio answer; 0 when it doesn't say."""
+    stored = read_season_support(audio.origin)
+    return stored.support if stored is not None else 0
 
 
 def is_short_opening(candidate: Candidate, duration_ms: int) -> bool:

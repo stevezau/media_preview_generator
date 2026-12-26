@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.e2e._helpers import expect_server_dialog
 from tests.helpers.waiting import wait_for
 
 from ._backend import api
@@ -395,7 +396,7 @@ def _server_with_chapter_helper() -> dict:
 def _open_processing_tab(page: Page, url: str) -> None:
     page.goto(url + "/servers")
     page.locator(".edit-server-btn[data-id='plex-edit-test']").click()
-    expect(page.locator("#editServerModal")).to_be_visible()
+    expect_server_dialog(page)
     page.locator("[data-bs-target='#edit-tab-processing']").click()
 
 

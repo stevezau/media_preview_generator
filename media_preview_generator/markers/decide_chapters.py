@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
+from typing import NamedTuple
 
 from ..marker_types import (
     ONLINE_SOURCES,
@@ -215,20 +216,28 @@ def chapter_hint(chapter_start_ms: int, *, moves: bool, to_ms: int | None = None
     return f"{verdict} the credits chapter at {chapter_start_ms} ms{target}"
 
 
-def read_chapter_hint(label: str) -> tuple[int, bool, int | None] | None:
+class ChapterHint(NamedTuple):
+    """What a credit text answer read against a credits chapter found (:func:`chapter_hint`)."""
+
+    chapter_start_ms: int
+    moves: bool
+    to_ms: int | None
+
+
+def read_chapter_hint(label: str) -> ChapterHint | None:
     """:func:`chapter_hint`'s label read back.
 
     Args:
         label: A credit text answer's label (``Candidate.origin``, stored as the evidence row's ``label``).
 
     Returns:
-        ``(chapter_start_ms, moves, to_ms)`` (``to_ms`` None: the answer's own start), or None when the label isn't
-        such a hint.
+        The hint (``to_ms`` None: the answer's own start), or None when the label isn't one.
     """
     match = _CHAPTER_HINT_RE.match(label or "")
     if match is None:
         return None
-    return int(match.group(2)), match.group(1) == "move", None if match.group(3) is None else int(match.group(3))
+    verdict, chapter_start_ms, to_ms = match.groups()
+    return ChapterHint(int(chapter_start_ms), verdict == "move", None if to_ms is None else int(to_ms))
 
 
 def chapter_over_story(chapter_start_ms: int, duration_ms: int) -> Candidate:
@@ -258,7 +267,7 @@ def story_chapter_ms(start_ms: int | None, label: str) -> int | None:
         (:func:`chapter_hint` leaves that out for a found start).
     """
     hint = read_chapter_hint(label)
-    return hint[0] if hint is not None and hint[2] is not None and hint[2] == start_ms else None
+    return hint.chapter_start_ms if hint is not None and hint.to_ms is not None and hint.to_ms == start_ms else None
 
 
 def credits_chapter_start_ms(
@@ -321,12 +330,13 @@ def _text_moves_chapter(
         for c in others
         if c.source is Source.CREDITS_TEXT
         and (hint := read_chapter_hint(c.origin)) is not None
-        and hint[:2] == (chosen.start_ms, True)
+        and hint.moves
+        and hint.chapter_start_ms == chosen.start_ms
     ]
     if len(text) != 1:
         return None
-    answer, (_, _, to_ms) = text[0]
-    start_ms = answer.start_ms if to_ms is None else to_ms
+    answer, hint = text[0]
+    start_ms = answer.start_ms if hint.to_ms is None else hint.to_ms
     if abs(start_ms - chapter.start_ms) <= tol:
         return None
     if any(c.source is not Source.CREDITS_TEXT and abs(c.start_ms - chapter.start_ms) <= tol for c in others):

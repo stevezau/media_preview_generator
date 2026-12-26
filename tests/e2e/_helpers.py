@@ -82,6 +82,10 @@ def sign_in(page: Page, app: Flask, client: FlaskClient, url: str) -> None:
 # Dialogs
 
 
+# The longest a dialog may take to open. It ends as soon as the dialog is there, so it costs a passing test nothing.
+DIALOG_OPENS_MS = 20_000
+
+
 def watch_modal_shown(page: Page, modal_id: str) -> None:
     """Start listening for a Bootstrap modal's ``shown.bs.modal`` before the click that opens it.
 
@@ -99,7 +103,12 @@ def watch_modal_shown(page: Page, modal_id: str) -> None:
     )
 
 
-def expect_modal_shown(page: Page, modal_id: str, timeout: int = 5000) -> None:
+def expect_server_dialog(page: Page) -> None:
+    """Wait until the Edit Server dialog is open. It draws the most of any dialog: on a busy machine that took 9 s."""
+    expect(page.locator("#editServerModal")).to_be_visible(timeout=DIALOG_OPENS_MS)
+
+
+def expect_modal_shown(page: Page, modal_id: str, timeout: int = DIALOG_OPENS_MS) -> None:
     """Wait until the modal :func:`watch_modal_shown` armed has finished opening."""
     expect(page.locator(f'#{modal_id}[data-e2e-shown="1"]')).to_be_attached(timeout=timeout)
 
@@ -517,7 +526,7 @@ def _open_tab(page: Page, app_url: str, server: dict, tab: str = "markers") -> N
     # over it before then.
     watch_modal_shown(page, "editServerModal")
     edit_btn.click()
-    expect(page.locator("#editServerModal")).to_be_visible(timeout=5000)
+    expect_server_dialog(page)
     expect_modal_shown(page, "editServerModal")
     _switch_tab(page, tab)
 
