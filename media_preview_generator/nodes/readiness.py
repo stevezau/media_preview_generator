@@ -131,8 +131,8 @@ def _connection(
         return [
             _note(
                 "node_disabled",
-                "Turned off: no work is sent",
-                explanation="Nothing is checked or sent to it until you turn it on.",
+                "Paused: no new work is sent",
+                explanation="Nothing is checked or sent to it until you click Resume on its card.",
             )
         ]
     if view.state == STATE_CONNECTING:

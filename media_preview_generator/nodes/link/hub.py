@@ -93,11 +93,19 @@ class NodeLinks:
         self._wait = wait
         self._lock = threading.Lock()
         self._nodes: dict[str, _Node] = {}
+        # How often each node's mailbox was dropped (:meth:`generation`).
+        self._dropped: dict[str, int] = {}
         self._listeners: list[Callable[[str], None]] = []
 
     # ------------------------------------------------------------------ the node's requests
 
-    def next(self, node_id: str, process: str, got: Iterable[str], app_url: str) -> list[dict]:
+    def generation(self, node_id: str) -> int:
+        """Which of the node's mailboxes is the present one. Read before its key is checked and given to :meth:`next`,
+        so a request that came with a key replaced meanwhile can't open a mailbox under the new one."""
+        with self._lock:
+            return self._dropped.get(node_id, 0)
+
+    def next(self, node_id: str, process: str, got: Iterable[str], app_url: str, *, generation: int) -> list[dict]:
         """The node asks for messages; held for up to ``wire.HOLD_S`` while there are none.
 
         Args:
@@ -105,14 +113,18 @@ class NodeLinks:
             process: The node process's own id.
             got: The ids of the messages it received since it last heard an answer to this.
             app_url: The address it reaches this app at.
+            generation: :meth:`generation` from before the request's key was checked.
 
         Returns:
             ``[{"id", "method", "path", "body", "protocol"}]``, oldest first.
 
         Raises:
-            wire.Refused: Another process is connected as this node.
+            wire.Refused: Another process is connected as this node, or it was removed or paired again since its key
+                was checked.
         """
         with self._lock:
+            if generation != self._dropped.get(node_id, 0):
+                raise wire.Refused(wire.KIND_AUTH, wire.UNKNOWN_KEY)
             node = self._nodes.get(node_id)
             if node is None:
                 node = self._nodes[node_id] = _Node(threading.Condition(self._lock))
@@ -308,8 +320,9 @@ class NodeLinks:
             return node.app_url if node else ""
 
     def forget(self, node_id: str) -> None:
-        """Drop a removed node's mailbox, waking whoever waits on it."""
+        """Drop the mailbox of a node that was removed or given a new key, waking whoever waits on it."""
         with self._lock:
+            self._dropped[node_id] = self._dropped.get(node_id, 0) + 1
             node = self._nodes.pop(node_id, None)
             if node is None:
                 return

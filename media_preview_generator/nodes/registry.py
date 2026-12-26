@@ -134,7 +134,7 @@ _CAPACITY_REASONS = {
     STATE_ACCESS_PROBLEM: "fix media access first",
     STATE_NO_FFMPEG: "FFmpeg missing on node",
     STATE_TEMP_PROBLEM: "node's temp folder can't be used",
-    STATE_DISABLED: "node turned off",
+    STATE_DISABLED: "node paused",
     STATE_DUPLICATE: "node added twice",
 }
 # An offline node that answered it is restarting, or asked this app to wait, has nothing to fix on it: "node offline"
@@ -1249,7 +1249,7 @@ class NodeRegistry:
 
     def _state(self, live: _Live) -> tuple[str, str]:
         if not live.record.get("enabled", True):
-            return STATE_DISABLED, "Turned off on the Nodes page"
+            return STATE_DISABLED, "Paused. Resume it on the Nodes page."
         if live.probe_state == STATE_CONNECTING:
             return STATE_CONNECTING, "Checking the node"
         if live.probe_state != STATE_READY:

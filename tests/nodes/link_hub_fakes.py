@@ -112,7 +112,7 @@ def fake_links(**options: Any) -> tuple[NodeLinks, FakeClock]:
 
 
 def ask(links: NodeLinks, got: list[str] | None = None, *, process: str = PROCESS, node: str = NODE) -> list[dict]:
-    return links.next(node, process, got or [], APP_URL)
+    return links.next(node, process, got or [], APP_URL, generation=links.generation(node))
 
 
 def reply(
@@ -150,7 +150,7 @@ class LinkedNode:
     def _run(self) -> None:
         got: list[str] = []
         while not self._stop:
-            messages = self.links.next(NODE, self.process, got, APP_URL)
+            messages = self.links.next(NODE, self.process, got, APP_URL, generation=0)
             got = [message["id"] for message in messages]
             for message in messages:
                 self.messages.append(message)
