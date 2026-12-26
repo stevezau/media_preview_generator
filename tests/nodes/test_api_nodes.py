@@ -560,8 +560,9 @@ def test_probe_of_a_media_server_address_says_it_is_not_a_node(client):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _NotANode)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
+        url, key = f"http://127.0.0.1:{server.server_address[1]}", "k" * 32
         with client.application.app_context():
-            answer = api_nodes._probe(f"http://127.0.0.1:{server.server_address[1]}", "k" * 32)
+            answer = api_nodes._probe(api_nodes.make_client(url, key), url, key)
     finally:
         server.shutdown()
         server.server_close()
