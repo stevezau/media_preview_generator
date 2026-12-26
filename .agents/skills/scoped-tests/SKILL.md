@@ -22,8 +22,8 @@ A green run of these files is enough for a branch. GitHub runs the full suite on
   `tests/test_review_paths.py`), `scripts/<name>.py` -> `tests/test_<name>.py`, `docs/` -> `tests/test_docs_*.py`,
   `tests/conftest.py` -> `tests/test_collection_order.py` and `tests/test_suite_config_isolation.py`. Scripts whose tests
   have another name are in `TOOLING_TESTS` (`.claude/hooks/stop_gate.py`).
-- Words a user reads: `python scripts/check_prose.py`, and after editing `docs/` also
-  `python scripts/generate_llms_full.py --check`.
+- Words a user reads: `python scripts/check_prose.py`. After editing `docs/` or a README also `pytest --no-cov -m docs`
+  (tests in every folder read those pages) and `python scripts/generate_llms_full.py --check`.
 
 ## How
 

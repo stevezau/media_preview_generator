@@ -31,7 +31,8 @@ pytest --no-cov -m e2e -n 8 tests/e2e/test_x.py   # never -n auto: the browsers 
 ruff check . --fix && ruff format . && mypy
 uv lock                                           # after a dependency change in pyproject.toml
 python scripts/check_prose.py                     # after changing words a user reads
-python scripts/generate_llms_full.py              # after changing docs/
+python scripts/generate_llms_full.py              # after changing docs/, and the tests that read it:
+pytest --no-cov -m docs -n 8                      # also after changing a top-level Markdown file or a README
 # after big e2e changes: CI splits them by these times
 pytest --no-cov -m e2e -n 8 --timeout=120 --store-durations --clean-durations --durations-path=.test_durations_e2e
 ```

@@ -168,7 +168,7 @@ def test_every_outcome_a_job_records_is_in_the_references_table():
     # A script keyed on docs/reference.md's "File outcomes" table needs a meaning for every value a job can record.
     reference = Path(job.__file__).resolve().parents[2] / "docs" / "reference.md"
     text = reference.read_text(encoding="utf-8")
-    table = text.split("File outcomes:", 1)[1].split("### Plex loudness endpoints", 1)[0]
+    table = text.split("\n## Plex loudness", 1)[1].split("\n### Plex loudness endpoints", 1)[0]
     assert [key for key in job.OUTCOME_KEYS if f"| `{key}` |" not in table] == []
 
 
