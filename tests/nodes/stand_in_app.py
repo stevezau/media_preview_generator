@@ -14,6 +14,7 @@ import json
 import secrets
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 
 from media_preview_generator.nodes.link import wire
 
@@ -30,6 +31,11 @@ class StandInApp(ThreadingHTTPServer):
         self.code = wire.clean_code(code)
         self.key = secrets.token_urlsafe(32)
         self.hold_s = hold_s
+
+    def server_bind(self) -> None:
+        # HTTPServer's own also looks up this machine's name, which can take a Mac over 30 seconds.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
 
 
 class _Handler(BaseHTTPRequestHandler):
