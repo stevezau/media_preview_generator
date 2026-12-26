@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.jobs import lifecycle
 from media_preview_generator.loudness import job as loudness_job
 from media_preview_generator.markers import job_runner as markers_runner
 from media_preview_generator.markers import triggers
@@ -47,8 +48,10 @@ def _retries(jm: jobs.JobManager, head_id: str) -> list[job_models.Job]:
 def test_markers_queue_retry_twice_makes_one_retry_job(manager, settings, monkeypatch):
     start = _start_that_checks_the_manager_lock(manager)
     monkeypatch.setattr(markers_runner, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: manager)
     monkeypatch.setattr(triggers, "get_job_manager", lambda: manager)
     monkeypatch.setattr(markers_runner, "get_settings_manager", lambda: settings)
+    monkeypatch.setattr(lifecycle, "get_settings_manager", lambda: settings)
     monkeypatch.setattr(markers_runner, "start_intro_credits_job_async", start)
     monkeypatch.setattr(triggers, "start_intro_credits_job_async", start)
     head = manager.create_job(library_name="Pilot", config={"source": "sonarr", "file_paths": ["/m/a.mkv"]})

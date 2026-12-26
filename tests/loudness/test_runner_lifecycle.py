@@ -15,12 +15,12 @@ from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.audio_jobs.kind import FAILED, FILE_NOT_FOUND, server_row
 from media_preview_generator.job_kinds import ItemOutcome
 from media_preview_generator.jobs import admission
+from media_preview_generator.jobs import lifecycle as job_lifecycle
+from media_preview_generator.jobs.lifecycle import FILES_SEALED
 from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.loudness import job
-from media_preview_generator.markers.job_runner import FILES_SEALED
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.web.job_models import Job, JobStatus
-from media_preview_generator.web.routes import job_runner as web_job_runner
 
 from .conftest import Lifecycle
 
@@ -127,7 +127,8 @@ def test_a_job_cancelled_before_it_starts_says_what_it_was_waiting_for(
 ) -> None:
     entry = _pending(lifecycle, file_paths=[lifecycle.add_file("a.mkv")])
     entry.paused = step == "hold_pause_from_before_restart"
-    monkeypatch.setattr(audio_runner, step, lambda *args, **kwargs: False)
+    target = job_lifecycle if step == "wait_for_capacity" else audio_runner
+    monkeypatch.setattr(target, step, lambda *args, **kwargs: False)
 
     job.run_loudness_job(entry.id)
 
@@ -201,11 +202,13 @@ def test_a_job_that_stopped_for_pause_all_starts_again_only_if_already_resumed(
     monkeypatch.setattr(admission, "_inflight_jobs", claimed)
     settings = SimpleNamespace(processing_paused=True)
     monkeypatch.setattr(audio_runner, "get_settings_manager", lambda: settings)
-    monkeypatch.setattr(web_job_runner, "get_job_manager", lambda: lifecycle.manager)
+    monkeypatch.setattr(job_lifecycle, "get_job_manager", lambda: lifecycle.manager)
+    monkeypatch.setattr(job_lifecycle, "get_settings_manager", lambda: settings)
     monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", lambda: settings)
     restarted: list[tuple[str, bool]] = []
+    start = audio_runner.start_kind_job_async
     monkeypatch.setattr(
-        web_job_runner, "start_job_async", lambda job_id, _cfg: restarted.append((job_id, job_id in claimed))
+        audio_runner, "start_kind_job_async", lambda job_id, *_: restarted.append((job_id, job_id in claimed))
     )
     threads: list[Callable] = []
     monkeypatch.setattr(admission.threading, "Thread", lambda target, **_: threads.append(target) or MagicMock())
@@ -220,7 +223,7 @@ def test_a_job_that_stopped_for_pause_all_starts_again_only_if_already_resumed(
         real_finish(*args)
 
     monkeypatch.setattr(admission, "finish_admission", finish)
-    audio_runner.start_kind_job_async(entry.id, spec)
+    start(entry.id, spec)
     threads[0]()
 
     assert restarted == ([(entry.id, False)] if resumed else [])

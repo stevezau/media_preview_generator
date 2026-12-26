@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.jobs import admission
+from media_preview_generator.jobs import admission, lifecycle
 from media_preview_generator.jobs.parking import JobParked
 from media_preview_generator.markers import job_runner, triggers
 from media_preview_generator.markers.models import MarkerType
@@ -162,7 +162,9 @@ def world(tmp_path, monkeypatch):
     for module in (job_runner, triggers):
         monkeypatch.setattr(module, "get_job_manager", lambda: jm)
     monkeypatch.setattr(job_runner, "get_settings_manager", lambda: settings)
+    monkeypatch.setattr(lifecycle, "get_settings_manager", lambda: settings)
     monkeypatch.setattr(job_runner, "get_job_gate", lambda: gate)
+    monkeypatch.setattr(lifecycle, "get_job_gate", lambda: gate)
     monkeypatch.setattr(job_runner, "wait_for_capacity", lambda *a, **k: True)
     monkeypatch.setattr(job_runner, "runtime_capacity", lambda kind: {"open": 1})
     monkeypatch.setattr(job_runner, "admission_options", lambda *a, **k: {})
@@ -447,6 +449,7 @@ class TestTheVisibleJobFollowsItsRetrysWait:
             world.sm.processing_paused = len(shown) == 1  # paused for the second 30 s
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=fake_sleep))
         world.run(retry)
         moved = (due + timedelta(seconds=30)).isoformat()
         assert shown == [(due.isoformat(), 5, 5), (due.isoformat(), 5, 5), (moved, 5, 5)]
@@ -492,7 +495,8 @@ class TestARetryThatEndsEarly:
     @pytest.mark.parametrize("step", ["wait_for_capacity", "load_config"], ids=["before-its-slot", "after-its-slot"])
     def test_an_error_ends_the_job(self, world, chain, monkeypatch, step):
         head, retry = chain
-        monkeypatch.setattr(job_runner, step, MagicMock(side_effect=OSError("disk gone")))
+        target = {"wait_for_capacity": lifecycle, "load_config": job_runner}[step]
+        monkeypatch.setattr(target, step, MagicMock(side_effect=OSError("disk gone")))
         world.run(retry)
         head = world.jm.get_job(head.id)
         assert (head.status, head.error) == (JobStatus.COMPLETED, "OSError: disk gone")

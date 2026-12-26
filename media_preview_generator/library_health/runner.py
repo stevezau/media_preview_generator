@@ -509,9 +509,9 @@ def start_files_job(
         catch_up_library_id: The library a catch-up is for, so :func:`catch_up_in_progress` finds its jobs.
     """
     from ..job_kinds import PRIORITY_LOW
+    from ..jobs.start import start_job_async
     from ..web.job_start import failed_unless_started
     from ..web.jobs import get_job_manager
-    from ..web.routes.job_runner import start_job_async
 
     jobs: list[dict[str, str]] = []
     for path, item_id in dict.fromkeys(files):

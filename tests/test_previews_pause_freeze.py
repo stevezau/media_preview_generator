@@ -8,9 +8,9 @@ import pytest
 
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.job_tracker import JobTracker
+from media_preview_generator.jobs.lifecycle import job_freeze_check
 from media_preview_generator.web.job_models import PAUSED_BY_SCHEDULE, WorkerStatus
 from media_preview_generator.web.jobs import JobManager
-from media_preview_generator.web.routes.job_runner import job_freeze_check
 
 JOB_ID = "job-1"
 
@@ -39,7 +39,7 @@ def env():
     settings = SimpleNamespace(processing_paused=False)
     with (
         patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=settings),
-        patch("media_preview_generator.markers.job_runner.get_settings_manager", return_value=settings),
+        patch("media_preview_generator.jobs.lifecycle.get_settings_manager", return_value=settings),
     ):
         yield SimpleNamespace(settings=settings)
 

@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
+from media_preview_generator.jobs import lifecycle
 from media_preview_generator.markers import job_runner, triggers
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.store import MarkerStore
@@ -95,6 +96,7 @@ def real_jm(tmp_path, monkeypatch):
     """A real JobManager behind both job_runner and triggers."""
     manager = JobManager(config_dir=str(tmp_path / "jobs"))
     monkeypatch.setattr(job_runner, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: manager)
     monkeypatch.setattr(triggers, "get_job_manager", lambda: manager)
     return manager
 

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
-from media_preview_generator.jobs import group_runtime
+from media_preview_generator.jobs import group_runtime, lifecycle
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.markers import job_runner
 from media_preview_generator.markers.models import MarkerType
@@ -82,21 +82,21 @@ def test_forced_marker_job_parks_then_keeps_counts_and_verify_obligations(tmp_pa
 
         return KindHandlers(lambda *args, **kwargs: None, process, (FileOutcome.PUBLISHED.value, "failed"))
 
-    for name, value in {
-        "get_job_manager": lambda: manager,
-        "get_job_gate": lambda: gate,
-        "get_settings_manager": lambda: settings,
-        "load_config": lambda: config,
-        "build_multi_server_registry": lambda: registry,
-        "build_context": context,
-        "kind_handlers": handlers,
-        "run_detector_checks": lambda value: None,
-        "build_selected_gpus": lambda *args, **kw: [],
-        "get_or_create_dispatcher": lambda *args: dispatcher,
-        "build_items": lambda *args, **kw: ([ProcessableItem(path, "jf") for path in paths], [], {}),
-        "_start_fingerprint_sweep": lambda *args: None,
-    }.items():
-        monkeypatch.setattr(job_runner, name, value)
+    for module in (job_runner, lifecycle):
+        monkeypatch.setattr(module, "get_job_manager", lambda: manager)
+        monkeypatch.setattr(module, "get_job_gate", lambda: gate)
+        monkeypatch.setattr(module, "get_settings_manager", lambda: settings)
+    monkeypatch.setattr(job_runner, "load_config", lambda: config)
+    monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
+    monkeypatch.setattr(job_runner, "build_context", context)
+    monkeypatch.setattr(job_runner, "kind_handlers", handlers)
+    monkeypatch.setattr(job_runner, "run_detector_checks", lambda value: None)
+    monkeypatch.setattr(job_runner, "build_selected_gpus", lambda *args, **kw: [])
+    monkeypatch.setattr(job_runner, "get_or_create_dispatcher", lambda *args: dispatcher)
+    monkeypatch.setattr(
+        job_runner, "build_items", lambda *args, **kw: ([ProcessableItem(path, "jf") for path in paths], [], {})
+    )
+    monkeypatch.setattr(job_runner, "_start_fingerprint_sweep", lambda *args: None)
     monkeypatch.setattr(jobs, "get_job_manager", lambda: manager)
     verify = MagicMock()
     monkeypatch.setattr(job_runner, "_queue_verify", verify)

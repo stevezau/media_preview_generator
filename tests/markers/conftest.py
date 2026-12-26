@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
-from media_preview_generator.jobs import group_runtime
+from media_preview_generator.jobs import group_runtime, lifecycle, preview_job
 from media_preview_generator.jobs.dispatcher import reset_dispatcher
 from media_preview_generator.markers import job_runner, pipeline, triggers
 from media_preview_generator.markers.credits import detector
@@ -21,7 +21,6 @@ from media_preview_generator.plex_db import locks
 from media_preview_generator.plex_db.database import LocalPlexDb
 from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import JobManager
-from media_preview_generator.web.routes import job_runner as preview_runner
 from tests.helpers.plex_puts import record_pref_writes
 from tests.helpers.sign_in import sign_in
 from tests.markers.audio.season_helpers import episode_files
@@ -82,8 +81,8 @@ def env(monkeypatch):
     """A job runner with its job manager, settings, gate, registry, GPUs and dispatcher all mocked."""
     # These unit cases exercise marker lifecycle after capacity admission. Real
     # group waiting/parking is covered by the dedicated dispatcher lifecycle tests.
-    monkeypatch.setattr(job_runner, "wait_for_capacity", MagicMock(return_value=True))
-    monkeypatch.setattr(job_runner, "runtime_capacity", lambda kind: {"open": 1})
+    monkeypatch.setattr(lifecycle, "wait_for_capacity", MagicMock(return_value=True))
+    monkeypatch.setattr(lifecycle, "runtime_capacity", lambda kind: {"open": 1})
     monkeypatch.setattr(group_runtime, "refresh_worker_groups", MagicMock(return_value=False))
     jm = MagicMock()
     jm.retry_slot = retry_slot_of(jm)
@@ -94,18 +93,21 @@ def env(monkeypatch):
     jm.get_file_results.return_value = []
     jm.get_running_jobs.return_value = []
     monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: jm)
     sm = MagicMock(processing_paused=False)
     sm.get.return_value = "INFO"
     monkeypatch.setattr(job_runner, "get_settings_manager", lambda: sm)
+    monkeypatch.setattr(lifecycle, "get_settings_manager", lambda: sm)
     gate = MagicMock()
     gate.acquire.return_value = True
     monkeypatch.setattr(job_runner, "get_job_gate", lambda: gate)
+    monkeypatch.setattr(lifecycle, "get_job_gate", lambda: gate)
     config = MagicMock(ffmpeg_path="/usr/bin/ffmpeg")
     monkeypatch.setattr(job_runner, "load_config", lambda: config)
     registry = MagicMock()
     monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
     gpus = [("nvidia", "/dev/nvidia0", {"workers": 1})]
-    for module in (job_runner, preview_runner):
+    for module in (job_runner, preview_job, group_runtime):
         monkeypatch.setattr(module, "build_selected_gpus", lambda settings, **kw: gpus)
     ctx = MagicMock()
     ctx.take_missing.return_value = 0
@@ -132,6 +134,7 @@ def env(monkeypatch):
     get_dispatcher = MagicMock(return_value=dispatcher)
     monkeypatch.setattr(job_runner, "get_or_create_dispatcher", get_dispatcher)
     monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=MagicMock(side_effect=AssertionError("slept"))))
+    monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=MagicMock(side_effect=AssertionError("slept"))))
     return SimpleNamespace(
         jm=jm,
         job=job,
@@ -189,10 +192,13 @@ def engine(tmp_path, monkeypatch):
     sm.get.side_effect = lambda key, default=None: settings.get(key, default)
     config = SimpleNamespace(cpu_threads=1, gpu_threads=0, scan_workers=4, ffmpeg_path="ffmpeg")
     monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: jm)
     monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
     monkeypatch.setattr("media_preview_generator.web.jobs.get_job_manager", lambda *a, **k: jm)
     monkeypatch.setattr(job_runner, "get_settings_manager", lambda: sm)
+    monkeypatch.setattr(lifecycle, "get_settings_manager", lambda: sm)
     monkeypatch.setattr(job_runner, "get_job_gate", lambda: gate)
+    monkeypatch.setattr(lifecycle, "get_job_gate", lambda: gate)
     monkeypatch.setattr(job_runner, "load_config", lambda: config)
     monkeypatch.setattr(job_runner, "build_selected_gpus", lambda s, **kw: [])
     yield SimpleNamespace(jm=jm, gate=gate, settings=settings)

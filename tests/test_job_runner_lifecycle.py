@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
@@ -14,13 +15,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 from loguru import logger
 
+from media_preview_generator.jobs import preview_job
 from media_preview_generator.jobs.run_result import RunResult
+from media_preview_generator.jobs.start import start_job_async
 from media_preview_generator.web.app import create_app, run_scheduled_job
 from media_preview_generator.web.job_gate import reset_job_gate
 from media_preview_generator.web.job_models import JobStatus
 from media_preview_generator.web.jobs import get_job_manager
-from media_preview_generator.web.routes import job_runner
-from media_preview_generator.web.routes.job_runner import start_job_async
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 RUN = "media_preview_generator.jobs.orchestrator.run_processing"
@@ -227,7 +228,7 @@ class TestStartFailures:
         no_worker = MagicMock(return_value=False)
         with (
             patch("media_preview_generator.config.load_config", side_effect=ConfigValidationError(["a"])),
-            patch("media_preview_generator.jobs.group_runtime.wait_for_capacity", no_worker),
+            patch("media_preview_generator.jobs.lifecycle.wait_for_capacity", no_worker),
         ):
             job, _ = _start()
 
@@ -259,7 +260,7 @@ class TestStartFailures:
         assert os.listdir(tmp_path / "tmp") == []
 
     def test_a_gpu_detection_error_leaves_no_temp_folder(self, app, tmp_path):
-        with patch.object(job_runner, "build_selected_gpus", side_effect=RuntimeError("no gpu")):
+        with patch.object(preview_job, "build_selected_gpus", side_effect=RuntimeError("no gpu")):
             job, _ = _start()
 
         assert job.status == JobStatus.FAILED
@@ -288,7 +289,7 @@ class TestStartFailures:
         assert os.listdir(tmp_path / "tmp") == []
 
     def test_a_temp_folder_that_cant_be_deleted_is_warned_about(self, app, warnings):
-        with patch.object(job_runner.shutil, "rmtree", side_effect=OSError("perm denied")):
+        with patch.object(shutil, "rmtree", side_effect=OSError("perm denied")):
             job, _ = _start()
 
         assert job.status == JobStatus.COMPLETED
@@ -307,7 +308,7 @@ class TestStartFailures:
             get_settings_manager().set("thumbnail_quality", 9)
             return True
 
-        with patch("media_preview_generator.jobs.group_runtime.wait_for_capacity", side_effect=save_during_the_wait):
+        with patch("media_preview_generator.jobs.lifecycle.wait_for_capacity", side_effect=save_during_the_wait):
             _, configs = _start()
 
         assert configs[0].thumbnail_quality == 9
@@ -404,7 +405,7 @@ class TestRetryChain:
                 return datetime.now(tz) + clock_ahead[0]
 
         monkeypatch.setattr("time.sleep", sleep)
-        monkeypatch.setattr(job_runner, "datetime", _Clock)
+        monkeypatch.setattr(preview_job, "datetime", _Clock)
 
         with _processing(lambda *a, **k: {}):
             start_job_async(child.id, overrides)
@@ -451,7 +452,7 @@ class TestResumeMissedWhileStarting:
     ],
 )
 def test_a_jobs_own_retry_values_have_the_same_limits_as_the_global_ones(job_config, settings, expected):
-    assert job_runner._job_retry_budget(job_config, settings) == expected
+    assert preview_job._job_retry_budget(job_config, settings) == expected
 
 
 def test_a_redo_whose_scan_couldnt_list_a_library_stays_unfinished_after_a_clean_retry(app, monkeypatch):

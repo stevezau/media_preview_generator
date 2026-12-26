@@ -5,15 +5,16 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_PREVIEWS
-from media_preview_generator.jobs import admission
+from media_preview_generator.jobs import admission, preview_job
+from media_preview_generator.jobs import start as preview_runner
 from media_preview_generator.web.job_models import Job, JobStatus
-from media_preview_generator.web.routes import job_runner as preview_runner
 
 
 def test_start_job_async_does_not_start_a_job_that_is_gone(monkeypatch):
     jm = MagicMock()
     jm.get_job.return_value = None
     monkeypatch.setattr(preview_runner, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(preview_job, "get_job_manager", lambda: jm)
     job_id = "job-gone"
     with (
         patch("media_preview_generator.markers.job_runner.start_intro_credits_job_async") as start,
@@ -30,8 +31,9 @@ def test_start_job_async_rechecks_terminal_or_deleted_job_before_spawning(curren
     queued = Job(id=f"job-reread-{current_status}", kind=JOB_KIND_PREVIEWS, status=JobStatus.PENDING)
     current = Job(id=queued.id, status=JobStatus(current_status)) if current_status else None
     jm = MagicMock()
-    jm.get_job.side_effect = [queued, current]
+    jm.get_job.side_effect = [queued, queued, current]
     monkeypatch.setattr(preview_runner, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(preview_job, "get_job_manager", lambda: jm)
     job_id = f"job-reread-{current_status}"
     with (
         patch("media_preview_generator.web.webhook_batching.ensure_pending_webhook", return_value=False) as debounce,
@@ -40,7 +42,7 @@ def test_start_job_async_rechecks_terminal_or_deleted_job_before_spawning(curren
         try:
             preview_runner.start_job_async(job_id)
             debounce.assert_called_once_with(job_id)
-            assert jm.get_job.call_args_list == [call(job_id), call(job_id)]
+            assert jm.get_job.call_args_list == [call(job_id), call(job_id), call(job_id)]
             if current_status == "pending":
                 threading_mod.Thread.return_value.start.assert_called_once()
             else:

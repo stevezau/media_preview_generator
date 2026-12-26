@@ -14,30 +14,40 @@ from loguru import logger
 
 from ..config import load_config
 from ..job_kinds import PARTLY_FAILED, ItemOutcome, KindHandlers
+from ..job_sources import sent_by_a_sender
 from ..jobs.admission import start_job_thread
 from ..jobs.dispatcher import get_or_create_dispatcher
 from ..jobs.file_results import set_file_result_callback
-from ..jobs.group_runtime import admission_options, runtime_capacity, wait_for_capacity
-from ..jobs.orchestrator import build_multi_server_registry, fold_publisher_rows_into_aggregate
-from ..jobs.parking import JobParked, park_if_unavailable
-from ..jobs.worker import JOB_LOG_SKIP, is_job_thread_for, register_job_thread, unregister_job_thread
-from ..loudness.resume import CompletionLedger, delete_ledger
-from ..markers.job_log import display_name
-from ..markers.job_runner import (
+from ..jobs.group_runtime import (
+    build_selected_gpus,
+    fit_pool_to_settings,
+    runtime_capacity,
+    wait_for_capacity,
+)
+from ..jobs.lifecycle import (
     FILES_SEALED,
     WEBHOOK_FILES,
-    build_items,
+    SlotWait,
+    add_job_log,
     has_ended,
     hold_pause_from_before_restart,
     job_freeze_check,
+    remove_job_log,
+    restart_if_resume_was_missed,
     seal_if_due,
-    sent_by_a_sender,
     server_pin,
     start_created_job,
+    take_start_slot,
     wait_for_retry_time,
     wait_for_tracker,
     worker_cards,
 )
+from ..jobs.orchestrator import build_multi_server_registry, fold_publisher_rows_into_aggregate
+from ..jobs.parking import JobParked, park_if_unavailable
+from ..jobs.worker import JOB_LOG_SKIP, register_job_thread, unregister_job_thread
+from ..loudness.resume import CompletionLedger, delete_ledger
+from ..markers.job_log import display_name
+from ..markers.job_runner import build_items
 from ..processing.failures import clear_failures, failure_scope
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
@@ -46,10 +56,8 @@ from ..scan_filters import pick_filter_config
 from ..shutdown import is_shutting_down
 from ..utils import redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
-from ..web.job_logs import JobLogSink
 from ..web.job_models import RUNNER_STATE_CONFIG_KEYS, TERMINAL_STATUSES, JobStatus
 from ..web.jobs import get_job_manager
-from ..web.routes.job_runner import build_selected_gpus, fit_pool_to_settings, restart_if_resume_was_missed
 from ..web.settings_manager import get_settings_manager
 from . import chain
 from .deleted_sources import confirmed_deleted_paths
@@ -141,23 +149,6 @@ def _seal_files(jm, job_id: str, cfg: dict) -> dict:
     return {**cfg, "file_paths": list(paths or []), FILES_SEALED: True}
 
 
-def _add_job_log(jm, job_id: str, level: str) -> int:
-    """Send this thread's log lines to the job's own log; returns the handler to remove."""
-    sink = JobLogSink(jm, job_id)
-    try:
-        return logger.add(
-            sink,
-            level=level.upper(),
-            format="{message}",
-            filter=lambda record: (
-                not record["extra"].get(JOB_LOG_SKIP) and is_job_thread_for(record["thread"].id, job_id)
-            ),
-        )
-    except Exception:
-        sink.stop()  # loguru stops only a sink it took
-        raise
-
-
 def _cancel_before_start(jm, job_id: str, waiting: str) -> None:
     """End a job cancelled before it started, with what it was ``waiting`` for in its log."""
     jm.add_log(job_id, f"WARNING - Job cancelled while {waiting}")
@@ -228,32 +219,30 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
 
     def acquire_slot() -> bool:
         while True:
-            if not wait_for_capacity(jm, job_id, spec.kind, cancel_check, held_by_pause):
-                return False
-            jm.note_slot_wait(job_id)
-            if not get_job_gate().acquire(
-                priority=live_priority(),
+            taken = take_start_slot(
+                jm,
+                job_id,
+                spec.kind,
+                slot,
+                priority=live_priority,
                 cancel_check=cancel_check,
+                held_by_pause=held_by_pause,
                 on_wait=on_wait,
-                **admission_options(jm, job_id, spec.kind),
-            ):
+            )
+            if taken is not SlotWait.TAKEN:
                 return False
-            slot["held"] = True
-            if runtime_capacity(spec.kind)["open"] and not held_by_pause():
-                if not cfg.get(WEBHOOK_FILES) or seal_if_due(jm, job_id, WEBHOOK_JOIN_LOCK):
-                    return True
-                # A file joined while this job waited for its slot and moved its start: give the slot back and wait.
-                release_slot(slot, get_job_gate())
-                if not wait_for_retry_time(job_id, cfg, cancel_check, mirror=write_head if chain_head else None):
-                    return False
-                continue
+            if not cfg.get(WEBHOOK_FILES) or seal_if_due(jm, job_id, WEBHOOK_JOIN_LOCK):
+                return True
+            # A file joined while this job waited for its slot and moved its start: give the slot back and wait.
             release_slot(slot, get_job_gate())
+            if not wait_for_retry_time(job_id, cfg, cancel_check, mirror=write_head if chain_head else None):
+                return False
 
     dispatcher = None
     completion_ledger = None
     register_job_thread(job_id)
     try:
-        handler_id = _add_job_log(jm, job_id, str(settings.get("log_level", "INFO")))
+        handler_id = add_job_log(jm, job_id, str(settings.get("log_level", "INFO")))
         jm.update_progress(job_id, current_files=[])
         if chain_head:
             jm.update_progress(chain_head, current_files=[])
@@ -550,11 +539,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
             logger.debug("Couldn't clear worker statuses after {}: {}", job_id, exc)
         unregister_job_thread()
         if handler_id is not None:
-            try:
-                logger.complete()
-                logger.remove(handler_id)
-            except (ValueError, TypeError):
-                logger.debug("Couldn't remove the job log handler for {}", job_id)
+            remove_job_log(handler_id, lambda: logger.debug("Couldn't remove the job log handler for {}", job_id))
     return None
 
 
@@ -591,7 +576,9 @@ def start_kind_job_async(job_id: str, spec: AudioJobKind, config_overrides: dict
         if job_id not in _stopped_for_pause:
             return None
         _stopped_for_pause.discard(job_id)
-        return partial(restart_if_resume_was_missed, job_id)
+        return partial(
+            restart_if_resume_was_missed, job_id, lambda paused, config: start_kind_job_async(paused, spec, config)
+        )
 
     start_job_thread(get_job_manager(), job_id, run, name=f"run_job_{spec.kind}_{job_id}", last_seen=queued)
 

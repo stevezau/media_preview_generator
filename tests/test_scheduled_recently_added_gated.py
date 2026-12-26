@@ -82,7 +82,7 @@ def app(shared_flask_app, module_flask_app, tmp_path, monkeypatch):
 
 
 def _start(**kwargs):
-    from media_preview_generator.web.routes.job_runner import start_recently_added_job_async
+    from media_preview_generator.jobs.recently_added import start_recently_added_job_async
 
     params = {
         "schedule_id": "sched-1",
@@ -146,9 +146,9 @@ class TestStartRecentlyAddedJobAsync:
         assert scans[0]["follow_up_kinds"] == ["loudness"] and scans[0]["make_previews"] is False
 
     def test_a_waiting_scan_is_only_reused_for_the_same_kinds(self, app):
-        from media_preview_generator.web.routes.job_runner import start_recently_added_job_async
+        from media_preview_generator.jobs.recently_added import start_recently_added_job_async
 
-        with patch("media_preview_generator.web.routes.job_runner.start_job_async"):
+        with patch("media_preview_generator.jobs.recently_added.start_job_async"):
             first = start_recently_added_job_async(
                 schedule_id="sched-1", server_id=None, library_ids=None, lookback_hours=1.0, library_name="x",
                 follow_up_kinds=["loudness"], make_previews=False,
@@ -173,6 +173,7 @@ class TestStartRecentlyAddedJobAsync:
         with (
             patch(SCAN, side_effect=lambda *a, **k: call_log.append("scan") or {}),
             patch("media_preview_generator.web.job_gate.get_job_gate", return_value=gate),
+            patch("media_preview_generator.jobs.lifecycle.get_job_gate", return_value=gate),
         ):
             _start()
 
@@ -211,7 +212,11 @@ class TestStartRecentlyAddedJobAsync:
         gate = MagicMock()
         gate.acquire.return_value = False
         scan = MagicMock(return_value={})
-        with patch(SCAN, scan), patch("media_preview_generator.web.job_gate.get_job_gate", return_value=gate):
+        with (
+            patch(SCAN, scan),
+            patch("media_preview_generator.web.job_gate.get_job_gate", return_value=gate),
+            patch("media_preview_generator.jobs.lifecycle.get_job_gate", return_value=gate),
+        ):
             job_id = _start()
         scan.assert_not_called()
         gate.release.assert_not_called()
@@ -259,8 +264,8 @@ class TestFailedFilesAreListedOnceAtTheEnd:
 
     def test_a_full_scan_of_one_plex_server(self, app):
         """A full scan reaches the orchestrator's own list as well."""
+        from media_preview_generator.jobs.start import start_job_async
         from media_preview_generator.processing.failures import record_failure
-        from media_preview_generator.web.routes.job_runner import start_job_async
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
@@ -394,7 +399,7 @@ class TestOneWaitingScanPerSchedule:
     """A schedule's tick doesn't queue a second scan while its last one hasn't started: that one's window already runs
     up to when it starts, so a second would list the same files again."""
 
-    START = "media_preview_generator.web.routes.job_runner.start_job_async"
+    START = "media_preview_generator.jobs.recently_added.start_job_async"
 
     def _recently_added_jobs(self):
         return [j for j in _jm().get_all_jobs() if (j.config or {}).get("source") == "scheduled_recently_added"]
@@ -475,6 +480,7 @@ class TestOneWaitingScanPerSchedule:
         with (
             patch(SCAN, side_effect=lambda config, **kw: scans.append(kw) or {}),
             patch("media_preview_generator.web.job_gate.get_job_gate", return_value=gate),
+            patch("media_preview_generator.jobs.lifecycle.get_job_gate", return_value=gate),
         ):
             first = _start(lookback_hours=1.0)
         assert ticks == [first]
@@ -521,6 +527,7 @@ class TestRestart:
         with (
             patch(SCAN, return_value={}) as never,
             patch("media_preview_generator.web.job_gate.get_job_gate", return_value=gate),
+            patch("media_preview_generator.jobs.lifecycle.get_job_gate", return_value=gate),
         ):
             job_id = _start(server_id="jf-1", library_ids=["2"], lookback_hours=1.0)
         never.assert_not_called()
@@ -577,12 +584,15 @@ class TestTheWindow:
         monkeypatch.setattr(orchestrator, "_utcnow", lambda: datetime.now(UTC) + later["by"])
         gate = MagicMock()
         gate.acquire.side_effect = lambda **kw: later.update(by=timedelta(hours=3)) or True
-        with patch("media_preview_generator.web.job_gate.get_job_gate", return_value=gate):
+        with (
+            patch("media_preview_generator.web.job_gate.get_job_gate", return_value=gate),
+            patch("media_preview_generator.jobs.lifecycle.get_job_gate", return_value=gate),
+        ):
             _start(lookback_hours=1.0)
         assert listed_hours and all(4.0 <= h < 4.01 for h in listed_hours), listed_hours
 
     def test_a_full_scan_config_carrying_a_lookback_stays_a_full_scan(self, app):
-        from media_preview_generator.web.routes.job_runner import start_job_async
+        from media_preview_generator.jobs.start import start_job_async
 
         with (
             patch("media_preview_generator.jobs.orchestrator._run_full_scan_multi_server", return_value={}) as full,

@@ -15,6 +15,7 @@ from ..job_kinds import JOB_KIND_SENTENCE_NAMES
 if TYPE_CHECKING:
     from ..config import Config
     from ..web.jobs import JobManager
+    from ..web.settings_manager import SettingsManager
     from .node_members import NodeHardware
     from .worker import WorkerPool
 
@@ -111,10 +112,10 @@ def runtime_capacity(kind: str, *, now: datetime | None = None) -> dict:
         # Application startup migrates groups before accepting jobs. Old
         # embedded callers without a SettingsManager retain their prior path.
         return {"configured": 1, "open": 1, "available": 0, "busy": 0, "reason": "ready", "next_opening": None}
-    from ..web.routes.job_runner import build_selected_gpus
     from ..worker_groups import member_policies
 
     local_gpu = any(p["resource"] == "gpu" and not p.get("node") for p in member_policies(groups))
+    assert settings is not None  # without a SettingsManager there are no saved groups
     selected = build_selected_gpus(settings) if local_gpu else []
     return capacity_for_groups(groups, selected, kind, now=now)
 
@@ -255,3 +256,83 @@ def wait_for_capacity(
         _capacity_changed.wait(timeout=1.0)
         _capacity_changed.clear()
     return False
+
+
+def build_selected_gpus(settings: SettingsManager, detected: list[dict] | None = None) -> list:
+    """Build the selected_gpus list from the worker groups, gpu_config and the GPU cache.
+
+    The worker groups say which GPUs have workers and how many; gpu_config holds each GPU's tuning. Only detected,
+    working GPUs that an enabled group uses are returned.
+    The ``ffmpeg_threads`` value from gpu_config is attached to each
+    gpu_info dict so WorkerPool._create_worker can pick it up.
+
+    Args:
+        settings: SettingsManager instance.
+        detected: GPUs from ``ensure_gpu_cache()``. Callers holding the settings lock must pass it (taken before
+            the lock) so detection, which can take seconds, never runs under that lock. When omitted, GPUs are
+            detected (or read from the cache) here.
+
+    Returns:
+        List of (gpu_type, gpu_device, gpu_info) tuples for enabled GPUs.
+
+    """
+    if detected is None:
+        from ..web.routes._helpers import ensure_gpu_cache
+
+        detected = ensure_gpu_cache()
+    cached_gpus = detected
+
+    gpu_config = settings.gpu_config  # list of per-GPU config dicts
+
+    # Build a lookup from device path -> gpu_config entry
+    config_by_device = {
+        entry["device"]: entry for entry in gpu_config if isinstance(entry, dict) and entry.get("device")
+    }
+
+    from ..worker_groups import member_policies
+
+    # A node's GPU is not this app's hardware, even when its device string matches a local one.
+    policies = [p for p in member_policies(settings.worker_groups) if not p.get("node")]
+    grouped_devices = {p["device"] for p in policies if p["resource"] == "gpu" and p["enabled"]}
+    selected = []
+    for g in cached_gpus:
+        device = g.get("device", "")
+        if device not in grouped_devices or g.get("status") == "failed":
+            continue
+        info = dict(g)
+        info["ffmpeg_threads"] = config_by_device.get(device, {}).get("ffmpeg_threads", 2)
+        selected.append((g["type"], device, info))
+    return selected
+
+
+def fit_pool_to_settings(pool: WorkerPool, settings: SettingsManager, config: Config | None = None) -> bool:
+    """Give a running pool the workers the saved settings and the detected GPUs ask for.
+
+    Register the pool first, so a save that lands later finds it. The settings are read and applied under their lock,
+    so a save landing in between isn't undone; detection never runs while that lock is held.
+
+    Args:
+        pool: The running worker pool.
+        settings: SettingsManager instance.
+        config: The job's config, when a job starts.
+
+    Returns:
+        False when the pool couldn't be fitted and keeps the workers it has; the reason is logged as a warning.
+    """
+    from ..web.routes._helpers import ensure_gpu_cache
+
+    try:
+        detected = None
+        # Again when a late GPU check or a rescan ended meanwhile: the older list would undo the workers it added.
+        while detected != (latest := ensure_gpu_cache()):
+            detected = latest
+            with settings.locked():
+                selected = build_selected_gpus(settings, detected=detected)
+                refresh_worker_groups(pool, config, selected, force=True)
+    except Exception:
+        logger.opt(exception=True).warning(
+            "Couldn't match the running workers to the saved worker settings, so they stay as they were. "
+            "The app log has the traceback."
+        )
+        return False
+    return True

@@ -6,7 +6,7 @@ import sys
 import time
 from collections.abc import Callable
 
-_JOB_RUNNER = "media_preview_generator.web.routes.job_runner"
+_JOB_RUNNER = "media_preview_generator.jobs.preview_job"
 
 
 def patch_job_runner_sleep(monkeypatch, replacement: Callable[[float, Callable[[float], None]], None]) -> None:

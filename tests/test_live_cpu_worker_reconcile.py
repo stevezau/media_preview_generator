@@ -291,7 +291,7 @@ class TestSaveSettingsReconcilesCpuWorkers:
         three_gpu_workers = [("nvidia", GPU_DEVICE, {**GPU_INFO, "workers": 3})]
 
         with patch(
-            "media_preview_generator.web.routes.job_runner.build_selected_gpus",
+            "media_preview_generator.jobs.preview_job.build_selected_gpus",
             return_value=three_gpu_workers,
         ):
             resp = _save(
@@ -1000,7 +1000,7 @@ class TestGpuListSurvivesARescan:
 def test_a_gpu_found_while_the_pool_is_being_fitted_keeps_its_workers(app, monkeypatch):
     """The GPU list is read before the settings lock. A late check ending in between adds workers the older list,
     applied after it, would take away again."""
-    from media_preview_generator.web.routes import _helpers, job_runner
+    from media_preview_generator.web.routes import _helpers
 
     pool = _live_pool(app, cpu=1)
     found = [{"type": "NVIDIA", "device": GPU_DEVICE, "name": "Fake GPU"}]
@@ -1009,18 +1009,19 @@ def test_a_gpu_found_while_the_pool_is_being_fitted_keeps_its_workers(app, monke
     with app.app_context():
         settings = get_settings_manager()
         settings.update({"worker_groups": _groups(1, 2), "gpu_config": _gpu_config(2)})
-        job_runner.fit_pool_to_settings(pool, settings)
+        group_runtime.fit_pool_to_settings(pool, settings)
     assert len(_gpu_workers(pool)) == 2
 
 
 def test_a_pool_that_cannot_be_fitted_is_warned_about_and_the_save_says_so(app, monkeypatch, loguru_caplog):
-    from media_preview_generator.web.routes import api_jobs, api_worker_groups, job_runner
+    from media_preview_generator.jobs import group_runtime
+    from media_preview_generator.web.routes import api_jobs, api_worker_groups
 
     def broken(*args, **kwargs):
         raise RuntimeError("no GPU list")
 
     pool = _live_pool(app, cpu=1)
-    monkeypatch.setattr(job_runner, "build_selected_gpus", broken)
+    monkeypatch.setattr(group_runtime, "build_selected_gpus", broken)
     monkeypatch.setattr(api_jobs, "get_shared_worker_pool", lambda: pool)
     with app.app_context(), loguru_caplog.at_level("WARNING"):
         warning = api_worker_groups.reconcile_group_settings(get_settings_manager())

@@ -13,7 +13,8 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS
-from media_preview_generator.jobs import admission, group_runtime
+from media_preview_generator.jobs import admission, group_runtime, lifecycle, preview_job
+from media_preview_generator.jobs import start as preview_runner
 from media_preview_generator.markers import job_runner
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
@@ -25,7 +26,6 @@ from media_preview_generator.scan_filters import ScanFilters
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.web.job_models import JobStatus
 from media_preview_generator.web.routes import _helpers
-from media_preview_generator.web.routes import job_runner as preview_runner
 from tests.helpers.pools import counted_pool
 from tests.markers.fakes import (
     NOT_IN_LIBRARY_ROW,
@@ -514,7 +514,7 @@ class TestRun:
             return env.gpus
 
         monkeypatch.setattr(_helpers, "ensure_gpu_cache", ensure_gpu_cache)
-        monkeypatch.setattr(preview_runner, "build_selected_gpus", build_selected_gpus)
+        monkeypatch.setattr(group_runtime, "build_selected_gpus", build_selected_gpus)
         monkeypatch.setattr(
             group_runtime,
             "refresh_worker_groups",
@@ -907,6 +907,7 @@ class TestRun:
 
         gate = JobGate()
         monkeypatch.setattr(job_runner, "get_job_gate", lambda: gate)
+        monkeypatch.setattr(lifecycle, "get_job_gate", lambda: gate)
         state = {"paused": False}
         env.jm.is_pause_requested.side_effect = lambda jid: state["paused"]
         steps = []
@@ -960,6 +961,7 @@ class TestRun:
         preview = MagicMock(status=JobStatus.RUNNING, progress=SimpleNamespace(retry_eta=None))
         env.jm.get_job.side_effect = lambda jid: preview if jid == "prev-1" else env.job
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=MagicMock(side_effect=AssertionError("waited"))))
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=MagicMock(side_effect=AssertionError("waited"))))
         self._run()
         env.dispatcher.submit_items.assert_called_once()
         env.jm.complete_job.assert_called_once_with("j1", warning=None)
@@ -1133,6 +1135,7 @@ class TestRun:
         paused = iter([True, True, False])
         sleeps = []
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=sleeps.append))
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=sleeps.append))
         seen = []
 
         def listing(**kwargs):
@@ -1160,6 +1163,7 @@ class TestRun:
             env.jm.is_pause_requested.return_value = False
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=sleep))
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=sleep))
         check = job_runner._cancel_check_waiting_out_pause(
             job_id="j1", cancel_check=lambda: False, on_pause=lambda: calls.append("paused")
         )
@@ -1177,6 +1181,7 @@ class TestRun:
             env.sm.processing_paused = False  # resumed
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=sleep))
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=sleep))
         from media_preview_generator.markers import reconcile
 
         answers = []
@@ -1195,6 +1200,7 @@ class TestRun:
         env.job.config = {"reconcile": True, "source": "reconcile"}
         cancels = iter([False, False, True])
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=lambda s: None))
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=lambda s: None))
         from media_preview_generator.markers import reconcile
 
         answers = []
@@ -1250,10 +1256,14 @@ class TestRun:
         monkeypatch.setattr(admission, "finish_admission", finish)
         monkeypatch.setattr(admission.threading, "Thread", lambda target, **_: threads.append(target) or MagicMock())
         monkeypatch.setattr(preview_runner, "get_job_manager", lambda: env.jm)
-        monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", lambda: env.sm)
-        monkeypatch.setattr(preview_runner, "start_job_async", lambda job_id, _: restarted.append(job_id in claimed))
+        monkeypatch.setattr(lifecycle, "get_job_manager", lambda: env.jm)
+        monkeypatch.setattr(lifecycle, "get_settings_manager", lambda: env.sm)
+        start = job_runner.start_intro_credits_job_async
+        monkeypatch.setattr(
+            job_runner, "start_intro_credits_job_async", lambda job_id, _: restarted.append(job_id in claimed)
+        )
 
-        job_runner.start_intro_credits_job_async("j1")
+        start("j1")
         threads[0]()
 
         assert restarted == ([False] if resumed else [])
@@ -1268,7 +1278,7 @@ class TestRun:
     @pytest.mark.parametrize("closed_by", ["job-pause", "pause-all", "group-closed"])
     def test_a_slot_granted_to_a_job_that_may_no_longer_start_is_given_back(self, env, monkeypatch, closed_by):
         capacity = {"open": 1}
-        monkeypatch.setattr(job_runner, "runtime_capacity", lambda kind: capacity)
+        monkeypatch.setattr(lifecycle, "runtime_capacity", lambda kind: capacity)
 
         def set_blocked(blocked):
             if closed_by == "job-pause":
@@ -1293,7 +1303,7 @@ class TestRun:
 
         env.gate.acquire.side_effect = acquire
         env.gate.release.side_effect = lambda: order.append("release")
-        monkeypatch.setattr(job_runner, "wait_for_capacity", wait_for_capacity)
+        monkeypatch.setattr(lifecycle, "wait_for_capacity", wait_for_capacity)
         env.jm.start_job.side_effect = lambda job_id: order.append("start")
         env.dispatcher.submit_items.side_effect = lambda **kw: order.append("submit") or env.tracker
 
@@ -1600,6 +1610,7 @@ class TestRestart:
                 state["paused"] = False
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=fake_sleep))
         with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         assert order[:2] == ["pause", "start"]
@@ -1618,6 +1629,7 @@ class TestRestart:
             env.jm.is_cancellation_requested.return_value = True
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=fake_sleep))
         job_runner.run_intro_credits_job("j1")
         env.gate.acquire.assert_not_called()
         env.jm.cancel_job.assert_called_once_with("j1")
@@ -1658,6 +1670,7 @@ class TestRestart:
         (revived,) = after.requeue_interrupted_jobs()
         assert revived.paused
         monkeypatch.setattr(job_runner, "get_job_manager", lambda: after)
+        monkeypatch.setattr(lifecycle, "get_job_manager", lambda: after)
         held = []
 
         def fake_sleep(_seconds):
@@ -1666,7 +1679,8 @@ class TestRestart:
             after.request_resume(job.id, only_paused_by_schedule=True)  # the schedule's next start
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
-        assert job_runner.hold_pause_from_before_restart(job.id, lambda: False) is True
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=fake_sleep))
+        assert lifecycle.hold_pause_from_before_restart(job.id, lambda: False) is True
         assert held == [(JobStatus.PENDING, True, True)]
         assert not after.get_job(job.id).paused
 
@@ -1695,7 +1709,9 @@ class TestRestart:
         after = JobManager(config_dir=config_dir)
         monkeypatch.setattr(app_mod, "get_job_manager", lambda: after)
         monkeypatch.setattr(preview_runner, "get_job_manager", lambda: after)
+        monkeypatch.setattr(preview_job, "get_job_manager", lambda: after)
         monkeypatch.setattr(job_runner, "get_job_manager", lambda: after)
+        monkeypatch.setattr(lifecycle, "get_job_manager", lambda: after)
         # The preview runner asks triggers for the job's Intro & Credits follow-up on every start: left to the real
         # singletons it would create the app-wide job and settings managers for another test to find.
         from media_preview_generator.markers import triggers
@@ -3132,7 +3148,7 @@ class TestRetryWait:
 
     def _clock(self, monkeypatch, start):
         now = {"t": start}
-        monkeypatch.setattr(job_runner, "_utcnow", lambda: now["t"])
+        monkeypatch.setattr(lifecycle, "_utcnow", lambda: now["t"])
         return now
 
     @pytest.mark.parametrize(
@@ -3165,6 +3181,7 @@ class TestRetryWait:
             now["t"] += timedelta(seconds=60)
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=fake_sleep))
         with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         assert len(sleeps) == 2
@@ -3198,6 +3215,7 @@ class TestRetryWait:
             now["t"] += timedelta(seconds=30)
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=fake_sleep))
         with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
 
@@ -3225,6 +3243,7 @@ class TestRetryWait:
         env.gate.acquire.side_effect = acquire
         env.gate.release.side_effect = lambda: events.append("release")
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=fake_sleep))
         with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
 
@@ -3248,6 +3267,7 @@ class TestRetryWait:
             env.job.config["force_fire_now"] = True
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=fake_sleep))
         with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         assert sleeps == [1]
@@ -3273,6 +3293,7 @@ class TestRetryWait:
                 env.sm.processing_paused = False  # resumed 180 s later: past the original due time
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=fake_sleep))
         with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         assert sleeps == [False, True, True, True, False]
@@ -3293,6 +3314,7 @@ class TestRetryWait:
             env.jm.is_cancellation_requested.return_value = True
 
         monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=fake_sleep))
+        monkeypatch.setattr(lifecycle, "time", SimpleNamespace(sleep=fake_sleep))
         job_runner.run_intro_credits_job("j1")
         env.jm.cancel_job.assert_called_once_with("j1")
         env.gate.acquire.assert_not_called()
@@ -3411,6 +3433,7 @@ class TestStartAsync:
 
         jm.get_job.side_effect = lambda job_id: Job(id=job_id, kind=JOB_KIND_INTRO_CREDITS)
         monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
+        monkeypatch.setattr(lifecycle, "get_job_manager", lambda: jm)
 
     def test_starts_one_daemon_thread_and_forgets_the_job_when_it_ends(self, monkeypatch):
         runs = []
@@ -3476,6 +3499,7 @@ class TestStartAsync:
         jm = MagicMock()
         jm.get_job.return_value = MagicMock(config={"force": False, "libraries": []})
         monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
+        monkeypatch.setattr(lifecycle, "get_job_manager", lambda: jm)
         monkeypatch.setattr(job_runner, "run_intro_credits_job", lambda jid: None)
         job_runner.start_intro_credits_job_async("start-5", overrides)
         if updated is None:
@@ -3501,6 +3525,7 @@ class TestStartAsync:
 
             monkeypatch.setattr(jm, writer, pause_then_write)
         monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
+        monkeypatch.setattr(lifecycle, "get_job_manager", lambda: jm)
         monkeypatch.setattr(job_runner, "run_intro_credits_job", lambda jid: None)
         job_runner.start_intro_credits_job_async(job.id, {"libraries": [], "force": True})
         assert jm.get_job(job.id).config == {
@@ -3517,6 +3542,7 @@ def test_start_job_async_delegates_by_kind(kind, delegated, monkeypatch):
     jm = MagicMock()
     jm.get_job.return_value = MagicMock(kind=kind, config={})
     monkeypatch.setattr(preview_runner, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(preview_job, "get_job_manager", lambda: jm)
     job_id = f"job-delegation-{kind}"
     with (
         patch("media_preview_generator.markers.job_runner.start_intro_credits_job_async") as start,
