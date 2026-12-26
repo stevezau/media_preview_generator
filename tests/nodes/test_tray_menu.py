@@ -1,5 +1,5 @@
-"""The tray's menu and the loop behind it. Needs pystray, which only the Windows node's build installs, so
-``windows-node.yml`` is where this runs."""
+"""The tray's menu and the loop behind it. The tests of the menu itself need pystray, which only the Windows node's
+build installs, so they run in ``windows-node.yml``."""
 
 from __future__ import annotations
 
@@ -11,7 +11,10 @@ from media_preview_generator.nodes.desktop import tray as tray_module
 from media_preview_generator.nodes.desktop.node import ActionFailed
 from media_preview_generator.nodes.desktop.status import View
 
-pystray = pytest.importorskip("pystray", exc_type=ImportError)
+
+@pytest.fixture
+def pystray():
+    return pytest.importorskip("pystray", exc_type=ImportError)
 
 
 class FakeNode:
@@ -62,14 +65,22 @@ def parts(tmp_path):
     return tray, node, opened, said
 
 
-def _press(tray, label):
-    item = next(i for i in tray.menu().items if i.text == label)
-    item(tray.icon)
+def _do(tray, action):
+    getattr(tray, action)()
     if tray.action:
         tray.action.join(timeout=5)
 
 
-def test_the_menu_is_the_status_the_node_and_three_actions(parts):
+@pytest.mark.parametrize(("label", "action"), [("Show log", "show_log"), ("Restart", "restart"), ("Quit", "quit")])
+def test_a_menu_item_does_what_it_says(parts, pystray, monkeypatch, label, action):
+    tray, _node, _opened, _said = parts
+    done = []
+    monkeypatch.setattr(tray, action, lambda: done.append(action))
+    next(i for i in tray.menu().items if i.text == label)(tray.icon)
+    assert done == [action]
+
+
+def test_the_menu_is_the_status_the_node_and_three_actions(parts, pystray):
     tray, _node, _opened, _said = parts
     tray.refresh()
     items = tray.menu().items
@@ -97,32 +108,32 @@ def test_a_look_changes_the_tooltip_and_never_rebuilds_the_menu(parts):
 
 def test_quit_stops_the_node_then_the_icon(parts):
     tray, node, _opened, said = parts
-    _press(tray, "Quit")
+    _do(tray, "quit")
     assert node.calls == ["stop"] and tray.icon.stopped and said == []
 
 
-@pytest.mark.parametrize(("label", "verb"), [("Quit", "stop"), ("Restart", "restart")])
+@pytest.mark.parametrize(("action", "verb"), [("quit", "stop"), ("restart", "restart")])
 @pytest.mark.parametrize("failure", [ActionFailed("No."), RuntimeError("No.")])
-def test_an_action_that_fails_says_why_and_keeps_the_icon(parts, label, verb, failure):
+def test_an_action_that_fails_says_why_and_keeps_the_icon(parts, action, verb, failure):
     tray, node, _opened, said = parts
     node.failure = failure
-    _press(tray, label)
+    _do(tray, action)
     assert said == [("Media Preview Node", f"Couldn't {verb} the node: No.")]
     assert not tray.icon.stopped
 
 
 def test_restart_restarts(parts):
     tray, node, _opened, _said = parts
-    _press(tray, "Restart")
+    _do(tray, "restart")
     assert node.calls == ["restart"] and not tray.icon.stopped
 
 
 def test_show_log_opens_the_nodes_log_or_says_there_is_none(parts, tmp_path):
     tray, node, opened, said = parts
-    _press(tray, "Show log")
+    _do(tray, "show_log")
     assert opened == [] and node.log in said[0][1]
     (tmp_path / "node.log").write_text("x")
-    _press(tray, "Show log")
+    _do(tray, "show_log")
     assert opened == [node.log]
 
 
@@ -143,9 +154,7 @@ def test_a_look_that_goes_wrong_does_not_end_the_loop(parts, monkeypatch, loguru
     assert len(looks) == 2 and "Couldn't look at the node" in loguru_caplog.text
 
 
-def test_the_self_test_draws_every_look():
-    if sys.platform != "win32":
-        pytest.importorskip("PIL")
+def test_the_self_test_draws_every_look(pystray):
     assert tray_module.self_test() == 0
 
 
@@ -168,7 +177,7 @@ def test_the_menu_is_rebuilt_as_it_opens_and_left_alone_while_open(button):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="pystray's Windows side")
-def test_the_numbers_and_the_handler_are_the_installed_pystrays():
+def test_the_numbers_and_the_handler_are_the_installed_pystrays(pystray):
     from pystray._util import win32
 
     assert (tray_module.WM_TRAY_NOTIFY, tray_module.WM_RBUTTONUP) == (win32.WM_NOTIFY, win32.WM_RBUTTONUP)

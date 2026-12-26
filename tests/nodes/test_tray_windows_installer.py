@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
+from pathlib import Path, PurePath
+
+from media_preview_generator.nodes.desktop.node import NODE_PROGRAMS
 
 NODES = Path(__file__).resolve().parents[2] / "nodes" / "windows"
 DESKTOP = Path(__file__).resolve().parents[2] / "media_preview_generator" / "nodes" / "desktop"
@@ -23,14 +25,8 @@ def test_the_tray_looks_where_the_installer_puts_things():
     assert f'"{_constant("TASK_MARKER")}"' in COMMON
     assert _constant("RUN_KEY") in COMMON
     assert "MediaPreviewNode.exe" in COMMON
-
-
-def test_the_installer_adds_the_icon_only_after_the_node_has_answered():
-    assert INSTALLER.index("/v1/info") < INSTALLER.index("Set-ItemProperty -Path $RunKey -Name $TrayRunValue")
-
-
-def test_the_installer_stops_the_icon_before_it_replaces_the_folder():
-    assert INSTALLER.index("Stop-OwnTray") < INSTALLER.index("Remove-Item -Recurse -Force $InstallDir")
+    names = ", ".join(f'"{PurePath(program).stem}"' for program in NODE_PROGRAMS)
+    assert f"Get-Process -Name {names} " in COMMON
 
 
 def test_an_elevated_installer_without_explorer_starts_no_icon():

@@ -71,7 +71,7 @@ Add these to the install command.
 | Option | What it does |
 |---|---|
 | `-AtStartup` | Starts the node when Windows starts, before anyone signs in, instead of at logon. |
-| `-NoIcon` | Leaves out the notification area icon and its Start menu shortcut. |
+| `-NoIcon` | Leaves out the notification area icon and its Start menu shortcut, and removes them if they are there. |
 | `-AddFirewallRule` | Lets other machines on private and domain networks reach the node (port 9494). |
 | `-Port 9500` | Listens on another port. |
 | `-PlexConfigDir "D:\PlexData\Plex Media Server"` | Names Plex's config folder. |

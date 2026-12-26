@@ -35,8 +35,10 @@ PEER_OWN = "own"  # this install's own node program
 PEER_OTHER = "other"
 PEER_UNREADABLE = "unreadable"  # a process whose program this user may not read
 PEER_NONE = "none"  # nothing answered, or the connection's other end isn't in the table
-# Either may hold the port: the debug one is for watching the node start by hand.
-NODE_PROGRAMS = ("PlexDbNode.exe", "PlexDbNode-debug.exe")
+# The node's own programs. Quit and Restart end only the first: the debug one may be a loudness undo under way.
+# Either may hold the port, because the debug one is also for watching the node start by hand.
+NODE_PROGRAM = "PlexDbNode.exe"
+NODE_PROGRAMS = (NODE_PROGRAM, "PlexDbNode-debug.exe")
 
 # How long after a start no answer still reads as starting, and how long a stop may take.
 STARTING_S = 60.0

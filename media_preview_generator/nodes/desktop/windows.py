@@ -20,14 +20,12 @@ import time
 import winreg
 from ctypes import wintypes
 
-from .node import PEER_NONE, peer_of
+from .node import NODE_PROGRAM, PEER_NONE, peer_of
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "MediaPreviewGeneratorPlexDbNode"
 TASK_NAME = "Media Preview Generator Plex database node ({user})"
 TASK_MARKER = "starts-at-boot"
-# The windowed node only: PlexDbNode-debug.exe may be a loudness undo under way, which Quit mustn't cut off.
-NODE_PROGRAM = "plexdbnode.exe"
 MUTEX_NAME = r"Local\MediaPreviewGeneratorNodeTray"
 
 _PROCESS_TERMINATE = 0x0001
@@ -205,7 +203,7 @@ class WindowsSystem:
         try:
             more = _kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
             while more:
-                if entry.szExeFile.lower() == NODE_PROGRAM:
+                if entry.szExeFile.lower() == NODE_PROGRAM.lower():
                     if os.path.normcase(_image_path(entry.th32ProcessID)).startswith(folder):
                         found.append(entry.th32ProcessID)
                 more = _kernel32.Process32NextW(snapshot, ctypes.byref(entry))
