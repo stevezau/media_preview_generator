@@ -48,8 +48,11 @@ class CapabilityReport:
 class PublishError(Exception):
     """A publisher call failed; ``state`` says which capability problem caused it (if any).
 
-    From ``write``: with ``atomic_writes`` nothing changed on the server; otherwise it may hold a partial write.
+    From ``write``: with ``atomic_writes`` nothing changed on the server; otherwise it may hold a partial write, unless
+    ``nothing_written`` says the error proves it doesn't.
     """
+
+    nothing_written = False
 
     def __init__(self, message: str, *, state: Capability | None = None) -> None:
         super().__init__(message)
@@ -79,19 +82,6 @@ class AgentUnreachableError(AgentError):
     Its state stays ``AGENT_UNAVAILABLE``, which the Edit tab and Setup Health explain; a feature that waits for a
     database it can't reach (loudness) tells this one apart from a refusal by its type.
     """
-
-
-class NodeRefusedError(AgentError):
-    """This app sent nothing: the node's record is gone, or its new id is held (``remote.node_refusal``).
-
-    The Nodes page or the registry's next check lifts it at any moment, so a check that ends in one is never reused for
-    a job's next file (``details["node_refused"]``).
-    """
-
-
-class NodeHeldError(NodeRefusedError, AgentUnreachableError):
-    """This app sent nothing, and the work waits as for a node that is down: the node is paused or still to be checked
-    (``remote.NodeRefusal.waits``), or the check before a write found it away."""
 
 
 # What a write that couldn't happen this time promises when nothing retries the file sooner: a busy database (the
@@ -329,7 +319,7 @@ def raise_unless_ready(report: CapabilityReport) -> None:
 
     Raises:
         DatabaseBusyError: The check gave up on a busy database, so the caller tries again later.
-        NodeHeldError: The work waits for the Plex database node (down, paused or still to be checked).
+        AgentUnreachableError: The work waits for the Plex database node (down, paused or still to be checked).
         PublishError: The check found another problem, whose state it carries.
     """
     if not report.ready:
@@ -337,7 +327,7 @@ def raise_unless_ready(report: CapabilityReport) -> None:
         if report.details.get("db_busy"):
             failure = DatabaseBusyError
         elif report.details.get("node_waits"):
-            failure = NodeHeldError
+            failure = AgentUnreachableError
         raise failure(report.message, state=report.state)
 
 

@@ -153,7 +153,9 @@ class PublishMixin(StoreBase):
             item_id: The server's item id.
             markers: Ours on the item now (sorted by start when stored); None keeps the markers recorded before (a
                 failed write), or none for a new row.
-            status: ``written``, ``failed``, or ``gone`` (the server no longer has the item; ``mark_item_gone``).
+            status: ``written``, ``not_written`` (a write that changed nothing), ``failed`` (one that may have left
+                part of it, which a later ``not_written`` doesn't undo), or ``gone`` (the server no longer has the
+                item; ``mark_item_gone``).
             kept_types: Types whose rows on the item are the server's own and kept there; None keeps the recorded
                 ones. A change bumps the version like a change of markers.
             item_files: The item's version files the write computed the set for; None keeps the recorded ones.
@@ -177,6 +179,8 @@ class PublishMixin(StoreBase):
                 markers_json = row["markers_json"] if row else "[]"
             else:
                 markers_json = self._markers_to_json(sorted(markers, key=lambda m: (m.start_ms, m.type.value)))
+            if status == "not_written" and row is not None and row["status"] == "failed":
+                status = "failed"
             kept_before = self._kept_types(conn, server_id, item_id)
             kept = kept_before if kept_types is None else frozenset(kept_types)
             if (
@@ -294,7 +298,7 @@ class PublishMixin(StoreBase):
                 "SELECT i.server_id, i.item_id, i.updated_at, r.retries, r.retried_at FROM item_publish_state i "
                 "LEFT JOIN failed_item_retries r ON r.server_id = i.server_id AND r.item_id = i.item_id "
                 "AND r.item_version = i.version "
-                f"WHERE i.status = 'failed' AND i.server_id IN ({marks})",
+                f"WHERE i.status IN ('failed', 'not_written') AND i.server_id IN ({marks})",
                 ids,
             ).fetchall()
         due = []

@@ -43,8 +43,6 @@ from .errors import (
     ChapterError,
     DatabaseBusyError,
     ItemNotFoundError,
-    NodeHeldError,
-    NodeRefusedError,
     NotAnalysedError,
     PublishError,
     SourceChangedError,
@@ -127,6 +125,9 @@ MAX_ROWS_MEMORY_BYTES = 1024 * 1024 * 1024
 # one item, a check or 50 read-back items (the largest item of that library: 13 KB).
 MAX_SMALL_ANSWER_BYTES = 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
+# What a node answers when it ran nothing, or its one transaction didn't commit. Anything else (a proxy's 502, no
+# answer) leaves open whether a write went through.
+_REFUSALS = frozenset({400, 401, 404, 409, 429})
 # Node states the Edit tab badges (``capability().details["agent"]["state"]``).
 AGENT_CONNECTED = "connected"
 AGENT_UNREACHABLE = "unreachable"
@@ -145,6 +146,21 @@ LOUDNESS_WAITS_FOR_THE_NODE = "Loudness waits until it answers again; nothing is
 VOICE_WAITS_FOR_THE_NODE = "Voice activity waits until it answers again; nothing is lost."
 CHAPTERS_WAIT_FOR_THE_NODE = "Chapter thumbnails are tried again once it answers."
 LIBRARY_HEALTH_WAITS_FOR_THE_NODE = "Library Health counts these once it answers again."
+
+
+class NodeRefusedError(AgentError):
+    """This app sent nothing: the node's record is gone, or its new id is held (``node_refusal``).
+
+    The Nodes page or the registry's next check lifts it at any moment, so a check that ends in one is never reused for
+    a job's next file (``details["node_refused"]``).
+    """
+
+    nothing_written = True
+
+
+class NodeHeldError(NodeRefusedError, AgentUnreachableError):
+    """This app sent nothing, and the work waits as for a node that is down: the node is paused, or still to be checked
+    (``NodeRefusal.waits``)."""
 
 
 class NodeFullError(DatabaseBusyError):
@@ -1204,16 +1220,11 @@ class AgentClient:
                 f"{unreachable}".strip(),
                 state=Capability.AGENT_UNAVAILABLE,
             ) from exc
-        if response.status_code == 429:
-            # Too many wrong keys came from this app's address (maybe from something else sharing it): the node
-            # didn't compare this key, so it is a wait, not a refused key.
-            self.state = AGENT_UNREACHABLE
-            raise AgentUnreachableError(
-                f"The Plex database node {self.describe()} asks this app to wait: too many wrong keys came from "
-                f"this app's address. {unreachable}".strip(),
-                state=Capability.AGENT_UNAVAILABLE,
-            )
-        return self._read(response.status_code, payload, sent=sent, unreachable=unreachable)
+        try:
+            return self._read(response.status_code, payload, sent=sent, unreachable=unreachable)
+        except PublishError as exc:
+            exc.nothing_written = response.status_code in _REFUSALS
+            raise
 
     def _payload(
         self, response: Any, deadline: float, limit: int = MAX_SMALL_ANSWER_BYTES, *, rows: bool = False
@@ -1300,6 +1311,15 @@ class AgentClient:
             self.version = version
         advertised_protocols = agent.get("protocols")
         protocols = advertised_protocols if isinstance(advertised_protocols, list) else []
+        if status_code == 429:
+            # Too many wrong keys came from this app's address (maybe from something else sharing it): the node
+            # didn't compare this key, so it is a wait, not a refused key.
+            self.state = AGENT_UNREACHABLE
+            raise AgentUnreachableError(
+                f"The Plex database node {self.describe()} asks this app to wait: too many wrong keys came from "
+                f"this app's address. {unreachable}".strip(),
+                state=Capability.AGENT_UNAVAILABLE,
+            )
         if status_code == 401:
             self.state = AGENT_REJECTED
             raise AgentError(
