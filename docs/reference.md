@@ -522,7 +522,7 @@ Per-file outcomes, in the job's Files panel and progress breakdown:
 |---|---|---|
 | `markers_published` | Markers written | The job changed what at least one server shows. |
 | `markers_up_to_date` | Up to date | Every enabled server already showed these markers. |
-| `markers_waiting` | Waiting | A server hasn't indexed the file yet, or Plex didn't answer its Plex Pass check. |
+| `markers_waiting` | Waiting | A server hasn't indexed the file yet, Plex didn't answer its Plex Pass check, or the Plex database node is down or paused. |
 | `markers_none` | No markers found | Nothing found or confirmed. The server row says why. |
 | `markers_no_owners` | No server with Intro & Credits on | No such server holds this file. |
 | `skipped_file_not_found` | Not found | The file isn't on disk. |

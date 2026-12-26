@@ -461,8 +461,7 @@ Click **Pause** on the node's card. It finishes the files it has, then takes no 
 The card lists the files the node is working on, with how far each one is.
 
 A paused Plex database node gets no work either: this app doesn't read or write Plex's database through it until you
-resume it. Loudness and voice activity jobs try their files again later. Markers found meanwhile are written by the next
-Intro & Credits job that covers the file.
+resume it. Jobs that need the database wait and try their files again later.
 
 ### Moving a node to connect to the app
 

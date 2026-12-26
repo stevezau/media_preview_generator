@@ -15,3 +15,7 @@ PLEX_DB_BUSY_ROW = server_row(
     sid="plex-1",
     reason_code="plex_db_busy",
 )
+
+PLEX_DB_NODE_AWAY_ROW = server_row(
+    "markers_waiting", "Plex box is paused on the Nodes page", sid="plex-1", reason_code="plex_db_node_away"
+)

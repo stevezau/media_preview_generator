@@ -19,7 +19,7 @@ from tests.markers.fakes import (
     server_row,
     while_files_run,
 )
-from tests.markers.job_runner_helpers import PLEX_DB_BUSY_ROW, PLEX_PASS_UNKNOWN_ROW
+from tests.markers.job_runner_helpers import PLEX_DB_BUSY_ROW, PLEX_DB_NODE_AWAY_ROW, PLEX_PASS_UNKNOWN_ROW
 
 FILE_BUSY_ROW = server_row(
     "markers_waiting",
@@ -278,8 +278,9 @@ class TestLibraryRetry:
             ([PLEX_PASS_UNKNOWN_ROW, NOT_IN_LIBRARY_ROW], "not in a server's library or not checked on Plex yet"),
             # Another job kept running the file past the worker's wait (``pipeline.WORKER_FILE_WAIT_S``).
             ([FILE_BUSY_ROW], "not released by another job yet"),
+            ([PLEX_DB_NODE_AWAY_ROW], "not written through the Plex database node yet"),
         ],
-        ids=["not-indexed", "plex-pass-unknown", "both", "file-busy"],
+        ids=["not-indexed", "plex-pass-unknown", "both", "file-busy", "node-away"],
     )
     def test_each_retry_reason_gets_the_retry_and_its_log_line(self, env, retry_env, rows, reason):
         retry_env.results.append(("/m/a.mkv", "markers_waiting", rows))

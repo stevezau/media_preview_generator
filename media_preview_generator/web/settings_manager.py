@@ -283,7 +283,7 @@ class SettingsManager:
             raise
 
     def _file_already_holds_these_settings(self) -> bool:
-        """True when writing would only repeat the file, and push a real restore point out of the backups.
+        """Whether the file holds what memory does: writing it again only pushes a real one out of the backups.
 
         Compared with the file, not with memory: the file may have been replaced since it was loaded.
         """
@@ -505,8 +505,10 @@ class SettingsManager:
             if expected_revision is not None and expected_revision != self.nodes_revision:
                 raise NodesConflict("Nodes changed elsewhere. Reload them before applying your edits.")
             # Pausing a node is no change to restore, and a node may do it itself: a few would push out every real one.
+            # A file edited by hand since it was read is one: this save replaces that edit.
             only_paused = _without_switch(updates["nodes"]) == _without_switch(self.nodes)
-            self.apply_changes(updates=updates, backup=not only_paused)
+            backup = not (only_paused and self._file_already_holds_these_settings())
+            self.apply_changes(updates=updates, backup=backup)
             return updates["nodes_revision"]
 
     def _nodes_updates(self, nodes: list[dict]) -> dict[str, Any]:

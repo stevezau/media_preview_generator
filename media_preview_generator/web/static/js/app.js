@@ -1590,7 +1590,7 @@ const STATUS_META = {
     markers_none:           { label: 'No markers found', cls: 'bg-secondary', tip: 'No source found an intro or credits for this file' },
     markers_no_owners:      { footnote: true, label: 'No server with Intro & Credits on', cls: 'bg-secondary', tip: 'No server with Intro & Credits turned on has this file' },
     markers_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The server can\'t take markers now (for example a missing plugin), or the file is a trailer or extra.' },
-    markers_waiting:        { label: 'Waiting', cls: 'bg-info text-dark', tip: 'The server hasn\'t added the file yet. The job tries again later.' },
+    markers_waiting:        { label: 'Waiting', cls: 'bg-info text-dark', tip: 'The server can\'t take this file\'s markers yet. The job tries again later.' },
 
 
     // Plex loudness: file outcomes and per-server row statuses (loudness/job.py).

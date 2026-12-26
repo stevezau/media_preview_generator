@@ -21,7 +21,7 @@ from tests.markers.fakes import (
     job_item,
     server_row,
 )
-from tests.markers.job_runner_helpers import PLEX_DB_BUSY_ROW, PLEX_PASS_UNKNOWN_ROW
+from tests.markers.job_runner_helpers import PLEX_DB_BUSY_ROW, PLEX_DB_NODE_AWAY_ROW, PLEX_PASS_UNKNOWN_ROW
 
 ALL_OUTCOMES = [
     ("markers_published", True),
@@ -388,6 +388,7 @@ class TestRestart:
         ),
         (server_row("markers_waiting", "Plugin not installed", reason_code="plugin_missing"), None),
         (PLEX_DB_BUSY_ROW, "plex_db_busy"),
+        (PLEX_DB_NODE_AWAY_ROW, "plex_db_node_away"),
         (server_row("failed", "boom", sid="plex-1"), None),  # any other failure waits for the next run, as before
         (server_row("failed", "x", sid="plex-1", reason_code="not_in_library"), None),
         (server_row("markers_waiting", "x", sid="plex-1", reason_code="plex_db_busy"), None),
@@ -400,6 +401,7 @@ class TestRestart:
         "waiting-lookup-failed",
         "waiting-other-code",
         "failed-busy",
+        "waiting-node-away",
         "failed-other",
         "failed-waiting-code",
         "waiting-busy-code",

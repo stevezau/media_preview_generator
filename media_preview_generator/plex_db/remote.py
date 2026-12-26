@@ -35,6 +35,8 @@ from ..nodes.client import answer_pieces, new_session
 from ..nodes.protocol import KIND_PROTOCOL, KIND_WRONG_NODE, NODE_UID_HEADER, only_older, relayed_text
 from .database import LIBRARY_HEALTH_CAPABILITY, LOUDNESS_CAPABILITY, VOICE_CAPABILITY, LocalPlexDb, PlexDatabase
 from .errors import (
+    AgentError,
+    AgentUnreachableError,
     Capability,
     CapabilityReport,
     ChapterCode,
@@ -141,18 +143,6 @@ LOUDNESS_WAITS_FOR_THE_NODE = "Loudness waits until it answers again; nothing is
 VOICE_WAITS_FOR_THE_NODE = "Voice activity waits until it answers again; nothing is lost."
 CHAPTERS_WAIT_FOR_THE_NODE = "Chapter thumbnails are tried again once it answers."
 LIBRARY_HEALTH_WAITS_FOR_THE_NODE = "Library Health counts these once it answers again."
-
-
-class AgentError(PublishError):
-    """The node couldn't be used (unreachable, wrong key, wrong version) — not a failure of the database itself."""
-
-
-class AgentUnreachableError(AgentError):
-    """The node didn't answer at all (down, restarting, unplugged): a later attempt may well succeed.
-
-    Its state stays ``AGENT_UNAVAILABLE``, which the Edit tab and Setup Health explain; a feature that waits for a
-    database it can't reach (loudness) tells this one apart from a refusal by its type.
-    """
 
 
 class NodeRefusedError(AgentError):
