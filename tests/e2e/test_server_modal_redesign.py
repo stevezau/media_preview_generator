@@ -1635,7 +1635,7 @@ class TestServersPageLayouts:
         authed_page.locator(".server-enabled-toggle").check(force=True)
 
         expect(authed_page.locator("#server-readiness-emby-1")).to_be_visible()
-        expect(note).to_have_text("Click to review and fix")
+        expect(note).to_have_text("Review and fix")
 
     def test_the_summary_waits_for_health_before_saying_anything_is_healthy(
         self, authed_page: Page, app_url: str

@@ -78,7 +78,7 @@
         const matches = servers.filter((sv) => (sv.type || '').toLowerCase() === type);
         const name = type[0].toUpperCase() + type.slice(1);
         if (matches.length === 1) openEditModal(matches[0].id, { openTab: 'webhook' });
-        else if (matches.length) showToast(`Choose a ${name} server`, 'Click Edit on it, then open Webhook & Scanner.', 'info');
+        else if (matches.length) showToast(`Choose a ${name} server`, 'Click Edit on the one you want, then open Webhook & Scanner.', 'info');
         else bootstrap.Modal.getOrCreateInstance('#addServerModal').show();
     }
 
@@ -349,7 +349,7 @@
             glyph.className = 'server-readiness-glyph d-none';
         }
         if (info.state === 'ok') setNote('Setup is healthy', 'ok');
-        else setNote('Click to review and fix', '');
+        else setNote('Review and fix', '');
         glyph.title = info.tooltip || '';
         glyph.setAttribute('aria-label', info.tooltip || '');
         refreshServerSummary();

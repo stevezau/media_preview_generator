@@ -89,9 +89,16 @@
 .dashboard-layout .dash-stat.run .dash-stat-value { color: var(--run); }
 /* Nothing failed or running is not news: a zero stays quiet whatever its tile. */
 .dashboard-layout .dash-stat.is-zero .dash-stat-value { color: var(--faint); font-weight: 600; }
-/* Six tiles in the side column are too narrow for "Completed" below this. */
-@media (min-width: 1101px) and (max-width: 1299.98px) {
+/* Fewer columns, then no icons, before "Completed" outgrows its tile. The room to spare covers wider system fonts. */
+#jobStats { container-type: inline-size; }
+@container (max-width: 700px) {
     .dashboard-layout .dash-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (max-width: 310px) {
+    .dashboard-layout .dash-stat-label i { display: none; }
+}
+@container (max-width: 260px) {
+    .dashboard-layout .dash-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .dashboard-layout .dash-mix { display: flex; height: 6px; margin-top: 12px; border-radius: 99px; overflow: hidden; background: var(--inset); gap: 2px; }
 .dashboard-layout .dash-mix i { display: block; min-width: 3px; }
@@ -126,16 +133,11 @@
 @media (max-width: 767.98px) {
     .dashboard-layout .dash-qa-start { grid-template-columns: minmax(0, 1fr); }
     .dashboard-layout .dash-qa-links { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .dashboard-layout .dash-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 480px) {
     .dashboard-layout .dash-stat { padding: 10px; }
     .dashboard-layout .dash-stat-label { gap: 4px; font-size: 11px; }
-}
-
-@media (max-width: 359.98px) {
-    .dashboard-layout .dash-stat-label i { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

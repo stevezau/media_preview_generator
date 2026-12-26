@@ -80,7 +80,7 @@ def test_only_a_count_of_zero_is_quiet_and_cancelled_jobs_are_not_an_alarm(authe
     assert segments == [["2 completed", "ok", True], ["3 cancelled", "off", True]]
 
 
-@pytest.mark.parametrize("width", [1400, 1300, 1299, 1101, 1100, 768, 390, 360, 320])
+@pytest.mark.parametrize("width", [1400, 1300, 1250, 1101, 1100, 900, 768, 390, 360, 320])
 def test_every_job_count_label_fits_inside_its_tile(authed_page: Page, app_url: str, width: int) -> None:
     page = authed_page
     mock_dashboard_defaults(page)
@@ -88,6 +88,8 @@ def test_every_job_count_label_fits_inside_its_tile(authed_page: Page, app_url: 
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(f"{app_url}/")
     expect(page.locator(".dash-stat")).to_have_count(6)
+    # The app uses the system font, and some are wider than the one here.
+    page.add_style_tag(content=".dash-stat-label { letter-spacing: 0.08em; }")
 
     spare = page.locator(".dash-stat").evaluate_all(
         """els => els.map(e => {
