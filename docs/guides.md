@@ -334,6 +334,9 @@ The app serves HTTP on port `8080`. A reverse proxy must forward WebSocket upgra
 [live updates](reference.md#websocket-events). A proxy with its own sign-in can
 [sign users in](reference.md#reverse-proxy-sign-in-auth_methodproxy) here too.
 
+If the proxy has its own sign-in, let `/api/webhooks/` and `/api/node-link/` through without it, or give Radarr, Sonarr
+and [worker nodes](remote-nodes.md) the app's direct address. Both check their own secret or key.
+
 #### Nginx
 
 ```nginx
@@ -421,37 +424,23 @@ quick setup.
 
 ### Running a worker node
 
-On a Mac with Apple silicon, install the [macOS worker node](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md)
-natively to use its GPU. On other machines, use the app's own image, the same tag as the app, started with `MODE=node`:
+[Set up a worker node](remote-nodes.md#set-up-a-worker-node) has the steps. About the command **Add node** gives you:
 
-```bash
-docker run -d --name media-preview-node -p 9494:9494 \
-  -e MODE=node -e NODE_NAME=gpu-box -e PUID=1000 -e PGID=1000 \
-  --device /dev/dri:/dev/dri \
-  -v /path/to/media:/media:ro -v /path/to/node/config:/config \
-  stevezzau/media_preview_generator:latest
-```
+- Mount your media read-only. If the node sees it at the same path as the app's container does, the mappings **Add node**
+  fills in work unchanged.
+- **Docker, NVIDIA** passes the GPU with `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` (Dolby Vision tone mapping needs
+  the second). **Docker, Intel or AMD** passes `--device /dev/dri:/dev/dri`. Without `/dev/dri` on the machine the
+  container doesn't start ("error gathering device information").
+- For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml)
+  and set `APP_URL` and `NODE_CODE` to the values in the command.
 
-- `NODE_NAME` is the name the app shows for it.
-- Mount your media read-only. If you mount it at the same path as in the app's container, the mappings **Add node** fills
-  in work unchanged.
-- Pass the GPU the same way you pass it to the app. For NVIDIA, use `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` (Dolby
-  Vision tone mapping needs the second). Keep `--device /dev/dri:/dev/dri` only for an Intel or AMD GPU. Without
-  `/dev/dri` the container doesn't start ("error gathering device information").
-- The node makes its own key and prints it once in `docker logs`. To pick your own, add `-e NODE_KEY=...` with a key from
-  `openssl rand -hex 24`, or put it in a file and set `FILE__NODE_KEY` to the file's path.
-- A compose file is in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml).
+### Media folders and node states
 
-### Adding a node
+On the node's **Media** tab, each row pairs a folder this app uses with the folder the node sees the same files at.
 
-1. Open **Settings → Nodes → Add node**, enter a name, the node's address (`http://machine:9494`) and its key, then click
-   **Connect**.
-2. Click **Next: where it sees your media**. For each library, enter the folder this app uses and the folder the node sees
-   the same files at, click **Test access**, then **Save**. You can change these later on the node's **Media** tab.
-   - **Test access** checks 3 real files per library for the same size and modified time (within 2 seconds).
-   - The node takes no files from a library with no mapping row.
-   - If a library's files are links into another folder, add a row for that folder too.
-3. In **Settings → Workers**, add the node's GPU or CPU to a worker group.
+- **Test access** checks 3 real files per library for the same size and modified time (within 2 seconds).
+- The node takes no files from a library with no mapping row.
+- If a library's files are links into another folder, add a row for that folder too.
 
 Only a **Ready** node gets work. The other states on its card are **Connecting…**, **Offline**, **Key refused**, **Update
 needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost** (only that GPU's workers stop),
@@ -459,12 +448,28 @@ needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU
 files it can't see within 10 minutes pause it with **Access problem** until **Test access** passes (the app also re-checks
 every 5 minutes). If a node goes away mid-file, another worker takes the file.
 
+### Moving a node to connect to the app
+
+A worker node added by address can call the app instead. It keeps its name, mappings and worker groups.
+
+1. Open the node's **Settings** tab and click **Let the node connect to this app**.
+2. On Docker, add the `APP_URL` and `NODE_CODE` it shows to the node's settings and recreate its container. On a Mac, run
+   the installer command it shows.
+
+For a node that already calls the app, **New command** on the same tab makes a new code. Use it to replace the machine,
+or after the node lost its `/config`.
+
+### When the app's address changes
+
+Set `APP_URL` to the new address on each node and recreate its container. On a Mac, run the installer again with the new
+`--app`. No new code is needed. A node added by address needs nothing.
+
 ### Updating a node
 
 When you update the app, update every worker node to the same image tag. Until then it says **Update needed** and gets no
 work. Recreate the container with the same settings and keep its `/config`: `docker compose pull && docker compose up -d`,
 or `docker pull`, `docker stop media-preview-node && docker rm media-preview-node` and the same `docker run` again.
-Watchtower can do this too.
+Watchtower can do this too. On a Mac, run the installer again with the new `--version`.
 
 A Plex database node only has to be new enough, and its **Setup Health** says when it isn't. Follow the update steps for
 [Linux](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md),
@@ -490,9 +495,8 @@ the app runs in Docker Desktop on the same computer.
 
 ### One node with both roles
 
-On the machine that runs Plex, one container can be both the worker node and the Plex database node. Start the app's image
-as a worker node (above), then add `-e NODE_ROLES=worker,plex_db`, Plex's config folder and where it is inside the
-container:
+On the machine that runs Plex, one container can be both the worker node and the Plex database node. Start the app's
+image, the same tag as the app, with `MODE=node` and both roles:
 
 ```bash
 docker run -d --name media-preview-node -p 9494:9494 \
@@ -506,13 +510,14 @@ docker run -d --name media-preview-node -p 9494:9494 \
 - Keep `--device /dev/dri:/dev/dri` only for an Intel or AMD GPU.
 - Set `PUID` and `PGID` to the user Plex runs as. The node writes Plex's database as that user.
 - Don't mount Plex's config folder read-only.
-- Add it once under **Settings → Nodes**, then use it in a worker group and as your Plex's **Plex database**.
+- [Add it by its address](remote-nodes.md#add-a-node-by-address) once, then use it in a worker group and as your Plex's
+  **Plex database**.
 
 ### A node behind a reverse proxy
 
-Send only this app's traffic to the node through the proxy. The node counts every request as coming from the proxy, so
-after too many wrong keys it holds back everyone behind it for a while, and it limits the connections open from one
-address.
+This is for a node added by address. Send only this app's traffic to the node through the proxy. The node counts every
+request as coming from the proxy, so after too many wrong keys it holds back everyone behind it for a while, and it
+limits the connections open from one address.
 
 If the node's https certificate is self-signed or from your own certificate authority, put a file in the app's container
 with the usual public authorities plus yours (for example your host's `/etc/ssl/certs/ca-certificates.crt` with your
@@ -927,8 +932,7 @@ macOS and the app runs in Docker Desktop (see [Plex on another machine](#plex-on
    (`ghcr.io/stevezau/plex-marker-agent`), the
    [Windows build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or the
    [macOS build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md).
-2. In the app, open **Settings → Nodes → Add node** and enter its address (for example `http://plex-host.lan:9494`) and key.
-   See [Adding a node](#adding-a-node).
+2. [Add it by its address](remote-nodes.md#add-a-node-by-address) (for example `http://plex-host.lan:9494`) and key.
 3. Open **Servers → your Plex → Edit → Connection → Plex database** and pick the node. The one-time database-write
    confirmation still applies when you turn on Intro & Credits.
 
