@@ -46,6 +46,7 @@ from ._helpers import (
     open_settings,
 )
 from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status, mock_worker_groups
+from ._overlays import overlay_page as overlay_page
 
 # app_boot_payload: tests/test_e2e_dotenv_isolation.py takes it from here.
 from .app_harness import app_boot_payload as app_boot_payload
