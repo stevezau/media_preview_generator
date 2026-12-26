@@ -1650,7 +1650,7 @@ def reprocess_job(job_id):
             if parent_cfg.get("path_count"):
                 new_config["path_count"] = parent_cfg["path_count"]
             library_name = parent_job.library_name or library_name
-    if new_config.get("is_retry") and not (new_config.get("webhook_paths") or new_config.get("file_paths")):
+    if parent_id and not (new_config.get("webhook_paths") or new_config.get("file_paths")):
         # Without its files nothing limits it: it would run every library of every server.
         return jsonify({"error": RETRY_WITHOUT_FILES}), 409
 
