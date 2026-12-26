@@ -11,18 +11,11 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import numpy as np
 
+from ...marker_types import ONLINE_SOURCES, SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source, resolve_end_ms
 from ..decide_agreement import INTRO_END_TOLERANCE_MS
-from ..decide_model import (
-    AFTER_A_SCENE_MS,
-    MAX_INTRO_MS,
-    is_short_opening,
-    resolve_end_ms,
-    starts_late,
-    timed_on_any_release,
-)
+from ..decide_model import AFTER_A_SCENE_MS, MAX_INTRO_MS, is_short_opening, starts_late, timed_on_any_release
 from ..decide_sources import LISTED_PAST_OPENING_MS, listed_opening_ends_ms
 from ..decision_rules import Rule
-from ..models import ONLINE_SOURCES, SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source
 from . import season_files, title_pictures, title_text
 from .fingerprint import window_s
 from .matcher import IntroSegment, Run

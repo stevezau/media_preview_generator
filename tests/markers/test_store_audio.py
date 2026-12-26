@@ -7,9 +7,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers.audio import fingerprint
 from media_preview_generator.markers.importers import imported_detail
-from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_audio import SEASON_PAIR_WINDOW
 from media_preview_generator.markers.store_rows import CachedShare, EndPictureKey, StoredFingerprint

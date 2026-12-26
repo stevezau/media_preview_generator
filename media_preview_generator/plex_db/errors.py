@@ -4,16 +4,79 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from dataclasses import dataclass, field
+from enum import Enum
 
 from ..filesystem import is_network_filesystem
-from ..markers.publishers.base import (
-    NEXT_RUN,
-    Capability,
-    CapabilityReport,
-    DatabaseBusyError,
-    PublishError,
-)
 from ..nodes.protocol import relayed_text
+
+
+class Capability(str, Enum):
+    """Whether a server can receive markers right now, and if not, why."""
+
+    READY = "ready"
+    DISABLED = "disabled"
+    NEEDS_CONFIRMATION = "needs_confirmation"
+    NEEDS_PLUGIN = "needs_plugin"
+    PLUGIN_OUTDATED = "plugin_outdated"
+    NEEDS_PASS = "needs_pass"
+    NEEDS_LOCAL_DB = "needs_local_db"
+    # A Plex server whose database is on another machine and whose Plex database node can't be used right now: it
+    # doesn't answer, it refuses this app's key, or it speaks another version of the protocol. The database itself
+    # is fine — ``details["agent"]`` says which of the three it is (``plex_remote``).
+    AGENT_UNAVAILABLE = "agent_unavailable"
+    NEEDS_PLEX_DETECTION_ONCE = "needs_plex_detection_once"
+    UNSUPPORTED_SCHEMA = "unsupported_schema"
+    UNREACHABLE = "unreachable"
+    MISCONFIGURED = "misconfigured"
+
+
+@dataclass(frozen=True)
+class CapabilityReport:
+    """Capability plus a user-facing message and details for the Edit dialog status block."""
+
+    state: Capability
+    message: str
+    details: dict = field(default_factory=dict)
+
+    @property
+    def ready(self) -> bool:
+        """Whether writes may be attempted."""
+        return self.state is Capability.READY
+
+
+class PublishError(Exception):
+    """A publisher call failed; ``state`` says which capability problem caused it (if any).
+
+    From ``write``: with ``atomic_writes`` nothing changed on the server; otherwise it may hold a partial write.
+    """
+
+    def __init__(self, message: str, *, state: Capability | None = None) -> None:
+        super().__init__(message)
+        self.state = state
+
+
+class ItemNotFoundError(PublishError):
+    """The server doesn't know the item (yet)."""
+
+
+class DatabaseBusyError(PublishError):
+    """The server's database stayed locked past the write's wait, by another program or another task of this app.
+
+    Nothing was written. Such a lock is usually let go within minutes, so a job tries the file again a few minutes
+    later (``outcomes.PLEX_DB_BUSY``) instead of leaving it failed until Check servers' next day. Its message ends its
+    first clause with ``NEXT_RUN``, which a job that does retry the file words as ``RETRY_SOON``.
+    """
+
+
+# What a write that couldn't happen this time promises when nothing retries the file sooner: a busy database (the
+# Inspector's publish, a check), or an item whose files changed under the write. ``RETRY_SOON`` is what a job that
+# queues a busy file's retry says instead.
+NEXT_RUN = "trying again on the next job"
+RETRY_SOON = "this job tries again in a few minutes"
+# Plex database nodes released before this wording still send it.
+LEGACY_NEXT_RUN = "trying again on the next run"
+
 
 # The oldest Plex release the direct database writers (loudness, chapter registration) were proven on. There is no
 # upper limit: each writer checks the exact tables and columns it uses before writing and reads its result back through

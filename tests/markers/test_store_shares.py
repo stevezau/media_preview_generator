@@ -2,8 +2,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from media_preview_generator.marker_types import FileIdentity, MarkerType, MediaIds
 from media_preview_generator.markers import store_rows
-from media_preview_generator.markers.models import FileIdentity, MarkerType, MediaIds
 from media_preview_generator.markers.store import MarkerStore
 
 T = MarkerType

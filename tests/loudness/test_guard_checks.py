@@ -8,7 +8,7 @@ import time
 import pytest
 
 from media_preview_generator.loudness import guard
-from media_preview_generator.markers.publishers.base import Capability, PublishError
+from media_preview_generator.plex_db.errors import Capability, PublishError
 from tests.loudness.guard_fixtures import _remote_loudness_db, served  # noqa: F401 - fixtures
 
 from .guard_fixtures import guarded_fixture  # noqa: F401

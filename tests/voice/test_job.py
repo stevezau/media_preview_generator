@@ -14,9 +14,9 @@ import pytest
 from media_preview_generator.audio_jobs import kind as audio_kind
 from media_preview_generator.library_health.models import Feature
 from media_preview_generator.markers.outcomes import FileOutcome
-from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.plex_db.codec import decode_extra_data, encode_extra_data
+from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError, PublishError
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.results_versions import registry
 from media_preview_generator.voice import analyze, job, plex_db, written

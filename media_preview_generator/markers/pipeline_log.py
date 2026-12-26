@@ -10,6 +10,7 @@ from loguru import logger
 
 from ..job_kinds import ItemOutcome
 from ..jobs.worker import JOB_LOG_SKIP
+from ..marker_types import SERVER_SOURCES, Marker, MarkerType, MediaIds, Source
 from ..processing.preview_sources import source_replaced_reason
 from ..processing.types import ProcessableItem
 from ..utils import log_swallowed
@@ -37,7 +38,6 @@ from .job_log import (
     worker_completed_line,
     write_line,
 )
-from .models import SERVER_SOURCES, Marker, MarkerType, MediaIds, Source
 from .outcomes import FileOutcome, ServerStatus
 from .pipeline_context import PipelineContext
 from .pipeline_currency import all_decided

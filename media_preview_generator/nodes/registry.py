@@ -314,8 +314,8 @@ def _default_client(record: dict) -> NodeClient:
 
 def legacy_ping(url: str, key: str) -> tuple[str, str]:
     """Ask an address the Plex helper's own ``/v1/ping``; answers ``(agent state, agent version)``."""
-    from ..markers.publishers.base import PublishError
     from ..markers.publishers.plex_remote import AgentClient
+    from ..plex_db.errors import PublishError
 
     agent = AgentClient(url, key)
     try:

@@ -33,6 +33,10 @@ from ...plex_db.database import LocalPlexDb
 from ...plex_db.errors import (
     MIN_PMS_LABEL,
     NEWER_PLEX_HINT,
+    Capability,
+    CapabilityReport,
+    DatabaseBusyError,
+    PublishError,
     beside_another_plex,
     is_supported_pms_version,
     node_wording,
@@ -44,7 +48,6 @@ from ...plex_db.errors import (
 from ...plex_db.locks import WORKER_BUSY_TIMEOUT_S, plex_db_path, plex_machine_identifier
 from ...plex_versions import not_optimized_copy_sql
 from ..settings import load_server
-from .base import Capability, CapabilityReport, DatabaseBusyError, PublishError
 from .plex_remote import (
     ANSWER_GRACE_S,
     CHAPTERS_WAIT_FOR_THE_NODE,

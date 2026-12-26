@@ -21,9 +21,9 @@ import pytest
 
 from media_preview_generator import ffprobe
 from media_preview_generator.ffprobe import AudioStream, ProbeError, ProbeStalledError, ProbeTimeoutError
+from media_preview_generator.marker_types import FileIdentity
 from media_preview_generator.markers.audio import POINT_S
 from media_preview_generator.markers.audio import fingerprint as fpmod
-from media_preview_generator.markers.models import FileIdentity
 from media_preview_generator.markers.store import MarkerStore
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import SettableClock

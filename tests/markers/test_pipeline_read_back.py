@@ -8,22 +8,19 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.marker_types import Marker, Source
 from media_preview_generator.markers import (
     pipeline,
     pipeline_context,
 )
-from media_preview_generator.markers.models import Marker, Source
 from media_preview_generator.markers.outcomes import (
     FileOutcome,
     ServerStatus,
 )
 from media_preview_generator.markers.pipeline import check_item
-from media_preview_generator.markers.publishers.base import (
-    Capability,
-    PublishError,
-    Shown,
-)
 from media_preview_generator.plex_db import database
+from media_preview_generator.plex_db.errors import Capability, PublishError
+from media_preview_generator.plex_db.plan import Shown
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import (
     ready_publisher,

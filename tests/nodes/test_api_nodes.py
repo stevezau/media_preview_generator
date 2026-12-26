@@ -1085,10 +1085,10 @@ class TestHealthAndLog:
     ):
         """Another machine given the node's address and key showed its own Plex database as this node's."""
 
-        from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
         from media_preview_generator.markers.publishers.plex_remote import report_to_json
         from media_preview_generator.nodes import readiness
         from media_preview_generator.nodes.protocol import KIND_WRONG_NODE, NODE_UID_HEADER
+        from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 
         def other_machine(session, url, *, headers, **kwargs):
             # Its own database is fine; work that names another node's id, it refuses.
@@ -1118,8 +1118,8 @@ class TestHealthAndLog:
     def test_a_plex_database_must_fix_its_setup_health_found_is_counted_on_its_card(self, client, nodes, monkeypatch):
         """The card said Ready with nothing to fix while Setup Health said the node can't write Plex's database."""
         from media_preview_generator.markers.publishers import plex_remote
-        from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
         from media_preview_generator.nodes import readiness
+        from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 
         class CantWrite:
             def __init__(self, url, key, **kwargs):

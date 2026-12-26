@@ -16,7 +16,7 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.loudness import guard as loudness_guard
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 from media_preview_generator.servers import ServerRegistry
 from media_preview_generator.voice import guard as voice_guard
 from media_preview_generator.web.settings_manager import get_settings_manager

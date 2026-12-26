@@ -28,9 +28,9 @@ from urllib.parse import quote, urlencode
 
 import requests
 
-from media_preview_generator.markers.models import Marker, MarkerType
-from media_preview_generator.markers.publishers.base import Capability
+from media_preview_generator.marker_types import Marker, MarkerType
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
+from media_preview_generator.plex_db.errors import Capability
 from media_preview_generator.plex_db.plan import WriteRequest
 
 INTRO = Marker(MarkerType.INTRO, 5_000, 35_000, ("proof",))

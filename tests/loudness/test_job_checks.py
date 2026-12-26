@@ -8,8 +8,8 @@ from unittest.mock import MagicMock, patch
 
 from media_preview_generator.loudness import job, measured, plex_db, undecodable
 from media_preview_generator.loudness.plex_db import decode_extra_data
-from media_preview_generator.markers.publishers.base import Capability, PublishError
 from media_preview_generator.output.plex_hash import calculate_plex_hash
+from media_preview_generator.plex_db.errors import Capability, PublishError
 from media_preview_generator.results_versions import registry
 from tests.loudness.conftest import record_at
 from tests.loudness.job_helpers import _item, _loudness_failures, _streams

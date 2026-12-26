@@ -8,9 +8,9 @@ import sqlite3
 import pytest
 
 from media_preview_generator.loudness import plex_db
-from media_preview_generator.markers.publishers.base import PublishError
 from media_preview_generator.plex_db import errors
 from media_preview_generator.plex_db.codec import encode_extra_data
+from media_preview_generator.plex_db.errors import PublishError
 from tests.loudness.plex_fixture import BEFORE, FIELDS, FILE
 
 

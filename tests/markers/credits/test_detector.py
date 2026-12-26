@@ -14,6 +14,7 @@ import pytest
 
 from media_preview_generator.ffprobe import MediaProbe, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.freeze import Freeze
+from media_preview_generator.marker_types import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers.credits import (
     detector,
     detector_due,
@@ -30,7 +31,6 @@ from media_preview_generator.markers.credits.textdet_helper import (
     TextDetUnavailableError,
 )
 from media_preview_generator.markers.decide_chapters import chapter_hint, chapter_over_story
-from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers.pipeline_context import DetectorAnswer, DetectorUnavailableError
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_rows import FileRecord

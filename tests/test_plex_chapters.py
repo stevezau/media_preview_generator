@@ -16,7 +16,6 @@ import pytest
 from PIL import Image
 
 from media_preview_generator.markers.publishers import plex_chapters
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, DatabaseBusyError
 from media_preview_generator.markers.publishers.plex_chapters import (
     ChapterCode,
     ChapterError,
@@ -31,6 +30,7 @@ from media_preview_generator.markers.publishers.plex_chapters import (
 from media_preview_generator.markers.publishers.plex_remote import AgentClient, error_from_json, error_to_json
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.plex_db import locks
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport, DatabaseBusyError
 from media_preview_generator.processing.chapters import chapter_failure
 from tests.helpers.plex_chapter_db import (
     HASH,
@@ -633,7 +633,7 @@ def test_second_update_failure_rolls_back_the_first(backend, monkeypatch):
             return self.connection.execute(sql, *args)
 
     monkeypatch.setattr(backend.database, "_connect", lambda **kwargs: FailSecondUpdate(original(**kwargs)))
-    from media_preview_generator.markers.publishers.base import PublishError
+    from media_preview_generator.plex_db.errors import PublishError
 
     with pytest.raises(PublishError):
         backend.register(target, revisions, VERSION, deadline=time.monotonic() + 3)

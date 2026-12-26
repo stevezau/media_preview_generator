@@ -29,7 +29,7 @@ def chapter_readiness_section(
     if not chapter_thumbnails_on(server_config):
         return None
 
-    from ..markers.publishers.base import Capability
+    from ..plex_db.errors import Capability
     from .plex_chapters import chapter_capability
 
     # Refusals a different Plex database choice can fix. A Plex version, schema or node update can't be fixed there.

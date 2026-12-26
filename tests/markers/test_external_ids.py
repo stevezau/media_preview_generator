@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from media_preview_generator.marker_types import MediaIds
 from media_preview_generator.markers.external_ids import (
     FolderNames,
     ServerIdentity,
@@ -20,7 +21,6 @@ from media_preview_generator.markers.external_ids import (
     show_folder,
     show_key,
 )
-from media_preview_generator.markers.models import MediaIds
 from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS
 
 

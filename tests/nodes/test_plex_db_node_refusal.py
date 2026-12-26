@@ -22,7 +22,6 @@ from media_preview_generator.loudness.job import LoudnessContext
 from media_preview_generator.loudness.plex_db import LOUDNESS_CAPABILITY
 from media_preview_generator.markers import pipeline_facts
 from media_preview_generator.markers.publishers import plex_chapters
-from media_preview_generator.markers.publishers.base import Capability, PublishError
 from media_preview_generator.markers.publishers.plex_remote import (
     AGENT_DISABLED,
     AGENT_NO_NODE,
@@ -39,6 +38,7 @@ from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.client import NodeProtocolError, NodeUnreachableError
 from media_preview_generator.nodes.protocol import KIND_WRONG_NODE, NODE_UID_HEADER, ROLE_PLEX_DB
 from media_preview_generator.nodes.registry import get_registry
+from media_preview_generator.plex_db.errors import Capability, PublishError
 from tests.loudness.plex_fixture import FIELDS
 from tests.markers.pipeline_helpers import _ctx
 from tests.nodes import plex_db_refusal_harness

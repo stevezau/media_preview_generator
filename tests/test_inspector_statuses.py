@@ -18,9 +18,9 @@ from media_preview_generator.inspector.statuses import (
     quality_from_name,
     show_seasons,
 )
+from media_preview_generator.marker_types import FileIdentity, Marker, MarkerType
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.external_ids import is_extra
-from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
 from media_preview_generator.markers.store import MarkerStore
 
 T = MarkerType

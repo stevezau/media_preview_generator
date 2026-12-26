@@ -1,12 +1,6 @@
 """The rules a marker type puts on its sections."""
 
-from media_preview_generator.markers.models import (
-    MAX_CREDITS_SPANS,
-    Marker,
-    MarkerType,
-    ordered_spans,
-    spans_problem,
-)
+from media_preview_generator.marker_types import MAX_CREDITS_SPANS, Marker, MarkerType, ordered_spans, spans_problem
 
 
 def _m(mtype: MarkerType, start_s: int, end_s: int) -> Marker:

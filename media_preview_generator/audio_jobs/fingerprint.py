@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
-from ..markers.publishers.base import PublishError
+from ..plex_db.errors import PublishError
 
 
 class SourceChangedError(PublishError):

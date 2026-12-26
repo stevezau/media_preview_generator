@@ -15,9 +15,9 @@ from plexapi.exceptions import BadRequest
 
 from media_preview_generator.loudness import guard
 from media_preview_generator.loudness.guard import create_loudness_db, loudness_capability
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, PublishError
 from media_preview_generator.plex_db import guarded as guarded_mod
 from media_preview_generator.plex_db import node_feature
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport, PublishError
 from media_preview_generator.servers.base import ServerType
 from tests.loudness.guard_fixtures import (
     _remote_loudness_db,
@@ -470,7 +470,7 @@ def test_a_loudness_check_report_from_the_node_reaches_the_app_as_one_short_line
 
 def test_a_busy_slice_is_followed_by_a_pause_before_the_next(monkeypatch):
     """The library lock is free between slices, so Plex (waiting on it) can take it."""
-    from media_preview_generator.markers.publishers.base import DatabaseBusyError
+    from media_preview_generator.plex_db.errors import DatabaseBusyError
 
     events = []
     answers = iter([DatabaseBusyError("busy"), {"ok": True}])

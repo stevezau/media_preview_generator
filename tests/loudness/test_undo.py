@@ -12,8 +12,8 @@ import pytest
 from media_preview_generator.loudness import plex_db
 from media_preview_generator.loudness.undo import main as undo
 from media_preview_generator.loudness.undo import restored
-from media_preview_generator.markers.publishers.base import PublishError
 from media_preview_generator.plex_db.codec import decode_extra_data, encode_extra_data
+from media_preview_generator.plex_db.errors import PublishError
 from tests.loudness.job_helpers import _extra
 from tests.loudness.plex_fixture import BEFORE, FIELDS, PLEX_ANALYSED
 

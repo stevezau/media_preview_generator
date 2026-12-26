@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.decide import (
     END_TITLE_BEFORE_CREDITS_MS,
     LATE_NAME_REASON,
@@ -20,7 +21,6 @@ from media_preview_generator.markers.decide import (
 from media_preview_generator.markers.decide_chapters import chapter_over_story
 from media_preview_generator.markers.decide_model import DecisionContext, DecisionStatus, TypeDecision
 from media_preview_generator.markers.decide_sources import LATE_NEEDS_PROOF_REASON
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 
 T = MarkerType

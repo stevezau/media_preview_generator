@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from media_preview_generator.marker_types import Source
 from media_preview_generator.markers import pipeline_lookups
-from media_preview_generator.markers.models import Source
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.servers.base import ServerType
 from tests.markers.pipeline_helpers import _ctx, _registry

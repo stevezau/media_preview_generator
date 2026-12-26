@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from media_preview_generator.markers import reconcile
 from media_preview_generator.markers.outcomes import NOT_IN_LIBRARY, ServerStatus
-from media_preview_generator.markers.publishers.base import Shown
+from media_preview_generator.plex_db.plan import Shown
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from tests.markers.publisher_contract_helpers import CREDITS_AT, INTRO_X, chapters

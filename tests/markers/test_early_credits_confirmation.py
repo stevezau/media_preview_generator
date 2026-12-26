@@ -4,9 +4,9 @@ from dataclasses import replace
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, MarkerType, Source
 from media_preview_generator.markers.decide import decide
 from media_preview_generator.markers.decide_model import DecisionContext, DecisionStatus, sanity_problem
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from tests.markers.decision_helpers import the_marker
 
 CREDITS = MarkerType.CREDITS

@@ -52,6 +52,7 @@ from ..jobs.lifecycle import (
 from ..jobs.orchestrator import build_multi_server_registry
 from ..jobs.parking import JobParked, park_if_unavailable
 from ..jobs.worker import JOB_LOG_SKIP, job_thread, register_job_thread, unregister_job_thread
+from ..marker_types import Source
 from ..processing.failures import clear_failures, failure_scope
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
@@ -72,7 +73,6 @@ from .credits import decode_check
 from .job_log import start_line
 from .job_results import CHAIN_BASELINE, NOT_DECIDED_OUTCOMES, ChainResults, CountedFile, job_verdict
 from .missing import MISSING_LINE
-from .models import Source
 from .outcomes import (
     FILE_BUSY,
     LOOKUP_FAILED,

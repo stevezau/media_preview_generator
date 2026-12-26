@@ -23,10 +23,10 @@ from media_preview_generator.audio_jobs import fingerprint as fingerprint_mod
 from media_preview_generator.loudness import plex_db as loudness_db
 from media_preview_generator.loudness.guard import LoudnessPlexDb, RemoteLoudnessDb
 from media_preview_generator.markers.publishers import plex_remote
-from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.plex_db import codec, locks
+from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError, PublishError
 from tests.loudness.plex_fixture import BEFORE, FIELDS, FILE, PLEX_ANALYSED
 from tests.markers.plex_db_fixture import _mountinfo, linux_mount_table
 from tests.nodes import plex_db_harness

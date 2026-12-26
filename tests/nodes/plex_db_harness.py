@@ -17,7 +17,7 @@ from flask import Flask, jsonify
 
 from media_preview_generator.filesystem import PROC_MOUNTINFO
 from media_preview_generator.loudness.guard import RemoteLoudnessDb
-from media_preview_generator.markers.models import Marker, MarkerType
+from media_preview_generator.marker_types import Marker, MarkerType
 from media_preview_generator.markers.publishers import plex_remote
 from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb

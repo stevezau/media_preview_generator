@@ -15,7 +15,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import NamedTuple
 
-from .models import MarkerType
+from ..marker_types import MarkerType
 from .outcomes import FileOutcome
 from .source_counts import DecidedByTally
 

@@ -7,12 +7,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import inspect
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.versions import answer_versions
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import FakeRegistry, server_config
 

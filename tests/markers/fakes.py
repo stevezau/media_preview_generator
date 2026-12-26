@@ -7,8 +7,9 @@ from dataclasses import dataclass, field
 from unittest.mock import MagicMock
 
 from media_preview_generator.markers import job_runner
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, Shown
 from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport
+from media_preview_generator.plex_db.plan import Shown
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.servers.emby import NOTHING_STORED, EmbyServer
@@ -124,7 +125,7 @@ def ready_publisher(name="plex_db", types=("intro", "credits"), *, atomic_writes
     otherwise. ``answer(ours)`` is the ``PublishResult`` of a write that left ``ours``, for a test's own ``write``;
     ``write_fields`` overrides fields of every one.
     """
-    from media_preview_generator.markers.models import MarkerType
+    from media_preview_generator.marker_types import MarkerType
     from media_preview_generator.markers.publishers.base import MarkerPublisher, PublishResult
 
     pub = MagicMock(spec=MarkerPublisher)

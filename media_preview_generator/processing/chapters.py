@@ -20,7 +20,6 @@ from PIL import Image
 from requests import RequestException
 
 from ..ffprobe import ProbeError, ProbeStalledError, ProbeTimeoutError, ffprobe_path_for, probe_media
-from ..markers.publishers.base import Capability, PublishError
 from ..output.plex_hash import (
     SourceFileChangedError,
     SourceFingerprint,
@@ -29,6 +28,7 @@ from ..output.plex_hash import (
     same_source,
 )
 from ..output.temp_files import remove_stale_temps
+from ..plex_db.errors import Capability, PublishError
 from ..results_versions.registry import CHAPTER_THUMBNAILS_VERSION
 from ..servers.path_mapping import expand_path_mapping_candidates
 from ..servers.plex_chapters import (

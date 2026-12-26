@@ -25,9 +25,10 @@ import html
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from ..plex_db.errors import Capability
 from ..servers.base import ServerConfig, ServerType
 from ..utils import log_swallowed
-from .publishers.base import SERVER_MARKERS_OFF, Capability
+from .publishers.base import SERVER_MARKERS_OFF
 
 SECTION_ID = "markers"
 SECTION_TITLE = "Intro & Credits"
@@ -245,7 +246,7 @@ class MarkerFacts:
 
     Attributes:
         enabled: Whether Intro & Credits is switched on for this server; ``None`` when that couldn't be read.
-        state: The :class:`~media_preview_generator.markers.publishers.base.Capability` value the check
+        state: The :class:`~media_preview_generator.plex_db.errors.Capability` value the check
             returned, or ``"unknown"``.
         details: That report's ``details`` — the facts the rows below are read from.
         message: That report's message, for a refusal no other row explains.

@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 
-from .models import SERVER_SOURCES, Candidate, MarkerType, Source
+from ..marker_types import SERVER_SOURCES, Candidate, MarkerType, Source
 from .store_base import StoreBase, read_memoised
 from .store_rows import SERVER_SOURCE_VALUES, EvidenceRow, row_candidate, row_detail
 

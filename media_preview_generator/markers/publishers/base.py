@@ -2,104 +2,25 @@
 
 from __future__ import annotations
 
-import contextlib
-import threading
 from abc import ABC, abstractmethod
-from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from enum import Enum
 from typing import TYPE_CHECKING
 
-from loguru import logger
-
+from ...marker_types import Marker, MarkerType
+from ...plex_db.errors import PublishError
 from ...utils import log_swallowed
-from ..models import Marker, MarkerType
 
 if TYPE_CHECKING:
-    from ..decide_model import FileLimits
+    from ...marker_types import FileLimits
+    from ...plex_db.errors import CapabilityReport
+    from ...plex_db.plan import Shown
 
 # Why nothing is read or sent while the server's switch is off: the job row, the readiness card, the Inspector and the
 # publishers' capability all say this.
 SERVER_MARKERS_OFF = "Intro & Credits is off for this server"
 # Versions of one item that decided a type within this of each other show one marker set.
 VERSION_AGREEMENT_MS = 2_000
-
-
-class Capability(str, Enum):
-    """Whether a server can receive markers right now, and if not, why."""
-
-    READY = "ready"
-    DISABLED = "disabled"
-    NEEDS_CONFIRMATION = "needs_confirmation"
-    NEEDS_PLUGIN = "needs_plugin"
-    PLUGIN_OUTDATED = "plugin_outdated"
-    NEEDS_PASS = "needs_pass"
-    NEEDS_LOCAL_DB = "needs_local_db"
-    # A Plex server whose database is on another machine and whose Plex database node can't be used right now: it
-    # doesn't answer, it refuses this app's key, or it speaks another version of the protocol. The database itself
-    # is fine — ``details["agent"]`` says which of the three it is (``plex_remote``).
-    AGENT_UNAVAILABLE = "agent_unavailable"
-    NEEDS_PLEX_DETECTION_ONCE = "needs_plex_detection_once"
-    UNSUPPORTED_SCHEMA = "unsupported_schema"
-    UNREACHABLE = "unreachable"
-    MISCONFIGURED = "misconfigured"
-
-
-@dataclass(frozen=True)
-class CapabilityReport:
-    """Capability plus a user-facing message and details for the Edit dialog status block."""
-
-    state: Capability
-    message: str
-    details: dict = field(default_factory=dict)
-
-    @property
-    def ready(self) -> bool:
-        """Whether writes may be attempted."""
-        return self.state is Capability.READY
-
-
-class Shown(str, Enum):
-    """What a server item shows of the markers this app last left there (``MarkerPublisher.shows``)."""
-
-    OURS = "ours"
-    MISSING = "missing"  # some of ours are gone and nothing else of that type took their place
-    REPLACED = "replaced"  # the server shows another marker of one of our types instead (its own detection)
-    # The item's versions aren't the ones our last write computed the marker set for (Plex: one marker set for every
-    # version, and a version added or removed since may change which version's decision the item shows).
-    VERSIONS_CHANGED = "versions_changed"
-    GONE = "gone"  # the server no longer has the item (deleted, or its file moved to a new item)
-
-
-def compare_shown(
-    ours: Iterable[Marker], served: Mapping[MarkerType, list[tuple[int, int]]], *, others_alongside: bool
-) -> Shown:
-    """Classify what a server shows for the types of ``ours``.
-
-    Args:
-        ours: What this app last left on the item.
-        served: Per type, ``(start_ms, end_ms)`` of every marker the server shows, in the form ``write`` returns.
-        others_alongside: Whether another provider's marker of a type is shown next to ours without replacing them
-            (Jellyfin serves every provider's segments); on Plex any other row of the type is one ours gave way to.
-
-    Returns:
-        OURS when every type shows ours; REPLACED when another marker of a type stands where ours was missing (or, on
-        Plex, next to ours); otherwise MISSING.
-    """
-    mine_by_type: dict[MarkerType, Counter] = {}
-    for marker in ours:
-        mine_by_type.setdefault(marker.type, Counter())[(marker.start_ms, marker.end_ms)] += 1
-    missing = False
-    for mtype, mine in mine_by_type.items():
-        shown = Counter(served.get(mtype, []))
-        lacking, extra = mine - shown, shown - mine
-        if not lacking and (others_alongside or not extra):
-            continue
-        if extra:
-            return Shown.REPLACED
-        missing = True
-    return Shown.MISSING if missing else Shown.OURS
 
 
 def versions_agree(mine: list[Marker], theirs: list[Marker]) -> bool:
@@ -240,73 +161,6 @@ class PublishResult:
     # Per other item holding the written item's files (Plex: the other episodes of a multi-episode file), the markers of
     # ours it shows and the types kept as the server's own. The caller records each as that item's own record.
     siblings: Mapping[str, tuple[list[Marker], frozenset[MarkerType]]] = field(default_factory=dict)
-
-
-class PublishError(Exception):
-    """A publisher call failed; ``state`` says which capability problem caused it (if any).
-
-    From ``write``: with ``atomic_writes`` nothing changed on the server; otherwise it may hold a partial write.
-    """
-
-    def __init__(self, message: str, *, state: Capability | None = None) -> None:
-        super().__init__(message)
-        self.state = state
-
-
-class ItemNotFoundError(PublishError):
-    """The server doesn't know the item (yet)."""
-
-
-class DatabaseBusyError(PublishError):
-    """The server's database stayed locked past the write's wait, by another program or another task of this app.
-
-    Nothing was written. Such a lock is usually let go within minutes, so a job tries the file again a few minutes
-    later (``outcomes.PLEX_DB_BUSY``) instead of leaving it failed until Check servers' next day. Its message ends its
-    first clause with ``NEXT_RUN``, which a job that does retry the file words as ``RETRY_SOON``.
-    """
-
-
-# What a write that couldn't happen this time promises when nothing retries the file sooner: a busy database (the
-# Inspector's publish, a check), or an item whose files changed under the write. ``RETRY_SOON`` is what a job that
-# queues a busy file's retry says instead.
-NEXT_RUN = "trying again on the next job"
-RETRY_SOON = "this job tries again in a few minutes"
-# Plex database nodes released before this wording still send it.
-LEGACY_NEXT_RUN = "trying again on the next run"
-
-_waits = threading.local()
-_cancel_check_failure_logged = False
-
-
-@contextlib.contextmanager
-def cancellable_waits(cancel_check: Callable[[], bool] | None) -> Iterator[None]:
-    """Let a publisher's lock waits on this thread stop early once ``cancel_check`` says the job was cancelled.
-
-    Plex's publisher waits minutes for a busy database, in short slices (``plex_db.locks.WAIT_SLICE_S``) that ask
-    ``wait_cancelled`` in between; a cancelled job's threads are then free again within a slice.
-
-    Args:
-        cancel_check: True once the job is cancelled; None: waits run to their deadline.
-    """
-    before = getattr(_waits, "cancel_check", None)
-    _waits.cancel_check = cancel_check
-    try:
-        yield
-    finally:
-        _waits.cancel_check = before
-
-
-def wait_cancelled() -> bool:
-    """Whether the job this thread's lock wait is for was cancelled (``cancellable_waits``). Never raises."""
-    check = getattr(_waits, "cancel_check", None)
-    global _cancel_check_failure_logged
-    try:
-        return bool(check and check())
-    except Exception as exc:
-        if not _cancel_check_failure_logged:  # polled, so once per process is enough
-            _cancel_check_failure_logged = True
-            logger.debug("Couldn't check whether the job was cancelled, so waiting goes on: {!r}", exc)
-        return False
 
 
 class MarkerPublisher(ABC):
@@ -483,8 +337,8 @@ class MarkerPublisher(ABC):
             Servers that
                 can't tell our markers from their own (Plex) never touch those while the server is set to keep them;
                 others ignore it.
-            limits: The calling file's limits (``decide_model.FileLimits``). Plex never keeps its own markers of a type
-                when every one of them can't be right for the file (``decide_model.unusable_server_marker``); others
+            limits: The calling file's limits (``marker_types.FileLimits``). Plex never keeps its own markers of a type
+                when every one of them can't be right for the file (``marker_types.unusable_server_marker``); others
                 ignore it.
 
         Returns:

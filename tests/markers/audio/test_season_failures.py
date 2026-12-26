@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe, ProbeError, ProbeStalledError
+from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import (
     intro_passes,
     pipeline,
@@ -31,7 +32,6 @@ from media_preview_generator.markers.audio import (
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
 from media_preview_generator.markers.decide_chapters import AUDIO_OVER_CHAPTER_REASON
 from media_preview_generator.markers.decide_model import DecisionStatus
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates

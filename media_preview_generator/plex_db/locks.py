@@ -8,24 +8,53 @@ import struct
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from types import ModuleType
 
 from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
+from loguru import logger
 
 from ..filesystem import SHM_DMS_BYTE
-from ..markers.publishers.base import (
-    NEXT_RUN,
-    Capability,
-    DatabaseBusyError,
-    PublishError,
-    wait_cancelled,
-)
-from .errors import plex_busy_error
+from .errors import NEXT_RUN, Capability, DatabaseBusyError, PublishError, plex_busy_error
 
 # The Plex database code's clock, so a test can move it without moving every thread's.
 monotonic = time.monotonic
+
+_waits = threading.local()
+_cancel_check_failure_logged = False
+
+
+@contextlib.contextmanager
+def cancellable_waits(cancel_check: Callable[[], bool] | None) -> Iterator[None]:
+    """Let a publisher's lock waits on this thread stop early once ``cancel_check`` says the job was cancelled.
+
+    Plex's publisher waits minutes for a busy database, in short slices (``plex_db.locks.WAIT_SLICE_S``) that ask
+    ``wait_cancelled`` in between; a cancelled job's threads are then free again within a slice.
+
+    Args:
+        cancel_check: True once the job is cancelled; None: waits run to their deadline.
+    """
+    before = getattr(_waits, "cancel_check", None)
+    _waits.cancel_check = cancel_check
+    try:
+        yield
+    finally:
+        _waits.cancel_check = before
+
+
+def wait_cancelled() -> bool:
+    """Whether the job this thread's lock wait is for was cancelled (``cancellable_waits``). Never raises."""
+    check = getattr(_waits, "cancel_check", None)
+    global _cancel_check_failure_logged
+    try:
+        return bool(check and check())
+    except Exception as exc:
+        if not _cancel_check_failure_logged:  # polled, so once per process is enough
+            _cancel_check_failure_logged = True
+            logger.debug("Couldn't check whether the job was cancelled, so waiting goes on: {!r}", exc)
+        return False
+
 
 # Windows has no fcntl: there the Plex database role asks ``nodes.server.winplatform`` instead (``load_winplatform``).
 if sys.platform != "win32":
@@ -51,7 +80,7 @@ WORKER_BUSY_TIMEOUT_S = 10.0
 # A write whose wait for another program's write lock begins this soon after the previous one gave up waiting for it
 # counts the time Plex's database has been busy from where that one started (``_DatabaseLock``).
 BUSY_STRETCH_GAP_S = 5.0
-# Lock waits run in slices this long, asking between them whether the job was cancelled (``base.cancellable_waits``).
+# Lock waits run in slices this long, asking between them whether the job was cancelled (``cancellable_waits``).
 WAIT_SLICE_S = 1.0
 WAIT_CANCELLED = "Stopped waiting for Plex's database: the job was cancelled"
 
@@ -240,7 +269,7 @@ def db_lock(db_path: str) -> _DatabaseLock:
 def holding_db_lock(db_path: str, deadline: float, *, shared: bool = False) -> Iterator[None]:
     """Hold this process's lock on the database until ``deadline`` at the latest.
 
-    Waits in ``WAIT_SLICE_S`` slices, so a cancelled job (``base.cancellable_waits``) stops within one.
+    Waits in ``WAIT_SLICE_S`` slices, so a cancelled job (``cancellable_waits``) stops within one.
 
     Args:
         db_path: The database file.

@@ -20,17 +20,7 @@ from collections.abc import Callable, Iterator
 from loguru import logger
 
 from ..filesystem import PROC_MOUNTINFO, filesystem_type, is_local_filesystem, is_network_filesystem
-from ..markers.models import Marker, MarkerType
-from ..markers.publishers.base import (
-    NEXT_RUN,
-    Capability,
-    CapabilityReport,
-    DatabaseBusyError,
-    PublishError,
-    Shown,
-    compare_shown,
-    wait_cancelled,
-)
+from ..marker_types import Marker, MarkerType
 from ..utils import log_swallowed
 from . import locks
 from .codec import (
@@ -50,14 +40,33 @@ from .codec import (
     served_with_final,
     stored_row,
 )
-from .errors import plex_busy_error, publish_error_from_sqlite, report_of_failure, unwritable_message
-from .locks import WAIT_CANCELLED, db_lock, linux_plex_on_a_mac, load_winplatform, lock_key, thread_state
+from .errors import (
+    NEXT_RUN,
+    Capability,
+    CapabilityReport,
+    DatabaseBusyError,
+    PublishError,
+    plex_busy_error,
+    publish_error_from_sqlite,
+    report_of_failure,
+    unwritable_message,
+)
+from .locks import (
+    WAIT_CANCELLED,
+    db_lock,
+    linux_plex_on_a_mac,
+    load_winplatform,
+    lock_key,
+    thread_state,
+    wait_cancelled,
+)
 from .plan import (
     ItemRead,
     Part,
     Plan,
     PlannedItem,
     RemoveOwnRequest,
+    Shown,
     ShownAnswer,
     ShownAsk,
     ShownBatch,
@@ -65,6 +74,7 @@ from .plan import (
     WriteRequest,
     WriteResult,
     borrowed_markers,
+    compare_shown,
     files_of_versions,
     fit_to_server_length,
     nothing_to_write,

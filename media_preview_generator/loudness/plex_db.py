@@ -19,10 +19,9 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from ..audio_jobs.fingerprint import SourceChangedError, SourceFingerprint
-from ..markers.publishers.base import Capability, PublishError
 from ..plex_db.codec import decode_extra_data, encode_extra_data
 from ..plex_db.database import LocalPlexDb
-from ..plex_db.errors import NEWER_PLEX_HINT, WrittenUnconfirmed, publish_error_from_sqlite
+from ..plex_db.errors import NEWER_PLEX_HINT, Capability, PublishError, WrittenUnconfirmed, publish_error_from_sqlite
 from ..plex_db.plan import same_extra_data
 from ..plex_db.schema import (
     ANALYSED_TYPES,

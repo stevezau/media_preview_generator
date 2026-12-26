@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.markers.publishers.base import Capability
+from media_preview_generator.plex_db.errors import Capability
 from tests.markers.plex_db_fixture import _mountinfo
 from tests.nodes.plex_db_harness import AUTH, node_app
 

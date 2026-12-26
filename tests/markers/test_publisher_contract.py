@@ -19,25 +19,21 @@ from unittest.mock import ANY, MagicMock, create_autospec, patch
 import pytest
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers import job_runner, pipeline, pipeline_context, pipeline_publish, reconcile
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.decide_sources import NO_EVIDENCE_REASON
 from media_preview_generator.markers.locks import KeyedLocks
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import PLEX_DB_BUSY, FileOutcome, kept_own_reason
 from media_preview_generator.markers.publishers import plex_db
-from media_preview_generator.markers.publishers.base import (
-    Capability,
-    CapabilityReport,
-    PublishError,
-    Shown,
-    wait_cancelled,
-)
 from media_preview_generator.markers.publishers.factory import publisher_for
 from media_preview_generator.markers.publishers.jellyfin import TICKS_PER_MS
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.plex_db import codec, database, locks
 from media_preview_generator.plex_db import plan as plan_mod
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport, PublishError
+from media_preview_generator.plex_db.locks import wait_cancelled
+from media_preview_generator.plex_db.plan import Shown
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.servers.jellyfin import JellyfinServer
@@ -929,7 +925,7 @@ def test_concurrent_versions_leave_the_item_row_matching_what_plex_serves(plex_i
     ],
 )
 def test_compare_shown_matrix(served, others_alongside, shown):
-    from media_preview_generator.markers.publishers.base import compare_shown
+    from media_preview_generator.plex_db.plan import compare_shown
 
     ours = [Marker(T.INTRO, 1, 2, ("a",)), Marker(T.CREDITS, 5, 9, ("a",))]
     assert compare_shown(ours, served, others_alongside=others_alongside).value == shown

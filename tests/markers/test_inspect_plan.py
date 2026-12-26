@@ -9,12 +9,12 @@ from datetime import UTC, datetime
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers import inspect
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.markers.publishers.jellyfin import MARKERS_FEATURE
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import server_config
 from tests.markers.inspect_helpers import (  # noqa: F401 - fixtures

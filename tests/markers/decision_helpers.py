@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from media_preview_generator.marker_types import Marker
 from media_preview_generator.markers.decide_model import TypeDecision
-from media_preview_generator.markers.models import Marker
 
 
 def the_marker(decision: TypeDecision) -> Marker | None:

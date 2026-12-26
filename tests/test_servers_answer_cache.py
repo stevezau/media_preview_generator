@@ -8,10 +8,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-from media_preview_generator.markers.models import Marker, MarkerType
-from media_preview_generator.markers.publishers.base import PublishError
+from media_preview_generator.marker_types import Marker, MarkerType
 from media_preview_generator.markers.publishers.emby import EmbyMarkerPublisher
 from media_preview_generator.markers.settings import load_server
+from media_preview_generator.plex_db.errors import PublishError
 from media_preview_generator.servers import EmbyServer, ServerType
 from media_preview_generator.servers import emby as emby_module
 from media_preview_generator.servers._answer_cache import AnswerCache

@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
+from ...marker_types import Candidate, Marker, MarkerType, Source
 from ..credits.credit_words import title_keys
 from ..decide_agreement import INTRO_END_TOLERANCE_MS
 from ..decide_sources import MIN_SEASON_OPENINGS
 from ..decision_rules import Note, Rule
-from ..models import Candidate, Marker, MarkerType, Source
 from ..speed import play_alike, playback_speed
 from . import POINT_S, matcher, season_files, title_pictures
 from .matcher import IntroSegment, Run

@@ -10,9 +10,9 @@ from ..settings import load_server
 from .base import MarkerPublisher
 
 if TYPE_CHECKING:
+    from ...marker_types import Marker, MarkerType
     from ...plex_db.plan import ItemRecord
     from ...servers.base import ServerConfig
-    from ..models import Marker, MarkerType
     from ..settings import ServerMarkersSettings
 
 

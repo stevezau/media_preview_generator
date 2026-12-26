@@ -9,11 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from .decide_chapters import story_chapter_ms
-from .decide_model import DecisionStatus
-from .decision_rules import Note, Rule
-from .importers import importer_database
-from .models import (
+from ..marker_types import (
     CREDITS_ROLL_DETAIL,
     NAME_SHOWN_DETAILS,
     STALE_SERVER_MARKERS_DETAIL,
@@ -23,6 +19,10 @@ from .models import (
     MediaIds,
     Source,
 )
+from .decide_chapters import story_chapter_ms
+from .decide_model import DecisionStatus
+from .decision_rules import Note, Rule
+from .importers import importer_database
 
 SERVER_SOURCE_VALUES = (Source.SERVER_MARKERS.value, Source.SERVER_MARKERS_IMPORTED.value)
 

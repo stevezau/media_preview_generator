@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-from ..markers.publishers.base import Capability, CapabilityReport, PublishError
+from ..plex_db.errors import Capability, CapabilityReport, PublishError
 from ..plex_db.locks import BUSY_TIMEOUT_S
 
 if TYPE_CHECKING:

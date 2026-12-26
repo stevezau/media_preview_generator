@@ -7,9 +7,8 @@ from unittest.mock import MagicMock, create_autospec
 import pytest
 import requests
 
+from media_preview_generator.marker_types import Marker
 from media_preview_generator.markers.inspect import _expected
-from media_preview_generator.markers.models import Marker
-from media_preview_generator.markers.publishers.base import Capability, ItemNotFoundError, PublishError, Shown
 from media_preview_generator.markers.publishers.emby import (
     CREDITS_BEFORE_END_NOTE,
     ONE_CREDITS_SPAN_NOTE,
@@ -20,6 +19,8 @@ from media_preview_generator.markers.publishers.emby import (
     without_plugin_rows,
 )
 from media_preview_generator.markers.settings import load_server
+from media_preview_generator.plex_db.errors import Capability, ItemNotFoundError, PublishError
+from media_preview_generator.plex_db.plan import Shown
 from media_preview_generator.servers import EmbyServer
 from media_preview_generator.servers.base import ServerType
 from tests.markers import emby_fake

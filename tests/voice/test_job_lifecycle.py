@@ -18,8 +18,8 @@ from media_preview_generator.audio_jobs.ledger import CompletionLedger
 from media_preview_generator.jobs import lifecycle as lifecycle_mod
 from media_preview_generator.loudness import job as shared
 from media_preview_generator.markers import job_runner as shared_runner
-from media_preview_generator.markers.publishers.base import Capability, PublishError
 from media_preview_generator.output.plex_hash import calculate_plex_hash
+from media_preview_generator.plex_db.errors import Capability, PublishError
 from media_preview_generator.voice import job
 from media_preview_generator.web import jobs
 from media_preview_generator.web.job_models import JobStatus, is_user_visible_job

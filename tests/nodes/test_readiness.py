@@ -6,11 +6,11 @@ import dataclasses
 
 import pytest
 
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.nodes import mappings as nm
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.protocol import ROLE_PLEX_DB, ROLE_WORKER, PathMapping
 from media_preview_generator.nodes.readiness import UPDATE_DOCS_URL, node_readiness, to_fix
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 
 GPU = {"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok"}
 

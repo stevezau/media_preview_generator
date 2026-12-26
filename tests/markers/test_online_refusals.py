@@ -6,8 +6,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.marker_types import MarkerType, MediaIds, Source
 from media_preview_generator.markers import pipeline_lookups
-from media_preview_generator.markers.models import MarkerType, MediaIds, Source
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.markers.sources.ratelimit import get_limiter
 from media_preview_generator.markers.sources.theintrodb import TheIntroDbClient

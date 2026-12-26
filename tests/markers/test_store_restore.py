@@ -7,8 +7,8 @@ import sqlite3
 import pytest
 from loguru import logger
 
+from media_preview_generator.marker_types import FileIdentity
 from media_preview_generator.markers import store_schema
-from media_preview_generator.markers.models import FileIdentity
 from media_preview_generator.markers.store import get_marker_store, reset_marker_store
 from media_preview_generator.markers.store_schema import (
     PRE_RESTORE_SUFFIX,

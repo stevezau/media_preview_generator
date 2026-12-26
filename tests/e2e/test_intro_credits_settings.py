@@ -537,8 +537,8 @@ class TestIntroCreditsSettings:
     def test_who_can_decide_alone_matches_the_decision_rules(self, authed_page: Page, app_url: str) -> None:
         # Checked against the decision rules over every source × marker type, not a copy of the strings: a list like
         # this drifted once (credit text left out). A new source fails here until it is mapped below.
+        from media_preview_generator.marker_types import Candidate, MarkerType, Source
         from media_preview_generator.markers.decide_sources import _may_decide_alone
-        from media_preview_generator.markers.models import Candidate, MarkerType, Source
 
         rows = {
             "Chapters in the file": {Source.CHAPTERS},

@@ -373,8 +373,8 @@ class PlexItemData(PlexLibrary):
         if not folder:
             return None
         from ..filesystem import filesystem_type, is_local_filesystem
-        from ..markers.publishers.base import PublishError
         from ..plex_db.database import LocalPlexDb
+        from ..plex_db.errors import PublishError
         from ..plex_db.locks import plex_db_path, shm_lock_held_elsewhere
 
         path = plex_db_path(folder)

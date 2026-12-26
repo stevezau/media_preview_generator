@@ -14,8 +14,8 @@ import pytest
 
 from media_preview_generator.jobs import admission, lifecycle
 from media_preview_generator.jobs.parking import JobParked
+from media_preview_generator.marker_types import MarkerType
 from media_preview_generator.markers import job_runner, triggers
-from media_preview_generator.markers.models import MarkerType
 from media_preview_generator.markers.outcomes import FILE_BUSY, NOT_IN_LIBRARY, PLEX_DB_BUSY, PLEX_PASS_UNKNOWN
 from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.processing.types import ProcessableItem

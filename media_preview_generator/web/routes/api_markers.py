@@ -370,8 +370,8 @@ NO_RECORD_TEXT = (
 def _remove_row(target: Any, publisher: Any) -> dict:
     """Ask one Plex server to drop its own markers of the types it shows; the row for the answer (``error`` is set
     when the server couldn't be asked or refused)."""
-    from ...markers.models import MarkerType
-    from ...markers.publishers.base import PublishError
+    from ...marker_types import MarkerType
+    from ...plex_db.errors import PublishError
 
     name = target.cfg.name
     row: dict = {"server_id": target.cfg.id, "server_name": name, "removed": [], "message": ""}
@@ -461,7 +461,7 @@ def _stored_markers(store: Any, file_id: int) -> dict[str, list[dict]]:
 
 def _marker_types(raw: object) -> tuple[list[Any] | None, str]:
     """The ``types`` field as ``MarkerType``s, or the reason it isn't a list of them."""
-    from ...markers.models import MarkerType
+    from ...marker_types import MarkerType
 
     names = [t.value for t in MarkerType]
     if not isinstance(raw, list) or not raw:
@@ -481,8 +481,7 @@ def _user_markers(raw: object, duration_ms: int) -> tuple[list[Any] | None, str]
     file, and ending after it starts. The 3 s minimum, the intro caps and the first-35 % / last-25 % windows exist to
     catch a source that is wrong, and a user marking a 2 s intro is not wrong — the editor warns, it doesn't refuse.
     """
-    from ...markers.decide_model import EOF_CLAMP_MS
-    from ...markers.models import Marker, MarkerType, Source, spans_problem
+    from ...marker_types import EOF_CLAMP_MS, Marker, MarkerType, Source, spans_problem
 
     names = [t.value for t in MarkerType]
     if not isinstance(raw, list) or not raw:
@@ -563,8 +562,8 @@ def _editor_server_row(
         duration_ms: The file's duration.
         enabled_ids: The servers with Intro & Credits on for this file.
     """
+    from ...marker_types import MarkerType
     from ...markers.inspect import CAN_SHOW
-    from ...markers.models import MarkerType
     from ...markers.outcomes import REPLACED_OWN, ServerStatus
     from ...markers.publishers.emby import credits_note, native_credits_supported
     from ...servers.base import ServerType

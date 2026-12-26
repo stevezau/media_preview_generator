@@ -15,7 +15,7 @@ from typing import Any
 
 from loguru import logger
 
-from .models import Source
+from ..marker_types import Source
 from .sources.theintrodb import sendable_api_key
 
 SOURCE_IDS: tuple[str, ...] = (

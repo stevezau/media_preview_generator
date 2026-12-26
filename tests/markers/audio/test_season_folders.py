@@ -10,8 +10,8 @@ import os
 
 import pytest
 
+from media_preview_generator.marker_types import Source
 from media_preview_generator.markers.audio import season, season_files, season_members
-from media_preview_generator.markers.models import Source
 from media_preview_generator.markers.pipeline_context import DetectorUnavailableError
 from media_preview_generator.markers.season_cache import SeasonCache
 from media_preview_generator.servers.base import Library, ServerType

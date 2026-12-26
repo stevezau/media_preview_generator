@@ -8,9 +8,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.marker_types import FileIdentity, Marker, MarkerType
 from media_preview_generator.markers import settings as markers_settings
 from media_preview_generator.markers import share, store_rows
-from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
 from media_preview_generator.markers.sources.ratelimit import SourceLimiter
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_rows import PublishStateRow

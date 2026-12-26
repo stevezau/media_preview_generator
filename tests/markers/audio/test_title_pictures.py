@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from media_preview_generator.ffprobe import MediaProbe
+from media_preview_generator.marker_types import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers import intro_passes
 from media_preview_generator.markers.audio import (
     end_picture,
@@ -24,7 +25,6 @@ from media_preview_generator.markers.audio import (
 from media_preview_generator.markers.audio.matcher import IntroSegment
 from media_preview_generator.markers.audio.title_text import NameShown
 from media_preview_generator.markers.decide import KNOWN_PICTURES_REASON
-from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import DUR, Audio, season_spec
 from tests.markers.audio.season_helpers import (

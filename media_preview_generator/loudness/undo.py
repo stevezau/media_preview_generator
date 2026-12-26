@@ -20,8 +20,8 @@ import sys
 import urllib.parse
 from typing import BinaryIO, NamedTuple
 
-from ..markers.publishers.base import PublishError
 from ..plex_db.codec import decode_extra_data, encode_extra_data
+from ..plex_db.errors import PublishError
 from ..plex_db.locks import shm_lock_held_elsewhere
 from .plex_db import check_schema, database_identity, undo_target
 

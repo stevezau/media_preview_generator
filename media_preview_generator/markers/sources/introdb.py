@@ -12,12 +12,7 @@ from typing import Any
 
 import requests
 
-from ..models import (
-    SOURCE_LABELS,
-    MarkerType,
-    MediaIds,
-    Source,
-)
+from ...marker_types import SOURCE_LABELS, MarkerType, MediaIds, Source
 from .online import LookupResult, http_session, paced_get_json, result_from, spans_from, valid_imdb
 from .ratelimit import SourceLimiter, get_limiter
 

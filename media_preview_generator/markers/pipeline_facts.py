@@ -13,8 +13,18 @@ from loguru import logger
 
 from ..filesystem import disk_identity
 from ..job_kinds import ItemOutcome
+from ..marker_types import (
+    SERVER_SOURCES,
+    STALE_SERVER_MARKERS_DETAIL,
+    Candidate,
+    FileLimits,
+    Marker,
+    MarkerType,
+    Source,
+)
 from ..plex_db.database import PART_LENGTH_AGENT_VERSION
-from ..plex_db.locks import WAIT_SLICE_S
+from ..plex_db.errors import Capability, CapabilityReport
+from ..plex_db.locks import WAIT_SLICE_S, wait_cancelled
 from ..plex_db.plan import ItemRecord
 from ..processing.types import ProcessableItem
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
@@ -23,13 +33,12 @@ from ..utils import log_swallowed
 from .audio.season_members import frame_rate_of
 from .credits.detector_due import readable_end_from_reason
 from .decide_agreement import file_clock_may_matter
-from .decide_model import DecisionStatus, FileLimits, TypeDecision
+from .decide_model import DecisionStatus, TypeDecision
 from .importers import imported_detail, importer_plugin
-from .models import SERVER_SOURCES, STALE_SERVER_MARKERS_DETAIL, Candidate, Marker, MarkerType, Source
 from .outcomes import FileOutcome, ServerStatus
 from .ownership import marker_matches, owning_servers
 from .pipeline_context import LocalDetectorSpec, PipelineContext
-from .publishers.base import Capability, CapabilityReport, MarkerPublisher, wait_cancelled
+from .publishers.base import MarkerPublisher
 from .publishers.plex_remote import agent_older_than
 from .settings import GlobalMarkersSettings, ServerMarkersSettings, load_server
 from .sources.server_markers import PLEX_CHECKED_SINCE, READER_VERSION
@@ -196,7 +205,7 @@ def decision_order(settings: GlobalMarkersSettings) -> tuple[str, ...]:
 
 
 def file_limits(rec: FileRecord) -> FileLimits:
-    """The limits a server's own marker must fit for this file (``decide_model.unusable_server_marker``)."""
+    """The limits a server's own marker must fit for this file (``marker_types.unusable_server_marker``)."""
     return FileLimits(rec.duration_ms or 0, rec.size)
 
 
@@ -434,7 +443,7 @@ def capability_within(
 
     That check may wait minutes for a busy Plex database, so a caller that must answer briefly (the read of which Plex
     markers were made for an earlier file) waits in slices that stop once the job is cancelled
-    (``base.cancellable_waits``), and gets None when the wait runs out. ``wait_s`` None waits for it.
+    (``plex_db.locks.cancellable_waits``), and gets None when the wait runs out. ``wait_s`` None waits for it.
     """
     cached = ctx._capabilities.get(cfg.id)
     if _still_fresh(ctx, cached):

@@ -24,12 +24,12 @@ from pathlib import Path
 import pytest
 
 from media_preview_generator import filesystem
-from media_preview_generator.markers.publishers.base import Capability
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.server import identity, macplatform
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.plex_db import database as database_mod
 from media_preview_generator.plex_db import locks
+from media_preview_generator.plex_db.errors import Capability
 from tests.nodes.macos_sh import needs_bash, run_bash
 from tests.nodes.plex_db_harness import entry_point
 

@@ -14,15 +14,17 @@ from typing import TYPE_CHECKING, Any, TypeGuard
 import requests
 from loguru import logger
 
-from ..models import Marker, MarkerType
-from .base import Capability, ItemNotFoundError, PublishError, PublishResult, Shown, compare_shown
+from ...marker_types import Marker, MarkerType
+from ...plex_db.errors import Capability, ItemNotFoundError, PublishError
+from ...plex_db.plan import Shown, compare_shown
+from .base import PublishResult
 from .bridge import MARKERS_FEATURE as MARKERS_FEATURE
 from .bridge import TICKS_PER_MS, BridgeMarkerPublisher, answer_body, file_size, marker_times
 
 if TYPE_CHECKING:
+    from ...marker_types import FileLimits
     from ...servers.base import ServerConfig
     from ...servers.jellyfin import JellyfinServer
-    from ..decide_model import FileLimits
     from ..settings import ServerMarkersSettings
 
 SEGMENT_TYPES: dict[MarkerType, str] = {

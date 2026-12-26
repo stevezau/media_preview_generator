@@ -6,6 +6,16 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from ..marker_types import (
+    MIN_SEGMENT_MS,
+    SERVER_SOURCES,
+    Candidate,
+    Marker,
+    MarkerType,
+    Source,
+    resolve_end_ms,
+    spans_problem,
+)
 from .decide_agreement import (
     MIN_SHARED_INTRO_MS,
     READS_THE_FILE,
@@ -26,7 +36,6 @@ from .decide_chapters import (
     read_chapter_hint,
 )
 from .decide_model import (
-    MIN_SEGMENT_MS,
     REASON_SOURCE_LABELS,
     START_SEGMENTS,
     DecisionContext,
@@ -35,11 +44,9 @@ from .decide_model import (
     chosen_chapter,
     decided_marker,
     marker_is_sane,
-    resolve_end_ms,
 )
 from .decide_sources import undone_if_contradicted
 from .decision_rules import Note, Rule
-from .models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source, spans_problem
 
 if TYPE_CHECKING:
     from .store_rows import DecisionRow

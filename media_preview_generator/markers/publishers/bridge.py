@@ -14,8 +14,9 @@ from typing import TYPE_CHECKING, Any
 import requests
 from loguru import logger
 
-from ..models import Marker, MarkerType
-from .base import SERVER_MARKERS_OFF, Capability, CapabilityReport, MarkerPublisher, PublishError
+from ...marker_types import Marker, MarkerType
+from ...plex_db.errors import Capability, CapabilityReport, PublishError
+from .base import SERVER_MARKERS_OFF, MarkerPublisher
 
 if TYPE_CHECKING:
     from ...servers.base import ServerConfig

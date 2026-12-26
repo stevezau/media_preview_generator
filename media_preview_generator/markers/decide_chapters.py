@@ -6,6 +6,16 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 
+from ..marker_types import (
+    ONLINE_SOURCES,
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    Candidate,
+    Marker,
+    MarkerType,
+    Source,
+    resolve_end_ms,
+)
 from .decide_agreement import (
     CHAPTERS_CONTRADICTED,
     agree_value,
@@ -34,11 +44,9 @@ from .decide_model import (
     independence_group,
     marker_is_sane,
     no_evidence,
-    resolve_end_ms,
     sanity_problem,
 )
 from .decision_rules import Note, Rule
-from .models import ONLINE_SOURCES, SEASON_AUDIO_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, Source
 
 LONG_INTRO_CHAPTER_REASON = Rule.LONG_INTRO_CHAPTER.phrase
 TEXT_CHECKS_CHAPTER_REASON = Rule.TEXT_CHECKS_CHAPTER.phrase

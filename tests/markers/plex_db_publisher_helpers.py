@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.markers.models import Marker, MarkerType
+from media_preview_generator.marker_types import Marker, MarkerType
 from media_preview_generator.plex_db import locks
 from media_preview_generator.plex_db.database import LocalPlexDb
 from tests.markers.plex_db_fixture import (

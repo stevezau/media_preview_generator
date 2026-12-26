@@ -13,15 +13,9 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
+from ...marker_types import ONLINE_SOURCES, Candidate, MarkerType, Source, resolve_end_ms
 from ..decide_agreement import INTRO_END_TOLERANCE_MS, listing_shift_ms
-from ..decide_model import (
-    AFTER_A_SCENE_MS,
-    fits_anywhere,
-    is_short_opening,
-    resolve_end_ms,
-    starts_late,
-    timed_on_any_release,
-)
+from ..decide_model import AFTER_A_SCENE_MS, fits_anywhere, is_short_opening, starts_late, timed_on_any_release
 from ..decide_sources import (
     LISTED_PAST_OPENING_MS,
     MIN_SEASON_OPENINGS,
@@ -31,7 +25,6 @@ from ..decide_sources import (
     vouched_opening_ends_ms,
 )
 from ..decision_rules import Rule
-from ..models import ONLINE_SOURCES, Candidate, MarkerType, Source
 from ..speed import play_alike, playback_speed
 from . import POINT_S, matcher
 from .fingerprint import cached_stretches, points_of, window_s

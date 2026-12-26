@@ -3,7 +3,7 @@
 import pytest
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
+from media_preview_generator.marker_types import Candidate, MarkerType, Source
 from media_preview_generator.markers.sources.chapters import chapter_candidates, classify_chapter_title
 
 T = MarkerType

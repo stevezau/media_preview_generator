@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import hashlib
 
-from media_preview_generator.markers.publishers.base import DatabaseBusyError
 from media_preview_generator.output.plex_hash import calculate_plex_hash
+from media_preview_generator.plex_db.errors import DatabaseBusyError
 from media_preview_generator.results_versions import registry
 from media_preview_generator.voice import job, written
 from media_preview_generator.voice.plex_db import LocalVoiceDb

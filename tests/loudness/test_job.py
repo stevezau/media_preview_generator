@@ -16,8 +16,8 @@ from media_preview_generator.audio_jobs import nice_level, owners
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.loudness import job
-from media_preview_generator.markers.publishers.base import CapabilityReport
 from media_preview_generator.output.plex_hash import calculate_plex_hash
+from media_preview_generator.plex_db.errors import CapabilityReport
 from media_preview_generator.results_versions import registry
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from tests.helpers.pools import counted_pool

@@ -9,6 +9,7 @@ from unittest.mock import ANY, MagicMock, call, patch
 import pytest
 
 from media_preview_generator.ffprobe import Chapter
+from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers import (
     decide_model,
     decide_sources,
@@ -22,7 +23,6 @@ from media_preview_generator.markers.audio import season_files, season_members
 from media_preview_generator.markers.decide import DECIDE_RULES, DECIDE_RULES_VERSION
 from media_preview_generator.markers.decide_model import DecisionStatus
 from media_preview_generator.markers.decide_sources import SEASON_CONFIRMED_REASON
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers.outcomes import (
     FileOutcome,
     ServerStatus,

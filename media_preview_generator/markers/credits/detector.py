@@ -19,12 +19,12 @@ import numpy as np
 from loguru import logger
 
 from ...freeze import Freeze
+from ...marker_types import FileIdentity, MarkerType, Source
 from ...shutdown import is_shutting_down
 from ..decide_model import (
     episode_parts,
     part_edges_ms,
 )
-from ..models import FileIdentity, MarkerType, Source
 from ..progress import WorkerProgress
 from . import credit_words, frames, rule_j
 from .detector_due import (

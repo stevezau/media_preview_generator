@@ -62,7 +62,6 @@ from ...library_health.plex_rows import (
 from ...loudness import plex_db as loudness_db
 from ...loudness.guard import LoudnessPlexDb
 from ...markers.publishers import plex_remote
-from ...markers.publishers.base import NEXT_RUN, Capability, PublishError
 from ...markers.publishers.plex_chapters import (
     CHAPTER_CAPABILITY,
     LocalChapters,
@@ -70,7 +69,7 @@ from ...markers.publishers.plex_chapters import (
     target_to_json,
 )
 from ...plex_db.database import REMOVE_OWN_CAPABILITY, LocalPlexDb
-from ...plex_db.errors import publish_error_from_sqlite
+from ...plex_db.errors import NEXT_RUN, Capability, PublishError, publish_error_from_sqlite
 from ...plex_db.locks import plex_db_path, plex_machine_identifier
 from ...utils import is_docker_environment
 from ...voice import plex_db as voice_db

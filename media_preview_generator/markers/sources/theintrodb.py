@@ -17,13 +17,7 @@ from typing import Any
 import requests
 from loguru import logger
 
-from ..models import (
-    SOURCE_LABELS,
-    Candidate,
-    MarkerType,
-    MediaIds,
-    Source,
-)
+from ...marker_types import SOURCE_LABELS, Candidate, MarkerType, MediaIds, Source
 from .online import LookupResult, Refusal, confidence_value, http_session, ms_value, paced_get_json, result_from
 from .ratelimit import SourceLimiter, get_limiter
 

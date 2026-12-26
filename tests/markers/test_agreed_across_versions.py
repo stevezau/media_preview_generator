@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.markers.models import Marker, MarkerType
+from media_preview_generator.marker_types import Marker, MarkerType
 from media_preview_generator.markers.publishers.base import agreed_across_versions
 
 T = MarkerType

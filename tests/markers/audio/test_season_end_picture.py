@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.marker_types import FileIdentity, Source
 from media_preview_generator.markers import (
     pipeline_detectors,
     pipeline_facts,
@@ -18,7 +19,6 @@ from media_preview_generator.markers.audio import (
     season_files,
     season_members,
 )
-from media_preview_generator.markers.models import FileIdentity, Source
 from media_preview_generator.markers.store_rows import CachedShare, EndPictureKey
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import (

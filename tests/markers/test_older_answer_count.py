@@ -6,10 +6,10 @@ import os
 
 import pytest
 
+from media_preview_generator.marker_types import FileIdentity, Source
 from media_preview_generator.markers import versions
 from media_preview_generator.markers.audio.season_files import SEASON_AUDIO_ANSWER_VERSION
 from media_preview_generator.markers.credits.detector_due import CREDITS_TEXT_VERSION
-from media_preview_generator.markers.models import FileIdentity, Source
 from media_preview_generator.markers.settings import load_global
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers.base import ServerType

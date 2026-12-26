@@ -9,6 +9,16 @@ from dataclasses import replace
 
 import pytest
 
+from media_preview_generator.marker_types import (
+    Candidate,
+    FileLimits,
+    Marker,
+    MarkerType,
+    Source,
+    fit_markers_to_end,
+    spans_problem,
+    unusable_server_marker,
+)
 from media_preview_generator.markers import decide as decide_module
 from media_preview_generator.markers import decide_chapters, decide_model, decide_sources
 from media_preview_generator.markers.audio import fingerprint, season_matching
@@ -30,18 +40,15 @@ from media_preview_generator.markers.decide_chapters import (
 from media_preview_generator.markers.decide_model import (
     DecisionContext,
     DecisionStatus,
-    FileLimits,
     TypeDecision,
     credits_limits_ms,
     earliest_credits_start_ms,
-    fit_markers_to_end,
     fit_to_readable_end,
     heard_after_a_scene,
     intro_chapter_length_ms,
     intro_chapter_limit_ms,
     sanity_problem,
     support_of,
-    unusable_server_marker,
 )
 from media_preview_generator.markers.decide_refine import LATEST_START_REASON, shortened_by
 from media_preview_generator.markers.decide_sources import (
@@ -52,7 +59,6 @@ from media_preview_generator.markers.decide_sources import (
     SHARED_PART_REASON,
     copied_opening,
 )
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source, spans_problem
 from media_preview_generator.markers.store_rows import read_sentence
 from tests.markers.decision_helpers import the_marker
 from tests.markers.pipeline_helpers import SOURCE_ORDER

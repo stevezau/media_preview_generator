@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 from itertools import combinations
 
+from ..marker_types import SEASON_AUDIO_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, Source, resolve_end_ms
 from .decide_agreement import (
     AUDIO_OR_SERVER,
     ENUM_ORDER,
@@ -50,12 +51,10 @@ from .decide_model import (
     marker_is_sane,
     no_evidence,
     refused_only_for_starting_late,
-    resolve_end_ms,
     timed_on_any_release,
     times_problem,
 )
 from .decision_rules import Note, Rule
-from .models import SEASON_AUDIO_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, Source
 
 # Why a credits chapter gives no credits when people talk behind the names on it until they end
 # (:func:`chapter_over_story`).

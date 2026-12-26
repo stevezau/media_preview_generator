@@ -7,6 +7,16 @@ from collections.abc import Callable, Iterable
 from dataclasses import replace
 from itertools import combinations
 
+from ..marker_types import (
+    ONLINE_SOURCES,
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    Candidate,
+    Marker,
+    MarkerType,
+    Source,
+    resolve_end_ms,
+)
 from .decide_model import (
     REASON_SOURCE_LABELS,
     START_SEGMENTS,
@@ -19,13 +29,11 @@ from .decide_model import (
     length_ms,
     marker_is_sane,
     no_evidence,
-    resolve_end_ms,
     sanity_problem,
     support_of,
     timed_on_any_release,
 )
 from .decision_rules import Note, Rule
-from .models import ONLINE_SOURCES, SEASON_AUDIO_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, Source
 from .speed import online_time_scale
 
 # How far apart two answers for an intro or recap may end and still agree (rule 4). It is how near the titles' end an

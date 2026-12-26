@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from ..markers.publishers.base import PublishError
+from ..plex_db.errors import PublishError
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
 from ..voice import written

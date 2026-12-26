@@ -41,7 +41,7 @@ on:
       - "media_preview_generator/markers/decide_model.py"
       - "media_preview_generator/markers/external_ids.py"
       - "media_preview_generator/filesystem.py"
-      - "media_preview_generator/markers/models.py"
+      - "media_preview_generator/marker_types.py"
       - "media_preview_generator/ffprobe.py"
       - "media_preview_generator/markers/progress.py"
       - "media_preview_generator/markers/settings.py"

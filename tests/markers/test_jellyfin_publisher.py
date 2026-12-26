@@ -8,8 +8,7 @@ from unittest.mock import MagicMock, create_autospec
 import pytest
 import requests
 
-from media_preview_generator.markers.models import Marker, MarkerType
-from media_preview_generator.markers.publishers.base import Capability, ItemNotFoundError, PublishError
+from media_preview_generator.marker_types import Marker, MarkerType
 from media_preview_generator.markers.publishers.jellyfin import (
     JellyfinMarkerPublisher,
     bridge_key,
@@ -17,6 +16,7 @@ from media_preview_generator.markers.publishers.jellyfin import (
     segment_times,
 )
 from media_preview_generator.markers.settings import ServerMarkersSettings
+from media_preview_generator.plex_db.errors import Capability, ItemNotFoundError, PublishError
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from tests.nodes.recording import recording

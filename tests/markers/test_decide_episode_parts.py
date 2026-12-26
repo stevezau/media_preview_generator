@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, MarkerType, Source
 from media_preview_generator.markers.decide import decide
 from media_preview_generator.markers.decide_model import DecisionContext, episode_parts, part_edges_ms, sanity_problem
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
 
 
 @pytest.mark.parametrize(

@@ -26,10 +26,10 @@ from media_preview_generator.library_health import plex, plex_rows
 from media_preview_generator.library_health.models import CellState, Feature
 from media_preview_generator.loudness.guard import RemoteLoudnessDb
 from media_preview_generator.markers.publishers import plex_remote
-from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.plex_db.database import LocalPlexDb
+from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError, PublishError
 from media_preview_generator.plex_db.locks import plex_db_path
 from tests.helpers.plex_rows import read_rows
 from tests.library_health.plex_fixture import (

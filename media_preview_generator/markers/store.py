@@ -14,8 +14,8 @@ import sqlite3
 import threading
 from collections.abc import Iterable
 
+from ..marker_types import Marker
 from ..utils import get_config_dir
-from .models import Marker
 from .store_audio import AudioMixin
 from .store_decisions import DecisionsMixin
 from .store_evidence import EvidenceMixin

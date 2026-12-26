@@ -26,9 +26,8 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from media_preview_generator.markers.models import Marker
+from media_preview_generator.marker_types import Marker
 from media_preview_generator.markers.publishers import plex_remote
-from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError, Shown
 from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.markers.settings import ServerMarkersSettings
@@ -37,6 +36,8 @@ from media_preview_generator.nodes.server import app as app_module
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.nodes.server import winplatform
 from media_preview_generator.plex_db import database, locks, plan
+from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError, PublishError
+from media_preview_generator.plex_db.plan import Shown
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.helpers.waiting import wait_for
 from tests.markers.plex_db_fixture import _make_db, _mountinfo, linux_mount_table, windows_only
@@ -813,7 +814,7 @@ class TestABusyPlexLeavesTheNodeAnswering:
         assert RemotePlexDb("http://n", TOKEN, session=session).item_exists(7, deadline=time.monotonic() + 2) is True
 
     def test_a_cancelled_job_stops_asking_a_full_node(self, stuck):
-        from media_preview_generator.markers.publishers.base import cancellable_waits
+        from media_preview_generator.plex_db.locks import cancellable_waits
 
         app, hold, _release = stuck
         hold()

@@ -22,7 +22,6 @@ from ..filesystem import filesystem_type, is_network_filesystem
 from ..loudness import analyze
 from ..loudness.plex_db import has_analysis
 from ..loudness.undecodable import ffmpeg_identity, skipped_count_by_part_hash
-from ..markers.publishers.base import PublishError
 from ..markers.publishers.plex_chapters import (
     other_version_refusal,
     own_chapter_starts,
@@ -32,6 +31,7 @@ from ..markers.publishers.plex_remote import RemotePlexDb, plex_database
 from ..markers.settings import load_server
 from ..output.plex_bundle import PlexBundleAdapter
 from ..plex_db.database import LocalPlexDb
+from ..plex_db.errors import PublishError
 from ..processing import plex_held_rereads
 from ..processing.plex_refresh import queued_plex_refresh_paths
 from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig

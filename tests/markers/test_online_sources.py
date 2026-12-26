@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, create_autospec
 import pytest
 import requests
 
-from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, MediaIds, Source
+from media_preview_generator.marker_types import Candidate, FileIdentity, MarkerType, MediaIds, Source
 from media_preview_generator.markers.sources import online
 from media_preview_generator.markers.sources.introdb import IntroDbClient
 from media_preview_generator.markers.sources.ratelimit import Acquire, SourceLimiter

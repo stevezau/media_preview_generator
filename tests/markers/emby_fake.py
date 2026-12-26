@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 
-from media_preview_generator.markers.models import MarkerType
+from media_preview_generator.marker_types import MarkerType
 from media_preview_generator.markers.publishers.emby import (
     EmbyMarkerPublisher,
 )
