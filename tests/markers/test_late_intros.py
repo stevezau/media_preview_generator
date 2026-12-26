@@ -391,3 +391,38 @@ class TestTheShowsNameOnScreen:
         card = Candidate(T.INTRO, start, end, S.SEASON_AUDIO, shows_name=True)
         cands = [intro(S.CHAPTERS, start, end), credits(S.CHAPTERS, end + gap_ms, DUR)]
         assert (late(cands, named=card) is not None) is decided
+
+
+class TestTheRecapBesideALateIntro:
+    """A late intro from 2000 to 2060 s; a recap may share up to 5 s with it."""
+
+    def _answer(self, mtype, start_s, end_s):
+        marker = Marker(mtype, start_s * 1000, end_s * 1000, ("chapters",))
+        return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, "given")
+
+    def _recap_after(self, recap):
+        late_answer = self._answer(T.INTRO, 2000, 2060)
+        out = with_late_intro({T.INTRO: self._answer(T.INTRO, 10, 40), T.RECAP: recap}, late_answer)
+        assert out[T.INTRO] is late_answer
+        return out[T.RECAP]
+
+    @pytest.mark.parametrize(("end", "stays"), [(2005, True), (2006, False)], ids=["5s", "over"])
+    def test_a_decided_recap_stays_up_to_5s_of_overlap(self, end, stays):
+        recap = self._answer(T.RECAP, 1960, end)
+        after = self._recap_after(recap)
+        assert (after is recap) is stays
+        assert stays or after.rule is Rule.INTRO_RECAP_OVERLAP
+
+    @pytest.mark.parametrize(("end", "back"), [(2005, True), (2006, False)], ids=["5s", "over"])
+    def test_a_recap_dropped_for_the_early_intro_comes_back_up_to_5s_of_overlap(self, end, back):
+        proposed = Marker(T.RECAP, 1_960_000, end * 1000, ("chapters",))
+        dropped = TypeDecision(
+            T.RECAP, DecisionStatus.NO_EVIDENCE, (), proposed, "given", rule=Rule.INTRO_RECAP_OVERLAP
+        )
+        after = self._recap_after(dropped)
+        assert (after.status is DecisionStatus.DECIDED) is back
+        assert not back or (after.rule, after.markers) == (Rule.RECAP_BACK, (proposed,))
+
+    def test_a_recap_undecided_for_another_reason_is_left(self):
+        undecided = TypeDecision(T.RECAP, DecisionStatus.NO_EVIDENCE, (), None, "given", rule=Rule.NO_EVIDENCE)
+        assert self._recap_after(undecided) is undecided
