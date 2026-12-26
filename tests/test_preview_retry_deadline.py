@@ -61,6 +61,7 @@ def test_real_preview_runner_waits_only_remaining_time_and_persists_deadline(
     entry = manager.create_job(
         config={
             "is_retry": True,
+            "webhook_paths": ["/m/a.mkv"],
             "retry_delay": 5,
             "scheduled_at": saved,
             "server_id": "plex-1",
@@ -115,7 +116,12 @@ def test_retry_countdown_preserves_cancel_fire_now_and_global_pause(job_runner_a
     manager = get_job_manager()
     settings = get_settings_manager()
     entry = manager.create_job(
-        config={"is_retry": True, "retry_delay": 300, "scheduled_at": (NOW + timedelta(seconds=6)).isoformat()}
+        config={
+            "is_retry": True,
+            "webhook_paths": ["/m/a.mkv"],
+            "retry_delay": 300,
+            "scheduled_at": (NOW + timedelta(seconds=6)).isoformat(),
+        }
     )
     sleeps = []
     test_thread = threading.get_ident()
@@ -170,6 +176,7 @@ def _waiting_chain(manager, scheduled_at: datetime):
     child = manager.create_job(
         config={
             "is_retry": True,
+            "webhook_paths": ["/m/a.mkv"],
             "parent_job_id": head.id,
             "retry_attempt": 1,
             "max_retries": 3,

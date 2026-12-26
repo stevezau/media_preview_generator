@@ -32,6 +32,7 @@ from ..jobs.job_messages import retry_job_label
 from ..jobs.lifecycle import (
     FILES_SEALED,
     POLL_S,
+    RETRY_WITHOUT_FILES,
     WEBHOOK_FILES,
     RetryStart,
     SlotWait,
@@ -1653,6 +1654,11 @@ def _run_job(
         live_priority: The job's current priority.
     """
     cfg = state.cfg
+    # Saved without its files it would list every library.
+    if cfg.get("is_retry") and not cfg.get("file_paths") and not cfg.get("parked_checkpoint"):
+        jm.add_log(job_id, f"ERROR - {RETRY_WITHOUT_FILES}")
+        jm.complete_job(job_id, error=RETRY_WITHOUT_FILES)
+        return
     if not _wait_for_job_slot(jm, job_id, job, cfg, state, cancel_check, live_priority):
         return
     # The job's own start line (start_line) follows once its files are listed.

@@ -27,6 +27,7 @@ from ..jobs.group_runtime import (
 )
 from ..jobs.lifecycle import (
     FILES_SEALED,
+    RETRY_WITHOUT_FILES,
     WEBHOOK_FILES,
     RetryStart,
     SlotWait,
@@ -563,6 +564,9 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
         with failure_scope(job_id):
             try:
                 cfg = load_file_input(jm.config_dir, cfg)
+                # Saved without its files it would list every library.
+                if cfg.get("is_retry") and not cfg.get("file_paths") and not cfg.get("parked_checkpoint"):
+                    raise _JobError(RETRY_WITHOUT_FILES)
                 if not wait_for_retry_time(job_id, cfg, cancel_check, mirror=write_head if chain_head else None):
                     _cancel_before_start(jm, job_id, "waiting to start")
                     return None

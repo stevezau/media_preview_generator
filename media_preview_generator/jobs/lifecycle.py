@@ -98,6 +98,10 @@ def remove_job_log(handler_id: int, on_failure: Callable[[], None]) -> None:
         on_failure()
 
 
+# What a retry fails with when nothing says which files it is for: running it would mean running every file.
+RETRY_WITHOUT_FILES = "This retry was saved without its files, so it wasn't run. Start the job again to do them."
+
+
 def start_created_job(jm: JobManager, job_id: str, start: Callable[[str], None]) -> bool:
     """Start a job just created for another job's files; one that can't be started is failed, not left pending with
     nothing to run it.
