@@ -27,6 +27,7 @@ from ...nodes.client import (
     NodeTimeoutError,
     unreachable_advice,
 )
+from ...nodes.link.hub import get_links
 from ...nodes.mappings import default_mappings_for, library_roots, run_test_access
 from ...nodes.readiness import cached_file_checks, node_readiness, to_fix
 from ...nodes.registry import (
@@ -131,9 +132,7 @@ def _last_called(record: dict) -> float | None:
     """When a node that calls the app last did; None for one reached by address."""
     if not is_linked(record):
         return None
-    from ...nodes.link import hub
-
-    return hub.get_links().last_called(record["id"])
+    return get_links().last_called(record["id"])
 
 
 def _to_fix(record: dict, details: NodeDetails | None) -> dict[str, int]:
@@ -570,10 +569,8 @@ def delete_node(node_id: str):
         forget_node_capability(node_id)
         _forget_switched_off_choice(sm, node_id)
     if is_linked(existing):
-        from ...nodes.link import hub
-
         # Its key went with the record; this ends the request it may be waiting on.
-        hub.get_links().forget(node_id)
+        get_links().forget(node_id)
     logger.info("Removed node {}", existing.get("name"))
     return jsonify({"ok": True})
 

@@ -26,36 +26,27 @@ You need:
 
 Steps:
 
-1. Start the node. Pass the GPU the way you pass it to the app.
-
-   ```bash
-   docker run -d --name media-preview-node -p 9494:9494 \
-     -e MODE=node -e NODE_NAME=gpu-box -e PUID=1000 -e PGID=1000 \
-     --device /dev/dri:/dev/dri \
-     -v /path/to/media:/media:ro -v /path/to/node/config:/config \
-     stevezzau/media_preview_generator:latest
-   ```
-
-   - Intel or AMD: `--device /dev/dri:/dev/dri`. Leave it out on a machine without one, or the container won't start
-     ("error gathering device information").
-   - NVIDIA: `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` instead.
-   - Prefer Compose? Use [`worker/docker-compose.yml`](worker/docker-compose.yml).
-2. Read the key with `docker logs media-preview-node`. It is printed once and kept in `/config/node.json`. Keep
-   `/config` mounted so the key and the node's id survive updates.
-3. In the app, open **Settings → Nodes → Add node**. Enter a name, the node's address (`http://gpu-box:9494`) and
-   the key, then click **Connect**.
-4. Click **Next: where it sees your media**. Map each library folder to the folder the node sees, click
+1. In the app, open **Settings → Nodes → Add node**. Choose what the node runs on and enter where that machine has your
+   media.
+2. Copy the command and run it on the other machine. The node connects to the app by itself. Prefer Compose? Use
+   [`worker/docker-compose.yml`](worker/docker-compose.yml).
+3. Click **Next: where it sees your media**. Map each library folder to the folder the node sees, click
    **Test access**, then **Save**. You can change the mappings later on the node's **Media** tab.
-5. In **Settings → Workers**, add the node's GPU or CPU to a worker group.
+4. In **Settings → Workers**, add the node's GPU or CPU to a worker group.
+
+If the node can't reach the app, [add it by address](https://mediapreviewgenerator.dev/remote-nodes/#add-a-node-by-address)
+instead.
 
 Settings:
 
 | Variable | What it does |
 |---|---|
 | `MODE=node` | Starts the node instead of the app. |
+| `APP_URL` | The app's address, as the node reaches it. The node calls the app there. |
+| `NODE_CODE` | The one-time code from **Add node**. Needed the first time. |
 | `NODE_NAME` | The name the app shows. Default: the hostname. |
-| `NODE_PORT` | The port it listens on inside the container (default `9494`). Change the published port (`-p`) to match. |
-| `NODE_KEY` | Your own key instead of a generated one: 16 to 200 printable characters, no spaces. Make one with `openssl rand -hex 24`. |
+| `NODE_PORT` | For a node added by address: the port it listens on inside the container (default `9494`). Change the published port (`-p`) to match. |
+| `NODE_KEY` | For a node added by address: your own key instead of a generated one: 16 to 200 printable characters, no spaces. Make one with `openssl rand -hex 24`. |
 | `FILE__NODE_KEY` | The path of a file holding the key, such as a Docker secret. Any node setting works this way except `MODE`, `PUID`, `PGID` and `TZ`. |
 
 All node settings are in the [reference](https://mediapreviewgenerator.dev/reference/#nodes).
@@ -85,5 +76,5 @@ Run it beside Plex, with Plex's config folder mounted.
 
 Its version doesn't have to match the app's. The app says when it needs an update.
 
-Then add it in the app: **Settings → Nodes → Add node**, with its address and key. After that, choose it for your
+Then add it in the app: **Settings → Nodes → Add node → Connect by address instead**, with its address and key. After that, choose it for your
 Plex server under **Servers → your Plex → Edit → Connection → Plex database**.

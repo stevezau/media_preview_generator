@@ -9,6 +9,7 @@ import pytest
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.link import hub, wire
 from media_preview_generator.nodes.settings import default_record, linked_record
+from media_preview_generator.web.routes import api_nodes
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.nodes.link_hub_fakes import APP_URL, Background, Waits, fake_links
 
@@ -125,7 +126,12 @@ class TestKey:
 
         assert [a.status_code for a in answers] == [401] * 10 + [429]
         assert _error(answers[-1]) == (429, wire.KIND_RATE_LIMITED)
-        assert client.post(NEXT, headers=_headers(), json=_next_body()).status_code == 429
+
+    def test_a_strangers_wrong_keys_never_shut_out_the_node(self, client):
+        for _ in range(12):
+            client.post(NEXT, headers=_headers(key="wrong"), json=_next_body())
+
+        assert client.post(NEXT, headers=_headers(), json=_next_body()).status_code == 200
 
     def test_a_linked_nodes_key_opens_nothing_else(self, client):
         assert client.get("/api/nodes", headers=_headers()).status_code == 401
@@ -199,7 +205,10 @@ class TestNodesPageRoutes:
         assert response.status_code == 502
         assert "gaming-pc isn't calling this app" in response.get_json()["error"]
 
-    def test_its_access_test(self, client, auth_headers):
+    def test_its_access_test(self, client, auth_headers, monkeypatch):
+        monkeypatch.setattr(api_nodes, "run_test_access", lambda node, *_args, **_kwargs: node.info())
+
         response = client.post(f"/api/nodes/{NODE}/test-access", headers=auth_headers, json={})
 
-        assert "has no address" not in str(response.get_json())
+        assert response.status_code == 502
+        assert "gaming-pc isn't calling this app" in response.get_json()["error"]

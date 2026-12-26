@@ -8,6 +8,7 @@ import pytest
 
 from media_preview_generator.nodes.link import hub, wire
 from media_preview_generator.nodes.link.hub import Dropped, LinkRefused, NoAnswer, NodeLinks, NotCalling
+from tests.helpers.waiting import wait_for
 from tests.nodes.link_hub_fakes import APP_URL, NODE, PROCESS, Background, Waits, ask, fake_links, reply
 
 
@@ -53,6 +54,21 @@ class TestHandingOut:
         reply(links, message["id"])
         assert calling.result().status == 200
 
+    def test_one_handed_into_a_dead_connection_outlasts_its_read_timeout(self):
+        links, clock = fake_links()
+        clock.real = waits = Waits()
+        asking = Background(lambda: ask(links))
+        waits.of(asking)
+        calling = Background(lambda: _send(links, read=10.0))
+        [message] = asking.result()
+
+        # The node notices after its own read timeout and tries again a moment later.
+        clock.now += wire.NEXT_READ_TIMEOUT_S + wire.RETRY_DELAYS_S[0]
+
+        assert ask(links) == [message]
+        reply(links, message["id"])
+        assert calling.result().status == 200
+
     def test_messages_the_node_did_not_confirm_go_out_again_first_and_in_order(self):
         links, waits, asking = _asking()
         first = Background(lambda: _send(links, "/v1/first"))
@@ -78,10 +94,16 @@ class TestHandingOut:
 
         assert ask(links) == []
 
-    def test_one_handed_out_and_never_answered_may_have_run_and_is_forgotten(self):
-        links, _waits, asking = _asking()
+    @pytest.mark.parametrize("confirmed", [True, False])
+    def test_one_handed_out_and_never_answered_may_have_run_and_is_forgotten(self, monkeypatch, confirmed):
+        monkeypatch.setattr(wire, "HOLD_S", 0.0)
+        monkeypatch.setattr(wire, "GONE_S", 1.0)
+        links = NodeLinks()
+        ask(links)
         calling = Background(lambda: _send(links, read=0.05))
-        [message] = asking.result()
+        message = wait_for(lambda: ask(links))[0]
+        if confirmed:
+            ask(links, [message["id"]])
 
         with pytest.raises(NoAnswer):
             calling.result()

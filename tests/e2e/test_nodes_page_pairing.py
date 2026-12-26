@@ -372,7 +372,7 @@ class TestWaiting:
     def test_a_refusal_shows_the_apps_words_and_keeps_waiting(self, authed_page: Page, app_url: str) -> None:
         api = _open_dialog(authed_page, app_url)
         state = _panel(authed_page).get_by_role("status")
-        message = "This node is 5.6.1 and the app is 5.7.0. Use the command as it is shown."
+        message = "This node is 5.6.1 and the app is 5.7.0. Run 5.7.0 on the node."
         api.pair_state = _pair_state("refused", kind="version", message=message)
 
         expect(state).to_contain_text(message, timeout=6000)

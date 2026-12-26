@@ -245,7 +245,8 @@ class NodeLinks:
             body: The parsed JSON body, or None.
             protocol: The node protocol the call speaks.
             connect_timeout: How long the node has to take the message.
-            read_timeout: How long it then has to begin its answer.
+            read_timeout: How long it has to begin its answer, once it has said it got the message. One handed out
+                into a dead connection goes out again when the node next asks, for up to ``wire.GONE_S``.
 
         Returns:
             The answer; close it once read.
@@ -269,6 +270,9 @@ class NodeLinks:
                 )
                 if message.handed_to is None:
                     raise NotCalling
+                self._wait_until(message.changed, lambda: message.confirmed or message.gone, wire.GONE_S)
+                if not message.confirmed:
+                    raise Dropped if message.gone else NoAnswer
                 self._wait_until(message.changed, lambda: message.status is not None or message.gone, read_timeout)
                 if message.status is None:
                     raise Dropped if message.gone else NoAnswer
@@ -358,6 +362,7 @@ class NodeLinks:
         message.confirmed = True
         if message in node.queue:
             node.queue.remove(message)
+        message.changed.notify_all()
 
     def _settle(self, node: _Node, got: set[str]) -> None:
         """Confirm what the node says it got; what it was handed and doesn't name goes back to the front."""

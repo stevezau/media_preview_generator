@@ -43,7 +43,7 @@ No, when Plex's config folder is on a network share. The node refuses it.
 
 ## Add it in the app
 
-1. Open **Settings → Nodes → Add node**.
+1. Open **Settings → Nodes → Add node** and click **Connect by address instead**.
 2. Enter the address and the key the installer printed. The address is `http://<this Mac>:9494`. For the app in Docker
    Desktop on the same Mac, use `http://host.docker.internal:9494`.
 3. Open **Servers**, choose your Plex, then **Edit → Connection → Plex database** and select the node.

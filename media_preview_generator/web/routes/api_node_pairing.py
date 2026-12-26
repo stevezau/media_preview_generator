@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import os
-from typing import Any
 
 from flask import jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge, TooManyRequests
@@ -19,13 +18,14 @@ from ..settings_manager import get_settings_manager
 from ..sign_in_limits import check_credentials
 from . import api
 from ._helpers import read_json_object
+from .api_node_link import refused
 
 # Its own count, so a node retrying an old code doesn't use up what scripts with a wrong token have.
 WRONG_CODES = "failed-node-codes"
 # Far more than a node says about itself; a caller that isn't signed in gets no more read.
 PAIR_BODY_MAX = 16 * 1024
 # The longest each of a node's own words may be.
-TEXT_MAX = {"node_uid": 100, "process": 100, "name": 500, "version": 64, "build": 100}
+TEXT_MAX = {"node_uid": 100, "process": wire.PROCESS_MAX_LEN, "name": 500, "version": 64, "build": 100}
 ROLES_MAX = 8
 ROLE_MAX = 40
 
@@ -70,10 +70,6 @@ def pairing_state(pairing_id: str):
     state["name"] = str(record.get("name") or "") if record else ""
     state["gpu"] = next((str(g.get("name") or "") for g in gpus if g.get("status") == "ok"), "")
     return jsonify(state)
-
-
-def _refusal(kind: str, message: str) -> tuple[Any, int]:
-    return jsonify(wire.error_body(kind, message)), wire.KIND_STATUS[kind]
 
 
 def _text(body: dict, field: str, *, may_be_empty: bool = False) -> str:
@@ -128,19 +124,19 @@ def pair_node():
     try:
         hello = _read_hello()
     except ValueError as exc:
-        return _refusal(wire.KIND_REQUEST, f"The request's {exc} is missing or not valid")
+        return refused(wire.KIND_REQUEST, f"The request's {exc} is missing or not valid")
     pairings = pairing.get_pairings()
     try:
         # A wrong code is counted and answered before anything about this app is told.
         if not check_credentials(lambda: pairings.knows(hello.code, hello.node_uid), scope=WRONG_CODES):
-            return _refusal(wire.KIND_CODE, pairing.CODE_GONE)
+            return refused(wire.KIND_CODE, wire.CODE_GONE)
     except TooManyRequests:
-        return _refusal(wire.KIND_RATE_LIMITED, "Too many wrong codes. Try again in a minute.")
+        return refused(wire.KIND_RATE_LIMITED, "Too many wrong codes. Try again in a minute.")
     try:
         joined = pairings.join(hello)
     except pairing.Refused as exc:
-        return _refusal(exc.kind, exc.message)
-    return jsonify({"node_id": joined.node_id, "key": joined.key, "name": joined.name})
+        return refused(exc.kind, exc.message)
+    return jsonify({"node_id": joined.node_id, "key": joined.key})
 
 
 # The CSRF guard leaves this route alone: a node has no session, and its code isn't a wrong access token.

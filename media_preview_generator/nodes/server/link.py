@@ -30,8 +30,8 @@ MESSAGE_THREADS = 32
 SEEN_MESSAGES = 1000
 
 # What the app may say about a code. A node that already has a link then goes on using that.
-_CODE_REFUSALS = (wire.KIND_CODE, wire.KIND_VERSION, wire.KIND_BUILD, wire.KIND_ROLE, wire.KIND_OTHER_NODE)
-_CODE_DEAD = "This code no longer works. Open Add node in the app and copy a new command."
+_OTHER_VERSION = (wire.KIND_LINK_VERSION, wire.KIND_VERSION, wire.KIND_BUILD)
+_CODE_REFUSALS = (*_OTHER_VERSION, wire.KIND_CODE, wire.KIND_ROLE, wire.KIND_OTHER_NODE)
 _REMOVED = (
     "This node was removed from the app, or set up again on another machine. Open Add node in the app and copy a new "
     "command."
@@ -50,9 +50,6 @@ class SeenMessages:
         self._order: deque[str] = deque()
         self._ids: set[str] = set()
         self._size = size
-
-    def __len__(self) -> int:
-        return len(self._ids)
 
     def first_time(self, message_id: str) -> bool:
         """Whether this id is new; it is remembered from now on."""
@@ -123,13 +120,6 @@ class LinkRunner:
         state, problem = self._status
         return {"url": self._app.url, "state": state, "problem": problem}
 
-    @property
-    def asking(self) -> bool:
-        return self._asker.is_alive()
-
-    def join_asking(self, wait_s: float) -> None:
-        self._asker.join(wait_s)
-
     def stop(self, wait_s: float) -> None:
         """Stop asking, give the answers being sent ``wait_s``, then tell the app this process is leaving.
 
@@ -199,7 +189,7 @@ class LinkRunner:
             try:
                 return self._paired(self._app.post(wire.ROUTE_PAIR, body=body))
             except AppProblem as problem:
-                message = _CODE_DEAD if problem.kind == wire.KIND_CODE else str(problem)
+                message = str(problem)
                 if isinstance(problem, AppUnreachable):
                     message += " Check the address in the command."
                 if old is not None and problem.kind in _CODE_REFUSALS:
@@ -211,7 +201,7 @@ class LinkRunner:
                 self._say(message, "ERROR" if problem.kind else "WARNING")
                 if problem.kind == wire.KIND_CODE:
                     return None
-                if problem.kind in (wire.KIND_VERSION, wire.KIND_BUILD):
+                if problem.kind in _OTHER_VERSION:
                     wait_s = self._timing.refused_retry_s
             except OSError as exc:
                 message = f"Couldn't save the connection in node.json: {exc.strerror or type(exc).__name__}"

@@ -39,7 +39,7 @@ FAST = Timing(
 )
 OLD_KEY = "an-older-link-key-0123456789"
 REMOVED = "This node was removed from the app, or set up again on another machine."
-CODE_DEAD = "This code no longer works. Open Add node in the app and copy a new command."
+CODE_DEAD = "This code no longer works."
 SIGN_IN = "A sign-in page answered instead of the app. Use the app's direct address, not the one behind your login."
 OTHER_MACHINE = "Another machine is already connected as gaming-pc. Give this one its own config folder."
 MIB = 1024 * 1024
@@ -229,7 +229,7 @@ class TestPairing:
 
     @pytest.mark.parametrize(
         ("kind", "text"),
-        [("code", CODE_DEAD), ("version", "Use the command as shown."), ("other_node", "This code is for gaming-pc.")],
+        [("code", CODE_DEAD), ("version", "Run 5.7.0 on the node."), ("other_node", "This code is for gaming-pc.")],
     )
     def test_a_refused_new_code_leaves_the_link_in_use(self, fake, start, config_dir, me, lines, kind, text):
         paired_link(config_dir, CODE)
@@ -252,18 +252,18 @@ class TestPairing:
         assert identity.load_link(config_dir).key == LINK_KEY
 
     def test_a_refused_code_stops_pairing_for_good(self, fake, start, config_dir, me, lines):
-        fake.pair_always = refusal("code")
+        fake.pair_always = refusal("code", CODE_DEAD)
 
         runner = start(fake.url)
-        runner.join_asking(5)
+        runner._asker.join(5)
 
-        assert not runner.asking and len(fake.pairs) == 1 and fake.nexts == []
+        assert not runner._asker.is_alive() and len(fake.pairs) == 1 and fake.nexts == []
         assert lines.count(CODE_DEAD) == 1
         assert identity.load_link(config_dir) is None
 
     @pytest.mark.parametrize("kind", ["version", "build", "role", "other_node", "rate_limited"])
     def test_any_other_refusal_is_tried_again_and_said_once(self, fake, start, config_dir, me, lines, kind):
-        text = "This node is 5.6.1 and the app is 5.7.0. Use the command as it is shown."
+        text = "This node is 5.6.1 and the app is 5.7.0. Run 5.7.0 on the node."
         fake.pair_script.extend([refusal(kind, text)] * 3)
 
         start(fake.url)
@@ -280,7 +280,7 @@ class TestPairing:
         runner._stopping.wait = lambda seconds: asked.append(seconds) or True  # type: ignore[method-assign]
 
         runner.start()
-        runner.join_asking(5)
+        runner._asker.join(5)
         runner.stop(1.0)
 
         assert asked == [waits]
@@ -471,7 +471,6 @@ class TestMessages:
         seen = link.SeenMessages(3)
 
         assert [seen.first_time(i) for i in ("a", "b", "a", "c", "d", "a")] == [True, True, False, True, True, True]
-        assert len(seen) == 3
 
     def test_a_large_answer_is_passed_on_in_pieces_as_it_is_read(self, fake, start, local):
         start(fake.url)
@@ -569,24 +568,24 @@ class TestStatus:
         assert status["state"] == "connecting" and status["problem"].startswith(REMOVED)
 
     def test_a_failed_try_to_pair_is_the_problem(self, fake, start, lines):
-        fake.pair_always = refusal("version", "Use the command as shown.")
+        fake.pair_always = refusal("version", "Run 5.7.0 on the node.")
 
         runner = start(fake.url)
-        lines.wait("Use the command as shown.")
+        lines.wait("Run 5.7.0 on the node.")
 
-        assert runner.status() == {"url": fake.url, "state": "connecting", "problem": "Use the command as shown."}
+        assert runner.status() == {"url": fake.url, "state": "connecting", "problem": "Run 5.7.0 on the node."}
 
     def test_refused_when_the_code_is_dead_and_there_is_no_link(self, fake, start):
-        fake.pair_always = refusal("code")
+        fake.pair_always = refusal("code", CODE_DEAD)
 
         runner = start(fake.url)
-        runner.join_asking(5)
+        runner._asker.join(5)
 
         assert runner.status() == {"url": fake.url, "state": "refused", "problem": CODE_DEAD}
 
     def test_connected_over_the_old_link_keeps_the_refusal_as_the_problem(self, fake, start, config_dir, me, lines):
         paired_link(config_dir)
-        fake.pair_always = refusal("code")
+        fake.pair_always = refusal("code", CODE_DEAD)
 
         runner = start(fake.url, NEW_CODE)
         lines.wait("Connected to the app")

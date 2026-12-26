@@ -116,7 +116,6 @@ class LinkedNode:
         self.messages: list[dict] = []
         # What the app refused one of its pieces with.
         self.refused: list[str] = []
-        self.most_held = 0
         self.done = threading.Event()
         self._stop = False
         connected = threading.Event()
@@ -142,9 +141,6 @@ class LinkedNode:
                 last = number == len(pieces) - 1
                 first = status if number == 0 else None
                 self.links.answer(NODE, self.process, message["id"], number, last, first, content_type, data)
-                node = self.links._nodes.get(NODE)
-                if held := node and node.messages.get(message["id"]):
-                    self.most_held = max(self.most_held, len(held.pieces))
         except LinkRefused as exc:
             self.refused.append(exc.kind)
         finally:

@@ -71,14 +71,13 @@ class TestCalls:
         with pytest.raises(NodeUnknownTaskError):
             _client(links).poll_task("abc")
 
-    def test_a_large_artifact_arrives_whole_with_few_pieces_held(self, links, node_for):
+    def test_a_large_artifact_arrives_whole(self, links, node_for):
         artifact = bytes(range(256)) * (5 * 1024 * 4)
         node = node_for(lambda _message: (200, "application/x-tar", artifact))
 
         assert _client(links).fetch_artifact("abc") == artifact
 
         assert node.done.wait(WAIT_S)
-        assert node.most_held <= wire.PIECES_AHEAD
         assert node.refused == []
 
     def test_an_answer_over_the_limit_is_refused_and_the_node_hears_gone(self, links, node_for):

@@ -63,8 +63,9 @@ KIND_STATUS = {
 # (a laptop on another network) is replaced soon.
 HOLD_S = 10.0
 NEXT_READ_TIMEOUT_S = HOLD_S + 5.0
-# No request from the node for this long: it isn't connected.
-GONE_S = 15.0
+# No request from the node for this long: it isn't connected. Longer than a node takes to notice a dead connection and
+# ask again (:data:`NEXT_READ_TIMEOUT_S`, then the first of :data:`RETRY_DELAYS_S`).
+GONE_S = 20.0
 # Below the app's own limit for a request, and nginx's default one, of 1 MiB each.
 PIECE_BYTES = 900 * 1024
 # How many pieces of one answer the app keeps for its reader before the node has to wait.
@@ -78,6 +79,17 @@ CODE_LENGTH = 8
 CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 APP_URL_MAX_LEN = 500
+# The longest id a node process may give itself.
+PROCESS_MAX_LEN = 64
+
+# Said by the app to a node that pairs, and by the node itself.
+CODE_GONE = "This code no longer works. Open Add node in the app and copy a new command."
+PLEX_DB_NODE = "This node also opens Plex's database, so add it by its address."
+
+
+def other_machine(name: str) -> str:
+    """Why a machine is refused while another one is connected with the same config folder."""
+    return f"Another machine is already connected as {name}. Give this one its own config folder and a new command."
 
 
 def new_code() -> str:

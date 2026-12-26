@@ -145,7 +145,7 @@ print_connection "{what}" 9494 secret-key
     assert lines[2:] == [
         "  Address: http://192.0.2.10:9494",
         "  Key:     secret-key",
-        "Paste both into the app: Settings \u2192 Nodes \u2192 Add node.",
+        "Paste both into the app: Settings \u2192 Nodes \u2192 Add node \u2192 Connect by address instead.",
     ]
 
 

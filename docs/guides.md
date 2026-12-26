@@ -426,11 +426,13 @@ quick setup.
 
 [Set up a worker node](remote-nodes.md#set-up-a-worker-node) has the steps. About the command **Add node** gives you:
 
-- Mount your media read-only. If the node sees it at the same path as the app's container does, the mappings **Add node**
-  fills in work unchanged.
+- It mounts your **Media folder** at `/media`, read-only. If the app's container has your media at `/media` too, the
+  mappings **Add node** fills in work unchanged.
 - **Docker, NVIDIA** passes the GPU with `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` (Dolby Vision tone mapping needs
   the second). **Docker, Intel or AMD** passes `--device /dev/dri:/dev/dri`. Without `/dev/dri` on the machine the
   container doesn't start ("error gathering device information").
+- Over plain `http`, a machine that takes over the app's address could give the node work. Give the app a fixed address,
+  or use `https`.
 - For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml)
   and set `APP_URL` and `NODE_CODE` to the values in the command.
 
@@ -461,8 +463,9 @@ or after the node lost its `/config`.
 
 ### When the app's address changes
 
-Set `APP_URL` to the new address on each node and recreate its container. On a Mac, run the installer again with the new
-`--app`. No new code is needed. A node added by address needs nothing.
+Set `APP_URL` to the new address on each node and recreate its container. On a Mac, run
+`./install-worker.sh --version X.Y.Z --app http://NEW_ADDRESS:8080` in the installer's folder, with the app's version.
+No new code is needed. A node added by address needs nothing.
 
 ### Updating a node
 

@@ -53,7 +53,7 @@ def _refuse_if_used_up(scope: str, per_client: str) -> None:
     for limit, *key in _allowances(scope, per_client):
         if not limiter.limiter.test(limit, *key):
             logger.warning(
-                "Refused {} from {}: too many wrong access tokens or webhook secrets ({}). Try again in a minute.",
+                "Refused {} from {}: too many wrong keys, tokens or codes ({}). Try again in a minute.",
                 request.path,
                 key[-1],
                 limit,
@@ -71,7 +71,7 @@ def check_credentials(matches: Callable[[], bool], *, scope: str = API_TOKENS) -
 
     Args:
         matches: Whether what was sent is right. Not called once the address is over its limit.
-        scope: The count a wrong one goes into, ``API_TOKENS`` or ``WEBHOOKS``.
+        scope: The count a wrong one goes into.
 
     Returns:
         What ``matches`` answered.

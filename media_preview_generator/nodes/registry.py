@@ -1332,11 +1332,12 @@ class NodeRegistry:
                     # Still a finished check: one that ended here would leave the node as it was (a ready node
                     # keeps getting work) whatever it answers now.
                     name = record.get("name") or "The node"
+                    address = "" if is_linked(record) else "the address is the node's and that "
                     logger.opt(exception=True).warning("Health check of node {} couldn't read its answer", name)
                     outcome = _Outcome(
                         STATE_OFFLINE,
-                        f"{name} answered in a way this app couldn't read. Check that the address is the node's and "
-                        "that the node runs this app's version.",
+                        f"{name} answered in a way this app couldn't read. Check that {address}the node runs this "
+                        "app's version.",
                         cause=OFFLINE_UNREADABLE,
                     )
                 with self._lock:
@@ -1644,7 +1645,7 @@ class NodeRegistry:
         """A linked node that isn't asking for messages: nothing to try again, its next request brings a check."""
         links, node_id = get_links(), str(record.get("id") or "")
         called = links.last_called(node_id)
-        since = "it started" if called is None else _clock_time(called)
+        since = "this app started" if called is None else _clock_time(called)
         return _Outcome(
             STATE_OFFLINE,
             f"Hasn't called this app since {since}. Check that it's on and can reach "

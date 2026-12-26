@@ -11,13 +11,15 @@ import pytest
 
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.link import pairing, wire
+from media_preview_generator.nodes.link.hub import set_links
 from media_preview_generator.nodes.settings import default_record
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.nodes.link_fakes import fake_hub
+from tests.nodes.link_hub_fakes import PROCESS, ask, fake_links
 
 SHARED_FLASK_APP = True
 APP_VERSION = "5.7.0"
 BUILD = "a" * 40
+CALLED_AT = 5000.0
 
 
 class FakeRegistry:
@@ -36,8 +38,11 @@ class Clock:
 
 
 @pytest.fixture
-def links(monkeypatch):
-    return fake_hub(monkeypatch)
+def links():
+    made, _clock = fake_links(wall_clock=lambda: CALLED_AT)
+    set_links(made)
+    yield made
+    set_links(None)
 
 
 @pytest.fixture
@@ -112,7 +117,7 @@ def _refusal(codes, hello):
 
 
 class TestANewNode:
-    def test_is_saved_with_a_key_of_its_own(self, codes, registry, forgotten_capability, links):
+    def test_is_saved_with_a_key_of_its_own(self, codes, registry, forgotten_capability):
         offer = codes.offer(None)
 
         joined = codes.join(_hello(offer.code))
@@ -129,11 +134,9 @@ class TestANewNode:
             "added_at": record["added_at"],
             "connects": "node",
         }
-        assert joined.name == "gaming-pc"
         assert len(joined.key) >= 40
         assert registry.reported == [joined.node_id]
         assert forgotten_capability == [joined.node_id]
-        assert links.forgotten == [joined.node_id]
         assert codes.state(offer.id) == {
             "state": "connected",
             "kind": "",
@@ -181,7 +184,7 @@ class TestTheCode:
         clock.now += wire.CODE_TTL_S
 
         assert codes.knows(wire.clean_code(offer.code), "uid-1") is False
-        assert _refusal(codes, _hello(offer.code)).message == pairing.CODE_GONE
+        assert _refusal(codes, _hello(offer.code)).message == wire.CODE_GONE
         assert codes.state(offer.id)["state"] == "expired"
 
     def test_an_unknown_id_has_expired(self, codes):
@@ -201,7 +204,7 @@ class TestTheCode:
         assert codes.join(_hello(offer.code)) == first
         assert len(_sm().nodes) == 1
 
-        links.called[first.node_id] = 5.0
+        ask(links, node=first.node_id)
         assert codes.knows(wire.clean_code(offer.code), "uid-1") is False
         assert _refusal(codes, _hello(offer.code)).kind == wire.KIND_CODE
 
@@ -273,16 +276,16 @@ class TestRefusalsAfterARightCode:
             (
                 {"version": "5.6.1"},
                 wire.KIND_VERSION,
-                "This node is 5.6.1 and the app is 5.7.0. Use the command as it is shown.",
+                "This node is 5.6.1 and the app is 5.7.0. Run 5.7.0 on the node.",
             ),
             ({"build": "b" * 40}, wire.KIND_BUILD, pairing.OTHER_BUILD),
             (
                 {"link": 2, "version": "5.8.0"},
                 wire.KIND_LINK_VERSION,
-                "This node is 5.8.0 and the app is 5.7.0. Use the command as it is shown.",
+                "This node is 5.8.0 and the app is 5.7.0. Run 5.7.0 on the node.",
             ),
-            ({"roles": ("worker", "plex_db")}, wire.KIND_ROLE, pairing.PLEX_DB_NODE),
-            ({"roles": ("plex_db",)}, wire.KIND_ROLE, pairing.PLEX_DB_NODE),
+            ({"roles": ("worker", "plex_db")}, wire.KIND_ROLE, wire.PLEX_DB_NODE),
+            ({"roles": ("plex_db",)}, wire.KIND_ROLE, wire.PLEX_DB_NODE),
         ],
     )
     def test_is_told_to_the_node_and_the_dialog(self, codes, fields, kind, message):
@@ -299,7 +302,7 @@ class TestRefusalsAfterARightCode:
             "was_here": False,
         }
         assert _sm().nodes == []
-        assert codes.join(_hello(offer.code)).name == "gaming-pc"
+        assert codes.join(_hello(offer.code)).node_id == _sm().nodes[0]["id"]
         assert codes.state(offer.id)["state"] == "connected"
 
     def test_two_dev_builds_are_told_apart_by_their_builds(self, codes, monkeypatch):
@@ -311,7 +314,7 @@ class TestRefusalsAfterARightCode:
 
 
 class TestAMachineTheAppAlreadyHas:
-    def test_is_moved_and_keeps_everything_else(self, codes, registry, forgotten_capability, links):
+    def test_is_moved_and_keeps_everything_else(self, codes, registry, forgotten_capability):
         before = _by_address()
         path = Path(_sm().config_dir) / "settings.json"
         file_before = json.loads(path.read_text())
@@ -324,22 +327,34 @@ class TestAMachineTheAppAlreadyHas:
         expected["nodes"][0].update(connects="node", url="", key=joined.key)
         expected["nodes_revision"] = file_after["nodes_revision"]
         assert file_after == expected
-        assert (joined.node_id, joined.name) == (before["id"], "nuc")
+        assert joined.node_id == before["id"]
         assert codes.state(offer.id)["was_here"] is True
         assert registry.reported == [before["id"]]
         assert forgotten_capability == [before["id"]]
-        assert links.forgotten == [before["id"]]
 
+    def test_a_copy_of_one_that_is_connected_is_refused(self, codes, links):
+        before = _linked()
+        ask(links, node=before["id"])
+        offer = codes.offer(None)
+
+        refused = _refusal(codes, _hello(offer.code))
+
+        assert (refused.kind, refused.message) == (wire.KIND_OTHER_MACHINE, wire.other_machine(before["name"]))
+        assert _sm().nodes == [before]
+        links.bye(before["id"], PROCESS)
+        assert codes.join(_hello(offer.code)).node_id == before["id"]
+
+    @pytest.mark.parametrize("enabled", [True, False])
     @pytest.mark.parametrize("for_node", [False, True], ids=["add-node", "this-node"])
-    def test_is_not_switched_while_a_plex_server_opens_its_database_there(self, codes, for_node):
+    def test_is_not_switched_while_a_plex_server_names_it_for_its_database(self, codes, for_node, enabled):
         before = _by_address()
-        agent = {"enabled": True, "node_id": before["id"]}
+        agent = {"enabled": enabled, "node_id": before["id"]}
         _sm().set("media_servers", [{"id": "p", "type": "plex", "name": "Home", "markers": {"plex": {"agent": agent}}}])
         offer = codes.offer(before["id"] if for_node else None)
 
         refused = _refusal(codes, _hello(offer.code))
 
-        assert (refused.kind, refused.message) == (wire.KIND_ROLE, pairing.PLEX_DB_NODE)
+        assert (refused.kind, refused.message) == (wire.KIND_ROLE, wire.PLEX_DB_NODE)
         assert _sm().nodes == [before]
 
 
@@ -373,7 +388,7 @@ class TestACodeForOneNode:
 
     def test_new_command_replaces_the_machine(self, codes, links):
         before = _linked()
-        links.called[before["id"]] = 5.0
+        ask(links, node=before["id"])
         offer = codes.offer(before["id"])
 
         joined = codes.join(_hello(offer.code, node_uid="uid-2"))
@@ -381,6 +396,7 @@ class TestACodeForOneNode:
         [record] = _sm().nodes
         assert (record["id"], record["node_uid"], record["name"]) == (before["id"], "uid-2", "gaming-pc")
         assert joined.key != "old-key"
+        assert not links.connected(before["id"])
         assert codes.join(_hello(offer.code, node_uid="uid-2")) == joined
         assert codes.state(offer.id)["was_here"] is True
 

@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-# Install a worker node for this macOS user and start it now and at every login. With --app the node calls the app;
-# without it, this prints the address and key to paste into the app. usage() is the --help text. It sources _common.sh
+# Install a worker node for this macOS user and start it now and at every login. With --app the node calls the app, and
+# goes on doing so after an update without it; else this prints the address and key to paste into the app. usage() is the --help text. It sources _common.sh
 # and micromamba.pins and reads worker-env.lock, which must sit next to it.
 #
 # Docker on a Mac can't reach the GPU, so the node runs natively and FFmpeg decodes with VideoToolbox. A pinned
@@ -38,8 +38,8 @@ Install a worker node for this macOS user into ~/Library/Application Support/Med
 start it now and at every login of this user. Settings → Nodes → Add node in the app writes the command for you.
 Run it again with another --version to update the node: its connection and key stay.
 
---app and --code make the node connect to the app. Without them this prints the node's address and key to type into
-the app. --name is the name the app shows. --allow-firewall lets other machines reach the node when the macOS firewall
+--app and --code make the node connect to the app. A first install without them prints the node's address and key to
+type into the app. --name is the name the app shows. --allow-firewall lets other machines reach the node when the macOS firewall
 is on (asks for your password once).
 
 Usage: ./install-worker.sh --version X.Y.Z [--app URL --code CODE] [--name NAME] [--port 9494] [--allow-firewall]

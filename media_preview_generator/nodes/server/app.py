@@ -20,7 +20,7 @@ from werkzeug.exceptions import HTTPException
 from ... import __version__
 from ...utils import get_config_dir, node_temp_root
 from .. import protocol
-from ..link.wire import clean_app_url
+from ..link.wire import PLEX_DB_NODE, clean_app_url
 from ..protocol import OpFn
 from . import access, identity, nodelog, tasks
 
@@ -238,7 +238,7 @@ def create_node_app(
 
     log_buffer = nodelog.install()
     if not linked and os.environ.get("APP_URL", "").strip():
-        logger.error("This node also opens Plex's database, so add it by its address.")
+        logger.error(PLEX_DB_NODE)
     if worker and ops is None:
         from .ops import OPS, load_op_code
 

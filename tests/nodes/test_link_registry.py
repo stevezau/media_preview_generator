@@ -12,6 +12,7 @@ from media_preview_generator.nodes.client import UNREACHABLE_NOT_CALLING, NodeAd
 from media_preview_generator.nodes.executor import NodeUnavailableError
 from media_preview_generator.nodes.link import hub
 from media_preview_generator.nodes.settings import linked_record
+from tests.helpers.waiting import wait_for
 from tests.nodes.executor_fakes import NODE_ID, NODE_NAME, FakeRegistry, ScriptedClient, finished, running, unreachable
 from tests.nodes.link_hub_fakes import APP_URL, fake_links
 from tests.nodes.registry_fakes import FakeNode, node_info, record
@@ -83,7 +84,9 @@ class TestLinkedNode:
         view = check_now(registry, "n1")
 
         assert view.state == reg.STATE_OFFLINE
-        assert view.reason == "Hasn't called this app since it started. Check that it's on and can reach this app."
+        assert (
+            view.reason == "Hasn't called this app since this app started. Check that it's on and can reach this app."
+        )
         assert pings == []
 
     @pytest.mark.parametrize(("today", "shown"), [(True, "%H:%M"), (False, "%Y-%m-%d %H:%M")])
@@ -111,12 +114,14 @@ class TestLinkedNode:
         node.answer = _not_calling()
         registry, _ = _registry([_linked()], node)
         assert check_now(registry, "n1").state == reg.STATE_OFFLINE
-        links.on_connected(registry.node_connected)
         node.answer = node_info()
+        registry.start()
+        try:
+            links.next("n1", "p", [], APP_URL)
 
-        links.next("n1", "p", [], APP_URL)
-
-        assert registry.view("n1").state == reg.STATE_READY
+            assert wait_for(lambda: registry.view("n1").state == reg.STATE_READY)
+        finally:
+            registry.stop()
 
     def test_a_check_begun_before_it_connected_is_followed_by_another(self, links):
         class ConnectsMidCheck(FakeNode):

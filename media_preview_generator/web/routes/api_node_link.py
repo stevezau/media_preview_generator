@@ -25,13 +25,13 @@ from . import api
 # Where wrong node keys are counted, apart from wrong access tokens and webhook secrets.
 _WRONG_KEYS = "failed-node-keys"
 _JSON_MAX_BYTES = 64 * 1024
-_ID_MAX = 64
+_MESSAGE_ID_MAX = 64
 _GOT_MAX = 1000
 _CONTENT_TYPE_MAX = 200
 _NUMBER = re.compile(r"[0-9]{1,9}")
 
 
-def _refused(kind: str, message: str) -> tuple[Any, int]:
+def refused(kind: str, message: str) -> tuple[Any, int]:
     return jsonify(wire.error_body(kind, message)), wire.KIND_STATUS[kind]
 
 
@@ -57,20 +57,17 @@ def _node_key_required(view: Callable) -> Callable:
             return record is not None and is_linked(record) and bool(key) and tokens_match(key, record.get("key"))
 
         try:
-            if not check_credentials(matches, scope=_WRONG_KEYS):
-                return _refused(wire.KIND_AUTH, "This app doesn't know this node's key")
+            # The right key first: a stranger may use up the limit, or send the node's address as their own.
+            if not matches() and not check_credentials(matches, scope=_WRONG_KEYS):
+                return refused(wire.KIND_AUTH, "This app doesn't know this node's key")
         except TooManyRequests:
-            return _refused(wire.KIND_RATE_LIMITED, "Too many wrong keys from this address. Wait a minute")
+            return refused(wire.KIND_RATE_LIMITED, "Too many wrong keys from this address. Wait a minute")
         try:
             return view(record, *args, **kwargs)
         except LinkRefused as exc:
             if exc.kind == wire.KIND_OTHER_MACHINE:
-                return _refused(
-                    exc.kind,
-                    f"Another machine is already connected as {(record or {}).get('name')}. Give this one its own config "
-                    "folder and a new command.",
-                )
-            return _refused(exc.kind, str(exc))
+                return refused(exc.kind, wire.other_machine(str((record or {}).get("name"))))
+            return refused(exc.kind, str(exc))
 
     # Read by create_app's CSRF setup: a node sends no session and couldn't send a CSRF token.
     checked.checks_own_credential = True  # type: ignore[attr-defined]
@@ -86,7 +83,7 @@ def _body(limit: int) -> bytes:
 
 
 def _process(value: object) -> str:
-    _require(isinstance(value, str) and 0 < len(value) <= _ID_MAX and value.isprintable(), "process")
+    _require(isinstance(value, str) and 0 < len(value) <= wire.PROCESS_MAX_LEN and value.isprintable(), "process")
     return str(value)
 
 
@@ -115,7 +112,7 @@ def node_link_next(record: dict):
     got = data.get("got")
     if not isinstance(got, list) or len(got) > _GOT_MAX:
         raise _malformed("got")
-    _require(all(isinstance(i, str) and len(i) <= _ID_MAX for i in got), "got")
+    _require(all(isinstance(i, str) and len(i) <= _MESSAGE_ID_MAX for i in got), "got")
     raw_url = data.get("app_url")
     app_url = wire.clean_app_url(raw_url)[0] if isinstance(raw_url, str) else None
     _require(app_url is not None, "app_url")

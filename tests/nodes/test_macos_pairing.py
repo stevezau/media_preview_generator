@@ -264,7 +264,7 @@ def test_without_an_app_address_the_installer_ends_as_before(tmp_path, mac):
     result = _ending(tmp_path, mac, app_url="")
     assert result.returncode == 0, result.stderr
     assert "Key:     localkey" in result.stdout
-    assert "Connect" not in result.stdout
+    assert "Connecting to" not in result.stdout
     assert not (tmp_path / "asked").exists()
 
 

@@ -56,7 +56,7 @@ docker run -d --name plex-marker-agent --restart unless-stopped \
 
 ## Add it in the app
 
-1. Open **Settings → Nodes → Add node**.
+1. Open **Settings → Nodes → Add node** and click **Connect by address instead**.
 2. Enter the address (`http://<this-machine>:9494`) and the same key.
 3. Open **Servers → your Plex → Edit → Connection → Plex database** and choose the node.
 

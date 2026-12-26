@@ -7,14 +7,16 @@ import pytest
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.link import pairing, wire
+from media_preview_generator.nodes.link.hub import set_links
 from media_preview_generator.nodes.settings import default_record
 from media_preview_generator.web.routes import api_node_pairing, api_nodes
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.helpers.sign_in import sign_in
-from tests.nodes.link_fakes import fake_hub
+from tests.nodes.link_hub_fakes import ask, fake_links
 
 SHARED_FLASK_APP = True
 APP_VERSION = "5.7.0"
+CALLED_AT = 1234.5
 
 
 class FakeRegistry:
@@ -34,8 +36,11 @@ def _sm():
 
 
 @pytest.fixture
-def links(monkeypatch):
-    return fake_hub(monkeypatch)
+def links():
+    made, _clock = fake_links(wall_clock=lambda: CALLED_AT)
+    set_links(made)
+    yield made
+    set_links(None)
 
 
 @pytest.fixture
@@ -170,7 +175,7 @@ class TestPair:
 
         [record] = _sm().nodes
         assert resp.status_code == 200
-        assert resp.get_json() == {"node_id": record["id"], "key": record["key"], "name": "gaming-pc"}
+        assert resp.get_json() == {"node_id": record["id"], "key": record["key"]}
 
     def test_a_right_code_works_with_proxy_sign_in(self, node, monkeypatch):
         monkeypatch.setenv("AUTH_METHOD", "proxy")
@@ -187,7 +192,7 @@ class TestPair:
             for code in ("AAAA-AAAA", "nonsense", used.code)
         ]
 
-        expected = wire.error_body(wire.KIND_CODE, pairing.CODE_GONE)
+        expected = wire.error_body(wire.KIND_CODE, wire.CODE_GONE)
         assert [(a.status_code, a.get_json()) for a in answers] == [(403, expected)] * 3
 
     def test_wrong_codes_are_slowed_down_apart_from_wrong_tokens(self, node):
@@ -207,7 +212,7 @@ class TestPair:
         resp = node.post(wire.ROUTE_PAIR, json=_hello(_new_code().code, roles=["plex_db"]))
 
         assert resp.status_code == 409
-        assert resp.get_json() == wire.error_body(wire.KIND_ROLE, pairing.PLEX_DB_NODE)
+        assert resp.get_json() == wire.error_body(wire.KIND_ROLE, wire.PLEX_DB_NODE)
 
     @pytest.mark.parametrize(
         "fields",
@@ -268,11 +273,11 @@ class TestALinkedNodeOnTheNodesPage:
 
     def test_its_row_says_how_it_connects(self, user, links, saved):
         linked, plain = saved
-        links.called[linked["id"]] = 1234.5
+        ask(links, node=linked["id"])
 
         rows = {row["id"]: row for row in user.get("/api/nodes").get_json()["nodes"]}
 
-        assert (rows[linked["id"]]["connects"], rows[linked["id"]]["last_called"]) == ("node", 1234.5)
+        assert (rows[linked["id"]]["connects"], rows[linked["id"]]["last_called"]) == ("node", CALLED_AT)
         assert (rows[plain["id"]]["connects"], rows[plain["id"]]["last_called"]) == ("address", None)
 
     def test_name_switch_and_mappings_can_be_changed(self, user, saved):
@@ -298,8 +303,9 @@ class TestALinkedNodeOnTheNodesPage:
 
     def test_removing_it_ends_its_link(self, user, links, saved):
         linked, plain = saved
+        ask(links, node=linked["id"])
 
         assert user.delete(f"/api/nodes/{plain['id']}").status_code == 200
-        assert links.forgotten == []
+        assert links.connected(linked["id"])
         assert user.delete(f"/api/nodes/{linked['id']}").status_code == 200
-        assert links.forgotten == [linked["id"]]
+        assert not links.connected(linked["id"])

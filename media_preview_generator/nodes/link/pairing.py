@@ -17,8 +17,9 @@ from loguru import logger
 
 from .. import protocol
 from ..registry import app_version, get_registry
-from ..settings import find_node, is_linked, linked_record, node_users
+from ..settings import find_node, is_linked, linked_record, server_agent
 from . import wire
+from .hub import get_links
 
 STATE_WAITING = "waiting"
 STATE_REFUSED = "refused"
@@ -29,9 +30,7 @@ STATE_EXPIRED = "expired"
 MAX_CODES = 20
 KEY_BYTES = 32
 
-CODE_GONE = "This code no longer works. Open Add node in the app and copy a new command."
 OTHER_BUILD = "This node is another dev build than the app. Update both to the newest one, then run the command again."
-PLEX_DB_NODE = "This node also opens Plex's database, so add it by its address."
 SAVE_FAILED = "The app couldn't save the node. Check the app's log."
 
 
@@ -78,7 +77,6 @@ class Joined:
 
     node_id: str
     key: str
-    name: str
 
 
 @dataclass
@@ -110,24 +108,27 @@ def _check_node(hello: Hello) -> None:
         kind = wire.KIND_LINK_VERSION if not same_link else wire.KIND_VERSION if by_number else wire.KIND_BUILD
         if not by_number:
             raise Refused(kind, OTHER_BUILD)
-        raise Refused(kind, f"This node is {hello.version} and the app is {version}. Use the command as it is shown.")
+        raise Refused(kind, f"This node is {hello.version} and the app is {version}. Run {version} on the node.")
     if protocol.ROLE_PLEX_DB in hello.roles or protocol.ROLE_WORKER not in hello.roles:
-        raise Refused(wire.KIND_ROLE, PLEX_DB_NODE)
+        raise Refused(wire.KIND_ROLE, wire.PLEX_DB_NODE)
 
 
-def _target(entry: _Code, hello: Hello, nodes: list[dict], servers: object) -> dict | None:
+def _target(entry: _Code, hello: Hello, nodes: list[dict], servers: list) -> dict | None:
     """The saved node this machine takes over, or None for a new one.
 
     Raises:
-        Refused: The code is for another node, or the node's Plex database work needs its address.
+        Refused: The code is for another node, the machine is a copy of one that is connected, or the node's Plex
+            database work needs its address.
     """
     same_machine = [n for n in nodes if n.get("node_uid") == hello.node_uid]
     if entry.for_node is None:
         existing = same_machine[0] if same_machine else None
+        if existing is not None and get_links().connected(existing["id"]):
+            raise Refused(wire.KIND_OTHER_MACHINE, wire.other_machine(existing["name"]))
     else:
         existing = find_node(nodes, entry.for_node)
         if existing is None:
-            raise Refused(wire.KIND_CODE, CODE_GONE)
+            raise Refused(wire.KIND_CODE, wire.CODE_GONE)
         known = existing.get("node_uid")
         if known != hello.node_uid:
             # A node that already calls the app may move to another machine (New command). One added by address may
@@ -136,8 +137,9 @@ def _target(entry: _Code, hello: Hello, nodes: list[dict], servers: object) -> d
             if not replaceable or any(n["id"] != existing["id"] for n in same_machine):
                 name = existing.get("name")
                 raise Refused(wire.KIND_OTHER_NODE, f"This code is for {name}. Use Add node for a new one.")
-    if existing is not None and node_users(existing["id"], [], servers)["servers"]:
-        raise Refused(wire.KIND_ROLE, PLEX_DB_NODE)
+    # Also one whose choice is switched off: it still names the node for when it is switched on again.
+    if existing is not None and any((server_agent(s) or {}).get("node_id") == existing["id"] for s in servers):
+        raise Refused(wire.KIND_ROLE, wire.PLEX_DB_NODE)
     return existing
 
 
@@ -148,7 +150,7 @@ def _save(entry: _Code, hello: Hello) -> tuple[dict, bool]:
     sm = get_settings_manager()
     with sm.locked():
         nodes = sm.nodes
-        existing = _target(entry, hello, nodes, sm.get("media_servers"))
+        existing = _target(entry, hello, nodes, sm.get("media_servers") or [])
         record = linked_record(
             name=hello.name,
             key=secrets.token_urlsafe(KEY_BYTES),
@@ -171,18 +173,11 @@ def _save(entry: _Code, hello: Hello) -> tuple[dict, bool]:
 def _take_up(node_id: str) -> None:
     """Make the rest of the app see a node that has just paired, as after an edit."""
     from ...markers.inspect import forget_node_capability
-    from . import hub
 
     # Whatever connection the node had belongs to the old key, and may be another machine's.
-    hub.get_links().forget(node_id)
+    get_links().forget(node_id)
     get_registry().report_unavailable(node_id)
     forget_node_capability(node_id)
-
-
-def _last_called(node_id: str) -> float | None:
-    from . import hub
-
-    return hub.get_links().last_called(node_id)
 
 
 def _saved_node(node_id: str) -> dict | None:
@@ -242,10 +237,9 @@ class Pairings:
         with self._lock:
             entry = self._find(hello.code, hello.node_uid)
             if entry is None:
-                raise Refused(wire.KIND_CODE, CODE_GONE)
+                raise Refused(wire.KIND_CODE, wire.CODE_GONE)
             if entry.state == STATE_CONNECTED:
-                record = _saved_node(entry.node_id) or {}
-                return Joined(entry.node_id, entry.key, str(record.get("name") or ""))
+                return Joined(entry.node_id, entry.key)
             try:
                 _check_node(hello)
                 record, was_here = _save(entry, hello)
@@ -257,9 +251,9 @@ class Pairings:
             entry.node_uid, entry.node_id, entry.key = hello.node_uid, record["id"], record["key"]
             entry.was_here = was_here
             _take_up(record["id"])
-            entry.called_before = _last_called(record["id"])
+            entry.called_before = get_links().last_called(record["id"])
         logger.info("{} now connects to this app", record["name"])
-        return Joined(record["id"], record["key"], record["name"])
+        return Joined(record["id"], record["key"])
 
     def _find(self, code: str, node_uid: str) -> _Code | None:
         found = None
@@ -275,7 +269,7 @@ class Pairings:
 
     @staticmethod
     def _may_repeat(entry: _Code, node_uid: str) -> bool:
-        if node_uid != entry.node_uid or _last_called(entry.node_id) != entry.called_before:
+        if node_uid != entry.node_uid or get_links().last_called(entry.node_id) != entry.called_before:
             return False
         record = _saved_node(entry.node_id)
         return record is not None and record.get("key") == entry.key
