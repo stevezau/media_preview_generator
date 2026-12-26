@@ -18,8 +18,8 @@ from ..sqlite_maintenance import open_readonly
 
 # In the order a restore puts them back. Settings first: the others are read against it. auth.json last, so a restore
 # that stops early keeps the token the script or browser in use already has.
-# A new file also needs its shape in api_settings._BACKUP_SHAPES and, if the app keeps it in memory, a reload in
-# api_settings._put_back.
+# A new file also needs its shape in state_files._SHAPES and, if the app keeps it in memory, a reload in
+# settings_backups.put_back.
 FULL_BACKUP_JSON_FILES = ("settings.json", "schedules.json", "webhook_history.json", "auth.json")
 MARKERS_DB = "markers.db"
 _ALLOWED_NAMES = frozenset((*FULL_BACKUP_JSON_FILES, MARKERS_DB))
