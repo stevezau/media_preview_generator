@@ -21,6 +21,7 @@ from ..plex_db.errors import (
     Capability,
     DatabaseBusyError,
     ItemNotFoundError,
+    NodeHeldError,
     PublishError,
 )
 from ..plex_db.locks import WAIT_CANCELLED, WORKER_BUSY_TIMEOUT_S, wait_cancelled
@@ -597,7 +598,9 @@ class _ServerPublish:
                 # The server stopped being able to take markers (DB moved, Plex down, schema changed): check it again.
                 # Per-item failures carry no state and say nothing about the server.
                 ctx._capabilities.pop(cfg.id, None)
-            store.set_item_publish_state(cfg.id, item_id, None, "failed")
+            # A write that never left this app changed nothing: what the item is known to hold still stands.
+            if not isinstance(exc, NodeHeldError):
+                store.set_item_publish_state(cfg.id, item_id, None, "failed")
             if isinstance(exc, AgentUnreachableError):
                 return self._not_written(
                     ServerStatus.WAITING, str(exc), item_id=attempted_item, reason_code=PLEX_DB_NODE_AWAY

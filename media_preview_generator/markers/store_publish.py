@@ -348,9 +348,9 @@ class PublishMixin(StoreBase):
     def files_with_undelivered_locks(self, server_ids: Iterable[str]) -> list[tuple[str, str]]:
         """Files with a marker the user locked whose last publish to one of these servers didn't land.
 
-        ``failed`` (the write or the publish deadline failed) and ``skipped`` (the server couldn't take markers then:
-        down, plugin missing) both mean the user's edit never reached the server. ``waiting`` is left out: it is a Plex
-        item whose other versions haven't agreed yet, and publishing this file again can't make them agree.
+        ``failed`` (the write or the publish deadline failed), ``skipped`` (the server couldn't take markers then:
+        down, plugin missing) and ``waiting`` (not indexed yet, no answer, its Plex database node away) all mean the
+        user's edit never reached the server.
 
         Args:
             server_ids: The servers to look at.
@@ -367,7 +367,7 @@ class PublishMixin(StoreBase):
             rows = conn.execute(
                 "SELECT DISTINCT f.canonical_path, p.server_id FROM markers m "
                 "JOIN files f ON f.id = m.file_id JOIN publish_state p ON p.file_id = m.file_id "
-                f"WHERE m.locked=1 AND p.status IN ('failed','skipped') AND p.server_id IN ({marks}) "
+                f"WHERE m.locked=1 AND p.status IN ('failed','skipped','waiting') AND p.server_id IN ({marks}) "
                 "AND f.missing_since IS NULL ORDER BY p.updated_at, f.canonical_path, p.server_id",
                 ids,
             ).fetchall()

@@ -1115,7 +1115,7 @@ class TestUndeliveredLocks:
 
     @pytest.mark.parametrize(
         ("status", "listed"),
-        [("failed", True), ("skipped", True), ("waiting", False), ("written", False)],
+        [("failed", True), ("skipped", True), ("waiting", True), ("written", False)],
         ids=lambda v: str(v),
     )
     def test_a_locked_file_is_listed_for_the_servers_whose_last_publish_did_not_land(self, store, status, listed):

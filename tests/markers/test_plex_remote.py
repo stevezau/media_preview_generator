@@ -32,7 +32,9 @@ from media_preview_generator.plex_db.errors import (
     CapabilityReport,
     DatabaseBusyError,
     ItemNotFoundError,
+    NodeHeldError,
     PublishError,
+    raise_unless_ready,
 )
 from media_preview_generator.plex_db.plan import (
     ItemRead,
@@ -749,6 +751,9 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
             "state": "unreachable",
             "machine_identifier": "",
         }
+        # A write that starts with this check waits for the node too, instead of failing.
+        with pytest.raises(NodeHeldError, match="Can't reach the Plex database node"):
+            raise_unless_ready(report)
 
     def test_an_agent_that_goes_away_mid_publish_fails_the_write_and_says_so(self):
         remote, _ = _remote(requests.ReadTimeout("timed out"))
