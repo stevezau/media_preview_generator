@@ -1275,7 +1275,7 @@ class TestParseWebhook:
 
 
 class TestEmbySettingsHealth:
-    """Mirror of TestSettingsHealth in test_servers_jellyfin — Emby uses the
+    """Mirror of TestSettingsHealth in test_servers_jellyfin_settings — Emby uses the
     same VirtualFolders endpoint with a slightly different flag set."""
 
     def _issues(self, emby, options):
