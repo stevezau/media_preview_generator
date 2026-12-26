@@ -26,6 +26,7 @@ from ..plex_db.database import PART_LENGTH_AGENT_VERSION
 from ..plex_db.errors import Capability, CapabilityReport
 from ..plex_db.locks import WAIT_SLICE_S, wait_cancelled
 from ..plex_db.plan import ItemRecord
+from ..plex_db.remote import agent_older_than
 from ..processing.types import ProcessableItem
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
@@ -39,7 +40,6 @@ from .outcomes import FileOutcome, ServerStatus
 from .ownership import marker_matches, owning_servers
 from .pipeline_context import LocalDetectorSpec, PipelineContext
 from .publishers.base import MarkerPublisher
-from .publishers.plex_remote import agent_older_than
 from .settings import GlobalMarkersSettings, ServerMarkersSettings, load_server
 from .sources.server_markers import PLEX_CHECKED_SINCE, READER_VERSION
 from .store import MarkerStore

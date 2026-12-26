@@ -18,7 +18,7 @@ What it is not: it is not a remote-control API for Plex. Its routes are fixed op
 * a request naming another node's id (protocol 2) is refused before it runs: the app saved another machine at this
   address, and this one was given the same key and address.
 
-The wire protocol, where "agent" is still the name, is the old helper's (``markers.publishers.plex_remote``: header
+The wire protocol, where "agent" is still the name, is the old helper's (``plex_db.remote``: header
 ``X-Marker-Agent-Protocol``, protocol 1, and protocol 2, which adds the node id) so every app that already talked to an
 old Plex helper keeps working. ``/v1/health`` belongs to the node server (``nodes.server.app``), which carries
 :func:`agent_block` on it while this role is on.
@@ -53,22 +53,18 @@ from flask import Blueprint, Flask, Response, abort, current_app, g, jsonify, re
 from loguru import logger
 
 from ...filesystem import PROC_MOUNTINFO, filesystem_type, is_network_filesystem, mount_of, mount_root
-from ...library_health.plex_rows import (
-    LIBRARY_HEALTH_CAPABILITY,
-    PHOTO_LIBRARY_CAPABILITY,
-    query_rows,
-    section_ids_from_json,
-)
+from ...library_health.plex_rows import PHOTO_LIBRARY_CAPABILITY, query_rows, section_ids_from_json
 from ...loudness import plex_db as loudness_db
 from ...loudness.guard import LoudnessPlexDb
-from ...markers.publishers import plex_remote
 from ...markers.publishers.plex_chapters import (
     CHAPTER_CAPABILITY,
     LocalChapters,
     target_from_json,
     target_to_json,
 )
-from ...plex_db.database import REMOVE_OWN_CAPABILITY, LocalPlexDb
+from ...plex_db import database as database_mod
+from ...plex_db import remote
+from ...plex_db.database import LIBRARY_HEALTH_CAPABILITY, REMOVE_OWN_CAPABILITY, LocalPlexDb
 from ...plex_db.errors import NEXT_RUN, Capability, PublishError, publish_error_from_sqlite
 from ...plex_db.locks import plex_db_path, plex_machine_identifier
 from ...utils import is_docker_environment
@@ -87,21 +83,21 @@ from . import winplatform
 from .app import MAX_REQUEST_BODY_BYTES, SERVER_THREADS
 from .identity import WrongKeyLimit, check_key, key_accepted, wrong_key_limit
 
-# This build's version. The app refuses a node older than its ``plex_remote.MIN_AGENT_VERSION`` and says both
+# This build's version. The app refuses a node older than its ``plex_db.remote.MIN_AGENT_VERSION`` and says both
 # numbers, so an image left behind on the Plex host is a message, never a wrong write.
 AGENT_VERSION = "1.3.2"
 # The wire contracts this build implements. Add to it (never replace) while older apps are still in the wild.
-PROTOCOLS = [plex_remote.AGENT_PROTOCOL, plex_remote.AGENT_PROTOCOL_NODE_UID]
+PROTOCOLS = [remote.AGENT_PROTOCOL, remote.AGENT_PROTOCOL_NODE_UID]
 # Optional operations beyond markers, and what an operation's later builds added to it. The app asks for one
 # (``AgentClient.require``, ``RemotePlexDb.can``) before it relies on it, so an older node is an "update the node"
 # message, never a request it can't answer or an answer that leaves something out.
 CAPABILITIES = [
     CHAPTER_CAPABILITY,
-    loudness_db.LOUDNESS_CAPABILITY,
+    database_mod.LOUDNESS_CAPABILITY,
     LIBRARY_HEALTH_CAPABILITY,
     PHOTO_LIBRARY_CAPABILITY,
     REMOVE_OWN_CAPABILITY,
-    voice_db.VOICE_CAPABILITY,
+    database_mod.VOICE_CAPABILITY,
 ]
 # The longest any one request may make this process wait for the database locks, whatever the caller asks for.
 MAX_DEADLINE_S = 120.0
@@ -120,7 +116,7 @@ _VOICE_TOO_BIG = f"blob_b64 must be base64 text of at most {VOICE_MAX_BLOB_BYTES
 # Each request here can wait minutes for Plex's database on one of the server's threads (a nightly Optimize or a big
 # scan holds its write lock), so at most half the threads run them. A request that finds them all taken waits for one
 # only while the longest-running has run under SLOT_WAIT_S (a burst of quick ones); past that they are stuck on the
-# database, and it is answered "full" at once (``plex_remote.NodeFullError``): the app waits and asks again, holding
+# database, and it is answered "full" at once (``plex_db.remote.NodeFullError``): the app waits and asks again, holding
 # none of ours. A waiting request holds a thread too, so only as many wait as leave one thread free (``wait_limit``)
 # and the rest are answered "full" as well: waitress hands out threads in arrival order, and with every thread taken
 # the node's health check, the app's checks and a worker node's task polls would queue behind everything the app sent.
@@ -131,7 +127,7 @@ ROWS_CHUNK_CHARS = 64 * 1024
 # A 100,000-episode answer (126 MB) packs to 22 MB.
 ROWS_PACK_LEVEL = 1
 # How often a space goes out while the rows are read (``_read_then_sent``): well inside the app's shortest wait for a
-# byte (``plex_remote.ANSWER_GRACE_S``).
+# byte (``plex_db.remote.ANSWER_GRACE_S``).
 ROWS_KEEPALIVE_S = 1.0
 # Every time limit a request may carry, and the most each may ask for. The guard refuses one that isn't a number.
 _TIME_LIMITS_S = {"deadline_s": MAX_DEADLINE_S, "budget_s": MAX_BUDGET_S, "timeout_s": MAX_DEADLINE_S}
@@ -312,8 +308,8 @@ def _ok(result: dict) -> Any:
 
 
 def _refused(exc: PublishError) -> Any:
-    # 409: the role worked, the database said no. The app rebuilds this exact exception (plex_remote).
-    return jsonify({"ok": False, "agent": agent_block(), "error": plex_remote.error_to_json(exc)}), 409
+    # 409: the role worked, the database said no. The app rebuilds this exact exception (plex_db.remote).
+    return jsonify({"ok": False, "agent": agent_block(), "error": remote.error_to_json(exc)}), 409
 
 
 def _bad_request(message: str) -> Any:
@@ -350,7 +346,7 @@ def _streamed_rows(queries: Mapping[str, Iterator[Sequence[Any]]]) -> Generator[
         logger.warning("Library Health's rows stopped partway: {}", exc)
         out.append("]}")
         if isinstance(exc, sqlite3.Error):
-            out.append(f',"error":{dumps(plex_remote.error_to_json(publish_error_from_sqlite(exc)))}')
+            out.append(f',"error":{dumps(remote.error_to_json(publish_error_from_sqlite(exc)))}')
         out.append("}}")
     yield "".join(out)
 
@@ -377,7 +373,7 @@ def _read_then_sent(
             # A sync flush per piece: each block unpacks to its own piece, never to more of the answer at once.
             blocks.append(packer.compress(data) + packer.flush(zlib.Z_SYNC_FLUSH))
             size += len(data)
-            if size > plex_remote.MAX_ANSWER_BYTES:
+            if size > remote.MAX_ANSWER_BYTES:
                 # No app reads further (it refuses the answer as too large), so the database read stops here.
                 break
             if time.monotonic() >= keepalive:
@@ -602,7 +598,7 @@ def _add_guard(bp: Blueprint, role: PlexDbRole) -> None:
     """What every route checks first, and the slot a request holds until it is answered."""
 
     def speaks_our_protocol() -> bool:
-        return whole_number(request.headers.get(plex_remote.PROTOCOL_HEADER, "")) in PROTOCOLS
+        return whole_number(request.headers.get(remote.PROTOCOL_HEADER, "")) in PROTOCOLS
 
     @bp.before_request
     def _guard() -> Any:
@@ -626,14 +622,14 @@ def _add_guard(bp: Blueprint, role: PlexDbRole) -> None:
                         "message": (
                             f"This Plex database node is version {AGENT_VERSION} and speaks protocol "
                             f"{', '.join(str(p) for p in PROTOCOLS)}; the app asked for "
-                            f"{request.headers.get(plex_remote.PROTOCOL_HEADER, 'none')[:32]}."
+                            f"{request.headers.get(remote.PROTOCOL_HEADER, 'none')[:32]}."
                         ),
                     },
                 }
             ), 409
         named = request.headers.get(NODE_UID_HEADER, "").strip()
-        if not named and whole_number(request.headers.get(plex_remote.PROTOCOL_HEADER, "")) == (
-            plex_remote.AGENT_PROTOCOL_NODE_UID
+        if not named and whole_number(request.headers.get(remote.PROTOCOL_HEADER, "")) == (
+            remote.AGENT_PROTOCOL_NODE_UID
         ):
             # The app sends this protocol only with the id it saved (first contact is protocol 1), so the id was
             # dropped on the way, by a proxy: running the request would skip the check that it is meant for this
@@ -675,7 +671,7 @@ def _add_guard(bp: Blueprint, role: PlexDbRole) -> None:
                 "Plex's database is busy: the Plex database node has as many requests waiting for it as it takes; "
                 f"{NEXT_RUN}"
             )
-            answer, status = _refused(plex_remote.NodeFullError(message, state=Capability.UNREACHABLE))
+            answer, status = _refused(remote.NodeFullError(message, state=Capability.UNREACHABLE))
             return answer, status, {"Retry-After": "1"}
         g.plex_db_slot = slot
         return None
@@ -712,7 +708,7 @@ def _add_marker_routes(bp: Blueprint, role: PlexDbRole) -> None:
         # The identity travels with the file checks so the app can refuse a node next to a different Plex before
         # it writes anything (``PlexMarkerPublisher._another_plexs_node``).
         return _ok(
-            {"report": plex_remote.report_to_json(report), "machine_identifier": plex_machine_identifier(role.folder)}
+            {"report": remote.report_to_json(report), "machine_identifier": plex_machine_identifier(role.folder)}
         )
 
     @bp.post("/v1/checks/db")
@@ -720,7 +716,7 @@ def _add_marker_routes(bp: Blueprint, role: PlexDbRole) -> None:
         """The schema, the marker data and Plex's single marker tag row."""
         body = request.get_json(silent=True) or {}
         report = role.database.db_checks(deadline=_deadline(body))
-        return _ok({"report": plex_remote.report_to_json(report)})
+        return _ok({"report": remote.report_to_json(report)})
 
     @bp.post("/v1/item/read")
     def item_read() -> Any:
@@ -734,14 +730,14 @@ def _add_marker_routes(bp: Blueprint, role: PlexDbRole) -> None:
             item = role.database.read_item(rating_key, deadline=_deadline(body))
         except PublishError as exc:
             return _refused(exc)
-        return _ok({"item": plex_remote.item_read_to_json(item)})
+        return _ok({"item": remote.item_read_to_json(item)})
 
     @bp.post("/v1/item/write")
     def item_write() -> Any:
         """Write one item's markers, in one transaction here."""
         body = request.get_json(silent=True) or {}
         try:
-            write = plex_remote.write_request_from_json(body.get("write"))
+            write = remote.write_request_from_json(body.get("write"))
         except ValueError as exc:
             return _bad_request(str(exc))
         try:
@@ -752,14 +748,14 @@ def _add_marker_routes(bp: Blueprint, role: PlexDbRole) -> None:
             "item {}: {} ({} marker(s) ours)", write.rating_key, "changed" if result.changed else "no change",
             len(result.ours),
         )  # fmt: skip
-        return _ok({"write": plex_remote.write_result_to_json(result)})
+        return _ok({"write": remote.write_result_to_json(result)})
 
     @bp.post("/v1/item/remove-own")
     def item_remove_own() -> Any:
         """Delete Plex's own rows of the asked types from one item, in one transaction here."""
         body = request.get_json(silent=True) or {}
         try:
-            remove = plex_remote.remove_request_from_json(body.get("remove"))
+            remove = remote.remove_request_from_json(body.get("remove"))
         except ValueError as exc:
             return _bad_request(str(exc))
         try:
@@ -777,13 +773,13 @@ def _add_marker_routes(bp: Blueprint, role: PlexDbRole) -> None:
         if not isinstance(raw_items, list) or len(raw_items) > READ_BACK_MAX_ITEMS:
             return _bad_request(f"items must be a list of at most {READ_BACK_MAX_ITEMS} entries")
         try:
-            asks = [plex_remote.shown_ask_from_json(item) for item in raw_items]
+            asks = [remote.shown_ask_from_json(item) for item in raw_items]
         except ValueError as exc:
             return _bad_request(str(exc))
         timeout_s = _seconds(body, "timeout_s")
         budget = _deadline(body, "budget_s")
         batch = role.database.shown_many(asks, timeout_s=timeout_s, cancel_check=lambda: time.monotonic() >= budget)
-        return _ok({"batch": plex_remote.shown_batch_to_json(batch)})
+        return _ok({"batch": remote.shown_batch_to_json(batch)})
 
     @bp.post("/v1/item/exists")
     def item_exists() -> Any:
@@ -821,7 +817,7 @@ def _add_chapter_routes(bp: Blueprint, role: PlexDbRole) -> None:
             result: dict = {"capability": CHAPTER_CAPABILITY}
             if operation == "check":
                 report = role.chapters.capability(machine, version, deadline=deadline)
-                result["report"] = plex_remote.report_to_json(report)
+                result["report"] = remote.report_to_json(report)
             elif operation == "read":
                 snapshot = role.chapters.read(
                     args["source_path"], machine, version, item_id_hint=args["item_id_hint"], deadline=deadline
@@ -872,16 +868,16 @@ def _add_loudness_routes(bp: Blueprint, role: PlexDbRole) -> None:
             mountinfo_path=role.mountinfo_path,
             undo_problem=problem,
         )
-        result: dict = {"capability": loudness_db.LOUDNESS_CAPABILITY}
+        result: dict = {"capability": database_mod.LOUDNESS_CAPABILITY}
         try:
             args = _loudness_args(operation, body)
         except ValueError as exc:
             return _bad_request(str(exc))
         try:
             if operation == "file_checks":
-                result["report"] = plex_remote.report_to_json(loudness.file_checks(deadline=deadline))
+                result["report"] = remote.report_to_json(loudness.file_checks(deadline=deadline))
             elif operation == "check":
-                result["report"] = plex_remote.report_to_json(loudness.capability(deadline=deadline))
+                result["report"] = remote.report_to_json(loudness.capability(deadline=deadline))
             elif operation == "streams":
                 streams, in_plex = loudness_db.read_streams(loudness, args["plex_paths"], deadline=deadline)
                 result["streams"] = [loudness_db.stream_to_json(s) for s in streams]
@@ -932,12 +928,12 @@ def _add_voice_routes(bp: Blueprint, role: PlexDbRole) -> None:
         except ValueError as exc:
             return _bad_request(str(exc))
         voice = VoicePlexDb(role.folder, label="node", identity=lambda: identity, mountinfo_path=role.mountinfo_path)
-        result: dict = {"capability": voice_db.VOICE_CAPABILITY}
+        result: dict = {"capability": database_mod.VOICE_CAPABILITY}
         try:
             if operation == "file_checks":
-                result["report"] = plex_remote.report_to_json(voice.file_checks(deadline=deadline))
+                result["report"] = remote.report_to_json(voice.file_checks(deadline=deadline))
             elif operation == "check":
-                result["report"] = plex_remote.report_to_json(voice.capability(deadline=deadline))
+                result["report"] = remote.report_to_json(voice.capability(deadline=deadline))
             elif operation == "parts":
                 parts = voice_db.read_parts(voice, args["plex_paths"], deadline=deadline)
                 result["parts"] = [voice_db.part_to_json(part) for part in parts]

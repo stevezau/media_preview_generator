@@ -91,7 +91,7 @@ AGENT_TOOLTIP = (
     "A Plex on another machine is written by the Plex database node running beside it; without it, no marker "
     "reaches this server."
 )
-# Connection state (``publishers.plex_remote.AGENT_*``) → this row's label, ``current`` and reason. An unknown state
+# Connection state (``plex_db.remote.AGENT_*``) → this row's label, ``current`` and reason. An unknown state
 # reads as "can't be reached", the same fallback the Edit tab's badge uses (``markers_server_tab.js AGENT_BADGES``).
 AGENT_STATES: dict[str, tuple[str, str, str]] = {
     "unreachable": (
@@ -115,7 +115,7 @@ AGENT_STATES: dict[str, tuple[str, str, str]] = {
         "Start that node with the Plex database role (NODE_ROLES=worker,plex_db), or choose another node in "
         "Edit → Connection.",
     ),
-    # This app refused to send anything (``plex_remote.node_refusal``).
+    # This app refused to send anything (``plex_db.remote.node_refusal``).
     "disabled": (
         "The Plex database node is turned off",
         "turned off",

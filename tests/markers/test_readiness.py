@@ -936,24 +936,24 @@ class TestPlexMarkerAgentReadiness(_MarkerReadinessHarness):
     def test_the_states_are_the_ones_the_transport_sets(self):
         """`readiness` keeps its own copy of the state names; a rename in the transport must not drift past it."""
         from media_preview_generator.markers import readiness
-        from media_preview_generator.markers.publishers import plex_remote
+        from media_preview_generator.plex_db import remote
 
         assert set(readiness.AGENT_STATES) == {
-            plex_remote.AGENT_UNREACHABLE,
-            plex_remote.AGENT_REJECTED,
-            plex_remote.AGENT_INCOMPATIBLE,
-            plex_remote.AGENT_NO_ROLE,
-            plex_remote.AGENT_DISABLED,
-            plex_remote.AGENT_NO_NODE,
-            plex_remote.AGENT_UNCONFIRMED_NODE,
+            remote.AGENT_UNREACHABLE,
+            remote.AGENT_REJECTED,
+            remote.AGENT_INCOMPATIBLE,
+            remote.AGENT_NO_ROLE,
+            remote.AGENT_DISABLED,
+            remote.AGENT_NO_NODE,
+            remote.AGENT_UNCONFIRMED_NODE,
         }
         assert readiness.AGENT_FIXED_IN_APP == {
-            plex_remote.AGENT_DISABLED,
-            plex_remote.AGENT_NO_NODE,
-            plex_remote.AGENT_UNCONFIRMED_NODE,
+            remote.AGENT_DISABLED,
+            remote.AGENT_NO_NODE,
+            remote.AGENT_UNCONFIRMED_NODE,
         }
-        assert readiness.AGENT_RECOMMENDED == plex_remote.AGENT_CONNECTED
-        assert readiness.AGENT_FALLBACK_STATE == plex_remote.AGENT_UNREACHABLE
+        assert readiness.AGENT_RECOMMENDED == remote.AGENT_CONNECTED
+        assert readiness.AGENT_FALLBACK_STATE == remote.AGENT_UNREACHABLE
 
     def test_the_database_row_names_the_agents_machine_when_an_agent_did_the_check(self):
         """The check ran on the agent's machine, so "this machine" would be about the wrong container —

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.markers.publishers.plex_remote import MIN_AGENT_VERSION
+from media_preview_generator.plex_db.remote import MIN_AGENT_VERSION
 
 pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 

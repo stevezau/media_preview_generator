@@ -5,11 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
-from ..plex_db.errors import PublishError
-
-
-class SourceChangedError(PublishError):
-    """The analyzed source no longer matches Plex; retry from a fresh snapshot."""
+from ..plex_db.errors import SourceChangedError
 
 
 class SourceFingerprint(NamedTuple):

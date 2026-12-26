@@ -11,7 +11,7 @@ from ..plex_db.errors import Capability, CapabilityReport, PublishError
 from ..plex_db.locks import BUSY_TIMEOUT_S
 
 if TYPE_CHECKING:
-    from ..markers.publishers.plex_remote import RemotePlexDb
+    from ..plex_db.remote import RemotePlexDb
     from ..servers.base import ServerConfig
 
 _Local = TypeVar("_Local")
@@ -36,14 +36,14 @@ def create_audio_db(
         feature_name: The feature's name at the start of a sentence, for the refusal of another server type.
         local: The guarded class for a Plex on this machine.
         remote: The class that goes through the node.
-        live_node_id: A job's: the node the saved server uses now (``plex_remote.node_refusal``).
+        live_node_id: A job's: the node the saved server uses now (``plex_db.remote.node_refusal``).
 
     Raises:
         PublishError: MISCONFIGURED when the server or its node settings can't be used.
     """
     from ..markers.publishers.plex_db import PlexMarkerPublisher
-    from ..markers.publishers.plex_remote import plex_database
     from ..markers.settings import load_server
+    from ..plex_db.remote import plex_database
     from ..servers.base import ServerType
 
     if cfg.type is not ServerType.PLEX:

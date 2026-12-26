@@ -74,7 +74,7 @@ class _NodeThatDoesNotAnswer:
 
 
 def _remote_loudness_db(*, capability_known: bool = False) -> guard.RemoteLoudnessDb:
-    from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
+    from media_preview_generator.plex_db.remote import RemotePlexDb
 
     server = MagicMock()
     server.query.return_value = Element("MediaContainer", machineIdentifier="plex-a", version="1.43.4.10903-e5521bd8c")

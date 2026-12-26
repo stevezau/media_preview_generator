@@ -868,8 +868,8 @@ def _register_routes(app: Flask) -> None:
 
     @app.context_processor
     def _inject_plex_requirements() -> dict[str, str]:
-        from ..markers.publishers.plex_remote import MIN_AGENT_VERSION
         from ..plex_db.errors import MIN_PMS_LABEL
+        from ..plex_db.remote import MIN_AGENT_VERSION
 
         return {
             "plex_min_version": MIN_PMS_LABEL,

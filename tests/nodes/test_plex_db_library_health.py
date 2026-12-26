@@ -22,15 +22,16 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.library_health import plex, plex_rows
+from media_preview_generator.library_health import plex
 from media_preview_generator.library_health.models import CellState, Feature
 from media_preview_generator.loudness.guard import RemoteLoudnessDb
-from media_preview_generator.markers.publishers import plex_remote
-from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
+from media_preview_generator.plex_db import database
+from media_preview_generator.plex_db import remote as remote_mod
 from media_preview_generator.plex_db.database import LocalPlexDb
 from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError, PublishError
 from media_preview_generator.plex_db.locks import plex_db_path
+from media_preview_generator.plex_db.remote import RemotePlexDb
 from tests.helpers.plex_rows import read_rows
 from tests.library_health.plex_fixture import (
     _FULL_LOUDNESS,
@@ -115,7 +116,7 @@ class TestTheCountsAreTheLocalCounts:
         node = node_app(str(node_folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
         body = {"section_ids": [1], "want_markers": False, "want_chapters": False, "deadline_s": 5}
         result = node.post("/v1/library-health/rows", json=body, headers=AUTH).get_json()["result"]
-        assert result["capability"] == plex_rows.LIBRARY_HEALTH_CAPABILITY
+        assert result["capability"] == database.LIBRARY_HEALTH_CAPABILITY
         conn = sqlite3.connect(plex_db_path(str(node_folder)))
         try:
             expected = read_rows(conn, [1], want_markers=False, want_chapters=False)
@@ -415,7 +416,7 @@ class TestABigLibraryIsKeptCompressedUntilSent:
             expected = read_rows(conn, [1], want_markers=True, want_chapters=True)
         finally:
             conn.close()
-        assert result == {"rows": expected, "capability": plex_rows.LIBRARY_HEALTH_CAPABILITY}
+        assert result == {"rows": expected, "capability": database.LIBRARY_HEALTH_CAPABILITY}
 
     @staticmethod
     def _failing_partway(monkeypatch, failure: Exception) -> None:
@@ -485,7 +486,7 @@ class TestABigLibraryIsKeptCompressedUntilSent:
         self, big_folder, tmp_path, monkeypatch
     ):
         self._failing_partway(monkeypatch, TypeError("Object of type bytes is not JSON serializable"))
-        with pytest.raises(plex_remote.AgentError, match="can't read"):
+        with pytest.raises(remote_mod.AgentError, match="can't read"):
             self._rows(big_folder, tmp_path)
 
     def test_spaces_keep_the_app_waiting_while_a_big_library_is_read_and_the_app_reads_past_them(
@@ -510,14 +511,14 @@ class TestABigLibraryIsKeptCompressedUntilSent:
     ):
         from media_preview_generator.plex_db import locks
 
-        monkeypatch.setattr(plex_remote, "MAX_ANSWER_BYTES", 100_000)
+        monkeypatch.setattr(remote_mod, "MAX_ANSWER_BYTES", 100_000)
         monkeypatch.setattr(plex_db_role, "ROWS_CHUNK_CHARS", 512)
         node = node_app(str(big_folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
         sent = node.post("/v1/library-health/rows", json=self.BODY, headers=AUTH).get_data()
         assert 100_000 < len(sent) < 100_000 + 2 * 512 + 1000  # one piece past the cap, of a 4 MB library
         assert not locks.db_lock(plex_db_path(str(big_folder))).locked()
 
-        with pytest.raises(plex_remote.AgentError, match="too large"):
+        with pytest.raises(remote_mod.AgentError, match="too large"):
             self._rows(big_folder, tmp_path)
 
     @pytest.mark.parametrize("pieces_read", [0, 1], ids=["before-the-first-byte", "while-the-rows-are-read"])
@@ -540,7 +541,7 @@ class TestABigLibraryIsKeptCompressedUntilSent:
         assert not locks.db_lock(plex_db_path(str(big_folder))).locked()
         again = node.post("/v1/library-health/rows", json=self.BODY, headers=AUTH)
         assert again.status_code == 200
-        assert again.get_json()["result"]["capability"] == plex_rows.LIBRARY_HEALTH_CAPABILITY
+        assert again.get_json()["result"]["capability"] == database.LIBRARY_HEALTH_CAPABILITY
 
 
 class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
@@ -670,7 +671,7 @@ class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
         assert report.state is Capability.READY, report.message
         # And the answer that waited is whole once the app reads again: the capability comes last.
         assert len(received) > 10_000_000
-        assert f'"capability":"{plex_rows.LIBRARY_HEALTH_CAPABILITY}"}}}}'.encode() in received[-200:]
+        assert f'"capability":"{database.LIBRARY_HEALTH_CAPABILITY}"}}}}'.encode() in received[-200:]
 
     def test_an_app_reading_slowly_gets_the_whole_answer_from_a_node_without_a_writable_temp_folder(
         self, tmp_path, monkeypatch
@@ -695,6 +696,6 @@ class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
             server.close()
         assert received.startswith(b"HTTP/1.1 200")
         # The capability comes last (then the end of waitress's chunked encoding).
-        assert f'"capability":"{plex_rows.LIBRARY_HEALTH_CAPABILITY}"}}}}'.encode() in received[-200:], (
+        assert f'"capability":"{database.LIBRARY_HEALTH_CAPABILITY}"}}}}'.encode() in received[-200:], (
             f"the answer stopped after {len(received):,} bytes"
         )

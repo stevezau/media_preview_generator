@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 
-from media_preview_generator.markers.publishers.plex_remote import MIN_AGENT_VERSION
 from media_preview_generator.nodes.server.plex_db import AGENT_VERSION
+from media_preview_generator.plex_db.remote import MIN_AGENT_VERSION
 from tests.voice.readiness_helpers import _cfg, _section
 
 

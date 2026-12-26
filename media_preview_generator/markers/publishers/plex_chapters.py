@@ -19,7 +19,6 @@ import time
 import weakref
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields
-from enum import Enum
 from functools import partial
 from itertools import pairwise
 from pathlib import Path
@@ -35,6 +34,8 @@ from ...plex_db.errors import (
     NEWER_PLEX_HINT,
     Capability,
     CapabilityReport,
+    ChapterCode,
+    ChapterError,
     DatabaseBusyError,
     PublishError,
     beside_another_plex,
@@ -46,9 +47,7 @@ from ...plex_db.errors import (
     report_of_failure,
 )
 from ...plex_db.locks import WORKER_BUSY_TIMEOUT_S, plex_db_path, plex_machine_identifier
-from ...plex_versions import not_optimized_copy_sql
-from ..settings import load_server
-from .plex_remote import (
+from ...plex_db.remote import (
     ANSWER_GRACE_S,
     CHAPTERS_WAIT_FOR_THE_NODE,
     PING_TIMEOUT_S,
@@ -58,8 +57,9 @@ from .plex_remote import (
     node_connection,
     node_refusal,
     report_from_json,
-    saved_server_node_id,
 )
+from ...plex_versions import not_optimized_copy_sql
+from ..settings import load_server, saved_server_node_id
 
 CHAPTER_CAPABILITY = "chapters_v1"
 # Chapters are read and registered by a job's worker, which previews need, and a failed attempt is retried: every
@@ -89,37 +89,6 @@ def _valid_bundle_hash(bundle_hash: str, source_size: int) -> bool:
         prefix = str(source_size)
         return bundle_hash.startswith(prefix) and bool(_HASH.fullmatch(bundle_hash[len(prefix) :]))
     return bool(_HASH.fullmatch(bundle_hash))
-
-
-class ChapterCode(str, Enum):
-    """What a chapter refusal means for the file: skipped, waiting, retried or failed. The values go over the wire."""
-
-    REGISTRATION = "registration"
-    UNSUPPORTED = "unsupported"
-    UNSUPPORTED_SOURCE = "unsupported_source"
-    PENDING_INDEX = "pending_index"
-    SEVERAL_ITEMS = "several_items"
-    NO_CHAPTERS = "no_chapters"
-    OTHER_VERSION = "other_version"
-    SOURCE_CHANGED = "source_changed"
-
-    @classmethod
-    def from_wire(cls, value: object) -> ChapterCode:
-        """The code a Plex database node sent; ``REGISTRATION`` for none or one this app doesn't know."""
-        try:
-            return cls(value)
-        except ValueError:
-            return cls.REGISTRATION
-
-
-class ChapterError(PublishError):
-    """A chapter refusal with a stable retry classification."""
-
-    def __init__(
-        self, message: str, *, code: ChapterCode | str = ChapterCode.REGISTRATION, state: Capability | None = None
-    ) -> None:
-        super().__init__(message, state=state)
-        self.code = ChapterCode(code)
 
 
 @dataclass(frozen=True)

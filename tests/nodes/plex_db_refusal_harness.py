@@ -8,16 +8,16 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
-from media_preview_generator.markers.publishers.plex_remote import (
+from media_preview_generator.markers.settings import load_server
+from media_preview_generator.nodes import registry as reg
+from media_preview_generator.nodes.registry import PlexDbHold, set_registry
+from media_preview_generator.plex_db import locks
+from media_preview_generator.plex_db.remote import (
     AGENT_DISABLED,
     AGENT_UNCONFIRMED_NODE,
     AGENT_UNREACHABLE,
     plex_database,
 )
-from media_preview_generator.markers.settings import load_server
-from media_preview_generator.nodes import registry as reg
-from media_preview_generator.nodes.registry import PlexDbHold, set_registry
-from media_preview_generator.plex_db import locks
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.markers.plex_db_fixture import _make_db, _mountinfo
 from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app

@@ -17,7 +17,7 @@ from typing import Any, cast
 
 from loguru import logger
 
-from ..audio_jobs.fingerprint import SourceChangedError, SourceFingerprint
+from ..audio_jobs.fingerprint import SourceFingerprint
 from ..audio_jobs.kind import (
     FAILED,
     FILE_NOT_FOUND,
@@ -44,12 +44,19 @@ from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
 from ..markers.external_ids import is_extra
 from ..markers.job_log import display_name, write_line
-from ..markers.publishers.plex_remote import saved_server_node_id
+from ..markers.settings import saved_server_node_id
 from ..nodes import remote_ops
 from ..nodes.executor import current_placement
 from ..output.plex_hash import calculate_plex_hash
 from ..plex_db.database import LocalPlexDb
-from ..plex_db.errors import Capability, DatabaseBusyError, PublishError, WrittenUnconfirmed
+from ..plex_db.errors import (
+    Capability,
+    DatabaseBusyError,
+    NotAnalysedError,
+    PublishError,
+    SourceChangedError,
+    WrittenUnconfirmed,
+)
 from ..plex_db.locks import BUSY_TIMEOUT_S, cancellable_waits
 from ..plex_db.schema import PLEX_TYPE_EXTRA
 from ..processing.types import ProcessableItem
@@ -60,7 +67,6 @@ from . import analyze, measured, silent, undecodable
 from .guard import GuardedLoudnessDb, RemoteLoudnessDb, create_loudness_db
 from .plex_db import (
     AudioStream,
-    NotAnalysedError,
     decode_extra_data,
     has_silent_loudness,
     mark_item,

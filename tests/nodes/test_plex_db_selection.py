@@ -8,9 +8,10 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.markers.publishers import plex_chapters
-from media_preview_generator.markers.publishers.plex_remote import AgentClient, RemotePlexDb, plex_database
 from media_preview_generator.markers.settings import load_server
+from media_preview_generator.plex_db import errors
 from media_preview_generator.plex_db.database import LocalPlexDb
+from media_preview_generator.plex_db.remote import AgentClient, RemotePlexDb, plex_database
 
 NODE = {
     "id": "n1",
@@ -82,7 +83,7 @@ def test_chapters_go_to_the_nodes_address_and_key(monkeypatch):
 
 
 def test_chapters_refuse_a_node_that_is_gone(monkeypatch):
-    with pytest.raises(plex_chapters.ChapterError, match="no Plex database node on the Nodes page"):
+    with pytest.raises(errors.ChapterError, match="no Plex database node on the Nodes page"):
         _chapter_backend(monkeypatch, _markers({"enabled": True, "node_id": "gone"}))
 
 

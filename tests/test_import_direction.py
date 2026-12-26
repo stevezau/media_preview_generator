@@ -1,4 +1,5 @@
-"""Logic lives outside ``web/routes``: a route module is only reached over HTTP."""
+"""Which packages may import which. Logic lives outside ``web/routes`` (a route module is only reached over HTTP), and
+shared layers don't import the features built on them."""
 
 from __future__ import annotations
 
@@ -66,3 +67,19 @@ def test_route_modules_do_not_import_each_other():
     ]
 
     assert found == []
+
+
+def _imports_across(layer: str, above: tuple[str, ...]) -> list[str]:
+    """Each import from a module of ``layer`` into one of the packages ``above`` it."""
+    forbidden = tuple(f"{PKG}.{name}" for name in above)
+    return [
+        f"{module} imports {target}"
+        for module in MODULES
+        if module.startswith(f"{PKG}.{layer}.")
+        for target in sorted(_imports(module))
+        if target in forbidden or target.startswith(tuple(f"{name}." for name in forbidden))
+    ]
+
+
+def test_plex_db_does_not_import_the_features_that_use_it():
+    assert _imports_across("plex_db", ("markers", "loudness", "voice")) == []

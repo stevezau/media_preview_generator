@@ -907,8 +907,8 @@ class TestRemoveServerMarkersRoute:
     def test_the_only_server_failing_is_409_with_its_message(
         self, client, servers, known, removal, redetects, episode, why
     ):
-        from media_preview_generator.markers.publishers.plex_remote import AgentError
         from media_preview_generator.plex_db.errors import Capability, ItemNotFoundError
+        from media_preview_generator.plex_db.remote import AgentError
 
         old_node = "Update the Plex database node to 1.2.3 to remove Plex's markers."
         missing = "Plex item 7 not found in the database"

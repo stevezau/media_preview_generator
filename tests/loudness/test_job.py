@@ -154,12 +154,12 @@ def test_a_file_plex_doesnt_list_is_judged_an_extra_by_its_path(db, tmp_path, na
 
 
 def test_an_extras_refusal_from_a_plex_database_node_keeps_its_type():
-    from media_preview_generator.loudness.plex_db import NotAnalysedError
-    from media_preview_generator.markers.publishers import plex_remote
+    from media_preview_generator.plex_db import remote
+    from media_preview_generator.plex_db.errors import NotAnalysedError
     from media_preview_generator.plex_db.schema import PLEX_TYPE_EXTRA
 
     sent = NotAnalysedError("trailers and other extras aren't analysed", plex_type=PLEX_TYPE_EXTRA)
-    error = plex_remote.error_from_json(plex_remote.error_to_json(sent))
+    error = remote.error_from_json(remote.error_to_json(sent))
     assert type(error) is NotAnalysedError and (error.plex_type, str(error)) == (PLEX_TYPE_EXTRA, str(sent))
 
 

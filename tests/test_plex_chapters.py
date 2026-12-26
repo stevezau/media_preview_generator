@@ -17,8 +17,6 @@ from PIL import Image
 
 from media_preview_generator.markers.publishers import plex_chapters
 from media_preview_generator.markers.publishers.plex_chapters import (
-    ChapterCode,
-    ChapterError,
     _remote,
     chapter_images_folder,
     chapter_url,
@@ -27,10 +25,16 @@ from media_preview_generator.markers.publishers.plex_chapters import (
     target_to_json,
     verify_chapters,
 )
-from media_preview_generator.markers.publishers.plex_remote import AgentClient, error_from_json, error_to_json
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.plex_db import locks
-from media_preview_generator.plex_db.errors import Capability, CapabilityReport, DatabaseBusyError
+from media_preview_generator.plex_db.errors import (
+    Capability,
+    CapabilityReport,
+    ChapterCode,
+    ChapterError,
+    DatabaseBusyError,
+)
+from media_preview_generator.plex_db.remote import AgentClient, error_from_json, error_to_json
 from media_preview_generator.processing.chapters import chapter_failure
 from tests.helpers.plex_chapter_db import (
     HASH,
@@ -888,7 +892,7 @@ class TestThroughANodeTheAppsFolderMustBeThisPlexs:
 
     @pytest.mark.parametrize("prefs_machine", [MACHINE, None], ids=["this-plex", "unknown"])
     def test_this_plexs_folder_or_one_that_cant_say_goes_to_the_node(self, tmp_path, monkeypatch, prefs_machine):
-        from media_preview_generator.markers.publishers.plex_remote import AgentClient
+        from media_preview_generator.plex_db.remote import AgentClient
 
         backend, machine, _version, _plex = self._context(self._folder(tmp_path, prefs_machine), monkeypatch)
         assert isinstance(backend, AgentClient) and machine == MACHINE

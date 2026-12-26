@@ -20,11 +20,11 @@ from media_preview_generator.loudness import undecodable
 from media_preview_generator.loudness.analyze import ANALYSIS_VERSION, ln_fields
 from media_preview_generator.loudness.plex_db import VERSION_FIELD
 from media_preview_generator.markers.publishers.plex_chapters import chapter_images_folder, chapter_manifest_path
-from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.plex_db.codec import encode_extra_data
 from media_preview_generator.plex_db.database import LocalPlexDb
 from media_preview_generator.plex_db.errors import PublishError
+from media_preview_generator.plex_db.remote import RemotePlexDb
 from media_preview_generator.servers import plex_library
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.voice.guard import RemoteVoiceDb

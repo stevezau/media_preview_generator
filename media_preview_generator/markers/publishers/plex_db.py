@@ -114,7 +114,7 @@ class PlexMarkerPublisher(MarkerPublisher):
                 ``BUSY_TIMEOUT_S``. The Inspector's publish-now path shortens it, since a job's wait alone outlasts the
                 deadline a web request may take.
             db: Where the database work runs. The default opens the file this process can see; a server with a Plex
-                Plex database node gets ``plex_remote.RemotePlexDb`` instead (``publishers.factory``).
+                Plex database node gets ``plex_db.remote.RemotePlexDb`` instead (``publishers.factory``).
         """
         self._server = server
         self._config = config

@@ -94,7 +94,7 @@ def voice_readiness_section(
     """
     if server_config is None:
         return None
-    from ..markers.publishers.plex_remote import MIN_AGENT_VERSION
+    from ..plex_db.remote import MIN_AGENT_VERSION
     from ..voice.guard import voice_capability
     from ..voice.settings import load_server_voice, voice_libraries
 

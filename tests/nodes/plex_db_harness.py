@@ -18,12 +18,11 @@ from flask import Flask, jsonify
 from media_preview_generator.filesystem import PROC_MOUNTINFO
 from media_preview_generator.loudness.guard import RemoteLoudnessDb
 from media_preview_generator.marker_types import Marker, MarkerType
-from media_preview_generator.markers.publishers import plex_remote
 from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
-from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.nodes.server import plex_db as plex_db_role
-from media_preview_generator.plex_db import locks
+from media_preview_generator.plex_db import locks, remote
+from media_preview_generator.plex_db.remote import RemotePlexDb
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.loudness.plex_fixture import BEFORE, FILE, FIX, PLEX_ITEM_TRIGGERS
 from tests.markers.plex_db_fixture import _make_db, _mountinfo
@@ -31,7 +30,7 @@ from tests.nodes.fake_answers import fake_answer
 from tests.nodes.recording import recording
 
 TOKEN = "lab-shared-key-0123456789"
-AUTH = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL)}
+AUTH = {"Authorization": f"Bearer {TOKEN}", remote.PROTOCOL_HEADER: str(remote.AGENT_PROTOCOL)}
 NODE_URL = "http://plex-host.lan:9494"
 _ENTRY_POINT = Path(__file__).resolve().parents[2] / "nodes" / "standalone" / "plex_db_node.py"
 
@@ -198,7 +197,7 @@ def _write_body(*, rating_key: int, wanted: list[Marker], prior=(), keep_plex=Fa
         kept_types=frozenset(kept_types),
         keep_plex=keep_plex,
     )
-    return {"deadline_s": 5.0, "write": plex_remote.write_request_to_json(request)}
+    return {"deadline_s": 5.0, "write": remote.write_request_to_json(request)}
 
 
 def _publisher_through(session, *, keep_plex=False, identity=None, item_record=None) -> PlexMarkerPublisher:

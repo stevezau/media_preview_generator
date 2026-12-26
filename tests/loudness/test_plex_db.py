@@ -11,7 +11,7 @@ import pytest
 
 from media_preview_generator.audio_jobs import fingerprint as fingerprint_mod
 from media_preview_generator.loudness import plex_db
-from media_preview_generator.plex_db import schema
+from media_preview_generator.plex_db import errors, schema
 from media_preview_generator.plex_db.codec import encode_extra_data
 from media_preview_generator.plex_db.errors import DatabaseBusyError, PublishError
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
@@ -297,7 +297,7 @@ def test_write_refuses_a_changed_indexed_audio_target(db, mutation):
     with sqlite3.connect(db._path()) as conn:
         conn.execute(mutation)
     conn.close()
-    with pytest.raises(fingerprint_mod.SourceChangedError, match="source changed"):
+    with pytest.raises(errors.SourceChangedError, match="source changed"):
         plex_db.write_stream(db, 11, FIELDS, deadline=1e12, expected=stream)
     assert _extra(db, 11) == BEFORE
 
@@ -307,7 +307,7 @@ def test_source_bytes_changed_during_analysis_are_not_written(db, tmp_path):
     source.write_bytes(b"old")
     fingerprint = fingerprint_mod.SourceFingerprint.read(str(source))
     source.write_bytes(b"new")
-    with pytest.raises(fingerprint_mod.SourceChangedError, match="source changed"):
+    with pytest.raises(errors.SourceChangedError, match="source changed"):
         plex_db.write_stream(db, 11, FIELDS, deadline=1e12, source=fingerprint)
     assert _extra(db, 11) == BEFORE
 
@@ -332,7 +332,7 @@ def test_a_real_change_during_analysis_fails_verification(tmp_path, how):
 
     change_source(source, how)
 
-    with pytest.raises(fingerprint_mod.SourceChangedError, match="source changed"):
+    with pytest.raises(errors.SourceChangedError, match="source changed"):
         fingerprint.verify()
 
 
@@ -342,7 +342,7 @@ def test_item_mark_refuses_a_version_added_after_analysis_started(db):
         plex_db.write_stream(db, stream_id, FIELDS, deadline=1e12)
     _add_version(db, 2, "/data/kids/new-version.mkv")
     plex_db.write_stream(db, 20, FIELDS, deadline=1e12)
-    with pytest.raises(fingerprint_mod.SourceChangedError, match="versions changed"):
+    with pytest.raises(errors.SourceChangedError, match="versions changed"):
         plex_db.mark_item(db, 1, deadline=1e12, expected=snapshot)
     assert _item_extra(db) is None
     assert plex_db.mark_item(db, 1, deadline=1e12, expected=plex_db.read_item_snapshot(db, 1, deadline=1e12))
@@ -490,7 +490,7 @@ def test_a_file_only_in_a_photo_library_is_not_analysed(db):
     conn.execute("UPDATE metadata_items SET metadata_type = ? WHERE id = 1", (schema.PLEX_TYPE_EXTRA,))
     conn.commit()
     conn.close()
-    with pytest.raises(plex_db.NotAnalysedError) as caught:
+    with pytest.raises(errors.NotAnalysedError) as caught:
         plex_db.read_streams(db, [FILE], deadline=1e12)
     assert str(caught.value) == (
         "Loudness analysis supports Plex movies and TV episodes; trailers and other extras aren't analysed"

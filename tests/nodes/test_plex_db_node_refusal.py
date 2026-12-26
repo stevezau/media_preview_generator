@@ -19,10 +19,17 @@ from media_preview_generator.library_health import plex as health_plex
 from media_preview_generator.loudness import plex_db as loudness_db
 from media_preview_generator.loudness.guard import RemoteLoudnessDb, create_loudness_db, loudness_capability
 from media_preview_generator.loudness.job import LoudnessContext
-from media_preview_generator.loudness.plex_db import LOUDNESS_CAPABILITY
 from media_preview_generator.markers import pipeline_facts
 from media_preview_generator.markers.publishers import plex_chapters
-from media_preview_generator.markers.publishers.plex_remote import (
+from media_preview_generator.markers.settings import load_server
+from media_preview_generator.nodes import registry as reg
+from media_preview_generator.nodes.client import NodeProtocolError, NodeUnreachableError
+from media_preview_generator.nodes.protocol import KIND_WRONG_NODE, NODE_UID_HEADER, ROLE_PLEX_DB
+from media_preview_generator.nodes.registry import get_registry
+from media_preview_generator.plex_db import errors
+from media_preview_generator.plex_db.database import LOUDNESS_CAPABILITY
+from media_preview_generator.plex_db.errors import Capability, PublishError
+from media_preview_generator.plex_db.remote import (
     AGENT_DISABLED,
     AGENT_NO_NODE,
     AGENT_UNCONFIRMED_NODE,
@@ -33,12 +40,6 @@ from media_preview_generator.markers.publishers.plex_remote import (
     RemotePlexDb,
     plex_database,
 )
-from media_preview_generator.markers.settings import load_server
-from media_preview_generator.nodes import registry as reg
-from media_preview_generator.nodes.client import NodeProtocolError, NodeUnreachableError
-from media_preview_generator.nodes.protocol import KIND_WRONG_NODE, NODE_UID_HEADER, ROLE_PLEX_DB
-from media_preview_generator.nodes.registry import get_registry
-from media_preview_generator.plex_db.errors import Capability, PublishError
 from tests.loudness.plex_fixture import FIELDS
 from tests.markers.pipeline_helpers import _ctx
 from tests.nodes import plex_db_refusal_harness
@@ -77,7 +78,7 @@ def test_chapters(node, monkeypatch, enabled, refused):
         backend, *_ = plex_chapters._context(MagicMock(), config)
         assert isinstance(backend, AgentClient) and backend.url == NODE["url"]
         return
-    with pytest.raises(plex_chapters.ChapterError) as caught:
+    with pytest.raises(errors.ChapterError) as caught:
         plex_chapters._context(MagicMock(), config)
     assert str(caught.value).startswith(MESSAGES[refused])
     assert caught.value.state is Capability.AGENT_UNAVAILABLE
@@ -330,7 +331,7 @@ class TestServerRepointedAfterTheDatabaseWasOpened:
         assert str(caught.value).startswith(REPOINTED)
         assert session.post.call_count == 1
         # The job's next file opens through the same (old) settings: refused before anything is sent.
-        with pytest.raises(plex_chapters.ChapterError) as caught:
+        with pytest.raises(errors.ChapterError) as caught:
             plex_chapters._context(server)
         assert str(caught.value).startswith(REPOINTED)
 

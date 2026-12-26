@@ -15,9 +15,9 @@ import pytest
 import requests
 
 from media_preview_generator.loudness import guard as loudness_guard
-from media_preview_generator.markers.publishers.plex_remote import AGENT_UNREACHABLE, RemotePlexDb
 from media_preview_generator.plex_db import locks
 from media_preview_generator.plex_db.errors import Capability, PublishError
+from media_preview_generator.plex_db.remote import AGENT_UNREACHABLE, RemotePlexDb
 from media_preview_generator.voice import guard as voice_guard
 from media_preview_generator.voice.guard import RemoteVoiceDb, create_voice_db, voice_capability
 from media_preview_generator.voice.plex_db import VoicePart

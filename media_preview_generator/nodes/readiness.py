@@ -490,7 +490,7 @@ def _report_key(url: str, key: str, node_uid: str) -> tuple[str, str, str]:
 
 
 def _default_file_checks(url: str, key: str, node_uid: str = "", name: str = "") -> Any:
-    from ..markers.publishers.plex_remote import RemotePlexDb
+    from ..plex_db.remote import RemotePlexDb
 
     # Named like every request to the node: another machine at the address refuses, rather than answering with its
     # own Plex database as this node's.

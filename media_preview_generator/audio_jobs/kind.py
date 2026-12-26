@@ -16,11 +16,11 @@ from ..job_kinds import PARTLY_FAILED, ItemOutcome, KindHandlers
 from ..jobs.worker import JOB_LOG_SKIP
 from ..markers.job_log import display_name, write_line
 from ..markers.outcomes import FileOutcome
-from ..plex_db.errors import Capability
+from ..plex_db.errors import Capability, SourceChangedError
 from ..plex_db.locks import BUSY_TIMEOUT_S
 from ..processing.preview_sources import source_replaced_reason
 from ..servers.base import ServerConfig
-from .fingerprint import SourceChangedError, SourceFingerprint
+from .fingerprint import SourceFingerprint
 
 FILE_NOT_FOUND = FileOutcome.FILE_NOT_FOUND.value
 SOURCE_GONE = FileOutcome.SOURCE_GONE.value

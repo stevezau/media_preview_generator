@@ -25,7 +25,7 @@ from .locks import WAIT_SLICE_S
 
 if TYPE_CHECKING:
     from ..audio_jobs.fingerprint import SourceFingerprint
-    from ..markers.publishers.plex_remote import RemotePlexDb
+    from .remote import RemotePlexDb
 
 # How long a node write waits after a busy slice before sending the next, so Plex can take the library lock between
 # them.
@@ -95,7 +95,7 @@ class RemoteNodeDb:
         That is what a Plex this app can't reach in-process is (UNREACHABLE): the file waits and is tried again,
         instead of failing as a refusal does.
         """
-        from ..markers.publishers.plex_remote import AgentUnreachableError
+        from .remote import AgentUnreachableError
 
         try:
             return self._node(operation, body, deadline=deadline)
@@ -135,7 +135,7 @@ class RemoteNodeDb:
         return result
 
     def _report(self, operation: str, body: dict, *, deadline: float, identity: bool) -> CapabilityReport:
-        from ..markers.publishers.plex_remote import NodeRefusedError, report_from_json
+        from .remote import NodeRefusedError, report_from_json
 
         try:
             if identity:

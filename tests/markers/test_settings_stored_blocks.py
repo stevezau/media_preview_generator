@@ -13,7 +13,7 @@ from media_preview_generator.library_health import plex as library_health_plex
 from media_preview_generator.loudness.guard import RemoteLoudnessDb, create_loudness_db
 from media_preview_generator.markers import settings as ms
 from media_preview_generator.markers.publishers import plex_chapters
-from media_preview_generator.markers.publishers.plex_remote import AgentClient, RemotePlexDb
+from media_preview_generator.plex_db.remote import AgentClient, RemotePlexDb
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.voice.guard import RemoteVoiceDb, create_voice_db
 

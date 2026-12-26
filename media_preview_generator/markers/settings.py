@@ -16,6 +16,7 @@ from typing import Any
 from loguru import logger
 
 from ..marker_types import Source
+from ..plex_db.remote import node_in_use
 from .sources.theintrodb import sendable_api_key
 
 SOURCE_IDS: tuple[str, ...] = (
@@ -172,7 +173,7 @@ class ServerMarkersSettings:
     db_write_confirmed_at: str | None
     on_plex_redetect: str
     on_emby_redetect: str = "restore"
-    # The Plex database node beside a Plex on another machine (``publishers.plex_remote``). The server stores only
+    # The Plex database node beside a Plex on another machine (``plex_db.remote``). The server stores only
     # which node it is (``agent_node_id``); the address and key are read from that node's record.
     agent_enabled: bool = False
     agent_url: str = ""
@@ -180,7 +181,7 @@ class ServerMarkersSettings:
     agent_token: str = field(default="", repr=False)
     agent_node_id: str | None = None
     agent_node_name: str = ""
-    # False when the node is turned off on the Nodes page: nothing is then sent to it (``plex_remote.node_refusal``).
+    # False when the node is turned off on the Nodes page: nothing is then sent to it (``plex_db.remote.node_refusal``).
     agent_node_enabled: bool = True
 
     @property
@@ -661,6 +662,20 @@ def is_sports_library(name: str, kind: str | None) -> bool:
         True if either signal says "sports".
     """
     return bool(_SPORTS_NAME_RE.search(name or "")) or (kind or "").lower() in {"sport", "sports"}
+
+
+def saved_server_node_id(server_id: str) -> str | None:
+    """The Plex database node a saved server uses now (``node_in_use``), or None when it uses none or is gone.
+
+    Args:
+        server_id: The server's id.
+    """
+    from ..web.settings_manager import get_settings_manager
+
+    for entry in get_settings_manager().get("media_servers") or []:
+        if isinstance(entry, dict) and str(entry.get("id") or "") == server_id:
+            return node_in_use(load_server(entry.get("markers"), str(entry.get("type") or "")))
+    return None
 
 
 def library_allowed(

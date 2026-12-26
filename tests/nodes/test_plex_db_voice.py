@@ -14,12 +14,11 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.audio_jobs.fingerprint import SourceChangedError
-from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.nodes.server.app import MAX_REQUEST_BODY_BYTES
 from media_preview_generator.plex_db import locks
-from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError
+from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError, SourceChangedError
+from media_preview_generator.plex_db.remote import RemotePlexDb
 from media_preview_generator.voice import blob as voice_blob
 from media_preview_generator.voice import plex_db as voice_db
 from media_preview_generator.voice.guard import RemoteVoiceDb, VoicePlexDb

@@ -27,17 +27,16 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from media_preview_generator.marker_types import Marker
-from media_preview_generator.markers.publishers import plex_remote
 from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
-from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.server import app as app_module
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.nodes.server import winplatform
-from media_preview_generator.plex_db import database, locks, plan
+from media_preview_generator.plex_db import database, locks, plan, remote
 from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError, PublishError
 from media_preview_generator.plex_db.plan import Shown
+from media_preview_generator.plex_db.remote import RemotePlexDb
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.helpers.waiting import wait_for
 from tests.markers.plex_db_fixture import _make_db, _mountinfo, linux_mount_table, windows_only
@@ -181,7 +180,7 @@ class TestTheGuards:
     )
     def test_every_endpoint_needs_the_shared_key(self, agent, method, path, body, headers):
         send = getattr(agent, method)
-        response = send(path, json=body, headers={**headers, plex_remote.PROTOCOL_HEADER: "1"})
+        response = send(path, json=body, headers={**headers, remote.PROTOCOL_HEADER: "1"})
         assert response.status_code == 401
         assert response.get_json()["error"] == {"kind": "auth"}
 
@@ -199,7 +198,7 @@ class TestTheGuards:
         response = agent.post(
             "/v1/checks/file",
             json={},
-            headers={"Authorization": f"Bearer {offered}", plex_remote.PROTOCOL_HEADER: "1"},
+            headers={"Authorization": f"Bearer {offered}", remote.PROTOCOL_HEADER: "1"},
         )
         assert response.status_code == 401
         assert response.get_json()["error"] == {"kind": "auth"}
@@ -231,8 +230,8 @@ class TestTheGuards:
     def test_an_address_that_sent_too_many_wrong_keys_is_asked_to_wait_even_with_the_right_one(self, agent):
         from media_preview_generator.nodes.server import identity
 
-        wrong = {"Authorization": "Bearer nope", plex_remote.PROTOCOL_HEADER: "1"}
-        right = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: "1"}
+        wrong = {"Authorization": "Bearer nope", remote.PROTOCOL_HEADER: "1"}
+        right = {"Authorization": f"Bearer {TOKEN}", remote.PROTOCOL_HEADER: "1"}
         guesser = {"REMOTE_ADDR": "10.0.0.66"}
         for _ in range(identity.WRONG_KEY_BURST):
             assert agent.get("/v1/ping", headers=wrong, environ_base=guesser).status_code == 401
@@ -253,7 +252,7 @@ class TestTheGuards:
     def test_a_protocol_this_build_doesnt_speak_is_refused_with_both_versions(self, agent, asked):
         headers = {"Authorization": f"Bearer {TOKEN}"}
         if asked is not None:
-            headers[plex_remote.PROTOCOL_HEADER] = asked
+            headers[remote.PROTOCOL_HEADER] = asked
         response = agent.post("/v1/item/read", json={"rating_key": 7}, headers=headers)
         assert response.status_code == 409
         message = response.get_json()["error"]["message"]
@@ -262,7 +261,7 @@ class TestTheGuards:
     def test_a_deeply_nested_body_is_refused_as_malformed(self, agent):
         headers = {
             "Authorization": f"Bearer {TOKEN}",
-            plex_remote.PROTOCOL_HEADER: "1",
+            remote.PROTOCOL_HEADER: "1",
             "Content-Type": "application/json",
         }
         response = agent.post("/v1/item/read", data="[" * 100_000 + "]" * 100_000, headers=headers)
@@ -274,7 +273,7 @@ class TestTheGuards:
         # you?" is the question the operator needs answered.
         headers = {"Authorization": f"Bearer {TOKEN}"}
         if asked is not None:
-            headers[plex_remote.PROTOCOL_HEADER] = asked
+            headers[remote.PROTOCOL_HEADER] = asked
         response = agent.get("/v1/ping", headers=headers)
         assert response.status_code == 200
         assert response.get_json()["agent"]["version"] == plex_db_role.AGENT_VERSION
@@ -336,7 +335,7 @@ class TestARequestMeantForAnotherNode:
     def _naming(uid: str) -> dict:
         return {
             **AUTH,
-            plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL_NODE_UID),
+            remote.PROTOCOL_HEADER: str(remote.AGENT_PROTOCOL_NODE_UID),
             protocol.NODE_UID_HEADER: uid,
         }
 
@@ -367,12 +366,12 @@ class TestARequestMeantForAnotherNode:
             del headers[protocol.NODE_UID_HEADER]
         response = getattr(agent, method)(path, json=body, headers=headers)
         assert response.status_code == 409
-        error = plex_remote.error_from_json(response.get_json()["error"])
+        error = remote.error_from_json(response.get_json()["error"])
         assert "didn't arrive" in str(error)
         assert error.state is Capability.AGENT_UNAVAILABLE
 
     def test_a_write_in_the_protocol_that_names_an_id_without_one_writes_nothing(self, agent, plex_config):
-        headers = {**AUTH, plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL_NODE_UID)}
+        headers = {**AUTH, remote.PROTOCOL_HEADER: str(remote.AGENT_PROTOCOL_NODE_UID)}
         write = _write_body(rating_key=7, wanted=[INTRO])
         assert agent.post("/v1/item/write", json=write, headers=headers).status_code == 409
         assert _served(plex_config) == []
@@ -384,7 +383,7 @@ class TestARequestMeantForAnotherNode:
         assert _served(plex_config) == [("intro", 11_000, 37_000)]
 
     def test_it_speaks_the_protocol_that_carries_the_check_and_still_the_old_one(self):
-        assert plex_db_role.PROTOCOLS == [plex_remote.AGENT_PROTOCOL, plex_remote.AGENT_PROTOCOL_NODE_UID]
+        assert plex_db_role.PROTOCOLS == [remote.AGENT_PROTOCOL, remote.AGENT_PROTOCOL_NODE_UID]
 
     def test_the_node_server_starts_the_role_with_its_own_id(self, tmp_path, monkeypatch):
         from media_preview_generator.nodes.server.app import EXTENSION, create_node_app
@@ -671,7 +670,7 @@ class TestABusyPlexLeavesTheNodeAnswering:
         )
         threading.Thread(target=server.run, daemon=True).start()
         url = f"http://127.0.0.1:{server.effective_port}"
-        write = plex_remote.write_request_from_json(_write_body(rating_key=7, wanted=[INTRO])["write"])
+        write = remote.write_request_from_json(_write_body(rating_key=7, wanted=[INTRO])["write"])
         outcomes: list[type] = []
 
         def one_write() -> None:
@@ -711,7 +710,7 @@ class TestABusyPlexLeavesTheNodeAnswering:
         # An app from before reads it as Plex's database being busy: the file is tried again, not failed.
         error = answer.get_json()["error"]
         assert (error["kind"], error["state"]) == ("busy", Capability.UNREACHABLE.value)
-        assert isinstance(plex_remote.error_from_json({**error, "node_full": False}), DatabaseBusyError)
+        assert isinstance(remote.error_from_json({**error, "node_full": False}), DatabaseBusyError)
         assert client.get("/v1/ping", headers=AUTH).status_code == 200
 
     def test_a_request_behind_a_quick_one_waits_for_its_slot_instead_of_being_refused(self, stuck, monkeypatch):
@@ -862,8 +861,8 @@ class TestTheImageStaysInStepWithTheApp:
             assert "--hash=sha256:" in entry, f"{name} is pinned without a hash; --require-hashes will refuse the file"
 
     def test_the_version_the_agent_reports_is_one_this_app_accepts(self):
-        assert not plex_remote.agent_too_old(plex_db_role.AGENT_VERSION)
-        assert plex_remote.AGENT_PROTOCOL in plex_db_role.PROTOCOLS
+        assert not remote.agent_too_old(plex_db_role.AGENT_VERSION)
+        assert remote.AGENT_PROTOCOL in plex_db_role.PROTOCOLS
 
     @pytest.mark.parametrize("document", ["docker-compose.yml", "README.md"])
     def test_the_image_tag_people_are_told_to_pull_is_the_version_the_agent_reports(self, document):
@@ -919,7 +918,7 @@ class TestChapterRefusalsNameTheNode:
         from media_preview_generator.markers.publishers import plex_chapters
 
         (plex_config / "Preferences.xml").write_text('<Preferences ProcessedMachineIdentifier="plex-b"/>')
-        client = plex_remote.AgentClient(NODE_URL, TOKEN, name="Plex box", session=FlaskSession(agent))
+        client = remote.AgentClient(NODE_URL, TOKEN, name="Plex box", session=FlaskSession(agent))
 
         def connect(machine: str = "plex-b", version: str = "1.43.4.10127") -> None:
             monkeypatch.setattr(plex_chapters, "_context", lambda *_a, **_kw: (client, machine, version, None))
@@ -979,11 +978,12 @@ class TestChapterRefusalsNameTheNode:
 
     def test_a_snapshot_this_app_can_t_read(self, check, monkeypatch):
         from media_preview_generator.markers.publishers import plex_chapters
+        from media_preview_generator.plex_db import errors
 
         client, _run = check
         answer = {"capability": plex_chapters.CHAPTER_CAPABILITY, "target": "x"}
         monkeypatch.setattr(client, "post", lambda *_a, **_kw: answer)
-        with pytest.raises(plex_chapters.ChapterError) as refused:
+        with pytest.raises(errors.ChapterError) as refused:
             plex_chapters.resolve_chapter_target(MagicMock(), "/data/tv/S01E01.mkv")
         assert str(refused.value) == "The Plex database node Plex box sent a chapter snapshot this app can't read"
 
@@ -995,13 +995,14 @@ class TestChapterFileCheckRefusalsAreSaidAboutTheNode:
     @staticmethod
     def _chapter_check(folder: Path, tmp_path: Path, monkeypatch, *, fs: str = "ext4"):
         from media_preview_generator.markers.publishers import plex_chapters
+        from media_preview_generator.plex_db import errors
 
         (folder / "Preferences.xml").write_text('<Preferences ProcessedMachineIdentifier="plex-b"/>')
         node = node_app(str(folder), mountinfo_path=_mountinfo(tmp_path, fs=fs)).test_client()
-        client = plex_remote.AgentClient(NODE_URL, TOKEN, name="Plex box", session=FlaskSession(node))
+        client = remote.AgentClient(NODE_URL, TOKEN, name="Plex box", session=FlaskSession(node))
         monkeypatch.setattr(plex_chapters, "_context", lambda *_a, **_kw: (client, "plex-b", "1.43.4.10127", None))
         report = plex_chapters.chapter_capability(MagicMock(), SimpleNamespace(name="Home"))
-        with pytest.raises(plex_chapters.ChapterError) as refused:
+        with pytest.raises(errors.ChapterError) as refused:
             plex_chapters.resolve_chapter_target(MagicMock(), "/data/tv/S01E01.mkv")
         assert str(refused.value) == report.message  # a job's chapter row says what Setup Health says
         return report
@@ -1126,8 +1127,8 @@ class TestTheAgentBlock:
         # build that first shipped the feature, never newer than this one.
         from media_preview_generator.plex_db.database import PART_LENGTH_AGENT_VERSION
 
-        named = [plex_remote.MIN_AGENT_VERSION, PHOTO_LIBRARY_AGENT_VERSION, PART_LENGTH_AGENT_VERSION]
-        assert all(not plex_remote.agent_older_than(plex_db_role.AGENT_VERSION, v) for v in named)
+        named = [remote.MIN_AGENT_VERSION, PHOTO_LIBRARY_AGENT_VERSION, PART_LENGTH_AGENT_VERSION]
+        assert all(not remote.agent_older_than(plex_db_role.AGENT_VERSION, v) for v in named)
 
 
 class TestTheInfoBlock:
@@ -1216,6 +1217,6 @@ class TestTheNodeSaysWhetherItHasTheRole:
             db = RemotePlexDb("http://gpu-box:9494", self.KEY, session=FlaskSession(app.test_client()))
             report = db.file_checks(deadline=time.monotonic() + 5)
         assert report.state is Capability.AGENT_UNAVAILABLE
-        assert db._client.state == plex_remote.AGENT_NO_ROLE
+        assert db._client.state == remote.AGENT_NO_ROLE
         assert "Plex database role is off" in report.message
-        assert readiness.AGENT_STATES[plex_remote.AGENT_NO_ROLE][1] == "role off"
+        assert readiness.AGENT_STATES[remote.AGENT_NO_ROLE][1] == "role off"

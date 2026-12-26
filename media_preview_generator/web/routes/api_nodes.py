@@ -242,12 +242,7 @@ def _probe_info(info: dict) -> dict[str, Any]:
 
 def _probe(url: str, key: str) -> dict[str, Any]:
     """Ask an address what it is, without saving anything: ``{"ok", "info"}`` or ``{"ok": False, "error"}``."""
-    from ...markers.publishers.plex_remote import (
-        AGENT_CONNECTED,
-        AGENT_INCOMPATIBLE,
-        AGENT_REJECTED,
-        too_old_reason,
-    )
+    from ...plex_db.remote import AGENT_CONNECTED, AGENT_INCOMPATIBLE, AGENT_REJECTED, too_old_reason
 
     try:
         info = make_client(url, key).info()
