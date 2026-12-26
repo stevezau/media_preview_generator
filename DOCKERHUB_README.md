@@ -25,14 +25,10 @@ _Tears of Steel, (CC) Blender Foundation | mango.blender.org,
 
 ## What it does
 
-Plex, Emby and Jellyfin make previews inside the server, mostly on the CPU and on a schedule. On a big library that
-takes days, and the episode that arrived tonight has a blank timeline until the next maintenance window.
-
-This app makes the previews on your GPU as each file arrives, for example when Sonarr or Radarr imports it. When more
-than one server holds the file, it decodes the file once and writes each server's own format.
-
-It also finds each file's intro and end credits once and sends the markers to every server that has the file. When it
-isn't sure, it sends nothing. You can add or adjust a marker in the Inspector.
+Plex, Emby and Jellyfin make previews inside the server, mostly on the CPU and on a schedule, so tonight's episode has a
+blank timeline until the next maintenance window. This app makes them on your GPU as each file arrives. When more than
+one server holds a file, it decodes the file once and writes each server's own format. It also finds intros and end
+credits and sends the markers to each server.
 
 ## What it looks like
 
@@ -52,52 +48,50 @@ isn't sure, it sends nothing. You can add or adjust a marker in the Inspector.
 
 ### Fast previews on your GPU
 
-NVIDIA, Intel or AMD on Linux, NVIDIA on Windows, or the CPU. If one GPU can't read a file, your other GPUs try, then
-the CPU. HDR and Dolby Vision previews keep their colors (see [HDR](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
+If one GPU can't read a file, your other GPUs try, then the CPU. HDR and Dolby Vision previews keep their colors (see
+[HDR](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
 
 ### Starts when a file arrives
 
 Sonarr, Radarr, Tdarr and your media server can tell the app about new files. Schedules and the Recently added scan
-catch the rest, or pick a show, movie or folder yourself. See [webhooks and schedules](https://mediapreviewgenerator.dev/guides/).
+catch the rest. See [webhooks and schedules](https://mediapreviewgenerator.dev/guides/).
 
 ### One file, every server
 
 Plex and Emby get BIF files, Jellyfin gets trickplay. Files with current previews are skipped, and a replaced file, such
-as a Radarr upgrade, is redone. If a server hasn't picked up a new file yet, the app tries again a few minutes later.
+as a Radarr upgrade, is redone.
 
 ### Skip Intro and Skip Credits
 
-The app finds intros and end credits and sends the markers to each server. Plex needs Plex Pass, Emby needs Premiere
-for Skip Intro, and Jellyfin and Emby need this app's plugin. It is off until you turn it on. See
+Plex needs Plex Pass, Emby needs Premiere for Skip Intro, and Jellyfin and Emby need this app's plugin. It is off until
+you turn it on. When the app isn't sure, it sends nothing, and you can add or adjust a marker in the Inspector. See
 [what each server needs](https://mediapreviewgenerator.dev/skip-intro-credits/).
 
 ### Plex chapter thumbnails, loudness and voice activity
 
-Chapter thumbnails fill Plex's chapter menu. Loudness analysis measures each file's audio so Plex can even out volume.
-Voice activity lets Plex Pass sync subtitles to the audio. Chapter thumbnails and loudness need Plex 1.43.4 or newer. All
-three are off until you turn them on. See [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails),
+Chapter thumbnails fill Plex's chapter menu, loudness analysis lets Plex even out volume, and voice activity lets Plex
+Pass sync subtitles to the audio. Chapter thumbnails and loudness need Plex 1.43.4 or newer. All three are off until you
+turn them on. See [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails),
 [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) and [voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/).
 
 ### Shows what's missing and why
 
-Setup Health checks each server's settings and offers fixes. Library Health counts the files in each library that still
-need previews, markers, chapter thumbnails, loudness or voice activity. The Inspector shows one file on every server.
+Setup Health checks each server's settings and offers fixes. Library Health counts the files still missing previews,
+markers, chapter thumbnails, loudness or voice activity.
 
 ### Runs when and where you choose
 
-Worker groups set which GPUs and CPUs do which jobs, and at what hours. The Pause schedule stops all work in set windows. A GPU
-in another machine can join as a [worker node](https://mediapreviewgenerator.dev/remote-nodes/), installed natively on a Mac with Apple silicon.
-A Plex database node serves a Plex on another machine, on Windows or on macOS.
-
-Everything else is in the [guides](https://mediapreviewgenerator.dev/guides/).
+Worker groups set which GPUs and CPUs do which jobs, and at what hours. Another machine's GPU can join as a
+[worker node](https://mediapreviewgenerator.dev/remote-nodes/), installed natively on a Mac with Apple silicon.
 
 ## Where it fits
 
-Plex Skip Intro and Skip Credits markers, [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails), [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) and [voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/) write Plex's database, so they need this app on the Plex machine or a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it.
+Skip Intro and Skip Credits markers, chapter thumbnails, loudness and voice activity are written into Plex's database, so
+they need this app on the Plex machine or a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it.
 
-This app sits next to Sonarr, Radarr and Tdarr and takes over the server's own preview job. Once it runs, the server's own
-generation is the same work done twice. The [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/) tab says which setting to
-turn off on each server and which to leave on. Switching Jellyfin's trickplay off deletes the previews this app wrote.
+This app works next to Sonarr, Radarr and Tdarr and takes over the server's own preview job. The
+[Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/) tab says which server settings to turn off and which to leave on. Switching
+Jellyfin's trickplay off deletes the previews this app wrote.
 
 If your server's own generator keeps up, you don't need this. See [how it compares](https://mediapreviewgenerator.dev/comparison/).
 
@@ -125,7 +119,7 @@ docker run -d \
 
 - Intel or AMD: keep `--device /dev/dri` as above. NVIDIA: use `--gpus all -e NVIDIA_VISIBLE_DEVICES=all -e NVIDIA_DRIVER_CAPABILITIES=all` instead. No GPU, or on Windows or macOS: delete the `--device /dev/dri` line.
 - Plex writes into `/plex`, so the media mount can be `:ro`. Emby, and Jellyfin in its default layout, write next to each video, so for them the media mount must be read-write. Without Plex, drop the `/plex` mount.
-- Open `http://YOUR_IP:8080` and sign in with the access token saved in `auth.json` in your app config folder (or set your own with `-e WEB_AUTH_TOKEN=...`). Then follow the setup wizard.
+- Open `http://YOUR_IP:8080`, sign in with the access token from `auth.json` in your app config folder (or set your own with `-e WEB_AUTH_TOKEN=...`), and follow the setup wizard.
 - The Docker Hub account is `stevezzau` (two z's), so the image is `stevezzau/media_preview_generator`. The old `plex_generate_vid_previews` image gets no updates. Switch to this one.
 
 Docker Compose, Unraid and GPU details: [Getting started](https://mediapreviewgenerator.dev/getting-started/).

@@ -1,17 +1,7 @@
 # Vendor-API Contract Cassettes
 
-Recorded HTTP request/response pairs for Plex, Emby, and Jellyfin API
-boundary functions. Captured once with [pytest-recording] / [vcrpy]
-against a live server, replayed forever in CI.
-
-## Why these exist
-
-The production "Plex 500s when `type=` is omitted" bug shipped because the
-unit test mocked `plex.fetchItems` and asserted on a substring of the URL.
-It didn't catch the missing required parameter because the mock
-returned items regardless. Cassettes capture the exact API contract
-(URL shape, request body, headers, status codes, response shape) so any
-future change that strays from the recorded shape fails fast.
+Recorded HTTP request and response pairs for Plex, Emby and Jellyfin, made with [pytest-recording] and [vcrpy] against
+a live server and replayed in CI. They fail a change that strays from the server's real API.
 
 ## Layout
 
@@ -38,25 +28,21 @@ pytest --no-cov -n 0 tests/servers/test_plex_vcr.py
 ## Recording against the test stack
 
 `test_plex_vcr`, `test_emby_vcr` and most of `test_jellyfin_vcr` are recorded against the
-Docker test stack. Delete the cassettes to record again, then:
+[Docker test stack](../../integration/README.md). Only missing cassettes are recorded, so delete one to record it again:
 
 ```bash
 ./tests/integration/up.sh
 ./tests/integration/record-cassettes.sh
 ```
 
-The script records only the cassettes that are missing. The other classes need [servers of your
-own](#recording-against-servers-of-your-own).
-
-`--record-mode=once` is what records. While it is given, the `vcr` tests can reach any host, with Plex read from
-`VCR_PLEX_URL` and `VCR_PLEX_TOKEN`; every other test, and every run without it, still can't.
+While `--record-mode=once` is given, the `vcr` tests can reach any host, with Plex read from `VCR_PLEX_URL` and
+`VCR_PLEX_TOKEN`.
 
 Afterwards:
 
-1. Compare the new cassette with the old one. Its structure should look alike. New headers or a changed response shape
-   are the API drift the cassette is there to catch.
-2. Run the check that no credential or server address got into a cassette. The repository is public, so a token in a
-   committed cassette is a leaked token:
+1. Compare the new cassette with the old one. New headers or a changed response shape are API drift.
+2. Check that no credential or server address got into a cassette. The repository is public, so a token in a committed
+   cassette is a leaked token:
 
    ```bash
    pytest --no-cov -n 0 -m tooling tests/test_cassettes_are_clean.py
@@ -81,13 +67,13 @@ values while recording:
 If you add a new vendor or auth mechanism, extend the `filter_headers` and `filter_query_parameters` lists in
 `tests/conftest.py` before you record.
 
-**If a cassette is recorded with an empty or placeholder body**, the scrubber didn't take the item for one of the
-synthetic files. It keeps a listed item only when every path in it is one of the library folders in `_STACK_FOLDERS`
-(`tests/helpers/vcr_scrub.py`) or a `Test ...` or `Synth ...` file inside one. An item with no path at all is dropped
-from a listing too. Add a new folder to `_STACK_FOLDERS`. The recording run still passes, because it sees the real
-answer; only the replay fails.
+**If a cassette is recorded with an empty or placeholder body**, the scrubber didn't take the item for a synthetic
+file. It keeps a listed item only when every path in it is a folder in `_STACK_FOLDERS` (`tests/helpers/vcr_scrub.py`)
+or a `Test ...` or `Synth ...` file inside one, so add a new folder there. The recording run still passes; only the
+replay fails.
 
-The scrubber also runs when a cassette is loaded, so after changing it, run all the `test_servers_*_vcr.py` modules.
+The scrubber also runs when a cassette is loaded, so after changing it, run all the `tests/servers/test_*_vcr.py`
+modules.
 
 ## Recording against servers of your own
 

@@ -14,12 +14,10 @@ Yes, when both of these are true:
   `~/Library/Application Support/Plex Media Server`).
 - The app runs somewhere else: a NAS, a Linux server, or Docker, including Docker Desktop on the same Mac.
 
-Plex has no API for markers, so the app writes them into Plex's SQLite database. SQLite's locks only work between
-programs on the same machine. Docker Desktop runs the app in a Linux virtual machine, and across that boundary, or over a
-network share, they can corrupt the database. The node makes the write on Plex's Mac, with the same checks the app runs
-when it sits beside Plex.
+SQLite's locks only work between programs on one machine. Writing to Plex's database from Docker Desktop (a Linux
+virtual machine) or over a network share can corrupt it.
 
-No, when Plex's config folder is on a network share. SQLite can't be shared safely there, and the node refuses it.
+No, when Plex's config folder is on a network share. The node refuses it.
 
 ## What you need
 
@@ -74,8 +72,8 @@ in `node.json`, so it survives a restart.
 1. Download the newest release and unpack it.
 2. Run `install.sh` again as the same user, with the options you installed with.
 
-It replaces the program and keeps the key and the undo record. The node only has to be new enough, not match the app's
-version. The app shows **Update needed** when it isn't.
+It replaces the program and keeps the key and the undo record. The node's version doesn't have to match the app's.
+The app shows **Update needed** when the node is too old.
 
 ## Uninstall
 
@@ -100,15 +98,14 @@ Quit Plex, then in Terminal:
 ~/Library/Application\ Support/MediaPreviewGenerator/PlexDbNode/PlexDbNode --undo-loudness --dry-run
 ```
 
-`--dry-run` only counts what would be put back; run it again without `--dry-run` to restore. It finds Plex's database
-from its own record, also when you installed with `--plex-config-dir`. What it restores and what it leaves alone is in
+`--dry-run` only counts what would be put back. Run it again without `--dry-run` to restore. What it restores and
+what it leaves alone is in
 [Undoing it](../../docs/plex-loudness-normalization.md#undoing-it).
 
 ## Why it runs at login
 
-The node has to run as the same macOS user as Plex, because Plex's database files belong to that user. Plex for macOS
-starts when that user logs in, so the node does too, from a launchd agent in `~/Library/LaunchAgents`. It needs no
-administrator rights and can't reach anything that user can't. launchd starts it again if it stops.
+The node runs as the macOS user Plex runs as, because Plex's database files belong to that user. It starts when that
+user logs in, needs no administrator rights, and restarts if it stops.
 
 The download isn't notarized by Apple. The installer clears the download's quarantine flag on the program folder, so
 macOS starts it without asking.
