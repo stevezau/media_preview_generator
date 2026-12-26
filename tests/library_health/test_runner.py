@@ -20,6 +20,7 @@ from media_preview_generator.library_health.models import (
 )
 from media_preview_generator.library_health.runner import REREAD_INTERVAL_S, HealthRunner
 from media_preview_generator.library_health.store import HealthStore
+from media_preview_generator.results_versions import registry as results_registry
 from media_preview_generator.servers.base import ServerType
 from tests.library_health.runner_helpers import FakeRegistry, _catch_up_result, _cfg
 
@@ -1049,3 +1050,77 @@ def test_a_catch_up_is_found_by_its_library_not_by_the_job_name(monkeypatch):
     assert runner_module.catch_up_in_progress(cfg, "2") is False
     created[0].status = job_models.JobStatus.COMPLETED
     assert runner_module.catch_up_in_progress(cfg, "1") is False
+
+
+def _intro_result(server_id="a", **cell):
+    cells = {Feature.INTRO: Cell(CellState.COUNTED, **cell)}
+    return ServerResult(server_id, f"name-{server_id}", "plex", [LibraryResult("1", "TV", "show", 9, cells)], [])
+
+
+def test_a_check_reads_the_older_answers_once_and_saves_their_count(store, monkeypatch, plex_server):
+    older = {Feature.INTRO: frozenset({"/tv/a.mkv"})}
+    asked = []
+    monkeypatch.setattr(runner_module, "older_answers", lambda db, settings: asked.append(db) or older)
+    given = []
+
+    def count(cfg, server, **kwargs):
+        given.append(kwargs["older"])
+        return _intro_result(cfg.id, total=9, done=5, older=4)
+
+    monkeypatch.setattr(runner_module.plex_counter, "count_plex", count)
+    runner = _make_runner(store, FakeRegistry([(_cfg("a"), plex_server), (_cfg("b"), plex_server)]))
+
+    _check(runner, "manual")
+
+    assert asked == ["/nope"]
+    assert given == [older, older]
+    assert store.load()[0].libraries[0].cells[Feature.INTRO].older == 4
+
+
+def test_older_answers_that_cant_be_read_make_intro_and_credits_errors(store, monkeypatch, plex_server):
+    monkeypatch.setattr(runner_module, "older_answers", MagicMock(side_effect=runner_module.MarkersDbError("broken")))
+    counter = MagicMock(return_value=_intro_result(total=9))
+    monkeypatch.setattr(runner_module.plex_counter, "count_plex", counter)
+
+    _check(_make_runner(store, FakeRegistry([(_cfg("a"), plex_server)])), "manual")
+
+    assert counter.call_args.kwargs["markers_error"] == "broken"
+    assert counter.call_args.kwargs["older"] == {}
+
+
+def test_a_failed_cell_keeps_the_last_older_count(store, monkeypatch, plex_server):
+    store.replace_server(_intro_result(total=9, done=5, older=4))
+    failed = _intro_result()
+    failed.libraries[0].cells[Feature.INTRO] = Cell(CellState.ERROR, reason="db locked")
+    monkeypatch.setattr(runner_module.plex_counter, "count_plex", lambda *_a, **_kw: failed)
+
+    _check(_make_runner(store, FakeRegistry([(_cfg("a"), plex_server)])), "manual")
+
+    cell = store.load()[0].libraries[0].cells[Feature.INTRO]
+    assert (cell.state, cell.older) == (CellState.ERROR, 4)
+
+
+def test_cell_results_saved_before_older_existed_read_as_zero():
+    stored = Cell(CellState.COUNTED, total=3, done=3).to_dict()
+    del stored["older"]
+
+    assert Cell.from_dict(stored).older == 0
+
+
+def test_a_nightly_check_never_redoes_older_results(store, monkeypatch):
+    result = _catch_up_result("a", previews=0, chapters=0)
+    result.libraries[0].cells[Feature.CREDITS] = Cell(CellState.COUNTED, total=9, done=9, older=9)
+    runner, started = _catch_up_runner(store, monkeypatch, result)
+
+    _check(runner, "nightly")
+
+    assert started == []
+    assert store.load()[0].libraries[0].cells[Feature.CREDITS].older == 9
+
+
+@pytest.mark.parametrize("key", ["previews", "chapter_thumbnails", "loudness", "voice"])
+def test_library_health_needs_an_older_count_before_this_version_is_raised(key):
+    assert results_registry.current_version(key) == (1,), (
+        f"{key} has a new results version, so results can be older now: Library Health needs their count "
+        "(Cell.older), as Intro and Credits have"
+    )

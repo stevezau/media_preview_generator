@@ -550,3 +550,27 @@ def test_a_folder_gone_from_a_disk_mapped_inside_a_library_is_to_do(tmp_path):
 
     cell = _cells(result)[Feature.PREVIEWS]
     assert (cell.state, cell.todo) == (CellState.COUNTED, 1)
+
+
+@pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
+def test_older_answers_count_only_the_files_the_cell_counts_as_finished(server_type):
+    def server():
+        marked = [1, 5]
+        return _Server(
+            [_item(n, Chapters=[{"MarkerType": "IntroStart"}] if n in marked else []) for n in range(1, 6)],
+            segments={f"i{n}": [{"Type": "Intro"}] if n in marked else [] for n in range(1, 6)},
+        )
+
+    found = {"/media/f2.mkv": {Feature.INTRO}}
+    unreadable = {Feature.INTRO: frozenset({"/media/f4.mkv"})}
+    older = {Feature.INTRO: frozenset(f"/media/f{n}.mkv" for n in (1, 2, 3, 4, 9))}
+
+    without = _run(_cfg(server_type), server(), nothing_found=found, unreadable=unreadable)
+    with_older = _run(_cfg(server_type), server(), nothing_found=found, unreadable=unreadable, older=older)
+
+    intro = _cells(with_older)[Feature.INTRO]
+    assert (intro.older, intro.done, intro.nothing_found, intro.cant_do, intro.todo) == (2, 2, 1, 1, 1)
+    assert _cells(with_older)[Feature.CREDITS].older == 0
+    assert _cells(without)[Feature.INTRO].older == 0
+    assert _cells(without)[Feature.INTRO].todo == intro.todo
+    assert with_older.todo == without.todo

@@ -5,8 +5,16 @@ import unicodedata
 
 import pytest
 
-from media_preview_generator.library_health.markers_db import MarkersDbError, markers_db_path, nothing_found
+from media_preview_generator.library_health.markers_db import (
+    MarkersDbError,
+    markers_db_path,
+    nothing_found,
+    older_answers,
+)
 from media_preview_generator.library_health.models import Feature
+from media_preview_generator.marker_types import FileIdentity, Source
+from media_preview_generator.markers.credits.detector_due import CREDITS_TEXT_VERSION
+from media_preview_generator.markers.settings import load_global
 from media_preview_generator.markers.store import MarkerStore
 
 
@@ -75,3 +83,31 @@ def test_decomposed_accent_on_disk_is_keyed_composed(tmp_path):
     conn.close()
 
     assert nothing_found(db) == {unicodedata.normalize("NFC", "/tv/El Engaño.mkv"): {Feature.INTRO}}
+
+
+def test_older_answers_without_a_database_are_none(tmp_path):
+    assert older_answers(str(tmp_path / "nope.db"), load_global({})) == {}
+
+
+def test_older_answers_of_a_damaged_file_are_an_error(tmp_path):
+    bad = tmp_path / "markers.db"
+    bad.write_bytes(b"not a database at all" * 100)
+
+    with pytest.raises(MarkersDbError, match="Couldn't read the Intro & Credits results"):
+        older_answers(str(bad), load_global({}))
+
+
+def test_older_answers_are_keyed_by_feature_and_composed_path(tmp_path):
+    path = tmp_path / unicodedata.normalize("NFD", "Engaño.mkv")
+    path.write_bytes(b"x")
+    store = MarkerStore(str(tmp_path / "markers.db"))
+    rec = store.upsert_file(FileIdentity(str(path), 1, 1), duration_ms=1_500_000, season_key=None, is_movie=True)
+    store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=CREDITS_TEXT_VERSION - 1)
+    store.close()
+
+    found = older_answers(store.db_path, load_global({}))
+
+    assert found == {
+        Feature.CREDITS: frozenset({unicodedata.normalize("NFC", str(path))}),
+        Feature.INTRO: frozenset(),
+    }

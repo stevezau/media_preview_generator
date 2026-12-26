@@ -10,13 +10,14 @@ from typing import cast
 
 from loguru import logger
 
+from ..markers.settings import get_global_settings
 from ..servers.base import ServerConfig, ServerType, chapter_thumbnails_on
 from ..servers.plex import PlexServer
 from ..servers.registry import ServerRegistry
 from . import embyish as embyish_counter
 from . import plex as plex_counter
 from .failures import unreadable_paths
-from .markers_db import MarkersDbError, nothing_found
+from .markers_db import MarkersDbError, nothing_found, older_answers
 from .markers_db import markers_db_path as default_markers_db_path
 from .models import (
     CellState,
@@ -290,9 +291,11 @@ class HealthRunner:
                 self._last_error = _NO_REGISTRY_MESSAGE
             return
         found: dict[str, set[Feature]] = {}
+        older: dict[Feature, frozenset[str]] = {}
         markers_error = ""
         try:
             found = nothing_found(self._markers_db_path())
+            older = older_answers(self._markers_db_path(), get_global_settings())
         except MarkersDbError as exc:
             markers_error = str(exc)
         configs = [c for c in registry.configs() if c.enabled and (server_ids is None or c.id in server_ids)]
@@ -307,12 +310,17 @@ class HealthRunner:
             if self._is_cancelled():
                 raise CheckCancelled
             self._set_server_name(cfg.name)
-            self._check_one(registry, cfg, found, markers_error)
+            self._check_one(registry, cfg, found, older, markers_error)
         # Enabled ids, not just the ones checked now, so a limited check keeps other servers' rows.
         self._store.remove_missing_servers(enabled_ids)
 
     def _check_one(
-        self, registry: ServerRegistry, cfg: ServerConfig, found: dict[str, set[Feature]], markers_error: str
+        self,
+        registry: ServerRegistry,
+        cfg: ServerConfig,
+        found: dict[str, set[Feature]],
+        older: dict[Feature, frozenset[str]],
+        markers_error: str,
     ) -> None:
         """Count one server; a failure is remembered for that server and leaves its saved rows alone."""
         server = registry.get(cfg.id)
@@ -325,6 +333,7 @@ class HealthRunner:
                 cfg,
                 server,
                 nothing_found=found,
+                older=older,
                 cancel_check=self._is_cancelled,
                 progress=self._report,
                 unreadable=unreadable_paths(self._store),
@@ -379,6 +388,7 @@ class HealthRunner:
                 cell.not_showing = old_cell.not_showing
                 cell.waiting = old_cell.waiting
                 cell.cant_do = old_cell.cant_do
+                cell.older = old_cell.older
                 library.total = max(library.total, old_library.total)
                 result.todo.extend(self._store.todo_for(result.server_id, library.library_id, feature))
 

@@ -58,6 +58,7 @@ def count_embyish(
     progress: Callable[[str, int, int], None],
     unreadable: Mapping[Feature, frozenset[str]] | None = None,
     markers_error: str = "",
+    older: Mapping[Feature, frozenset[str]] | None = None,
 ) -> ServerResult:
     """Count previews and intro/credits for every library of an Emby or Jellyfin server.
 
@@ -70,6 +71,7 @@ def count_embyish(
         unreadable: Per feature, the paths a job found it can never do (``failures.unreadable_paths``); counted as
             "can't" rather than to do.
         markers_error: Why ``nothing_found`` couldn't be read; intro and credits are then errors, not counts.
+        older: Per intro/credits feature, the paths whose answer an earlier version made (``markers_db.older_answers``).
 
     Returns:
         The server's per-library cells and the files still to do.
@@ -96,6 +98,7 @@ def count_embyish(
                 cancel_check=cancel_check,
                 progress=progress,
                 unreadable=unreadable or {},
+                older=older or {},
             )
         except CheckCancelled:
             raise
@@ -274,6 +277,7 @@ def _count_library(
     cancel_check: Callable[[], bool],
     progress: Callable[[str, int, int], None],
     unreadable: Mapping[Feature, frozenset[str]],
+    older: Mapping[Feature, frozenset[str]],
 ) -> tuple[LibraryResult, list[TodoFile]]:
     is_jellyfin = cfg.type == ServerType.JELLYFIN
     counted = scope.to_count
@@ -336,8 +340,11 @@ def _count_library(
                 cell.done += 1
             elif feature in nothing_found.get(key, ()):
                 cell.nothing_found += 1
-            elif key in unreadable.get(feature, ()):
-                cell.cant_do += 1
             else:
-                add_todo(feature, item)
+                if key in unreadable.get(feature, ()):
+                    cell.cant_do += 1
+                else:
+                    add_todo(feature, item)
+                continue
+            cell.older += key in older.get(feature, ())
     return LibraryResult(scope.library_id, scope.name, scope.kind, len(items), cells), todo

@@ -125,6 +125,28 @@ def _line(key: str, label: str, count: int | None, since: datetime | None) -> st
     return f"{label} made before {_date(since)} use an earlier version."
 
 
+def _since_to_redo(entry: state.FeatureState | None, enabled: bool) -> str | None:
+    if entry is None or not enabled or entry.offer is None:
+        return None
+    # A clean redo reached every result it could: what still counts as older belongs to files it leaves out.
+    redone, since = parse_utc(entry.redone), parse_utc(entry.since)
+    if redone is not None and since is not None and redone >= since:
+        return None
+    return entry.since
+
+
+def redo_since(key: str) -> str | None:
+    """When the feature's older results date from, while a redo of them is on offer. It counts nothing.
+
+    Args:
+        key: A key of ``FEATURES``.
+
+    Returns:
+        The state's ``since``, or None when the feature is off, has no offer or was redone since then.
+    """
+    return _since_to_redo(state.read_state().get(key), _is_enabled(key))
+
+
 def build_report(key: str) -> FeatureReport:
     """Report one feature's older results.
 
@@ -145,11 +167,7 @@ def build_report(key: str) -> FeatureReport:
     since = parse_utc(entry.since) if entry else None
     line = _line(key, feature.label, count, since) if entry else ""
     offer = entry.offer if entry else None
-    show = enabled and offer is not None and bool(line)
-    if show and entry is not None:
-        # A clean redo reached every result it could: what still counts as older belongs to files it leaves out.
-        redone = parse_utc(entry.redone)
-        show = redone is None or since is None or redone < since
+    show = _since_to_redo(entry, enabled) is not None and bool(line)
     return FeatureReport(
         key=key,
         label=feature.label,

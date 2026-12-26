@@ -8,6 +8,8 @@ import unicodedata
 
 from loguru import logger
 
+from ..markers.settings import GlobalMarkersSettings
+from ..markers.versions import older_answer_paths
 from ..sqlite_maintenance import open_readonly
 from ..utils import get_config_dir
 from .models import Feature
@@ -64,3 +66,25 @@ def nothing_found(db_path: str) -> dict[str, set[Feature]]:
         logger.warning("Library Health: couldn't read the Intro & Credits results in {}: {}", db_path, exc)
         raise MarkersDbError(f"Couldn't read the Intro & Credits results: {exc}") from exc
     return found
+
+
+def older_answers(db_path: str, settings: GlobalMarkersSettings) -> dict[Feature, frozenset[str]]:
+    """Files whose intro/credits answer an earlier version made and a redo would read again.
+
+    Args:
+        db_path: Path to markers.db.
+        settings: The Intro & Credits settings.
+
+    Returns:
+        The INTRO and/or CREDITS feature -> ``nfc_path`` of each canonical path. Empty when there is no file.
+
+    Raises:
+        MarkersDbError: The file is there but can't be read.
+    """
+    if not os.path.isfile(db_path):
+        return {}
+    older = older_answer_paths(db_path, settings)
+    if older is None:
+        logger.warning("Library Health: couldn't read the Intro & Credits results in {}", db_path)
+        raise MarkersDbError("Couldn't read the Intro & Credits results")
+    return {Feature(mtype.value): frozenset(map(nfc_path, paths)) for mtype, paths in older.items()}

@@ -464,3 +464,98 @@ def test_a_running_check_updates_in_place_and_is_announced_once(authed_page: Pag
 
     expect(status).to_have_text("Check finished")
     expect(authed_page.locator("#lhProgress .lh-progress")).to_have_count(0)
+
+
+def _older_result() -> ServerResult:
+    result = _result()
+    cells = result.libraries[0].cells
+    cells[Feature.INTRO] = Cell(CellState.COUNTED, total=10, done=10, older=1)
+    cells[Feature.CREDITS] = Cell(CellState.COUNTED, total=200_000, done=199_997, older=63_600)
+    return result
+
+
+@pytest.fixture
+def redo_offered(authed_page: Page, app_url: str):
+    """The redo POST is answered here; ``older`` and ``redo_running`` are what the page is served."""
+    posts: list[dict] = []
+    served = {"running": False}
+
+    def answer_health(route):
+        response = route.fetch()
+        body = response.json()
+        for server in body["servers"]:
+            for library in server["libraries"]:
+                for feature in ("intro", "credits"):
+                    cell = library["cells"].get(feature)
+                    if cell is not None:
+                        cell["older"] = seeded_older.get(feature, 0)
+                        cell["redo_running"] = served["running"]
+        route.fulfill(response=response, json=body)
+
+    def answer_redo(route):
+        posts.append(route.request.post_data_json)
+        served["running"] = True
+        route.fulfill(status=202, json={"job_ids": ["j1"]})
+
+    seeded_older = {"intro": 1, "credits": 63_600}
+    authed_page.route(re.compile(r"/api/library-health$"), answer_health)
+    authed_page.route("**/api/results-versions/intro_credits/redo", answer_redo)
+    return posts, seeded_older
+
+
+@pytest.mark.e2e
+class TestOlderResults:
+    def test_the_line_replaces_all_checked_and_sits_under_to_do(
+        self, authed_page: Page, app_url: str, health_store: HealthStore, redo_offered
+    ) -> None:
+        health_store.replace_server(_older_result())
+
+        authed_page.goto(f"{app_url}/library-health")
+
+        intro = authed_page.locator('.lh-table td[data-label="Intro"]')
+        expect(intro.locator(".lh-older")).to_have_text("1 from an older version · Redo")
+        expect(intro).not_to_contain_text("All checked")
+        credits = authed_page.locator('.lh-table td[data-label="Credits"]')
+        expect(credits.locator(".lh-older")).to_have_text(re.compile(r"^63,600 from an older version · Redo$"))
+        order = credits.locator(".lh-cell > *").evaluate_all("els => els.map(e => e.className)")
+        assert order[:3] == ["lh-big", "lh-older", "lh-bar"]
+        button = credits.get_by_role("button", name="Redo 63,600 older Credits results in Movies")
+        assert button.bounding_box()["height"] >= 24
+        expect(intro.get_by_role("button", name="Redo 1 older Intro result in Movies")).to_be_visible()
+
+    def test_nothing_older_changes_nothing(
+        self, authed_page: Page, app_url: str, health_store: HealthStore, redo_offered
+    ) -> None:
+        _posts, older = redo_offered
+        older.clear()
+        health_store.replace_server(_older_result())
+
+        authed_page.goto(f"{app_url}/library-health")
+
+        expect(authed_page.locator('.lh-table td[data-label="Intro"]')).to_contain_text("All checked")
+        expect(authed_page.locator(".lh-older")).to_have_count(0)
+
+    def test_redo_posts_the_server_and_library_then_says_redoing(
+        self, authed_page: Page, app_url: str, health_store: HealthStore, redo_offered
+    ) -> None:
+        posts, _older = redo_offered
+        health_store.replace_server(_older_result())
+        authed_page.goto(f"{app_url}/library-health")
+
+        authed_page.get_by_role("button", name="Redo 63,600 older Credits results in Movies").click()
+
+        credits = authed_page.locator('.lh-table td[data-label="Credits"]')
+        expect(credits.locator(".lh-older")).to_have_text("63,600 from an older version · Redoing")
+        expect(credits.locator(".lh-older button")).to_have_count(0)
+        assert posts == [{"server_id": "e2e-plex", "library_id": "1"}]
+
+    def test_the_line_fits_a_phone(
+        self, authed_page: Page, app_url: str, health_store: HealthStore, redo_offered
+    ) -> None:
+        health_store.replace_server(_older_result())
+        authed_page.set_viewport_size({"width": 320, "height": 800})
+
+        authed_page.goto(f"{app_url}/library-health")
+
+        expect(authed_page.locator(".lh-older")).to_have_count(2)
+        assert authed_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

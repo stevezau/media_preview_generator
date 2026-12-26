@@ -314,6 +314,8 @@ job covers the whole library.
 - A preview counts when its file exists (Jellyfin: when Jellyfin says it has one). On Emby and Jellyfin, this page doesn't
   check that it was made from the current video. A preview job does, for previews this app made.
 - A file a job found broken counts as **can't be read** until the file changes.
+- **N from an older version** under Intro or Credits counts results an earlier version of this app made. **Redo** reads
+  both intros and credits again for those files in that library. The nightly check never redoes them.
 - Checking only reads. **Check again** runs it, as does the [nightly check](#built-in-jobs).
 
 Without access to Plex's database (directly or through a
