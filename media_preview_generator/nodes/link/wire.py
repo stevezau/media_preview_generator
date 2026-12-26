@@ -73,7 +73,8 @@ PIECES_AHEAD = 4
 # How long a piece waits for the reader to make room before the node is told to send it again. Short for the same reason
 # as HOLD_S: pieces stuck in a dead connection keep the node's other answers waiting.
 PIECE_HOLD_S = 8.0
-PIECE_READ_TIMEOUT_S = PIECE_HOLD_S + 5.0
+# The rest is for a slow uplink: two pieces at once take 15 s over 1 Mbit/s, and most of that counts as waiting.
+PIECE_READ_TIMEOUT_S = PIECE_HOLD_S + 12.0
 # Between tries of a node that can't reach the app; the last one repeats.
 RETRY_DELAYS_S = (1.0, 2.0, 4.0, 8.0, 10.0)
 

@@ -81,6 +81,7 @@ class FakeNode:
             "lines": [{"time": "2026-10-15T09:00:00+00:00", "level": "INFO", "message": "one"}, "two"]
         }
         self.access_requests: list = []
+        self.folders: list[str] = []
 
     def info(self):
         if isinstance(self.info_answer, Exception):
@@ -97,7 +98,7 @@ class FakeNode:
                 {"path": f["path"], "ok": self.visible, "node_path": "/n" + f["path"], "kind": "", "message": ""}
                 for f in files
             ],
-            "nearby": {},
+            "nearby": {folder: [] for folder in self.folders},
         }
 
     def log(self, lines=200):
@@ -249,10 +250,11 @@ class TestListAndProbe:
         info = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()["info"]
         assert info["node"]["version"] == "1.3.0"
 
-    def test_probe_suggests_one_row_per_library_folder(self, client, nodes, tmp_path):
+    def test_probe_suggests_one_row_per_library_folder_where_the_node_has_it(self, client, nodes, tmp_path):
         movies = _library(tmp_path)
+        nodes("http://nuc:9494").folders = [f"/media/{movies.name}"]
         info = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()["info"]
-        assert info["suggested_path_mappings"] == [{"app_prefix": str(movies), "node_prefix": str(movies)}]
+        assert info["suggested_path_mappings"] == [{"app_prefix": str(movies), "node_prefix": f"/media/{movies.name}"}]
 
     @pytest.mark.parametrize(("node_build", "match"), [("b" * 40, False), ("a" * 7, True), ("", True)])
     def test_probe_compares_the_build_of_the_same_version(self, client, nodes, monkeypatch, node_build, match):
@@ -1060,9 +1062,10 @@ class TestTestAccess:
         before = client.get(f"/api/nodes/{node_id}/suggested-mappings").get_json()
         assert before == {"path_mappings": [], "media_setup": {"servers": 0, "libraries": 0}}
         movies = _library(tmp_path)
+        nodes("http://nuc:9494").folders = [f"/media/{movies.name}"]
         after = client.get(f"/api/nodes/{node_id}/suggested-mappings").get_json()
         assert after == {
-            "path_mappings": [{"app_prefix": str(movies), "node_prefix": str(movies)}],
+            "path_mappings": [{"app_prefix": str(movies), "node_prefix": f"/media/{movies.name}"}],
             "media_setup": {"servers": 1, "libraries": 1},
         }
         assert _sm().nodes[0]["path_mappings"] == []

@@ -40,6 +40,7 @@ def short_waits(monkeypatch):
     monkeypatch.setattr(wire, "HOLD_S", 1.0)
     monkeypatch.setattr(wire, "NEXT_READ_TIMEOUT_S", 3.0)
     monkeypatch.setattr(wire, "GONE_S", 4.0)
+    monkeypatch.setattr(wire, "PIECE_HOLD_S", 1.0)
     monkeypatch.setattr(wire, "PIECE_READ_TIMEOUT_S", 3.0)
 
 
