@@ -448,6 +448,7 @@ ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("decisions", "rule", "TEXT"),
     ("decisions", "notes", "TEXT NOT NULL DEFAULT '[]'"),
     ("decisions", "shortening_servers", "TEXT NOT NULL DEFAULT '[]'"),
+    ("evidence", "state", "TEXT"),
 )
 
 

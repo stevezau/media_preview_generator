@@ -2466,14 +2466,15 @@ source's ⓘ says what it is and when it's used.
 | IntroDB.app | No key needed. TV only. |
 | SkipDB | Free. Counts only an answer matched to your file's own length, and only once another source agrees with it. |
 | Matching audio across a season | TV intros. Finds the theme tune a season's episodes share and publishes an intro by itself when nothing else answers, so a show no online database has still gets intros. Needs an ffmpeg with chromaprint, which the amd64 Docker image has. Elsewhere Settings shows **Not available** and why. It uses the CPU on the worker that runs the file. |
-| On-screen credit text | Finds where the credit roll starts from text on screen near the end of the file ([where it looks](https://mediapreviewgenerator.dev/guides/#where-to-look-for-credits)). It publishes credits on its own, and stops the skip at the last credit when a scene follows the roll. When an episode shows names while its last scene is still playing, the skip starts after that scene ([details](https://mediapreviewgenerator.dev/guides/#credits-over-an-episodes-last-scene)). A GPU worker uses its GPU when a quick self-test shows it finds the same text as the CPU. A CPU worker uses the CPU. On TV recordings with a channel logo or other on-screen graphics it is about as accurate as Plex's own credits detection. It can miss credits that start more than about 1½ minutes before the search window, and it gives no answer for a file with text on screen through most of its ending (a burnt-in timecode). On TV recordings with channel graphics it can skip into the story, and it can put credits on sports broadcasts, which have none. A file that stops before the length it says it has (a download cut short) has no ending to read: the job log says so, and the file isn't read again until it changes. A file that times out is left alone for a day unless it changes or you **Re-detect** it. |
+| On-screen credit text | Finds where the credit roll starts from text on screen near the end of the file ([where it looks](https://mediapreviewgenerator.dev/guides/#where-to-look-for-credits)). It publishes credits on its own, and stops the skip at the last credit when a scene follows the roll. When an episode shows names while its last scene is still playing, the skip starts after that scene ([details](https://mediapreviewgenerator.dev/guides/#credits-over-an-episodes-last-scene)). A GPU worker uses its GPU when a quick self-test shows it finds the same text as the CPU. A CPU worker uses the CPU. On TV recordings with a channel logo or other on-screen graphics it is about as accurate as Plex's own credits detection. It gives no answer for a file with text on screen through most of its ending (a burnt-in timecode). On TV recordings with channel graphics it can skip into the story, and it can put credits on sports broadcasts, which have none. A file that stops before the length it says it has (a download cut short) has no ending to read: the job log says so, and the file isn't read again until it changes. A file that times out is left alone for a day unless it changes or you **Re-detect** it. |
 | Markers already on your servers | A second opinion only. See below. |
 
 How a file is decided:
 
 - Each marker type is decided on its own, so one can be sent when the other isn't found.
 - Two answers agree when their intro ends are within 5 seconds, or their credits starts within 10 seconds. When sources
-  agree, the one higher in your order supplies the times, except that credit text can set where credits start.
+  agree, the one higher in your order supplies an intro's end or a credits start. Season audio's intro end is used over
+  IntroDB's or TheIntroDB's, and credit text can set where credits start.
 - Chapters decide on their own, unless two other independent sources agree on something different.
 - An online database's answer is published once an independent source agrees with it: credit text, season audio, another
   database, or a server's own marker. IntroDB and TheIntroDB count as one source.
@@ -2485,15 +2486,15 @@ How a file is decided:
 - Online databases sometimes list the recap or a scene as the intro. When season audio hears the titles somewhere else
   and no two sources agree, season audio's intro is used if one of these is true:
   - the show's name is on screen during it, or in the 2 seconds after it;
-  - the name isn't on screen in either place, at least three other episodes play the same sound, it starts 30 seconds or
+  - the name isn't on screen in either place, at least three other episodes play the same sound, it starts 20 seconds or
     more into the file, and the listing doesn't overlap it;
   - one of your servers has its own intro marker that ends within 5 seconds of it, at least three other episodes play
-    the same sound, it starts 30 seconds or more into the file, and the listing doesn't overlap it;
+    the same sound, it starts 20 seconds or more into the file, and the listing doesn't overlap it;
   - one of your servers has its own intro marker that ends within 5 seconds of it, and a single online database answers,
     with times that overlap it.
 
-  An opening under 20 seconds at the very start of the file doesn't count here, and neither does one that a chapter or a
-  server's own marker contradicts.
+  An opening under 20 seconds at the very start of the file doesn't count here, and neither does one that a
+  server's own marker contradicts. A file with an intro chapter doesn't use this rule.
 - An online database can time a whole season on another release, for example one without the channel's logo at the start.
   When IntroDB or TheIntroDB lists an intro of the same length as season audio's, and at least two other episodes of the
   season are off by the same amount, the times season audio heard in your file are used. An intro under 20 seconds that
@@ -2504,9 +2505,11 @@ How a file is decided:
   [Season audio](https://mediapreviewgenerator.dev/guides/#season-audio)), and never credits. When season audio finds an opening of 10 to 20 seconds
   at the very start of the file, the show's name on screen, IntroDB, TheIntroDB or the show's other episodes have to
   confirm it.
-- Answers fail the sanity checks if an intro runs to the end of the file, or credits start before the last 25%. On an
-  episode under 30 minutes, credit text and an online database that agree on a credits start may place it anywhere in the
-  part searched for credit text.
+- Answers fail the sanity checks if an intro runs to the end of the file, or credits start before the last 25% (or
+  before your credits window, and never before the middle). A movie's credits can start at most 15 minutes before the
+  end, or a tenth of the film if that is longer (or your movie window, if that is longer still). On an episode under 30
+  minutes, credit text and an online database that agree on a credits start may place it anywhere in the part searched
+  for credit text.
 - An intro that starts after 35% of the file needs two separate proofs. It may end up to 5 seconds into the credits, and
   overlap the recap by up to 5 seconds. A recap that starts after 35% fails the sanity checks.
   - A proof is one of these: IntroDB or TheIntroDB (they count as one), SkipDB, the file's own "Intro" chapter, a
@@ -2542,13 +2545,13 @@ as an episode, or the last tenth of a longer file) or 5, 10, 15, 20 or 30 minute
 When credits are already rolling at the start of the window, the search reads back 2 minutes at a time, only as far as a
 start could still be used: the last quarter of the file, and for a movie 15 minutes or a tenth of the file from the end,
 whichever is longer (or your movie window, if that is longer still). When an episode's search finds no credit text but
-the online databases agree on a credits start inside it, the 2 minutes around that start are read again at 2 frames a
-second, once for each start they give. IntroDB and TheIntroDB times may come from a release that plays at the other
-speed (PAL against film), so on those files the same start adjusted to the file's speed is read too. One decode stops
-after 10 minutes. A file that runs out of time is tried again the next day. Raise a window only if credits are being
-missed because they start earlier than it reaches. A longer window takes longer to decode for every file. Credits never
-start before the middle of the file. Changing a window reads files again on the new window (files on Automatic are not
-read again). Locked markers are unaffected.
+an online database puts the credits start inside it, the 2 minutes around that start are read again at 2 frames a
+second. If several databases have a start, they have to agree. IntroDB and TheIntroDB times may come from a release that
+plays at the other speed (PAL against film), so on those files the same start adjusted to the file's speed is read too.
+One decode stops after 10 minutes. A file that runs out of time is tried again the next day. Raise a window only if
+credits are being missed because they start earlier than it reaches. A longer window takes longer to decode for every
+file. Credits never start before the middle of the file. Changing a window reads files again on the new window (files on
+Automatic are not read again). Locked markers are unaffected.
 
 **TheIntroDB.** The source is off by default, and pasting your own free key is optional. The key is masked (`****`) everywhere it's shown or returned by the
 API, and never logged. The usage line in Settings reads "N of today's lookups used · limit set by TheIntroDB". A key raises
@@ -2590,8 +2593,8 @@ These rules cover what the table and the list above leave open.
 
 #### Agreement and order
 
-- Once a type is settled by anything other than chapters alone, season audio alone or what sources that disagree have in
-  common, the sources after it are skipped as not needed. Your servers' own markers are always read.
+- Once every marker type is settled by something other than chapters alone, season audio alone or what sources that
+  disagree have in common, the sources after that are skipped as not needed. Your servers' own markers are always read.
 - If SkipDB's credits disagree with a credits chapter, credit text is read too. If it agrees with SkipDB, those two decide.
   If not, the chapter stands.
 - If two other sources (season audio can be one of them) agree on a different end for an intro chapter, season audio
@@ -2608,23 +2611,23 @@ These rules cover what the table and the list above leave open.
 - An intro and a recap that overlap by more than 5 seconds are both left out. A recap from the file's own chapters is left
   out alone, even when your servers already have it, if season audio and a second independent source have the intro. A
   recap you locked always stays. A 10 to 20 second opening never takes a recap's place.
-- When a credits chapter is off the credit roll, the skip starts at the first credit text and still ends where the chapter
-  ends.
+- When a credits chapter is off the credit roll and no other source agrees with its start, the skip starts at the first
+  credit text. It ends no later than the chapter does.
 - When sources agree on an intro, it starts at the latest start that two of them give within 5 seconds of each other
   (IntroDB and TheIntroDB count as two here). If no two do, it starts at the latest start any of them gives.
-- When that would leave under 20 seconds of titles season audio hears as 20 seconds or more, starting over 5 seconds
-  earlier, the intro starts where season audio's does.
+- If that would leave less than 20 seconds, and season audio hears at least 20 seconds of titles that start more than 5
+  seconds earlier, the intro starts where season audio's does.
 - When sources agree on credits, the start comes from the first one in your order. Credit text supplies the start instead
   when the two are more than 5 seconds apart. On an episode, it also does when that first one is an online database that
   starts more than 1 second before credit text.
-- An online database's credits may end up to 5 seconds past the end of your file. The skip then stops at the end of the file.
+- IntroDB's and TheIntroDB's credits may end up to 5 seconds past the end of your file. The skip then stops at the end of the file.
 - A lone SkipDB answer never publishes credits: they often start minutes before the real credit roll. Previous season
   audio never publishes alone either.
 
 #### Server markers
 
-- Once credits are decided, a server's own credits start can move this app's later: when none of that server's markers
-  covers the decided start and one starts more than 10 seconds after it. On an episode whose credits only online
+- Once credits are decided, a server's own credits start can move this app's later: when it is more than 10 seconds after the
+  decided start, and no server's marker covers that start or begins close to it. On an episode whose credits only online
   databases found, 5 seconds is enough. The job log then says "start moved to the server's own marker". Intro ends
   never move this way.
 - Season audio and a server's own marker never confirm each other. When only those two have an intro and they disagree,
@@ -2656,7 +2659,8 @@ These rules cover what the table and the list above leave open.
 
 #### Season audio
 
-Season audio compares an episode with the other episodes of its season.
+Season audio compares an episode with the other episodes of its season. It finds intros up to 2 minutes long by itself.
+Chapters and online databases can give intros up to 5 minutes long.
 
 - It uses the video files in the same folder whose names carry the same season number. In a folder with more than 40 of
   them, it uses the 40 nearest by episode number.

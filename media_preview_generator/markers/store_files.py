@@ -525,7 +525,7 @@ class FilesMixin(EvidenceMixin, ShareMixin):
                     "missing_since=NULL WHERE id=?",
                     (duration_ms, season_key, now, file_id),
                 )
-            self._write_evidence(conn, file_id, Source.CHAPTERS, chapters, "", "", chapter_version, (), now)
+            self._write_evidence(conn, file_id, Source.CHAPTERS, chapters, "", "", None, chapter_version, (), now)
             if new_file:
                 conn.execute(
                     "INSERT OR REPLACE INTO evidence_versions (file_id, source, origin, version) VALUES (?,?,?,?)",

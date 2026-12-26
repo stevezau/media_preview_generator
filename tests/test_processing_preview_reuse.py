@@ -11,10 +11,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 from loguru import logger
-from PIL import Image
 
 from media_preview_generator.bif_reader import read_bif_metadata
-from media_preview_generator.output import EmbyBifAdapter
 from media_preview_generator.processing.frame_cache import get_frame_cache, reset_frame_cache
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherStatus
@@ -62,6 +60,8 @@ class TestCrossServerBifReuse:
         # decode and trip the trickplay publish step.
         existing_bif = media_dir / "Reuse (2024)-320-10.bif"
         from io import BytesIO
+
+        from PIL import Image
 
         real_frames: list[bytes] = []
         for _ in range(6):
@@ -177,6 +177,8 @@ class TestCrossServerBifReuse:
             ``(result, emby_bif_path, generate_images_calls)``.
         """
         from io import BytesIO
+
+        from PIL import Image
 
         mock_config.thumbnail_interval = 5
         media_root = tmp_path / "data" / "movies"
@@ -619,7 +621,7 @@ class TestPlexBundleNeedsNoNote:
     def test_only_the_plex_bundle_is_fresh_without_a_matching_note(
         self, tmp_path, adapter_name, expected_after_replacement
     ):
-        from media_preview_generator.output import PlexBundleAdapter
+        from media_preview_generator.output import EmbyBifAdapter, PlexBundleAdapter
         from media_preview_generator.output.journal import write_meta
         from media_preview_generator.processing.preview_sources import outputs_fresh
 
@@ -716,6 +718,7 @@ class TestPlexBundleNeedsNoNote:
         assert result.plex_refresh_requested is bool(unshown)
 
     def test_publishing_an_emby_bif_still_writes_its_note(self, tmp_path):
+        from media_preview_generator.output import EmbyBifAdapter
         from media_preview_generator.output.journal import meta_path_for, outputs_fresh_for_source
         from media_preview_generator.processing.publish_server import publish_one
 

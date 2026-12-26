@@ -14,9 +14,9 @@ from .decide import (
 from .decide_agreement import AUDIO_OR_SERVER
 from .decide_model import DecisionStatus, TypeDecision
 from .decide_sources import without_audio_openings
-from .decision_rules import Rule
+from .decision_rules import RowState, Rule
 from .missing import gone_now
-from .models import SERVER_SOURCES, STALE_SERVER_MARKERS_DETAIL, Candidate, MarkerType, Source
+from .models import SERVER_SOURCES, Candidate, MarkerType, Source
 from .pipeline_context import ONLINE_LABELS, LocalDetectorSpec, PipelineContext
 from .pipeline_facts import Owning, answer_from_another_version, answered_at_this_version, decision_order, rests_only_on
 from .pipeline_item import ItemServers
@@ -194,7 +194,7 @@ def _answers_now(ctx: PipelineContext, rec: FileRecord) -> list[tuple[Candidate,
         if row.type is not None
         and row.start_ms is not None
         and row.source.value in enabled
-        and row.detail != STALE_SERVER_MARKERS_DETAIL
+        and row.state is not RowState.MADE_FOR_EARLIER_FILE
     ]
 
 

@@ -24,11 +24,12 @@ start, so a wrong step ships to real settings files. Touching `upgrade.py` is an
    setting keys, no internals). A step that returns no notes adds no line to the notice.
 6. Update the code that reads the setting in the same change, and the defaults in `settings_manager.py` if the key
    is new or gone.
-7. Tests in `tests/test_upgrade.py`, in a `TestMigrateToV<N>` class (copy `TestMigrateToV23`): the step on a file
+7. Tests in the newest `tests/test_upgrade_schema_v*.py`, in a `TestMigrateToV<N>` class (copy `TestMigrateToV23` in
+   `test_upgrade_schema_v15_to_v24.py`): the step on a file
    in the old shape, the step on one already migrated (returns `[]`, changes nothing), and `_migrate_schema` from
    `_schema_version` `<N>-1` ending at `CURRENT_SCHEMA_VERSION` with the notice. Seed settings in the shape
    the app really writes.
-8. Run `pytest --no-cov tests/test_upgrade.py tests/test_worker_group_migration.py -q`.
+8. Run `pytest --no-cov tests/test_upgrade*.py tests/test_worker_group_migration.py -q`.
 
 ## Rules
 

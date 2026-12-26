@@ -24,6 +24,10 @@ SENTENCES = [
     ("no evidence", Rule.NO_EVIDENCE),
     ("1 answer failed the sanity checks: its times can't be right for this file", Rule.SANITY_FAILED),
     ("3 answers failed the sanity checks: their times can't be right for this file", Rule.SANITY_FAILED),
+    (
+        f"{Rule.HEARD_OPENING.phrase}; 2 answers failed the sanity checks: their times can't be right for this file",
+        Rule.HEARD_OPENING,
+    ),
     ("an intro after 35% of the file needs a second proof", Rule.LATE_NEEDS_PROOF),
     ("chapters", Rule.CHAPTERS),
     ("chapters, credit text agrees", Rule.CHAPTERS_CONFIRMED),

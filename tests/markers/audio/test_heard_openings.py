@@ -42,7 +42,6 @@ from media_preview_generator.markers.decide_model import (
 from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.importers import imported_detail
 from media_preview_generator.markers.models import (
-    STALE_SERVER_MARKERS_DETAIL,
     Candidate,
     FileIdentity,
     Marker,
@@ -1094,8 +1093,7 @@ def test_a_servers_marker_for_an_earlier_file_doesnt_make_it_their_intro(store, 
     paths = episodes(*SIX[:2])
     _fingerprint(store, paths, _points(_at_the_start(1, 2)))
     marker = Candidate(MarkerType.INTRO, 0, 18_000, Source.SERVER_MARKERS, stale=stale)
-    detail = STALE_SERVER_MARKERS_DETAIL if stale else ""
-    store.replace_evidence(store.get_file(paths[1]).id, Source.SERVER_MARKERS, [marker], detail=detail)
+    store.replace_evidence(store.get_file(paths[1]).id, Source.SERVER_MARKERS, [marker])
     ctx = _context(store, paths[0], sources=("server_markers", "season_audio"))
     other = store.get_file(paths[1])
     assert season_openings._is_their_intro(ctx, other, [Run(0.0, 18.0, 0.0, 18.0)]) is theirs
