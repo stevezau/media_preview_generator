@@ -33,7 +33,7 @@ pre-commit install        # optional: runs the checks on every commit
 Run the web app (add `--reload` for live reload):
 
 ```bash
-gunicorn --bind 127.0.0.1:8080 --worker-class gthread --workers 1 --threads 8 \
+gunicorn --bind 127.0.0.1:8080 --worker-class gthread --workers 1 --threads 32 \
   "media_preview_generator.web.wsgi:app"
 ```
 

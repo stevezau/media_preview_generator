@@ -43,6 +43,7 @@ Inside `media_preview_generator/`, start here:
 - `output/`: one publisher per file layout behind `OutputAdapter` (`base.py`). `journal.py` keeps the `.meta` notes that
   say whether an output is current.
 - `gpu/`: finds the graphics cards and what each can do.
+- `media/`: what ffprobe and FFmpeg say about a file. `subprocesses/`: starts, watches, pauses and kills them.
 - `markers/`: `pipeline.py` takes a file through its steps. Answers come from `sources/`, `credits/` and `audio/`;
   `decide.py` turns stored answers into markers; `publishers/` writes them to each server. The order of the intro rules is
   two lists: `_INTRO_PASSES` (`intro_passes.py`, which answers are asked) and `_INTRO_STAGES` (`decide.py`, what one asking

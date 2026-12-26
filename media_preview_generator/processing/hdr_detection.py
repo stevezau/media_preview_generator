@@ -67,18 +67,28 @@ def is_dolby_vision(hdr_format: str | None) -> bool:
 _SDR_TRANSFERS = frozenset({"bt.709", "bt.601", "bt.470 system m", "bt.470 system b/g", "smpte 240m", "srgb/sycc"})
 # Dolby Vision profile tags (MediaInfo's HDR_Format_Profile, e.g. "dvhe.05 / ") whose base layer isn't viewable:
 # Profile 5, and AV1 10 (10.0 can't be told from 10.2).
-_NO_BASE_LAYER_TAG = re.compile(r"^(?:(?:dvhe|dvh1|dvav|dva1)\.05|dav1\.10)(?:\.\d+)?$")
+_PROFILE_5_TAG = re.compile(r"^(?:dvhe|dvh1|dvav|dva1)\.05(?:\.\d+)?$")
+_AV1_10_TAG = re.compile(r"^dav1\.10(?:\.\d+)?$")
 
 DynamicRange = Literal["sdr", "hdr", "dv_profile5"]
 
 
+def _profile_tags(hdr_format_profile: object) -> list[str]:
+    """The profile tags in MediaInfo's ``HDR_Format_Profile``; anything but a string holds none."""
+    if not isinstance(hdr_format_profile, str):
+        return []
+    return [tag for tag in (part.strip().lower() for part in hdr_format_profile.split("/")) if tag]
+
+
+def is_profile_5(hdr_format_profile: object) -> bool:
+    """Whether the file's Dolby Vision record says Profile 5."""
+    return any(_PROFILE_5_TAG.match(tag) for tag in _profile_tags(hdr_format_profile))
+
+
 def _profile_allows_sdr(hdr_format_profile: object) -> bool:
     """Whether the profile tag is present and none of its tags is Profile 5 or AV1 10."""
-    if not isinstance(hdr_format_profile, str):
-        return False
-    tags = [tag.strip().lower() for tag in hdr_format_profile.split("/")]
-    tags = [tag for tag in tags if tag]
-    return bool(tags) and not any(_NO_BASE_LAYER_TAG.match(tag) for tag in tags)
+    tags = _profile_tags(hdr_format_profile)
+    return bool(tags) and not is_profile_5(hdr_format_profile) and not any(_AV1_10_TAG.match(tag) for tag in tags)
 
 
 def dynamic_range(

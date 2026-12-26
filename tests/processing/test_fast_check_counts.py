@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -137,7 +138,7 @@ def steady_state(tmp_path, mock_config, monkeypatch):
         target,
         chapters.ChapterOutcome("queued", total=2),
     )
-    monkeypatch.setattr(MediaInfo, "parse", lambda _path: object())
+    monkeypatch.setattr(MediaInfo, "parse", lambda _path: SimpleNamespace(video_tracks=[]))
     monkeypatch.setattr(
         chapters,
         "extract_chapter_frame",

@@ -2,6 +2,11 @@
 
 Import from the submodules: this package exports nothing itself, so a small module here loads without the engine.
 
+Creating a job:
+
+* :mod:`.sources` names what can create one: a user, a schedule, a webhook.
+* :mod:`.join_delay` says how long a webhook's job waits for more files to join it.
+
 Running a job:
 
 * :mod:`.orchestrator` lists a job's files, from a library scan or a webhook, and hands them to the dispatcher.

@@ -395,11 +395,15 @@ def _comments(repo: str, number: int) -> list[Comment]:
         f"repos/{repo}/issues/{number}/comments",
         "--paginate",
         "--jq",
-        r".[] | [.user.login, .user.type, .author_association, .created_at] | @tsv",
+        r".[] | [.user.login, .user.type, .author_association, .created_at, "
+        r'((.body // "") | contains("@claude"))] | @tsv',
     )
     comments = []
     for line in out.splitlines():
-        login, kind, association, at = line.split("\t")
+        login, kind, association, at, for_the_agent = line.split("\t")
+        # "@claude go" is the owner's request to the agent, not an answer to the author.
+        if association == "OWNER" and for_the_agent == "true":
+            continue
         comments.append(Comment(login=login, is_bot=kind == "Bot", is_owner=association == "OWNER", at=at))
     return sorted(comments, key=lambda c: c.at)
 

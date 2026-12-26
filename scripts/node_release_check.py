@@ -26,6 +26,8 @@ import os
 import re
 import subprocess  # nosec B404 - runs git and this repo's own Python
 import sys
+from collections.abc import Callable
+from functools import partial
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TAG_PREFIX = "marker-agent-v"
@@ -72,19 +74,27 @@ def last_node_tag() -> str:
     return last_tag(TAG_PREFIX, 3)
 
 
-def changed_since(tag: str, ref: str, paths: list[str]) -> list[str]:
-    """The files among ``paths`` (files, or folders ending in ``/``) that differ between ``tag`` and ``ref``.
+def changed_since(tag: str, ref: str, ships: Callable[[str], bool]) -> list[str]:
+    """The files that ship (``ships`` says so for a path) and differ between ``tag`` and ``ref``.
 
-    A file that only moved is unchanged, so the diff covers the whole repository: git pairs a file with its old path
-    only when it sees both.
+    A file that only moved is unchanged, unless it moved out of what ships. The diff covers the whole repository: git
+    pairs a file with its old path only when it sees both.
     """
-    lines = [line.split("\t") for line in _git("diff", "--name-status", "-M", f"{tag}..{ref}").splitlines()]
-    wanted = tuple(path for path in paths if path.endswith("/"))
-    return [
-        names[-1]
-        for status, *names in lines
-        if status != "R100" and (names[-1] in paths or names[-1].startswith(wanted))
-    ]
+    changed = []
+    for line in _git("diff", "--name-status", "-M", f"{tag}..{ref}").splitlines():
+        status, *names = line.split("\t")
+        old, new = names[0], names[-1]
+        if ships(new):
+            if status != "R100":
+                changed.append(new)
+        elif ships(old):
+            changed.append(old)
+    return changed
+
+
+def _in_the_dll(folder: str, path: str) -> bool:
+    """Whether a plugin's DLL is built from ``path``: its tests and READMEs aren't in it."""
+    return path.startswith(folder) and not path.startswith(f"{folder}tests/") and not path.endswith(".md")
 
 
 def check_plugins(ref: str) -> int:
@@ -96,12 +106,7 @@ def check_plugins(ref: str) -> int:
             print(f"No {prefix}* tag found; can't tell what changed in the {name}.")
             code = 2
             continue
-        # The tests and READMEs aren't in the DLL: a change there alone releases nothing.
-        changed = [
-            path
-            for path in changed_since(tag, ref, [folder])
-            if not path.startswith(f"{folder}tests/") and not path.endswith(".md")
-        ]
+        changed = changed_since(tag, ref, partial(_in_the_dll, folder))
         if not changed:
             print(f"{name} unchanged since {tag}: no release needed.")
             continue
@@ -174,8 +179,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"AGENT_VERSION is {current} but the last node release is {released}: tag {TAG_PREFIX}{current}.")
         return 1
 
-    paths = sorted(set(node_module_files())) + list(NODE_FOLDERS)
-    changed = changed_since(tag, args.ref, paths)
+    modules = set(node_module_files())
+    changed = changed_since(tag, args.ref, lambda path: path in modules or path.startswith(NODE_FOLDERS))
     if not changed:
         print(f"Node unchanged since {tag}: no node release needed.")
         return 0

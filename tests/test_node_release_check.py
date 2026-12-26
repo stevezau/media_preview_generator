@@ -170,6 +170,19 @@ class TestThePlugins:
         out = capsys.readouterr().out
         assert "plugins/emby/Edited.cs" in out and "Kept.cs" not in out
 
+    @pytest.mark.parametrize("target", ["plugins/emby/tests/A.cs", "elsewhere/A.cs"])
+    def test_a_file_that_moved_out_of_the_dll_is_a_change(self, repo, tmp_path, capsys, target):
+        (tmp_path / "plugins" / "emby").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "plugins" / "emby" / "A.cs").write_text("a line of code\n" * 20)
+        repo()
+        check._git("tag", "emby-plugin-v1.0.1.0")
+        (tmp_path / target).parent.mkdir(parents=True, exist_ok=True)
+        check._git("mv", "plugins/emby/A.cs", target)
+        repo()
+
+        assert check.main(["--plugins"]) == 1
+        assert "plugins/emby/A.cs" in capsys.readouterr().out
+
     def test_the_newest_version_tag_counts_not_the_newest_by_text(self, repo):
         repo("plugins/emby/Api/A.cs")
         check._git("tag", "emby-plugin-v1.0.0.10")

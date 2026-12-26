@@ -615,7 +615,7 @@ class TestReconcile:
 class TestReconcileReadsCurrentState:
     def test_comments_and_request_time_are_parsed_from_the_api(self, monkeypatch):
         rows = {
-            "comments": "reporter\tUser\tNONE\t2026-01-02T09:00:00Z\nstevezau-bot[bot]\tBot\tNONE\t2026-01-01T10:00:05Z\n",
+            "comments": "reporter\tUser\tNONE\t2026-01-02T09:00:00Z\tfalse\nstevezau-bot[bot]\tBot\tNONE\t2026-01-01T10:00:05Z\tfalse\n",
             "events": "2026-01-01T10:00:00Z\n2026-01-01T10:05:00Z\n",
         }
         monkeypatch.setattr(
@@ -663,7 +663,7 @@ class TestMain:
         assert issue_bot.main(["issue_bot.py", command]) == 0
         return sent
 
-    ANSWERED = "reporter\tUser\tNONE\t2026-01-02T09:00:00Z\n"
+    ANSWERED = "reporter\tUser\tNONE\t2026-01-02T09:00:00Z\tfalse\n"
     NEW = {"AUTHOR_ASSOCIATION": "NONE", "RESULT": json.dumps({"kind": "bug", "missing_details": ["logs"]})}
 
     def test_a_new_bug_with_missing_details_is_asked_and_waits_on_the_author(self, monkeypatch):
@@ -814,7 +814,7 @@ class TestMainSafetyInputs:
             monkeypatch,
             "new",
             env={"RESULT": self.RESULT, "AUTHOR_ASSOCIATION": "NONE"},
-            comments="reporter\tUser\tNONE\t2026-01-02T09:00:00Z\n",
+            comments="reporter\tUser\tNONE\t2026-01-02T09:00:00Z\tfalse\n",
         )
 
         assert ran[0] == self._edit("--add-label", "bug,needs reply")
@@ -837,7 +837,7 @@ class TestMainSafetyInputs:
             "comment",
             env={"ISSUE_AUTHOR": "reporter"},
             labels=["waiting response"],
-            comments="reporter\tUser\tNONE\t2026-01-02T09:00:00Z\n",
+            comments="reporter\tUser\tNONE\t2026-01-02T09:00:00Z\tfalse\n",
             events="2026-01-01T10:00:00Z\n",
         )
 
@@ -856,11 +856,23 @@ class TestMainSafetyInputs:
             "comment",
             env={"ISSUE_AUTHOR": "reporter"},
             labels=["needs reply"],
-            comments="reporter\tUser\tNONE\t2026-01-02T09:00:00Z\nstevezau\tUser\tOWNER\t2026-01-02T10:00:00Z\n",
+            comments="reporter\tUser\tNONE\t2026-01-02T09:00:00Z\tfalse\nstevezau\tUser\tOWNER\t2026-01-02T10:00:00Z\tfalse\n",
             state=state,
         )
 
         assert ran == [self._edit(*flags)]
+
+    def test_the_owners_request_to_the_agent_is_no_answer_to_the_author(self, monkeypatch):
+        ran = self._run(
+            monkeypatch,
+            "comment",
+            env={"ISSUE_AUTHOR": "reporter"},
+            labels=["needs reply"],
+            comments="reporter\tUser\tNONE\t2026-01-02T09:00:00Z\tfalse\nstevezau\tUser\tOWNER\t2026-01-02T10:00:00Z\ttrue\n",
+            state="open",
+        )
+
+        assert ran == []
 
     def test_closing_clears_the_alert(self, monkeypatch):
         ran = self._run(monkeypatch, "closed", labels=["bug", "needs reply"])
