@@ -547,7 +547,7 @@ def save_answer(path: str | None, rows: list[dict]) -> dict:
 
 
 def search_results() -> list[dict]:
-    """``GET /api/media/search?q=matrix`` plus a show, as ``api_media_search.media_search`` merges them."""
+    """``GET /api/media/search?q=matrix`` plus a show, as ``search.all_servers.search_all_servers`` merges them."""
     plex = [{"id": "plex-1", "name": "Plex", "type": "plex"}]
     both = plex + [{"id": "jf-1", "name": "Jellyfin", "type": "jellyfin"}]
     return [
