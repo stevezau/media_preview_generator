@@ -953,7 +953,7 @@ class TestChapterRefusalsNameTheNode:
         _client, run = check
         monkeypatch.setattr(plex_db_role, "AGENT_VERSION", "1.2.3")
         report = run()
-        assert report.state is Capability.AGENT_UNAVAILABLE
+        assert report.state is Capability.PLUGIN_OUTDATED
         assert report.message.endswith("is version 1.2.3; this app needs 1.3.0 or newer. Update the node.")
 
     def test_no_chapter_answer(self, check, monkeypatch):

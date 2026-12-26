@@ -115,6 +115,17 @@ class FakeSession:
         return self.post(url, headers=headers, timeout=timeout, **kwargs)
 
 
+NO_PARTS = {"exists": True, "parts": [], "stale_types": [], "siblings": []}
+WRITTEN = {
+    "changed": True,
+    "ours": [],
+    "kept_types": [],
+    "replaced_own": [],
+    "replaced_stale": [],
+    "siblings": [],
+}
+
+
 def _envelope(result: dict, *, version: str = "1.3.0", protocols=(1,)) -> FakeResponse:
     return FakeResponse(
         200, {"ok": True, "agent": {"version": version, "protocols": list(protocols)}, "result": result}
@@ -549,13 +560,13 @@ class TestVersionSkew:
         assert "Update the node." in str(ei.value)
 
     def test_an_agent_older_than_this_app_is_refused_even_when_it_answers(self):
-        remote, _ = _remote(_envelope({"item": {"exists": True, "parts": []}}, version="0.3.0"))
+        remote, _ = _remote(_envelope({"item": NO_PARTS}, version="0.3.0"))
         with pytest.raises(AgentError) as ei:
             remote.read_item(7, deadline=_deadline())
         assert "0.3.0" in str(ei.value) and plex_remote.MIN_AGENT_VERSION in str(ei.value)
 
     def test_every_request_says_which_protocol_it_speaks(self):
-        remote, session = _remote(_envelope({"item": {"exists": True, "parts": []}}))
+        remote, session = _remote(_envelope({"item": NO_PARTS}))
         remote.read_item(7, deadline=_deadline())
         assert session.calls[0]["headers"][plex_remote.PROTOCOL_HEADER] == str(plex_remote.AGENT_PROTOCOL)
 
@@ -641,12 +652,12 @@ def test_what_a_node_can_do_goes_by_its_last_answer():
 
 _REPORT = {"report": {"state": "ready", "message": "", "details": {}}}
 _SMALL_ANSWER_CALLS = [
-    pytest.param(lambda r: r.read_item(7, deadline=_deadline()), {"item": {"exists": True, "parts": []}}, id="read"),
+    pytest.param(lambda r: r.read_item(7, deadline=_deadline()), {"item": NO_PARTS}, id="read"),
     pytest.param(
         lambda r: r.write_item(
             WriteRequest(7, [PART], [INTRO], [], 1, [], (1,), frozenset(), False), deadline=_deadline()
         ),
-        {"write": {"changed": True, "ours": [], "replaced_own": [], "replaced_stale": []}},
+        {"write": WRITTEN},
         id="write",
     ),
     pytest.param(lambda r: r.item_exists(7, deadline=_deadline()), {"exists": True}, id="exists"),
@@ -788,7 +799,7 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
         assert TOKEN not in str(ei.value)
 
     def test_the_key_goes_in_the_header_and_never_in_the_body(self):
-        remote, session = _remote(_envelope({"item": {"exists": True, "parts": []}}))
+        remote, session = _remote(_envelope({"item": NO_PARTS}))
         remote.read_item(7, deadline=_deadline())
         call = session.calls[0]
         assert call["headers"]["Authorization"] == f"Bearer {TOKEN}"
@@ -1034,9 +1045,7 @@ class TestWhatIsSent:
     """The agent is told what to do and nothing else — no path, and a bounded deadline."""
 
     def test_the_write_carries_the_decision_and_no_database_path(self):
-        remote, session = _remote(
-            _envelope({"write": {"changed": True, "ours": [], "kept_types": [], "replaced_own": []}})
-        )
+        remote, session = _remote(_envelope({"write": WRITTEN}))
         request = WriteRequest(7, [PART], [INTRO], [CREDITS], 1_320_000, [], (1,), frozenset({T.CREDITS}), True)
         remote.write_item(request, deadline=_deadline())
         body = session.calls[0]["json"]
@@ -1053,8 +1062,22 @@ class TestWhatIsSent:
 
     def test_a_read_back_is_chunked_and_says_how_long_each_item_may_wait(self):
         answers = [
-            _envelope({"batch": {"answers": [{"shown": "ours", "version_files": []}] * 50, "unreadable": False}}),
-            _envelope({"batch": {"answers": [{"shown": "ours", "version_files": []}] * 5, "unreadable": False}}),
+            _envelope(
+                {
+                    "batch": {
+                        "answers": [{"shown": "ours", "version_files": [], "siblings": []}] * 50,
+                        "unreadable": False,
+                    }
+                }
+            ),
+            _envelope(
+                {
+                    "batch": {
+                        "answers": [{"shown": "ours", "version_files": [], "siblings": []}] * 5,
+                        "unreadable": False,
+                    }
+                }
+            ),
         ]
         remote, session = _remote(*answers)
         batch = remote.shown_many([ShownAsk(i, [INTRO], frozenset(), None) for i in range(55)], timeout_s=30.0)
@@ -1065,7 +1088,14 @@ class TestWhatIsSent:
 
     def test_a_cancel_between_chunks_stops_asking_and_leaves_the_rest_unread(self):
         answers = [
-            _envelope({"batch": {"answers": [{"shown": "ours", "version_files": []}] * 50, "unreadable": False}})
+            _envelope(
+                {
+                    "batch": {
+                        "answers": [{"shown": "ours", "version_files": [], "siblings": []}] * 50,
+                        "unreadable": False,
+                    }
+                }
+            )
         ]
         remote, session = _remote(*answers)
         asked = []
@@ -1078,7 +1108,14 @@ class TestWhatIsSent:
 
     def test_an_agent_that_stops_mid_read_back_marks_the_rest_unread(self):
         remote, _ = _remote(
-            _envelope({"batch": {"answers": [{"shown": "ours", "version_files": []}] * 50, "unreadable": False}}),
+            _envelope(
+                {
+                    "batch": {
+                        "answers": [{"shown": "ours", "version_files": [], "siblings": []}] * 50,
+                        "unreadable": False,
+                    }
+                }
+            ),
             requests.ConnectionError("gone"),
         )
         asks = [ShownAsk(i, [INTRO], frozenset(), None) for i in range(60)]
@@ -1089,7 +1126,14 @@ class TestWhatIsSent:
         # Its own budget ran out: the items left are simply not read, exactly as a cancelled local read-back leaves
         # them.
         remote, _ = _remote(
-            _envelope({"batch": {"answers": [{"shown": "ours", "version_files": []}] * 3, "unreadable": False}})
+            _envelope(
+                {
+                    "batch": {
+                        "answers": [{"shown": "ours", "version_files": [], "siblings": []}] * 3,
+                        "unreadable": False,
+                    }
+                }
+            )
         )
         batch = remote.shown_many([ShownAsk(i, [INTRO], frozenset(), None) for i in range(10)], timeout_s=30.0)
         assert len(batch.answers) == 3 and batch.unreadable is False
@@ -1752,7 +1796,7 @@ class TestRemoveOwnRows:
             return FakeResponse(200, {"ok": True, "agent": agent, "result": result})
 
         remote, session = _remote(
-            answer({"item": {"exists": True, "parts": [plex_remote.part_to_json(PART)]}}),
+            answer({"item": {**NO_PARTS, "parts": [plex_remote.part_to_json(PART)]}}),
             answer({"removed": ["intro"]}),
         )
         remote.file_checks = lambda *, deadline: CapabilityReport(Capability.READY, "")  # type: ignore[method-assign]
