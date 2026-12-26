@@ -290,8 +290,8 @@
  .mem-h .caps { grid-column:1; grid-row:2; }
  .mem-h .occ-chip, .mem-h .chip.warn, .mem-h .chip.bad { grid-column:2; grid-row:1; justify-self:end; }
  .mem-h .stepper { grid-column:2; grid-row:2; justify-self:end; }
- /* A node's "0 now" reason gets its own line under the name rather than covering it. */
- .mem-h .chip[data-node-zero] { grid-column:1 / -1; grid-row:2; justify-self:start; height:auto; min-height:26px; white-space:normal; }
+ /* A device that can't work says why on its own line, clear of its name and worker count. */
+ .mem-h.miss .chip { grid-column:1 / -1; grid-row:2; justify-self:start; height:auto; min-height:26px; white-space:normal; }
  .mem-h.miss .stepper { grid-row:1; }
 }
 @media (pointer: coarse) {

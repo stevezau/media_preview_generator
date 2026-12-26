@@ -91,13 +91,13 @@
 .dashboard-layout .dash-stat.is-zero .dash-stat-value { color: var(--faint); font-weight: 600; }
 /* Fewer columns, then no icons, before "Completed" outgrows its tile. The room to spare covers wider system fonts. */
 #jobStats { container-type: inline-size; }
-@container (max-width: 700px) {
+@container (max-width: 760px) {
     .dashboard-layout .dash-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-@container (max-width: 310px) {
+@container (max-width: 340px) {
     .dashboard-layout .dash-stat-label i { display: none; }
 }
-@container (max-width: 260px) {
+@container (max-width: 280px) {
     .dashboard-layout .dash-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .dashboard-layout .dash-mix { display: flex; height: 6px; margin-top: 12px; border-radius: 99px; overflow: hidden; background: var(--inset); gap: 2px; }
@@ -138,6 +138,12 @@
 @media (max-width: 480px) {
     .dashboard-layout .dash-stat { padding: 10px; }
     .dashboard-layout .dash-stat-label { gap: 4px; font-size: 11px; }
+}
+
+@media (max-width: 389.98px) {
+    /* The words matter more than the icon here. */
+    .dashboard-layout .dash-sched.is-empty { grid-template-columns: minmax(0, 1fr) auto; }
+    .dashboard-layout .dash-sched.is-empty .dash-sched-ico { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

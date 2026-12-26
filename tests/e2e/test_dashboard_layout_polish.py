@@ -127,6 +127,21 @@ def test_the_schedule_summary_warns_only_when_every_schedule_is_off(
     assert ("is-warn" in (foot.get_attribute("class") or "").split()) is warns
 
 
+def test_with_no_schedules_the_card_keeps_its_words_whole_on_a_small_phone(authed_page: Page, app_url: str) -> None:
+    page = authed_page
+    mock_dashboard_defaults(page)
+    page.add_init_script(_SOCKET_STUB)
+    page.set_viewport_size({"width": 360, "height": 900})
+    page.goto(f"{app_url}/")
+    name = page.locator("#scheduleTeaserBody .dash-sched-name")
+    expect(name).to_have_text("No schedules")
+    page.add_style_tag(content=".dash-sched-name { letter-spacing: 0.08em; }")
+    lines = name.evaluate(
+        "e => Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight))"
+    )
+    assert lines == 1
+
+
 def test_open_logs_button_sits_on_the_activity_line_not_beside_the_paths(authed_page: Page, app_url: str) -> None:
     page = authed_page
     mock_dashboard_defaults(page)

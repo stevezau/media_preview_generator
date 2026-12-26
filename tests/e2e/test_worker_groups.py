@@ -793,6 +793,22 @@ def test_week_graph_has_one_lane_per_member_coloured_by_device(
     expect(legend).to_contain_text("Pause schedule")
 
 
+@pytest.mark.parametrize("width", [360, 390, 1400])
+def test_a_missing_gpus_label_never_covers_its_worker_count(
+    authed_page: Page, app_url: str, group_api: dict, width: int
+) -> None:
+    group_api["state"]["hardware"] = []
+    mock_dashboard_defaults(authed_page)
+    authed_page.set_viewport_size({"width": width, "height": 900})
+    authed_page.goto(app_url + "/")
+    head = authed_page.locator('[data-member-block="gpu-video:m-gpu"] .mem-h')
+    chip, stepper = head.locator(".chip.warn"), head.locator(".stepper")
+    expect(chip).to_have_text("Not detected")
+    expect(stepper).to_be_visible()
+    a, b = chip.bounding_box(), stepper.bounding_box()
+    assert a["x"] + a["width"] <= b["x"] or a["y"] >= b["y"] + b["height"], (a, b)
+
+
 def test_editor_at_390px_has_no_horizontal_scroll_and_44px_targets(
     authed_page: Page, app_url: str, group_api: dict
 ) -> None:
