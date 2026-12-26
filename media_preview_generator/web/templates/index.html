@@ -68,13 +68,12 @@
         </div>
     </section>
 
-    <!-- Quick actions: two buttons and a 2x2 grid of shortcut tiles. -->
+    <div class="dash-side">
+    <!-- Quick actions: the two ways to start a job, then one row of shortcuts. -->
     <section class="card dash-card dashboard-quick-card" aria-labelledby="quickActionsTitle">
-        <div class="card-header">
-            <span id="quickActionsTitle" role="heading" aria-level="2"><i class="bi bi-lightning me-2" aria-hidden="true"></i>Quick actions</span>
-        </div>
+        <h2 id="quickActionsTitle" class="visually-hidden">Quick actions</h2>
         <div class="card-body">
-            <div class="d-grid gap-2">
+            <div class="dash-qa-start">
                 <button class="btn btn-primary dash-btn-primary" onclick="showNewJobModal()">
                     <i class="bi bi-play-fill me-2" aria-hidden="true"></i>Start new job
                 </button>
@@ -101,7 +100,7 @@
         </div>
     </section>
 
-    <!-- Job statistics: six tiles, an outcome bar, then the next schedule. -->
+    <!-- Job statistics: six counts that filter the job list, an outcome bar, then the next schedule. -->
     <section class="card dash-card dashboard-stats-card" aria-labelledby="jobStatsTitle">
         <div class="card-header">
             <span id="jobStatsTitle" role="heading" aria-level="2"><i class="bi bi-bar-chart me-2" aria-hidden="true"></i>Job statistics</span>
@@ -109,30 +108,30 @@
         <div class="card-body">
             <div id="jobStats">
                 <div class="dash-stats">
-                    <div class="dash-stat">
-                        <div class="dash-stat-label"><i class="bi bi-hourglass-split" aria-hidden="true"></i>Pending</div>
-                        <div class="dash-stat-value" id="statPending">—</div>
-                    </div>
-                    <div class="dash-stat run">
-                        <div class="dash-stat-label"><i class="bi bi-activity" aria-hidden="true"></i>Running</div>
-                        <div class="dash-stat-value" id="statRunning">—</div>
-                    </div>
-                    <div class="dash-stat ok">
-                        <div class="dash-stat-label"><i class="bi bi-check-circle" aria-hidden="true"></i>Completed</div>
-                        <div class="dash-stat-value" id="statCompleted">—</div>
-                    </div>
-                    <div class="dash-stat bad">
-                        <div class="dash-stat-label"><i class="bi bi-x-circle" aria-hidden="true"></i>Failed</div>
-                        <div class="dash-stat-value" id="statFailed">—</div>
-                    </div>
-                    <div class="dash-stat warn">
-                        <div class="dash-stat-label"><i class="bi bi-slash-circle" aria-hidden="true"></i>Cancelled</div>
-                        <div class="dash-stat-value" id="statCancelled">—</div>
-                    </div>
-                    <div class="dash-stat">
-                        <div class="dash-stat-label"><i class="bi bi-stack" aria-hidden="true"></i>Total</div>
-                        <div class="dash-stat-value" id="statTotal">—</div>
-                    </div>
+                    <button type="button" class="dash-stat" data-stat-filter="pending" title="Show these in the jobs list">
+                        <span class="dash-stat-label"><i class="bi bi-hourglass-split" aria-hidden="true"></i>Pending</span>
+                        <span class="dash-stat-value" id="statPending">—</span>
+                    </button>
+                    <button type="button" class="dash-stat run" data-stat-filter="running" title="Show these in the jobs list">
+                        <span class="dash-stat-label"><i class="bi bi-activity" aria-hidden="true"></i>Running</span>
+                        <span class="dash-stat-value" id="statRunning">—</span>
+                    </button>
+                    <button type="button" class="dash-stat ok" data-stat-filter="completed" title="Show these in the jobs list">
+                        <span class="dash-stat-label"><i class="bi bi-check-circle" aria-hidden="true"></i>Completed</span>
+                        <span class="dash-stat-value" id="statCompleted">—</span>
+                    </button>
+                    <button type="button" class="dash-stat bad" data-stat-filter="failed" title="Show these in the jobs list">
+                        <span class="dash-stat-label"><i class="bi bi-x-circle" aria-hidden="true"></i>Failed</span>
+                        <span class="dash-stat-value" id="statFailed">—</span>
+                    </button>
+                    <button type="button" class="dash-stat" data-stat-filter="cancelled" title="Show these in the jobs list">
+                        <span class="dash-stat-label"><i class="bi bi-slash-circle" aria-hidden="true"></i>Cancelled</span>
+                        <span class="dash-stat-value" id="statCancelled">—</span>
+                    </button>
+                    <button type="button" class="dash-stat" data-stat-filter="" title="Show these in the jobs list">
+                        <span class="dash-stat-label"><i class="bi bi-stack" aria-hidden="true"></i>Total</span>
+                        <span class="dash-stat-value" id="statTotal">—</span>
+                    </button>
                 </div>
                 <div class="dash-mix" id="jobOutcomeBar" role="img" aria-label="Job outcomes" hidden></div>
             </div>
@@ -144,6 +143,7 @@
             </div>
         </div>
     </section>
+    </div>
 </div>
 
 <template id="infoWorkerGroupsTpl">

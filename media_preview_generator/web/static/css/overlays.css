@@ -94,13 +94,15 @@ html[data-bs-theme="light"] { --ov-panel: #fbfcfd; }
 .ov-libtop { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 10px 12px; background: var(--inset); border-bottom: 1px solid var(--line); }
 .ov-libtop .ov-hint:empty { display: none; }
 .ov-liblist { max-height: 240px; overflow-y: auto; padding: 4px 6px 8px; }
-.ov-libbox:has(#jobLibraryAll:checked) .ov-liblist, .ov-libbox:has(#scheduleLibraryAll:checked) .ov-liblist { opacity: 0.55; }
+.ov-libbox:has(#jobLibraryAll:checked) .ov-liblist, .ov-libbox:has(#scheduleLibraryAll:checked) .ov-liblist { opacity: 0.8; }
 .ov-lg-h { display: flex; align-items: center; gap: 8px; padding: 10px 6px 4px; font-size: 13px; font-weight: 600; }
 .ov-lg-count { margin-left: auto; color: var(--faint); font-size: 12px; font-weight: 500; }
 .ov-lg-h .ov-link { font-size: 12px; }
 .ov-lib.form-check { display: flex; align-items: center; gap: 10px; min-height: 0; margin: 0; padding: 6px 8px 6px 30px; border-radius: 8px; }
 .ov-lib.form-check:hover { background: var(--inset); }
 .ov-lib .form-check-input { float: none; flex: none; margin: 0; }
+/* Ticked through All libraries: the names are still there to read. */
+.ov-lib .form-check-input:disabled ~ .form-check-label { opacity: 1; }
 .ov-lib .form-check-label { flex: 1; display: flex; align-items: center; font-size: 14px; }
 .ov-lib-tag { margin-left: auto; padding: 1px 8px; border-radius: 6px; background: var(--inset); color: var(--faint); font-size: 11px; font-weight: 600; }
 .ov-scope { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 10px; background: var(--tk-soft); color: var(--tk); font-size: 13px; font-weight: 600; }
@@ -370,7 +372,7 @@ html[data-bs-theme="dark"] .dropdown-menu .form-check-label { color: var(--bs-bo
     #navbarNav .offcanvas-header { padding: 14px 16px; }
     #navbarNav .offcanvas-title { display: flex; align-items: center; font-size: 16px; font-weight: 600; }
     #navbarNav .offcanvas-body { padding: 8px 10px 0; gap: 2px; }
-    #navbarNav .navbar-nav { gap: 2px; }
+    #navbarNav .navbar-nav { width: 100%; gap: 2px; }
     #navbarNav .nav-link, #navbarNav .navbar-nav-utility .nav-link { min-height: 48px; display: flex; align-items: center; padding: 0 12px !important; border-radius: 10px; font-size: 15px; font-weight: 600; }
     #navbarNav .navbar-nav-utility { display: flex; flex-direction: column; flex: 1 1 auto; margin-top: 0; }
     #navbarNav .navbar-nav-utility > .nav-item:not(:first-child):not(:last-child) > .nav-link { background: transparent; border: 0; padding: 0 12px; }

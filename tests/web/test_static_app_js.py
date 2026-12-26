@@ -50,11 +50,12 @@ const document = {{ getElementById: (id) => id === 'jobLibraryList' ? list : nul
 const escapeHtml = (s) => String(s).replace(/</g, '&lt;');
 const _vendorLogo = () => '';
 const _libraryDomId = () => 'x';
-const libraryTypeLabel = () => '';
+const libraryTypeLabel = (lib) => lib.type || '';
 let librariesLoadError = null;
 let libraryListErrors = {json.dumps(errors)};
 {_function("_libraryCheckboxes")}
 {_function("_libraryListErrorsHtml")}
+{_function("_libraryTypeTag")}
 {_function("_renderJobLibraryList")}
 _renderJobLibraryList({json.dumps(libraries)});
 console.log(JSON.stringify(list.innerHTML));
@@ -64,6 +65,13 @@ console.log(JSON.stringify(list.innerHTML));
 
 OFFLINE = [{"server_id": "s2", "server_name": "Den", "error": "failed to list libraries: timed out"}]
 NO_LIBRARIES = "No libraries for this server"
+
+
+@pytest.mark.parametrize(("name", "shown"), [("Movies", False), ("movies", False), ("Kids", True)])
+def test_a_library_shows_its_type_only_when_its_name_does_not_say_it(name: str, shown: bool) -> None:
+    html = _library_list([{"id": "1", "name": name, "type": "Movies", "server_id": "s1", "server_name": "Loft"}], [])
+    assert name in html
+    assert ('<span class="ov-lib-tag">Movies</span>' in html) is shown
 
 
 def test_a_server_that_could_not_be_listed_is_named_with_its_reason() -> None:

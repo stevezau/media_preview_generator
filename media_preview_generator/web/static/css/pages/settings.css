@@ -103,6 +103,9 @@ html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 3.75rem); 
     border-top: 1px solid var(--line);
 }
 .settings-subheading + .setting-row,
+.settings-subheading ~ .results-version-line + .setting-row,
+.card-body > template:first-child + .setting-row,
+#frameReuseMultiServerHint + .setting-row,
 .setting-row:first-child { border-top: 0; }
 .sr-label { min-width: 0; }
 .sr-title { display: inline-flex; align-items: center; gap: 0.375rem; font-size: 0.9375rem; font-weight: 600; color: var(--bs-body-color); margin: 0; }
@@ -110,8 +113,7 @@ html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 3.75rem); 
 .sr-hint { max-width: 80ch; margin-top: 0.125rem; font-size: 0.8125rem; font-weight: 400; color: var(--muted); }
 .sr-control { display: flex; align-items: center; justify-content: flex-end; gap: 0.625rem; min-width: 0; }
 .sr-control > .form-select, .sr-control > .form-control { width: 100%; max-width: 320px; }
-.sr-control .input-group { width: auto; max-width: 200px; flex-wrap: nowrap; }
-.sr-control .input-group:has(> .has-stepper) { max-width: 220px; }
+.sr-control .input-group { width: auto; max-width: 240px; flex-wrap: nowrap; }
 .sr-control > .input-group-sm, .sr-control > .input-group { margin: 0; }
 .sr-control-pair .form-select { max-width: 160px; }
 .setting-row-wide { grid-column: 1 / -1; margin: 0.25rem 0 0; }
@@ -124,6 +126,8 @@ html:has(.settings-page) { scroll-padding-top: calc(var(--navbar-h) + 3.75rem); 
 .settings-page .form-select:focus,
 .settings-page .form-control:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .settings-page .input-group-text { background: transparent; border: 0; padding: 0 0.5rem; color: var(--faint); font-size: 0.75rem; }
+/* One width for every unit, so the steppers above and below each other line up. */
+.sr-control .input-group:has(> .has-stepper) > .input-group-text, .sr-control .input-group > .input-group.flex-nowrap + .input-group-text { min-width: 4rem; }
 .settings-page .input-group > .input-group.flex-nowrap { width: auto; }
 .settings-page .input-group > .input-group.flex-nowrap > .form-control { width: 4.75rem; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
 .settings-page .input-group > .input-group.flex-nowrap > .btn,

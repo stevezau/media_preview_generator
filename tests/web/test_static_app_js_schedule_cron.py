@@ -387,6 +387,10 @@ class TestDescribeScheduleCronAggregations:
         out = _eval_js("describeSchedule('cron', '0 0 * * 0,1,2,3,4,5,6')")
         assert out["result"] == "00:00 Daily", out["result"]
 
+    def test_any_day_displays_daily(self) -> None:
+        out = _eval_js("describeSchedule('cron', '0 2 * * *')")
+        assert out["result"] == "02:00 Daily", out["result"]
+
     def test_weekdays_collapse_to_weekdays_label(self) -> None:
         # Mon-Fri in APS numbering = 0,1,2,3,4
         out = _eval_js("describeSchedule('cron', '0 8 * * 0,1,2,3,4')")

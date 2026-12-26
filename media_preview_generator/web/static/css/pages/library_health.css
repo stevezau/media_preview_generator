@@ -81,14 +81,14 @@
 .lh-sw-none { background: var(--lh-hatch-intro); }
 .lh-sw[data-kind] { background: var(--tk); }
 
-.lh-server,
+#lhServers { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.lh-server { overflow: hidden; }
+
 .lh-empty {
     border: 1px solid var(--line);
     background: var(--inset);
     border-radius: var(--radius-card);
-    overflow: hidden;
 }
-
 .lh-empty { padding: 2rem; text-align: center; }
 .lh-empty h2 { font-size: 1.125rem; }
 .lh-empty p { color: var(--muted); }
@@ -106,24 +106,11 @@
 .lh-meta { color: var(--muted); font-size: 0.8125rem; }
 .lh-server-chips { margin-left: auto; display: flex; gap: 0.4rem; flex-wrap: wrap; }
 
-.lh-logo {
-    display: grid;
-    place-items: center;
-    width: 1.6rem;
-    height: 1.6rem;
-    border-radius: var(--radius-xs);
-    font-weight: 800;
-    font-size: 0.8125rem;
-    color: #111;
-    background: var(--v-plex);
-}
+.lh-logo { width: 1.5rem; height: 1.5rem; }
 
-.lh-logo-emby { background: var(--v-emby); }
-.lh-logo-jellyfin { background: var(--v-jellyfin); }
-
-
-
-.lh-table { width: 100%; margin: 0; border-collapse: collapse; }
+/* Fixed columns, so a feature sits at the same place in every server's table. */
+.lh-table { width: 100%; min-width: 60rem; margin: 0; border-collapse: collapse; table-layout: fixed; }
+.lh-table thead th:first-child { width: 14%; }
 
 .lh-table th,
 .lh-table td {
@@ -143,7 +130,6 @@
 }
 
 .lh-table tbody tr:last-child > * { border-bottom: 0; }
-.lh-table td { min-width: 11rem; }
 .lh-lib b { font-weight: 600; }
 .lh-sub { color: var(--muted); font-size: 0.8125rem; }
 
@@ -237,11 +223,13 @@
 
 /* Phone: the table's columns stack under each library, each cell labelled by its column. */
 @media (max-width: 640px) {
+    .lh-side { justify-content: flex-start; }
+    .lh-table { min-width: 0; }
     .lh-table thead { display: none; }
     .lh-table tr,
     .lh-table th,
     .lh-table td { display: block; }
-    .lh-table td { min-width: 0; border-bottom: 0; padding-block: 0.4rem; }
+    .lh-table td { border-bottom: 0; padding-block: 0.4rem; }
     .lh-table td::before {
         content: attr(data-label);
         display: block;

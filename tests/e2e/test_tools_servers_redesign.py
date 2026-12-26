@@ -61,13 +61,12 @@ class TestServersCards:
         expect(dot).to_have_class("dot srv-dot bad")
         expect(authed_page.locator("#server-error-a")).to_contain_text("Connection failed")
 
-    def test_library_count_warns_when_some_libraries_disabled(self, authed_page: Page, app_url: str) -> None:
+    def test_library_count_shows_how_many_are_enabled(self, authed_page: Page, app_url: str) -> None:
         mock_servers_list(authed_page, servers=[_server("a", "Alpha", libraries=5, enabled_libraries=3)])
         mock_server_connection_probe(authed_page, ok=True)
         authed_page.goto(f"{app_url}/servers")
 
         expect(authed_page.locator(".srv-lib-num")).to_have_text("3")
-        expect(authed_page.locator(".srv-lib-num")).to_have_class("srv-lib-num warn")
         expect(authed_page.locator(".srv-lib-sub")).to_have_text("of 5 libraries enabled")
 
     def test_disabled_card_dims_and_toggle_restores_it(self, authed_page: Page, app_url: str) -> None:

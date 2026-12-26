@@ -84,7 +84,8 @@
         const data = state.data;
         const running = !!(data && data.running);
         const checked = servers().filter(function (s) { return s.checked_at; });
-        let html = `<button type="button" class="btn btn-primary" data-action="check"${running ? ' disabled' : ''}>`
+        let html = '';
+        const button = `<button type="button" class="btn btn-primary" data-action="check"${running ? ' disabled' : ''}>`
             + (running
                 ? '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Checking…'
                 : '<i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>' + (checked.length ? 'Check again' : 'Check now'))
@@ -103,7 +104,7 @@
                     + tip('Change the time in Automation → Schedules → Built-in jobs.', 'the nightly check time') + '</span>';
             }
         }
-        setHtml('lhSide', html);
+        setHtml('lhSide', html + button);
     }
 
     // The progress block is built once and updated in place, so a focused Cancel button stays focused.
@@ -284,7 +285,6 @@
     function renderServer(server) {
         const libs = server.libraries || [];
         const files = libs.reduce(function (sum, lib) { return sum + (lib.total || 0); }, 0);
-        const letter = escapeHtml((server.type || '?').charAt(0).toUpperCase());
         const chips = (server.access ? `<span class="pill ok lh-chip-ok">${escapeHtml(server.access)}</span>` : '')
             + (server.error ? `<span class="pill bad wrap lh-chip-bad" role="status"><i class="bi bi-exclamation-circle me-1" aria-hidden="true"></i>${escapeHtml(server.error)}</span>` : '');
         const features = serverFeatures(server);
@@ -299,9 +299,9 @@
             const cells = rowCells(server, lib, features);
             return `<tr><th scope="row" class="lh-lib"><b>${escapeHtml(lib.name)}</b>${fileLine}</th>${cells}</tr>`;
         }).join('');
-        return `<section class="lh-server" aria-label="${escapeHtml(server.name)}">
+        return `<section class="card lh-server" aria-label="${escapeHtml(server.name)}">
             <div class="lh-server-h">
-                <span class="lh-logo lh-logo-${escapeHtml(server.type)}" aria-hidden="true">${letter}</span>
+                <img class="lh-logo" src="/static/images/vendors/${escapeHtml(server.type)}.svg" alt="" width="24" height="24">
                 <h2>${escapeHtml(server.name)}</h2>
                 ${libs.length ? `<span class="lh-meta">${countNoun(files, 'file')} · ${countNoun(libs.length, 'library', 'libraries')}</span>` : ''}
                 <div class="lh-server-chips">${chips}</div>

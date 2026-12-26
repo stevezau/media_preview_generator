@@ -77,7 +77,6 @@ class TestNodeList:
 
         for i, (chip, tone, button) in enumerate(states.values()):
             row = authed_page.locator(f"#node-n-{i}")
-            expect(row).to_have_attribute("data-tone", tone)
             pill = row.locator(".nd-status .pill:not(.nd-to-fix)")
             expect(pill).to_have_text(chip)
             if tone == "off":
@@ -425,7 +424,6 @@ class TestThisAppRow:
         expect(chips).to_contain_text('used by worker group "Local GPU"')
         expect(row.locator(".nd-status .pill")).to_have_text("✓ Running")
         expect(row.locator(".nd-status .pill")).to_have_class("pill ok")
-        expect(row).to_have_attribute("data-tone", "ok")
 
     def test_an_lspci_gpu_name_shows_its_model_and_keeps_the_full_name_as_a_tip(
         self, authed_page: Page, app_url: str

@@ -1501,7 +1501,7 @@ class TestAddFlow:
 
 class TestServersPageLayouts:
     @pytest.mark.parametrize("count", [1, 2])
-    def test_one_or_two_servers_render_as_rows_with_an_add_row_when_the_list_is_short(
+    def test_one_or_two_servers_render_as_rows_when_the_list_is_short(
         self, authed_page: Page, app_url: str, count: int
     ) -> None:
         servers = [_server("plex"), _server("emby")][:count]
@@ -1510,8 +1510,6 @@ class TestServersPageLayouts:
         expect(authed_page.locator("#serverList .srv-card")).to_have_count(count, timeout=10000)
         assert authed_page.locator("#serverList").get_attribute("class") == "srv-rows"
         assert authed_page.locator("#serverList .srv-card[data-layout='row']").count() == count
-        expect(authed_page.locator("#serverList .srv-addrow")).to_have_count(1)
-        expect(authed_page.locator("#serverList .srv-addtile")).to_have_count(0)
         expect(authed_page.locator("#serverSummary")).to_contain_text(f"{count} server")
         for server in servers:
             row = authed_page.locator(f".srv-card[data-id='{server['id']}']")
@@ -1521,12 +1519,10 @@ class TestServersPageLayouts:
         plex_row = authed_page.locator(".srv-card[data-id='plex-1']")
         expect(plex_row.locator(".srv-r-sends")).to_contain_text("Loudness")
         expect(plex_row.locator(".srv-r-sends")).to_contain_text("Chapter thumbnails")
-        authed_page.locator("#serverList .srv-addrow").click()
+        authed_page.locator(".page-actions [data-bs-target='#addServerModal']").click()
         expect(authed_page.locator("#addServerModal")).to_be_visible(timeout=5000)
 
-    def test_five_servers_render_as_a_grid_with_an_add_tile_when_the_list_is_long(
-        self, authed_page: Page, app_url: str
-    ) -> None:
+    def test_five_servers_render_as_a_grid_when_the_list_is_long(self, authed_page: Page, app_url: str) -> None:
         servers = [
             _server("plex", "plex-1"),
             _server("jellyfin", "jf-1"),
@@ -1539,7 +1535,9 @@ class TestServersPageLayouts:
         expect(authed_page.locator("#serverList .srv-card")).to_have_count(5, timeout=10000)
         assert authed_page.locator("#serverList").get_attribute("class") == "srv-grid"
         assert authed_page.locator("#serverList .srv-card[data-layout='row']").count() == 0
-        expect(authed_page.locator("#serverList .srv-addtile")).to_have_count(1)
+        expect(authed_page.locator(".srv-card[data-id='jf-1'] .srv-chip")).to_have_count(3)
+        expect(authed_page.locator(".srv-card[data-id='jf-1'] .srv-sends")).not_to_contain_text("Loudness")
+        expect(authed_page.locator(".srv-card[data-id='plex-1'] .srv-sends")).to_contain_text("Loudness")
         expect(authed_page.locator("#server-error-jf-2")).to_contain_text("Connection refused", timeout=10000)
         expect(authed_page.locator(".srv-card[data-id='plex-2']")).to_have_class(re.compile(r"\boff\b"))
         expect(authed_page.locator("#serverSummary")).to_contain_text("5 servers")
@@ -1548,7 +1546,7 @@ class TestServersPageLayouts:
         offsets = authed_page.evaluate(
             """() => [...document.querySelectorAll('.srv-card')].map(card => {
                 const top = card.getBoundingClientRect().top;
-                return ['.srv-top', '.srv-host', '.srv-issue', '.srv-lib', '.srv-foot'].map(
+                return ['.srv-top', '.srv-host', '.srv-issue', '.srv-lib', '.srv-sends', '.srv-foot'].map(
                     sel => Math.round(card.querySelector(sel).getBoundingClientRect().top - top));
             })"""
         )
@@ -1601,6 +1599,31 @@ class TestServersPageLayouts:
         expect_server_dialog(authed_page)
         expect(authed_page.locator("#edit-tab-health")).to_be_visible(timeout=5000)
 
+    @pytest.mark.parametrize("vendor", ["plex", "emby", "jellyfin"])
+    def test_a_webhook_link_opens_that_servers_webhook_tab(self, authed_page: Page, app_url: str, vendor: str) -> None:
+        _mock_api(authed_page, [_server("plex"), _server("emby"), _server("jellyfin")])
+        authed_page.goto(f"{app_url}/servers#webhook-{vendor}")
+        expect(authed_page.locator("#edit-tab-automation")).to_be_visible(timeout=10000)
+        expect(authed_page.locator("#editServerType")).to_have_value(vendor)
+        assert authed_page.evaluate("window.location.hash") == ""
+
+    def test_a_webhook_link_lets_the_user_choose_between_two_servers_of_that_type(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("plex"), {**_server("plex"), "id": "plex-2", "name": "Second Plex"}])
+        authed_page.goto(f"{app_url}/servers#webhook-plex")
+        expect(authed_page.locator(".toast").filter(has_text="Choose a Plex server")).to_be_visible(timeout=10000)
+        expect(authed_page.locator("#editServerModal")).to_be_hidden()
+        expect(authed_page.locator("#addServerModal")).to_be_hidden()
+
+    def test_a_webhook_link_opens_add_server_when_there_is_no_server_of_that_type(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("plex")])
+        authed_page.goto(f"{app_url}/servers#webhook-emby")
+        expect(authed_page.locator("#addServerModal")).to_be_visible(timeout=10000)
+        expect(authed_page.locator("#editServerModal")).to_be_hidden()
+
     def test_turning_a_server_back_on_brings_back_its_health(self, authed_page: Page, app_url: str) -> None:
         _mock_api(authed_page, [_server("emby", enabled=False)])
         _answer_readiness(authed_page, _readiness("plex"))
@@ -1612,7 +1635,7 @@ class TestServersPageLayouts:
         authed_page.locator(".server-enabled-toggle").check(force=True)
 
         expect(authed_page.locator("#server-readiness-emby-1")).to_be_visible()
-        expect(note).to_have_text("Open to review and fix")
+        expect(note).to_have_text("Review and fix")
 
     def test_the_summary_waits_for_health_before_saying_anything_is_healthy(
         self, authed_page: Page, app_url: str

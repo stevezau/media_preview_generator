@@ -88,7 +88,7 @@ function _renderModalHeader(job) {
     const tone = ({ 'bg-success': 'ok', 'bg-danger': 'bad', 'bg-warning': 'warn', 'bg-primary': 'run', 'bg-info': 'run' })[meta.cls.split(' ')[0]] || '';
     const statusBadge = `<span class="pill ${tone}"`
         + (meta.tip ? ` title="${escapeHtml(meta.tip)}"` : '')
-        + `>${escapeHtml(meta.label)}</span>`;
+        + `>${escapeHtml(meta.label.charAt(0).toUpperCase() + meta.label.slice(1))}</span>`;
 
     const chips = [];
     chips.push(_jobKindBadgeHtml(job));

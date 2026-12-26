@@ -40,7 +40,7 @@ If you install the app there, both machines must reach the same media files, and
 
 A network share or a slow disk can limit speed even when the GPU is idle.
 
-![Servers page with one card each for Plex, Jellyfin and Emby. Each card shows a status dot, an on/off switch, the server URL, how many libraries are enabled, and Edit, Refresh libraries and Delete buttons. An Add server tile sits below.](images/tour-resolve.webp)
+![Servers page with one card each for Plex, Jellyfin and Emby. Each card shows a status dot, an on/off switch, the server URL, its Setup Health status, its libraries, what it sends, and Edit, Refresh libraries and Delete buttons.](images/tour-resolve.webp)
 
 The webhook URL for Sonarr, Radarr and the media servers is in **Automation → Triggers**. A Plex server's own webhook is under **Servers → Edit → Webhook & Scanner**.
 

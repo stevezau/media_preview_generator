@@ -213,7 +213,7 @@
         // Every state the API sends (api_worker_groups.py).
         const labels = {
             disabled: 'Disabled', hardware_unavailable: 'Hardware unavailable', node_unavailable: 'Node unavailable',
-            active: 'Within group hours', off_hours: 'Outside hours', draining: 'Finishing current files',
+            active: 'Ready', off_hours: 'Outside hours', draining: 'Finishing current files',
         };
         const nextOpening = group.enabled && group.availability.mode === 'scheduled' && row.state === 'off_hours'
             && Date.parse(row.next_available_at) > Date.now() ? row.next_available_at : null;
@@ -234,7 +234,7 @@
     }
 
     const STATE_TONES = {
-        'Within group hours': 'ok', 'Finishing current files': 'run', 'Hardware unavailable': 'bad', 'Node unavailable': 'bad',
+        'Ready': 'ok', 'Finishing current files': 'run', 'Hardware unavailable': 'bad', 'Node unavailable': 'bad',
     };
     const memberLabel = (group, member) => `${group.name} · ${member.node ? nodeName(member) + ' · ' : ''}${shortDeviceName(member)} ×${member.count}`;
     const memberLanes = group => group.members.map(member => ({
@@ -252,8 +252,8 @@
     function settingsGroupMeta(group) {
         const state = status(group);
         const notes = [...activity(state), state.next_available_at ? `Next ${nextTime(state.next_available_at)}` : ''].filter(Boolean);
-        // "Within group hours" on an always-on group says nothing the hours line below does not.
-        const redundant = group.availability.mode === 'always' && state.label === 'Within group hours';
+        // "Ready" on an always-on group says nothing the hours line below does not.
+        const redundant = group.availability.mode === 'always' && state.label === 'Ready';
         const chip = redundant ? '' : `<span class="pill wg-state ${STATE_TONES[state.label] || ''}">${escapeHtml(state.label)}</span>`;
         return `${chip}${notes.map(note => `<span>${escapeHtml(note)}</span>`).join('')}<span class="wg-hours"><i class="bi bi-clock" aria-hidden="true"></i> ${escapeHtml(hours(group))}</span>`;
     }
@@ -705,7 +705,7 @@
             for (const count of counts) {
                 if (!/^\d+ (running|available)$/.test(count)) exceptions.push(`<span>${escapeHtml(count)}</span>`);
             }
-            const stateLabel = ['Within group hours', 'Configured'].includes(state.label) ? '' :
+            const stateLabel = ['Ready', 'Configured'].includes(state.label) ? '' :
                 `<span class="worker-group-state">${escapeHtml(state.label)}${state.next_available_at ? ' · Next ' + escapeHtml(nextTime(state.next_available_at)) : ''}</span>`;
             const occupancy = `${state.busy} of ${total} configured ${total === 1 ? 'worker' : 'workers'} busy. Worker counts set simultaneous tasks, not CPU cores.`;
             const clock = group.availability.mode === 'always' ? '' :

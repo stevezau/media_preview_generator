@@ -134,9 +134,9 @@ class TestAutomationSections:
         assert links == [
             ["trigger-arr", "#section-webhooks-sonarr-radarr"],
             ["trigger-custom", "#section-webhooks-custom"],
-            ["trigger-plex", "/servers"],
-            ["trigger-emby", "/servers"],
-            ["trigger-jellyfin", "/servers"],
+            ["trigger-plex", "/servers#webhook-plex"],
+            ["trigger-emby", "/servers#webhook-emby"],
+            ["trigger-jellyfin", "/servers#webhook-jellyfin"],
         ]
 
     def test_back_after_the_triggers_link_returns_to_schedules(self, authed_page: Page, app_url: str) -> None:

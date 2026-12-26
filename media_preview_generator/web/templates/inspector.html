@@ -10,11 +10,10 @@
 {# One page for a file's previews, Intro & Credits, loudness and voice activity. Everything below the search is drawn by
    static/js/inspector.js from GET /api/inspector/file and GET /api/markers/item. #}
 <div class="insp" id="inspector">
-    <header class="insp-page-header">
-        <div class="insp-page-title">
-            <div class="insp-crumb">Tools › Inspector</div>
-            <h1 class="insp-search-title" id="inspSearchTitle">Inspector</h1>
-            <p class="insp-lead">Previews, Intro &amp; Credits, loudness and voice activity for one file.</p>
+    <header class="page-header">
+        <div>
+            <h1 class="page-title" id="inspSearchTitle">Inspector</h1>
+            <p class="page-subtitle mb-0">Previews, Intro &amp; Credits, loudness and voice activity for one file.</p>
         </div>
     </header>
 
@@ -26,7 +25,7 @@
                 <input id="inspQuery" type="text" autocomplete="off" spellcheck="false"
                        placeholder="e.g. The Matrix, or a path starting with /" data-short-placeholder="Title or path">
                 <label for="inspScope" class="visually-hidden">Servers to search</label>
-                <select id="inspScope">
+                <select id="inspScope" class="form-select">
                     <option value="">All servers</option>
                 </select>
                 <span class="insp-scope-info">
@@ -42,11 +41,7 @@
         <div id="inspEmpty" class="insp-card insp-empty">
             <div class="insp-empty-tile"><i class="bi bi-film" aria-hidden="true"></i></div>
             <b>Search to inspect a file</b>
-            <p>Search a title or paste a file path.</p>
-            <div class="insp-chips">
-                <button type="button" class="insp-suggest" id="inspChipPath"><i class="bi bi-input-cursor-text" aria-hidden="true"></i> Paste a path</button>
-                <button type="button" class="insp-suggest" id="inspChipSearch"><i class="bi bi-search" aria-hidden="true"></i> Search a title</button>
-            </div>
+            <p>See what each server shows for the file, and regenerate its preview if it looks wrong.</p>
             <div class="insp-recent" id="inspRecent" hidden>
                 <div class="insp-label-caps">Recent files</div>
                 <div id="inspRecentList" class="insp-recent-list"></div>

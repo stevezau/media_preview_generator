@@ -209,16 +209,14 @@ html[data-bs-theme="light"] {
     border-radius: var(--radius-xs);
     background: var(--bs-body-bg);
     color: var(--bs-body-color);
-    box-shadow: var(--shadow-2);
 }
-.skip-link:focus { transform: translateY(0); }
+.skip-link:focus { transform: translateY(0); box-shadow: var(--shadow-2); }
 #main-content:focus { outline: none; }
 
 html[data-bs-theme="light"] .navbar .nav-link.active,
 html[data-bs-theme="light"] .nav-pills .nav-link.active,
 html[data-bs-theme="light"] .nav-tabs .nav-link.active,
-html[data-bs-theme="light"] .btn-outline-warning,
-html[data-bs-theme="light"] .card-header > .bi {
+html[data-bs-theme="light"] .btn-outline-warning {
     color: var(--accent-text);
 }
 
@@ -300,7 +298,11 @@ a:focus-visible {
     line-height: 1.2;
 }
 
+/* The title block gives way first, so the actions stay on its right instead of dropping under it. */
+.page-header > div:first-child { flex: 1 1 20rem; min-width: 0; }
+
 .page-header .page-subtitle {
+    max-width: 100ch;
     color: var(--bs-secondary-color);
     font-size: 0.9375rem;
     margin-top: 0.25rem;
@@ -419,19 +421,21 @@ html[data-bs-theme] .card-header {
     background: transparent;
     border-bottom: 1px solid var(--line);
     padding: 0.85rem 1.1rem;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--bs-secondary-color);
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--bs-body-color);
 }
 html[data-bs-theme="dark"] .card-header {
     background: rgba(0, 0, 0, 0.2);
     border-bottom-color: rgba(255, 255, 255, 0.1);
 }
 
+/* The title carries the header. Its icon is quiet, and an icon inside a button or pill keeps that control's colour. */
 .card-header .bi {
-    color: var(--accent-text);
+    color: var(--muted);
     font-size: 0.9375rem;
 }
+.card-header :is(.btn, .pill, .dropdown-menu) .bi { color: inherit; }
 
 .card-body { padding: 1.1rem; }
 .card-body.p-0 { padding: 0; }
@@ -609,7 +613,9 @@ html[data-bs-theme="dark"] .table > tbody > tr:last-child > td { border-bottom-c
 
 body {
     min-height: 100vh;
+    caret-color: var(--accent);
 }
+::selection { background: color-mix(in srgb, var(--accent) 38%, transparent); }
 
 .navbar-brand {
     color: var(--accent) !important;
@@ -1033,6 +1039,13 @@ html[data-bs-theme="light"] ::-webkit-scrollbar-thumb:hover {
     .page-header .page-subtitle { font-size: 0.875rem; }
 }
 
+/* Pages of a list: the job queue and Webhook activity. */
+.pagination { gap: 4px; --bs-pagination-bg: transparent; --bs-pagination-border-color: var(--line); --bs-pagination-color: var(--muted); --bs-pagination-hover-bg: var(--inset); --bs-pagination-hover-color: var(--bs-body-color); --bs-pagination-hover-border-color: var(--line-strong); --bs-pagination-active-bg: var(--accent); --bs-pagination-active-border-color: var(--accent); --bs-pagination-active-color: var(--accent-ink); --bs-pagination-disabled-bg: transparent; --bs-pagination-disabled-border-color: var(--line); --bs-pagination-focus-box-shadow: none; }
+.pagination .page-link { min-width: 32px; height: 32px; display: grid; place-items: center; padding: 0 8px; border-radius: var(--radius-ctl) !important; font-weight: 600; }
+@media (pointer: coarse), (max-width: 575.98px) {
+    .pagination .page-link { min-width: 44px; min-height: 44px; }
+}
+
 /* Log viewer */
 .log-viewer {
     background: var(--log-bg);
@@ -1105,12 +1118,6 @@ html[data-bs-theme="light"] .system-version-row { border-color: rgba(0, 0, 0, 0.
 }
 .qh-window-days .btn-check + .btn { color: var(--bs-body-color); }
 .qh-window-days .btn-check + .btn:hover { background-color: var(--inset); }
-
-/* Priority buttons & badges — fixed width so High/Normal/Low don't shift layout */
-.priority-badge {
-    min-width: 76px;
-    text-align: center;
-}
 
 /* ──────────────────────────────────────────────────────────────
  * Unified info-icon (ⓘ) affordance
@@ -1308,6 +1315,9 @@ main {
     .pm-remove, .ep-remove { min-width: 44px; min-height: 44px; }
     .dash-btn, .dash-btn-sm { min-height: 44px; min-width: 44px; }
     .btn, .nav-link, .log-level-btn, .log-fbtn, .log-nav-btn { min-height: 44px; }
+    /* A link styled as a button keeps its text at the top of the taller box; a real button centres it. The menu's
+     * links lay themselves out as rows. */
+    a.btn:not(.d-none, .nav-link) { display: inline-flex; align-items: center; justify-content: center; }
     .log-nav-btn, .log-level-btn { min-width: 44px; }
     .form-control, .form-select { min-height: 44px; }
     /* Padding, not a flex box: a summary keeps its open/close triangle only as a list item, and its words stay

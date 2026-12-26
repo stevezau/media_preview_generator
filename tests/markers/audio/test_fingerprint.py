@@ -523,7 +523,8 @@ def test_an_ffmpeg_whose_output_outlives_the_kill_never_holds_the_worker(tmp_pat
             )
         elapsed = time.monotonic() - started
         (proc,) = started_procs
-        assert proc.returncode is None  # handed on, not collected on the worker thread
+        # Handed on, not collected on the worker thread. Its exit code can't tell: a fast kill has already set it.
+        assert fpmod.stalled_ffmpegs() == 1
     finally:
         os.kill(int(pid_file.read_text()), 9)
     assert elapsed < 0.5 + 0.5 + 3.0  # bounded, not the 60 s the pipe is held

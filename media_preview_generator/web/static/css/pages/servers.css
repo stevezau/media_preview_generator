@@ -11,27 +11,30 @@
 .srv-sep { width: 1px; height: 14px; background: var(--line-strong); }
 
 .srv-rows { display: grid; gap: 16px; }
-.srv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; }
+/* The gap between rows of cards is the card's own margin: a row gap here would also open up between a card's parts. */
+.srv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); column-gap: 16px; }
 .srv-state { grid-column: 1 / -1; text-align: center; padding: 32px 0; }
 
 .srv-card { display: flex; flex-direction: column; min-width: 0; border-radius: var(--radius-card); transition: opacity .16s ease-out, border-color .16s ease-out; }
+.srv-grid > .srv-card { display: grid; grid-template-columns: minmax(0, 1fr); grid-row: span 6; grid-template-rows: subgrid; margin-bottom: 16px; }
 .srv-card:hover { border-color: var(--line-strong); }
 .srv-card.off { opacity: .7; }
 
-/* Fixed row heights so every card lines up row for row, whatever the server's state. */
-.srv-top { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 12px; align-items: center; height: 52px; padding: 16px 16px 0; box-sizing: content-box; }
+.srv-top { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 12px; align-items: center; height: 36px; padding: 16px 16px 0; box-sizing: content-box; }
 .srv-vlogo { width: 36px; height: 36px; border-radius: 9px; display: grid; place-items: center; background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); font-size: 18px; }
 .srv-vlogo img { width: 22px; height: 22px; display: block; }
 .srv-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .srv-name { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.srv-host { height: 18px; margin-top: 8px; padding: 0 16px 0 64px; color: var(--faint); font: 12px/18px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.srv-issue { min-height: 24px; margin-top: 10px; padding: 0 16px; display: flex; align-items: center; min-width: 0; }
-.srv-lib { display: flex; align-items: center; gap: 10px; margin: 12px 16px 0; padding: 10px 12px; border-radius: var(--radius-card); background: var(--inset); border: 1px solid var(--line); }
+.srv-host { height: 18px; margin-top: 2px; padding: 0 16px 0 64px; color: var(--faint); font: 12px/18px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.srv-issue { min-height: 24px; margin-top: 8px; padding: 0 16px 0 64px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.srv-lib { display: flex; align-items: baseline; align-content: flex-start; flex-wrap: wrap; gap: 8px; margin: 12px 16px 0; padding: 10px 12px; border-radius: var(--radius-card); background: var(--inset); border: 1px solid var(--line); }
 .srv-lib-num { font-size: 22px; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
-.srv-lib-num.warn { color: var(--warn); }
+.srv-lib .srv-chips { flex: 1 0 100%; }
+.srv-sends { display: flex; align-items: center; align-content: flex-start; flex-wrap: wrap; gap: 6px; padding: 12px 16px 0; }
+.srv-sends .srv-k { flex: 1 0 100%; }
 .srv-lib-sub { font-size: 13px; color: var(--muted); }
-.srv-foot { display: flex; align-items: center; gap: 4px; margin-top: auto; padding: 10px 12px 12px; }
-.srv-hint { flex: 1; min-width: 0; padding-left: 4px; color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.srv-foot { display: flex; align-items: center; gap: 4px; margin-top: 14px; padding: 10px 12px 10px 16px; border-top: 1px solid var(--line); }
+.srv-hint { flex: 1; min-width: 0; padding-left: 8px; color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .srv-card .form-switch { padding-left: 0; display: flex; align-items: center; min-height: 0; }
 .srv-card .form-switch .form-check-input { margin: 0; float: none; }
@@ -55,8 +58,7 @@
     .srv-grid { grid-template-columns: 1fr; }
     .srv-foot .ibtn { width: 40px; height: 40px; }
     .srv-foot .ibtn i { font-size: 17px; }
-    .srv-hint { display: none; }
-    .srv-foot { justify-content: flex-end; }
+    .srv-hint { visibility: hidden; }
     .servers-page .page-header .page-actions, .servers-page .page-header .page-actions .btn { width: 100%; }
 }
 
@@ -67,8 +69,6 @@
 [data-layout="row"] .srv-r-id { flex-direction: row; align-items: center; justify-content: flex-start; gap: 14px; }
 .srv-vlogo-lg { width: 52px; height: 52px; border-radius: 13px; flex: none; }
 .srv-vlogo-lg img { width: 28px; height: 28px; }
-.srv-vlogo-sm { width: 28px; height: 28px; border-radius: 7px; }
-.srv-vlogo-sm img { width: 16px; height: 16px; }
 .srv-r-meta { display: grid; gap: 6px; min-width: 0; }
 [data-layout="row"] .srv-name { font-size: 20px; font-weight: 700; line-height: 1.2; }
 [data-layout="row"] .srv-host { height: auto; margin: 0; padding: 0; }
@@ -82,7 +82,6 @@
 .srv-segbar { display: flex; gap: 3px; }
 .srv-segbar i { flex: 1; min-width: 4px; height: 6px; border-radius: 3px; background: var(--accent); }
 .srv-segbar i.x { background: var(--line-strong); }
-.srv-segbar.bad i:not(.x) { background: var(--warn); }
 .srv-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .srv-chip { display: inline-flex; align-items: center; max-width: 100%; height: 22px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--inset); color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .srv-chip.x { text-decoration: line-through; opacity: .6; }
@@ -93,7 +92,7 @@
 .srv-health-note { font-size: 12px; color: var(--faint); }
 .srv-health-note.ok { color: var(--ok); font-weight: 600; font-size: 13px; }
 .srv-r-acts { align-items: flex-end; justify-content: space-between; }
-.srv-r-btns { display: flex; gap: 4px; }
+.srv-r-btns { display: flex; align-items: center; gap: 4px; }
 [data-layout="row"] .srv-r-sends { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); flex-direction: row; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 8px 10px; padding: 12px 22px; background: var(--inset); border-radius: 0 0 var(--radius-card) var(--radius-card); }
 .srv-r-sends .srv-k { margin-right: 4px; }
 .srv-fchip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--line); background: var(--bs-body-bg); color: var(--muted); font-size: 12px; font-weight: 600; }
@@ -102,17 +101,6 @@
 .srv-fchip[data-kind] i { color: var(--tk); }
 .srv-fchip.off { opacity: .6; font-weight: 500; }
 .srv-fchip-st { font-weight: 500; color: var(--faint); }
-
-/* Add-server tile (grid) and row. */
-.srv-addtile { display: grid; place-items: center; align-content: center; gap: 10px; min-height: 220px; padding: 20px; text-align: center; border: 1px dashed var(--line-strong); border-radius: var(--radius-card); background: transparent; color: var(--muted); transition: border-color .16s ease-out, color .16s ease-out, background-color .16s ease-out; }
-.srv-addtile:hover, .srv-addrow:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--bs-body-color); }
-.srv-addtile:focus-visible, .srv-addrow:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.srv-addtile strong, .srv-addrow strong { color: var(--bs-body-color); font-size: 15px; display: block; }
-.srv-plus { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-size: 22px; flex: none; }
-.srv-vs { display: flex; gap: 6px; }
-.srv-addrow { display: flex; align-items: center; gap: 16px; width: 100%; padding: 18px 22px; text-align: left; border: 1px dashed var(--line-strong); border-radius: var(--radius-card); background: transparent; color: var(--muted); transition: border-color .16s ease-out, background-color .16s ease-out; }
-.srv-addrow .srv-plus { width: 36px; height: 36px; border-radius: 10px; font-size: 18px; }
-.srv-addrow-text { flex: 1; min-width: 0; }
 
 @media (max-width: 1100px) {
     .srv-card[data-layout="row"] { grid-template-columns: 1fr 1fr; }
@@ -129,6 +117,4 @@
     [data-layout="row"] .srv-r-btns .ibtn i { font-size: 17px; }
     [data-layout="row"] .srv-name { font-size: 18px; }
     .srv-r-status { flex-wrap: wrap; }
-    .srv-addrow .srv-vs { display: none; }
-    .srv-addtile { min-height: 120px; }
 }
