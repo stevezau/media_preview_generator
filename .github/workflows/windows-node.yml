@@ -7,17 +7,77 @@ on:
       - "nodes/**"
       - "media_preview_generator/nodes/**"
       - "media_preview_generator/markers/publishers/plex_*.py"
-      - "media_preview_generator/markers/fs.py"
+      - "media_preview_generator/plex_db/**"
       - "media_preview_generator/loudness/**"
+      # Every other module the node loads (tests/test_workflow_triggers.py asks scripts/node_release_check.py).
+      - "media_preview_generator/__init__.py"
+      - "media_preview_generator/audio_jobs/__init__.py"
+      - "media_preview_generator/audio_jobs/db_factory.py"
+      - "media_preview_generator/audio_jobs/file_fault.py"
+      - "media_preview_generator/audio_jobs/fingerprint.py"
+      - "media_preview_generator/media/**"
+      - "media_preview_generator/subprocesses/**"
+      - "media_preview_generator/job_kinds.py"
+      - "media_preview_generator/rating_key.py"
+      - "media_preview_generator/setting_values.py"
+      - "media_preview_generator/time_of_day.py"
+      - "media_preview_generator/plex_versions.py"
+      - "media_preview_generator/utils.py"
+      - "media_preview_generator/worker_groups.py"
+      - "media_preview_generator/library_health/__init__.py"
       - "media_preview_generator/library_health/plex_rows.py"
-      - "tests/test_winplatform.py"
+      - "media_preview_generator/markers/__init__.py"
+      - "media_preview_generator/markers/decide_model.py"
+      - "media_preview_generator/markers/decision_rules.py"
+      - "media_preview_generator/markers/external_ids.py"
+      - "media_preview_generator/filesystem.py"
+      - "media_preview_generator/marker_types.py"
+      - "media_preview_generator/markers/progress.py"
+      - "media_preview_generator/markers/settings.py"
+      - "media_preview_generator/markers/speed.py"
+      - "media_preview_generator/markers/publishers/__init__.py"
+      - "media_preview_generator/markers/publishers/base.py"
+      - "media_preview_generator/markers/sources/__init__.py"
+      - "media_preview_generator/markers/sources/online.py"
+      - "media_preview_generator/markers/sources/ratelimit.py"
+      - "media_preview_generator/markers/sources/theintrodb.py"
+      - "media_preview_generator/voice/**"
+      - "tests/plex_db/test_winplatform.py"
       - "tests/nodes/**"
+      - "tests/helpers/**"
+      # Loaded by every run, or by the runs of the folder's tests.
+      - "tests/conftest.py"
+      - "tests/module_app.py"
+      - "tests/docs_toolchain.py"
+      - "tests/journeys/conftest.py"
+      - "tests/helpers/retry_slot_fakes.py"
       # Every test file the tests job runs (tests/test_workflow_triggers.py checks this list).
       - "media_preview_generator/processing/chapters.py"
-      - "tests/test_plex_chapters.py"
+      - "tests/markers/test_plex_chapters.py"
       - "tests/markers/test_plex_db_publisher.py"
+      - "tests/markers/test_plex_db_extra_data.py"
+      - "tests/markers/test_plex_db_capability.py"
+      - "tests/markers/test_plex_db_waits.py"
+      - "tests/markers/test_plex_db_versions.py"
+      - "tests/markers/test_plex_db_multi_episode.py"
+      - "tests/markers/test_plex_db_redetect.py"
+      - "tests/markers/test_plex_db_read_back.py"
+      - "tests/markers/test_plex_db_removal.py"
       - "tests/markers/test_plex_db_lock.py"
       - "tests/markers/test_plex_remote.py"
+      - "tests/voice/conftest.py"
+      - "tests/library_health/plex_fixture.py"
+      - "tests/loudness/plex_fixture.py"
+      - "tests/markers/conftest.py"
+      - "tests/markers/audio/helpers.py"
+      - "tests/markers/audio/season_helpers.py"
+      - "tests/markers/audio/store_helpers.py"
+      - "tests/markers/pipeline_helpers.py"
+      - "tests/markers/publisher_contract_helpers.py"
+      - "tests/markers/store_seeds.py"
+      - "tests/markers/fakes.py"
+      - "tests/markers/plex_db_fixture.py"
+      - "tests/markers/plex_db_publisher_helpers.py"
       - ".github/workflows/windows-node.yml"
   workflow_dispatch:
 
@@ -42,25 +102,32 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install the app with dev extras
-        shell: pwsh
-        run: pip install -e ".[dev]"
+        uses: ./.github/actions/install-app
+        with:
+          extra: dev
       - name: Run the Plex database and winplatform tests
         shell: pwsh
         run: |
-          # Files that a later change removes drop out instead of failing the run.
-          $files = @(
-            "tests/test_winplatform.py",
-            "tests/markers/test_plex_db_publisher.py",
-            "tests/markers/test_plex_db_lock.py",
-            "tests/nodes/test_plex_db_role.py",
-            "tests/test_plex_chapters.py",
-            "tests/nodes/test_plex_db_loudness.py",
-            "tests/nodes/test_plex_db_library_health.py",
-            "tests/nodes/test_plex_db_windows.py",
-            "tests/markers/test_plex_remote.py"
-          ) | Where-Object { Test-Path $_ }
           # Two workers: the runner's disk is slow to commit, and the lock-timing tests share it.
-          python -m pytest --no-cov -n 2 -q -rfEs -p no:cacheprovider @files
+          python -m pytest --no-cov -n 2 -q -rfEs -p no:cacheprovider `
+            tests/plex_db/test_winplatform.py `
+            tests/markers/test_plex_db_publisher.py `
+            tests/markers/test_plex_db_extra_data.py `
+            tests/markers/test_plex_db_capability.py `
+            tests/markers/test_plex_db_waits.py `
+            tests/markers/test_plex_db_versions.py `
+            tests/markers/test_plex_db_multi_episode.py `
+            tests/markers/test_plex_db_redetect.py `
+            tests/markers/test_plex_db_read_back.py `
+            tests/markers/test_plex_db_removal.py `
+            tests/markers/test_plex_db_lock.py `
+            tests/nodes/test_plex_db_role.py `
+            tests/markers/test_plex_chapters.py `
+            tests/nodes/test_plex_db_loudness.py `
+            tests/nodes/test_plex_db_voice.py `
+            tests/nodes/test_plex_db_library_health.py `
+            tests/nodes/test_plex_db_windows.py `
+            tests/markers/test_plex_remote.py
           exit $LASTEXITCODE
 
   build:
@@ -75,24 +142,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Is the node server here yet
-        id: ready
-        shell: pwsh
-        run: |
-          $missing = @("media_preview_generator/nodes/server/app.py", "media_preview_generator/nodes/server/plex_db.py") |
-            Where-Object { -not (Test-Path $_) }
-          if ($missing) {
-            "::notice::Skipping the Windows build: $($missing -join ', ') not in this tree yet (node server lanes)."
-            "run=false" >> $env:GITHUB_OUTPUT
-          } else {
-            "run=true" >> $env:GITHUB_OUTPUT
-          }
       - name: Build
-        if: steps.ready.outputs.run == 'true'
         shell: pwsh
         run: ./nodes/windows/build.ps1
       - name: Self-test the build (everything the role imports is in it)
-        if: steps.ready.outputs.run == 'true'
         shell: pwsh
         run: |
           ./dist/PlexDbNode/PlexDbNode-debug.exe --self-test
@@ -105,22 +158,19 @@ jobs:
           # The undo's expected exit code 1 is still $LASTEXITCODE; pwsh would end the step with it.
           exit 0
       - name: Smoke-test the windowed build
-        if: steps.ready.outputs.run == 'true'
         shell: pwsh
         run: |
           python nodes/standalone/smoke_test.py dist/PlexDbNode/PlexDbNode.exe
           exit $LASTEXITCODE
       - name: Package the download (the PlexDbNode folder with install.ps1 beside it, as the README says)
-        if: steps.ready.outputs.run == 'true'
         shell: pwsh
         run: |
           $package = "dist/PlexDbNode-windows"
           if (Test-Path $package) { Remove-Item -Recurse -Force $package }
           New-Item -ItemType Directory $package | Out-Null
           Copy-Item -Recurse dist/PlexDbNode (Join-Path $package "PlexDbNode")
-          Copy-Item nodes/windows/install.ps1, nodes/windows/uninstall.ps1, nodes/windows/README.md $package
+          Copy-Item nodes/windows/install.ps1, nodes/windows/uninstall.ps1, nodes/windows/_common.ps1, nodes/windows/README.md $package
       - name: Install for this user, call it, log on again, uninstall
-        if: steps.ready.outputs.run == 'true'
         shell: pwsh
         run: |
           $key = -join ((1..32) | ForEach-Object { "{0:x}" -f (Get-Random -Maximum 16) })
@@ -133,6 +183,14 @@ jobs:
           # Another program's logon entry, which installing must leave alone.
           if (-not (Test-Path $runKey)) { New-Item -Path $runKey | Out-Null }
           Set-ItemProperty -Path $runKey -Name $sibling -Value '"C:\Windows\System32\notepad.exe"'
+          # A port another program holds is refused before anything is installed.
+          $busy = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 9495)
+          $busy.Start()
+          $refused = $null
+          try { ./dist/PlexDbNode-windows/install.ps1 -Port 9495 -PlexConfigDir "$plex\" } catch { $refused = "$_" }
+          $busy.Stop()
+          if ($refused -notmatch "already in use") { throw "install.ps1 didn't refuse a busy port: $refused" }
+          "ok   install.ps1 refuses a port another program listens on"
           # From the unzipped download, as the README says, with the trailing backslash tab completion adds.
           ./dist/PlexDbNode-windows/install.ps1 -Port 9495 -PlexConfigDir "$plex\"
           if (-not (Get-ItemProperty $runKey -Name MediaPreviewGeneratorPlexDbNode -ErrorAction SilentlyContinue)) {
@@ -146,6 +204,31 @@ jobs:
           $ping = Invoke-RestMethod http://127.0.0.1:9495/v1/ping -Headers @{ Authorization = "Bearer $key" }
           if (-not $ping.ok) { throw "the installed node didn't answer /v1/ping" }
           "ok   the installed node answers /v1/ping"
+          # A key the node won't use is refused before anything changes.
+          $nodeJson = Join-Path $env:LOCALAPPDATA "MediaPreviewGenerator\node\node.json"
+          $before = Get-Content -Raw $nodeJson
+          $env:NODE_KEY = "short"
+          $refused = $false
+          try {
+            ./dist/PlexDbNode-windows/install.ps1 -Port 9495 -PlexConfigDir "$plex\"
+          } catch { $refused = $true }
+          $env:NODE_KEY = $key
+          $global:LASTEXITCODE = 0
+          if (-not $refused) { throw "install.ps1 took a 5 character NODE_KEY" }
+          if ((Get-Content -Raw $nodeJson) -cne $before) { throw "a refused NODE_KEY changed node.json" }
+          $ping = Invoke-RestMethod http://127.0.0.1:9495/v1/ping -Headers @{ Authorization = "Bearer $key" }
+          if (-not $ping.ok) { throw "a refused NODE_KEY stopped the running node" }
+          "ok   a short NODE_KEY is refused and the running node is left as it was"
+          # Nor can another program take the node's port beside it, even by asking to share it.
+          $intruder = [System.Net.Sockets.Socket]::new("InterNetwork", "Stream", "Tcp")
+          $intruder.SetSocketOption("Socket", "ReuseAddress", $true)
+          $shared = $true
+          try {
+            $intruder.Bind([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, 9495))
+          } catch { $shared = $false }
+          $intruder.Dispose()
+          if ($shared) { throw "another program could bind the node's port" }
+          "ok   the node's port can't be shared"
           $info = Invoke-RestMethod http://127.0.0.1:9495/v1/info -Headers @{
             Authorization = "Bearer $key"; "X-MPG-Node-Protocol" = "1"
           }
@@ -196,7 +279,6 @@ jobs:
           if (Test-Path $undoRecord) { throw "uninstall.ps1 -RemoveUndoRecord left the loudness undo record" }
           "ok   -RemoveUndoRecord deleted the loudness undo record"
       - name: Install to start at boot (a scheduled task, no sign-in), switch back to logon, uninstall
-        if: steps.ready.outputs.run == 'true'
         shell: pwsh
         run: |
           $key = -join ((1..32) | ForEach-Object { "{0:x}" -f (Get-Random -Maximum 16) })
@@ -267,10 +349,9 @@ jobs:
           "ok   uninstall.ps1 removed the boot task and stopped its node"
           Remove-Item -Path $plexKey -Recurse
       - name: Upload the build
-        if: steps.ready.outputs.run == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: PlexDbNode-windows
-          # One folder: the zip holds install.ps1, uninstall.ps1, README.md and PlexDbNode\ side by side.
+          # One folder: the zip holds the install scripts, README.md and PlexDbNode\ side by side.
           path: dist/PlexDbNode-windows
           retention-days: 7

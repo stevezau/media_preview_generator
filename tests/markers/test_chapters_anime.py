@@ -9,12 +9,12 @@ is scoped to episodes and why "End" alone is still nothing anywhere.
 
 import pytest
 
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
-from media_preview_generator.markers.probe import Chapter, MediaProbe
+from media_preview_generator.marker_types import Candidate, MarkerType, Source
 from media_preview_generator.markers.sources.chapters import (
     chapter_candidates,
     classify_chapter_title,
 )
+from media_preview_generator.media.ffprobe import Chapter, MediaProbe
 
 T = MarkerType
 
@@ -134,7 +134,7 @@ def test_the_cold_open_rule_still_applies_beside_an_ending_chapter():
 
 def test_a_lone_generic_intro_still_decides_on_an_episode():
     # Measured and not taken: dropping these would lose 569 anime intros (and 857 non-anime TV ones) to
-    # remove the 7 that Plex's own intro marker says are cold opens. See phase4-chapters.md.
+    # remove the 7 that Plex's own intro marker says are cold opens.
     chapters = (Chapter(0, 90_000, "Intro"), Chapter(1_300_000, None, "Ending"))
     assert chapter_candidates(MediaProbe(1_400_000, chapters), is_episode=True) == [
         Candidate(T.INTRO, 0, 90_000, Source.CHAPTERS, origin="Intro"),

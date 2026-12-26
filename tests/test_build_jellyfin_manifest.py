@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import http.client
 import json
 import random
 import re
@@ -27,7 +28,7 @@ from scripts.build_jellyfin_manifest import ManifestError, build_manifest, list_
 pytestmark = pytest.mark.tooling
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-TEMPLATE_REPO_PATH = "jellyfin-plugin/manifest.template.json"
+TEMPLATE_REPO_PATH = "plugins/jellyfin/manifest.template.json"
 WORKING_TREE_TEMPLATE = json.loads((REPO_ROOT / TEMPLATE_REPO_PATH).read_text(encoding="utf-8"))
 DOWNLOAD = "https://github.com/stevezau/media_preview_generator/releases/download"
 REPO_API = "https://api.github.com/repos/stevezau/media_preview_generator"
@@ -492,7 +493,7 @@ class TestPluginReleaseContract:
         assert 'ROW_VERSION="12.0.$(echo "$VERSION" | cut -d. -f3-4)"' in resolve
         assert 'ZIP="media-preview-bridge_${ROW_VERSION}.zip"' in steps["Pack zip"]["run"]
         assert release_step["tag_name"] == "plugin-v${{ steps.ver.outputs.release_version }}"
-        assert release_step["files"] == "jellyfin-plugin/${{ steps.pack.outputs.zip }}"
+        assert release_step["files"] == "plugins/jellyfin/${{ steps.pack.outputs.zip }}"
 
         version = "10.11.7.3"
         tag = f"plugin-v{version}"
@@ -574,11 +575,12 @@ class TestTemplateIdentity:
     def test_template_guid_matches_the_plugin_and_the_app(self) -> None:
         # Jellyfin matches catalog entries to installed plugins by this GUID, and the app finds and removes the
         # plugin by it: a drift in any one of the three orphans installs.
-        plugin_cs = (REPO_ROOT / "jellyfin-plugin" / "Plugin.cs").read_text(encoding="utf-8")
+        plugin_cs = (REPO_ROOT / "plugins" / "jellyfin" / "Plugin.cs").read_text(encoding="utf-8")
         plugin_guid = re.search(r'Guid Id => Guid\.Parse\("([0-9a-fA-F-]{36})"\)', plugin_cs).group(1)
 
         assert WORKING_TREE_TEMPLATE[0]["guid"] == plugin_guid == JellyfinServer.PLUGIN_GUID
 
+    @pytest.mark.docs
     def test_manifest_url_is_the_custom_domain_in_the_site_the_workflow_and_the_app(self) -> None:
         # The release notes' and job summary's links, and the URL the app registers on real Jellyfin servers.
         manifest = "https://mediapreviewgenerator.dev/jellyfin-plugin/manifest.json"
@@ -687,6 +689,28 @@ class TestHttpGet:
         assert len(network.requests) == builder.HTTP_ATTEMPTS == 3
         assert network.sleeps == [2, 4]
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(http.client.RemoteDisconnected("closed before the answer"), id="closed before the answer"),
+            pytest.param(TimeoutError("read timed out"), id="read timeout"),
+            pytest.param(http.client.IncompleteRead(b"half"), id="body cut short"),
+        ],
+    )
+    def test_a_connection_that_breaks_after_the_request_is_retried_then_raised(self, network, error) -> None:
+        class Broken(FakeResponse):
+            def read(self) -> bytes:
+                raise error
+
+        # IncompleteRead comes from read(); the others can also come from urlopen itself.
+        network.outcomes = [Broken(), FakeResponse(b"ok")]
+        assert builder.http_get(self.URL, {}) == (b"ok", None)
+
+        network.outcomes = [Broken() for _ in range(builder.HTTP_ATTEMPTS)]
+        with pytest.raises(type(error)):
+            builder.http_get(self.URL, {})
+        assert network.sleeps == [2, 2, 4]
+
     @pytest.mark.parametrize("url", ["http://github.com/x.zip", "file:///etc/passwd", "ftp://example.com/x"])
     def test_refuses_anything_but_https(self, network, url) -> None:
         with pytest.raises(ManifestError, match="non-HTTPS"):
@@ -728,6 +752,15 @@ class TestListReleases:
             list_releases("stevezau/../../evil", lambda url: (b"[]", None))
 
 
+class TestTemplateUrl:
+    @pytest.mark.parametrize(
+        "path", ["../../other/repo", "a/../../etc/passwd", "/etc/passwd"], ids=["parent", "nested-parent", "absolute"]
+    )
+    def test_refuses_a_path_outside_the_repository(self, path) -> None:
+        with pytest.raises(ManifestError, match="inside the repository"):
+            builder.template_url("stevezau/media_preview_generator", path, "plugin-v10.11.0.4")
+
+
 class TestMain:
     TAG_TEMPLATE_URL = f"{CONTENTS}?ref=plugin-v10.11.0.4"
 
@@ -763,6 +796,7 @@ class TestMain:
         assert main(self._args(str(out))) == 0
 
         written = out.read_text(encoding="utf-8")
+        tag_template[0]["imageUrl"] = tag_template[0]["imageUrl"].replace("/dev/", "/plugin-v10.11.0.4/")
         expected = build_manifest(
             [_release("10.11.0.4")], FakeDownloads(), FakeTemplates({"plugin-v10.11.0.4": tag_template})
         )
@@ -780,6 +814,42 @@ class TestMain:
         assert description == "text as released with plugin-v10.11.0.4"
         assert description != WORKING_TREE_TEMPLATE[0]["description"]
         assert [url for url, _ in fake_http if url.startswith(CONTENTS)] == [self.TAG_TEMPLATE_URL]
+
+    def test_a_tag_from_before_the_plugins_folder_is_read_at_its_old_path(self) -> None:
+        old = f"{REPO_API}/contents/jellyfin-plugin/manifest.template.json?ref=plugin-v10.11.1.3"
+        asked = []
+
+        def get(url: str) -> bytes:
+            asked.append(url)
+            if url != old:
+                raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
+            return json.dumps(_template("old")).encode()
+
+        template = builder.read_template(
+            "stevezau/media_preview_generator", TEMPLATE_REPO_PATH, "plugin-v10.11.1.3", get
+        )
+
+        assert template[0]["description"] == "old"
+        assert asked == [f"{CONTENTS}?ref=plugin-v10.11.1.3", old]
+
+    def test_only_a_missing_template_is_looked_for_at_the_old_path(self) -> None:
+        def get(url: str) -> bytes:
+            raise urllib.error.HTTPError(url, 403, "rate limited", None, None)
+
+        with pytest.raises(urllib.error.HTTPError, match="403"):
+            builder.read_template("stevezau/media_preview_generator", TEMPLATE_REPO_PATH, "plugin-v10.11.1.4", get)
+
+    def test_the_picture_is_the_tags_own_so_moving_files_on_dev_cannot_break_it(self) -> None:
+        template = builder.read_template(
+            "stevezau/media_preview_generator",
+            TEMPLATE_REPO_PATH,
+            "plugin-v10.11.1.4",
+            lambda url: json.dumps(WORKING_TREE_TEMPLATE).encode(),
+        )
+
+        root = "https://raw.githubusercontent.com/stevezau/media_preview_generator/plugin-v10.11.1.4"
+        assert template[0]["imageUrl"] == f"{root}/plugins/jellyfin/thumb.png"
+        assert (REPO_ROOT / "plugins" / "jellyfin" / "thumb.png").is_file()
 
     def test_api_requests_carry_the_token_and_downloads_do_not(self, fake_http, tmp_path, monkeypatch) -> None:
         monkeypatch.setenv("GH_TOKEN", "test-token")
@@ -840,3 +910,13 @@ class TestMain:
 
         assert not out.exists()
         assert "::error::" in capsys.readouterr().err
+
+    def test_out_dash_prints_only_the_manifest(self, fake_http, tmp_path, monkeypatch, capsys) -> None:
+        monkeypatch.chdir(tmp_path)
+
+        assert main(self._args("-")) == 0
+
+        captured = capsys.readouterr()
+        assert json.loads(captured.out)[0]["versions"]
+        assert "Jellyfin manifest:" in captured.err
+        assert list(tmp_path.iterdir()) == []

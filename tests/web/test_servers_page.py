@@ -1,0 +1,35 @@
+"""Smoke test for the /servers HTML page."""
+
+from __future__ import annotations
+
+from media_preview_generator.plex_db.errors import MIN_PMS_LABEL
+from media_preview_generator.plex_db.remote import MIN_AGENT_VERSION
+
+SHARED_FLASK_APP = "signed_in"
+
+
+class TestServersPage:
+    def test_unauthenticated_redirects_to_login(self, client):
+        response = client.get("/servers", follow_redirects=False)
+        assert response.status_code == 302
+        assert "/login" in response.headers.get("Location", "")
+
+    def test_authenticated_renders(self, authenticated_client):
+        response = authenticated_client.get("/servers")
+        assert response.status_code == 200
+        body = response.get_data(as_text=True)
+        # Key landmarks of the rendered page.
+        assert "Servers</h1>" in body
+        assert "Add server" in body
+        # The Webhook & Scanner tab's per-server webhook address.
+        assert "/api/webhooks/server/" in body
+        assert 'data-type="plex"' in body
+        assert 'data-type="emby"' in body
+        assert 'data-type="jellyfin"' in body
+
+    def test_the_plex_and_node_versions_it_asks_for_are_the_ones_the_app_enforces(self, authenticated_client):
+        body = authenticated_client.get("/servers").get_data(as_text=True)
+
+        assert f"Loudness needs Plex database node {MIN_AGENT_VERSION} or newer." in body
+        assert f"Voice activity needs Plex database node {MIN_AGENT_VERSION} or newer." in body
+        assert f"Needs Plex {MIN_PMS_LABEL} or newer." in body

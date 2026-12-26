@@ -15,27 +15,22 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from media_preview_generator.markers.audio import POINT_S, season
+from media_preview_generator.markers.audio import POINT_S, season_files, season_matching
 from media_preview_generator.markers.audio.matcher import (
     Hit,
     IntroCandidate,
     IntroSegment,
     file_hits,
     floats,
+    intro_candidates,
     meets_opening_quorum,
 )
-from tests.markers.audio.helpers import Plant, alike, answers, near, noise, pts, runs
+from tests.markers.audio.helpers import Plant, alike, answers, near, planted_season, pts, runs
 
 
 def _season(*plants: Plant, episodes: int, length_s: float = 400.0, names: str = "S01E{:02d}"):
-    files = [f"/tv/Show (2022)/Season 01/Show (2022) - {names.format(e)}.mkv" for e in range(1, episodes + 1)]
-    points = {}
-    for i, path in enumerate(files):
-        body = noise(1_000 + i, pts(length_s))
-        for plant in plants:
-            plant.into(body, i)
-        points[path] = body
-    return files, points
+    path_format = f"/tv/Show (2022)/Season 01/Show (2022) - {names}.mkv"
+    return planted_season(path_format, *plants, episodes=episodes, length_s=length_s)
 
 
 # SPY x FAMILY S01's shape on 10 episodes: E01-E05 open with one theme, E06-E10 with another, each after a cold open of
@@ -77,7 +72,7 @@ class TestTwoOpenings:
         recap = Plant(13, (*[None] * 8, 200.0, 30.0), 20.0)
         files, points = _season(opening, recap, episodes=10)
         runs_between = runs(points)
-        (candidate, *_) = season.intro_candidates(file_hits(files[9], files, runs_between))
+        (candidate, *_) = intro_candidates(file_hits(files[9], files, runs_between))
         assert candidate.segment.support == 1
         _, step = answers(files, points)
         assert step[9] is None
@@ -101,8 +96,10 @@ class TestTwoOpenings:
             episodes=10,
         )  # fmt: skip
         runs_between = runs(points)
-        candidates = season.intro_candidates(file_hits(files[0], files, runs_between))
-        assert meets_opening_quorum(files[0], candidates[0], files, runs_between, season._season_and_episode) is False
+        candidates = intro_candidates(file_hits(files[0], files, runs_between))
+        assert (
+            meets_opening_quorum(files[0], candidates[0], files, runs_between, season_files.season_and_episode) is False
+        )
 
 
 class TestFloats:
@@ -151,12 +148,12 @@ class TestFileStartBumper:
             IntroSegment(35.0, 95.0, 3),
             (Hit(35.0, 95.0, "/p1", 41.0), Hit(35.0, 95.0, "/p2", 55.0), Hit(35.0, 95.0, "/p3", 65.0)),
         )
-        monkeypatch.setattr(season, "file_hits", lambda *_: [])
-        monkeypatch.setattr(season, "intro_candidates", lambda _hits: [bumper, title])
-        monkeypatch.setattr(season, "dense_core_s", lambda *_: 100.0)
+        monkeypatch.setattr(season_matching, "file_hits", lambda *_: [])
+        monkeypatch.setattr(season_matching, "intro_candidates", lambda _hits: [bumper, title])
+        monkeypatch.setattr(season_matching, "dense_core_s", lambda *_: 100.0)
         files = [f"/tv/Show (2022)/Season 01/Show (2022) - S01E{e:02d}.mkv" for e in range(1, 7)]
         points = {files[0]: np.zeros(pts(300.0), dtype="<u4")}
-        segment = season.guarded_pick(files[0], files, points, lambda *_: [], end_picture_passes=alike)
+        segment = season_matching.guarded_pick(files[0], files, points, lambda *_: [], end_picture_passes=alike)
         assert segment == IntroSegment(35.0, 95.0, 3)
 
     def test_an_intro_at_the_file_start_stays_when_nothing_later_floats(self):
@@ -173,8 +170,49 @@ class TestFileStartBumper:
     def test_the_later_stretch_must_pass_the_guards(self):
         files, points = _season(BUMPER, TITLE, episodes=5, length_s=500.0)
         points[files[0]] = points[files[0]][: pts(TITLE_AT[0] + 50.0)]  # E01's title sequence is cut by its window
-        segment = season.season_intro(files[0], files, points, runs(points), end_picture_passes=alike)
+        segment = season_matching.season_intro(files[0], files, points, runs(points), end_picture_passes=alike)
         assert near(segment, 0.0, 28.0 - POINT_S)
+
+
+class TestCutAtTheLastSharedCard:
+    """Music that runs on past the title card into the show, over other pictures in every episode (Top Gear S32)."""
+
+    OPENING = Plant(41, (0.0,) * 4, 26.0)
+
+    def _step(self, files, points, *, card_end_s, passes=lambda _candidate: False):
+        return season_matching.season_intro(
+            files[0], files, points, runs(points), end_picture_passes=passes, card_end_s=card_end_s
+        )
+
+    def test_an_opening_whose_end_picture_differs_ends_at_the_card(self):
+        files, points = _season(self.OPENING, episodes=4)
+        asked = []
+        segment = self._step(files, points, card_end_s=lambda candidate: asked.append(candidate.segment) or 21.0)
+        assert segment == IntroSegment(pytest.approx(0.0, abs=0.3), 21.0, 3)
+        assert near(asked[0], 0.0, 26.0 - POINT_S)
+        assert self._step(files, points, card_end_s=lambda _candidate: None) is None
+        assert self._step(files, points, card_end_s=None) is None
+
+    def test_one_that_ends_alike_is_left_whole_and_no_card_is_looked_for(self):
+        files, points = _season(self.OPENING, episodes=4)
+        card_end_s = pytest.fail
+        assert near(self._step(files, points, card_end_s=card_end_s, passes=alike), 0.0, 26.0 - POINT_S)
+
+    @pytest.mark.parametrize(("card_end", "found"), [(14.0, True), (9.0, False)])
+    def test_what_is_left_is_held_to_the_lengths_any_opening_is(self, card_end, found):
+        files, points = _season(self.OPENING, episodes=4)
+        segment = self._step(files, points, card_end_s=lambda _candidate: card_end)
+        assert segment == (IntroSegment(segment.start_s, card_end, 3) if found else None)
+
+    def test_a_later_intro_comes_before_a_cut_opening(self):
+        later = Plant(42, (100.0, 120.0, 140.0, 160.0), 40.0)
+        files, points = _season(self.OPENING, later, episodes=4)
+        segment = self._step(files, points, card_end_s=lambda _candidate: 21.0)
+        assert near(segment, 100.0, 140.0 - POINT_S)
+
+    def test_a_stretch_after_the_first_30_s_is_never_cut(self):
+        files, points = _season(Plant(43, (40.0, 60.0, 80.0, 100.0), 8.0), episodes=4)  # too short to count
+        assert self._step(files, points, card_end_s=pytest.fail) is None
 
 
 class TestCutByWindow:
@@ -192,4 +230,4 @@ class TestCutByWindow:
     def test_cut_means_ending_within_the_gap_bridge_of_the_last_point(self, before_last_s, cut):
         points = np.zeros(pts(400.0), dtype="<u4")
         last_s = (len(points) - 1) * POINT_S
-        assert season.cut_by_window(IntroSegment(300.0, last_s - before_last_s, 3), points) is cut
+        assert season_matching.cut_by_window(IntroSegment(300.0, last_s - before_last_s, 3), points) is cut

@@ -6,33 +6,38 @@
 // buttons.  Notifications a user dismissed permanently are stored in
 // settings.json and stay dismissed across container restarts.
 //
-// Split out of app.js (which previously held this section at lines 904-1117)
-// so the notification flow can be edited without scrolling past 4K LOC of
-// unrelated dashboard glue. Loaded AFTER app.js in base.html so this file
-// can call escapeHtml / sanitizeNotificationHtml / copyVulkanDiagnosticBundle
-// / showToast as window-level globals defined there.
+// Loaded after app.js (base.html), whose globals it uses.
 // =========================================================================
+
+// The cards on screen, as the answer that drew them: redrawing an unchanged list every minute closed what the
+// user had opened and took keyboard focus away.
+var shownNotifications = null;
+
+// Draws the list again even if it comes back the same, which re-enables a button that waited on its action.
+function reloadNotifications() {
+    shownNotifications = null;
+    return loadNotifications();
+}
 
 function loadNotifications() {
     var list = document.getElementById('notificationList');
-    var empty = document.getElementById('notificationEmpty');
     var badge = document.getElementById('notificationBellBadge');
     if (!list || !badge) return;
 
-    fetch('/api/system/notifications')
+    return fetch('/api/system/notifications')
         .then(function (r) {
             // Signed out (the setup page opened while signed out, or a session that ended while this page polls): nothing to show.
             if (r.status === 401) return null;
             if (!r.ok) throw new Error('This app answered with an error (HTTP ' + r.status + ').');
-            // Before setup is finished the API answers with the setup page (a redirect to HTML): nothing to show.
-            var type = r.headers.get('content-type') || '';
-            if (r.redirected || type.indexOf('application/json') === -1) return null;
             return r.json();
         })
         .then(function (data) {
             if (data === null) return;
             var notifications = (data && data.notifications) || [];
+            var answer = JSON.stringify(notifications);
+            if (answer === shownNotifications) return;
             renderNotifications(notifications);
+            shownNotifications = answer;
         })
         .catch(function (err) {
             console.error('loadNotifications failed:', err);
@@ -58,11 +63,7 @@ function renderNotifications(notifications) {
             badge.textContent = '0';
             badge.classList.add('d-none');
         }
-        // Mobile-collapsed bell row: when there's nothing to show,
-        // rename the inline label to "No new notifications" so the
-        // user doesn't waste a tap discovering an empty card. Desktop
-        // keeps the icon-only treatment with tooltip — the dropdown's
-        // own "you're all caught up" state is enough there.
+        // The collapsed mobile menu labels the bell in words, so nobody opens it to find it empty.
         if (mobileLabel) mobileLabel.textContent = 'No new notifications';
         if (countPill) countPill.classList.add('d-none');
         return;
@@ -76,15 +77,12 @@ function renderNotifications(notifications) {
     if (badge) {
         // The pill is 16px wide: past 9 it reads "9+" and the full count stays in the tooltip.
         badge.textContent = notifications.length > 9 ? '9+' : String(notifications.length);
-        badge.title = notifications.length + ' unread notifications';
+        badge.title = countNoun(notifications.length, 'unread notification');
         badge.classList.remove('d-none');
     }
-    // Mobile-collapsed label includes the count so users see "Notifications (3)"
-    // at a glance without expanding the dropdown.
+    // The collapsed mobile menu shows the count without opening the dropdown.
     if (mobileLabel) {
-        mobileLabel.textContent = notifications.length === 1
-            ? '1 notification'
-            : notifications.length + ' notifications';
+        mobileLabel.textContent = countNoun(notifications.length, 'notification');
     }
 
     notifications.forEach(function (notif) {
@@ -146,7 +144,7 @@ function renderNotifications(notifications) {
             dismiss.className = 'btn btn-sm btn-outline-secondary ov-nt-dismiss';
             dismiss.textContent = 'Dismiss';
             dismiss.title = notif.dismiss_title || 'Hide until this app restarts';
-            dismiss.onclick = function () { dismissNotificationSession(notif.id); };
+            dismiss.onclick = function () { dismissNotificationSession(notif.id, notif.dismissed_text); };
             actions.appendChild(dismiss);
 
             // A card for a problem that comes and goes (an unmounted media folder) is session-only.
@@ -180,7 +178,8 @@ function renderNotifications(notifications) {
     });
 }
 
-// One paragraph of a card plus its buttons. A button POSTs to a same-site /api/ path (a single slash, never //host).
+// One paragraph of a card plus its buttons. A button POSTs to a same-site /api/ path (a single slash, never //host)
+// and brings its own words: `done` (a toast's title and text) after it worked, `failed` (what it was doing) if not.
 function renderNotificationSection(section) {
     var block = document.createElement('div');
     block.className = 'notification-section mt-2';
@@ -198,95 +197,69 @@ function renderNotificationSection(section) {
         el.type = 'button';
         el.className = 'btn btn-sm btn-outline-primary text-nowrap';
         el.textContent = button.label || 'OK';
-        el.onclick = function () { postNotificationButton(post, el, section.label || 'results'); };
+        el.onclick = function () { postNotificationButton(button, el); };
         row.appendChild(el);
     });
     block.appendChild(row);
     return block;
 }
 
-function postNotificationButton(post, button, label) {
-    var isRedo = /\/redo$/.test(post);
-    button.disabled = true;
-    apiPost(post)
+function postNotificationButton(spec, element) {
+    element.disabled = true;
+    apiPost(spec.post)
         .then(function () {
-            if (isRedo && typeof showToast === 'function') {
-                showToast('Job started', 'Redo older ' + label + ' is on the Dashboard.', 'info');
-            }
-            loadNotifications();
+            if (spec.done) showToast(spec.done.title, spec.done.text, 'info');
+            reloadNotifications();
         })
         .catch(function (err) {
             console.error('postNotificationButton failed:', err);
-            button.disabled = false;
-            if (typeof showFailure === 'function') {
-                showFailure(isRedo ? 'start the redo' : 'keep the results', err);
-            }
+            element.disabled = false;
+            showFailure(spec.failed || 'do that', err);
         });
 }
 
-function dismissNotificationSession(notificationId) {
-    fetch('/api/system/notifications/' + encodeURIComponent(notificationId) + '/dismiss', {
-        method: 'POST',
-    })
-        .then(function (r) { return r.json(); })
-        .then(function (data) {
-            if (!data || !data.ok) {
-                throw new Error((data && data.error) || '');
-            }
-            if (typeof showToast === 'function') {
-                showToast(
-                    'Dismissed',
-                    notificationId === 'results_versions' ? 'Older results are kept.' : 'Hidden until this app restarts.',
-                    'info'
-                );
-            }
-            loadNotifications();
+// The dismiss and restore calls: say what happened either way, then draw the list again.
+function postNotificationAction(url, failed, title, message) {
+    return apiPost(url)
+        .then(function () {
+            showToast(title, message, 'info');
+            return reloadNotifications();
         })
         .catch(function (err) {
-            console.error('dismissNotificationSession failed:', err);
-            if (typeof showToast === 'function') {
-                showFailure('dismiss the notification', err);
-            }
+            console.error('Could not ' + failed + ':', err);
+            showFailure(failed, err);
         });
+}
+
+function notificationUrl(notificationId, action) {
+    return '/api/system/notifications/' + encodeURIComponent(notificationId) + '/' + action;
+}
+
+function dismissNotificationSession(notificationId, dismissedText) {
+    postNotificationAction(
+        notificationUrl(notificationId, 'dismiss'),
+        'dismiss the notification',
+        'Dismissed',
+        dismissedText || 'Hidden until this app restarts.'
+    );
 }
 
 function dismissNotificationPermanent(notificationId) {
-    fetch('/api/system/notifications/' + encodeURIComponent(notificationId) + '/dismiss-permanent', {
-        method: 'POST',
-    })
-        .then(function (r) { return r.json(); })
-        .then(function (data) {
-            if (data && data.ok) {
-                if (typeof showToast === 'function') {
-                    showToast('Dismissed permanently', 'It will not appear again.', 'info');
-                }
-                loadNotifications();
-            } else {
-                throw new Error((data && data.error) || '');
-            }
-        })
-        .catch(function (err) {
-            console.error('dismissNotificationPermanent failed:', err);
-            if (typeof showToast === 'function') {
-                showFailure('dismiss the notification', err);
-            }
-        });
+    postNotificationAction(
+        notificationUrl(notificationId, 'dismiss-permanent'),
+        'dismiss the notification',
+        'Dismissed permanently',
+        'It will not appear again.'
+    );
 }
 
 function resetDismissedNotifications() {
-    fetch('/api/system/notifications/reset-dismissed', { method: 'POST' })
-        .then(function (r) { return r.json(); })
-        .then(function (data) {
-            if (data && data.ok) {
-                if (typeof showToast === 'function') {
-                    showToast('Notifications reset', 'Dismissed notifications show again.', 'info');
-                }
-                loadNotifications();
-            }
-        })
-        .catch(function (err) {
-            console.error('resetDismissedNotifications failed:', err);
-        });
+    postNotificationAction(
+        '/api/system/notifications/reset-dismissed',
+        'restore dismissed notifications',
+        'Notifications reset',
+        'Dismissed notifications show again.'
+    );
 }
 
 // Bind reset button and initial load once DOM is ready.  loadNotifications()
@@ -303,5 +276,5 @@ document.addEventListener('DOMContentLoaded', function () {
     loadNotifications();
     // Refresh every 60s so a Vulkan state change (e.g. after a container
     // restart with fixed env) shows up without a manual page reload.
-    setInterval(loadNotifications, 60000);
+    startPoller(loadNotifications, 60000);
 });

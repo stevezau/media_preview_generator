@@ -1,5 +1,5 @@
-"""Shared builders for the credits tests: a fake ffmpeg child process, keyframe rows for rule J, and the GPU render node
-the hardware integration tests look for."""
+"""Shared builders for the credits tests: a fake ffmpeg child process, keyframe rows for the roll rule, and the GPU
+render node the hardware integration tests look for."""
 
 from __future__ import annotations
 
@@ -7,15 +7,30 @@ import glob
 import pathlib
 import sys
 import textwrap
+import types
 
-from media_preview_generator.markers.credits import rule_j
+from media_preview_generator.markers.credits import roll_rule
 
 RENDER = "/dev/dri/renderD128"
 
 VERDICT = "Your platform doesn't support hardware accelerated AV1 decoding."
-VENDORS = [("NVIDIA", "cuda:0", "cuda"), ("INTEL", RENDER, "vaapi"), ("AMD", "/dev/dri/renderD129", "vaapi")]
 
 VAAPI_DRIVERS = {"i915": "INTEL", "xe": "INTEL", "amdgpu": "AMD", "radeon": "AMD"}
+
+
+class FakeOptions:
+    """Stands in for ``ort.SessionOptions``, which rejects a fake device."""
+
+    def __init__(self) -> None:
+        self.devices: list[tuple[list, dict]] = []
+
+    def add_provider_for_devices(self, devices: list, options: dict) -> None:
+        self.devices.append((devices, options))
+
+
+def ep_device(ep_name: str) -> types.SimpleNamespace:
+    """An ``OrtEpDevice`` as far as the session builders read it."""
+    return types.SimpleNamespace(ep_name=ep_name)
 
 
 def vaapi_node() -> tuple[str, str] | None:
@@ -28,29 +43,59 @@ def vaapi_node() -> tuple[str, str] | None:
     return None
 
 
-def cards(boxes: int) -> tuple[rule_j.Box, ...]:
+def decode_arguments(**overrides) -> dict:
+    """What every decode of a file is handed (``detector``'s ``decode`` dict): the CPU with nothing to pause, cancel or
+    report, unless ``overrides`` says otherwise."""
+    arguments = {
+        "ffmpeg": "/ff", "gpu": None, "gpu_device_path": None, "detect_boxes": None, "cancel_check": None,
+        "start_time_s": 0.0, "download_format": None, "pause_check": None, "ffmpeg_threads": None,
+        "progress_callback": None,
+    }  # fmt: skip
+    return {**arguments, **overrides}
+
+
+def cards(boxes: int) -> tuple[roll_rule.Box, ...]:
     """Text boxes stacked down the frame, one per box, centred: where a row with this many boxes might hold them.
 
-    Version 3 reads them in three places (:class:`TestWhereRuleJReadsPositions`, :class:`TestOverlayBoxes`). Centred
-    is the roll's own band, so these rows carry text the band steps can reach for; and box *n* is in the same place
-    on every row these make, which to :func:`rule_j.overlay_boxes` is a channel bug -- text right across the story in
-    one spot. That is why a tail of them carrying text all through has no answer (:class:`TestTextAllThrough`'s
-    subtitled rows), and why a fixture that wants two different bands must move its boxes (:func:`band`).
+    Centred is the roll's own band, so these rows carry text the band steps can reach for; and box *n* is in the same
+    place on every row these make, which to :func:`roll_rule.overlay_boxes` is a channel bug -- text right across the
+    story in one spot. So a tail of them carrying text all through has no answer, and a fixture that wants two different
+    bands must move its boxes.
     """
     return tuple((40, 20 + 30 * n, 280, 44 + 30 * n) for n in range(boxes))
 
 
-def dark(t: float, boxes: int = 0, luma: float = 10.0) -> rule_j.Row:
+def unplaced(rows) -> list[roll_rule.Row]:
+    """Rows of (time, box count, luma, ...) as frames whose text could be anywhere: no boxes, so no overlay and no
+    band."""
+    return [(row[0], row[1], row[2], ()) for row in rows]
+
+
+def credits_start(rows: list[roll_rule.Row], fine_rows: list[roll_rule.Row]) -> float | None:
+    """The credits start of rows already decoded, by the detector's own chain (``roll_rule.credits_start``). The
+    detector's look-back before the tail and larger reading are its own."""
+    overlays = roll_rule.overlay_boxes(rows)
+    rule_rows = roll_rule.without_overlays(rows, overlays)
+    coarse = roll_rule.coarse_start(rows, without=rule_rows)
+
+    def read_1fps(start_s: float, length_s: float) -> list[roll_rule.Row]:
+        return [row for row in fine_rows if start_s <= row[0] <= start_s + length_s]
+
+    found = roll_rule.credits_start(rows, rule_rows, coarse, overlays, read_1fps)
+    return None if found is None else found[0]
+
+
+def dark(t: float, boxes: int = 0, luma: float = 10.0) -> roll_rule.Row:
     return (t, boxes, luma, cards(boxes))
 
 
-def bright(t: float, boxes: int = 0, luma: float = 120.0) -> rule_j.Row:
+def bright(t: float, boxes: int = 0, luma: float = 120.0) -> roll_rule.Row:
     return (t, boxes, luma, cards(boxes))
 
 
-def caption(t: float, boxes: int, i: int, luma: float = 120.0) -> rule_j.Row:
+def caption(t: float, boxes: int, i: int, luma: float = 120.0) -> roll_rule.Row:
     """A lit keyframe with ``boxes`` caption boxes wherever keyframe ``i`` puts them: a variety show's captions wander
-    over the frame, so no place holds them long enough to be an overlay (:func:`rule_j.overlay_boxes`)."""
+    over the frame, so no place holds them long enough to be an overlay (:func:`roll_rule.overlay_boxes`)."""
     placed = []
     for k in range(boxes):
         x, y = (i * 97 + k * 131) % 240 + 10, (i * 53 + k * 71) % 150 + 5
@@ -58,7 +103,7 @@ def caption(t: float, boxes: int, i: int, luma: float = 120.0) -> rule_j.Row:
     return (float(t), boxes, luma, tuple(placed))
 
 
-def captioned_tail(story_every: int, blank_s: int) -> list[rule_j.Row]:
+def captioned_tail(story_every: int, blank_s: int) -> list[roll_rule.Row]:
     """A 1 s keyframe tail: 200 s of story with a caption on one keyframe in ``story_every``; then 220 s where a
     three-box caption lands every 10 s (a credit frame each, 10 s apart, so the 24 s join chains them), one-box
     captions on the keyframes between, and ``blank_s`` of them without any text, in the second half of each 10 s from
@@ -74,6 +119,9 @@ def captioned_tail(story_every: int, blank_s: int) -> list[rule_j.Row]:
         else:
             rows.append(caption(t, 1, i + 900))
     return rows + [dark(t, 4) for t in range(1420, 1448)]
+
+
+VENDORS = [("NVIDIA", "cuda:0", "cuda"), ("INTEL", RENDER, "vaapi"), ("AMD", "/dev/dri/renderD129", "vaapi")]
 
 
 def cant_decode_lines(hwaccel: str, packets: int = 3) -> str:
@@ -101,6 +149,7 @@ def fake_ffmpeg(
     pid_file: str = "",
     child_pid_file: str = "",
     close_stdout: bool = False,
+    closed_file: str = "",
     linger_s: float = 0.0,
     ignore_sigterm: bool = False,
     progress_file: str = "",
@@ -116,10 +165,11 @@ def fake_ffmpeg(
 
     ``pts`` entries past the frames become showinfo lines with no whole frame behind them (ffmpeg dying mid-write);
     ``child_pid_file`` spawns a grandchild in the same process group, so the group kill can be asserted;
-    ``ignore_sigterm`` stands in for an ffmpeg that won't take a polite signal; ``progress_file`` records how many
-    frames have been written, so how far the decoder ran ahead of text detection can be read; ``width`` and ``height``
-    are the frames' size; ``stderr_tail`` is written to stderr after the frames (what ffmpeg says as it exits);
-    ``stderr_head`` is written before them, which then wait ``head_wait_s`` (what a decoder says before any frame).
+    ``closed_file`` is created once ``close_stdout`` has closed stdout; ``ignore_sigterm`` stands in for an ffmpeg that
+    won't take a polite signal; ``progress_file`` records how many frames have been written, so how far the decoder ran
+    ahead of text detection can be read; ``width`` and ``height`` are the frames' size; ``stderr_tail`` is written to
+    stderr after the frames (what ffmpeg says as it exits); ``stderr_head`` is written before them, which then wait
+    ``head_wait_s`` (what a decoder says before any frame).
     """
     script = textwrap.dedent(f"""
         import os, signal, subprocess, sys, time
@@ -158,6 +208,8 @@ def fake_ffmpeg(
         sys.stderr.write({stderr_tail!r})
         if {close_stdout!r}:
             os.close(1)
+            if {closed_file!r}:
+                open({closed_file!r}, "w").close()
         time.sleep({linger_s})
         sys.exit({exit_code})
     """)

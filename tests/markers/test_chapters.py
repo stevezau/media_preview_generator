@@ -2,9 +2,9 @@
 
 import pytest
 
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
-from media_preview_generator.markers.probe import Chapter, MediaProbe
+from media_preview_generator.marker_types import Candidate, MarkerType, Source
 from media_preview_generator.markers.sources.chapters import chapter_candidates, classify_chapter_title
+from media_preview_generator.media.ffprobe import Chapter, MediaProbe
 
 T = MarkerType
 
@@ -134,36 +134,26 @@ def test_candidate_origin_strips_leading_bom():
 # Real-library evidence: Mushoku Tensei S01E06/07/08 (Intro + OP), JJK S02E08/E13 (Intro + Opening).
 
 
-def test_generic_intro_dropped_when_op_chapter_present():
+@pytest.mark.parametrize(
+    ("generic", "specific"),
+    [
+        ("Intro", "OP"),
+        ("Introduction", "OP"),
+        ("INTRO", "OP"),
+        ("Intro", "Opening"),
+        ("Intro", "Opening Credits"),
+        ("Intro", "Opening Titles"),
+        ("Intro", "Title Sequence"),
+        ("Intro", "Main Title"),
+        ("Intro", "Theme Song"),
+    ],
+)
+def test_generic_intro_dropped_when_a_specific_opening_chapter_is_present(generic, specific):
     probe = MediaProbe(
         duration_ms=2_000_000,
-        chapters=(Chapter(0, 45_045, "Intro"), Chapter(45_045, 135_010, "OP")),
+        chapters=(Chapter(0, 45_045, generic), Chapter(45_045, 135_010, specific)),
     )
-    assert chapter_candidates(probe) == [Candidate(T.INTRO, 45_045, 135_010, Source.CHAPTERS, origin="OP")]
-
-
-def test_generic_introduction_dropped_when_op_chapter_present():
-    probe = MediaProbe(
-        duration_ms=2_000_000,
-        chapters=(Chapter(0, 45_045, "Introduction"), Chapter(45_045, 135_010, "OP")),
-    )
-    assert chapter_candidates(probe) == [Candidate(T.INTRO, 45_045, 135_010, Source.CHAPTERS, origin="OP")]
-
-
-def test_generic_intro_uppercase_dropped_when_op_chapter_present():
-    probe = MediaProbe(
-        duration_ms=2_000_000,
-        chapters=(Chapter(0, 45_045, "INTRO"), Chapter(45_045, 135_010, "OP")),
-    )
-    assert chapter_candidates(probe) == [Candidate(T.INTRO, 45_045, 135_010, Source.CHAPTERS, origin="OP")]
-
-
-def test_generic_intro_dropped_when_opening_chapter_present():
-    probe = MediaProbe(
-        duration_ms=2_000_000,
-        chapters=(Chapter(0, 163_041, "Intro"), Chapter(163_041, 253_000, "Opening")),
-    )
-    assert chapter_candidates(probe) == [Candidate(T.INTRO, 163_041, 253_000, Source.CHAPTERS, origin="Opening")]
+    assert chapter_candidates(probe) == [Candidate(T.INTRO, 45_045, 135_010, Source.CHAPTERS, origin=specific)]
 
 
 def test_generic_intro_kept_when_alone():

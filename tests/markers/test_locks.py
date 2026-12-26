@@ -6,6 +6,7 @@ import time
 import pytest
 
 from media_preview_generator.markers.locks import KeyedLocks
+from tests.helpers.waiting import wait_for
 
 
 def test_same_key_is_exclusive_and_different_keys_are_not():
@@ -123,10 +124,8 @@ def test_try_hold_releases_the_lock_for_a_caller_already_waiting(raising):
         with locks.try_hold("a", 1.0) as taken:
             assert taken is True
             t.start()
-            deadline = time.monotonic() + 5
-            while locks._locks.get("a", [None, 0])[1] < 2 and time.monotonic() < deadline:
-                time.sleep(0.005)
-            assert locks._locks["a"][1] == 2, "the waiter never registered on the key"
+            wait_for(lambda: locks._locks.get("a", [None, 0])[1] >= 2, what="the waiter to register on the key")
+            assert locks._locks["a"][1] == 2
             assert not got_it.is_set()  # and it is still waiting, not holding
             if raising:
                 raise RuntimeError("boom")

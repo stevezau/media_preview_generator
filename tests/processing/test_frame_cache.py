@@ -1,0 +1,1034 @@
+"""Tests for the multi-server frame cache."""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import os
+import time
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from media_preview_generator.output.bif_reader import read_bif_metadata
+from media_preview_generator.output.plex_hash import get_source_fingerprint
+from media_preview_generator.processing.ffmpeg_exits import (
+    CancellationError,
+    CodecNotSupportedError,
+    WorkingFolderError,
+)
+from media_preview_generator.processing.frame_cache import (
+    _DEFAULT_MAX_DISK_MB,
+    _DEFAULT_TTL_SECONDS,
+    FrameCache,
+    _read_frame_reuse_setting,
+    get_frame_cache,
+    reset_frame_cache,
+)
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import MultiServerStatus
+from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only
+from tests.helpers.generate_images import generate_images_result
+from tests.helpers.multi_server import emby_registry, populate_frames, seed_canonical_file
+
+_DURATION_S = 100  # length of the fake video the FFmpeg stand-ins "extract" from
+_SETTING_LABEL = {"thumbnail_interval": "interval", "thumbnail_quality": "quality", "tonemap_algorithm": "tonemap"}
+# (interval seconds, JPEG quality, tone-map algorithm) — the settings that change the extracted frames.
+_EXTRACTION_KEY = (10, 4, "hable")
+
+
+class TestFrameCacheBasics:
+    def test_get_returns_none_when_empty(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache")
+        assert cache.get("/some/file.mkv", extraction_key=_EXTRACTION_KEY) is None
+        assert len(cache) == 0
+
+    def test_put_and_get_roundtrip(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache")
+        media = tmp_path / "media.mkv"
+        media.write_bytes(b"x")
+
+        # Pre-populate the cache slot with real frames the way the
+        # dispatcher will (write directly into frame_dir_for).
+        slot = cache.frame_dir_for(str(media))
+        populate_frames(slot, 5)
+        cache.put(str(media), frame_dir=slot, frame_count=5, extraction_key=_EXTRACTION_KEY)
+
+        entry = cache.get(str(media), extraction_key=_EXTRACTION_KEY)
+        assert entry is not None
+        assert entry.frame_count == 5
+        assert entry.frame_dir == slot
+
+    def test_frame_dir_for_is_deterministic(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache")
+        a = cache.frame_dir_for("/m/foo.mkv")
+        b = cache.frame_dir_for("/m/foo.mkv")
+        assert a == b
+
+    def test_invalidate_removes_entry(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache")
+        media = tmp_path / "m.mkv"
+        media.write_bytes(b"x")
+        slot = cache.frame_dir_for(str(media))
+        populate_frames(slot, 2)
+        cache.put(str(media), frame_dir=slot, frame_count=2, extraction_key=_EXTRACTION_KEY)
+
+        cache.invalidate(str(media))
+
+        assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is None
+        # On-disk dir is gone too.
+        assert not slot.exists()
+
+    def test_invalidate_removes_a_slot_no_entry_owns(self, tmp_path):
+        """An extraction stopped part-way leaves frames in the slot before any entry is stored for them."""
+        cache = FrameCache(tmp_path / "cache")
+        slot = cache.frame_dir_for(str(tmp_path / "m.mkv"))
+        populate_frames(slot, 2)
+
+        cache.invalidate(str(tmp_path / "m.mkv"))
+
+        assert not slot.exists()
+
+    @pytest.mark.parametrize("busy", [True, False], ids=["a-job-is-on-it", "idle"])
+    def test_invalidate_if_idle_leaves_the_slot_a_dispatcher_is_writing(self, tmp_path, busy):
+        cache = FrameCache(tmp_path / "cache")
+        media = str(tmp_path / "m.mkv")
+        slot = cache.frame_dir_for(media)
+        populate_frames(slot, 2)
+        lock = cache.generation_lock(media)
+        if busy:
+            lock.acquire()
+
+        assert cache.invalidate_if_idle(media) is not busy
+        assert slot.exists() is busy
+
+    def test_clear_drops_everything(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache")
+        for i in range(3):
+            media = tmp_path / f"m{i}.mkv"
+            media.write_bytes(b"x")
+            slot = cache.frame_dir_for(str(media))
+            populate_frames(slot, 1)
+            cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
+        assert len(cache) == 3
+        cache.clear()
+        assert len(cache) == 0
+
+
+class TestCacheValidity:
+    def test_mtime_change_invalidates(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache")
+        media = tmp_path / "m.mkv"
+        media.write_bytes(b"original")
+        slot = cache.frame_dir_for(str(media))
+        populate_frames(slot, 2)
+        cache.put(str(media), frame_dir=slot, frame_count=2, extraction_key=_EXTRACTION_KEY)
+
+        media.write_bytes(b"newer-bigger-content")
+        stamped = media.stat().st_mtime
+        os.utime(media, (stamped + 10, stamped + 10))
+
+        assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is None
+
+    def test_ttl_expiry(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache", ttl_seconds=0)
+        media = tmp_path / "m.mkv"
+        media.write_bytes(b"x")
+        slot = cache.frame_dir_for(str(media))
+        populate_frames(slot, 1)
+        cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
+
+        # ttl=0 so any subsequent get is past the deadline.
+        time.sleep(0.01)
+        assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is None
+
+    def test_missing_frame_dir_invalidates(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache")
+        media = tmp_path / "m.mkv"
+        media.write_bytes(b"x")
+        slot = cache.frame_dir_for(str(media))
+        populate_frames(slot, 1)
+        cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
+
+        # Out-of-band rmtree (e.g. someone cleaned working_tmp).
+        import shutil
+
+        shutil.rmtree(slot)
+
+        assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is None
+        assert len(cache) == 0  # entry was evicted on lookup
+
+    @pytest.mark.parametrize("left", [0, 1], ids=["emptied", "partly-emptied"])
+    def test_a_slot_that_lost_frames_since_they_were_stored_misses(self, tmp_path, left):
+        """A regenerate empties the slot before extracting into it; the entry mustn't send a BIF writer to what's
+        left."""
+        cache = FrameCache(tmp_path / "cache")
+        media = tmp_path / "m.mkv"
+        media.write_bytes(b"x")
+        slot = cache.frame_dir_for(str(media))
+        populate_frames(slot, 3)
+        cache.put(str(media), frame_dir=slot, frame_count=3, extraction_key=_EXTRACTION_KEY)
+
+        for jpg in sorted(slot.glob("*.jpg"))[left:]:
+            jpg.unlink()
+
+        assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is None
+        assert len(cache) == 0
+
+    def test_missing_source_file_invalidates(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache")
+        media = tmp_path / "m.mkv"
+        media.write_bytes(b"x")
+        slot = cache.frame_dir_for(str(media))
+        populate_frames(slot, 1)
+        cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
+
+        media.unlink()
+        assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is None
+
+    @pytest.mark.parametrize("change", ["replace_preserving_mtime", "grow_preserving_mtime", "sub_second_mtime"])
+    def test_source_changes_invalidate_even_with_matching_or_similar_mtime(self, tmp_path, change):
+        cache = FrameCache(tmp_path / "cache")
+        media = tmp_path / "media.mkv"
+        media.write_bytes(b"x")
+        slot = cache.frame_dir_for(str(media))
+        populate_frames(slot, 1)
+        cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
+        before = media.stat()
+
+        if change == "replace_preserving_mtime":
+            replacement = tmp_path / "replacement.mkv"
+            replacement.write_bytes(b"y")
+            os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+            os.replace(replacement, media)
+        elif change == "grow_preserving_mtime":
+            media.write_bytes(b"larger source")
+            os.utime(media, ns=(before.st_atime_ns, before.st_mtime_ns))
+        else:
+            os.utime(media, ns=(before.st_atime_ns, before.st_mtime_ns + 500_000_000))
+
+        assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is None
+        assert not slot.exists()
+
+    @pytest.mark.parametrize("how", CTIME_ONLY_CHANGES)
+    def test_metadata_only_source_change_keeps_the_entry(self, tmp_path, how):
+        """A hard link, chmod or *arr re-import moves the change time, not the frames' source content."""
+        cache = FrameCache(tmp_path / "cache")
+        media = tmp_path / "media.mkv"
+        media.write_bytes(b"x")
+        slot = cache.frame_dir_for(str(media))
+        populate_frames(slot, 1)
+        cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
+
+        change_ctime_only(media, how)
+
+        assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is not None
+        assert slot.exists()
+
+    def test_entry_stored_while_the_source_was_missing_is_not_reused(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache")
+        media = tmp_path / "media.mkv"
+        slot = cache.frame_dir_for(str(media))
+        populate_frames(slot, 1)
+        entry = cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
+        assert entry.source_fingerprint is None
+        # Back before the lookup, or get() misses on the missing file and never compares the fingerprint.
+        media.write_bytes(b"x")
+
+        assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is None
+
+    def test_put_preserves_extraction_fingerprint_when_source_was_replaced(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache")
+        media = tmp_path / "media.mkv"
+        media.write_bytes(b"x")
+        expected = get_source_fingerprint(media)
+        slot = cache.frame_dir_for(str(media))
+        populate_frames(slot, 1)
+        replacement = tmp_path / "replacement.mkv"
+        replacement.write_bytes(b"y")
+        os.replace(replacement, media)
+
+        entry = cache.put(
+            str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY, source_fingerprint=expected
+        )
+
+        assert entry.source_fingerprint == expected
+        assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is None
+
+
+class TestExtractionSettings:
+    """Frames extracted under one interval / quality / tone map must not serve a lookup for another."""
+
+    @staticmethod
+    def _cache_with_entry(tmp_path: Path) -> tuple[FrameCache, Path, Path]:
+        cache = FrameCache(tmp_path / "cache")
+        media = tmp_path / "m.mkv"
+        media.write_bytes(b"x")
+        slot = cache.frame_dir_for(str(media))
+        populate_frames(slot, 2)
+        cache.put(str(media), frame_dir=slot, frame_count=2, extraction_key=_EXTRACTION_KEY)
+        return cache, media, slot
+
+    @pytest.mark.parametrize(
+        "lookup_key",
+        [
+            pytest.param((5, 4, "hable"), id="interval"),
+            pytest.param((10, 2, "hable"), id="quality"),
+            pytest.param((10, 4, "mobius"), id="tonemap"),
+        ],
+    )
+    def test_get_misses_and_evicts_when_extraction_settings_differ(self, tmp_path, lookup_key):
+        cache, media, slot = self._cache_with_entry(tmp_path)
+
+        assert cache.get(str(media), extraction_key=lookup_key) is None
+        assert len(cache) == 0
+        assert not slot.exists(), "stale frames must be removed so the next extraction starts from an empty slot"
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            pytest.param(lambda cache, media, slot: cache.get(str(media)), id="get"),
+            pytest.param(lambda cache, media, slot: cache.put(str(media), frame_dir=slot, frame_count=2), id="put"),
+        ],
+    )
+    def test_raises_type_error_when_extraction_key_omitted(self, tmp_path, call):
+        """A caller that forgets the settings would silently bring the stale-frames bug back."""
+        cache, media, slot = self._cache_with_entry(tmp_path)
+
+        with pytest.raises(TypeError, match="extraction_key"):
+            call(cache, media, slot)
+
+    def test_get_hits_when_extraction_settings_match(self, tmp_path):
+        cache, media, slot = self._cache_with_entry(tmp_path)
+
+        entry = cache.get(str(media), extraction_key=(10, 4, "hable"))
+
+        assert entry is not None
+        assert entry.extraction_key == _EXTRACTION_KEY
+        assert entry.frame_dir == slot
+        assert entry.frame_count == 2
+
+
+class TestLruEviction:
+    def test_oldest_entry_evicted_when_full(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache", max_entries=2)
+        for path in ("a.mkv", "b.mkv", "c.mkv"):
+            media = tmp_path / path
+            media.write_bytes(b"x")
+            slot = cache.frame_dir_for(str(media))
+            populate_frames(slot, 1)
+            cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
+        assert len(cache) == 2
+        # 'a' was the first put → evicted; b and c remain.
+        assert cache.get(str(tmp_path / "a.mkv"), extraction_key=_EXTRACTION_KEY) is None
+        assert cache.get(str(tmp_path / "b.mkv"), extraction_key=_EXTRACTION_KEY) is not None
+
+    def test_get_promotes_entry_to_most_recently_used(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache", max_entries=2)
+        for path in ["a.mkv", "b.mkv"]:
+            media = tmp_path / path
+            media.write_bytes(b"x")
+            slot = cache.frame_dir_for(str(media))
+            populate_frames(slot, 1)
+            cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
+
+        # Access 'a' so it's most recently used.
+        cache.get(str(tmp_path / "a.mkv"), extraction_key=_EXTRACTION_KEY)
+
+        # Add 'c' — 'b' should now be the eviction victim.
+        media_c = tmp_path / "c.mkv"
+        media_c.write_bytes(b"x")
+        slot_c = cache.frame_dir_for(str(media_c))
+        populate_frames(slot_c, 1)
+        cache.put(str(media_c), frame_dir=slot_c, frame_count=1, extraction_key=_EXTRACTION_KEY)
+
+        assert cache.get(str(tmp_path / "b.mkv"), extraction_key=_EXTRACTION_KEY) is None
+        assert cache.get(str(tmp_path / "a.mkv"), extraction_key=_EXTRACTION_KEY) is not None
+
+    def test_eviction_removes_on_disk_frames(self, tmp_path):
+        """Evicting an entry must clean up the on-disk frame dir too —
+        otherwise a long-running process leaks disk space at the rate
+        of one frame-dir per evicted file."""
+        cache = FrameCache(tmp_path / "cache", max_entries=1)
+
+        media_a = tmp_path / "a.mkv"
+        media_a.write_bytes(b"x")
+        slot_a = cache.frame_dir_for(str(media_a))
+        populate_frames(slot_a, 2)
+        cache.put(str(media_a), frame_dir=slot_a, frame_count=2, extraction_key=_EXTRACTION_KEY)
+        assert slot_a.is_dir()
+
+        # Adding 'b' evicts 'a' — slot_a should be removed from disk.
+        media_b = tmp_path / "b.mkv"
+        media_b.write_bytes(b"x")
+        slot_b = cache.frame_dir_for(str(media_b))
+        populate_frames(slot_b, 2)
+        cache.put(str(media_b), frame_dir=slot_b, frame_count=2, extraction_key=_EXTRACTION_KEY)
+
+        assert not slot_a.exists(), "evicted entry's frame dir should be deleted from disk"
+        assert slot_b.is_dir()
+
+    def test_max_entries_default_is_generous(self, tmp_path):
+        """The entry-count cap is generous now (1024); the disk-size cap is
+        the real backstop. Defends against a regression that would balloon
+        disk usage when the TTL is set to many hours."""
+        cache = FrameCache(tmp_path / "cache")
+        # Push more than the legacy 32 cap to verify entries aren't being
+        # evicted purely by count under the new defaults.
+        for i in range(50):
+            media = tmp_path / f"f{i:03d}.mkv"
+            media.write_bytes(b"x")
+            slot = cache.frame_dir_for(str(media))
+            populate_frames(slot, 1)
+            cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
+        # All 50 should be retained; the disk-cap is what bounds growth now.
+        assert len(cache) == 50
+
+    def test_eviction_at_entry_cap_does_not_strand_generation_locks(self, tmp_path):
+        """Locks are never evicted: a second dispatch of an evicted file must wait on the same lock as the first."""
+        cache = FrameCache(tmp_path / "cache", max_entries=2)
+        path = str(tmp_path / "a.mkv")
+        lock_a = cache.generation_lock(path)
+        for name in ("a.mkv", "b.mkv", "c.mkv"):
+            media = tmp_path / name
+            media.write_bytes(b"x")
+            slot = cache.frame_dir_for(str(media))
+            populate_frames(slot, 1)
+            cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
+
+        assert cache.get(path, extraction_key=_EXTRACTION_KEY) is None
+        assert cache.generation_lock(path) is lock_a
+
+    def test_generation_lock_is_one_per_path(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache")
+
+        lock = cache.generation_lock("/data/movies/a.mkv")
+
+        assert cache.generation_lock("/data/movies/a.mkv") is lock
+        assert cache.generation_lock("/data/movies/b.mkv") is not lock
+
+
+def _store_frames(cache: FrameCache, media: Path, *, frame_bytes: int = 3) -> Path:
+    """Extract "frames" for ``media`` into its slot and record them, as the dispatcher does."""
+    media.write_bytes(b"x")
+    slot = cache.frame_dir_for(str(media))
+    slot.mkdir(parents=True, exist_ok=True)
+    (slot / "0000000000.jpg").write_bytes(b"\xff" * frame_bytes)
+    cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
+    return slot
+
+
+class TestDiskCapKeepsTheNewestEntry:
+    def test_an_entry_larger_than_the_cap_stays_until_the_next_put(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache")
+        cache._max_disk_bytes = 50
+        only = tmp_path / "only.mkv"
+        only_slot = _store_frames(cache, only, frame_bytes=100)
+
+        assert (only_slot / "0000000000.jpg").is_file()
+        assert cache.get(str(only), extraction_key=_EXTRACTION_KEY) is not None
+
+        _store_frames(cache, tmp_path / "next.mkv", frame_bytes=100)
+
+        assert not only_slot.exists()
+        assert len(cache) == 1
+
+
+class TestCapEvictionSparesSlotsInUse:
+    """A dispatcher holds a slot's generation lock while it writes or publishes from it; the caps must not delete it.
+
+    Both caps (entry count, disk bytes) pick the oldest entries first, so a slot still being published from — or an
+    old entry a regenerate is re-extracting into — is exactly what they would reach for.
+    """
+
+    def test_entry_cap_skips_the_slot_in_use_and_evicts_the_next_oldest(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache", max_entries=2)
+        in_use = tmp_path / "in_use.mkv"
+        in_use_slot = _store_frames(cache, in_use)
+        idle_slot = _store_frames(cache, tmp_path / "idle.mkv")
+
+        publishing = cache.generation_lock(str(in_use))
+        publishing.acquire()
+        try:
+            newest_slot = _store_frames(cache, tmp_path / "newest.mkv")
+
+            assert (in_use_slot / "0000000000.jpg").is_file()
+            assert not idle_slot.exists(), "the oldest slot nobody is using goes instead"
+            assert newest_slot.is_dir()
+            assert len(cache) == 2
+        finally:
+            publishing.release()
+        assert publishing.acquire(blocking=False), "eviction must release every lock it took"
+
+    def test_disk_cap_skips_the_slot_in_use_and_evicts_the_next_oldest(self, tmp_path):
+        cache = FrameCache(tmp_path / "cache", max_disk_mb=1)
+        cache._max_disk_bytes = 250  # room for two 100-byte slots, not three
+        in_use = tmp_path / "in_use.mkv"
+        in_use_slot = _store_frames(cache, in_use, frame_bytes=100)
+        idle_slot = _store_frames(cache, tmp_path / "idle.mkv", frame_bytes=100)
+
+        publishing = cache.generation_lock(str(in_use))
+        publishing.acquire()
+        try:
+            newest_slot = _store_frames(cache, tmp_path / "newest.mkv", frame_bytes=100)
+
+            assert (in_use_slot / "0000000000.jpg").is_file()
+            assert not idle_slot.exists(), "the oldest slot nobody is using goes instead"
+            assert newest_slot.is_dir()
+            assert len(cache) == 2
+        finally:
+            publishing.release()
+        assert publishing.acquire(blocking=False), "eviction must release every lock it took"
+
+    @pytest.mark.parametrize("cap", ["entries", "disk"])
+    def test_cap_is_exceeded_rather_than_deleting_slots_in_use_then_enforced_once_they_are_free(self, tmp_path, cap):
+        cache = FrameCache(tmp_path / "cache", max_entries=1 if cap == "entries" else 1024, max_disk_mb=1)
+        if cap == "disk":
+            cache._max_disk_bytes = 150  # room for one 100-byte slot
+        first, second = tmp_path / "first.mkv", tmp_path / "second.mkv"
+        first_slot = _store_frames(cache, first, frame_bytes=100)
+        first_lock = cache.generation_lock(str(first))
+        first_lock.acquire()
+        second_lock = cache.generation_lock(str(second))
+        second_lock.acquire()  # held across put, as the dispatcher does
+        try:
+            second_slot = _store_frames(cache, second, frame_bytes=100)
+            assert (first_slot / "0000000000.jpg").is_file()
+            assert second_slot.is_dir()
+            assert len(cache) == 2, "over the cap while both slots are in use"
+        finally:
+            first_lock.release()
+            second_lock.release()
+
+        third_slot = _store_frames(cache, tmp_path / "third.mkv", frame_bytes=100)
+
+        assert not first_slot.exists()
+        assert not second_slot.exists()
+        assert third_slot.is_dir()
+        assert len(cache) == 1
+
+
+class TestSingletonAccessor:
+    def test_returns_same_instance_with_matching_args(self, tmp_path):
+        a = get_frame_cache(base_dir=tmp_path / "cache")
+        b = get_frame_cache(base_dir=tmp_path / "cache")
+        assert a is b  # idempotent when args match
+
+    def test_returns_same_instance_when_second_call_omits_args(self, tmp_path):
+        a = get_frame_cache(base_dir=tmp_path / "cache")
+        b = get_frame_cache()
+        assert a is b  # ``base_dir=None`` means "use existing"
+
+    def test_no_cache_is_created_without_a_folder(self, tmp_path):
+        with pytest.raises(RuntimeError, match="base_dir"):
+            get_frame_cache()
+        get_frame_cache(base_dir=tmp_path / "cache")
+
+    def test_deleting_a_preview_before_any_job_leaves_the_cache_to_the_first_job(self, tmp_path):
+        from media_preview_generator.output.delete_preview import delete_file_previews
+
+        delete_file_previews(str(tmp_path / "movie.mkv"), [], plex_config_folder=str(tmp_path))
+
+        cache = get_frame_cache(base_dir=tmp_path / "frame_cache")
+        assert cache.frame_dir_for("x").parent == tmp_path / "frame_cache"
+
+    def test_reconfigure_with_different_base_dir_raises(self, tmp_path):
+        get_frame_cache(base_dir=tmp_path / "cache")
+        with pytest.raises(RuntimeError, match="already initialised"):
+            get_frame_cache(base_dir=tmp_path / "different")
+
+    def test_reset_clears_singleton(self, tmp_path):
+        a = get_frame_cache(base_dir=tmp_path / "cache")
+        reset_frame_cache()
+        b = get_frame_cache(base_dir=tmp_path / "cache2")
+        assert a is not b
+
+
+# ---------------------------------------------------------------------------
+# Dispatcher integration: cache hit skips FFmpeg
+# ---------------------------------------------------------------------------
+
+
+class TestDispatcherIntegration:
+    def test_second_call_hits_cache_and_skips_ffmpeg(self, mock_config, tmp_path):
+        media = tmp_path / "data" / "movies" / "Test (2024)" / "Test (2024).mkv"
+        seed_canonical_file(media.parent, name=media.name)
+
+        registry = emby_registry(tmp_path)
+
+        def fake_generate_images(video_file, output_folder, *args, **kwargs):
+            populate_frames(Path(output_folder), 5)
+            return generate_images_result(5)
+
+        with patch(
+            "media_preview_generator.processing.preview_frames.generate_images",
+            side_effect=fake_generate_images,
+        ) as gen:
+            # First call: cache miss → FFmpeg runs once.
+            r1 = process_canonical_path(
+                canonical_path=str(media),
+                registry=registry,
+                config=mock_config,
+            )
+            # Wipe published BIF so the second call's skip-if-exists doesn't
+            # kick in (we want the cache to skip FFmpeg, not the publisher
+            # to skip the publish).
+            sidecar = media.parent / "Test (2024)-320-10.bif"
+            sidecar.unlink()
+
+            # Second call: cache hit → FFmpeg should NOT run again.
+            r2 = process_canonical_path(
+                canonical_path=str(media),
+                registry=registry,
+                config=mock_config,
+            )
+
+        assert r1.status is MultiServerStatus.PUBLISHED
+        assert r2.status is MultiServerStatus.PUBLISHED
+        # The cornerstone assertion: one FFmpeg invocation across both calls.
+        assert gen.call_count == 1
+        # Both calls produced a real BIF.
+        assert sidecar.exists()
+
+    def test_regenerate_bypasses_cache(self, mock_config, tmp_path):
+        media = tmp_path / "movies" / "Test.mkv"
+        seed_canonical_file(media.parent, name=media.name)
+
+        registry = emby_registry(tmp_path, media_root=tmp_path / "movies")
+
+        def fake_generate_images(video_file, output_folder, *args, **kwargs):
+            populate_frames(Path(output_folder), 3)
+            return generate_images_result(3)
+
+        with patch(
+            "media_preview_generator.processing.preview_frames.generate_images",
+            side_effect=fake_generate_images,
+        ) as gen:
+            process_canonical_path(
+                canonical_path=str(media),
+                registry=registry,
+                config=mock_config,
+            )
+            process_canonical_path(
+                canonical_path=str(media),
+                registry=registry,
+                config=mock_config,
+                regenerate=True,
+            )
+
+        # regenerate=True forces a fresh extraction, no cache shortcut.
+        assert gen.call_count == 2
+
+    @pytest.mark.parametrize("failure", ["no-frames", "cpu-hand-off", "folder-full", "error"])
+    def test_a_failed_regenerate_leaves_no_entry_for_the_frames_it_deleted(self, mock_config, tmp_path, failure):
+        """A regenerate skips the cache lookup but extracts into the same slot, emptying it first. When it fails, the
+        next dispatch within the TTL extracts again instead of packing the emptied slot into an empty BIF."""
+        media = tmp_path / "movies" / "Test.mkv"
+        seed_canonical_file(media.parent, name=media.name)
+        registry = emby_registry(tmp_path, media_root=tmp_path / "movies")
+        sidecar = media.parent / "Test-320-10.bif"
+        runs: list[str] = []
+
+        def fake_generate_images(video_file, output_folder, *args, **kwargs):
+            # generate_images empties the slot first, so a run only counts the frames it made itself.
+            for jpg in Path(output_folder).glob("*.jpg"):
+                jpg.unlink()
+            runs.append(output_folder)
+            if len(runs) == 2:
+                if failure == "cpu-hand-off":
+                    raise CodecNotSupportedError("GPU processing failed (I/O error)", kind="io_error")
+                if failure == "folder-full":
+                    raise WorkingFolderError(errno.ENOSPC, "No space left on device", output_folder)
+                if failure == "error":
+                    raise RuntimeError("FFmpeg went away")
+                return (False, 0, False, 1.0, "1x", "Error muxing a packet")
+            populate_frames(Path(output_folder), 3)
+            return generate_images_result(3)
+
+        with patch(
+            "media_preview_generator.processing.preview_frames.generate_images", side_effect=fake_generate_images
+        ):
+            first = process_canonical_path(canonical_path=str(media), registry=registry, config=mock_config)
+            with contextlib.suppress(CodecNotSupportedError):
+                process_canonical_path(
+                    canonical_path=str(media), registry=registry, config=mock_config, regenerate=True
+                )
+            sidecar.unlink(missing_ok=True)
+            third = process_canonical_path(canonical_path=str(media), registry=registry, config=mock_config)
+
+        assert first.status is MultiServerStatus.PUBLISHED
+        assert len(runs) == 3, "the third dispatch reused the slot the failed regenerate emptied"
+        assert third.status is MultiServerStatus.PUBLISHED
+        assert read_bif_metadata(str(sidecar)).frame_count == 3
+
+    @pytest.mark.parametrize("regenerate", [False, True], ids=["dispatch", "regenerate"])
+    def test_an_extraction_cancelled_part_way_leaves_no_frames_in_the_slot(self, mock_config, tmp_path, regenerate):
+        """With no entry for them, the frames would wait there for a sibling BIF to be unpacked beside them."""
+        media = tmp_path / "movies" / "Test.mkv"
+        seed_canonical_file(media.parent, name=media.name)
+        registry = emby_registry(tmp_path, media_root=tmp_path / "movies")
+        slot = get_frame_cache(base_dir=str(tmp_path / "tmp" / "frame_cache")).frame_dir_for(str(media))
+
+        def cancelled_part_way(video_file, output_folder, *args, **kwargs):
+            assert output_folder == str(slot)
+            populate_frames(Path(output_folder), 4)
+            raise CancellationError(f"Processing cancelled for {video_file}")
+
+        with (
+            patch("media_preview_generator.processing.preview_frames.generate_images", side_effect=cancelled_part_way),
+            pytest.raises(CancellationError),
+        ):
+            process_canonical_path(
+                canonical_path=str(media), registry=registry, config=mock_config, regenerate=regenerate
+            )
+
+        assert not slot.exists()
+        assert not list(media.parent.glob("*.bif")), "a cancelled run publishes nothing"
+
+    def test_a_cancelled_job_stops_waiting_for_another_job_on_the_same_file(self, mock_config, tmp_path):
+        media_root = tmp_path / "movies"
+        media = media_root / "Test.mkv"
+        seed_canonical_file(media.parent, name=media.name)
+        cache = get_frame_cache(base_dir=os.path.join(mock_config.tmp_folder, "frame_cache"))
+        other_job = cache.generation_lock(str(media))
+
+        with (
+            other_job,
+            patch("media_preview_generator.processing.preview_frames.generate_images") as gen,
+        ):
+            with pytest.raises(CancellationError, match="waiting for another job"):
+                process_canonical_path(
+                    canonical_path=str(media),
+                    registry=emby_registry(tmp_path, media_root=media_root),
+                    config=mock_config,
+                    cancel_check=lambda: True,
+                )
+            assert other_job.locked(), "the waiting job must not release a lock it never took"
+
+        gen.assert_not_called()
+
+    @staticmethod
+    def _recording_generate_images(calls: list[dict]):
+        """FFmpeg stand-in: writes one frame per interval of a 100 s video and records the settings it saw."""
+
+        def _gen(video_file, output_folder, gpu, gpu_device_path, config, *args, **kwargs):
+            calls.append(
+                {
+                    "interval": config.thumbnail_interval,
+                    "quality": config.thumbnail_quality,
+                    "tonemap": config.tonemap_algorithm,
+                }
+            )
+            count = _DURATION_S // config.thumbnail_interval
+            populate_frames(Path(output_folder), count)
+            return generate_images_result(count)
+
+        return _gen
+
+    @pytest.mark.parametrize(
+        ("attr", "before", "after"),
+        [
+            pytest.param("thumbnail_interval", 10, 5, id="interval"),
+            pytest.param("thumbnail_quality", 4, 2, id="quality"),
+            pytest.param("tonemap_algorithm", "hable", "mobius", id="tonemap"),
+        ],
+    )
+    def test_cache_misses_when_extraction_setting_changes(
+        self, mock_config, tmp_path, attr, before, after, set_frame_interval
+    ):
+        mock_config.working_tmp_folder = str(tmp_path / "tmp" / "job")
+        mock_config.thumbnail_interval = 10
+        mock_config.thumbnail_quality = 4
+        mock_config.tonemap_algorithm = "hable"
+        setattr(mock_config, attr, before)
+        media_root = tmp_path / "data" / "movies"
+        media = media_root / "Test (2024)" / "Test (2024).mkv"
+        seed_canonical_file(media.parent, name=media.name)
+
+        calls: list[dict] = []
+        with patch(
+            "media_preview_generator.processing.preview_frames.generate_images",
+            side_effect=self._recording_generate_images(calls),
+        ):
+            set_frame_interval(mock_config.thumbnail_interval)
+            r1 = process_canonical_path(
+                canonical_path=str(media),
+                registry=emby_registry(tmp_path, media_root=media_root),
+                config=mock_config,
+            )
+            first_settings = dict(calls[0])
+
+            # The Emby sidecar name holds the interval. Quality and tone map aren't in the name, so drop the
+            # published BIF to make the second dispatch publish again.
+            setattr(mock_config, attr, after)
+            new_interval = mock_config.thumbnail_interval
+            if attr != "thumbnail_interval":
+                (media.parent / "Test (2024)-320-10.bif").unlink()
+
+            set_frame_interval(new_interval)
+            r2 = process_canonical_path(
+                canonical_path=str(media),
+                registry=emby_registry(tmp_path, media_root=media_root),
+                config=mock_config,
+            )
+
+        assert r1.status is MultiServerStatus.PUBLISHED
+        assert r2.status is MultiServerStatus.PUBLISHED
+        assert calls == [first_settings, {**first_settings, _SETTING_LABEL[attr]: after}], (
+            f"frames extracted with {attr}={before!r} were reused after it changed to {after!r}"
+        )
+        assert [p.frame_source for p in r2.publishers] == ["extracted"]
+        bif = read_bif_metadata(str(media.parent / f"Test (2024)-320-{new_interval}.bif"))
+        assert bif.frame_interval_ms == new_interval * 1000
+        assert bif.frame_count == _DURATION_S // new_interval
+        # The re-extraction replaced the entry, stamped with the settings now in force.
+        stored = get_frame_cache().get(
+            str(media),
+            extraction_key=(new_interval, mock_config.thumbnail_quality, mock_config.tonemap_algorithm),
+        )
+        assert stored is not None
+        assert stored.frame_count == _DURATION_S // new_interval
+
+    def test_cache_hits_when_extraction_settings_unchanged(self, mock_config, tmp_path):
+        mock_config.working_tmp_folder = str(tmp_path / "tmp" / "job")
+        mock_config.thumbnail_interval = 10
+        mock_config.thumbnail_quality = 4
+        mock_config.tonemap_algorithm = "hable"
+        media_root = tmp_path / "data" / "movies"
+        media = media_root / "Test (2024)" / "Test (2024).mkv"
+        seed_canonical_file(media.parent, name=media.name)
+        registry = emby_registry(tmp_path, media_root=media_root)
+
+        calls: list[dict] = []
+        with patch(
+            "media_preview_generator.processing.preview_frames.generate_images",
+            side_effect=self._recording_generate_images(calls),
+        ):
+            process_canonical_path(canonical_path=str(media), registry=registry, config=mock_config)
+            (media.parent / "Test (2024)-320-10.bif").unlink()
+            r2 = process_canonical_path(canonical_path=str(media), registry=registry, config=mock_config)
+
+        assert calls == [{"interval": 10, "quality": 4, "tonemap": "hable"}]
+        assert r2.status is MultiServerStatus.PUBLISHED
+        assert [p.frame_source for p in r2.publishers] == ["cache_hit"]
+        # The dispatcher stamps the entry with exactly the settings it extracted under.
+        assert get_frame_cache().get(str(media), extraction_key=(10, 4, "hable")) is not None
+
+
+class TestConfigurableFrameReuse:
+    """The user-facing ``frame_reuse`` settings block drives TTL + disk cap."""
+
+    def test_default_ttl_covers_one_hour(self, tmp_path):
+        """Default settings (no frame_reuse block) → 1-hour TTL.
+
+        Covers the user's "added a Jellyfin server 30 min later, fired a
+        webhook, expected reuse" scenario. The legacy 10-min TTL would
+        have missed; the new 1-hour default catches it.
+        """
+        cache = FrameCache(tmp_path / "cache")  # uses _DEFAULT_TTL_SECONDS
+        media = tmp_path / "media.mkv"
+        media.write_bytes(b"x")
+        slot = cache.frame_dir_for(str(media))
+        populate_frames(slot, 2)
+        cache.put(str(media), frame_dir=slot, frame_count=2, extraction_key=_EXTRACTION_KEY)
+
+        # Simulate 45 min later: rewind cached_at by 45 min.
+        key = list(cache._entries.keys())[0]
+        old_entry = cache._entries[key]
+        cache._entries[key] = replace(old_entry, cached_at=time.time() - (45 * 60))
+
+        # 45 min < 60 min default TTL → still a hit.
+        assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is not None
+
+    def test_a_settings_read_that_fails_is_warned_about(self, loguru_caplog):
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager", side_effect=OSError("disk")):
+            _read_frame_reuse_setting()
+
+        (record,) = [r for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert "frame reuse" in record.getMessage() and "disk" in record.getMessage()
+
+    def test_legacy_ten_minute_ttl_when_disabled(self):
+        """When the user disables frame_reuse, TTL falls back to legacy 600s."""
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+            mock_sm.return_value.get.return_value = {"enabled": False}
+            ttl, _disk = _read_frame_reuse_setting()
+        assert ttl == 600
+
+    def test_settings_block_drives_ttl(self):
+        """ttl_minutes from settings is honoured when enabled=True."""
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+            mock_sm.return_value.get.return_value = {
+                "enabled": True,
+                "ttl_minutes": 120,
+                "max_cache_disk_mb": 4096,
+            }
+            ttl, disk = _read_frame_reuse_setting()
+        assert ttl == 120 * 60
+        assert disk == 4096
+
+    def test_settings_treats_zero_ttl_as_missing_and_uses_default(self):
+        """0, like a missing value, means the default. Taken literally it would make every lookup a miss."""
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+            mock_sm.return_value.get.return_value = {"enabled": True, "ttl_minutes": 0}
+            ttl, _ = _read_frame_reuse_setting()
+        assert ttl == _DEFAULT_TTL_SECONDS, (
+            f"ttl_minutes=0 must produce default TTL ({_DEFAULT_TTL_SECONDS}s), got {ttl}s — "
+            f"a regression that returned 0s would silently disable the cache"
+        )
+
+        # Same contract for None and "" — anything falsy goes to default.
+        for falsy in (None, ""):
+            with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+                mock_sm.return_value.get.return_value = {"enabled": True, "ttl_minutes": falsy}
+                ttl, _ = _read_frame_reuse_setting()
+            assert ttl == _DEFAULT_TTL_SECONDS, f"ttl_minutes={falsy!r} should fall back to default; got {ttl}s"
+
+    def test_settings_clamps_pathological_small_disk_cap(self):
+        """max_cache_disk_mb < 64 is clamped to 64 MB — protects users
+        from accidentally setting a sub-1-frame disk cap that would
+        evict every entry on every put. Mirrors the TTL clamp; same
+        rationale.
+        """
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+            mock_sm.return_value.get.return_value = {
+                "enabled": True,
+                "ttl_minutes": 60,
+                "max_cache_disk_mb": 1,
+            }
+            _, disk = _read_frame_reuse_setting()
+        assert disk == 64, f"max_cache_disk_mb=1 must be clamped to floor of 64, got {disk}"
+
+    @pytest.mark.parametrize(
+        ("block", "expected"),
+        [
+            ({"ttl_minutes": "soon", "max_cache_disk_mb": "lots"}, (3600, 2048)),
+            ({"ttl_minutes": [5], "max_cache_disk_mb": float("inf")}, (3600, 2048)),
+            ({"ttl_minutes": -5, "max_cache_disk_mb": -1}, (60, 64)),
+            ({"enabled": False, "max_cache_disk_mb": 1}, (600, 64)),
+            ({"enabled": False, "max_cache_disk_mb": "lots"}, (600, 2048)),
+            ({"ttl_minutes": True, "max_cache_disk_mb": True}, (3600, 2048)),
+        ],
+        ids=["text", "wrong-type", "negative", "off-with-tiny-cap", "off-with-text-cap", "boolean"],
+    )
+    def test_settings_a_bad_number_falls_back_and_the_disk_floor_holds(self, block, expected):
+        """A hand-edited settings.json never fails a file, and never lifts the disk cap."""
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+            mock_sm.return_value.get.return_value = block
+            assert _read_frame_reuse_setting() == expected
+
+    def test_settings_returns_defaults_when_block_not_a_dict(self):
+        """Garbage in settings (e.g. ``frame_reuse: "yes"``) falls back to
+        defaults instead of crashing.
+        """
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+            mock_sm.return_value.get.return_value = "not-a-dict"
+            ttl, disk = _read_frame_reuse_setting()
+        assert ttl == _DEFAULT_TTL_SECONDS
+        assert disk == _DEFAULT_MAX_DISK_MB
+
+    def test_settings_returns_defaults_when_manager_raises(self):
+        """If the settings manager isn't reachable (early-boot, test
+        contexts), defaults are returned silently. The cache must keep
+        working even when the settings store is unavailable — otherwise
+        early-init dispatchers would crash with confusing errors.
+        """
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+            mock_sm.side_effect = RuntimeError("no settings yet")
+            ttl, disk = _read_frame_reuse_setting()
+        assert ttl == _DEFAULT_TTL_SECONDS
+        assert disk == _DEFAULT_MAX_DISK_MB
+
+    def test_disk_cap_evicts_when_over(self, tmp_path):
+        """Disk cap LRU-evicts oldest entries (oldest-first) until total <= cap.
+
+        Each entry holds one decodable JPG (~600 bytes after PIL's
+        quality=70 encode). We seed five entries while the cap is large,
+        then drop the cap so the *next* put forces eviction. Because the
+        evictor walks oldest-first and stops the moment it's under cap,
+        the result is deterministic — every old entry must be gone and
+        only the newly-inserted entry remains.
+        """
+        cache = FrameCache(tmp_path / "cache", max_disk_mb=1)
+
+        # Five entries while cap is generous.
+        for i in range(5):
+            media = tmp_path / f"f{i:03d}.mkv"
+            media.write_bytes(b"x")
+            slot = cache.frame_dir_for(str(media))
+            populate_frames(slot, 1)
+            cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
+        assert len(cache) == 5
+
+        # Compute the per-entry size from disk so the assertion adapts
+        # to PIL's exact JPEG output without going loose.
+        entry_sizes = [
+            sum(child.stat().st_size for child in entry.frame_dir.iterdir()) for entry in cache._entries.values()
+        ]
+        # Cap chosen so only ONE entry can survive after the next put:
+        # smaller than 2 entries' worth, larger than 1 entry's worth.
+        cap = max(entry_sizes) + 1
+        assert cap < sum(sorted(entry_sizes, reverse=True)[:2]), (
+            "test setup: cap must force eviction down to exactly the newest entry"
+        )
+        cache._max_disk_bytes = cap
+
+        media = tmp_path / "newest.mkv"
+        media.write_bytes(b"x")
+        slot = cache.frame_dir_for(str(media))
+        populate_frames(slot, 1)
+        cache.put(str(media), frame_dir=slot, frame_count=1, extraction_key=_EXTRACTION_KEY)
+
+        # Exactly one entry remains, and it is the newest one (the
+        # always-keep-newest invariant the evictor advertises).
+        assert len(cache) == 1
+        assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is not None
+        # Every previously-inserted entry was actually evicted, not just
+        # marked stale — none should resolve via .get().
+        for i in range(5):
+            assert cache.get(str(tmp_path / f"f{i:03d}.mkv"), extraction_key=_EXTRACTION_KEY) is None
+
+    def test_get_frame_cache_reads_settings_on_first_construction(self, tmp_path):
+        """The singleton's TTL is seeded from the frame_reuse settings block."""
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+            mock_sm.return_value.get.return_value = {
+                "enabled": True,
+                "ttl_minutes": 30,
+                "max_cache_disk_mb": 512,
+            }
+            cache = get_frame_cache(base_dir=str(tmp_path / "cache"))
+        assert cache._ttl_seconds == 30 * 60
+        assert cache._max_disk_bytes == 512 * 1024 * 1024
+
+    def test_settings_changes_apply_without_restart(self, tmp_path):
+        """Changing frame_reuse in Settings takes effect on the next dispatch.
+
+        Regression: the singleton used to cache TTL+cap forever, so users
+        toggling Settings → Performance → Frame Reuse saw zero change
+        until gunicorn restarted. ``get_frame_cache()`` now re-reads on
+        every call and live-updates the singleton's fields.
+        """
+        # First construction: 60-minute TTL.
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+            mock_sm.return_value.get.return_value = {
+                "enabled": True,
+                "ttl_minutes": 60,
+                "max_cache_disk_mb": 2048,
+            }
+            cache = get_frame_cache(base_dir=str(tmp_path / "cache"))
+        assert cache._ttl_seconds == 60 * 60
+        assert cache._max_disk_bytes == 2048 * 1024 * 1024
+
+        # User changes settings and triggers a new dispatch — same singleton
+        # but TTL + cap should reflect the new values immediately.
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm:
+            mock_sm.return_value.get.return_value = {
+                "enabled": True,
+                "ttl_minutes": 5,
+                "max_cache_disk_mb": 256,
+            }
+            cache_again = get_frame_cache(base_dir=str(tmp_path / "cache"))
+        assert cache_again is cache, "should be the same singleton"
+        assert cache_again._ttl_seconds == 5 * 60
+        assert cache_again._max_disk_bytes == 256 * 1024 * 1024

@@ -134,11 +134,6 @@ class WindowProbabilities:
         self._probs: list[float] = []
         self._sr = np.array(SAMPLE_RATE, dtype=np.int64)
 
-    @property
-    def windows(self) -> int:
-        """How many windows have been scored."""
-        return len(self._probs)
-
     def feed(self, samples: np.ndarray) -> None:
         """Score every full window the audio so far makes up; a partial window waits for more audio."""
         data = (

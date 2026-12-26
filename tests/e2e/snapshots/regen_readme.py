@@ -6,7 +6,7 @@ Usage:
 
 Boots the app in a temp config dir that has been pre-seeded with
 fake Plex / Jellyfin / Emby servers (see ``readme_fixture.py``) and a
-handful of plausible job rows (the lab's open films), then drives
+handful of plausible job rows (open films), then drives
 Playwright to capture one idea per shot, each one element, no full-page
 scrolls:
 
@@ -32,7 +32,8 @@ isolated temp config dir with fake servers, (b) stub
 don't depend on actually reaching the fake hosts, (c) override
 ``window.location.origin`` to a placeholder so the webhook URL panel
 renders ``http://192.168.1.10:8080/...``, and (d) run a
-MutationObserver that scrubs any stray IP / ``stevez0`` string that
+MutationObserver that scrubs any stray IP (and any name listed in
+``SCREENSHOT_SCRUB``, comma separated, e.g. your own domain) that
 slips into a text node — belt-and-braces, in case an unseen surface
 renders one. The four fake LAN addresses from ``readme_fixture.py``
 (``APP_HOST`` + one per vendor) are allow-listed in that scrub so they
@@ -45,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -52,24 +54,15 @@ import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-# Put the repo root first so ``media_preview_generator.*`` imports work
-# when this file is invoked as an absolute path (the common case: see
-# scripts/regen_readme_screenshots.sh). Then the parent dir so siblings
-# (collect, readme_fixture) import cleanly.
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+from PIL import Image
+from playwright.sync_api import BrowserContext, Page, sync_playwright
 
-from collect import (  # noqa: E402
-    _get_free_port,
-    _login_and_get_cookie,
-    _mark_setup_complete,
-    _start_app,
-)
-from PIL import Image  # noqa: E402
-from playwright.sync_api import BrowserContext, Page, sync_playwright  # noqa: E402
-from readme_fixture import (  # noqa: E402
+# Run as a script, only this folder is on the import path; the app and its harness live under the repo root.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from media_preview_generator.jobs.worker_naming import cpu_worker_label, gpu_worker_label, node_worker_label
+from tests.e2e.app_harness import login_cookie, running_app
+from tests.e2e.snapshots.readme_fixture import (
     APP_HOST,
     APP_PORT,
     EMBY_HOST,
@@ -82,6 +75,8 @@ from readme_fixture import (  # noqa: E402
     write_settings,
 )
 
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+TOKEN = "regen-readme-token"
 PLACEHOLDER_ORIGIN = f"http://{APP_HOST}:{APP_PORT}"
 # Every fake LAN address the fixture intentionally renders. The init-script
 # IP scrub (below) leaves these alone and only rewrites IPs it doesn't
@@ -89,19 +84,22 @@ PLACEHOLDER_ORIGIN = f"http://{APP_HOST}:{APP_PORT}"
 # of collapsing to one placeholder.
 FAKE_NODE_HOSTS = ["192.168.1.40", "192.168.1.41"]
 ALLOWED_IPS = [APP_HOST, PLEX_HOST, JELLYFIN_HOST, EMBY_HOST, *FAKE_NODE_HOSTS]
+# Names of your own that must never show in a published picture. Kept out of the repo on purpose.
+SCRUB_NAMES = [name.strip() for name in os.environ.get("SCREENSHOT_SCRUB", "").split(",") if name.strip()]
 
 # Init script (runs in every page before app JS boots). Two jobs:
 # 1. Override window.location.origin so _refreshWebhookUrls() in
 #    _automation_triggers.html writes placeholder URLs instead of the
 #    capture-host URL.
 # 2. Install a MutationObserver that rewrites text nodes + <input>
-#    values containing a real IP or "stevez0" to the placeholder host.
+#    values containing a real IP to the placeholder host.
 INIT_SCRIPT = (
     """
 (() => {
   const PLACEHOLDER_ORIGIN = '__PLACEHOLDER_ORIGIN__';
   const PLACEHOLDER_HOST = '__PLACEHOLDER_HOST__';
   const ALLOWED_IPS = __ALLOWED_IPS__;
+  const NAMES_RX = __NAMES_RX__;
   window.__scrubRan = true;
   try { localStorage.setItem('theme', 'dark'); } catch (e) {}
 
@@ -114,7 +112,6 @@ INIT_SCRIPT = (
   // fixture's own fake LAN addresses (readme_fixture.py) and are left
   // alone — everything else looks like a leak and gets rewritten.
   const IP_RX = /\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d+)?\\b/g;
-  const LEAK_RX = /stevez0[a-z0-9.-]*/gi;
   const LOCALHOST_RX = /https?:\\/\\/(?:localhost|127\\.0\\.0\\.1)(?::\\d+)?/gi;
 
   const scrubIps = (s) => s.replace(IP_RX, (match) => {
@@ -124,9 +121,8 @@ INIT_SCRIPT = (
 
   const scrub = (s) => {
     if (typeof s !== 'string') return s;
-    return scrubIps(
-      s.replace(LOCALHOST_RX, PLACEHOLDER_ORIGIN)
-    ).replace(LEAK_RX, PLACEHOLDER_HOST);
+    const clean = scrubIps(s.replace(LOCALHOST_RX, PLACEHOLDER_ORIGIN));
+    return NAMES_RX ? clean.replace(new RegExp(NAMES_RX, 'gi'), PLACEHOLDER_HOST) : clean;
   };
 
   const walkNode = (node) => {
@@ -175,44 +171,32 @@ INIT_SCRIPT = (
 """.replace("__PLACEHOLDER_ORIGIN__", PLACEHOLDER_ORIGIN)
     .replace("__PLACEHOLDER_HOST__", APP_HOST)
     .replace("__ALLOWED_IPS__", json.dumps(ALLOWED_IPS))
+    .replace(
+        "__NAMES_RX__",
+        json.dumps(f"(?:{'|'.join(map(re.escape, SCRUB_NAMES))})[a-z0-9.-]*" if SCRUB_NAMES else ""),
+    )
 )
 
 
 def _latest_release_tag() -> str:
-    """Read the current release version from the latest git tag.
+    """The highest app release among the git tags, ``0.0.0`` without one.
 
-    Excludes the ``plugin-v*`` (Jellyfin and Emby plugin) and ``marker-agent-v*``
-    tags — separate tag namespaces, not app releases — so the dashboard "Version"
-    line matches an actual shipped release instead of a stray dev snapshot
-    like ``4.0.2.dev14``.
+    Release tags are a bare ``X.Y.Z``; the plugin and marker-agent tags carry a prefix. They sit on ``main``'s merge
+    commits, so ``git describe`` from a ``dev`` checkout wouldn't see the newest ones.
     """
     try:
-        result = subprocess.run(
-            [
-                "git",
-                "describe",
-                "--tags",
-                "--abbrev=0",
-                "--exclude",
-                "*plugin-v*",
-                "--exclude",
-                "marker-agent-v*",
-            ],
-            cwd=_REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout.strip()
+        result = subprocess.run(["git", "tag", "--list"], cwd=_REPO_ROOT, capture_output=True, text=True, check=True)
     except (subprocess.CalledProcessError, OSError):
         return "0.0.0"
+    releases = [tag for tag in result.stdout.split() if re.fullmatch(r"\d+\.\d+\.\d+", tag)]
+    return max(releases, key=lambda tag: [int(part) for part in tag.split(".")], default="0.0.0")
 
 
 def _fake_library_rows(server_id: str | None = None) -> list[dict]:
     """Flatten FAKE_SERVERS' enabled libraries into /api/libraries rows.
 
     Mirrors the shape ``_libraries_for_all_configured_servers()`` builds in
-    ``api_libraries.py`` (id / title / type / server_id / server_name /
+    ``api_libraries.py`` (id / name / type / server_id / server_name /
     server_type), scoped to one server when ``server_id`` is given.
     """
     rows = []
@@ -225,7 +209,7 @@ def _fake_library_rows(server_id: str | None = None) -> list[dict]:
             rows.append(
                 {
                     "id": lib["id"],
-                    "title": lib["title"],
+                    "name": lib["name"],
                     "type": lib["type"],
                     "server_id": s["id"],
                     "server_name": s["name"],
@@ -264,7 +248,7 @@ BUSY_WORKER_SPECS: list[dict] = [
 ]
 
 
-# Two CPU workers are mid-loudness-analysis so the CPU group looks as busy as the GPU one.
+# Three CPU workers are mid-loudness-analysis so the CPU group looks as busy as the GPU one.
 BUSY_CPU_LOUDNESS_SPECS: list[dict] = [
     {
         "current_title": "Elephants Dream (2006)",
@@ -291,7 +275,7 @@ BUSY_CPU_LOUDNESS_SPECS: list[dict] = [
 
 
 # The one remote-node worker on the dashboard: a busy preview worker on the "gpu-box" node. Field values mirror
-# what ``/api/jobs/workers`` returns for a node member (``api_jobs.py``: ``node_worker_label``, ``node_ref``,
+# what ``/api/jobs/workers`` returns for a node member (``api_workers.py``: ``node_worker_label``, ``node_ref``,
 # ``group_resource_key``).
 FAKE_NODE_ID = "gpu-box"
 FAKE_NODE_GPU = {"device": "cuda:0", "name": "NVIDIA GeForce RTX 3060", "type": "nvidia", "status": "ok"}
@@ -311,7 +295,7 @@ def _fake_node_worker(worker_id: int, idle_entry: dict) -> dict:
         "worker_id": worker_id,
         "slot_number": 1,
         "worker_type": "GPU",
-        "worker_name": f"{FAKE_NODE_ID} · GPU Worker 1 ({FAKE_NODE_GPU['name']})",
+        "worker_name": node_worker_label(FAKE_NODE_ID, gpu_worker_label(1, FAKE_NODE_GPU["name"])),
         "group_id": "node-gpu-group",
         "member_id": "node-gpu",
         "group_name": "gpu-box workers",
@@ -327,18 +311,18 @@ def _fake_node_worker(worker_id: int, idle_entry: dict) -> dict:
 
 
 def _fake_worker_statuses() -> list[dict]:
-    """Worker rows for the dashboard's "WORKERS" panel — the first three busy, the rest idle.
+    """Worker rows for the dashboard's "WORKERS" panel: three GPU workers, three CPU workers and the node
+    worker are busy, and the rest idle.
 
     ``GET /api/jobs/workers`` is a real API call, but unstubbed it's built
-    server-side from ``_ensure_gpu_cache()`` — the SAME real hardware
+    server-side from ``ensure_gpu_cache()`` — the SAME real hardware
     detection ``/api/system/status`` hits (see ``handle_system_status``
     above), except this path runs in-process on the capture host and can't
     be reached with a Playwright route stub targeting a different endpoint.
     Left unstubbed, a capture host with a real GPU (e.g. a build box with
     an NVIDIA card) leaks its actual model into the "WORKERS" panel —
     "GPU Worker 1 (Quadro P5000)" instead of the configured
-    "GPU Worker 1 (NVIDIA TITAN RTX)". Mirrors the label format from
-    ``jobs/worker_naming.py`` (``gpu_worker_label`` / ``cpu_worker_label``).
+    "GPU Worker 1 (NVIDIA TITAN RTX)". Named as the pool names them: one running number per worker type.
     """
     idle_entry = {
         "status": "idle",
@@ -356,11 +340,14 @@ def _fake_worker_statuses() -> list[dict]:
     worker_id = 0
     busy_index = 0
     cpu_busy_index = 0
+    type_counters = {"gpu": 0, "cpu": 0}
     members = [(group, member) for group in FAKE_WORKER_GROUPS for member in group["members"]]
     for group, member in members:
-        device_name = next((gpu["name"] for gpu in FAKE_GPUS if gpu["device"] == member["device"]), "CPU")
+        device_name = next((gpu["name"] for gpu in FAKE_GPUS if gpu["device"] == member["device"]), "")
         for index in range(member["count"]):
             worker_id += 1
+            type_counters[member["resource"]] += 1
+            number = type_counters[member["resource"]]
             entry = dict(idle_entry)
             if member["id"] == "gpu-nvidia" and busy_index < len(BUSY_WORKER_SPECS):
                 spec = BUSY_WORKER_SPECS[busy_index]
@@ -375,7 +362,11 @@ def _fake_worker_statuses() -> list[dict]:
                     "worker_id": worker_id,
                     "slot_number": index + 1,
                     "worker_type": member["resource"].upper(),
-                    "worker_name": f"{device_name} {index + 1}",
+                    "worker_name": (
+                        gpu_worker_label(number, device_name)
+                        if member["resource"] == "gpu"
+                        else cpu_worker_label(number)
+                    ),
                     "group_id": group["id"],
                     "member_id": member["id"],
                     "group_name": group["name"],
@@ -455,7 +446,6 @@ def _fake_nodes_body(app_version: str) -> dict:
         "state": "ready",
         "reason": "",
         "version": app_version,
-        "legacy": False,
         "last_seen": now - 12,
         "checking": False,
         "path_mappings": [],
@@ -532,26 +522,6 @@ def _install_api_stubs(ctx: BrowserContext, current_version: str) -> None:
             body=json.dumps({"ok": True, "message": "Connected"}),
         )
 
-    def handle_health_check(route):
-        # Full-shape "everything is fine" response so the Edit modal's
-        # unified "Previews readiness" panel renders green. Matches the
-        # shape consumed in servers.js:1564+ (trickplay_options,
-        # activation, libraries, plugin_ok flags).
-        route.fulfill(
-            status=200,
-            content_type="application/json",
-            body=json.dumps(
-                {
-                    "issue_count": 0,
-                    "issues": [],
-                    "trickplay_options": {"ok": True},
-                    "activation": {"ok": True, "summary": "Next scan"},
-                    "libraries": {"ok": True},
-                    "plugin": {"ok": True, "installed": True, "version": "1.0.0"},
-                }
-            ),
-        )
-
     def handle_notifications(route):
         route.fulfill(
             status=200,
@@ -582,6 +552,8 @@ def _install_api_stubs(ctx: BrowserContext, current_version: str) -> None:
                     "latest_version": current_version,
                     "update_available": False,
                     "install_type": "docker",
+                    "label": f"v{current_version.lstrip('v')}",
+                    "state": "current",
                 }
             ),
         )
@@ -604,16 +576,15 @@ def _install_api_stubs(ctx: BrowserContext, current_version: str) -> None:
         # strings, which can be long ("Intel Corporation Raptor Lake-S GT1
         # [UHD Graphics 770] (rev 04)") and get ellipsis-truncated by the
         # narrow dashboard/settings columns. Stub with the same clean names
-        # FAKE_SERVERS' gpu_config uses so every surface agrees.
+        # ``readme_fixture``'s gpu_config uses so every surface agrees.
         route.fulfill(
             status=200,
             content_type="application/json",
-            body=json.dumps({"gpus": FAKE_GPUS, "gpu_stats": [], "running_job": None, "pending_jobs": 0}),
+            body=json.dumps({"gpus": FAKE_GPUS, "running_job": None, "pending_jobs": 0}),
         )
 
     ctx.route("**/api/system/media-servers", handle_media_servers)
     ctx.route("**/api/servers/*/test-connection", handle_test_connection)
-    ctx.route("**/api/servers/*/health-check", handle_health_check)
     ctx.route("**/api/servers/*/previews-readiness", handle_previews_readiness)
     ctx.route("**/api/system/notifications", handle_notifications)
 
@@ -879,33 +850,18 @@ def _capture_dashboard(page: Page, app_url: str, out_path: Path, version: str) -
 
 def regenerate(out_dir: Path) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
-    config_dir = tempfile.mkdtemp(prefix="regen_readme_")
-    print(f"[regen_readme] seeding fixture in {config_dir}", file=sys.stderr)
-    write_settings(config_dir)
-    seeded = seed_jobs(config_dir)
-    print(f"[regen_readme] seeded {seeded['count']} jobs", file=sys.stderr)
-
     current_version = _latest_release_tag()
     print(f"[regen_readme] stubbing version as {current_version} (no update banner)", file=sys.stderr)
 
-    port = _get_free_port()
-    print(f"[regen_readme] booting app on :{port}", file=sys.stderr)
-    proc = _start_app(config_dir, port)
-    app_url = f"http://localhost:{port}"
+    with tempfile.TemporaryDirectory(prefix="regen_readme_") as work_dir:
+        config_dir = Path(work_dir) / "config"
+        print(f"[regen_readme] seeding fixture in {config_dir}", file=sys.stderr)
+        write_settings(config_dir)  # its settings mark setup complete
+        seeded = seed_jobs(config_dir)
+        print(f"[regen_readme] seeded {seeded['count']} jobs, booting the app", file=sys.stderr)
 
-    try:
-        # Setup is already complete via settings.json, but the helper is
-        # idempotent and the login flow below assumes the setup gate is
-        # closed. Safe to call either way.
-        try:
-            _mark_setup_complete(app_url)
-        except Exception:
-            # settings.json already sets setup_complete=True so the
-            # endpoint may 204 or noop; ignore.
-            pass
-        cookie = _login_and_get_cookie(app_url)
-
-        with sync_playwright() as p:
+        with running_app(config_dir, TOKEN) as app_url, sync_playwright() as p:
+            cookie = login_cookie(app_url, TOKEN)
             browser = p.chromium.launch()
             try:
                 ctx = browser.new_context(viewport={"width": 1280, "height": 720}, device_scale_factor=2)
@@ -936,17 +892,11 @@ def regenerate(out_dir: Path) -> int:
                 written_pngs.append(publish_png)
 
                 ctx.close()
-
-                for png_path in written_pngs:
-                    _to_webp(png_path)
             finally:
                 browser.close()
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except Exception:
-            proc.kill()
+
+        for png_path in written_pngs:
+            _to_webp(png_path)
 
     return 0
 
@@ -957,7 +907,7 @@ def main() -> int:
         "--out",
         type=Path,
         default=Path("docs/images"),
-        help="Directory to write PNGs into (default: docs/images)",
+        help="Directory to write the WebP images into (default: docs/images)",
     )
     args = ap.parse_args()
     return regenerate(args.out)

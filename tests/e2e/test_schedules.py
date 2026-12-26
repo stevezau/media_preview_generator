@@ -1,104 +1,28 @@
 """E2E tests for the Schedules UI on /automation.
 
-Phase E regression: the create-schedule and update-schedule endpoints used
-to reject any schedule pinned to a non-Plex server with a 400. After the
-multi-server completion every vendor's processor implements
-scan_recently_added + list_canonical_paths, so non-Plex schedules now
-save and run.
-
-These tests exercise the UI end-to-end against mocked /api/schedules and
-/api/servers responses to confirm the previously-blocked options now go
-through cleanly.
+/api/schedules and the server list are mocked: these check what the page shows and the body it sends, not what the
+server does with it.
 """
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status, mock_servers_list
-from .conftest import expect_modal_shown, watch_modal_shown
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
-def _seed_servers_for_schedule_modal(page: Page) -> None:
-    """Common setup for the schedule modal: dashboard defaults + server list +
-    /api/schedules with one Jellyfin schedule and one Plex schedule already in
-    place so the table renders with vendor badges."""
-    mock_dashboard_defaults(page)
-    servers = [
-        {
-            "id": "plex-1",
-            "name": "Home Plex",
-            "type": "plex",
-            "enabled": True,
-            "status": "connected",
-            "url": "http://plex.local:32400",
-        },
-        {
-            "id": "jf-1",
-            "name": "Home Jellyfin",
-            "type": "jellyfin",
-            "enabled": True,
-            "status": "connected",
-            "url": "http://jf.local:8096",
-        },
-        {
-            "id": "emby-1",
-            "name": "Home Emby",
-            "type": "emby",
-            "enabled": True,
-            "status": "connected",
-            "url": "http://emby.local:8096",
-        },
-    ]
-    mock_media_servers_status(page, servers=servers)
-    mock_servers_list(page, servers=servers)
-    # Libraries endpoint: one library per server, grouped by server in the dialog.
-    page.route(
-        "**/api/libraries**",
-        lambda r: _fulfill_json(
-            r,
-            {
-                "libraries": [
-                    {
-                        "id": "1",
-                        "name": "TV Shows",
-                        "type": "show",
-                        "server_id": "plex-1",
-                        "server_name": "Home Plex",
-                        "server_type": "plex",
-                    },
-                    {
-                        "id": "lib-1",
-                        "name": "Movies",
-                        "type": "movie",
-                        "server_id": "jf-1",
-                        "server_name": "Home Jellyfin",
-                        "server_type": "jellyfin",
-                    },
-                    {
-                        "id": "lib-2",
-                        "name": "Films",
-                        "type": "movie",
-                        "server_id": "emby-1",
-                        "server_name": "Home Emby",
-                        "server_type": "emby",
-                    },
-                ]
-            },
-        ),
-    )
-    # Schedules list (empty initially so the table renders without
-    # cluttering up the assertions).
-    page.route(
-        "**/api/schedules",
-        lambda r: _fulfill_json(r, {"schedules": []}) if r.request.method == "GET" else r.continue_(),
-    )
+from ._helpers import (
+    _capture_schedule_writes,
+    _open_new_schedule,
+    _save_schedule,
+    _seed_servers_for_schedule_modal,
+    expect_modal_shown,
+    settle,
+    wait_until,
+    watch_modal_shown,
+)
+from ._mocks import _fulfill_json, mock_servers_list
+from .conftest import accept_app_confirm
 
 
 def _tick_library(page: Page, server_id: str) -> None:
@@ -108,124 +32,48 @@ def _tick_library(page: Page, server_id: str) -> None:
     page.locator(f'.schedule-library-checkbox[data-server-id="{server_id}"]').check()
 
 
-def _open_new_schedule(page: Page, app_url: str) -> None:
-    page.goto(f"{app_url}/automation#schedules")
-    page.wait_for_load_state("domcontentloaded")
-    page.locator('button:has-text("Add schedule")').first.click()
-    expect(page.locator("#newScheduleForm")).to_be_visible(timeout=2000)
-
-
 @pytest.mark.e2e
 class TestScheduleNonPlex:
-    def test_save_recently_added_schedule_against_jellyfin_succeeds(self, authed_page: Page, app_url: str) -> None:
-        """Phase E regression: api_schedules.create_schedule used to 400 on
-        non-Plex pins for recently_added. Now it saves cleanly."""
+    """With no server dropdown, the schedule's server is taken from the ticked library."""
+
+    def test_a_ticked_jellyfin_library_pins_a_recently_added_schedule_to_it(
+        self, authed_page: Page, app_url: str
+    ) -> None:
         _seed_servers_for_schedule_modal(authed_page)
-
-        captured: list[dict] = []
-
-        def handler(route: Route) -> None:
-            method = route.request.method
-            if method == "POST":
-                try:
-                    captured.append(route.request.post_data_json or {})
-                except Exception:
-                    captured.append({})
-                _fulfill_json(
-                    route,
-                    {"id": "sch-1", "name": "Recent JF", "server_id": "jf-1", "enabled": True},
-                    status=201,
-                )
-            elif method == "GET":
-                _fulfill_json(route, {"schedules": []})
-            else:
-                route.continue_()
-
-        authed_page.route("**/api/schedules", handler)
-
-        authed_page.goto(f"{app_url}/automation#schedules")
-        authed_page.wait_for_load_state("domcontentloaded")
-        # Click "Add schedule" — opens the modal.
-        authed_page.locator('button:has-text("Add schedule")').first.click()
-        expect(authed_page.locator("#newScheduleForm")).to_be_visible(timeout=2000)
-
-        # Fill the form: name + Recently added + the Jellyfin library (the server is inferred from it).
+        captured = _capture_schedule_writes(authed_page, [])
+        _open_new_schedule(authed_page, app_url)
         authed_page.locator("#scheduleName").fill("Recent JF")
         authed_page.locator("#scheduleFilesRecent").check()
         _tick_library(authed_page, "jf-1")
-        # Submit — the form's primary button.
-        save_btn = authed_page.locator(
-            "#newScheduleModal button.btn-primary, #newScheduleModal button:has-text('Save')"
-        ).last
-        # Wait for POST to fire so the assertion below isn't racing it.
-        with authed_page.expect_response(
-            lambda r: r.request.method == "POST" and r.url.endswith("/api/schedules"), timeout=5000
-        ) as req_info:
-            save_btn.click()
-        req_info.value  # noqa: B018 — the response landed, so the mock recorded the body
 
-        assert captured, "POST /api/schedules never fired"
-        body = captured[0]
-        assert body.get("server_id") == "jf-1", body
-        cfg = body.get("config") or {}
-        assert cfg == {
+        _save_schedule(authed_page, "/api/schedules")
+
+        ((method, body),) = captured
+        assert method == "POST"
+        assert body["server_id"] == "jf-1", body
+        assert body["config"] == {
             "job_kinds": ["previews"],
             "job_type": "recently_added",
             "lookback_hours": 1,
             "libraries": [{"server_id": "jf-1", "library_id": "lib-1"}],
         }, body
 
-    def test_save_full_library_schedule_against_emby_succeeds(self, authed_page: Page, app_url: str) -> None:
-        """Phase E regression: api_schedules.create_schedule used to 400 on
-        non-Plex pins for full_library too."""
+    def test_a_ticked_emby_library_pins_a_whole_library_schedule_to_it(self, authed_page: Page, app_url: str) -> None:
         _seed_servers_for_schedule_modal(authed_page)
-
-        captured: list[dict] = []
-
-        def handler(route: Route) -> None:
-            method = route.request.method
-            if method == "POST":
-                try:
-                    captured.append(route.request.post_data_json or {})
-                except Exception:
-                    captured.append({})
-                _fulfill_json(
-                    route,
-                    {"id": "sch-2", "name": "Nightly Emby", "server_id": "emby-1", "enabled": True},
-                    status=201,
-                )
-            elif method == "GET":
-                _fulfill_json(route, {"schedules": []})
-            else:
-                route.continue_()
-
-        authed_page.route("**/api/schedules", handler)
-
-        authed_page.goto(f"{app_url}/automation#schedules")
-        authed_page.wait_for_load_state("domcontentloaded")
-        authed_page.locator('button:has-text("Add schedule")').first.click()
-        expect(authed_page.locator("#newScheduleForm")).to_be_visible(timeout=2000)
-
+        captured = _capture_schedule_writes(authed_page, [])
+        _open_new_schedule(authed_page, app_url)
         authed_page.locator("#scheduleName").fill("Nightly Emby")
-        # Whole library is the default; the server is inferred from the ticked library.
         _tick_library(authed_page, "emby-1")
 
-        save_btn = authed_page.locator(
-            "#newScheduleModal button.btn-primary, #newScheduleModal button:has-text('Save')"
-        ).last
-        with authed_page.expect_response(
-            lambda r: r.request.method == "POST" and r.url.endswith("/api/schedules"), timeout=5000
-        ) as req_info:
-            save_btn.click()
-        req_info.value  # noqa: B018 — the response landed, so the mock recorded the body
+        _save_schedule(authed_page, "/api/schedules")
 
-        assert captured, "POST /api/schedules never fired"
-        body = captured[0]
-        assert body.get("server_id") == "emby-1", body
-        cfg = body.get("config") or {}
-        assert cfg["job_kinds"] == ["previews"], body
-        assert cfg["job_type"] == "full_library", body
-        assert cfg["sort_by"] == "default", body
+        ((method, body),) = captured
+        assert method == "POST"
+        assert body["server_id"] == "emby-1", body
+        config = body["config"]
+        assert config["job_kinds"] == ["previews"], body
+        assert config["job_type"] == "full_library", body
+        assert config["sort_by"] == "default", body
 
 
 @pytest.mark.e2e
@@ -278,13 +126,12 @@ def test_edit_schedule_preserves_processing_order(
 
 @pytest.mark.e2e
 class TestScheduleLibrariesReuseStartJobPicker:
-    def test_libraries_group_by_server_and_the_server_dropdown_is_gone(self, authed_page: Page, app_url: str) -> None:
+    def test_libraries_are_listed_under_their_server(self, authed_page: Page, app_url: str) -> None:
         _seed_servers_for_schedule_modal(authed_page)
         _open_new_schedule(authed_page, app_url)
 
         expect(authed_page.locator("#scheduleLibraryList .ov-lg")).to_have_count(3, timeout=3000)
         expect(authed_page.locator("#scheduleLibraryList")).to_contain_text("Home Jellyfin")
-        expect(authed_page.locator("#scheduleServer")).to_have_count(0)
         expect(authed_page.locator("#scheduleScopeBadge")).to_contain_text("all servers")
 
     def test_scope_badge_names_the_server_when_every_tick_is_on_one(self, authed_page: Page, app_url: str) -> None:
@@ -332,30 +179,6 @@ _INTRO_SCHEDULE = {
 _ALL_KINDS = ["previews", "intro_credits", "loudness"]
 
 
-def _capture_schedule_writes(page: Page, schedules: list[dict]) -> list[tuple[str, dict]]:
-    """GET /api/schedules serves ``schedules``; POST and PUT bodies are captured as ``(method, body)``."""
-    captured: list[tuple[str, dict]] = []
-
-    def handler(route: Route) -> None:
-        method = route.request.method
-        if method in ("POST", "PUT"):
-            captured.append((method, route.request.post_data_json or {}))
-            _fulfill_json(route, {"id": "sch-ic", "enabled": True}, status=201 if method == "POST" else 200)
-        else:
-            _fulfill_json(route, {"schedules": schedules})
-
-    page.route("**/api/schedules", handler)
-    page.route("**/api/schedules/*", handler)
-    return captured
-
-
-def _save_schedule(page: Page, path: str, method: str = "POST") -> None:
-    """Click Save and wait for the write's RESPONSE: waiting for the request would let a caller's assertion run
-    before ``_capture_schedule_writes`` recorded the body (it flakes under ``-n 8``)."""
-    with page.expect_response(lambda r: r.request.method == method and r.url.endswith(path), timeout=5000):
-        page.locator("#scheduleSubmitBtn").click()
-
-
 @pytest.mark.e2e
 class TestScheduleMultiKind:
     def test_dialog_starts_on_previews_whole_library_with_default_priority(
@@ -370,10 +193,15 @@ class TestScheduleMultiKind:
         expect(authed_page.locator("#scheduleFilesAll")).to_be_checked()
         expect(authed_page.locator("#scheduleLookbackGroup")).to_be_hidden()
         expect(authed_page.locator("#schedulePriority")).to_have_value("")
-        expect(authed_page.locator("#newScheduleModal .ov-hint", has_text="run Low")).to_be_visible()
+        hint = authed_page.locator("#schedulePriorityDefaultHint")
+        expect(hint).to_be_visible()
+        expect(hint).to_have_text(
+            "Default: in a Recently added schedule previews use Incoming job priority (Settings). "
+            "In a Whole library schedule they run at Normal. Other job types run at Low."
+        )
         expect(authed_page.locator("#scheduleSummary")).to_contain_text("Whole library")
         # Info icons on the new controls use the app's tooltip pattern.
-        for selector in ("#scheduleFilesGroup .info-icon", "#scheduleKindMarkersInfo", "#scheduleKindLoudnessInfo"):
+        for selector in ("#scheduleKindMarkersInfo", "#scheduleKindLoudnessInfo"):
             expect(authed_page.locator(selector)).to_have_attribute("data-bs-toggle", "tooltip")
 
     def test_ticking_all_three_kinds_saves_them_in_canonical_order_with_one_priority(
@@ -458,8 +286,10 @@ class TestScheduleMultiKind:
         _open_new_schedule(authed_page, app_url)
         authed_page.locator("#scheduleName").fill("New arrivals: markers")
         authed_page.locator("#scheduleKindMarkers").check()
-        authed_page.locator("#scheduleKindPreviews").uncheck()
         authed_page.locator("#scheduleFilesRecent").check()
+        expect(authed_page.locator("#newScheduleModal")).to_have_attribute("data-kind", "previews")
+        authed_page.locator("#scheduleKindPreviews").uncheck()
+        expect(authed_page.locator("#newScheduleModal")).to_have_attribute("data-kind", "intro_credits")
 
         expect(authed_page.locator("#scheduleLookbackGroup")).to_be_visible()
         expect(authed_page.locator("#scheduleSortByGroup")).to_be_hidden()
@@ -494,13 +324,6 @@ class TestScheduleMultiKind:
             "lookback_hours": 1,
         }
 
-    def test_check_servers_is_no_longer_offered(self, authed_page: Page, app_url: str) -> None:
-        _seed_servers_for_schedule_modal(authed_page)
-        _open_new_schedule(authed_page, app_url)
-
-        expect(authed_page.locator("#scheduleMarkersCheckServers")).to_have_count(0)
-        expect(authed_page.locator("#scheduleCheckServersNote")).to_have_count(0)
-
 
 @pytest.mark.e2e
 class TestScheduleListAndEditRoundTrip:
@@ -526,6 +349,8 @@ class TestScheduleListAndEditRoundTrip:
         _save_schedule(authed_page, "/api/schedules/sch-ic", method="PUT")
 
         assert [method for method, _ in captured] == ["PUT"]
+        # Saved unchanged: the weekday survives the trip through the dialog's checkboxes.
+        assert captured[0][1]["cron_expression"] == "0 3 * * 6"
         assert captured[0][1]["config"] == {
             "job_kinds": ["intro_credits"],
             "job_type": "full_library",
@@ -656,6 +481,45 @@ class TestScheduleListAndEditRoundTrip:
         body = captured[0][1]
         assert (body["server_id"], body["config"]["libraries"]) == ("", pairs)
 
+    def test_a_slow_library_list_from_an_earlier_opening_leaves_the_edit_alone(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _seed_servers_for_schedule_modal(authed_page)
+        schedule = {**_INTRO_SCHEDULE, "library_id": "lib-2", "library_ids": ["lib-2"], "server_id": "emby-1"}
+        _capture_schedule_writes(authed_page, [schedule])
+        held: list[Route] = []
+        answer = {
+            "libraries": [
+                {"id": "lib-2", "name": "Films", "type": "movie", "server_id": "emby-1", "server_name": "Home Emby"}
+            ]
+        }
+        authed_page.goto(f"{app_url}/automation#schedules")
+        expect(authed_page.locator("#scheduleList tr", has_text="Weekly Intro & Credits")).to_be_visible()
+        # Held only from here: the page's own loads are done, so each request below is one opening of the dialog.
+        authed_page.wait_for_load_state("networkidle")
+        authed_page.route("**/api/libraries**", lambda r: held.append(r))
+        watch_modal_shown(authed_page, "newScheduleModal")
+        authed_page.locator('button:has-text("Add schedule")').first.click()
+        expect_modal_shown(authed_page, "newScheduleModal")
+        wait_until(authed_page, lambda: len(held) == 1)
+        authed_page.locator("#newScheduleModal .btn-close").click()
+        expect(authed_page.locator("#newScheduleModal")).to_be_hidden()
+        authed_page.locator("#scheduleList tr", has_text="Weekly Intro & Credits").locator(
+            'button[aria-label="Edit schedule"]'
+        ).click()
+        wait_until(authed_page, lambda: len(held) == 2)
+
+        _fulfill_json(held[1], answer)
+        ticked = authed_page.locator('.schedule-library-checkbox[data-server-id="emby-1"]')
+        expect(ticked).to_be_checked()
+        with authed_page.expect_response("**/api/libraries**"):
+            _fulfill_json(held[0], answer)
+        settle(authed_page)
+
+        expect(ticked).to_be_checked()
+        expect(ticked).to_be_enabled()
+        expect(authed_page.locator("#scheduleLibraryAll")).not_to_be_checked()
+
     def test_a_new_schedule_after_editing_starts_from_the_defaults(self, authed_page: Page, app_url: str) -> None:
         _seed_servers_for_schedule_modal(authed_page)
         schedule = {**_INTRO_SCHEDULE, "config": {"job_kinds": _ALL_KINDS, "job_type": "recently_added"}}
@@ -682,11 +546,147 @@ class TestScheduleListAndEditRoundTrip:
 
 
 @pytest.mark.e2e
+class TestScheduleKeepsWhatItCannotList:
+    """Editing a schedule sends back what the dialog has no ready-made row or option for."""
+
+    def test_libraries_of_an_off_server_and_a_turned_off_library_are_kept_until_unticked(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _seed_servers_for_schedule_modal(authed_page)
+        servers = [
+            {
+                "id": "plex-1",
+                "name": "Home Plex",
+                "type": "plex",
+                "enabled": True,
+                "libraries": [{"id": "off-1", "name": "Old shows", "enabled": False}],
+            },
+            {
+                "id": "emby-9",
+                "name": "Cellar Emby",
+                "type": "emby",
+                "enabled": False,
+                "libraries": [{"id": "lib-9", "name": "Cartoons", "enabled": True}],
+            },
+        ]
+        mock_servers_list(authed_page, servers=servers)
+        pairs = [
+            {"server_id": "plex-1", "library_id": "1"},
+            {"server_id": "plex-1", "library_id": "off-1"},
+            {"server_id": "emby-9", "library_id": "lib-9"},
+        ]
+        schedule = {
+            **_INTRO_SCHEDULE,
+            "library_ids": ["1", "off-1", "lib-9"],
+            "config": {"job_kinds": ["intro_credits"], "job_type": "full_library", "libraries": pairs},
+        }
+        captured = _capture_schedule_writes(authed_page, [schedule])
+        authed_page.goto(f"{app_url}/automation#schedules")
+        authed_page.wait_for_load_state("domcontentloaded")
+        edit = authed_page.locator("#scheduleList tr", has_text="Weekly Intro & Credits").locator(
+            'button[aria-label="Edit schedule"]'
+        )
+        watch_modal_shown(authed_page, "newScheduleModal")
+        edit.click()
+        kept = authed_page.locator("#scheduleLibraryList [data-kept-libraries]")
+        expect(kept).to_contain_text("Saved in this schedule")
+        expect(kept).to_contain_text("Old shows on Home Plex")
+        expect(kept).to_contain_text("Cartoons on Cellar Emby")
+        expect(kept).to_contain_text("Server disabled")
+        expect(kept).to_contain_text("Turned off")
+        expect(kept.locator("input:checked")).to_have_count(2)
+        expect_modal_shown(authed_page, "newScheduleModal")
+
+        _save_schedule(authed_page, "/api/schedules/sch-ic", method="PUT")
+
+        assert captured[0][1]["config"]["libraries"] == pairs
+        assert captured[0][1]["library_ids"] == ["1", "off-1", "lib-9"]
+
+        expect(authed_page.locator("#newScheduleModal")).to_be_hidden()
+        edit.click()
+        expect(kept.locator("input:checked")).to_have_count(2)
+        kept.locator('input[data-server-id="emby-9"]').uncheck()
+        _save_schedule(authed_page, "/api/schedules/sch-ic", method="PUT")
+
+        assert captured[1][1]["config"]["libraries"] == pairs[:2]
+
+    def test_a_look_back_the_picker_does_not_offer_is_saved_as_it_was(self, authed_page: Page, app_url: str) -> None:
+        _seed_servers_for_schedule_modal(authed_page)
+        schedule = {
+            **_INTRO_SCHEDULE,
+            "config": {"job_kinds": ["previews"], "job_type": "recently_added", "lookback_hours": 48},
+        }
+        captured = _capture_schedule_writes(authed_page, [schedule])
+        authed_page.goto(f"{app_url}/automation#schedules")
+        authed_page.wait_for_load_state("domcontentloaded")
+        watch_modal_shown(authed_page, "newScheduleModal")
+        authed_page.locator("#scheduleList tr", has_text="Weekly Intro & Credits").locator(
+            'button[aria-label="Edit schedule"]'
+        ).click()
+        expect(authed_page.locator("#scheduleLookback option:checked")).to_have_text("Last 2 days")
+        expect_modal_shown(authed_page, "newScheduleModal")
+
+        _save_schedule(authed_page, "/api/schedules/sch-ic", method="PUT")
+
+        assert captured[0][1]["config"]["lookback_hours"] == 48
+        expect(authed_page.locator("#newScheduleModal")).to_be_hidden()
+        authed_page.locator('button:has-text("Add schedule")').first.click()
+        expect(authed_page.locator("#scheduleLookback")).to_have_value("1")
+        expect(authed_page.locator("#scheduleLookback option[data-stored]")).to_have_count(0)
+
+
+@pytest.mark.e2e
+class TestScheduleSavesOnce:
+    def _open_named(self, page: Page, app_url: str) -> list[tuple[str, dict]]:
+        _seed_servers_for_schedule_modal(page)
+        captured = _capture_schedule_writes(page, [])
+        page.goto(f"{app_url}/automation#schedules")
+        page.wait_for_load_state("domcontentloaded")
+        watch_modal_shown(page, "newScheduleModal")
+        page.locator('button:has-text("Add schedule")').first.click()
+        expect_modal_shown(page, "newScheduleModal")
+        page.locator("#scheduleName").fill("Nightly")
+        return captured
+
+    def test_a_second_save_while_the_first_runs_is_ignored(self, authed_page: Page, app_url: str) -> None:
+        captured = self._open_named(authed_page, app_url)
+
+        authed_page.evaluate("() => Promise.all([saveSchedule(), saveSchedule()])")
+
+        assert [method for method, _ in captured] == ["POST"]
+
+    def test_a_save_while_the_dialog_fades_out_is_ignored(self, authed_page: Page, app_url: str) -> None:
+        captured = self._open_named(authed_page, app_url)
+
+        authed_page.evaluate(
+            "() => { bootstrap.Modal.getInstance(document.getElementById('newScheduleModal')).hide();"
+            " return saveSchedule(); }"
+        )
+
+        expect(authed_page.locator("#newScheduleModal")).to_be_hidden()
+        assert captured == []
+
+
+@pytest.mark.e2e
+def test_a_start_time_inside_a_pause_window_is_warned_of_on_a_focusable_button(authed_page: Page, app_url: str) -> None:
+    _seed_servers_for_schedule_modal(authed_page)
+    _capture_schedule_writes(authed_page, [_INTRO_SCHEDULE])
+    quiet = {"enabled": True, "windows": [{"start": "02:00", "end": "05:00", "days": []}]}
+    authed_page.route("**/api/quiet-hours", lambda r: _fulfill_json(r, quiet))
+    authed_page.goto(f"{app_url}/automation#schedules")
+
+    warning = authed_page.locator("#scheduleList tr", has_text="Weekly Intro & Credits").locator("button.info-icon")
+    expect(warning).to_have_attribute("aria-label", re.compile("inside a pause schedule window"))
+    warning.focus()
+    expect(warning).to_be_focused()
+
+
+@pytest.mark.e2e
 class TestScheduleListRowLayout:
     """Each row keeps the job chips under the name, which files under the library, and the schedule in words."""
 
     def test_row_puts_files_under_library_and_reads_schedule_and_next_run_in_words(
-        self, authed_page: Page, app_url: str, tmp_path
+        self, authed_page: Page, app_url: str
     ) -> None:
         _seed_servers_for_schedule_modal(authed_page)
         nightly = {
@@ -727,7 +727,6 @@ class TestScheduleListRowLayout:
             "Recently added, last 1 hour"
         )
         expect(recent_row.locator("td").nth(2).locator(".sched-main")).to_have_text("Every 15 minutes")
-        authed_page.locator("#scheduleList").screenshot(path=str(tmp_path / "schedule_rows.png"))
 
 
 def _mock_builtin_jobs(page: Page) -> list[tuple[str, dict]]:
@@ -812,8 +811,10 @@ class TestBuiltinJobsCard:
     def test_catch_up_switch_is_only_in_the_library_health_dialog(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url)
 
+        watch_modal_shown(authed_page, "builtinJobModal")
         authed_page.locator('tr[data-builtin-id="check_servers"] button[title="Edit"]').click()
         expect(authed_page.locator("#builtinJobTime")).to_have_value("04:30", timeout=3000)
+        expect_modal_shown(authed_page, "builtinJobModal")
         expect(authed_page.locator("#builtinJobCatchUp")).to_be_hidden()
         expect(authed_page.locator("#builtinJobEnabled")).to_be_attached()
         authed_page.locator("#builtinJobModal .btn-close").click()
@@ -821,6 +822,15 @@ class TestBuiltinJobsCard:
 
         authed_page.locator('tr[data-builtin-id="library_health"] button[title="Edit"]').click()
         expect(authed_page.locator("#builtinJobCatchUp")).to_be_visible(timeout=3000)
+
+    def test_the_catch_up_hint_names_the_limit_the_server_sends(self, authed_page: Page, app_url: str) -> None:
+        self._open(authed_page, app_url)
+        # Not the shipped limit, so a number typed into the page would fail here.
+        authed_page.evaluate("() => { _builtinJobs.find(j => j.id === 'library_health').catch_up_max_files = 37; }")
+
+        authed_page.locator('tr[data-builtin-id="library_health"] button[title="Edit"]').click()
+
+        expect(authed_page.locator("#builtinJobCatchUpSection .ov-hint")).to_contain_text("37 files or fewer")
 
     @pytest.mark.parametrize("job_id", ["library_health", "check_servers"])
     def test_the_dialog_enable_switch_saves_and_shows_the_off_hint(
@@ -840,14 +850,17 @@ class TestBuiltinJobsCard:
         assert puts[-1][0] == job_id
         assert puts[-1][1]["enabled"] is False
 
-    def test_disabling_check_servers_persists(self, authed_page: Page, app_url: str) -> None:
+    @pytest.mark.parametrize("job_id", ["library_health", "check_servers"])
+    def test_the_disable_button_turns_a_job_off_and_it_stays_off(
+        self, authed_page: Page, app_url: str, job_id: str
+    ) -> None:
         puts = self._open(authed_page, app_url)
 
-        authed_page.locator('tr[data-builtin-id="check_servers"] button[title="Disable"]').click()
+        authed_page.locator(f'tr[data-builtin-id="{job_id}"] button[title="Disable"]').click()
 
-        row = authed_page.locator('tr[data-builtin-id="check_servers"]')
+        row = authed_page.locator(f'tr[data-builtin-id="{job_id}"]')
         expect(row.locator(".pill")).to_contain_text("Disabled", timeout=3000)
-        assert puts[-1] == ("check_servers", {"enabled": False})
+        assert puts[-1] == (job_id, {"enabled": False})
         authed_page.reload()
         expect(row.locator(".pill")).to_contain_text("Disabled", timeout=5000)
         expect(row.locator('button[title="Enable"]')).to_have_count(1)
@@ -867,13 +880,25 @@ class TestBuiltinJobsCard:
             "No catch-up jobs", timeout=5000
         )
 
-    def test_disabling_library_health_shows_a_disabled_pill_and_an_enable_button(
-        self, authed_page: Page, app_url: str
-    ) -> None:
-        self._open(authed_page, app_url)
 
-        authed_page.locator('tr[data-builtin-id="library_health"] button[title="Disable"]').click()
+@pytest.mark.e2e
+def test_a_failed_restore_shows_why_and_how_to_fix_it(authed_page: Page, app_url: str) -> None:
+    authed_page.route(
+        "**/api/schedules",
+        lambda route: _fulfill_json(
+            route,
+            {"schedules": [], "load_status": {"status": "corrupt_json", "backup_path": "/config/schedules.json.bak"}},
+        ),
+    )
+    error = "No backup could be read. Run chown on it."
+    authed_page.route(
+        "**/api/schedules/recover_from_backup",
+        lambda route: _fulfill_json(route, {"status": "no_backup", "error": error}, status=409),
+    )
+    authed_page.goto(f"{app_url}/automation#schedules")
+    authed_page.get_by_role("button", name="Recover from backup").click()
+    accept_app_confirm(authed_page)
 
-        row = authed_page.locator('tr[data-builtin-id="library_health"]')
-        expect(row.locator(".pill")).to_contain_text("Disabled", timeout=3000)
-        expect(row.locator('button[title="Enable"]')).to_have_count(1)
+    toast = authed_page.locator("#toastNotification")
+    expect(toast).to_contain_text("Couldn't restore schedules")
+    expect(toast).to_contain_text(error)

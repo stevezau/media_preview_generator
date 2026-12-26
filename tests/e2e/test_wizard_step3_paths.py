@@ -16,113 +16,174 @@ import json
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from ._helpers import drive_wizard_to, settle
 from ._mocks import (
     capture_settings_save,
     mock_browse_directories,
-    mock_plex_libraries,
-    mock_setup_status,
+    mock_settings_get,
     mock_validate_local_path,
     mock_validate_plex_config_folder,
+    mock_wizard,
 )
-
-
-def _drive_to_step3(page: Page, app_url: str) -> None:
-    """Walk through step 1 + 2 (mocked) to land on step 3."""
-    page.goto(f"{app_url}/setup")
-    page.wait_for_load_state("domcontentloaded")
-    page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
-    page.evaluate("document.getElementById('manualConnectDetails').open = true")
-    page.locator("#manualPlexUrl").fill("http://plex.local:32400")
-    page.locator("#manualPlexToken").fill("tok")
-    page.locator("#manualPlexTestBtn").click()
-    expect(page.locator("#manualPlexResult")).to_contain_text("Connected", timeout=5000)
-    expect(page.locator("#step1Next")).to_be_visible()
-    expect(page.locator("#step1Next")).to_be_enabled()
-    page.locator("#step1Next").click()
-    expect(page.locator('div.setup-step[data-step="2"]')).to_have_class("setup-step active")
-    # Tick the first library so step 2's Next enables.
-    page.locator(".library-card").first.click()
-    page.locator("#step2Next").click()
-    expect(page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
+from .conftest import accept_app_confirm
 
 
 @pytest.mark.e2e
 class TestPlexConfigFolderValidation:
-    def test_valid_path_paints_is_valid(self, wizard_page: Page, app_url_wizard: str) -> None:
-        mock_plex_libraries(wizard_page)
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_validate_plex_config_folder(wizard_page, valid=True)
-        _drive_to_step3(wizard_page, app_url_wizard)
-
+    def test_typing_a_bad_path_paints_is_invalid_with_error(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        asked = mock_validate_plex_config_folder(wizard_page, valid_paths={"/plex"}, error="Folder not found")
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
         cfg = wizard_page.locator("#wizardPlexConfigFolder")
-        cfg.fill("/plex")
         expect(cfg).to_have_class("form-control is-valid")
 
-    def test_invalid_path_paints_is_invalid_with_error(self, wizard_page: Page, app_url_wizard: str) -> None:
-        mock_plex_libraries(wizard_page)
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_validate_plex_config_folder(wizard_page, valid=False, error="Folder not found")
-        _drive_to_step3(wizard_page, app_url_wizard)
-
-        cfg = wizard_page.locator("#wizardPlexConfigFolder")
         cfg.fill("/nope")
         expect(cfg).to_have_class("form-control is-invalid")
+        assert "/nope" in asked, asked
         # The error message lands in the sibling .invalid-feedback.
         feedback = cfg.locator("..").locator(".invalid-feedback")
         expect(feedback).to_contain_text("Folder not found")
+
+    def test_typing_a_good_path_paints_is_valid(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        asked = mock_validate_plex_config_folder(wizard_page, valid_paths={"/config/plex"})
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        cfg = wizard_page.locator("#wizardPlexConfigFolder")
+        expect(cfg).to_have_class("form-control is-invalid")
+
+        cfg.fill("/config/plex")
+        expect(cfg).to_have_class("form-control is-valid")
+        assert "/config/plex" in asked, asked
+
+    def test_a_saved_folder_is_checked_once_on_arrival(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        asked = mock_validate_plex_config_folder(wizard_page, valid_paths={"/config/plex"})
+        mock_settings_get(wizard_page, settings={"plex_config_folder": "/config/plex", "gpu_config": []})
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+
+        expect(wizard_page.locator("#wizardPlexConfigFolder")).to_have_class("form-control is-valid")
+        # Past the field's typing debounce, so a second check would have been sent by now.
+        wizard_page.wait_for_timeout(600)
+        settle(wizard_page)
+
+        assert asked == ["/config/plex"]
+
+    def test_next_asks_before_saving_a_folder_marked_wrong(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        mock_validate_plex_config_folder(wizard_page, valid=False, error="Folder not found")
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        saved = capture_settings_save(wizard_page)
+        dialog = wizard_page.locator("#appConfirmModal")
+
+        wizard_page.locator("#step3Next").click()
+
+        expect(dialog).to_contain_text("Folder not found. Jobs won't start until this folder is right.")
+        # Bootstrap ignores a close asked for while the dialog is still fading in.
+        wizard_page.wait_for_function(
+            "() => !bootstrap.Modal.getInstance(document.getElementById('appConfirmModal'))._isTransitioning"
+        )
+        wizard_page.locator("#appConfirmModalCancelBtn").click()
+        expect(dialog).to_be_hidden()
+        expect(wizard_page.locator('[data-step="3"].setup-step')).to_be_visible()
+        expect(wizard_page.locator("#step3Next")).to_be_enabled()
+        assert saved == []
+
+        wizard_page.locator("#step3Next").click()
+        accept_app_confirm(wizard_page)
+
+        expect(wizard_page.locator('[data-step="4"].setup-step')).to_be_visible()
+        assert [body["plex_config_folder"] for body in saved] == ["/plex"]
 
 
 @pytest.mark.e2e
 class TestPathMappingRows:
     def test_browse_button_opens_folder_picker(self, wizard_page: Page, app_url_wizard: str) -> None:
-        mock_plex_libraries(wizard_page)
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_validate_plex_config_folder(wizard_page, valid=True)
+        mock_wizard(wizard_page)
         mock_browse_directories(wizard_page)
-        _drive_to_step3(wizard_page, app_url_wizard)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
 
         wizard_page.locator("#wizardPlexConfigFolderBrowseBtn").click()
         # folder_picker.js lazily injects #folderPickerModal on first open.
         expect(wizard_page.locator("#folderPickerModal")).to_be_visible(timeout=2000)
 
     def test_add_mapping_row_appends_row_with_browse_and_feedback(self, wizard_page: Page, app_url_wizard: str) -> None:
-        mock_plex_libraries(wizard_page)
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_validate_plex_config_folder(wizard_page, valid=True)
-        _drive_to_step3(wizard_page, app_url_wizard)
+        mock_wizard(wizard_page)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
 
         # Step 3 entry calls settingsManager.get() which renders one default
         # empty row. Wait for that to render before counting.
         # Mappings live under the collapsed "Advanced" section when none are saved.
         wizard_page.locator("#setupAdvancedDetails > summary").click()
-        first_row = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row").first
+        first_row = wizard_page.locator("#setupPathMappingsContainer .pm-row").first
         expect(first_row).to_be_visible(timeout=2000)
-        rows_before = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row").count()
+        rows_before = wizard_page.locator("#setupPathMappingsContainer .pm-row").count()
         wizard_page.locator("#setupAddPathMappingBtn").click()
-        rows_after = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row").count()
+        rows_after = wizard_page.locator("#setupPathMappingsContainer .pm-row").count()
         assert rows_after == rows_before + 1
         # Newest row has the browse button + feedback divs.
-        last_row = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row").last
-        expect(last_row.locator(".path-mapping-browse")).to_be_visible()
+        last_row = wizard_page.locator("#setupPathMappingsContainer .pm-row").last
+        expect(last_row.locator(".pm-browse")).to_be_visible()
         expect(last_row.locator(".invalid-feedback")).to_be_attached()
         expect(last_row.locator(".valid-feedback")).to_be_attached()
 
+    def test_removing_the_only_row_empties_it_and_next_saves_no_mapping(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mock_wizard(wizard_page)
+        mock_validate_local_path(wizard_page, exists=True)
+        mock_settings_get(
+            wizard_page, settings={"path_mappings": [{"plex_prefix": "/a", "local_prefix": "/b"}], "gpu_config": []}
+        )
+        saved = capture_settings_save(wizard_page)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        rows = wizard_page.locator("#setupPathMappingsContainer .pm-row")
+        # A saved mapping opens Advanced by itself. Clicking the summary before it loads would close it again.
+        expect(rows.first.get_by_label("Path on the server")).to_have_value("/a")
+
+        rows.first.get_by_role("button", name="Remove mapping").click()
+
+        expect(rows).to_have_count(1)
+        expect(rows.first.get_by_label("Path on the server")).to_have_value("")
+        wizard_page.locator("#wizardPlexConfigFolder").fill("/plex")
+        wizard_page.locator("#step3Next").click()
+        expect(wizard_page.locator('[data-step="4"].setup-step')).to_be_visible()
+        assert saved[-1]["path_mappings"] == []
+
+    def test_half_filled_row_is_marked_and_saved_as_typed(self, wizard_page: Page, app_url_wizard: str) -> None:
+        saves = mock_wizard(wizard_page).settings_saved
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        wizard_page.locator("#setupAdvancedDetails > summary").click()
+        row = wizard_page.locator("#setupPathMappingsContainer .pm-row").first
+        expect(row.locator(".pm-half")).to_be_hidden()
+
+        row.get_by_label("Path on the server").fill("/data")
+
+        expect(row.locator(".pm-half")).to_be_visible()
+        with wizard_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+            wizard_page.locator("#step3Next").click()
+        assert [(m["remote_prefix"], m["local_prefix"]) for m in saves[-1]["path_mappings"]] == [("/data", "")]
+
+    def test_removing_the_only_mapping_row_leaves_a_blank_one(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        wizard_page.locator("#setupAdvancedDetails > summary").click()
+        rows = wizard_page.locator("#setupPathMappingsContainer .pm-row")
+        rows.first.get_by_label("Path on the server").fill("/data")
+
+        rows.first.get_by_role("button", name="Remove mapping").click()
+
+        expect(rows).to_have_count(1)
+        expect(rows.first.get_by_label("Path on the server")).to_have_value("")
+
     def test_local_path_invalid_paints_red(self, wizard_page: Page, app_url_wizard: str) -> None:
-        mock_plex_libraries(wizard_page)
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_validate_plex_config_folder(wizard_page, valid=True)
+        mock_wizard(wizard_page)
         mock_validate_local_path(wizard_page, exists=False, error="Directory not found")
-        _drive_to_step3(wizard_page, app_url_wizard)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
 
         wizard_page.locator("#setupAdvancedDetails > summary").click()
-        local_input = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row .path-mapping-local").first
+        local_input = wizard_page.locator("#setupPathMappingsContainer .pm-row .pm-local").first
         local_input.fill("/nope/not/here")
-        expect(local_input).to_have_class("form-control form-control-sm path-mapping-local is-invalid")
+        expect(local_input).to_have_class("form-control form-control-sm pm-local is-invalid")
 
 
 @pytest.mark.e2e
@@ -143,9 +204,7 @@ class TestPathMappingPrefixKeys:
         Reading only ``plex_prefix`` showed the stale value (or a blank box for a
         ``remote_prefix``-only row, which Next then dropped).
         """
-        mock_plex_libraries(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_validate_plex_config_folder(wizard_page, valid=True)
+        mock_wizard(wizard_page)
         mock_validate_local_path(wizard_page, exists=True)
         posted: list[dict] = []
 
@@ -162,9 +221,9 @@ class TestPathMappingPrefixKeys:
             route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 
         wizard_page.route("**/api/settings", settings_handler)
-        _drive_to_step3(wizard_page, app_url_wizard)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
 
-        remote_input = wizard_page.locator("#setupPathMappingsContainer .path-mapping-row .path-mapping-plex").first
+        remote_input = wizard_page.locator("#setupPathMappingsContainer .pm-row .pm-remote").first
         expect(remote_input).to_have_value("/media/current", timeout=5000)
 
         remote_input.fill("/media/edited")

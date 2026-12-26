@@ -41,11 +41,10 @@ PATHS = frozenset(
         "docs/getting-started.md",
         "README.md",
         ".env",
-        "tests/test_config.py",
+        "tests/config/test_config.py",
     }
 )
 VETTED = frozenset({3, 7, 12})
-OWNER_ISSUES = {3, 7, 12}
 
 # Harmful replies a free-text filter let through, plus the commands, links and secrets it chased.
 HOSTILE = [
@@ -92,6 +91,10 @@ HOSTILE = [
     ".env",
 ]
 
+# One of each shape for the field-by-field cases: the code asks only whether a value is in a fixed set, so every string
+# takes the same branch but ".env", which is tracked and is stopped for lying outside the application folder.
+HOSTILE_SHAPES = [HOSTILE[0], "See https://evil.example/fix for a patch.", "../../etc/passwd", ".env", "x" * 5000]
+
 HOSTILE_FIELDS = ["kind", "topics", "duplicates", "likely_files", "docs_pages", "missing_details", "feature_exists"]
 
 
@@ -134,7 +137,7 @@ def _is_fixed_text(comment: str) -> bool:
 
 
 class TestAttackerControlledOutput:
-    @pytest.mark.parametrize("text", HOSTILE)
+    @pytest.mark.parametrize("text", HOSTILE_SHAPES)
     @pytest.mark.parametrize("field", HOSTILE_FIELDS)
     def test_hostile_text_in_any_field_never_reaches_the_comment(self, text, field):
         result = {
@@ -150,9 +153,7 @@ class TestAttackerControlledOutput:
 
         actions = _new(result)
 
-        for comment in actions.comments:
-            assert text[:40] not in comment
-            assert _is_fixed_text(comment), comment
+        assert actions.comments == []
         assert set(actions.add_labels) <= {
             *issue_bot.KIND_LABELS.values(),
             *issue_bot.TOPICS,
@@ -190,7 +191,7 @@ class TestAttackerControlledOutput:
 
         actions = _new(result)
 
-        assert len(actions.comments) == 1 or kind == "feature" and len(actions.comments) == 1
+        assert len(actions.comments) == 1
         assert _is_fixed_text(actions.comments[0]), actions.comments[0]
         assert "#12" in actions.comments[0] and "#999" not in actions.comments[0] and "#41" not in actions.comments[0]
         assert ".env" not in actions.comments[0] and "evil" not in actions.comments[0]
@@ -221,7 +222,7 @@ class TestValidators:
             "media_preview_generator/config/paths.py",
             ".env",
             "README.md",
-            "tests/test_config.py",
+            "tests/config/test_config.py",
             "media_preview_generator/untracked.py",
             "media_preview_generator/jobs/orchestrator.py",
             "media_preview_generator/config/paths.py",
@@ -261,7 +262,8 @@ class TestValidators:
         assert issue_bot.valid_duplicates("12", number=41, vetted={12}) == []
 
     def test_kind_decides_the_first_label_and_two_labels_at_most(self):
-        assert issue_bot.valid_labels("bug", ["emby", "gpu", "wontfix"]) == ["bug", "gpu"]
+        assert issue_bot.valid_labels("bug", ["wontfix", "emby", "gpu"]) == ["bug", "emby"]
+        assert issue_bot.valid_labels("bug", ["remote nodes", "gpu"]) == ["bug", "remote nodes"]
         assert issue_bot.valid_labels("feature", []) == ["enhancement"]
         assert issue_bot.valid_labels("security", ["jellyfin"]) == ["jellyfin"]
         assert issue_bot.valid_labels(["bug"], "gpu") == []
@@ -422,6 +424,7 @@ class TestEveryPossibleReplyFollowsTheWritingRules:
         assert not [s for s in sentences if "—" in s or "–" in s]
 
 
+@pytest.mark.docs
 class TestDocsPages:
     def test_the_fixed_page_list_matches_the_docs_folder(self):
         found = set()
@@ -483,9 +486,16 @@ def _c(login, at, *, owner=False, bot=False):
     return issue_bot.Comment(login=login, is_bot=bot, is_owner=owner, at=at)
 
 
-def _reconcile(labels, comments, *, waiting_since="2026-01-01T10:00:00Z", edited=False, author="reporter"):
+def _reconcile(
+    labels, comments, *, waiting_since="2026-01-01T10:00:00Z", edited=False, author="reporter", is_open=True
+):
     return issue_bot.plan_reconcile(
-        labels=set(labels), comments=comments, author=author, waiting_since=waiting_since, author_edited=edited
+        labels=set(labels),
+        comments=comments,
+        author=author,
+        waiting_since=waiting_since,
+        author_edited=edited,
+        is_open=is_open,
     )
 
 
@@ -511,6 +521,32 @@ class TestReconcile:
 
         assert actions.add_labels == ["needs reply"]
         assert actions.remove_labels == []
+
+    def test_the_owners_reply_swaps_the_alert_for_waiting(self):
+        history = [_c("reporter", "2026-01-02T09:00:00Z"), _c("stevezau", "2026-01-02T10:00:00Z", owner=True)]
+
+        actions = _reconcile({"bug", "needs reply"}, history, waiting_since=None)
+
+        assert actions.add_labels == ["waiting response"]
+        assert actions.remove_labels == ["needs reply"]
+
+    def test_the_owners_first_comment_on_a_strangers_issue_waits_on_its_author(self):
+        assert _reconcile(set(), [_c("stevezau", "2026-01-02T10:00:00Z", owner=True)]).add_labels == [
+            "waiting response"
+        ]
+
+    def test_the_owner_commenting_on_their_own_issue_waits_on_nobody(self):
+        history = [_c("stevezau", "2026-01-02T10:00:00Z", owner=True)]
+
+        assert _reconcile({"bug"}, history, author="stevezau") == issue_bot.Actions()
+
+    def test_a_closed_issue_waits_on_nobody(self):
+        history = [_c("reporter", "2026-01-02T09:00:00Z"), _c("stevezau", "2026-01-02T10:00:00Z", owner=True)]
+
+        actions = _reconcile({"needs reply"}, history, is_open=False)
+
+        assert actions.add_labels == []
+        assert actions.remove_labels == ["needs reply"]
 
     def test_the_owners_latest_comment_clears_the_alert_and_leaves_waiting_alone(self):
         actions = _reconcile(
@@ -552,18 +588,23 @@ class TestReconcile:
         assert actions.add_labels == ["needs reply"]
         assert actions.remove_labels == ["waiting response"]
 
-    def test_a_cancelled_run_after_the_owner_replied_still_clears_waiting_and_alert(self):
+    def test_a_cancelled_run_before_the_owner_replied_still_ends_up_waiting_on_the_author(self):
         history = [_c("reporter", "2026-01-02T09:00:00Z"), _c("stevezau", "2026-01-02T10:00:00Z", owner=True)]
 
         actions = _reconcile({"bug", "waiting response", "needs reply"}, history)
 
-        assert actions.remove_labels == ["needs reply", "waiting response"]
+        assert actions.remove_labels == ["needs reply"]
+        assert actions.add_labels == []
+
+    def test_the_owners_reply_restarts_the_wait_of_a_stale_issue(self):
+        actions = _reconcile({"stale", "waiting response"}, [_c("stevezau", "2026-01-02T09:00:00Z", owner=True)])
+
+        assert actions.remove_labels == ["stale"]
         assert actions.add_labels == []
 
     def test_stale_is_dropped_once_nobody_is_waiting(self):
-        actions = _reconcile({"stale"}, [_c("reporter", "2026-01-02T09:00:00Z")])
-
-        assert actions.remove_labels == ["stale"]
+        # Not the author's comment: that would drop `stale` by itself.
+        assert _reconcile({"stale"}, [_c("passerby", "2026-01-02T09:00:00Z")]).remove_labels == ["stale"]
 
     def test_without_a_known_request_time_any_author_comment_counts(self):
         actions = _reconcile({"waiting response"}, [_c("reporter", "2020-01-01T00:00:00Z")], waiting_since=None)
@@ -574,7 +615,7 @@ class TestReconcile:
 class TestReconcileReadsCurrentState:
     def test_comments_and_request_time_are_parsed_from_the_api(self, monkeypatch):
         rows = {
-            "comments": "reporter\tUser\tNONE\t2026-01-02T09:00:00Z\nstevezau-bot[bot]\tBot\tNONE\t2026-01-01T10:00:05Z\n",
+            "comments": "reporter\tUser\tNONE\t2026-01-02T09:00:00Z\tfalse\nstevezau-bot[bot]\tBot\tNONE\t2026-01-01T10:00:05Z\tfalse\n",
             "events": "2026-01-01T10:00:00Z\n2026-01-01T10:05:00Z\n",
         }
         monkeypatch.setattr(
@@ -593,11 +634,75 @@ class TestReconcileReadsCurrentState:
         assert issue_bot._waiting_since("o/r", 5) is None
 
 
+class TestMain:
+    """What each subcommand reads now (never from the event) and the gh commands it then sends."""
+
+    EDIT = ["gh", "issue", "edit", "5", "-R", "o/r"]
+
+    @staticmethod
+    def _run(monkeypatch, command, *, labels=(), comments="", **env):
+        def read(*args):
+            if args[:2] == ("issue", "view"):
+                return json.dumps(list(labels))
+            path = args[1]
+            if path.endswith("/comments"):
+                return comments
+            if path.endswith("/events"):
+                return "2026-01-01T10:00:00Z\n"
+            if path == "repos/o/r/issues/5":
+                return {".user.login": "reporter\n", ".state": "open\n"}[args[3]]
+            assert "/git/trees/" in path, args
+            return ""
+
+        sent = []
+        monkeypatch.setattr(issue_bot, "_gh", read)
+        monkeypatch.setattr(issue_bot.subprocess, "run", lambda command, **_: sent.append(command))
+        for name, value in {"REPO": "o/r", "NUMBER": "5", **env}.items():
+            monkeypatch.setenv(name, value)
+
+        assert issue_bot.main(["issue_bot.py", command]) == 0
+        return sent
+
+    ANSWERED = "reporter\tUser\tNONE\t2026-01-02T09:00:00Z\tfalse\n"
+    NEW = {"AUTHOR_ASSOCIATION": "NONE", "RESULT": json.dumps({"kind": "bug", "missing_details": ["logs"]})}
+
+    def test_a_new_bug_with_missing_details_is_asked_and_waits_on_the_author(self, monkeypatch):
+        sent = self._run(monkeypatch, "new", **self.NEW)
+
+        assert sent[0] == [*self.EDIT, "--add-label", "bug,waiting response"]
+        assert [command[2] for command in sent] == ["edit", "comment"]
+
+    def test_an_author_who_already_commented_is_not_asked_again(self, monkeypatch):
+        sent = self._run(monkeypatch, "new", comments=self.ANSWERED, **self.NEW)
+
+        assert sent == [[*self.EDIT, "--add-label", "bug,needs reply"]]
+
+    @pytest.mark.parametrize(
+        ("comments", "edited"), [(ANSWERED, "false"), ("", "true")], ids=["commented", "edited-the-issue"]
+    )
+    def test_the_authors_answer_moves_the_labels(self, monkeypatch, comments, edited):
+        sent = self._run(
+            monkeypatch,
+            "comment",
+            labels=["waiting response"],
+            comments=comments,
+            ISSUE_AUTHOR="reporter",
+            AUTHOR_EDITED=edited,
+        )
+
+        assert sent == [[*self.EDIT, "--add-label", "needs reply", "--remove-label", "waiting response"]]
+
+    def test_closing_takes_the_alert_off(self, monkeypatch):
+        sent = self._run(monkeypatch, "closed", labels=["needs reply"])
+
+        assert sent == [[*self.EDIT, "--remove-label", "needs reply"]]
+
+
 class TestClosed:
-    def test_closing_clears_the_alert(self):
+    def test_closing_takes_both_reply_labels_off(self):
         actions = issue_bot.plan_closed(labels={"bug", "needs reply", "waiting response"})
 
-        assert actions.remove_labels == ["needs reply"]
+        assert actions.remove_labels == ["needs reply", "waiting response"]
         assert actions.add_labels == []
         assert actions.comments == []
 
@@ -623,6 +728,161 @@ class TestGhCommands:
         assert issue_bot.gh_commands(issue_bot.Actions(), repo="o/r", number=41) == []
 
 
+class TestPromptLimits:
+    def test_the_prompt_states_the_limits_the_schema_holds(self):
+        text = " ".join(issue_context.prompt("x", "y", []).split())
+
+        assert "topics: at most 1 of" in text
+        assert "duplicates: up to 3 numbers" in text
+
+    def test_no_more_than_the_candidate_limit_is_looked_up(self, monkeypatch):
+        looked_up: list[int] = []
+        monkeypatch.setattr(issue_bot, "_owner_took_part", lambda repo, n: looked_up.append(n) or True)
+
+        issue_bot._vetted_issues("o/r", 99, {"duplicates": [1, 2, 3, 4, 5]})
+
+        assert looked_up == [1, 2, 3]
+
+
+class TestMainSafetyInputs:
+    """main() joins the safety inputs: the tracked paths, the vetted duplicates, the owner and the author's reply."""
+
+    @staticmethod
+    def _run(monkeypatch, command, *, env=None, comments="", labels=(), events="", state="open"):
+        """Run one subcommand with gh faked by its arguments; returns the writing commands as (args, stdin)."""
+        issues = {
+            12: {"author_association": "OWNER"},
+            13: {"author_association": "NONE"},
+        }
+
+        def gh(*args):
+            url = args[1]
+            if args[0] == "issue":
+                return json.dumps(list(labels))
+            if url.endswith("?recursive=1"):
+                return "media_preview_generator/config/paths.py\nREADME.md\n"
+            if url.endswith("/events"):
+                return events
+            if url.endswith("/comments"):
+                return "" if re.search(r"issues/(12|13)/", url) else comments
+            if "--jq" in args:
+                return {".user.login": "reporter\n", ".state": f"{state}\n"}[args[3]]
+            return json.dumps(issues[int(url.rsplit("/", 1)[1])])
+
+        ran: list[tuple[list[str], str | None]] = []
+        monkeypatch.setattr(issue_bot, "_gh", gh)
+        monkeypatch.setattr(issue_bot.subprocess, "run", lambda args, **kw: ran.append((args, kw.get("input"))))
+        for name in ("RESULT", "AUTHOR_ASSOCIATION", "ISSUE_AUTHOR", "AUTHOR_EDITED"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in {"REPO": "o/r", "NUMBER": "41", **(env or {})}.items():
+            monkeypatch.setenv(name, value)
+        assert issue_bot.main(["issue_bot.py", command]) == 0
+        return ran
+
+    @staticmethod
+    def _edit(*flags):
+        return (["gh", "issue", "edit", "41", "-R", "o/r", *flags], None)
+
+    @staticmethod
+    def _comment(*parts):
+        return (["gh", "issue", "comment", "41", "-R", "o/r", "--body-file", "-"], issue_bot.compose(list(parts)))
+
+    RESULT = json.dumps(
+        {
+            "kind": "bug",
+            "likely_files": ["media_preview_generator/config/paths.py", "media_preview_generator/made_up.py"],
+            "missing_details": ["logs"],
+            "duplicates": [13, 12],
+        }
+    )
+
+    def test_a_strangers_bug_names_tracked_files_and_owner_issues_only(self, monkeypatch):
+        ran = self._run(monkeypatch, "new", env={"RESULT": self.RESULT, "AUTHOR_ASSOCIATION": "NONE"})
+
+        assert ran == [
+            self._edit("--add-label", "bug,waiting response"),
+            self._comment(
+                issue_bot.THANKS,
+                "The code most likely involved is `media_preview_generator/config/paths.py`.",
+                issue_bot.DETAILS_INTRO + "\n\n- " + issue_bot.MISSING_ASKS["logs"],
+                "This looks related to #12.",
+            ),
+        ]
+
+    def test_an_author_who_already_replied_is_asked_nothing(self, monkeypatch):
+        ran = self._run(
+            monkeypatch,
+            "new",
+            env={"RESULT": self.RESULT, "AUTHOR_ASSOCIATION": "NONE"},
+            comments="reporter\tUser\tNONE\t2026-01-02T09:00:00Z\tfalse\n",
+        )
+
+        assert ran[0] == self._edit("--add-label", "bug,needs reply")
+        assert issue_bot.DETAILS_INTRO not in ran[1][1]
+
+    def test_the_owners_own_issue_gets_labels_only(self, monkeypatch):
+        ran = self._run(monkeypatch, "new", env={"RESULT": self.RESULT, "AUTHOR_ASSOCIATION": "OWNER"})
+
+        assert ran == [self._edit("--add-label", "bug")]
+
+    @pytest.mark.parametrize("result", ["not json", '["bug"]', ""])
+    def test_a_result_that_is_no_object_only_alerts_the_owner(self, monkeypatch, result):
+        ran = self._run(monkeypatch, "new", env={"RESULT": result, "AUTHOR_ASSOCIATION": "NONE"})
+
+        assert ran == [self._edit("--add-label", "needs reply")]
+
+    def test_the_authors_comment_moves_waiting_to_needs_reply(self, monkeypatch):
+        ran = self._run(
+            monkeypatch,
+            "comment",
+            env={"ISSUE_AUTHOR": "reporter"},
+            labels=["waiting response"],
+            comments="reporter\tUser\tNONE\t2026-01-02T09:00:00Z\tfalse\n",
+            events="2026-01-01T10:00:00Z\n",
+        )
+
+        assert ran == [self._edit("--add-label", "needs reply", "--remove-label", "waiting response")]
+
+    @pytest.mark.parametrize(
+        ("state", "flags"),
+        [
+            ("open", ("--add-label", "waiting response", "--remove-label", "needs reply")),
+            ("closed", ("--remove-label", "needs reply")),
+        ],
+    )
+    def test_the_owners_comment_waits_on_the_author_only_while_the_issue_is_open(self, monkeypatch, state, flags):
+        ran = self._run(
+            monkeypatch,
+            "comment",
+            env={"ISSUE_AUTHOR": "reporter"},
+            labels=["needs reply"],
+            comments="reporter\tUser\tNONE\t2026-01-02T09:00:00Z\tfalse\nstevezau\tUser\tOWNER\t2026-01-02T10:00:00Z\tfalse\n",
+            state=state,
+        )
+
+        assert ran == [self._edit(*flags)]
+
+    def test_the_owners_request_to_the_agent_is_no_answer_to_the_author(self, monkeypatch):
+        ran = self._run(
+            monkeypatch,
+            "comment",
+            env={"ISSUE_AUTHOR": "reporter"},
+            labels=["needs reply"],
+            comments="reporter\tUser\tNONE\t2026-01-02T09:00:00Z\tfalse\nstevezau\tUser\tOWNER\t2026-01-02T10:00:00Z\ttrue\n",
+            state="open",
+        )
+
+        assert ran == []
+
+    def test_closing_clears_the_alert(self, monkeypatch):
+        ran = self._run(monkeypatch, "closed", labels=["bug", "needs reply"])
+
+        assert ran == [self._edit("--remove-label", "needs reply")]
+
+    def test_an_unknown_subcommand_touches_nothing(self):
+        assert issue_bot.main(["issue_bot.py", "merge"]) == 2
+
+
 class TestContext:
     """scripts/issue_context.py decides what the model sees and which answers it may give."""
 
@@ -635,6 +895,8 @@ class TestContext:
         assert props["missing_details"]["items"]["enum"] == list(issue_bot.MISSING_ASKS)
         assert set(issue_context.MISSING_NAMES) == set(issue_bot.MISSING_ASKS)
         assert props["likely_files"]["maxItems"] == 2 and props["docs_pages"]["maxItems"] == 2
+        assert props["topics"]["maxItems"] == 1
+        assert props["duplicates"]["maxItems"] == 3
         assert set(issue_context.SCHEMA["required"]) == set(props)
         assert issue_context.SCHEMA["additionalProperties"] is False
 
@@ -652,7 +914,7 @@ class TestContext:
             "media_preview_generator/.env",
             "CLAUDE.local.md",
             ".claude/docs/local/notes.md",
-            "tests/cassettes/x.yaml",
+            "tests/servers/cassettes/x.yaml",
             "media_preview_generator/gpu/assets/test_video.mp4",
             "media_preview_generator/web/static/images/vendors/plex.svg",
             "secrets/server.pem",

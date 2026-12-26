@@ -17,15 +17,33 @@ from unittest.mock import MagicMock, patch
 import pytest
 from loguru import logger
 
-from media_preview_generator.markers import job_runner, pipeline, titles
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, MediaIds, Source
+from media_preview_generator.markers import (
+    job_runner,
+    pipeline,
+    pipeline_facts,
+    pipeline_item,
+    pipeline_log,
+    pipeline_lookups,
+    titles,
+)
 from media_preview_generator.markers.decide import (
+    decide,
+)
+from media_preview_generator.markers.decide_chapters import (
     AUDIO_OVER_CHAPTER_REASON,
     TEXT_MOVES_CHAPTER_REASON,
     TEXT_OVER_CHAPTER_REASON,
-    DecisionStatus,
-    TypeDecision,
     chapter_hint,
+    chapter_over_story,
 )
+from media_preview_generator.markers.decide_model import (
+    KEPT_BEFORE_RULE_CHANGE,
+    DecisionContext,
+    DecisionStatus,
+)
+from media_preview_generator.markers.decide_sources import SHARED_PART_REASON
+from media_preview_generator.markers.decision_rules import RowState, Rule
 from media_preview_generator.markers.job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
@@ -49,27 +67,18 @@ from media_preview_generator.markers.job_log import (
     totals_line,
     type_phrase,
     worker_completed_line,
-    worker_device,
-)
-from media_preview_generator.markers.models import (
-    STALE_SERVER_MARKERS_DETAIL,
-    Candidate,
-    FileIdentity,
-    Marker,
-    MarkerType,
-    MediaIds,
-    Source,
 )
 from media_preview_generator.markers.outcomes import NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FileOutcome, ServerStatus
-from media_preview_generator.markers.pipeline import DetectorUnavailableError, LocalDetectorSpec
-from media_preview_generator.markers.probe import Chapter, ProbeError
-from media_preview_generator.markers.publishers.base import PublishError
-from media_preview_generator.markers.sources.online import LookupResult
-from media_preview_generator.markers.store import EvidenceRow
+from media_preview_generator.markers.pipeline_context import DetectorUnavailableError, LocalDetectorSpec
+from media_preview_generator.markers.sources.online import LookupResult, Refusal
+from media_preview_generator.markers.store_rows import EvidenceRow
+from media_preview_generator.media.ffprobe import Chapter, ProbeError
+from media_preview_generator.plex_db.errors import PublishError
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
+from tests.helpers.waiting import wait_for
 from tests.markers import pipeline_helpers
-from tests.markers.fakes import FakeClient, ready_publisher, wait_for
+from tests.markers.fakes import FakeClient, SettableClock, ready_publisher
 from tests.markers.pipeline_helpers import (
     DUR,
     NO_DATA,
@@ -80,10 +89,11 @@ from tests.markers.pipeline_helpers import (
     _probe,
     _registry,
     _run,
+    detector_answer,
+    patched_publisher_for,
+    store_file,
 )
-
-# pipeline_helpers fixtures, shared by name (an import of them reads as unused to the linter).
-media = pipeline_helpers.media
+from tests.markers.said_helpers import said
 
 T = MarkerType
 TEXT_CREDITS = Candidate(T.CREDITS, 1_291_000, None, Source.CREDITS_TEXT)
@@ -93,7 +103,7 @@ INTRO_CHAPTERS = (
     Chapter(126_771, 157_068, "Intro"),
     Chapter(157_068, None, "Chapter 2"),
 )
-BUDGET = LookupResult("unavailable", detail="TheIntroDB budget_exhausted")
+BUDGET = LookupResult("unavailable", detail="TheIntroDB budget_exhausted", reason=Refusal.BUDGET)
 TIDB = LookupResult("ok", (TIDB_CREDITS,))
 # TheIntroDB never decides alone (rule 6): its lone answer is the undecided case these lines are checked with.
 ONLINE_ONLY_REASON = "only TheIntroDB has the credits; an online answer needs a check against the file"
@@ -114,19 +124,6 @@ SETTINGS = {
 EPISODE = "Rick and Morty (2013) S01E01"
 HEAD = f"{EPISODE}: checking intro and credits"
 DONE = f"{EPISODE} · done in 0 s"
-
-
-class FakeClock:
-    """The job's monotonic clock, moved on only by the test's own steps."""
-
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-    def advance(self, seconds: float) -> None:
-        self.now += seconds
 
 
 @pytest.fixture
@@ -174,7 +171,7 @@ def _credit_text(found=(TEXT_CREDITS,), *, on_worker=False):
     return LocalDetectorSpec(
         Source.CREDITS_TEXT,
         frozenset({T.CREDITS}),
-        MagicMock(return_value=list(found)),
+        MagicMock(return_value=detector_answer(*found)),
         needs_worker=None if on_worker else (lambda rec, ctx: False),
     )
 
@@ -182,7 +179,7 @@ def _credit_text(found=(TEXT_CREDITS,), *, on_worker=False):
 def _job(store, path, reg, *, theintrodb=NO_DATA, found=(TEXT_CREDITS,), on_worker=False, now=None):
     detectors = (_credit_text(found, on_worker=on_worker),)
     ctx = _ctx(store, reg, settings_raw=SETTINGS, clients=_clients(theintrodb=theintrodb), detectors=detectors, now=now)
-    ctx.monotonic = FakeClock()  # every step takes no time unless a test says otherwise
+    ctx.monotonic = SettableClock(1000.0)  # every step takes no time unless a test says otherwise
     return ctx
 
 
@@ -241,13 +238,13 @@ def _accused_job(store, reg, clock):
         Source.SEASON_AUDIO,
         frozenset({T.INTRO}),
         # 8 of the episode's 9 partners share its theme: 9 of the 10 episodes compared have it.
-        MagicMock(return_value=[Candidate(T.INTRO, 41_000, 72_000, Source.SEASON_AUDIO, origin="8/9")]),
+        MagicMock(return_value=detector_answer(Candidate(T.INTRO, 41_000, 72_000, Source.SEASON_AUDIO, origin="8/9"))),
         needs_worker=lambda rec, ctx: False,
     )
 
     def read_credit_text(*args, **kwargs):
         clock.advance(13)
-        return [Candidate(T.CREDITS, 2_508_000, None, Source.CREDITS_TEXT)]
+        return detector_answer(Candidate(T.CREDITS, 2_508_000, None, Source.CREDITS_TEXT))
 
     credit_text = LocalDetectorSpec(
         Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(side_effect=read_credit_text)
@@ -275,16 +272,19 @@ class TestApprovedLayouts:
         movie_path = str(path)
         reg = _plex(movie_path)
         reg.get("plex-1").get_external_ids.return_value = dict(MOVIE_IDS)
-        clock = FakeClock()
+        clock = SettableClock(1000.0)
         skipdb = FakeClient(NO_DATA)
 
         def read_credit_text(*args, **kwargs):
             clock.advance(9)
             hint = chapter_hint(7_211_000, moves=True)
-            return [Candidate(T.CREDITS, 7_172_000, None, Source.CREDITS_TEXT, origin=hint)]
+            return detector_answer(Candidate(T.CREDITS, 7_172_000, None, Source.CREDITS_TEXT, origin=hint))
 
         credit_text = LocalDetectorSpec(
-            Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(side_effect=read_credit_text), checks_chapters=True
+            Source.CREDITS_TEXT,
+            frozenset({T.CREDITS}),
+            MagicMock(side_effect=read_credit_text),
+            reads_every_answer=True,
         )
         ctx = _ctx(
             store,
@@ -305,7 +305,7 @@ class TestApprovedLayouts:
         pipeline.log_pickup(ProcessableItem(canonical_path=movie_path, server_id="plex-1"), worker, ctx=ctx)
         out, _ = _run(
             ctx, movie_path, {"plex-1": publisher}, probe=probe, stage="process", gpu="cuda", worker_name=worker,
-            gpu_worker=True,
+            gpu_worker=True, gpu_label="NVIDIA GeForce RTX 3060",
         )  # fmt: skip
 
         job = SimpleNamespace(parent_schedule_id="")
@@ -317,15 +317,20 @@ class TestApprovedLayouts:
             "32 Frames: A 9/11 Mystery (2026): checking credits (films get credits only)",
             '32 Frames: A 9/11 Mystery (2026) · Checking chapters… "Credits" chapter at 2:00:11–2:03:39 (asked now)',
             "32 Frames: A 9/11 Mystery (2026) · Checking SkipDB… no entry (asked now)",
+            "32 Frames: A 9/11 Mystery (2026) · Checking Plex's own markers… none (asked now)",
+            '32 Frames: A 9/11 Mystery (2026) · Decided: credits 2:00:11–2:03:39, from the "Credits" chapter',
+            "32 Frames: A 9/11 Mystery (2026) · [Plex] Added credits 2:00:11–2:03:39",
+            "32 Frames: A 9/11 Mystery (2026) · Credit text: reading the credits next; the markers above stay unless "
+            "they change",
             "GPU Worker 1 (NVIDIA GeForce RTX 3060) picked up: 32 Frames: A 9/11 Mystery (2026), checking credits "
             "(films get credits only)",
             "32 Frames: A 9/11 Mystery (2026) · Reading credit text on the GPU (NVIDIA GeForce RTX 3060)…",
             '32 Frames: A 9/11 Mystery (2026) · Credit text: credits start at 1:59:32 (moves the "Credits" chapter '
             "at 2:00:11 to the first credit card; 9 s)",
-            "32 Frames: A 9/11 Mystery (2026) · Checking Plex's own markers… none (asked now)",
             '32 Frames: A 9/11 Mystery (2026) · Decided: credits 1:59:32–2:03:39 (the "Credits" chapter, moved to '
             "the first credit card by credit text)",
-            "32 Frames: A 9/11 Mystery (2026) · [Plex] Added credits 1:59:32–2:03:39",
+            "32 Frames: A 9/11 Mystery (2026) · [Plex] Replaced credits 2:00:11–2:03:39 → 1:59:32–2:03:39",
+            "32 Frames: A 9/11 Mystery (2026) · Credit text: markers updated",
             "GPU Worker 1 (NVIDIA GeForce RTX 3060) completed: 32 Frames: A 9/11 Mystery (2026) (success, 9.5 s)",
             "Done: 1 file · 1 sent to Plex · 0 nothing found",
         ]
@@ -336,7 +341,7 @@ class TestApprovedLayouts:
 
     def test_a_tv_episode_a_gpu_worker_scanned(self, tmp_path, store, job_log):
         episode = _accused(tmp_path)
-        clock = FakeClock()
+        clock = SettableClock(1000.0)
         ctx = _accused_job(store, _plex(episode), clock)
         publisher = ready_publisher()
         publisher.write.side_effect = lambda *a, **k: (clock.advance(12), publisher.succeed(*a, **k))[1]
@@ -348,7 +353,7 @@ class TestApprovedLayouts:
         pipeline.log_pickup(ProcessableItem(canonical_path=episode, server_id="plex-1"), worker, ctx=ctx)
         out, _ = _run(
             ctx, episode, {"plex-1": publisher}, probe=probe, stage="process", gpu="intel", worker_name=worker,
-            gpu_worker=True,
+            gpu_worker=True, gpu_label="Intel UHD 770",
         )  # fmt: skip
 
         assert _messages(job_log) == [
@@ -462,8 +467,8 @@ class TestFileBlocks:
         plex = ready_publisher()
 
         def keeps_plexs_credits(item_id, markers, **kwargs):
-            plex.last_kept_types, plex.last_write_changed = frozenset({T.CREDITS}), True
-            return [m for m in plex.project(markers) if m.type is not T.CREDITS]
+            ours = [m for m in plex.project(markers) if m.type is not T.CREDITS]
+            return plex.answer(ours, kept_types=frozenset({T.CREDITS}))
 
         plex.write.side_effect = keeps_plexs_credits
         ctx = _job(store, media, _plex(media, keeps_own_credits=True))
@@ -646,7 +651,7 @@ class TestFileBlocks:
 
         def detect(*args, **kwargs):
             clock.advance(7)
-            return [TEXT_CREDITS]
+            return detector_answer(TEXT_CREDITS)
 
         ctx.local_detectors[0].detect.side_effect = detect
         handed_on, _ = _run(ctx, media, {"plex-1": ready_publisher()}, probe_effect=probe)
@@ -658,7 +663,7 @@ class TestFileBlocks:
 
     def test_a_gpu_workers_rerun_on_the_cpu_counts_from_its_first_try(self, store, media, job_log):
         # The GPU try's 4 s and the CPU rerun's 6 s are one file on one worker.
-        from media_preview_generator.processing.generator import CodecNotSupportedError
+        from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 
         ctx = _job(store, media, _plex(media), on_worker=True)
         clock = ctx.monotonic
@@ -667,13 +672,13 @@ class TestFileBlocks:
             clock.advance(4 if gpu else 6)
             if gpu:
                 raise CodecNotSupportedError("hevc")
-            return [TEXT_CREDITS]
+            return detector_answer(TEXT_CREDITS)
 
         ctx.local_detectors[0].detect.side_effect = detect
         worker = "GPU Worker 1 (NVIDIA TITAN RTX)"
         with pytest.raises(CodecNotSupportedError):
             _run(ctx, media, {"plex-1": ready_publisher()}, probe=_probe(), stage="process", gpu="nvidia",
-                 gpu_worker=True, worker_name=worker)  # fmt: skip
+                 gpu_worker=True, worker_name=worker, gpu_label="NVIDIA TITAN RTX")  # fmt: skip
         # The GPU try's own steps are already live-logged: a later CPU rerun doesn't erase them.
         assert _messages(job_log) == [
             f"{EPISODE} · Checking chapters… none (asked now)",
@@ -695,24 +700,24 @@ class TestFileBlocks:
         # Production: 54 of 718 credit-text reads on the Intel GPU fell back to the CPU, and why 53 of them did was
         # unknown: ffmpeg's lines were logged at DEBUG only.
         from media_preview_generator.markers.credits import frames
-        from media_preview_generator.processing.generator import CodecNotSupportedError
+        from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 
         ctx = _job(store, media, _plex(media), on_worker=True)
         reason = "the GPU's decoder hit a hardware or driver error (ffmpeg exited 251)"
 
         def detect(*args, gpu=None, **kwargs):
             if not gpu:
-                return [TEXT_CREDITS]
+                return detector_answer(TEXT_CREDITS)
             try:
                 raise frames.GpuDecodeError(reason, stderr_tail=self.FFMPEG_SAID)
             except frames.GpuDecodeError as exc:  # as ``detector.detect_credits_text`` raises it
                 raise CodecNotSupportedError(str(exc)) from exc
 
         ctx.local_detectors[0].detect.side_effect = detect
-        worker = "GPU Worker 2 (Intel UHD 770)"
+        worker = "Living room · 2"
         with pytest.raises(CodecNotSupportedError):
             _run(ctx, media, {"plex-1": ready_publisher()}, probe=_probe(), stage="process", gpu="intel",
-                 gpu_worker=True, worker_name=worker)  # fmt: skip
+                 gpu_worker=True, worker_name=worker, gpu_label="Intel UHD 770")  # fmt: skip
         warnings = [message for level, message in job_log if level == "WARNING"]
         assert warnings == [
             f"{EPISODE} · Credit text: couldn't be read on the GPU ({reason}). FFmpeg's last lines: "
@@ -763,7 +768,7 @@ class TestFileBlocks:
             fallback_callback(
                 "The GPU read no frames in the end of a.mkv, but the CPU did; its credits were read on the CPU"
             )
-            return [TEXT_CREDITS]
+            return detector_answer(TEXT_CREDITS)
 
         ctx.local_detectors[0].detect.side_effect = detect
         shown = []
@@ -783,7 +788,7 @@ class TestFileBlocks:
         def detect(*args, fallback_callback=None, **kwargs):
             fallback_callback("Credits read on the CPU: the GPU ran out of memory")
             ctx.monotonic.advance(20)
-            return [TEXT_CREDITS]
+            return detector_answer(TEXT_CREDITS)
 
         ctx.local_detectors[0].detect.side_effect = detect
         shown = []
@@ -797,7 +802,7 @@ class TestFileBlocks:
         # The worker row still hears of it.
         assert shown == ["Credits read on the CPU: the GPU ran out of memory"]
 
-    def test_a_failed_write_logs_the_block_at_warning(self, store, media, job_log):
+    def test_a_failed_writes_final_line_is_a_warning(self, store, media, job_log):
         plex = ready_publisher()
         plex.write.side_effect = PublishError("Plex refused the write")
         ctx = _job(store, media, _plex(media))
@@ -861,38 +866,18 @@ class TestFileBlocks:
         assert any(m.startswith(f"{EPISODE} · Decided:") for m in messages)
         assert any("[Plex]" in m for m in messages)
 
-    def test_a_waiting_rows_carried_over_markers_are_still_our_last_sent(self, store, media, job_log):
-        # A row's ``markers`` field keeps whatever an older WRITTEN attempt stored even once a later attempt only
-        # got as far as WAITING (``_publish_to``'s own ``_finish``: "rows that don't know the item keep the last
-        # one"). The server never learned of the wait: what it has is still that older write.
+    @pytest.mark.parametrize("status", ["waiting", "failed"])
+    def test_a_later_attempt_that_never_reached_the_server_keeps_our_last_sent(self, store, media, job_log, status):
+        # A row's ``markers`` field keeps what an older written attempt stored while a later attempt only got as far
+        # as waiting (``_record_not_written``: "rows that don't know the item keep the last one") or failed
+        # (a busy database, say). The server was never told to remove them, so the next write must say what changed,
+        # not "added".
         reg = _plex(media)
         ctx = _job(store, media, reg)
-        st = os.stat(media)
-        rec = ctx.store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(ctx.store, media)
         last_sent = (Marker(T.CREDITS, 999_000, 1_000_000, ()),)
         ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=list(last_sent), status="written")
-        ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=None, status="waiting")
-
-        out, _ = _run(ctx, media, {"plex-1": ready_publisher()}, probe=_probe())
-
-        assert out.outcome_key == FileOutcome.PUBLISHED.value
-        sent = next(m for m in _messages(job_log) if "[Plex]" in m)
-        assert sent == "Rick and Morty (2013) S01E01 · [Plex] Replaced credits 16:39–16:40 → 21:31–22:01"
-
-    def test_a_failed_rows_last_written_set_is_still_our_last_sent(self, store, media, job_log):
-        # Reproduces the review's own case: credits written, the row then set to failed (a busy database, say) --
-        # the server was never told to remove them, so the next write must say what changed, not "added".
-        reg = _plex(media)
-        ctx = _job(store, media, reg)
-        st = os.stat(media)
-        rec = ctx.store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
-        last_sent = (Marker(T.CREDITS, 999_000, 1_000_000, ()),)
-        ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=list(last_sent), status="written")
-        ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=None, status="failed")
+        ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=None, status=status)
 
         out, _ = _run(ctx, media, {"plex-1": ready_publisher()}, probe=_probe())
 
@@ -905,10 +890,7 @@ class TestFileBlocks:
         # never sent to *this* item, so they aren't "our last sent" for it.
         reg = _plex(media)
         ctx = _job(store, media, reg)
-        st = os.stat(media)
-        rec = ctx.store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(ctx.store, media)
         old = (Marker(T.CREDITS, 999_000, 1_000_000, ()),)
         ctx.store.set_publish_state(rec.id, "plex-1", item_id="item-old", markers=list(old), status="written")
         reg.get("plex-1").resolve_remote_path_to_item_id.return_value = "item-new"
@@ -925,7 +907,7 @@ class TestFileBlocks:
 class TestConcurrentWorkers:
     def test_two_workers_finishing_at_once_interleave_but_every_line_still_carries_its_own_title(self, store, tmp_path):
         paths = [_accused(tmp_path, episode) for episode in (1, 2)]
-        titles = ["Accused S04E01", "Accused S04E02"]
+        names = ["Accused S04E01", "Accused S04E02"]
         reg = _plex(paths[0])
         ctx = _job(store, paths[0], reg, on_worker=True)
         records: list[str] = []
@@ -964,13 +946,13 @@ class TestConcurrentWorkers:
                     ctx=ctx,
                     worker_name=name,
                 )
-            except BaseException as exc:  # noqa: BLE001 - reported below
+            except BaseException as exc:  # reported below
                 errors.append(exc)
 
         try:
             with (
                 patch.object(pipeline, "probe_media", return_value=_probe()),
-                patch.object(pipeline, "publisher_for", side_effect=_publisher_by_item(publishers, paths)),
+                patched_publisher_for(side_effect=_publisher_by_item(publishers, paths)),
             ):
                 threads = [
                     threading.Thread(target=worker, args=(path, f"CPU Worker {n}")) for n, path in enumerate(paths, 1)
@@ -984,8 +966,10 @@ class TestConcurrentWorkers:
 
         assert errors == []
         # No block, no lock: both files' steps interleave line by line, one worker's record between the other's.
-        assert any(titles[0] in a and titles[1] in b for a, b in zip(records, records[1:], strict=False))
-        for n, title in enumerate(titles, 1):
+        # A block per file would switch title once; two files writing live switch at least twice.
+        owners = [next(name for name in names if name in line) for line in records if any(n in line for n in names)]
+        assert sum(a != b for a, b in zip(owners, owners[1:], strict=False)) >= 2, records
+        for n, title in enumerate(names, 1):
             own = [line for line in records if title in line]
             assert own == [
                 f"{title} · Checking chapters… none (asked now)",
@@ -1016,25 +1000,26 @@ def _publisher_by_item(publishers, paths):
 # ---------------------------------------------------------------------------------------------------------------------
 
 
-def _row(source, mtype=None, start=None, end=None, *, origin="", label="", detail=""):
-    return EvidenceRow(source, origin, mtype, start, end, None, detail, "2026-09-27T00:00:00+00:00", label)
+def _row(source, mtype=None, start=None, end=None, *, origin="", label="", detail="", state=None):
+    detail = state.phrase if state else detail
+    return EvidenceRow(source, origin, mtype, start, end, None, detail, "2026-09-27T00:00:00+00:00", label, state)
 
 
 def _decided(mtype, start, end, *sources, reason="", locked=False):
     marker = Marker(mtype, start, end, tuple(sources), locked=locked)
-    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason or f"single source ({sources[0]})")
+    return said(mtype, DecisionStatus.DECIDED, (marker,), None, reason or f"single source ({sources[0]})")
 
 
 NONE_DECIDED = {
-    T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "no evidence"),
-    T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "no evidence"),
+    T.INTRO: said(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "no evidence"),
+    T.CREDITS: said(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "no evidence"),
 }
 BOTH = frozenset({T.INTRO, T.CREDITS})
-UNUSABLE = {"unusable": "couldn't be used (unreadable, another cut, or its library hides a type in Plex)"}
+UNUSABLE = {RowState.UNUSABLE: "couldn't be used (unreadable, another cut, or its library hides a type in Plex)"}
 
 
 def _lines_for(source_ids, rows, notes, *, skipped=None, decisions=NONE_DECIDED, is_episode=True, servers=()):
-    """Every requested source's (or server's) own line, in the order given -- the shape ``_attempt`` logs them in,
+    """Every requested source's (or server's) own line, in the order given -- the shape ``_FileRun`` logs them in,
     live, one at a time, rather than the old batched-and-regrouped rendering."""
     types = BOTH if is_episode else frozenset({T.CREDITS})
     view = make_source_view(rows, notes, skipped or {}, decisions, types)
@@ -1107,14 +1092,11 @@ class TestASourceOfferedAgain:
         introdb_candidate = Candidate(T.INTRO, 200_000, 230_000, Source.INTRODB)
         clients = _clients(introdb=LookupResult("ok", (introdb_candidate,)))
         ctx = _ctx(store, reg, clients=clients, settings_raw=raw)
-        ctx.monotonic = FakeClock()
+        ctx.monotonic = SettableClock(1000.0)
 
-        st = os.stat(media)
-        rec = ctx.store.upsert_file(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-        )
+        rec = store_file(ctx.store, media)
         ctx.store.replace_evidence(
-            rec.id, Source.THEINTRODB, [TIDB_INTRO], version=pipeline.PARSER_VERSIONS[Source.THEINTRODB]
+            rec.id, Source.THEINTRODB, [TIDB_INTRO], version=pipeline_lookups.PARSER_VERSIONS[Source.THEINTRODB]
         )
         # Stored by a reader older than ``PLEX_CHECKED_SINCE``: due to be dropped, not read again this run, once the
         # server shows our markers (``_drop_older_reader_answer``).
@@ -1222,6 +1204,26 @@ class TestSourceLines:
             f"Checking credit text… credits 41:48–43:10 ({note}; asked now)"
         ]
 
+    def test_a_chapter_over_story_says_people_still_talk(self):
+        story = chapter_over_story(2_470_000, 2_590_000)
+        rows = [
+            _row(Source.CHAPTERS, T.CREDITS, 2_470_000, 2_590_000, label="End Credits"),
+            _row(Source.CREDITS_TEXT, T.CREDITS, story.start_ms, story.end_ms, label=story.origin),
+        ]
+        assert _lines_for(["credits_text"], rows, _asked(Source.CREDITS_TEXT)) == [
+            'Checking credit text… none found (people talk over the "End Credits" chapter at 41:10 until it ends; asked now)'
+        ]
+
+    def test_a_chapter_over_story_is_a_note_on_the_credits_before_it(self):
+        story = chapter_over_story(2_470_000, 2_590_000)
+        rows = [
+            _row(Source.CREDITS_TEXT, T.CREDITS, 2_400_000, 2_410_000, label="casting"),
+            _row(Source.CREDITS_TEXT, T.CREDITS, story.start_ms, story.end_ms, label=story.origin),
+        ]
+        assert _lines_for(["credits_text"], rows, _asked(Source.CREDITS_TEXT)) == [
+            "Checking credit text… credits 40:00–40:10 (people talk over the credits chapter at 41:10 until it ends; asked now)"
+        ]
+
     def test_a_chapter_moved_to_the_first_text_after_it_says_where(self):
         rows = [
             _row(Source.CHAPTERS, T.CREDITS, 2_470_000, 2_590_000, label="End Credits"),
@@ -1311,7 +1313,12 @@ class TestSourceLines:
         )
 
     def test_a_source_skipped_for_the_whole_job_says_why(self):
-        skipped = {Source.THEINTRODB: "TheIntroDB budget_exhausted", Source.SKIPDB: "SkipDB rejected the API key"}
+        skipped = {
+            Source.THEINTRODB: BUDGET,
+            Source.SKIPDB: LookupResult(
+                "unavailable", detail="SkipDB rejected the API key", reason=Refusal.KEY_REFUSED
+            ),
+        }
         assert _lines_for(["theintrodb", "skipdb"], [], RunNotes(), skipped=skipped) == [
             "Checking TheIntroDB… skipped (daily limit reached)",
             "Checking SkipDB… skipped (rejected the API key)",
@@ -1384,20 +1391,20 @@ class TestSourceLines:
                 [
                     _row(
                         Source.SERVER_MARKERS, T.CREDITS, 2_508_000, 2_590_000, origin="plex-1",
-                        detail=STALE_SERVER_MARKERS_DETAIL,
+                        state=RowState.MADE_FOR_EARLIER_FILE,
                     )
                 ],
                 True,
                 "Checking Plex's own markers… credits 41:48–43:10 (made for an earlier file; asked now)",
             ),
             (
-                [_row(Source.SERVER_MARKERS, origin="plex-1", detail="unusable")],
+                [_row(Source.SERVER_MARKERS, origin="plex-1", state=RowState.UNUSABLE)],
                 True,
-                f"Checking Plex's own markers… {UNUSABLE['unusable'][:-1]}; asked now)",
+                f"Checking Plex's own markers… {UNUSABLE[RowState.UNUSABLE][:-1]}; asked now)",
             ),
             (
                 # A reason and "(saved <date>)" join inside the reason's own bracket, not stack a second one.
-                [_row(Source.SERVER_MARKERS, origin="plex-1", detail="unusable")],
+                [_row(Source.SERVER_MARKERS, origin="plex-1", state=RowState.UNUSABLE)],
                 False,
                 "Checking Plex's own markers… couldn't be used (unreadable, another cut, or its library hides a "
                 "type in Plex; saved 2026-09-27)",
@@ -1434,6 +1441,16 @@ class TestSourceLines:
             f"Checking Plex's own markers… not read ({reason})"
         ]
 
+    def test_a_server_read_again_with_nothing_usable_says_the_saved_answer_counts(self):
+        notes = RunNotes()
+        notes.logged_sources.add((Source.SERVER_MARKERS, "plex-1"))
+        notes.kept_saved_answer("plex-1")
+        assert notes.logged_sources == set()  # its line is due again
+        rows = [_row(Source.SERVER_MARKERS, T.INTRO, 41_000, 72_000, origin="plex-1")]
+        assert _lines_for(["server_markers"], rows, notes, servers=[("plex-1", "Plex")]) == [
+            "Checking Plex's own markers… intro 0:41–1:12 (couldn't be used now, using the answer saved 2026-09-27)"
+        ]
+
     def test_a_film_leaves_out_the_sources_that_describe_episodes_only(self):
         notes = _asked(Source.CHAPTERS, Source.SKIPDB)
         notes.unanswered[Source.INTRODB] = "not asked (needs a TV episode with an imdb id)"
@@ -1454,32 +1471,70 @@ class TestDecidedLine:
              "intro 0:41–1:12 (IntroDB and season audio agree)"),
             (_decided(T.INTRO, 41_000, 72_000, "introdb", "skipdb", "season_audio", reason="sources agree"),
              "intro 0:41–1:12 (IntroDB, SkipDB and season audio agree)"),
+            (_decided(T.INTRO, 41_000, 72_000, "chapters", "introdb", "skipdb", reason=f"{SHARED_PART_REASON}: x"),
+             "intro 0:41–1:12 (chapters, IntroDB and SkipDB disagree, so only the part they share is used)"),
+            (_decided(T.CREDITS, 2_508_000, 2_590_000, "chapters", "skipdb", reason=f"{Rule.LATEST_START.phrase}: x"),
+             "credits 41:48–43:10 (chapters and SkipDB disagree, so only the latest start is used)"),
             (_decided(T.CREDITS, 2_508_000, 2_590_000, "credits_text"), "credits 41:48–43:10 (credit text)"),
             (_decided(T.CREDITS, 2_508_000, 2_590_000, "chapters", reason="chapters"),
              "credits 41:48–43:10, from the chapters"),
             (_decided(T.CREDITS, 2_508_000, 2_590_000, "credits_text", locked=True), "credits 41:48–43:10 (locked by you)"),
             (_decided(T.INTRO, 0, 92_000, "carried_over"), "intro 0:00–1:32 (from the file it replaced)"),
             # The closest answer kept as a proposal isn't named: nothing was decided.
-            (TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (),
+            (said(T.CREDITS, DecisionStatus.NO_EVIDENCE, (),
                           Marker(T.CREDITS, 2_508_000, 2_590_000, ("theintrodb",)), ONLINE_ONLY_REASON),
              f"credits nothing found ({ONLINE_ONLY_REASON})"),
-            (TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "sources disagree: chapters, introdb"),
+            (said(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "sources disagree: chapters, introdb"),
              "intro nothing found (sources disagree: chapters, introdb)"),
             (NONE_DECIDED[T.INTRO], "intro nothing found"),
-            (TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "2 candidate(s) failed sanity checks"),
-             "credits nothing found (2 candidate(s) failed sanity checks)"),
-            (TypeDecision(T.CREDITS, DecisionStatus.DISABLED, (), None, "kept Plex's and Emby's own markers"),
+            (said(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "source disagrees with itself"),
+             "credits nothing found (source disagrees with itself)"),
+            (said(T.CREDITS, DecisionStatus.DISABLED, (), None, "kept Plex's and Emby's own markers"),
              "credits kept Plex's and Emby's own"),
-            (TypeDecision(T.RECAP, DecisionStatus.DISABLED, (), None, "detection off"), "recap: detection off"),
+            (said(T.RECAP, DecisionStatus.DISABLED, (), None, "detection off"), "recap: detection off"),
         ],
-        ids=["two-agree", "three-agree", "one-source", "chapters-unnamed", "locked", "carried-over",
+        ids=["two-agree", "three-agree", "shared-part", "latest-start", "one-source", "chapters-unnamed", "locked",
+             "carried-over",
              "undecided-proposal", "undecided-no-proposal", "nothing-found", "nothing-found-why", "kept-own", "other"],
     )  # fmt: skip
     def test_type_phrase(self, decision, expected):
         assert type_phrase(decision) == expected
 
+    @pytest.mark.parametrize(
+        ("candidates", "why"),
+        [
+            (
+                [
+                    Candidate(T.INTRO, 60_000, 104_000, Source.THEINTRODB),
+                    Candidate(T.INTRO, 60_000, 108_000, Source.SKIPDB),
+                    Candidate(T.INTRO, 60_000, 102_999, Source.INTRODB),
+                    Candidate(T.INTRO, 60_000, 102_999, Source.SERVER_MARKERS, origin="plex-1"),
+                ],
+                "agreeing sources contradict the result: IntroDB/TheIntroDB, a server's own marker",
+            ),
+            (
+                [Candidate(T.CREDITS, 2_300_000, None, Source.CHAPTERS), Candidate(T.CREDITS, 2_400_000, None, Source.SKIPDB)],
+                "chapters contradicted by SkipDB; waiting for credit text to check them",
+            ),
+            (
+                [Candidate(T.CREDITS, 100_000, None, Source.SKIPDB)],
+                "1 answer failed the sanity checks: its times can't be right for this file",
+            ),
+            (
+                [Candidate(T.CREDITS, 100_000, None, Source.SKIPDB), Candidate(T.CREDITS, 90_000, None, Source.INTRODB)],
+                "2 answers failed the sanity checks: their times can't be right for this file",
+            ),
+        ],
+        ids=["result-contradicted", "waits-for-credit-text", "one-insane-answer", "two-insane-answers"],
+    )  # fmt: skip
+    def test_an_undecided_types_reason_reads_in_plain_words(self, candidates, why):
+        order = ("skipdb", "theintrodb", "introdb", "chapters", "credits_text", "server_markers")
+        mtype = candidates[0].type
+        ctx = DecisionContext(2_600_000, False, frozenset({mtype}), order)
+        assert type_phrase(decide(candidates, ctx, {})[mtype]) == f"{mtype.value} nothing found ({why})"
+
     def test_two_credits_spans_are_listed_in_order(self):
-        two = TypeDecision(
+        two = said(
             T.CREDITS,
             DecisionStatus.DECIDED,
             (
@@ -1525,8 +1580,29 @@ class TestDecidedLine:
                 _decided(T.INTRO, 11_000, 104_000, "introdb", "season_audio",
                          reason=AUDIO_OVER_CHAPTER_REASON + "introdb, season_audio"),
                 {T.INTRO: {0: "Intro"}},
-                'intro 0:11–1:44 (IntroDB and season audio agree; the "Intro" chapter runs on into the episode)',
+                'intro 0:11–1:44 (IntroDB and season audio agree; used instead of the "Intro" chapter)',
                 id="season-audio-over-an-intro-chapter",
+            ),
+            pytest.param(
+                _decided(T.INTRO, 0, 18_000, "skipdb", "season_audio",
+                         reason=f"confirmed by two episodes; {AUDIO_OVER_CHAPTER_REASON}skipdb, season_audio"),
+                {T.INTRO: {30_000: "Intro"}},
+                'intro 0:00–0:18 (SkipDB and season audio agree; used instead of the "Intro" chapter)',
+                id="a-confirmed-opening-over-an-intro-chapter",
+            ),
+            pytest.param(
+                _decided(T.INTRO, 151_000, 257_000, "chapters", "season_audio",
+                         reason="chapters, season audio agrees; chapters contradicted by agreeing sources: introdb, skipdb"),
+                {T.INTRO: {151_000: "Intro"}},
+                'intro 2:31–4:17 (the "Intro" chapter and season audio agree)',
+                id="season-audio-keeps-an-intro-chapter",
+            ),
+            pytest.param(
+                _decided(T.INTRO, 151_000, 257_000, "chapters",
+                         reason=f"{KEPT_BEFORE_RULE_CHANGE}; today's rules: {AUDIO_OVER_CHAPTER_REASON}introdb, season_audio"),
+                {T.INTRO: {151_000: "Intro"}},
+                'intro 2:31–4:17, from the "Intro" chapter, kept: published before a rule change',
+                id="a-kept-chapter-was-not-replaced",
             ),
             pytest.param(
                 _decided(T.CREDITS, 2_508_000, 2_590_000, "skipdb", "credits_text",
@@ -1537,7 +1613,7 @@ class TestDecidedLine:
             ),
         ],
     )  # fmt: skip
-    def test_the_2026_09_27_rules_say_what_they_did(self, decision, chapters, expected):
+    def test_the_phrase_says_which_sources_set_the_times_and_what_they_overruled(self, decision, chapters, expected):
         assert type_phrase(decision, chapters) == expected
 
     def test_a_marker_the_server_shortened_or_kept_through_a_rule_change_says_so(self):
@@ -1640,28 +1716,6 @@ class TestSentLine:
         assert server_result_line(result) == "[Plex] Unchanged intro 0:41–1:12; removed credits (it no longer holds)"
 
 
-class TestUnchangedFilesWriteNothing:
-    """A file whose answer didn't change and whose servers are up to date writes no job-log lines, as an unchanged
-    preview doesn't: a recheck over a whole library doesn't fill the log."""
-
-    def test_a_hundred_file_recheck_logs_nothing(self, store, tmp_path, job_log):
-        paths = [_accused(tmp_path, episode) for episode in range(1, 6)]
-        reg = _plex(paths[0])
-
-        def run_all():
-            ctx = _job(store, paths[0], reg, now=lambda: datetime.now(UTC))
-            for n, path in enumerate(paths):
-                out, _ = _run(ctx, path, {"plex-1": ready_publisher()}, probe=_probe(), hints={"plex-1": f"item-{n}"})
-            return out
-
-        run_all()
-        job_log.clear()
-        out = run_all()
-
-        assert out.outcome_key == FileOutcome.UP_TO_DATE.value
-        assert _messages(job_log) == []
-
-
 class TestTitles:
     @pytest.mark.parametrize(
         ("path", "expected"),
@@ -1710,24 +1764,21 @@ class TestTitles:
                             "server_markers")],
         }  # fmt: skip
         ctx = _ctx(store, reg, settings_raw=raw, clients=_clients(), detectors=(_credit_text(),))
-        ctx.monotonic = FakeClock()
+        ctx.monotonic = SettableClock(1000.0)
         return ctx
 
     @staticmethod
     def _known_movie(store, path):
         """A film whose kind an earlier process stored: this process has no server answer for it."""
-        st = os.stat(path)
-        rec = store.upsert_file(
-            FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=True
-        )
+        rec = store_file(store, path, is_movie=True)
         store.set_server_kind(rec.id, "movie")
 
     @staticmethod
     def _check(ctx, item, publisher=None):
         with (
             patch.object(pipeline, "probe_media", return_value=_probe((Chapter(1_295_324, None, "Credits"),))),
-            patch.object(pipeline, "publisher_for", return_value=publisher or ready_publisher()),
-            patch.object(pipeline, "look_up_title", wraps=titles.look_up) as lookups,
+            patched_publisher_for(return_value=publisher or ready_publisher()),
+            patch.object(pipeline_log, "look_up_title", wraps=titles.look_up) as lookups,
         ):
             return pipeline.check_item(item, ctx=ctx), lookups
 
@@ -1820,11 +1871,11 @@ class TestTitles:
         server = reg.get("plex-1")
         ctx = self._quiet_job(store, reg)
         item = ProcessableItem(canonical_path=movie, server_id="")
-        owning = pipeline._owning_servers(item, ctx)
-        owners = pipeline._publishing_owners(item, ctx, owning)
-        servers = pipeline._ItemServers(item, owning)
+        owning = pipeline_facts.owners_of_item(item, ctx)
+        owners = pipeline_facts.publishing_owners(item, ctx, owning)
+        servers = pipeline_item.ItemServers(item, owning)
 
-        title = pipeline._note_title(ctx, RunNotes(), item, MediaIds("movie"), servers, owners)
+        title = pipeline_log.note_title(ctx, RunNotes(), item, MediaIds("movie"), servers, owners)
 
         assert title == "Heat (1995)"
         server.resolve_remote_path_to_item_id.assert_not_called()
@@ -1855,22 +1906,20 @@ class TestTitles:
         publisher = ready_publisher()
         item = ProcessableItem(canonical_path=movie, server_id="", item_id_by_server={"plex-1": "item-plex-1"})
         try:
-            started = time.monotonic()
             out, _ = self._check(self._quiet_job(store, reg), item, publisher)
-            took = time.monotonic() - started
 
+            assert not answered.is_set()  # the file didn't wait for a server that hasn't answered
             assert out.outcome_key == FileOutcome.PUBLISHED.value
             assert publisher.write.call_count == 1
             # Named by its cleaned file name; the file waited no longer than the lookup's timeout.
             assert _messages(job_log)[0] == "Heat (1995): checking credits (films get credits only)"
-            assert took < 0.2 + 1.0, took
             assert server.get_external_ids.call_count == 1
         finally:
             release.set()
         if failure == "times-out":
             # The answer that came after the wait is kept: a later job names the film by it, without asking.
             assert answered.wait(5)
-            assert wait_for(lambda: titles.TITLE_CACHE.get(movie) == ("Heat", "1995"), timeout=5.0)
+            wait_for(lambda: titles.TITLE_CACHE.get(movie) == ("Heat", "1995"), timeout=5.0)
         job_log.clear()
         self._check(self._quiet_job(store, reg), item)
         assert server.get_external_ids.call_count == 1
@@ -1893,23 +1942,23 @@ class TestTitleTellApart:
 
     def test_the_first_file_with_a_title_keeps_it_plain(self, store, movie):
         ctx = _job(store, movie, _plex(movie))
-        assert pipeline._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [1080p].mkv") == "Heat (1995)"
+        assert pipeline_log._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [1080p].mkv") == "Heat (1995)"
 
     def test_a_second_file_with_the_same_title_gets_its_own_resolution_tag(self, store, movie):
         ctx = _job(store, movie, _plex(movie))
-        assert pipeline._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [2160p].mkv") == "Heat (1995)"
-        assert pipeline._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [1080p].mkv") == "Heat (1995) (1080p)"
+        assert pipeline_log._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [2160p].mkv") == "Heat (1995)"
+        assert pipeline_log._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [1080p].mkv") == "Heat (1995) (1080p)"
 
     def test_a_second_file_with_no_tag_in_its_name_keeps_the_plain_title(self, store, movie):
         # No data at hand to tell them apart with: left as it is, same as the file it collides with.
         ctx = _job(store, movie, _plex(movie))
-        assert pipeline._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [2160p].mkv") == "Heat (1995)"
-        assert pipeline._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) copy.mkv") == "Heat (1995)"
+        assert pipeline_log._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [2160p].mkv") == "Heat (1995)"
+        assert pipeline_log._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) copy.mkv") == "Heat (1995)"
 
     def test_a_different_title_is_never_held_back_by_anothers_count(self, store, movie):
         ctx = _job(store, movie, _plex(movie))
-        pipeline._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [2160p].mkv")
-        assert pipeline._claim_title(ctx, "Se7en (1995)", "/movies/Se7en (1995) [2160p].mkv") == "Se7en (1995)"
+        pipeline_log._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [2160p].mkv")
+        assert pipeline_log._claim_title(ctx, "Se7en (1995)", "/movies/Se7en (1995) [2160p].mkv") == "Se7en (1995)"
 
     def test_two_versions_of_one_episode_get_told_apart_too(self, store, tmp_path):
         # Episodes return before the film branch (``SxxEyy`` alone), but still go through ``_claim_title``: two
@@ -1924,10 +1973,10 @@ class TestTitleTellApart:
 
         def title_of(path):
             item = ProcessableItem(canonical_path=path, server_id="")
-            owning = pipeline._owning_servers(item, ctx)
-            owners = pipeline._publishing_owners(item, ctx, owning)
-            servers = pipeline._ItemServers(item, owning)
-            return pipeline._note_title(ctx, RunNotes(), item, MediaIds("episode"), servers, owners)
+            owning = pipeline_facts.owners_of_item(item, ctx)
+            owners = pipeline_facts.publishing_owners(item, ctx, owning)
+            servers = pipeline_item.ItemServers(item, owning)
+            return pipeline_log.note_title(ctx, RunNotes(), item, MediaIds("episode"), servers, owners)
 
         assert title_of(str(plain)) == "Accused S04E01"
         assert title_of(str(tagged)) == "Accused S04E01 (1080p)"
@@ -1949,18 +1998,18 @@ class TestTitleCache:
         assert titles.TITLE_CACHE.get("/m/x.mkv") is None
 
     def test_while_every_lookup_slot_is_held_a_file_skips_its_lookup_at_once(self, monkeypatch):
-        monkeypatch.setattr(titles, "_IN_FLIGHT", threading.BoundedSemaphore(1))
-        titles._IN_FLIGHT.acquire()
-        try:
-            ask = MagicMock(return_value={"title": "X"})
-            started = time.monotonic()
-            assert titles.look_up("/m/x.mkv", [ask], timeout_s=5) == titles.NO_TITLE
-            assert time.monotonic() - started < 1
-            ask.assert_not_called()
-            # Not asked, so not counted: a later job may still ask once.
-            assert titles.TITLE_CACHE.get("/m/x.mkv") is None
-        finally:
-            titles._IN_FLIGHT.release()
+        slots = MagicMock(spec=threading.BoundedSemaphore())
+        slots.acquire.return_value = False
+        monkeypatch.setattr(titles, "_IN_FLIGHT", slots)
+        ask = MagicMock(return_value={"title": "X"})
+
+        assert titles.look_up("/m/x.mkv", [ask], timeout_s=5) == titles.NO_TITLE
+
+        slots.acquire.assert_called_once_with(blocking=False)  # "at once": it never waits for a slot
+        slots.release.assert_not_called()
+        ask.assert_not_called()
+        # Not asked, so not counted: a later job may still ask once.
+        assert titles.TITLE_CACHE.get("/m/x.mkv") is None
 
     def test_the_first_server_with_a_title_names_the_film(self):
         asks = [MagicMock(side_effect=RuntimeError("down")), MagicMock(return_value=None),
@@ -2027,18 +2076,6 @@ class TestLineWords:
     )  # fmt: skip
     def test_file_start_line(self, types, is_episode, worker, expected):
         assert file_start_line("X", types, is_episode=is_episode, worker=worker) == expected
-
-    @pytest.mark.parametrize(
-        ("worker", "expected"),
-        [
-            ("GPU Worker 2 (Intel UHD 770)", "Intel UHD 770"),
-            ("CPU Worker 1", ""),
-            ("", ""),
-        ],
-        ids=["gpu", "cpu", "checking-thread"],
-    )
-    def test_worker_device(self, worker, expected):
-        assert worker_device(worker) == expected
 
     @pytest.mark.parametrize(
         ("rows", "expected"),
@@ -2108,17 +2145,13 @@ class TestStartLine:
 
 class TestTotalsLine:
     def test_every_outcome_a_file_had_is_counted_and_the_skipped_sources_last(self):
-        outcome = {
-            FileOutcome.PUBLISHED.value: 2,
-            FileOutcome.UP_TO_DATE.value: 1,
-            FileOutcome.WAITING.value: 1,
-            FileOutcome.NO_MARKERS.value: 1,
-            FileOutcome.FAILED.value: 1,
-        }
+        # A different count per outcome, so two words swapped in the line are caught; a new outcome changes the total.
+        outcome = {member.value: count for count, member in enumerate(FileOutcome, 1)}
         line = totals_line(outcome, {"Plex": 2, "Jellyfin": 1}, {"TheIntroDB": 3, "SkipDB": 0})
         assert line == (
-            "Done: 6 files · 1 sent to Jellyfin · 2 sent to Plex · 1 nothing found · 1 already up to date · "
-            "1 waiting for a server · 1 failed · TheIntroDB skipped for 3 files"
+            "Done: 55 files · 1 sent to Jellyfin · 2 sent to Plex · 5 nothing found · 2 already up to date · "
+            "3 waiting for a server · 4 skipped · 6 on no server with Intro & Credits on · 7 not on disk · "
+            "8 gone from disk · 10 partly failed · 9 failed · TheIntroDB skipped for 3 files"
         )
 
     def test_a_job_with_no_files_says_so(self):

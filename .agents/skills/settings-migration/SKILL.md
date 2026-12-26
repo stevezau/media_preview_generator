@@ -3,37 +3,30 @@ name: settings-migration
 description: Use when a change needs a settings.json schema step (renaming, moving or removing a stored setting, or reshaping stored data), or when you are about to edit media_preview_generator/upgrade.py.
 ---
 
-# Add a settings schema migration
+# Add a settings schema step
 
-`settings.json` is the only source of truth for configuration. A schema step in `media_preview_generator/upgrade.py`
-runs once per install, when `_schema_version` is below the step's number. Users on `:dev` get it on their next
-start, so a wrong step ships to real settings files. Touching `upgrade.py` is an Opus trigger for `safety-review`.
+A step in `media_preview_generator/upgrade.py` runs once per install, when `_schema_version` is below its number. Users on
+`:dev` get it at their next start, so a wrong step damages real settings files.
 
-## Steps
+1. Take the next number from the real head, or two branches collide at the merge: `git fetch origin`, then
+   `git show origin/dev:media_preview_generator/upgrade.py | grep -n "CURRENT_SCHEMA_VERSION = "`.
+2. Write `_migrate_to_v<N>(sm) -> list[str]` after the newest one and in its shape. It returns one note per change, starting
+   `v<N>:`, or `[]` when there was nothing to do. Running it twice changes nothing, and it copes with a value that is already
+   migrated, missing or the wrong type: people edit this file by hand.
+3. In `_migrate_schema`, add `if current < <N>: _run(<N>, _migrate_to_v<N>)` and a line in the docstring's list, and raise
+   `CURRENT_SCHEMA_VERSION`.
+4. If the user should hear about it, add `_USER_FACING_NOTES[<N>]` in plain words, without setting keys.
+5. Change the code that reads the setting, and its default in `settings_manager.py`, in the same commit.
+6. Test it in the newest `tests/test_upgrade_schema_v*.py`, in a `TestMigrateToV<N>` class: a file in the old shape, one
+   already migrated (`[]`, nothing changes), and `_migrate_schema` from `<N>-1` to `CURRENT_SCHEMA_VERSION` with its notice.
+   Seed settings in the shape the app really writes.
+7. Run `pytest --no-cov tests/test_upgrade*.py tests/test_worker_group_migration.py -q`.
 
-1. Take the next number from the real head: `git fetch origin`, then
-   `git show origin/dev:media_preview_generator/upgrade.py | grep -n "^_CURRENT_SCHEMA_VERSION"`. Two branches that
-   both claim the same number collide at merge.
-2. Write `_migrate_to_v<N>(sm) -> list[str]` next to the others. It returns notes (one short string per change,
-   starting `v<N>:`), or `[]` when there was nothing to do. Copy the shape of the newest one.
-3. Make it idempotent: calling it twice changes nothing, and it copes with a value that is already migrated, missing
-   or the wrong type (hand-edited files exist).
-4. Wire it in `_migrate_schema`: add `if current < <N>: _run(<N>, _migrate_to_v<N>)` after the last step, add a line
-   to the docstring's migration list, and raise `_CURRENT_SCHEMA_VERSION` to `<N>`.
-5. If the user should hear about it, add `_USER_FACING_NOTES[<N>]` in plain words (`.claude/rules/writing.md`: no
-   setting keys, no internals). A step that returns no notes adds no line to the notice.
-6. Update the code that reads the setting in the same change, and the defaults in `settings_manager.py` if the key
-   is new or gone.
-7. Tests in `tests/test_upgrade.py`, in a `TestMigrateToV<N>` class (copy `TestMigrateToV23`): the step on a file
-   in the old shape, the step on one already migrated (returns `[]`, changes nothing), and `_migrate_schema` from
-   `_schema_version` `<N>-1` ending at `_CURRENT_SCHEMA_VERSION` with the notice. Seed settings in the shape
-   the app really writes.
-8. Run `pytest --no-cov tests/test_upgrade.py tests/test_worker_group_migration.py -q`.
+## Never
 
-## Rules
+- Never change what a released step does. It has already run and won't run again: repair with a new step.
+- Never weaken the rollback guard: a file with a newer `_schema_version` is refused (`SchemaDowngradeError`).
+- Never delete a user's data without a note that says what moved or went. The app copies the file to
+  `settings.json.pre-v<N>.bak` before migrating.
 
-- Never edit a released step to change what it does: a step that has run is not replayed. Repair forward with a new
-  step. Comments and docstrings are fine to fix.
-- A file with a `_schema_version` above `_CURRENT_SCHEMA_VERSION` is refused (`SchemaDowngradeError`). That is the
-  rollback guard: don't weaken it. The app copies `settings.json` to `settings.json.pre-v<N>.bak` before migrating.
-- Never delete a user's data without a note and a copy: say what moved or went in the notes.
+`markers.db` has its own steps (`MIGRATIONS` in `markers/store_schema.py`); the comment there is the policy.

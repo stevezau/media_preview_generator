@@ -4,7 +4,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from functools import lru_cache
+from typing import Any, TypeVar
+
+from loguru import logger
+
+from ..utils import redact_secrets
+
+# A reason is one note under a cell, and an exception's text can run to pages.
+REASON_MAX_CHARS = 200
+
+
+def error_reason(error: object) -> str:
+    """An error as a reason to store and show: secrets masked (a server URL can hold a password), then cut."""
+    # Masked before the cut: cutting first can split a secret so that it is no longer recognised.
+    return redact_secrets(str(error))[:REASON_MAX_CHARS]
 
 
 class CheckCancelled(Exception):
@@ -32,6 +46,23 @@ class CellState(str, Enum):
     ERROR = "error"
 
 
+_Named = TypeVar("_Named", Feature, CellState)
+
+
+@lru_cache
+def _log_unknown(kind: str, value: str) -> None:
+    logger.debug("Library Health: ignoring a stored {} this version doesn't have: {!r}", kind, value)
+
+
+def known_value(enum: type[_Named], value: str) -> _Named | None:
+    """``value`` as a member of ``enum``, or None for one a newer release stored and this one doesn't have."""
+    try:
+        return enum(value)
+    except ValueError:
+        _log_unknown(enum.__name__, value)
+        return None
+
+
 @dataclass
 class Cell:
     """One library/feature result: counts when counted, otherwise a state with a reason."""
@@ -41,8 +72,8 @@ class Cell:
     done: int = 0
     nothing_found: int = 0
     not_showing: int = 0  # Plex previews only
-    waiting: int = 0  # Plex previews only: shown after Plex's maintenance window
-    cant_do: int = 0  # Plex chapters only: files the chapter step can never finish
+    waiting: int = 0  # Plex previews only: made, and Plex hasn't read them yet
+    cant_do: int = 0  # files a job can't do as they are now: unreadable, or refused by the chapter step
     reason: str = ""  # shown for OFF / NOT_APPLICABLE / UNAVAILABLE / ERROR
 
     @property
@@ -65,10 +96,13 @@ class Cell:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Cell:
-        """Rebuild from ``to_dict`` output (``todo`` is recomputed)."""
+    def from_dict(cls, data: dict[str, Any]) -> Cell | None:
+        """Rebuild from ``to_dict`` output (``todo`` is recomputed); None for a state this version doesn't have."""
+        state = known_value(CellState, data["state"])
+        if state is None:
+            return None
         return cls(
-            state=CellState(data["state"]),
+            state=state,
             total=data.get("total", 0),
             done=data.get("done", 0),
             nothing_found=data.get("nothing_found", 0),
@@ -113,13 +147,19 @@ class LibraryResult:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> LibraryResult:
-        """Rebuild from ``to_dict`` output."""
+        """Rebuild from ``to_dict`` output, leaving out cells whose feature or state this version doesn't have."""
+        cells: dict[Feature, Cell] = {}
+        for key, value in data.get("cells", {}).items():
+            feature = known_value(Feature, key)
+            cell = Cell.from_dict(value) if feature is not None else None
+            if feature is not None and cell is not None:
+                cells[feature] = cell
         return cls(
             library_id=data["library_id"],
             name=data["name"],
             kind=data.get("kind"),
             total=data.get("total", 0),
-            cells={Feature(key): Cell.from_dict(value) for key, value in data.get("cells", {}).items()},
+            cells=cells,
         )
 
 

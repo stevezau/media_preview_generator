@@ -1,12 +1,14 @@
 /**
  * autosave.js — "save as you type" binding for settings pages.
  *
- * Replaces the explicit "Save Changes" button with per-control auto-save.
- * Each form control is bound to the appropriate event for its type
- * (toggles/selects/sliders fire on `change`, text inputs fire on blur
- * with a debounced `input` fallback, etc.), and all save calls for a
- * given container are serialised via a Promise chain so rapid edits
- * never race.
+ * Saves each control of a page as it changes, so the page needs no Save button.
+ * Every control saves on the native `change` event, which fires only when
+ * the user changed something; text inputs also have a debounced `input`
+ * fallback. All save calls for a given container are serialised via a
+ * Promise chain so rapid edits never race.
+ *
+ * A control that saves itself, or holds nothing this page saves, carries
+ * `data-no-autosave`, on itself or on any element around it.
  *
  * Usage:
  *
@@ -14,7 +16,6 @@
  *       containerSelector: '#pageContent',
  *       saveFn: () => saveWebhookSettings(),
  *       indicatorId: 'saveStatusIndicator',
- *       skipSelectors: ['#plexWebhookPublicUrl', '.action-only'],
  *   });
  *
  * The `saveFn` should be an async function that POSTs whatever state
@@ -31,6 +32,7 @@
 
     // Per-container save state.  Keyed by container element.
     const _saveState = new WeakMap();
+    let _stopped = false;
 
     function _getState(container) {
         let state = _saveState.get(container);
@@ -41,24 +43,13 @@
                 pendingControls: new Set(),
                 lastSavedAt: null,
                 lastError: null,
+                container,
                 saveFn: null,
                 indicator: null,
             };
             _saveState.set(container, state);
         }
         return state;
-    }
-
-    function _elementMatchesAny(el, selectors) {
-        if (!selectors || selectors.length === 0) return false;
-        for (const sel of selectors) {
-            try {
-                if (el.matches(sel)) return true;
-            } catch (_) {
-                // Invalid selector — ignore.
-            }
-        }
-        return false;
     }
 
     function _classifyControl(el) {
@@ -75,9 +66,8 @@
             case 'radio':
             case 'range':
             case 'color':
-                return 'instant';
             case 'number':
-                return 'number';
+                return 'instant';
             case 'hidden':
             case 'button':
             case 'submit':
@@ -85,20 +75,6 @@
             case 'file':
             case 'image':
                 return 'ignore';
-            // text-ish
-            case '':
-            case 'text':
-            case 'search':
-            case 'url':
-            case 'email':
-            case 'tel':
-            case 'password':
-            case 'date':
-            case 'datetime-local':
-            case 'time':
-            case 'month':
-            case 'week':
-                return 'text';
             default:
                 return 'text';
         }
@@ -120,10 +96,8 @@
 
     function _triggerSave(container) {
         const state = _getState(container);
-        if (!state.saveFn) return;
-        const controls = Array.from(state.pendingControls);
-        state.pendingControls.clear();
-        _markControls(controls, 'saving');
+        if (_stopped || !state.saveFn) return;
+        _markControls(state.pendingControls, 'saving');
 
         // Chain off the previous save (catch to break error propagation)
         // so we serialize per-container and never lose a later edit to an
@@ -131,6 +105,9 @@
         const saveId = (state.saveCounter = (state.saveCounter || 0) + 1);
         state.savePromise = state.savePromise.catch(() => {}).then(async () => {
             _render(state, 'saving');
+            // Taken only now, so a save queued behind a failed one also covers the controls that one gave back.
+            const controls = Array.from(state.pendingControls);
+            state.pendingControls.clear();
             try {
                 await state.saveFn();
                 state.lastSavedAt = new Date();
@@ -146,6 +123,7 @@
             } catch (err) {
                 console.error('Auto-save failed:', err);
                 state.lastError = err;
+                controls.forEach((el) => state.pendingControls.add(el));
                 _markControls(controls, 'error');
                 _render(state, 'error');
             }
@@ -220,15 +198,7 @@
                 if (link) {
                     link.addEventListener('click', function (e) {
                         e.preventDefault();
-                        // Retry by triggering another save cycle.  We
-                        // look up the container by walking from the
-                        // indicator's stored container reference — but
-                        // since WeakMap keys aren't iterable, the retry
-                        // button is wired against the container captured
-                        // in the closure below via _installRetryHook.
-                        if (state._retryContainer) {
-                            _triggerSave(state._retryContainer);
-                        }
+                        _triggerSave(state.container);
                     });
                 }
                 console.warn('Auto-save error state:', msg);
@@ -256,7 +226,6 @@
      * @param {string}   opts.containerSelector - CSS selector for the root element.
      * @param {Function} opts.saveFn - Async function called on each save tick.
      * @param {string}   opts.indicatorId - id of the status indicator element.
-     * @param {string[]} [opts.skipSelectors] - CSS selectors for controls to skip.
      */
     window.bindAutoSave = function bindAutoSave(opts) {
         _injectStyles();
@@ -269,26 +238,16 @@
         const state = _getState(container);
         state.saveFn = opts.saveFn;
         state.indicator = indicator;
-        state._retryContainer = container;
-
-        const skip = opts.skipSelectors || [];
 
         function bindOne(el) {
             if (el.dataset.autosaveBound === '1') return;
-            if (_elementMatchesAny(el, skip)) return;
+            if (el.closest('[data-no-autosave]')) return;
             const kind = _classifyControl(el);
             if (kind === 'ignore') return;
 
-            if (kind === 'instant') {
-                el.addEventListener('change', () => _flushAndTriggerSave(container, el));
-            } else if (kind === 'number') {
-                el.addEventListener('change', () => _flushAndTriggerSave(container, el));
-                el.addEventListener('blur', () => _flushAndTriggerSave(container, el));
-            } else {
-                // Text-like: save on blur (primary), with a debounced
-                // input-event fallback so users who never blur still
-                // get their changes persisted.
-                el.addEventListener('blur', () => _flushAndTriggerSave(container, el));
+            el.addEventListener('change', () => _flushAndTriggerSave(container, el));
+            if (kind === 'text') {
+                // For users who type and never leave the field.
                 el.addEventListener('input', () => _debouncedTriggerSave(container, el));
             }
             el.dataset.autosaveBound = '1';
@@ -311,6 +270,13 @@
         obs.observe(container, { childList: true, subtree: true });
 
         _render(state, 'idle');
+    };
+
+    /**
+     * Save nothing more on this page: what it shows is out of date and it is about to be loaded again.
+     */
+    window.stopAutoSave = function stopAutoSave() {
+        _stopped = true;
     };
 
     /**

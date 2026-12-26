@@ -16,7 +16,7 @@ from PIL import Image
 
 from scripts.generate_llms_full import excluded_folders
 
-pytestmark = pytest.mark.tooling
+pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS = REPO_ROOT / "docs"
@@ -32,7 +32,13 @@ SOCIAL_TEMPLATE = REPO_ROOT / "tests" / "e2e" / "snapshots" / "assets" / "social
 
 
 def _sources() -> list[Path]:
-    fixed = [REPO_ROOT / "README.md", REPO_ROOT / "DOCKERHUB_README.md", DOCS / "_config.yml", DOCS / "404.html"]
+    fixed = [
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "DOCKERHUB_README.md",
+        REPO_ROOT / "ca_profile.xml",
+        DOCS / "_config.yml",
+        DOCS / "404.html",
+    ]
     globbed = [
         *DOCS.glob("_data/*.yml"),
         *DOCS.glob("_layouts/*.html"),

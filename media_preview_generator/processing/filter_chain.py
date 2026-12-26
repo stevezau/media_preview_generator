@@ -1,8 +1,7 @@
 """FFmpeg ``-vf`` filter-chain builders: the HDR10 zscale tone-map and the Dolby Vision Profile 5 paths.
 
-The SDR / HDR10 / DV Profile 7+8 chains are still assembled inline in
-:func:`generator.generate_images` because they depend on the
-nested ``_gpu_scale_segment`` helper's captured state.
+The SDR and HDR10 / DV Profile 7+8 chains are put together per run by ``ffmpeg_runner``'s ``_assemble_vf``,
+which knows whether that run scales on the GPU.
 """
 
 from __future__ import annotations
@@ -11,7 +10,7 @@ from collections.abc import Sequence
 
 # Recognised DV5 filter-chain kinds.  Each maps to a specific hardware-path
 # produced by :func:`build_dv5_vf`.  Kept as plain strings (not an Enum) so
-# existing callers comparing against ``path_kind`` continue to work.
+# callers can compare ``path_kind`` with them directly.
 DV5_PATH_INTEL_OPENCL = "opencl_dv5_intel"
 DV5_PATH_VAAPI_VULKAN = "libplacebo_vaapi"
 DV5_PATH_LIBPLACEBO = "libplacebo_dv5"
@@ -48,7 +47,7 @@ def build_hdr10_zscale_chain(tonemap_algorithm: str, input_options: Sequence[str
 
     Args:
         tonemap_algorithm: FFmpeg ``tonemap`` algorithm (e.g. ``hable``).
-        input_options: Extra ``zscale`` input-colour options (``t=``, ``p=``, ``m=``) for streams whose
+        input_options: Extra ``zscale`` input-colour options (``tin=``, ``pin=``, ``min=``) for streams whose
             tags are missing; they precede the linearisation step.
 
     Returns:
@@ -80,8 +79,8 @@ def build_dv5_vf(
       (Jellyfin's DV-aware patch).  The only path that handles DV5 RPU on
       an Intel iGPU without spilling to libplacebo on a different device.
     * ``libplacebo_vaapi``   – VAAPI → Vulkan hwmap (DMA-BUF), libplacebo.
-      Used for AMD Radeon and (historically) Intel before we moved Intel
-      to OpenCL because Mesa ANV's Vulkan interop is broken on DV5.
+      Used for AMD Radeon. Intel takes OpenCL instead: Mesa ANV's Vulkan
+      interop is broken on DV5.
     * ``cuda_dv5_nvidia``    – NVDEC frames stay CUDA surfaces,
       ``tonemap_cuda`` with ``apply_dovi`` (Jellyfin's patch) reads the RPU
       on the GPU.  No GPU hop and no Vulkan device, so it also works where
@@ -103,14 +102,14 @@ def build_dv5_vf(
     ``fps`` is placed first across all variants, which is:
       * required on NVIDIA Turing (fps-inside-libplacebo exhausts the
         Vulkan image allocator with VK_ERROR_OUT_OF_DEVICE_MEMORY at
-        4K p010 — see commit 70cba4e);
+        4K p010);
       * significantly faster on Intel OpenCL (17× vs 2.7× measured); and
       * RPU-safe because fps only drops frames on timestamps — it never
         touches pixel data or side-data.
 
     ``contrast=1.3, saturation=1.3`` on the libplacebo paths restore the
-    punch that the default PQ→SDR curve leaves on the table (details in
-    the callsite history; visually verified across MIB dark/mid/bright).
+    punch that the default PQ→SDR curve leaves on the table (checked by eye
+    on dark, mid and bright scenes).
 
     Raises:
         ValueError: if ``path_kind`` is not a recognised DV5 variant.

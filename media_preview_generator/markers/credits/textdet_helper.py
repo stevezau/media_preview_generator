@@ -54,19 +54,21 @@ from typing import Any, BinaryIO
 import numpy as np
 from loguru import logger
 
+from ...gpu.enumeration import METAL_WEBGPU_VENDORS, VULKAN_WEBGPU_VENDORS
+from ...gpu.pci import drm_pci_bus_id
 from ...shutdown import is_shutting_down, on_shutdown
+from ...subprocesses.bounded_process import reap_in_background
 from ...utils import redact_secrets, scratch_dir
 from ..locks import KeyedLocks
-from .cards import READ_SCALE
+from .cards import READ_SCALE, RETRY_SCALE
 from .devices import (
     choose_ep_device,
-    drm_pci_bus_id,
     i915_guc_submission,
     pin_env_to_gpu,
     sync_intel_submissions,
     worker_pci_bus_id,
 )
-from .rule_j import Box
+from .roll_rule import Box
 
 MODULE = "media_preview_generator.markers.credits.textdet_helper"
 MODEL_ENV = "MEDIA_PREVIEW_TEXTDET_MODEL"
@@ -77,9 +79,12 @@ SCRIPT_DIR_ENV = "MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR"
 DEFAULT_SCRIPT_DIR = "/app/models"
 CPU_KEY = "cpu"
 CREDITS_ON_CPU_PREFIX = "Credits read on the CPU"
-# For a device whose credits stay on the CPU for the process (no WebGPU path, software Vulkan, failed self-test). The
-# worker leaves such files out of the "GPU keeps failing" streak by this prefix, which reaches it from a node's run too.
+# For a device whose credits stay on the CPU for the process (software Vulkan, failed self-test). The worker leaves such
+# files out of the "GPU keeps failing" streak by this prefix, which reaches it from a node's run too.
 CREDITS_KEPT_ON_CPU_PREFIX = "Credits read on the CPU until restart"
+# For a GPU type with no WebGPU path in this app, which a restart doesn't change. Left out of that streak too.
+GPU_UNSUPPORTED = "this app can't read credits on this type of GPU. Previews still use the GPU."
+CREDITS_GPU_UNSUPPORTED = f"{CREDITS_ON_CPU_PREFIX}: {GPU_UNSUPPORTED}"
 # For a request made before the app knows whether the GPU has Vulkan. Says nothing about the GPU either.
 VULKAN_CHECK_UNFINISHED = "the Vulkan check didn't finish. It's tried again shortly."
 CREDITS_VULKAN_UNKNOWN = f"{CREDITS_ON_CPU_PREFIX}: {VULKAN_CHECK_UNFINISHED}"
@@ -87,9 +92,8 @@ CREDITS_VULKAN_UNKNOWN = f"{CREDITS_ON_CPU_PREFIX}: {VULKAN_CHECK_UNFINISHED}"
 # total in line with the worker count the user chose.
 THREADS = 2
 SELFTEST_FRAMES = 20
-# The detector reads a tail with no answer at 320x180 again at this many times the size (``detector.RETRY_SCALE``;
-# this module can't import the detector), so the self-test also compares the boxes on these many frames of that size.
-SELFTEST_LARGE_SCALE = 2
+# The detector reads a tail with no answer at 320x180 again at a larger size (``cards.RETRY_SCALE``), so the self-test
+# also compares the boxes on this many frames of that size.
 SELFTEST_LARGE_FRAMES = 8
 # ... and reads this many frames of the size a card at a credits start is read at (``cards.READ_SCALE``), whose words
 # must match too: the recognition model runs on the same device.
@@ -126,13 +130,16 @@ STDERR_TAIL_BYTES = 1000
 WRITER_UNWIND_S = 1.0
 # A helper this close to its idle exit is replaced before a request instead of racing its exit timer.
 IDLE_RESTART_MARGIN_S = 5.0
-_WEBGPU_VENDORS = frozenset({"NVIDIA", "INTEL", "AMD"})
+# How often a helper checks that the app that started it is still there.
+PARENT_CHECK_S = 5.0
+# The kernel log the driver hints point to: a Mac has none that names a GPU hang.
+_HAS_LINUX_KERNEL_LOG = sys.platform != "darwin"
 # VkPhysicalDeviceType values.
 VK_OTHER, VK_INTEGRATED_GPU, VK_DISCRETE_GPU, VK_VIRTUAL_GPU, VK_CPU = range(5)
 # Vulkan device names of software renderers, whatever device type their driver reports.
 _SOFTWARE_RENDERERS = ("llvmpipe", "lavapipe", "swiftshader", "software")
 NOT_INSTALLED = "Needs ONNX Runtime and OpenCV, which the Docker image includes; they aren't installed here"
-NO_ANSWER = "The text detection check didn't answer; it is checked again in 10 minutes"
+NO_ANSWER = f"The text detection check didn't answer; it is checked again in {CHECK_RETRY_S / 60:g} minutes"
 _monotonic = time.monotonic
 _perf_counter = time.perf_counter
 
@@ -189,17 +196,18 @@ class TextDetShuttingDownError(TextDetUnavailableError):
 
 
 def model_path() -> str:
-    """The model file: ``MEDIA_PREVIEW_TEXTDET_MODEL`` (dev and harness runs), else the image's copy."""
+    """The model file: ``MEDIA_PREVIEW_TEXTDET_MODEL`` (development runs), else the image's copy."""
     return os.environ.get(MODEL_ENV) or DEFAULT_MODEL_PATH
 
 
 def rec_model_path() -> str:
-    """The recognition model file: ``MEDIA_PREVIEW_TEXTREC_MODEL`` (dev and harness runs), else the image's copy."""
+    """The recognition model file: ``MEDIA_PREVIEW_TEXTREC_MODEL`` (development runs), else the image's copy."""
     return os.environ.get(REC_MODEL_ENV) or DEFAULT_REC_MODEL_PATH
 
 
 def script_model_dir() -> str:
-    """Where the script models are (``textrec.SCRIPT_MODELS``): ``MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR``, else the image's."""
+    """Where the script models are (``textrec.SCRIPT_MODELS``): ``MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR``, else the
+    image's."""
     return os.environ.get(SCRIPT_DIR_ENV) or DEFAULT_SCRIPT_DIR
 
 
@@ -252,7 +260,8 @@ def _run_state_check() -> tuple[TextDetState, str]:
             text=True,
             timeout=CHECK_TIMEOUT_S,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.debug("Text detection check didn't answer: {}", exc)
         return TextDetState.UNKNOWN, NO_ANSWER
     if proc.returncode == 0:
         return TextDetState.AVAILABLE, ""
@@ -301,7 +310,7 @@ class SelfTest:
         cpu_ms: The CPU's median milliseconds per frame (logged, not used to decide).
         ratio: The median of each round's own GPU/CPU time ratio (logged, not used to decide).
         same_boxes: Every frame's boxes matched, corner for corner, in every round.
-        same_boxes_large: Every larger frame's boxes matched too (``SELFTEST_LARGE_SCALE``), or none were compared.
+        same_boxes_large: Every larger frame's boxes matched too (``cards.RETRY_SCALE``), or none were compared.
         same_text: Every card-sized frame read the same words (``SELFTEST_READ_FRAMES``), or none were compared.
         pictures: How many frames were compared (small, larger and card-sized).
         wrong: How many of them the GPU answered differently from the CPU, in at least one round.
@@ -382,6 +391,12 @@ def _compare_frames(
     return wrong, blank
 
 
+def _frame_size(planes: np.ndarray) -> str:
+    """The size of (n, H, W) frames as an example's label ("320x180")."""
+    _, height, width = planes.shape
+    return f"{width}x{height}"
+
+
 def self_test(
     gpu: Any,
     cpu: Any,
@@ -397,8 +412,9 @@ def self_test(
 
     **The boxes, not their count.** ``count`` is ``len(detect(...))``, so comparing counts costs the same and says
     less: a backend that finds the same *number* of boxes in different *places* passes a count test and then answers
-    differently from the CPU everywhere rule J reads a position (``rule_j.overlay_boxes``, ``rule_j.same_roll``,
-    ``rule_j.reach_back``). This self-test is the only runtime check there is. Its verdict is kept for the process.
+    differently from the CPU everywhere the roll rule reads a position (``roll_rule.overlay_boxes``,
+    ``roll_rule.same_roll``, ``roll_rule.reach_back``). This self-test is the only runtime check there is. Its verdict
+    is kept for the process.
 
     The pair is run ``rounds`` times, the GPU and then the CPU back to back, and the boxes must match in every round.
     The timing is reported for the log only: the median of the rounds' own GPU/CPU ratios, which load lasting across a
@@ -440,7 +456,7 @@ def self_test(
         cpu_boxes, cpu_ms = timed(cpu)
         gpu_times.append(gpu_ms)
         cpu_times.append(cpu_ms)
-        wrong, blank = _compare_frames(gpu_boxes, cpu_boxes, size="320x180", examples=examples)
+        wrong, blank = _compare_frames(gpu_boxes, cpu_boxes, size=_frame_size(frames), examples=examples)
         wrong_small |= wrong
         blank_small |= blank
     ratios = [g / c if c > 0 else math.inf for g, c in zip(gpu_times, cpu_times, strict=True)]
@@ -448,7 +464,7 @@ def self_test(
     blank_large: set[int] = set()
     if large_frames is not None:
         wrong_large, blank_large = _compare_frames(
-            gpu.detect(large_frames), cpu.detect(large_frames), size="640x360", examples=examples
+            gpu.detect(large_frames), cpu.detect(large_frames), size=_frame_size(large_frames), examples=examples
         )
     wrong_read: set[int] = set()
     blank_read: set[int] = set()
@@ -529,7 +545,7 @@ def _report_cpu_fallback(on_cpu: Callable[[str], None] | None, reason: str | Non
     prefix = CREDITS_KEPT_ON_CPU_PREFIX if kept else CREDITS_ON_CPU_PREFIX
     try:
         on_cpu(f"{prefix}: {reason}")
-    except Exception as exc:  # noqa: BLE001 - see docstring
+    except Exception as exc:  # see docstring
         logger.debug("Couldn't show the text detection CPU fallback on the worker row: {}", exc)
 
 
@@ -575,6 +591,9 @@ class _Helper:
             proc: The helper, started with pipes for stdin and stdout.
             stderr_file: The temporary file its stderr goes to (read for the tail of a failure).
             request_timeout_s: Longest wait for one request's answer.
+
+        Raises:
+            HelperStartError: No thread to read its output could be started; the process is killed.
         """
         self.proc = proc
         self.ready: dict[str, Any] = {}
@@ -584,7 +603,12 @@ class _Helper:
         self._next_id = 0
         self._writer: threading.Thread | None = None
         self.last_used = _monotonic()
-        threading.Thread(target=self._pump, daemon=True, name="textdet-helper-out").start()
+        try:
+            threading.Thread(target=self._pump, daemon=True, name="textdet-helper-out").start()
+        except RuntimeError as exc:  # no thread to be had (a process limit): nothing would ever read its answers
+            self.kill()
+            self._close_pipes()
+            raise HelperStartError(f"couldn't start a thread to read it: {exc}", plain=NOT_SPAWNED) from exc
 
     def _pump(self) -> None:
         try:
@@ -662,7 +686,8 @@ class _Helper:
         try:
             return [tuple((int(a), int(b), int(c), int(d)) for a, b, c, d in frame) for frame in answer]
         except (TypeError, ValueError) as exc:
-            # A frame's entry that isn't four numbers per box would otherwise reach rule J as a row it can't read.
+            # A frame's entry that isn't four numbers per box would otherwise reach the roll rule as a row it can't
+            # read.
             raise HelperError(f"bad answer: boxes aren't four numbers each ({exc})", plain=UNREADABLE) from exc
 
     def _write(self, data: bytes, deadline: float) -> None:
@@ -677,8 +702,11 @@ class _Helper:
                 failed.append(exc)
 
         writer = threading.Thread(target=write, daemon=True, name="textdet-helper-in")
-        self._writer = writer
-        writer.start()
+        try:
+            writer.start()
+        except RuntimeError as exc:  # no thread to be had (a process limit)
+            raise HelperError(f"couldn't start a thread to send the frames: {exc}", plain=STOPPED_READING) from exc
+        self._writer = writer  # only once started: close() and _reap join it
         budget = max(0.0, deadline - _monotonic())
         writer.join(budget)
         if writer.is_alive():
@@ -743,8 +771,13 @@ class _Helper:
             except subprocess.TimeoutExpired:
                 self.kill()  # the WebGPU plugin can hang at exit
         if self.proc.poll() is None or (writer is not None and writer.is_alive()):
-            logger.warning("A text detection helper didn't stop when killed; leaving it to finish on its own")
-            threading.Thread(target=self._reap, daemon=True, name="textdet-helper-reaper").start()
+            reap_in_background(
+                self.proc,
+                what="a text detection helper",
+                reaper_name="textdet-helper-reaper",
+                collect=self._reap,
+                warning="A text detection helper didn't stop when killed",
+            )
             return
         self._close_pipes()
 
@@ -769,7 +802,10 @@ def _start(spec: HelperSpec, *, command: Callable[[HelperSpec], list[str]], pope
     Raises:
         HelperError: It couldn't be started, or its first line wasn't a ready line.
     """
-    stderr_file = tempfile.TemporaryFile(dir=scratch_dir())
+    try:
+        stderr_file = tempfile.TemporaryFile(dir=scratch_dir())
+    except OSError as exc:
+        raise HelperStartError(f"couldn't make its temporary file: {exc}", plain=NOT_SPAWNED) from exc
     try:
         proc = popen(command(spec), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr_file, env=spec.env,
                      start_new_session=True)  # fmt: skip
@@ -843,6 +879,10 @@ class _GpuState:
     selftest: dict[str, Any] | None = None
     selftest_reason: str = ""
     sync_logged: bool = False
+
+    def on_cpu_now(self) -> bool:
+        """Whether its requests are read on the CPU: a CPU verdict, or waiting out a failure."""
+        return self.verdict == "cpu" or _monotonic() < self.retry_at
 
 
 class TextDetectorPool:
@@ -979,7 +1019,7 @@ class TextDetectorPool:
         self._raise_if_closed()
         if key != CPU_KEY:
             # Before the lock: a probe due again takes seconds, which this device's other workers needn't wait for.
-            vulkan = self._vulkan_info() if gpu in _WEBGPU_VENDORS else None
+            vulkan = self._vulkan_info() if gpu in VULKAN_WEBGPU_VENDORS else None
             # The device's state is read inside its lock: a second worker reading it while the first is still in the
             # self-test would act on a stale "GPU allowed" and start a second, un-self-tested GPU helper.
             with self._locks.hold(key):
@@ -990,7 +1030,7 @@ class TextDetectorPool:
                             key,
                             planes,
                             lambda: self._gpu_spec(key, gpu, gpu_device_path),
-                            accept=lambda ready, spec: self._accept_gpu_helper(key, ready, spec.pci_bus_id),
+                            accept=lambda ready, spec: self._accept_gpu_helper(key, ready, gpu, spec.pci_bus_id),
                             read=read,
                         )
                     except HelperError as exc:
@@ -1002,7 +1042,7 @@ class TextDetectorPool:
                             return answer
                         cpu_reason = self._cpu_reason(key)  # the helper just gave the device its CPU verdict
                 # Read with the reason: after the lock another worker could change the verdict.
-                kept = self._has_cpu_verdict(key)
+                kept = self._has_cpu_verdict(key) and cpu_reason != GPU_UNSUPPORTED
             _report_cpu_fallback(on_cpu, cpu_reason, kept=kept)
         return self._on_cpu(
             planes,
@@ -1015,7 +1055,7 @@ class TextDetectorPool:
         """What a worker's text detection runs on now: ``webgpu``, ``cpu``, or None while its device has no verdict
         and isn't waiting out a failure (its next request tries the GPU).
 
-        The app itself only logs it; this is how the lab scripts and the tests read it.
+        Only the tests read it; the app reads :meth:`device_status`.
         """
         key = device_key(gpu, gpu_device_path)
         if key == CPU_KEY:
@@ -1024,7 +1064,7 @@ class TextDetectorPool:
             state = self._gpus.get(key)
             if state is None:
                 return None
-            if state.verdict == "cpu" or _monotonic() < state.retry_at:
+            if state.on_cpu_now():
                 return "cpu"
             return state.verdict
 
@@ -1038,7 +1078,7 @@ class TextDetectorPool:
         with self._guard:
             rows = []
             for key, state in sorted(self._gpus.items()):
-                on_cpu = state.verdict == "cpu" or _monotonic() < state.retry_at
+                on_cpu = state.on_cpu_now()
                 backend = "cpu" if on_cpu else state.verdict or "untested"
                 rows.append({"key": key, "backend": backend, "reason": state.cpu_reason if on_cpu else ""})
             return rows
@@ -1093,16 +1133,16 @@ class TextDetectorPool:
     # ---------------------------------------------------------------------------------------------------- GPU helpers
 
     def _gpu_refused(self, key: str, vulkan: Any, gpu: str | None) -> str | None:
-        """Why this request can't try the device's GPU (its CPU verdict, a start failure's cool-down, or no answer yet on
-        whether it has Vulkan); None: try it."""
+        """Why this request can't try the device's GPU (its CPU verdict, a start failure's cool-down, or no answer yet
+        on whether it has Vulkan); None: try it."""
         with self._guard:
             state = self._gpus.setdefault(key, _GpuState())
-            verdict, retry_at = state.verdict, state.retry_at
-        if verdict == "cpu" or _monotonic() < retry_at:
+            verdict, on_cpu_now = state.verdict, state.on_cpu_now()
+        if on_cpu_now:
             return self._cpu_reason(key)
-        if verdict is None:
+        if verdict is None and gpu not in METAL_WEBGPU_VENDORS:
             if vulkan is None:
-                self._use_cpu(key, f"{gpu} GPUs have no WebGPU path in this app")
+                self._use_cpu(key, GPU_UNSUPPORTED)
                 return self._cpu_reason(key)
             if vulkan.failure:
                 return VULKAN_CHECK_UNFINISHED
@@ -1121,12 +1161,13 @@ class TextDetectorPool:
             state = self._gpus.setdefault(key, _GpuState())
             return state.cpu_reason or "its GPU can't run text detection"
 
-    def _accept_gpu_helper(self, key: str, ready: dict[str, Any], pci_bus_id: str | None) -> bool:
+    def _accept_gpu_helper(self, key: str, ready: dict[str, Any], gpu: str | None, pci_bus_id: str | None) -> bool:
         """Whether a GPU helper that just came up serves this device; logs and keeps the device's verdict.
 
         Args:
             key: The device key.
             ready: The helper's ready line.
+            gpu: The worker's GPU type.
             pci_bus_id: The address the helper was told to pin to. Nothing can confirm from here that Dawn honoured
                 it, so it goes in the log: two devices reporting the same address is the symptom of a wrong-card
                 landing, and one grep finds it.
@@ -1137,8 +1178,9 @@ class TextDetectorPool:
 
         Raises:
             HelperError: It came up on the CPU for a reason that isn't a verdict on the GPU: its WebGPU session failed,
-                or a device that has served from the GPU came back without it (a driver reset). That is a failure of
-                this attempt, and the GPU is tried again later.
+                a device that has served from the GPU came back without it (a driver reset), or an NVIDIA card's
+                address wasn't known (nvidia-smi gave none), so the helper may have had nothing to choose it by. That
+                is a failure of this attempt, and the GPU is tried again later.
         """
         backend = ready["backend"]
         reason = ready.get("reason") or "no reason given"
@@ -1157,13 +1199,18 @@ class TextDetectorPool:
                     test.get("gpu_ms"),
                     test.get("cpu_ms"),
                     test.get("ratio"),
-                    pci_bus_id or "no address (unpinned)",  # fmt: skip
+                    pci_bus_id or "no address (unpinned)",
                 )
             return True
         if ready.get("failed") or before == "webgpu":
             raise HelperStartError(f"it came up on the CPU: {reason}", plain="couldn't start its GPU session")
         # Only a self-test that found other boxes than the CPU's comes back with its results and the CPU.
         selftest = ready.get("selftest")
+        if gpu == "NVIDIA" and pci_bus_id is None and selftest is None:
+            raise HelperStartError(
+                f"it came up on the CPU without an address from nvidia-smi: {reason}",
+                plain="couldn't be identified by nvidia-smi",
+            )
         self._use_cpu(key, reason, boxes_differ=selftest is not None, selftest=selftest)
         if selftest is not None:
             self._log_bug_report_details(key, pci=pci_bus_id, selftest=selftest)
@@ -1195,7 +1242,7 @@ class TextDetectorPool:
         if boxes_differ:
             hint = (
                 'That usually points to a GPU driver problem: check the host\'s kernel log for "GPU HANG".'
-                if _driver_suspect(selftest)
+                if _HAS_LINUX_KERNEL_LOG and _driver_suspect(selftest)
                 else "A GPU that reads text differently could put credits markers in the wrong place, so it isn't "
                 "used for credits."
             )
@@ -1228,10 +1275,10 @@ class TextDetectorPool:
             back_off = min(GPU_RETRY_BASE_S * 2 ** min(failures - 1, 32), GPU_RETRY_MAX_S)
             state.retry_at = _monotonic() + back_off
             state.cpu_reason = reason
-        # A helper that couldn't even be spawned is this container, not the GPU driver.
+        # A helper that couldn't even be spawned is this machine, not the GPU driver.
         hint = (
             ""
-            if plain == NOT_SPAWNED
+            if plain == NOT_SPAWNED or not _HAS_LINUX_KERNEL_LOG
             else " If this keeps happening, it's usually the GPU driver: check the host's kernel log for \"GPU HANG\"."
         )
         log = logger.warning if failures == 1 else logger.debug
@@ -1256,7 +1303,7 @@ class TextDetectorPool:
         user attaches without turning on debug logging. Never raises: it is only a log line."""
         try:
             vulkan = getattr(self._vulkan_info(), "device", None)
-        except Exception as exc:  # noqa: BLE001 - see docstring
+        except Exception as exc:  # see docstring
             vulkan = f"unknown ({type(exc).__name__})"
         fields = {
             "device": key,
@@ -1289,7 +1336,7 @@ class TextDetectorPool:
             # NVIDIA's ICD only loads with these; they hide other vendors' GPUs, so only NVIDIA helpers
             # get them.
             env.update(self._vulkan_env())
-        # Note N1: the EP device object picks the provider, not the GPU. This is what puts the helper on the
+        # The EP device object picks the provider, not the GPU. This is what puts the helper on the
         # worker's own card, so two GPU workers don't both land on GPU 0.
         env = pin_env_to_gpu(env, pci_bus_id)
         # Every start, not only the self-tested first one: a later helper serves without a self-test.
@@ -1616,22 +1663,20 @@ def credits_text_devices() -> list[dict[str, str]]:
 def _configured_cpu_workers() -> int:
     """The saved CPU worker count (Settings → Workers), or 1 when it can't be read.
 
-    Only the app's settings, never loaded here: a process that hasn't loaded them (the eval harness) gets 1.
+    Only the app's settings, never loaded here: a process that hasn't loaded them gets 1.
     """
     try:
         from ...web.settings_manager import peek_settings_manager
 
         settings = peek_settings_manager()
-        if settings is not None and isinstance(settings.get("worker_groups"), list):
-            from ...worker_groups import group_is_available, member_policies, supports_job
+        if settings is not None:
+            from ...worker_groups import configured_cpu_workers_for
 
-            return sum(
-                policy["count"]
-                for policy in member_policies(settings.worker_groups)
-                if policy["resource"] == "cpu" and supports_job(policy, "intro_credits") and group_is_available(policy)
-            )
-        return 1 if settings is None else max(0, int(settings.cpu_threads))
-    except Exception as exc:  # noqa: BLE001 - a helper count must never fail a request
+            # Each CPU worker's peak over the week, on this machine: a group's hours ending leaves its workers
+            # finishing their files, and a node's members run their own helpers.
+            return configured_cpu_workers_for(settings.worker_groups, "intro_credits")
+        return 1
+    except Exception as exc:  # a helper count must never fail a request
         logger.debug("Couldn't read the CPU worker count for text detection, so one CPU helper: {}", exc)
         return 1
 
@@ -1660,7 +1705,7 @@ def _vulkan_adapters() -> list[tuple[str, int]] | None:
     """
     try:
         return _ask_vulkan_loader()
-    except Exception as exc:  # noqa: BLE001 - a broken check must never count as a GPU failure
+    except Exception as exc:  # a broken check must never count as a GPU failure
         logger.debug("Couldn't list the Vulkan devices: {}: {}", type(exc).__name__, exc)
         return None
 
@@ -1811,7 +1856,7 @@ def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tup
         recognition = textrec.webgpu_session(args.rec_model, found[index], args.threads)
         try:
             scripts = [textrec.script_webgpu_session(path, found[index], args.threads) for path in script_paths]
-        except Exception as exc:  # noqa: BLE001 - optional models: they read on the CPU, the GPU keeps the rest
+        except Exception as exc:  # optional models: they read on the CPU, the GPU keeps the rest
             scripts = [textrec.script_cpu_session(path, args.threads) for path in script_paths]
             script_problems.append(f"the other scripts' models read on the CPU: {type(exc).__name__}: {exc}")
         gpu = engine(detection, recognition, scripts, "webgpu")
@@ -1821,21 +1866,35 @@ def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tup
             gpu,
             cpu(),
             textdet.synthetic_frames(SELFTEST_FRAMES),
-            large_frames=textdet.synthetic_frames(SELFTEST_LARGE_FRAMES, scale=SELFTEST_LARGE_SCALE),
+            large_frames=textdet.synthetic_frames(SELFTEST_LARGE_FRAMES, scale=RETRY_SCALE),
             read_frames=textdet.synthetic_frames(SELFTEST_READ_FRAMES, scale=READ_SCALE),
         )
     except textdet.ModelError:
         raise
     except textdet.WebGpuSessionError as exc:
-        # Expected on a host whose Vulkan environment leaves Dawn no adapter (note N2), or a GPU Dawn rejects, for the
-        # detection or Latin model (the error names which): both run on the worker's one device, so the GPU can't run credit text here.
+        # Expected on a host whose Vulkan environment leaves Dawn no adapter, or a GPU Dawn rejects, for the
+        # detection or Latin model (the error names which): both run on the worker's one device, so the GPU can't run
+        # credit text here.
         # ONNX Runtime has already printed its own "falling back to CPUExecutionProvider" block to stderr above this.
         return cpu(), ready("cpu", None, f"this GPU has no usable WebGPU adapter: {exc}")
-    except Exception as exc:  # noqa: BLE001 - any EP or driver failure means the CPU, this time
+    except Exception as exc:  # any EP or driver failure means the CPU, this time
         return cpu(), ready("cpu", None, f"the WebGPU session failed: {type(exc).__name__}: {exc}", failed=True)
     if result.use_gpu:
         return gpu, ready("webgpu", asdict(result), "")
     return cpu(), ready("cpu", asdict(result), result.cpu_reason())
+
+
+def _exit_with_parent() -> None:
+    """Stop this helper soon after the app that started it is gone. An idle helper sees its stdin close; one stuck in
+    the GPU driver doesn't, and on a Mac node no container's end stops it."""
+    parent = os.getppid()
+
+    def watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(PARENT_CHECK_S)
+        os._exit(0)
+
+    threading.Thread(target=watch, name="parent-check", daemon=True).start()
 
 
 def _serve(engine: Any, protocol: BinaryIO, idle_exit_s: float) -> int:
@@ -1862,7 +1921,7 @@ def _serve(engine: Any, protocol: BinaryIO, idle_exit_s: float) -> int:
                 _send(protocol, {"id": request["id"], "text": engine.read(planes)})
             else:
                 _send(protocol, {"id": request["id"], "boxes": engine.detect(planes)})
-        except Exception as exc:  # noqa: BLE001 - the parent decides what a failed request means
+        except Exception as exc:  # the parent decides what a failed request means
             _send(protocol, {"id": request["id"], "error": f"{type(exc).__name__}: {exc}"})
 
 
@@ -1887,6 +1946,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-selftest", dest="selftest", action="store_false")
     parser.add_argument("--idle-exit-s", type=float, default=IDLE_EXIT_S)
     args = parser.parse_args(argv)
+    _exit_with_parent()
     protocol = os.fdopen(os.dup(1), "wb", buffering=0)
     os.dup2(2, 1)  # a native library printing to stdout must not corrupt the protocol
     try:
@@ -1897,14 +1957,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.check:
             detector = textdet.TextDetector(textdet.cpu_session(args.model, args.threads), backend="cpu")
-            detector.count(textdet.synthetic_frames(1))
+            detector.detect(textdet.synthetic_frames(1))
             paths, _ = usable_script_models(textdet, textrec, args.script_dir)
             reader = textrec.TextReader(
                 detector,
                 textrec.cpu_session(args.rec_model, args.threads),
                 [textrec.script_cpu_session(path, args.threads) for path in paths],
             )
-            card = textdet.synthetic_frames(1, scale=SELFTEST_LARGE_SCALE)
+            card = textdet.synthetic_frames(1, scale=RETRY_SCALE)
             reader.read(card)
             reader.read_scripts(card)
             return 0

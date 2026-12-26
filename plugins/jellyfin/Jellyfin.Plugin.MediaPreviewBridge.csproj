@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Build per Jellyfin ABI: `dotnet build -p:JellyfinAbi=12.0` for Jellyfin 12 (net10 + CleanupExtractedData).
+         Directory.Build.props holds the default and what the tests need too. -->
+    <RootNamespace>Jellyfin.Plugin.MediaPreviewBridge</RootNamespace>
+    <AssemblyName>Jellyfin.Plugin.MediaPreviewBridge</AssemblyName>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+  </PropertyGroup>
+
+  <!-- Jellyfin.Controller is pinned to the lowest server release of each ABI; newer servers of the same ABI load us.
+       The plugin loader compares the assembly version, so Version tracks the ABI family. -->
+  <PropertyGroup Condition="'$(JellyfinAbi)' == '10.11'">
+    <JellyfinControllerVersion>10.11.0</JellyfinControllerVersion>
+    <Version>10.11.1.4</Version>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(JellyfinAbi)' == '12.0'">
+    <JellyfinControllerVersion>12.0.0</JellyfinControllerVersion>
+    <Version>12.0.1.4</Version>
+    <DefineConstants>$(DefineConstants);JF12</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <FileVersion>$(Version)</FileVersion>
+    <AssemblyVersion>$(Version)</AssemblyVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The tests are their own project; without this they would be compiled into the plugin. -->
+    <Compile Remove="tests/**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Jellyfin.Controller" Version="$(JellyfinControllerVersion)" />
+    <!-- Compile-only: Jellyfin already loads SkiaSharp at runtime, so it stays out of the published plugin. -->
+    <PackageReference Include="SkiaSharp" Version="$(SkiaSharpVersion)" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

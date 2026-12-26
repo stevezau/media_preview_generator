@@ -1,5 +1,5 @@
 # What the Windows Plex database node runs on, and what builds it. The runtime lines are the Plex database role's
-# imports (markers/publishers/plex_db.py, plex_chapters.py, plex_remote.py and the node server), at the versions the
+# imports (plex_db/, markers/publishers/, plex_chapters.py and the node server), at the versions the
 # app itself is tested with; gunicorn is replaced by waitress, which runs on Windows. Nothing of the worker role
 # (numpy, FFmpeg bindings, GPU libraries) belongs here: the build bundles whatever this file installs.
 # Keep pillow at or above the app's own floor in pyproject.toml: it decodes untrusted images.
@@ -11,4 +11,16 @@ requests==2.34.2
 urllib3==2.8.0
 defusedxml==0.7.1
 pillow==13.0.0
+# What the libraries above pull in, at the versions nodes/plex-db/requirements.lock.txt holds.
+blinker==1.9.0
+certifi==2026.10.19
+charset-normalizer==3.5.1
+click==8.5.0
+idna==3.20
+itsdangerous==2.2.0
+jinja2==3.1.6
+markupsafe==3.0.3
+# Pulled in on Windows only (loguru, click).
+colorama==0.4.6; sys_platform == "win32"
+win32-setctime==1.2.1; sys_platform == "win32"
 pyinstaller==6.22.3

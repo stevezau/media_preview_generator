@@ -60,7 +60,7 @@ jobs:
     steps:
       # Only these hosts: apt, PyPI, npm (the action runs `bun install --production`), GitHub, and Anthropic (API,
       # CLI download, OIDC token exchange), ported from the audited list for the sibling repo. A new dependency source needs adding here.
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >-
@@ -126,7 +126,9 @@ jobs:
         with:
           python-version: "3.12"
       # The Stop gate runs ruff and the edited files' tests before Claude may finish, so they must be installed.
-      - run: pip install -e ".[dev]"
+      - uses: ./.github/actions/install-app
+        with:
+          extra: dev
       # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB runs Bash in a bubblewrap sandbox that needs socat. The action installs
       # both only for workflows that set allowed_non_write_users; without them every Bash call fails.
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends bubblewrap socat
@@ -188,7 +190,7 @@ jobs:
           set -euo pipefail
           now=$(gh api "repos/$REPO/pulls/$NUMBER" --jq .head.sha)
           [ "$now" = "$SHA" ] || { echo "::error::the fork pushed $now after the check of $SHA: comment again"; exit 1; }
-      - uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         id: claude
         env:
           # The stop gate runs pytest outside the sandbox; on a fork's checkout that would load the fork's conftest.

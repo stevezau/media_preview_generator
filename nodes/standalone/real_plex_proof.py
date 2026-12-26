@@ -8,8 +8,8 @@ Plex's own server id, and an intro marker the node writes, then removes, must sh
 own SQLite (``--plex-sqlite``), which must find the database intact each time, with Plex still answering. A claimed
 Plex with Plex Pass also serves the marker from its API, which is checked then; an unclaimed one serves no markers.
 Plex for macOS answers local requests only with the token it leaves in its folder (``--plex-token-file``,
-``.LocalAdminToken``); Plex for Linux answers them without one. Needs the app's package installed, and Plex's marker tag (``tags`` row of type 12), which Plex makes the first time its
-own intro or credits detection runs.
+``.LocalAdminToken``); Plex for Linux answers them without one. Needs the app's package installed, and Plex's marker tag
+(``tags`` row of type 12), which Plex makes the first time its own intro or credits detection runs.
 
 Usage:
     python nodes/standalone/real_plex_proof.py --node http://127.0.0.1:9497 --media-dir <TV folder> \
@@ -28,10 +28,10 @@ from urllib.parse import quote, urlencode
 
 import requests
 
-from media_preview_generator.markers.models import Marker, MarkerType
-from media_preview_generator.markers.publishers.base import Capability
-from media_preview_generator.markers.publishers.plex_db import WriteRequest
-from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
+from media_preview_generator.marker_types import Marker, MarkerType
+from media_preview_generator.plex_db.errors import Capability
+from media_preview_generator.plex_db.plan import WriteRequest
+from media_preview_generator.plex_db.remote import RemotePlexDb
 
 INTRO = Marker(MarkerType.INTRO, 5_000, 35_000, ("proof",))
 # Every request to Plex; main() adds the token when there is one.
@@ -51,7 +51,7 @@ def _plex(plex: str, path: str, *, method: str = "GET") -> ET.Element:
     return ET.fromstring(response.content or b"<MediaContainer/>")  # nosec B314 - Plex's own answer
 
 
-def _wait_for(what: str, probe, timeout_s: float = 180.0):  # noqa: ANN001, ANN202 - a small polling helper
+def _wait_for(what: str, probe, timeout_s: float = 180.0):  # a small polling helper
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         try:

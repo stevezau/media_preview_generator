@@ -9,13 +9,10 @@ from __future__ import annotations
 import json
 
 import pytest
-import requests
 from playwright.sync_api import Page, expect
 
+from ._backend import api
 from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_worker_groups
-
-_AUTH_HEADERS = {"X-Auth-Token": "e2e-test-token"}
-_API_TIMEOUT = 60
 
 _INTRO_LINE = "12 files were read by an earlier version of Intro & Credits."
 _PREVIEWS_LINE = "Previews made before 7 Dec 2026 use an earlier version."
@@ -26,22 +23,30 @@ def _card(*, previews: bool = True, intro: bool = True) -> dict:
     if intro:
         sections.append(
             {
-                "label": "Intro & Credits",
                 "text": f"Intro & Credits: finds credits that start earlier. {_INTRO_LINE}",
                 "buttons": [
-                    {"label": "Redo them", "post": "/api/results-versions/intro_credits/redo"},
-                    {"label": "Keep", "post": "/api/results-versions/intro_credits/keep"},
+                    {
+                        "label": "Redo them",
+                        "post": "/api/results-versions/intro_credits/redo",
+                        "done": {"title": "Job started", "text": "Redo older Intro & Credits is on the Dashboard."},
+                        "failed": "start the redo",
+                    },
+                    {"label": "Keep", "post": "/api/results-versions/intro_credits/keep", "failed": "keep the results"},
                 ],
             }
         )
     if previews:
         sections.append(
             {
-                "label": "Previews",
                 "text": _PREVIEWS_LINE,
                 "buttons": [
-                    {"label": "Redo them", "post": "/api/results-versions/previews/redo"},
-                    {"label": "Keep", "post": "/api/results-versions/previews/keep"},
+                    {
+                        "label": "Redo them",
+                        "post": "/api/results-versions/previews/redo",
+                        "done": {"title": "Job started", "text": "Redo older previews is on the Dashboard."},
+                        "failed": "start the redo",
+                    },
+                    {"label": "Keep", "post": "/api/results-versions/previews/keep", "failed": "keep the results"},
                 ],
             }
         )
@@ -58,14 +63,10 @@ def _card(*, previews: bool = True, intro: bool = True) -> dict:
                 "dismissable": True,
                 "permanent_dismissable": False,
                 "dismiss_title": "Same as Keep for every feature in this card",
+                "dismissed_text": "Older results are kept.",
             }
         ]
     }
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
 
 
 class _Card:
@@ -210,6 +211,7 @@ def _versions_body(*, show_intro: bool) -> dict:
             row("chapter_thumbnails", "Chapter thumbnails", False, ""),
             row("intro_credits", "Intro & Credits", show_intro, _INTRO_LINE),
             row("loudness", "Loudness analysis", False, ""),
+            row("voice", "Voice activity", False, ""),
         ]
     }
 
@@ -235,7 +237,7 @@ def test_settings_line_appears_and_redo_hides_it(authed_page: Page, app_url: str
     line = authed_page.locator('.results-version-line[data-feature="intro_credits"]')
     expect(line).to_be_visible(timeout=8000)
     expect(line).to_contain_text(_INTRO_LINE)
-    for hidden in ("previews", "chapter_thumbnails", "loudness"):
+    for hidden in ("previews", "chapter_thumbnails", "loudness", "voice"):
         expect(authed_page.locator(f'.results-version-line[data-feature="{hidden}"]')).to_be_hidden()
 
     authed_page.locator("#resultsRedo-intro_credits").click()
@@ -249,13 +251,13 @@ def test_settings_line_appears_and_redo_hides_it(authed_page: Page, app_url: str
 def test_settings_lines_stay_hidden_when_nothing_is_older(authed_page: Page, app_url: str) -> None:
     mock_dashboard_defaults(authed_page)
     authed_page.route("**/api/results-versions", lambda route: _fulfill_json(route, _versions_body(show_intro=False)))
-    seen: list[bool] = []
-    authed_page.on("response", lambda r: seen.append(r.url.endswith("/api/results-versions")))
-    authed_page.goto(f"{app_url}/settings")
+    with authed_page.expect_response("**/api/results-versions") as answered:
+        authed_page.goto(f"{app_url}/settings")
+    answered.value.finished()
+    # The lines are filled from the answer; a task queued after it runs once that is done.
+    authed_page.evaluate("new Promise(resolve => setTimeout(resolve, 0))")
 
-    authed_page.wait_for_function("() => document.querySelectorAll('.results-version-line').length === 4")
-    authed_page.wait_for_load_state("load")
-    assert any(seen)
+    expect(authed_page.locator(".results-version-line")).to_have_count(5)
     expect(authed_page.locator(".results-version-line:not([hidden])")).to_have_count(0)
 
 
@@ -297,6 +299,6 @@ def test_real_backend_redo_starts_a_job_and_card_goes_away(shared_backend_page: 
     entry.get_by_role("button", name="Redo them").click()
 
     expect(entry).to_have_count(0, timeout=10000)
-    jobs = requests.get(f"{app_url}/api/jobs", headers=_AUTH_HEADERS, timeout=_API_TIMEOUT).json()["jobs"]
+    jobs = api("GET", app_url, "/api/jobs").json()["jobs"]
     redo_jobs = [j for j in jobs if (j.get("config") or {}).get("results_versions_redo") == "previews"]
     assert len(redo_jobs) == 1, json.dumps(jobs)[:500]

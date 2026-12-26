@@ -1,4 +1,4 @@
-"""The ``nodes`` list in settings.json: validation, key masking and lookups (spec §4).
+"""The ``nodes`` list in settings.json: validation and lookups.
 
 A node record is ``{"id", "node_uid", "name", "url", "key", "enabled", "path_mappings", "added_at"}``. ``id`` is
 assigned here and never changes (worker group members and Plex servers point at it); ``node_uid`` is the id the node
@@ -6,7 +6,8 @@ itself reports, recorded on contact. A reinstalled worker node reports a new id,
 saved key at the saved address is what makes it this node; the id tells Add node that a node is already added. A
 Plex database node's new id replaces the old one only when its Plex is the server's; otherwise typing its key again
 (which clears the saved id) confirms it. The key
-is a secret: it leaves the app only in the node's Authorization header and comes back from the API as ``****``.
+is a secret: it leaves the app only in the node's Authorization header. The API never returns it in any form; posting
+``****`` for it keeps the stored one.
 """
 
 from __future__ import annotations
@@ -101,6 +102,10 @@ def normalise_url(raw: object) -> tuple[str | None, str]:
     return urllib.parse.urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, "", "")), ""
 
 
+# Where a node's key can be read. A Windows or macOS node never writes it to its log: its installer prints it.
+KEY_PLACES = "the node's log (Docker) or node.json (Windows and macOS, where the installer also prints it)"
+
+
 def normalise_key(raw: object, stored: str) -> tuple[str | None, str]:
     """Validate a node key; ``****`` (or leaving it out) keeps the stored one.
 
@@ -115,10 +120,7 @@ def normalise_key(raw: object, stored: str) -> tuple[str | None, str]:
         return None, "The node's key must be text"
     key = stored if raw is None or raw == KEY_MASK else raw.strip()
     if not key:
-        return None, (
-            "Enter the node's key (in the node's log the first time it starts; on Windows, printed by the installer "
-            "and kept in node.json)"
-        )
+        return None, f"Enter the node's key. Find it in {KEY_PLACES}."
     if key != stored and not (len(key) <= KEY_MAX_LEN and sendable_key(key)):
         return None, f"The node's key must be up to {KEY_MAX_LEN} printable ASCII characters with no spaces"
     return key, ""
@@ -127,8 +129,9 @@ def normalise_key(raw: object, stored: str) -> tuple[str | None, str]:
 def normalise_mappings(raw: object) -> tuple[list[dict[str, str]] | None, str]:
     """Validate a node's path mapping rows.
 
-    ``app_prefix`` is the folder as this app sees it (always POSIX, the app runs in Linux Docker); ``node_prefix``
-    is the same folder as the node sees it, which may be a Windows path such as ``D:\\Media``.
+    ``app_prefix`` is the folder as this app sees it (always POSIX, the app runs in Linux Docker), kept without trailing
+    separators so that everything matching a path against the rows picks the same one; ``node_prefix`` is the same
+    folder as the node sees it.
 
     Args:
         raw: The posted ``path_mappings`` list (None means none).
@@ -147,16 +150,16 @@ def normalise_mappings(raw: object) -> tuple[list[dict[str, str]] | None, str]:
     for entry in raw:
         if not isinstance(entry, dict):
             return None, "Each folder mapping must be an object with app_prefix and node_prefix"
-        app_prefix = str(entry.get("app_prefix") or "").strip()
+        typed = str(entry.get("app_prefix") or "").strip()
         node_prefix = str(entry.get("node_prefix") or "").strip()
-        if not app_prefix.startswith("/"):
+        if not typed.startswith("/"):
             return None, "Each folder mapping's app folder must start with / (the folder as this app sees it)"
+        app_prefix = typed.rstrip("/\\") or "/"
         if not node_prefix:
             return None, f"Enter the folder the node sees for {app_prefix}"
-        key = app_prefix.rstrip("/") or "/"
-        if key in seen:
+        if app_prefix in seen:
             return None, f"{app_prefix} is mapped twice; keep one row per app folder"
-        seen.add(key)
+        seen.add(app_prefix)
         rows.append({"app_prefix": app_prefix, "node_prefix": node_prefix})
     return rows, ""
 
@@ -297,13 +300,6 @@ def validate_nodes(raw: object, saved: list[dict] | None = None) -> tuple[list[d
             return None, f"{_record_label(entry, node_id)}: {err}"
         out.append(record)
     return out, ""
-
-
-def mask_node(node: dict) -> dict:
-    """A copy of a node record safe to send to a browser: the key becomes ``****``."""
-    out = copy.deepcopy(node)
-    out["key"] = KEY_MASK if node.get("key") else ""
-    return out
 
 
 def find_node(nodes: object, node_id: object) -> dict | None:

@@ -1,19 +1,12 @@
-// Stepper widget — wraps an <input type="number"> in an input-group with
-// −/+ buttons, mirroring the dashboard's GPU/CPU worker controls. Used by
-// the wizard, /settings, and the per-GPU panel so every numeric worker /
-// thread / count input shares the same UX.
+// Stepper widget: wraps a plain <input type="number" class="has-stepper"> on Settings and in the setup wizard
+// with minus and plus buttons. The worker group editor and the Dashboard have steppers of their own, because they
+// need per-device labels, a reason on the disabled button, or a save on each click.
 //
-// Usage:
-//   <input type="number" class="form-control has-stepper" min="0" max="32" value="1">
-//   …then either: window.MPGShared.attachStepper(input)
-//                   — wraps a single input
-//        or:     window.MPGShared.attachSteppersTo(container)
-//                   — finds every .has-stepper inside container and wraps it
+//   window.MPGShared.attachStepper(input)           wraps one input
+//   window.MPGShared.attachSteppersTo(container)    wraps every .has-stepper inside container
 //
-// Persistence: clicking − or + sets input.value and dispatches both `input`
-// and `change` events on the underlying element, so existing autosave,
-// markDirty(), and form-collect-on-Save logic all keep working unchanged.
-
+// A click sets input.value and dispatches `input` and `change`, so autosave and form collectors work unchanged.
+// Assigning input.value refreshes the buttons; after changing input.disabled, call attachSteppersTo again.
 (function () {
     'use strict';
 
@@ -23,7 +16,11 @@
     }
 
     function attachStepper(input) {
-        if (!input || input.dataset.stepperAttached === '1') return;
+        if (!input) return;
+        if (input.dataset.stepperAttached === '1') {
+            input._refreshStepper();
+            return;
+        }
         input.dataset.stepperAttached = '1';
 
         const min = _intOrDefault(input.getAttribute('min'), -Infinity);
@@ -68,18 +65,31 @@
             plusBtn.disabled = input.disabled || v >= max;
         }
 
+        // Pages load saved values by assigning input.value, which fires no event. Without this the buttons keep
+        // the state of the old value and can stay greyed out.
+        const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        Object.defineProperty(input, 'value', {
+            configurable: true,
+            get: () => native.get.call(input),
+            set: (v) => {
+                native.set.call(input, v);
+                _refreshDisabled();
+            },
+        });
+
         function _bump(direction) {
             if (input.disabled) return;
             const cur = _intOrDefault(input.value, 0);
             const next = Math.max(min, Math.min(max, cur + direction * step));
             if (next === cur) return;
             input.value = String(next);
-            // Dispatch the same events a real user keystroke would, so
-            // autosave / markDirty / Next-button collectors all fire.
+            // The same events typing fires.
             input.dispatchEvent(new Event('input', { bubbles: true }));
             input.dispatchEvent(new Event('change', { bubbles: true }));
             _refreshDisabled();
         }
+
+        input._refreshStepper = _refreshDisabled;
 
         minusBtn.addEventListener('click', () => _bump(-1));
         plusBtn.addEventListener('click', () => _bump(1));

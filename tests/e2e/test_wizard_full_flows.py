@@ -11,109 +11,110 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from ._helpers import drive_wizard_to, expect_wizard_step
 from ._mocks import (
     capture_servers_save,
-    capture_settings_save,
-    capture_setup_set_token,
     mock_emby_password_auth,
-    mock_plex_libraries,
     mock_servers_test_connection,
-    mock_settings_get,
-    mock_setup_complete,
-    mock_setup_status,
-    mock_setup_token_info,
-    mock_system_status,
-    mock_validate_plex_config_folder,
+    mock_wizard,
 )
+
+# What the step 4 fields are changed to (the defaults are 10 s, quality 4 and 2 FFmpeg threads).
+_DEVICES = [{"device": f"/dev/nvidia{n}", "name": f"Test GPU {n}", "type": "nvidia"} for n in (0, 1)]
+_PROCESSING = {
+    "gpu_config": [{**_DEVICES[0], "ffmpeg_threads": 3}, {**_DEVICES[1], "ffmpeg_threads": 2}],
+    "thumbnail_interval": 7,
+    "thumbnail_quality": 6,
+}
+
+
+def _change_processing_and_continue(page: Page) -> None:
+    expect(page.locator("#gpuDetecting")).to_be_hidden()
+    page.locator(".gpu-tuning-threads").first.fill("3")
+    page.locator("#thumbnailInterval").fill("7")
+    page.locator("#thumbnailQuality").fill("6")
+    page.locator("#step4Next").click()
+
+
+def _finish_with_token(page: Page, token: str) -> None:
+    expect_wizard_step(page, 5)
+    page.locator("#newToken").fill(token)
+    page.locator("#confirmToken").fill(token)
+    page.locator("#finishSetup").click()
+    page.wait_for_url("**/", timeout=5000)
+
+
+def _saved_with(saved: list[dict], key: str) -> list[dict]:
+    return [body for body in saved if key in body]
 
 
 @pytest.mark.e2e
 class TestPlexHappyPath:
     def test_plex_full_wizard_completes(self, wizard_page: Page, app_url_wizard: str) -> None:
-        # Mock every endpoint the Plex wizard touches.
-        mock_plex_libraries(wizard_page)
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_validate_plex_config_folder(wizard_page, valid=True)
-        mock_settings_get(wizard_page)
-        mock_system_status(wizard_page)
-        mock_setup_token_info(wizard_page, env_controlled=False)
-        captured_token = capture_setup_set_token(wizard_page, ok=True)
-        called_complete = mock_setup_complete(wizard_page, redirect="/")
-        # Stub the literal "/" navigation only — the previous broader
-        # **/ glob caused state-leak hangs across consecutive tests.
-        import re
+        mocks = mock_wizard(wizard_page)
 
-        wizard_page.route(
-            re.compile(r"/$"),
-            lambda r: r.fulfill(content_type="text/html", body="<html>home</html>"),
-        )
-
-        wizard_page.goto(f"{app_url_wizard}/setup")
-        wizard_page.wait_for_load_state("domcontentloaded")
-
-        # Step 1 — Plex manual sign-in.
-        wizard_page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
-        wizard_page.evaluate("document.getElementById('manualConnectDetails').open = true")
-        wizard_page.locator("#manualPlexUrl").fill("http://plex.local:32400")
-        wizard_page.locator("#manualPlexToken").fill("plex-tok")
-        wizard_page.locator("#manualPlexTestBtn").click()
-        expect(wizard_page.locator("#manualPlexResult")).to_contain_text("Connected", timeout=5000)
-        # Click Next explicitly — the 600 ms auto-advance setTimeout was
-        # removed in this PR because it raced Playwright's stability
-        # check on ``#step1Next`` and made every wizard-driving e2e
-        # test go amber on CI shards 2/3. The Next button is visible
-        # and enabled on connection success, so the user clicks it.
-        expect(wizard_page.locator("#step1Next")).to_be_visible()
-        expect(wizard_page.locator("#step1Next")).to_be_enabled()
-        wizard_page.locator("#step1Next").click()
-        expect(wizard_page.locator('div.setup-step[data-step="2"]')).to_have_class("setup-step active", timeout=3000)
+        drive_wizard_to(wizard_page, app_url_wizard, 2)
         wizard_page.locator(".library-card").first.click()
         wizard_page.locator(".library-card").nth(1).click()
         wizard_page.locator("#step2Next").click()
 
-        # Step 3 — paths.
-        expect(wizard_page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
-        wizard_page.locator("#wizardPlexConfigFolder").fill("/plex")
+        expect_wizard_step(wizard_page, 3)
+        wizard_page.locator("#wizardPlexConfigFolder").fill("/config/plex")
         wizard_page.locator("#step3Next").click()
 
-        # Step 4 — processing.
-        expect(wizard_page.locator('div.setup-step[data-step="4"]')).to_have_class("setup-step active")
-        expect(wizard_page.locator("#gpuDetecting")).to_be_hidden()
-        wizard_page.locator("#step4Next").click()
+        expect_wizard_step(wizard_page, 4)
+        _change_processing_and_continue(wizard_page)
+        _finish_with_token(wizard_page, "happy-path-token-1")
 
-        # Step 5 — security/token.
-        expect(wizard_page.locator('div.setup-step[data-step="5"]')).to_have_class("setup-step active")
-        wizard_page.locator("#newToken").fill("happy-path-token-1")
-        wizard_page.locator("#confirmToken").fill("happy-path-token-1")
-        wizard_page.locator("#finishSetup").click()
-        wizard_page.wait_for_url("**/", timeout=5000)
+        saved = mocks.settings_saved
+        # Step 2's Next saves the signed-in connection and the picks, each with the name and type Plex gave.
+        assert _saved_with(saved, "selected_libraries") == [
+            {
+                "plex_url": "http://plex.local:32400",
+                "plex_name": "Attic Plex",
+                "plex_verify_ssl": True,
+                "plex_token": "tok",
+                "selected_libraries": [
+                    {"id": "1", "name": "Movies", "type": "movie"},
+                    {"id": "2", "name": "TV Shows", "type": "show"},
+                ],
+            }
+        ]
+        assert _saved_with(saved, "plex_config_folder") == [
+            {"plex_config_folder": "/config/plex", "path_mappings": [], "exclude_paths": []}
+        ]
+        assert _saved_with(saved, "gpu_config") == [_PROCESSING]
+        assert mocks.tokens == [{"token": "happy-path-token-1", "confirm_token": "happy-path-token-1"}]
+        assert mocks.completed, "complete never fired"
 
-        assert captured_token, "set-token never fired"
-        assert called_complete, "complete never fired"
+
+@pytest.mark.e2e
+class TestProgressBar:
+    def test_the_line_after_a_finished_step_is_the_done_colour(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+
+        drive_wizard_to(wizard_page, app_url_wizard, 2)
+
+        line = wizard_page.locator(".step-connector.completed").first
+        done = wizard_page.evaluate(
+            """() => {
+                const probe = document.body.appendChild(document.createElement('div'));
+                probe.style.backgroundColor = 'var(--ok)';
+                const colour = getComputedStyle(probe).backgroundColor;
+                probe.remove();
+                return colour;
+            }"""
+        )
+        expect(line).to_have_css("background-color", done)
 
 
 @pytest.mark.e2e
 class TestEmbyHappyPath:
     def test_emby_skips_step2_visits_step3(self, wizard_page: Page, app_url_wizard: str) -> None:
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_settings_get(wizard_page)
-        mock_system_status(wizard_page)
-        mock_setup_token_info(wizard_page, env_controlled=False)
+        mocks = mock_wizard(wizard_page)
         mock_emby_password_auth(wizard_page, ok=True)
         mock_servers_test_connection(wizard_page, ok=True)
-        capture_servers_save(wizard_page, vendor="emby")
-        captured_token = capture_setup_set_token(wizard_page, ok=True)
-        called_complete = mock_setup_complete(wizard_page, redirect="/")
-        # Stub the literal "/" navigation only — the previous broader
-        # **/ glob caused state-leak hangs across consecutive tests.
-        import re
-
-        wizard_page.route(
-            re.compile(r"/$"),
-            lambda r: r.fulfill(content_type="text/html", body="<html>home</html>"),
-        )
+        created = capture_servers_save(wizard_page, vendor="emby")
 
         wizard_page.goto(f"{app_url_wizard}/setup")
         wizard_page.wait_for_load_state("domcontentloaded")
@@ -129,19 +130,23 @@ class TestEmbyHappyPath:
         # Emby visits step 3 (path mappings + exclude paths — vendor parity);
         # only Plex-specific Step 2 (library multi-select) is skipped. The
         # Plex config-folder block on step 3 is hidden via JS for non-Plex.
-        expect(wizard_page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
+        expect_wizard_step(wizard_page, 3)
         expect(wizard_page.locator("#step3PlexConfigSection")).to_be_hidden()
         wizard_page.locator("#step3Next").click()
 
-        # Step 4 — GPU + processing options.
-        expect(wizard_page.locator('div.setup-step[data-step="4"]')).to_have_class("setup-step active")
-        expect(wizard_page.locator("#gpuDetecting")).to_be_hidden()
-        wizard_page.locator("#step4Next").click()
+        expect_wizard_step(wizard_page, 4)
+        _change_processing_and_continue(wizard_page)
+        _finish_with_token(wizard_page, "emby-flow-token-9")
 
-        # Step 5 token set.
-        wizard_page.locator("#newToken").fill("emby-flow-token-9")
-        wizard_page.locator("#confirmToken").fill("emby-flow-token-9")
-        wizard_page.locator("#finishSetup").click()
-        wizard_page.wait_for_url("**/", timeout=5000)
-        assert captured_token
-        assert called_complete
+        assert created == [
+            {
+                "type": "emby",
+                "name": "Test Emby",
+                "url": "http://emby.local:8096",
+                "auth": {"method": "password", "access_token": "emby-tok", "user_id": "emby-user-1"},
+                "verify_ssl": True,
+            }
+        ]
+        assert _saved_with(mocks.settings_saved, "gpu_config") == [_PROCESSING]
+        assert mocks.tokens == [{"token": "emby-flow-token-9", "confirm_token": "emby-flow-token-9"}]
+        assert mocks.completed, "complete never fired"

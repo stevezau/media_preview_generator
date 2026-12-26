@@ -4,15 +4,21 @@ from pathlib import Path
 
 import pytest
 
+from media_preview_generator.servers.registry import saved_server_configs
 from media_preview_generator.web import jobs
 from media_preview_generator.web.job_details import (
     job_file_list,
-    job_library_names,
     job_library_scope,
-    saved_server_configs,
+    scope_library_names,
 )
-from media_preview_generator.web.routes.api_inspector import active_job_for
-from tests.test_job_details import app  # noqa: F401
+from media_preview_generator.web.routes._shared_requests import active_job_for
+
+SHARED_FLASK_APP = "api_token"
+
+
+@pytest.fixture
+def app(shared_flask_app):
+    return shared_flask_app
 
 
 @pytest.fixture
@@ -43,7 +49,7 @@ def selected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def test_manifest_selection_retains_libraries_and_target_file_list(selected) -> None:
     _manager, entry, paths, configs = selected
     assert entry.config["file_paths"] == []
-    assert job_library_names(entry, configs) == ["Movies"]
+    assert scope_library_names(job_library_scope(entry, configs), configs) == ["Movies", "TV"]
     assert [(row["server_id"], row["library_id"]) for row in job_library_scope(entry, configs)] == [
         ("plex", "1"),
         ("plex", "2"),
@@ -67,25 +73,24 @@ def test_missing_manifest_does_not_break_job_details_or_match_unselected_files(s
     assert active_job_for(paths[-1]) is None
 
 
-def test_requested_paths_api_pages_searches_and_requires_auth(app, selected, monkeypatch):  # noqa: F811
+def test_requested_paths_api_pages_searches_and_requires_auth(app, auth_headers, selected, monkeypatch):
     from media_preview_generator.web.routes import api_jobs
-    from tests.test_job_details import _HEADERS
 
     manager, entry, paths, _configs = selected
     monkeypatch.setattr(api_jobs, "get_job_manager", lambda: manager)
     endpoint = f"/api/jobs/{entry.id}/files?view=requested"
     client = app.test_client()
     assert client.get(endpoint).status_code == 401
-    response = client.get(endpoint + "&page=3&per_page=500", headers=_HEADERS)
+    response = client.get(endpoint + "&page=3&per_page=500", headers=auth_headers)
     assert response.status_code == 200
     assert response.json["total"] == len(paths)
     assert response.json["files"] == [{"file": paths[-1]}]
     assert response.json["page"] == 3
-    response = client.get(endpoint + "&search=LAST.MKV", headers=_HEADERS)
+    response = client.get(endpoint + "&search=LAST.MKV", headers=auth_headers)
     assert response.json["filtered_count"] == 1
     assert response.json["files"] == [{"file": paths[-1]}]
     (Path(manager.config_dir) / "loudness_inputs" / entry.config["file_paths_ref"]).unlink()
-    response = client.get(endpoint, headers=_HEADERS)
+    response = client.get(endpoint, headers=auth_headers)
     assert response.status_code == 503
     assert "requested paths" in response.json["error"]
 
@@ -99,6 +104,6 @@ def test_jobs_page_reads_manifest_once_for_names_and_scope(selected):
     manager, entry, _paths, configs = selected
     with patch.object(inputs, "read_file_paths", wraps=inputs.read_file_paths) as read:
         (row,) = _job_rows([entry], configs)
-    assert row["library_names"] == ["Movies"]
+    assert row["library_names"] == ["Movies", "TV"]
     assert [pair["library_id"] for pair in row["library_scope"]] == ["1", "2"]
     read.assert_called_once_with(manager.config_dir, entry.config)

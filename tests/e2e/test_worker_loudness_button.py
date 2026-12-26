@@ -16,11 +16,6 @@ from ._mocks import (
 pytestmark = pytest.mark.e2e
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 LOUDNESS_WARNING = {"code": "no_eligible_workers", "job_type": "loudness", "message": "Plex loudness has no worker."}
 
 

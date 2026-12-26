@@ -6,7 +6,7 @@ Credits switched off is never contacted for them.
 
 Two things ``web/static/js/servers.js`` requires of these rows:
 
-* ``severity`` is never ``"info"``: ``_partitionChecks`` drops an info row on purpose, so an info row would
+* ``severity`` is never ``"info"``: ``splitChecks`` drops an info row on purpose, so an info row would
   simply never render. A row with nothing to fix is ``"recommended"`` with ``ok: True`` and lands in "All good".
 * The Jellyfin and Emby plugin rows live in a section whose ``id`` is ``"plugin"``, whose first check's
   ``current`` is ``"not installed"`` or a version string — the install controls read exactly that.
@@ -25,22 +25,22 @@ import html
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from loguru import logger
-
+from ..plex_db.errors import Capability
 from ..servers.base import ServerConfig, ServerType
-from .publishers.base import Capability
+from ..utils import log_swallowed
+from .publishers.base import SERVER_MARKERS_OFF
 
 SECTION_ID = "markers"
 SECTION_TITLE = "Intro & Credits"
-DOCS_ANCHOR = "intro-credits"
 PLUGIN_SECTION_ID = "plugin"
-PLUGIN_DOCS_ANCHOR = "plugin"
 CRITICAL = "critical"
 RECOMMENDED = "recommended"
 
-OFF_LABEL = "Intro & Credits is off for this server"
 OFF_REASON = "Nothing here is checked until you switch it on."
 OFF_TOOLTIP = "Turn it on in the Intro & Credits tab to send intro and credits markers to this server."
+
+UNCHECKED_LABEL = "Couldn't check Intro & Credits"
+UNCHECKED_TOOLTIP = "The check for this server didn't finish."
 
 PASS_LABEL = "Skip buttons need Plex Pass"
 PASS_LABEL_OK = "Plex Pass is active"
@@ -59,8 +59,8 @@ LOCAL_DB_TOOLTIP = (
     "Markers go straight into Plex's database, so this app must run on the Plex machine, or reach it through a Plex "
     "database node."
 )
-# With an agent the check ran on ITS machine, so the row can't say "this machine" — the app is already where it
-# belongs, and the advice above would tell the user to move the one thing the agent exists to avoid moving.
+# With a Plex database node the check ran on ITS machine, so the row can't say "this machine" — the app is already
+# where it belongs, and the advice above would tell the user to move the one thing the node exists to avoid moving.
 LOCAL_DB_LABEL_AGENT = "The Plex database node isn't on the machine with Plex's database"
 LOCAL_DB_LABEL_AGENT_OK = "The Plex database node is on the machine with Plex's database"
 LOCAL_DB_REASON_AGENT = "Run the Plex database node on the Plex machine, with Plex's config folder on a local disk."
@@ -91,7 +91,7 @@ AGENT_TOOLTIP = (
     "A Plex on another machine is written by the Plex database node running beside it; without it, no marker "
     "reaches this server."
 )
-# Connection state (``publishers.plex_remote.AGENT_*``) → this row's label, ``current`` and reason. An unknown state
+# Connection state (``plex_db.remote.AGENT_*``) → this row's label, ``current`` and reason. An unknown state
 # reads as "can't be reached", the same fallback the Edit tab's badge uses (``markers_server_tab.js AGENT_BADGES``).
 AGENT_STATES: dict[str, tuple[str, str, str]] = {
     "unreachable": (
@@ -115,7 +115,7 @@ AGENT_STATES: dict[str, tuple[str, str, str]] = {
         "Start that node with the Plex database role (NODE_ROLES=worker,plex_db), or choose another node in "
         "Edit → Connection.",
     ),
-    # This app refused to send anything (``plex_remote.node_refusal``).
+    # This app refused to send anything (``plex_db.remote.node_refusal``).
     "disabled": (
         "The Plex database node is turned off",
         "turned off",
@@ -136,7 +136,7 @@ AGENT_FALLBACK_STATE = "unreachable"
 # States where this app refused to send anything: the fix is in this app (the Nodes page, Edit → Connection), not on
 # the node's machine.
 AGENT_FIXED_IN_APP = frozenset({"disabled", "no_node", "unconfirmed_node"})
-# Connected, and refused anyway: the agent is beside a different Plex than this server (a mistyped address).
+# Connected, and refused anyway: the node is beside a different Plex than this server (a mistyped address).
 AGENT_WRONG_PLEX = (
     "The Plex database node is beside a different Plex",
     "wrong Plex server",
@@ -202,7 +202,7 @@ DETECTION_TOOLTIP = (
     "Plex finds markers itself only in libraries where its server setting and the library's own setting are both on."
 )
 DETECTION_EXPLANATION = (
-    "<p>When Plex analyzes a file again, its own detection replaces every marker on it, this app's included. The next "
+    "<p>When Plex analyses a file again, its own detection replaces every marker on it, this app's included. The next "
     "Intro &amp; Credits job puts this app's back, but the file shows Plex's times until then. This check looks at Plex's "
     "server-wide <em>Generate intro video markers</em> and <em>Generate credits video markers</em> settings (Plex "
     "settings → Library). Only TV libraries have intro detection.</p>"
@@ -245,9 +245,8 @@ class MarkerFacts:
     """What the Edit tab's capability check knows about one server's Intro & Credits setup.
 
     Attributes:
-        enabled: Whether Intro & Credits is switched on for this server; ``None`` when that couldn't be read
-            (then no Intro & Credits row is emitted at all).
-        state: The :class:`~media_preview_generator.markers.publishers.base.Capability` value the check
+        enabled: Whether Intro & Credits is switched on for this server; ``None`` when that couldn't be read.
+        state: The :class:`~media_preview_generator.plex_db.errors.Capability` value the check
             returned, or ``"unknown"``.
         details: That report's ``details`` — the facts the rows below are read from.
         message: That report's message, for a refusal no other row explains.
@@ -256,6 +255,7 @@ class MarkerFacts:
         library_detection: Each library's own "Intro markers" / "Credits markers" settings, as
             :meth:`~media_preview_generator.servers.plex.PlexServer.get_library_marker_detection` returns them;
             None when they weren't read or couldn't be.
+        check_failed: Why the check itself failed, "" when it ran (then :func:`unchecked_section` is the answer).
     """
 
     enabled: bool | None
@@ -265,6 +265,7 @@ class MarkerFacts:
     keep_plex: bool = False
     libraries: tuple[tuple[str, str], ...] = ()
     library_detection: dict[str, dict[str, Any]] | None = None
+    check_failed: str = ""
 
     @property
     def on(self) -> bool:
@@ -279,9 +280,9 @@ class MarkerFacts:
 
     @property
     def agent(self) -> dict[str, Any] | None:
-        """The Plex marker agent's block from the capability details; None when no agent did the check.
+        """The Plex database node's block from the capability details; None when no node did the check.
 
-        Its presence is what switches this server's Plex rows to the agent's wording, exactly as it does on the
+        Its presence is what switches this server's Plex rows to the node's wording, exactly as it does on the
         Edit tab (``markers_server_tab.js agentDetails``).
         """
         value = self.details.get("agent")
@@ -289,16 +290,16 @@ class MarkerFacts:
 
     @property
     def agent_state(self) -> str | None:
-        """The agent's connection state, or None when no agent did the check.
+        """The node's connection state, or None when no node did the check.
 
-        ``""`` for an agent block that doesn't say — read as :data:`AGENT_FALLBACK_STATE` where it is used.
+        ``""`` for a node block that doesn't say — read as :data:`AGENT_FALLBACK_STATE` where it is used.
         """
         agent = self.agent
         return None if agent is None else str(agent.get("state") or "")
 
     @property
     def agent_refused(self) -> bool:
-        """Whether the capability check stopped at the agent, so nothing past it was read at all."""
+        """Whether the capability check stopped at the node, so nothing past it was read at all."""
         return self.state == Capability.AGENT_UNAVAILABLE.value
 
     @property
@@ -410,8 +411,8 @@ def marker_facts(server: Any, config: ServerConfig | None) -> MarkerFacts:
         config: The server's config; ``None`` for a client built from the legacy single-server Config.
 
     Returns:
-        The facts. ``enabled`` is ``None`` when the settings or the status payload couldn't be read — then no
-        Intro & Credits row is emitted rather than a guessed one.
+        The facts. ``enabled`` is ``None`` when the settings or the status payload couldn't be read; ``check_failed``
+        then says so, and also when the capability check itself failed.
     """
     if config is None:
         return MarkerFacts(enabled=None)
@@ -423,8 +424,8 @@ def marker_facts(server: Any, config: ServerConfig | None) -> MarkerFacts:
     try:
         settings = load_server(config.markers, config.type.value)
     except Exception as exc:
-        logger.debug("Intro & Credits settings for {} unreadable: {}", config.name, type(exc).__name__)
-        return MarkerFacts(enabled=None)
+        log_swallowed("WARNING", "Intro & Credits settings for {} unreadable: {!r}", config.name, exc, exc=exc)
+        return MarkerFacts(enabled=None, check_failed=f"Couldn't read this server's settings ({type(exc).__name__})")
     if not settings.enabled:
         return MarkerFacts(enabled=False)
 
@@ -433,8 +434,8 @@ def marker_facts(server: Any, config: ServerConfig | None) -> MarkerFacts:
     try:
         payload = server_status_payload(server, config)
     except Exception as exc:
-        logger.debug("Intro & Credits status for {} failed: {}", config.name, type(exc).__name__)
-        return MarkerFacts(enabled=None)
+        log_swallowed("WARNING", "Intro & Credits status for {} failed: {!r}", config.name, exc, exc=exc)
+        return MarkerFacts(enabled=None, check_failed=f"Couldn't check this server ({type(exc).__name__})")
     capability = payload.get("capability") or {}
     details = capability.get("details")
     facts = MarkerFacts(
@@ -443,6 +444,8 @@ def marker_facts(server: Any, config: ServerConfig | None) -> MarkerFacts:
         details=dict(details) if isinstance(details, dict) else {},
         message=str(capability.get("message") or ""),
     )
+    if facts.state == _UNKNOWN_STATE and facts.message:  # the check itself failed (``inspect``)
+        facts = replace(facts, check_failed=facts.message)
     if config.type is not ServerType.PLEX:
         return facts
     from .ownership import marker_libraries
@@ -461,12 +464,12 @@ def marker_facts(server: Any, config: ServerConfig | None) -> MarkerFacts:
     try:
         library_detection = server.get_library_marker_detection([library_id for library_id, _ in facts.libraries])
     except Exception as exc:
-        logger.debug("Plex library detection prefs for {} failed: {}", config.name, type(exc).__name__)
+        log_swallowed("DEBUG", "Plex library detection prefs for {} failed: {!r}", config.name, exc, exc=exc)
         library_detection = None
     return replace(facts, library_detection=library_detection if isinstance(library_detection, dict) else None)
 
 
-def _row(
+def readiness_row(
     check_id: str,
     label: str,
     *,
@@ -482,7 +485,6 @@ def _row(
     fix_label: str | None = None,
     fix_where: str | None = None,
     bulk: bool = True,
-    docs_anchor: str = DOCS_ANCHOR,
 ) -> dict[str, Any]:
     """One check in the envelope ``MediaServer.previews_readiness`` documents.
 
@@ -492,7 +494,6 @@ def _row(
     check: dict[str, Any] = {
         "id": check_id,
         "label": label,
-        "docs_anchor": docs_anchor,
         "tooltip": tooltip,
         "explanation": explanation,
         "ok": ok,
@@ -514,31 +515,38 @@ def _row(
     return check
 
 
-def _section(checks: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Wrap Intro & Credits rows in their section; None when there is nothing to say."""
-    if not checks:
-        return None
+def readiness_envelope(
+    checks: list[dict[str, Any]],
+    *,
+    section_id: str = SECTION_ID,
+    title: str = SECTION_TITLE,
+) -> dict[str, Any]:
+    """A section around its rows: ``ok`` when every row is, ``critical`` when a critical row fails."""
     failing_critical = any(c["ok"] is False and c["severity"] == CRITICAL for c in checks)
     return {
-        "id": SECTION_ID,
-        "title": SECTION_TITLE,
-        "docs_anchor": DOCS_ANCHOR,
+        "id": section_id,
+        "title": title,
         "ok": all(c["ok"] for c in checks),
         "severity": CRITICAL if failing_critical else RECOMMENDED,
         "checks": checks,
     }
 
 
+def _section(checks: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Wrap Intro & Credits rows in their section; None when there is nothing to say."""
+    return readiness_envelope(checks) if checks else None
+
+
 def off_section() -> dict[str, Any]:
     """The one row a server with Intro & Credits switched off gets.
 
     Emitted as ``recommended`` + ``ok: True`` so it lands in "All good": an ``info`` row is dropped by
-    ``servers.js _partitionChecks`` and would never render. No ``current``/``recommended`` pair — the label
+    ``shared_ui.js splitChecks`` and would never render. No ``current``/``recommended`` pair — the label
     already says the state.
     """
-    row = _row(
+    row = readiness_row(
         "markers_off",
-        OFF_LABEL,
+        SERVER_MARKERS_OFF,
         severity=RECOMMENDED,
         ok=True,
         tooltip=OFF_TOOLTIP,
@@ -549,20 +557,30 @@ def off_section() -> dict[str, Any]:
         ),
         reason=OFF_REASON,
     )
-    return {
-        "id": SECTION_ID,
-        "title": SECTION_TITLE,
-        "docs_anchor": DOCS_ANCHOR,
-        "ok": True,
-        "severity": RECOMMENDED,
-        "checks": [row],
-    }
+    return readiness_envelope([row])
+
+
+def unchecked_section(reason: str) -> dict[str, Any]:
+    """The one row a server gets when its Intro & Credits check failed: no rows would read as nothing wrong."""
+    row = readiness_row(
+        "markers_unchecked",
+        UNCHECKED_LABEL,
+        severity=RECOMMENDED,
+        ok=False,
+        tooltip=UNCHECKED_TOOLTIP,
+        explanation=(
+            "<p>The check for this server didn't finish, so this card can't say whether markers can be sent to it. "
+            "Open this card again to check once more. The app's log has the details.</p>"
+        ),
+        reason=reason,
+    )
+    return readiness_envelope([row])
 
 
 def agent_check(facts: MarkerFacts) -> dict[str, Any] | None:
-    """The Plex marker agent's row, or None when no agent is configured for this server.
+    """The Plex database node's row, or None when no node is configured for this server.
 
-    The agent is the whole write path for a Plex on another machine, and a refusal by it (``AGENT_UNAVAILABLE``)
+    The node is the whole write path for a Plex on another machine, and a refusal by it (``AGENT_UNAVAILABLE``)
     stops the capability check before Plex Pass, the marker list and the database are read. Without this row those
     unknown facts emit nothing, so a Plex writing no markers at all would show either no Intro & Credits section
     or — when Plex itself still answers over HTTP — a lone green "Plex Pass is active".
@@ -571,25 +589,25 @@ def agent_check(facts: MarkerFacts) -> dict[str, Any] | None:
         facts: This server's facts, from :func:`marker_facts`.
 
     Returns:
-        The row, or None when no agent answered this check — this server has none, or the check stopped before
+        The row, or None when no node answered this check — this server has none, or the check stopped before
         it (Intro & Credits off, or the database write not confirmed yet).
     """
     if facts.agent is None and not facts.agent_refused:
         return None
     agent = facts.agent or {}
     state = facts.agent_state or AGENT_FALLBACK_STATE
-    # Connected AND not refused: an agent that answered is still refused when it turns out to be beside a
+    # Connected AND not refused: a node that answered is still refused when it turns out to be beside a
     # different Plex than this server, and that must not read as a passing row.
     ok = state == AGENT_RECOMMENDED and not facts.agent_refused
     if ok:
         label, current, reason = AGENT_LABEL_OK, AGENT_RECOMMENDED, None
     elif agent.get("wrong_plex"):
-        # Only ``_another_plexs_agent`` sets this. Inferring it from "connected yet refused" would also catch an
-        # agent whose answer simply couldn't be decoded, and send the user to change a correct address.
+        # Only ``_another_plexs_node`` sets this. Inferring it from "connected yet refused" would also catch an
+        # node whose answer simply couldn't be decoded, and send the user to change a correct address.
         label, current, reason = AGENT_WRONG_PLEX
     else:
         label, current, reason = AGENT_STATES.get(state, AGENT_STATES[AGENT_FALLBACK_STATE])
-    return _row(
+    return readiness_row(
         "markers_plex_agent",
         label,
         severity=CRITICAL,
@@ -610,9 +628,11 @@ def plex_section(facts: MarkerFacts) -> dict[str, Any] | None:
         facts: This server's facts, from :func:`marker_facts`.
 
     Returns:
-        The section to append to Plex's readiness envelope; None when Intro & Credits is off (use
-        :func:`off_section`), or when the capability check couldn't establish a single fact.
+        The section to append to Plex's readiness envelope (:func:`unchecked_section` when the check failed); None
+        when Intro & Credits is off (use :func:`off_section`), or when the check established no fact.
     """
+    if facts.check_failed:
+        return unchecked_section(facts.check_failed)
     if not facts.on:
         return None
     checks: list[dict[str, Any]] = []
@@ -624,7 +644,7 @@ def plex_section(facts: MarkerFacts) -> dict[str, Any] | None:
     has_pass = facts.plex_pass
     if has_pass is not None:
         checks.append(
-            _row(
+            readiness_row(
                 "markers_plex_pass",
                 PASS_LABEL_OK if has_pass else PASS_LABEL,
                 severity=CRITICAL,
@@ -644,7 +664,7 @@ def plex_section(facts: MarkerFacts) -> dict[str, Any] | None:
     tag_row = facts.marker_list_present
     if tag_row is not None:
         checks.append(
-            _row(
+            readiness_row(
                 "markers_plex_tag_row",
                 TAG_ROW_LABEL_OK if tag_row else TAG_ROW_LABEL,
                 severity=CRITICAL,
@@ -673,7 +693,7 @@ def plex_section(facts: MarkerFacts) -> dict[str, Any] | None:
             here, reason, what_to_do = "this machine", LOCAL_DB_REASON, LOCAL_DB_TODO
             tooltip = LOCAL_DB_TOOLTIP
         checks.append(
-            _row(
+            readiness_row(
                 "markers_plex_db_local",
                 label,
                 severity=CRITICAL,
@@ -696,7 +716,7 @@ def plex_section(facts: MarkerFacts) -> dict[str, Any] | None:
     refused = facts.state not in (Capability.READY.value, _UNKNOWN_STATE) and not facts.details.get("db_busy")
     if refused and not any(c["ok"] is False and c["severity"] == CRITICAL for c in checks):
         checks.append(
-            _row(
+            readiness_row(
                 "markers_plex_db",
                 DB_REFUSED_LABEL,
                 severity=CRITICAL,
@@ -724,7 +744,7 @@ def _setting_names_html(names: dict[str, str], types: tuple[str, ...]) -> str:
 
 def _turn_on_action(library_name: str, library_id: str, types: tuple[str, ...]) -> dict[str, Any]:
     """The per-library Turn on action: that library's own "Intro markers" / "Credits markers" for ``types``."""
-    from ..servers.plex import LIBRARY_MARKER_DETECTION_PREFS
+    from ..servers.plex_marker_prefs import LIBRARY_MARKER_DETECTION_PREFS
 
     settings = _setting_names_html(LIBRARY_SETTING_NAMES, types)
     return {
@@ -809,7 +829,7 @@ def library_marker_checks(facts: MarkerFacts) -> list[dict[str, Any]]:
         if not seen or not all_known:
             return []
         return [
-            _row(
+            readiness_row(
                 "markers_plex_library_markers",
                 HIDDEN_LABEL_OK,
                 severity=CRITICAL,
@@ -821,7 +841,7 @@ def library_marker_checks(facts: MarkerFacts) -> list[dict[str, Any]]:
             )
         ]
     rows = [
-        _row(
+        readiness_row(
             f"markers_plex_library_markers_{library_id}",
             HIDDEN_LABEL.format(library=name),
             severity=CRITICAL,
@@ -862,7 +882,7 @@ def detection_check(facts: MarkerFacts) -> dict[str, Any] | None:
         return None
 
     def row(label: str, *, ok: bool, current: Any = None, recommended: Any = None, **fix: Any) -> dict[str, Any]:
-        return _row(
+        return readiness_row(
             "markers_plex_detection",
             label,
             severity=RECOMMENDED,
@@ -938,7 +958,7 @@ def outdated_plugin_check(facts: MarkerFacts, *, vendor: str, offer_update: bool
     if not facts.on or facts.plugin_takes_markers is not False:
         return None
     actions = {"enable": _install_action(vendor, update=True)} if offer_update else {}
-    return _row(
+    return readiness_row(
         "markers_plugin_outdated",
         OUTDATED_LABEL,
         severity=RECOMMENDED,
@@ -956,7 +976,6 @@ def outdated_plugin_check(facts: MarkerFacts, *, vendor: str, offer_update: bool
         # Pinned rather than inferred: ``servers.js`` would read the string "newest" as truthy and pick
         # ``enable`` by luck, not by contract.
         fix_action="enable" if offer_update else None,
-        docs_anchor=PLUGIN_DOCS_ANCHOR,
     )
 
 
@@ -980,8 +999,11 @@ def emby_plugin_section(facts: MarkerFacts, *, catalog_listed: bool | None = Non
             report doesn't (it only carries the fact while the plugin is missing).
 
     Returns:
-        The section, or None when Intro & Credits is off or the plugin's state isn't known.
+        The section (:func:`unchecked_section` when the check failed), or None when Intro & Credits is off or the
+        plugin's state isn't known.
     """
+    if facts.check_failed:
+        return unchecked_section(facts.check_failed)
     if not facts.on:
         return None
     installed = facts.plugin_installed
@@ -992,7 +1014,7 @@ def emby_plugin_section(facts: MarkerFacts, *, catalog_listed: bool | None = Non
     # otherwise the row says to install it by hand (``markers_server_tab.js``).
     can_install = listed is True
     checks = [
-        _row(
+        readiness_row(
             "markers_plugin_installed",
             EMBY_PLUGIN_LABEL,
             severity=CRITICAL,
@@ -1009,20 +1031,11 @@ def emby_plugin_section(facts: MarkerFacts, *, catalog_listed: bool | None = Non
             reason=None if installed else _missing_plugin_reason(listed),
             actions={"enable": _install_action("emby", update=False)} if (can_install and not installed) else {},
             fix_action="enable" if (can_install and not installed) else None,
-            docs_anchor=PLUGIN_DOCS_ANCHOR,
         )
     ]
     outdated = outdated_plugin_check(facts, vendor="emby", offer_update=can_install)
     if outdated is not None:
         checks.append(outdated)
-    failing_critical = any(c["ok"] is False and c["severity"] == CRITICAL for c in checks)
-    return {
-        "id": PLUGIN_SECTION_ID,
-        # The subheading the approved pack draws over these rows. Not the plugin's name: that is the first
-        # row's label, and the card would print it twice.
-        "title": "Plugin",
-        "docs_anchor": PLUGIN_DOCS_ANCHOR,
-        "ok": all(c["ok"] for c in checks),
-        "severity": CRITICAL if failing_critical else RECOMMENDED,
-        "checks": checks,
-    }
+    # The subheading the approved pack draws over these rows. Not the plugin's name: that is the first row's label,
+    # and the card would print it twice.
+    return readiness_envelope(checks, section_id=PLUGIN_SECTION_ID, title="Plugin")

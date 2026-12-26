@@ -7,17 +7,14 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._mocks import _fulfill_json, mock_dashboard_defaults
+from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
+
+from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_worker_groups
 
 LONG_DEVICE = "Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770] (rev 04)"
 ROW_CAP = 8
 ROWS = "#workerGroupLiveRows .worker-slot:visible"
 JOB = "abcd1234-0000-4000-8000-0000000000{:02d}"
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
 
 
 def _member(member_id: str, count: int, resource: str = "cpu", types: tuple[str, ...] = ("previews",)) -> dict:
@@ -60,7 +57,6 @@ def _worker(group: dict, number: int, *, busy: bool, kind: str = "previews", mem
         "current_file": f"/data/tv/Episode {number}.mkv" if busy else "",
         "job_id": JOB.format(number) if busy else None,
         "job_kind": kind,
-        "library_name": "TV Shows",
         "ffmpeg_started": busy and kind == "previews",
         "speed": "3.2x",
         "eta": "4m 10s",
@@ -74,20 +70,20 @@ def _open(page: Page, app_url: str, groups: list[dict], workers: list[dict], wid
         "groups": groups,
         "revision": 1,
         "timezone": "UTC",
-        "limits": {"cpu": 64, "gpu": 64, "members": 8},
+        "limits": {"cpu": MAX_CPU_WORKERS, "gpu": MAX_GPU_WORKERS},
         "hardware": [{"device": "/dev/dri/renderD128", "name": LONG_DEVICE, "type": "intel", "status": "ok"}],
         "capacity": {
             "groups": [
                 {
                     "id": g["id"],
-                    "state": "busy",
+                    "state": "active",
                     "busy": sum(1 for w in workers if w["group_id"] == g["id"] and w["status"] == "processing"),
                     "members": [
                         {
                             "id": m["id"],
                             "resource": m["resource"],
                             "device": m["device"],
-                            "state": "busy",
+                            "state": "active",
                             "busy": sum(
                                 1
                                 for w in workers
@@ -104,7 +100,7 @@ def _open(page: Page, app_url: str, groups: list[dict], workers: list[dict], wid
         },
         "warnings": [],
     }
-    page.route("**/api/worker-groups**", lambda r: _fulfill_json(r, state))
+    mock_worker_groups(page, state=state)
     page.route("**/api/jobs/workers", lambda r: _fulfill_json(r, {"workers": workers}))
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(app_url + "/")
@@ -127,7 +123,7 @@ def _loudness_example() -> tuple[list[dict], list[dict]]:
 
 
 @pytest.mark.e2e
-class TestLayoutSwitch:
+class TestDenseTable:
     @pytest.mark.parametrize("count", [1, 4, 5, 12])
     def test_table_layout_is_used_whatever_the_worker_count(self, authed_page: Page, app_url: str, count: int) -> None:
         cpu = _group("cpu", "CPU workers", count)
@@ -207,9 +203,18 @@ class TestNoOverflow:
                 for (const header of document.querySelectorAll('.worker-group-dashboard-header')) {
                     const r = header.getBoundingClientRect();
                     if (r.right > panel.right + 0.5) out.push('header outside');
-                    for (const part of header.querySelectorAll('.g-name, .hw, .g-tools')) {
+                    for (const part of header.querySelectorAll('.g-name, .g-tools')) {
                         const p = part.getBoundingClientRect();
                         if (p.right > r.right + 0.5) out.push('header part outside ' + part.className);
+                    }
+                }
+                // The device rows carry the hardware names.
+                const rows = [...document.querySelectorAll('.mem-h')].filter(visible);
+                if (!rows.length) out.push('no device rows');
+                for (const row of rows) {
+                    for (const part of [row, ...row.querySelectorAll('.devname')]) {
+                        const p = part.getBoundingClientRect();
+                        if (p.right > panel.right + 0.5 || p.left < panel.left - 0.5) out.push('outside ' + part.className);
                     }
                 }
                 return out;
@@ -252,24 +257,24 @@ class TestRowCap:
         )
         assert keys == ["CPU_10", "CPU_11", "CPU_12"]
 
-    def test_running_rows_come_first_and_hidden_running_rows_are_counted_in_the_label(
-        self, authed_page: Page, app_url: str
-    ) -> None:
+    def test_expander_label_counts_the_hidden_running_rows(self, authed_page: Page, app_url: str) -> None:
         cpu = _group("cpu", "CPU workers", 12)
         workers = [_worker(cpu, n, busy=True) for n in range(1, 13)]
         _open(authed_page, app_url, [cpu], workers)
-        more = authed_page.locator(".wg-more").first
-        expect(more).to_have_text("Show 4 more · 4 running")
+        expect(authed_page.locator(".wg-more").first).to_have_text("Show 4 more \u00b7 4 running")
 
-    def test_fallback_row_is_shown_even_beyond_the_cap(self, authed_page: Page, app_url: str) -> None:
+    def test_fallback_rows_are_shown_even_beyond_the_cap(self, authed_page: Page, app_url: str) -> None:
         cpu = _group("cpu", "CPU workers", 12)
         workers = [_worker(cpu, n, busy=True) for n in range(1, 13)]
-        workers[11]["fallback_active"] = True
-        workers[11]["fallback_reason"] = "GPU processing failed"
+        for worker in workers[3:]:
+            worker.update(fallback_active=True, fallback_reason="GPU processing failed")
         _open(authed_page, app_url, [cpu], workers)
-        expect(authed_page.locator('[data-worker-key="CPU_12"]')).to_be_visible()
-        expect(authed_page.locator(ROWS)).to_have_count(ROW_CAP)
-        expect(authed_page.locator(".wg-more").first).to_have_text("Show 4 more · 4 running")
+        # Nine fallback rows sort first and all show, one more than the cap; the other three are the hidden ones.
+        for n in range(4, 13):
+            expect(authed_page.locator(f'[data-worker-key="CPU_{n}"]')).to_be_visible()
+        for n in range(1, 4):
+            expect(authed_page.locator(f'[data-worker-key="CPU_{n}"]')).to_be_hidden()
+        expect(authed_page.locator(".wg-more").first).to_have_text("Show 3 more \u00b7 3 running")
 
     def test_cap_and_show_more_are_per_member_and_expansion_is_remembered_per_group_and_member(
         self, authed_page: Page, app_url: str
@@ -354,6 +359,8 @@ class TestInteractions:
         authed_page.evaluate("window.__opened = []; window.openJobDetails = (...args) => window.__opened.push(args)")
         button = authed_page.get_by_role("button", name=f"View logs for job {JOB.format(1)}")
         expect(button).to_be_visible()
+        expect(button).to_have_attribute("title", "Job logs")
+        # evaluate() calls a function-valued result, which pushes one spurious entry; clear it before the click.
         authed_page.evaluate("window.__opened.length = 0")
         button.click()
         assert authed_page.evaluate("window.__opened") == [[JOB.format(1), "logs"]]
@@ -363,13 +370,19 @@ class TestInteractions:
         workers = [_worker(cpu, n, busy=True) for n in range(1, 4)] + [_worker(cpu, n, busy=False) for n in (4, 5)]
         _open(authed_page, app_url, [cpu], workers)
         row = authed_page.locator('[data-worker-key="CPU_1"]')
-        row.evaluate("e => { e.dataset.sentinel = '1'; }")
+        idle = authed_page.locator('[data-worker-key="CPU_4"]')
+        expect(idle).to_be_hidden()
+        for marked in (row, idle):
+            marked.evaluate("e => { e.dataset.sentinel = '1'; }")
         updated = [dict(w) for w in workers]
         updated[0]["progress_percent"] = 77
+        updated[3] = _worker(cpu, 4, busy=True)
         authed_page.evaluate("w => window.updateWorkerStatuses(w)", updated)
         expect(row.locator("[data-percent]")).to_have_text("77.0%")
-        expect(row).to_have_attribute("data-sentinel", "1")
-        expect(authed_page.locator(ROWS)).to_have_count(3)
+        expect(idle).to_be_visible()
+        for marked in (row, idle):
+            expect(marked).to_have_attribute("data-sentinel", "1")
+        expect(authed_page.locator(ROWS)).to_have_count(4)
         expect(authed_page.locator('[data-worker-key="CPU_1"]')).to_have_count(1)
 
     def test_worker_finishing_moves_to_the_idle_line(self, authed_page: Page, app_url: str) -> None:
@@ -387,6 +400,16 @@ class TestInteractions:
         _open(authed_page, app_url, [cpu], workers)
         expect(authed_page.locator('[data-worker-key="CPU_7"] [data-worker-id]')).to_have_text("#1")
         expect(authed_page.locator("[data-group-idle='cpu:m1'] .wg-idle-n")).to_have_text(["#2", "#3"])
+
+    def test_the_idle_row_is_ruled_off_only_under_busy_rows(self, authed_page: Page, app_url: str) -> None:
+        idle = _group("idle", "Idle GPU", 2, "gpu")
+        busy = _group("busy", "Busy CPU", 2)
+        workers = [_worker(idle, n, busy=False) for n in (1, 2)]
+        workers += [_worker(busy, 3, busy=True), _worker(busy, 4, busy=False)]
+        _open(authed_page, app_url, [idle, busy], workers)
+
+        expect(authed_page.locator("[data-group-idle='idle:m1']")).to_have_css("border-top-width", "0px")
+        expect(authed_page.locator("[data-group-idle='busy:m1']")).to_have_css("border-top-width", "1px")
 
 
 @pytest.mark.e2e
@@ -415,7 +438,7 @@ class TestContrast:
                     return base;
                 };
                 const out = [];
-                const sel = '.worker-slot [data-title], .worker-slot [data-library], .worker-slot [data-percent], .worker-slot [data-kind-chip],'
+                const sel = '.worker-slot [data-title], .worker-slot [data-percent], .worker-slot [data-kind-chip],'
                     + ' .worker-slot [data-worker-job], .worker-slot [data-worker-logs], .worker-slot [data-worker-id], .g-name, .devname .nm, .wg-idle-row';
                 for (const el of document.querySelectorAll(sel)) {
                     if (!el.getClientRects().length || !el.textContent.trim()) continue;

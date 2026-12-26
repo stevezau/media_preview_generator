@@ -5,37 +5,39 @@ configure a media library pointing at the synthetic test fixtures, and
 write a ``servers.env`` file alongside this script with the resulting
 credentials and identities.
 
-Two server types are fully automated:
+Each server is set up through its API or its files:
 
-* **Emby** (``emby/embyserver:latest``) ships with an unconfigured default
+* **Emby** (``emby/embyserver``) ships with an unconfigured default
   admin "MyEmbyUser" with no password. We authenticate as that user,
   capture the ``AccessToken`` and ``ServerId``, then create a movies
   library pointing at ``/em-media``.
-* **Jellyfin** (``lscr.io/linuxserver/jellyfin:10.11``) — the first-run
+* **Jellyfin** (``lscr.io/linuxserver/jellyfin``) — the first-run
   ``/Startup/User`` wizard is broken on a fresh install across 10.9-10.11
   (``Sequence contains no elements``), so we inject an admin API key straight
   into the ``ApiKeys`` table (verified to satisfy the plugin's
   ``RequiresElevation`` endpoints with no completed wizard), install the Media
   Preview Bridge plugin into the bind-mounted config, and create a Movies
-  library at ``/jf-media``. ``--jellyfin-token``/``--jellyfin-user-id`` still
-  accept a manually-captured token to skip the injection.
+  library at ``/jf-media``.
+* **Plex** (``plexinc/pms-docker``) runs unclaimed unless ``PLEX_CLAIM`` (a 4-minute token from
+  <https://plex.tv/claim>) is set before the container starts. An unclaimed Plex answers only requests from its own
+  network namespace, so the tests reach it through ``plex-proxy`` (nginx in that namespace, which drops
+  ``X-Plex-Token``) with a placeholder token. A claimed Plex is reached directly with the admin token read out of the
+  container. Either way ``setup_plex()`` creates a Movies library and waits until Plex has indexed it.
 
-Plex runs unclaimed unless ``PLEX_CLAIM`` (a 4-minute token from <https://plex.tv/claim>) is set before the
-container starts. An unclaimed Plex answers only requests from its own network namespace, so the tests reach it
-through ``plex-proxy`` (nginx in that namespace, which drops ``X-Plex-Token``) with a placeholder token. A claimed Plex
-is reached directly with the admin token read out of the container. Either way ``setup_plex()`` creates the Movies
-library and waits until Plex has indexed it.
-
-The output ``servers.env`` is consumed by the integration tests (which
-import it via :mod:`os.environ` to address the live containers).
+``conftest.py`` in this folder parses ``servers.env`` into the fixtures the integration tests use. The exit code is 1
+when any requested server could not be set up; the ones that worked are written all the same.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import subprocess
 import sys
 import time
 import uuid
+import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
@@ -67,6 +69,7 @@ class ServerCredentials:
 
     name: str
     server_id: str
+    version: str
     access_token: str
     user_id: str
     base_url: str
@@ -154,9 +157,13 @@ def setup_emby(*, base_url: str = EMBY_URL) -> ServerCredentials:
                 f"Emby AddVirtualFolder failed: HTTP {add_response.status_code} {add_response.text[:300]}"
             )
 
+    info_response = requests.get(f"{base_url}/System/Info", headers=_authed_headers(access_token), timeout=30)
+    info_response.raise_for_status()
+
     return ServerCredentials(
         name="emby",
         server_id=server_id,
+        version=str(info_response.json().get("Version") or "unknown"),
         access_token=access_token,
         user_id=user_id,
         base_url=base_url,
@@ -170,9 +177,6 @@ def setup_plex(*, base_url: str = PLEX_URL, proxy_url: str = PLEX_PROXY_URL) -> 
     A claimed Plex (``PLEX_CLAIM`` set on first start) persists an admin token in Preferences.xml, read here through
     ``docker exec`` and used directly. An unclaimed one has no token: it is reached through ``proxy_url``.
     """
-    import re
-    import subprocess
-
     _wait_for_http(f"{base_url}/identity")
 
     proc = subprocess.run(
@@ -199,14 +203,14 @@ def setup_plex(*, base_url: str = PLEX_URL, proxy_url: str = PLEX_PROXY_URL) -> 
 
     resp = requests.get(f"{url}/identity", timeout=10)
     resp.raise_for_status()
-    machine_id_match = re.search(r'machineIdentifier="([^"]+)"', resp.text)
-    machine_id = machine_id_match.group(1) if machine_id_match else ""
+    identity = ET.fromstring(resp.content)
 
     _ensure_plex_movies_library(url, token)
 
     return ServerCredentials(
         name="plex",
-        server_id=machine_id,
+        server_id=identity.get("machineIdentifier", ""),
+        version=identity.get("version", "unknown"),
         access_token=token,
         user_id="",
         base_url=url,
@@ -258,7 +262,7 @@ _JF_PROGRAMDATA = _JF_BIND / "data"
 _JF_DB = _JF_PROGRAMDATA / "data" / "jellyfin.db"
 _JF_PLUGINS = _JF_PROGRAMDATA / "plugins"
 
-_PLUGIN_DIR = HERE.parent.parent / "jellyfin-plugin"
+_PLUGIN_DIR = HERE.parent.parent / "plugins" / "jellyfin"
 _PLUGIN_DLL = _PLUGIN_DIR / "bin" / "Release" / "net9.0" / "Jellyfin.Plugin.MediaPreviewBridge.dll"
 _PLUGIN_GUID = "c2cb9bf9-7c5d-4f1a-9a07-2d6f5e5b0001"
 
@@ -275,15 +279,26 @@ def _plugin_version() -> str:
     return m.group(1)
 
 
+def _plugin_dll_is_current() -> bool:
+    """Whether the built DLL exists and is at least as new as every source file it is built from."""
+    if not _PLUGIN_DLL.exists():
+        return False
+    built_at = _PLUGIN_DLL.stat().st_mtime
+    sources = [*_PLUGIN_DIR.rglob("*.cs"), *_PLUGIN_DIR.rglob("*.csproj")]
+    return all(
+        source.stat().st_mtime <= built_at
+        for source in sources
+        if source.relative_to(_PLUGIN_DIR).parts[0] not in ("bin", "obj")
+    )
+
+
 def _ensure_plugin_dll() -> Path:
-    """Build the Media Preview Bridge plugin DLL via the dotnet SDK image if absent.
+    """Build the Media Preview Bridge plugin DLL via the dotnet SDK image, unless the last build is still current.
 
-    A fresh CI checkout has no ``bin/`` so this builds from the committed plugin
-    source (~20s). Locally it reuses an existing build for fast iteration.
+    Not on every run: the SDK container starts without a package cache, so each build (~20s) downloads the packages
+    again.
     """
-    import subprocess
-
-    if _PLUGIN_DLL.exists():
+    if _plugin_dll_is_current():
         return _PLUGIN_DLL
     print("[setup] building Media Preview Bridge plugin (dotnet sdk:9.0)…", flush=True)
     subprocess.run(
@@ -309,20 +324,33 @@ def _ensure_plugin_dll() -> Path:
     return _PLUGIN_DLL
 
 
-def _install_plugin() -> None:
-    """Install the built DLL + meta.json into Jellyfin's plugins dir (idempotent)."""
+def _plugin_install_dir() -> Path:
+    return _JF_PLUGINS / f"Media Preview Bridge_{_plugin_version()}"
+
+
+def _plugin_is_installed(dll: Path) -> bool:
+    """Whether Jellyfin's plugins dir holds exactly this build, compared by content.
+
+    An edit that keeps the version number would pass a version comparison.
+    """
+    installed = _plugin_install_dir() / dll.name
+    return installed.exists() and _sha256(installed) == _sha256(dll)
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _install_plugin(dll: Path) -> None:
+    """Replace whatever is in Jellyfin's plugins dir with the built DLL + meta.json, so exactly one version loads."""
     import json
     import shutil
 
-    dll = _ensure_plugin_dll()
-    ver = _plugin_version()
-    # Remove any older install so exactly one version loads.
     if _JF_PLUGINS.exists():
         for old in _JF_PLUGINS.glob("Media Preview Bridge_*"):
             shutil.rmtree(old, ignore_errors=True)
-    dest = _JF_PLUGINS / f"Media Preview Bridge_{ver}"
+    dest = _plugin_install_dir()
     dest.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(dll, dest / dll.name)
     (dest / "meta.json").write_text(
         json.dumps(
             {
@@ -331,7 +359,7 @@ def _install_plugin() -> None:
                 "name": "Media Preview Bridge",
                 "owner": "stevezau",
                 "targetAbi": "10.11.0.0",
-                "version": ver,
+                "version": _plugin_version(),
                 "status": "Active",
                 "autoUpdate": False,
                 "assemblies": [],
@@ -339,6 +367,8 @@ def _install_plugin() -> None:
         ),
         encoding="utf-8",
     )
+    # Last, because _plugin_is_installed takes the DLL as proof of a complete install.
+    shutil.copy2(dll, dest / dll.name)
 
 
 def _jf_existing_token() -> str:
@@ -368,7 +398,7 @@ def _jf_plugin_loaded(base_url: str) -> bool:
         return False
 
 
-def setup_jellyfin_via_api_key_injection(*, base_url: str = JELLYFIN_URL) -> ServerCredentials:
+def setup_jellyfin(*, base_url: str = JELLYFIN_URL) -> ServerCredentials:
     """Bootstrap a real Jellyfin 10.11 for the integration suite.
 
     Jellyfin's first-run wizard (``POST /Startup/User``) is broken across
@@ -383,22 +413,24 @@ def setup_jellyfin_via_api_key_injection(*, base_url: str = JELLYFIN_URL) -> Ser
     ``<config>/data/data/jellyfin.db``.
 
     Idempotent: reuses an existing key, only stops/starts Jellyfin when it must
-    inject a key or load a freshly-installed plugin.
+    inject a key or load a plugin build it isn't running.
     """
     import secrets
-    import subprocess
     from datetime import datetime
 
-    _install_plugin()  # drop the DLL in before deciding whether a restart is needed
-
+    dll = _ensure_plugin_dll()
+    install = not _plugin_is_installed(dll)
     token = _jf_existing_token()
-    need_restart = not _jf_plugin_loaded(base_url)  # plugin just installed / not yet loaded
 
-    if not token or need_restart:
+    if install or not token or not _jf_plugin_loaded(base_url):
         subprocess.run([*_COMPOSE, "stop", "jellyfin"], check=True, capture_output=True)
         # try/finally so a sqlite failure (locked DB, schema drift) never leaves
         # Jellyfin stopped — the next up.sh would find a dead server.
         try:
+            if install:
+                # Only while Jellyfin is stopped: an installed build is then always the one a running server loaded,
+                # even when an earlier setup was cut short.
+                _install_plugin(dll)
             if not token:
                 import sqlite3
 
@@ -417,21 +449,27 @@ def setup_jellyfin_via_api_key_injection(*, base_url: str = JELLYFIN_URL) -> Ser
     _wait_for_http(f"{base_url}/System/Info/Public")
 
     # Verify the token works + capture identity. After a restart the public endpoint answers while Jellyfin still
-    # returns 503 to signed-in requests, so wait for this one too.
+    # returns 503 to signed-in requests, then drops connections as its start-up server hands over, so wait for this
+    # one too.
     deadline = time.time() + 180
     while True:
-        info = requests.get(
-            f"{base_url}/System/Info",
-            headers={"X-Emby-Token": token, "Accept": "application/json"},
-            timeout=30,
-        )
-        if info.status_code != 503 or time.time() > deadline:
-            break
+        try:
+            info = requests.get(
+                f"{base_url}/System/Info",
+                headers={"X-Emby-Token": token, "Accept": "application/json"},
+                timeout=30,
+            )
+            if info.status_code != 503 or time.time() > deadline:
+                break
+        except requests.ConnectionError:
+            if time.time() > deadline:
+                raise
         time.sleep(2)
     info.raise_for_status()
-    server_id = str(info.json().get("Id") or "")
+    system = info.json()
+    server_id = str(system.get("Id") or "")
     if not server_id:
-        raise RuntimeError(f"Jellyfin /System/Info returned no Id field with the injected token: {info.json()}")
+        raise RuntimeError(f"Jellyfin /System/Info returned no Id field with the injected token: {system}")
 
     # Configure a Movies library if not already present (idempotent).
     folders_resp = requests.get(
@@ -469,46 +507,13 @@ def setup_jellyfin_via_api_key_injection(*, base_url: str = JELLYFIN_URL) -> Ser
     return ServerCredentials(
         name="jellyfin",
         server_id=server_id,
+        version=str(system.get("Version") or "unknown"),
         access_token=token,
         user_id="",  # API-key auth doesn't have a user context
         base_url=base_url,
         library_remote_path="/jf-media/Movies",
         # ProgramDataPath host path = off-media jellyfin_config_folder.
         config_dir=str(_JF_PROGRAMDATA.resolve()),
-    )
-
-
-def setup_jellyfin_with_existing_token(
-    *,
-    base_url: str,
-    access_token: str,
-    user_id: str,
-) -> ServerCredentials:
-    """Capture identity for an already-set-up Jellyfin (manual wizard).
-
-    Jellyfin 10.9-10.11 have a bug where ``POST /Startup/User`` throws on
-    a fresh install (the controller calls ``Users.First()`` against an
-    empty user table). Until that's fixed upstream we don't try to
-    automate the wizard — instead the user runs it once via the web UI
-    and passes the resulting access token here.
-    """
-    info = requests.get(
-        f"{base_url}/System/Info",
-        headers=_authed_headers(access_token),
-        timeout=30,
-    )
-    info.raise_for_status()
-    server_id = str(info.json().get("Id") or "")
-    if not server_id:
-        raise RuntimeError("Jellyfin /System/Info missing Id field")
-
-    return ServerCredentials(
-        name="jellyfin",
-        server_id=server_id,
-        access_token=access_token,
-        user_id=user_id,
-        base_url=base_url,
-        library_remote_path="/jf-media/Movies",
     )
 
 
@@ -544,77 +549,42 @@ def _write_env_file(credentials: list[ServerCredentials]) -> None:
     )
 
 
+# What each ``--server`` choice runs, in this order for ``all``.
+SETUPS: dict[str, Callable[[], ServerCredentials]] = {
+    "emby": setup_emby,
+    "plex": setup_plex,
+    "jellyfin": setup_jellyfin,
+}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--server",
-        choices=("all", "emby", "jellyfin", "plex"),
+        choices=("all", *SETUPS),
         default="all",
         help="Which server(s) to configure (default: all).",
-    )
-    parser.add_argument(
-        "--jellyfin-token",
-        default=None,
-        help="Jellyfin AccessToken from a manually-completed wizard (Jellyfin's API "
-        "first-run flow is broken; we don't automate it). Pair with --jellyfin-user-id.",
-    )
-    parser.add_argument(
-        "--jellyfin-user-id",
-        default=None,
-        help="Jellyfin admin user id matching --jellyfin-token.",
     )
     args = parser.parse_args()
 
     captured: list[ServerCredentials] = []
-
-    if args.server in ("all", "emby"):
-        print("[setup] configuring emby ...", flush=True)
+    failed: list[str] = []
+    for name in SETUPS if args.server == "all" else (args.server,):
+        print(f"[setup] configuring {name} ...", flush=True)
         try:
-            captured.append(setup_emby())
+            captured.append(SETUPS[name]())
         except Exception as exc:
-            print(f"[setup] emby failed: {exc}", file=sys.stderr)
-            if args.server == "emby":
-                return 1
+            print(f"[setup] {name} failed: {exc}", file=sys.stderr)
+            failed.append(name)
 
-    if args.server in ("all", "plex"):
-        print("[setup] configuring plex ...", flush=True)
-        try:
-            captured.append(setup_plex())
-        except Exception as exc:
-            print(f"[setup] plex failed: {exc}", file=sys.stderr)
-            if args.server == "plex":
-                return 1
-
-    if args.server in ("all", "jellyfin"):
-        if args.jellyfin_token and args.jellyfin_user_id:
-            print("[setup] capturing jellyfin identity ...", flush=True)
-            try:
-                captured.append(
-                    setup_jellyfin_with_existing_token(
-                        base_url=JELLYFIN_URL,
-                        access_token=args.jellyfin_token,
-                        user_id=args.jellyfin_user_id,
-                    )
-                )
-            except Exception as exc:
-                print(f"[setup] jellyfin failed: {exc}", file=sys.stderr)
-        else:
-            print("[setup] configuring jellyfin via API-key injection ...", flush=True)
-            try:
-                captured.append(setup_jellyfin_via_api_key_injection())
-            except Exception as exc:
-                print(f"[setup] jellyfin failed: {exc}", file=sys.stderr)
-                if args.server == "jellyfin":
-                    return 1
-
-    if not captured:
-        print("[setup] no servers configured; nothing to write", file=sys.stderr)
+    if captured:
+        _write_env_file(captured)
+        print(f"[setup] credentials written to {SERVERS_ENV}", flush=True)
+        for c in captured:
+            print(f"  - {c.name} {c.version}: id={c.server_id} url={c.base_url}", flush=True)
+    if failed:
+        print(f"[setup] not configured: {', '.join(failed)}", file=sys.stderr)
         return 1
-
-    _write_env_file(captured)
-    print(f"[setup] credentials written to {SERVERS_ENV}", flush=True)
-    for c in captured:
-        print(f"  - {c.name}: id={c.server_id} url={c.base_url}", flush=True)
     return 0
 
 

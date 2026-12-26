@@ -1,192 +1,87 @@
 # Contributing and development
 
-The supported way to run the app in production is Docker and the web UI. This page is for developing and testing the code: it runs the web app locally.
+Production runs in Docker with the web UI. This page is for working on the code.
 
-## Code of conduct
-
-Be respectful. This project is for Plex, Emby and Jellyfin users alike.
+Be respectful. Report a security problem privately: see the [security policy](SECURITY.md). Using an AI tool? Read
+[AI_POLICY.md](AI_POLICY.md) first.
 
 ## How to contribute
 
 ### Reporting bugs
 
-Check [existing issues](https://github.com/stevezau/media_preview_generator/issues) first, then open one with the [bug report form](https://github.com/stevezau/media_preview_generator/issues/new?template=bug_report.yml). It asks for the app version, your OS, GPU and Docker setup, and the relevant logs.
+Check [existing issues](https://github.com/stevezau/media_preview_generator/issues) first, then use the
+[bug report form](https://github.com/stevezau/media_preview_generator/issues/new?template=bug_report.yml).
 
 ### Suggesting features
 
-Check [existing issues](https://github.com/stevezau/media_preview_generator/issues) for similar requests, then open one with the [feature request form](https://github.com/stevezau/media_preview_generator/issues/new?template=feature_request.yml). Describe the use case and your proposed solution.
+Use the [feature request form](https://github.com/stevezau/media_preview_generator/issues/new?template=feature_request.yml).
+Anything beyond a small fix needs an issue a maintainer has agreed to before you write it.
 
-## Development setup
+## Development setup<a id="prerequisites"></a><a id="quick-start"></a>
 
-### Prerequisites
-
-- Python 3.11+
-- FFmpeg installed locally (for testing media processing)
-- Docker (for container builds)
-- Git
-
-### Quick start
+You need Python 3.11+, FFmpeg, Git, and Docker for image builds.
 
 ```bash
 git clone https://github.com/stevezau/media_preview_generator.git
 cd media_preview_generator
 python -m venv venv
-source venv/bin/activate  # Linux/macOS (use .\venv\Scripts\activate on Windows)
+source venv/bin/activate  # Windows: .\venv\Scripts\activate
 pip install -e ".[dev]"
-
-# Verify
-pytest
-ruff check .
-mypy  # CI fails on any error
+pre-commit install        # optional: runs the checks on every commit
 ```
 
-### Running the app
+Run the web app (add `--reload` for live reload):
 
 ```bash
-# Web UI with gunicorn, as in production
-gunicorn \
-  --bind 0.0.0.0:8080 \
-  --worker-class gthread \
-  --workers 1 \
-  "media_preview_generator.web.wsgi:app"
-
-# With live reload (the same as DEV_RELOAD=true in the container)
-gunicorn --reload \
-  --bind 127.0.0.1:8080 \
-  --worker-class gthread \
-  --workers 1 \
+gunicorn --bind 127.0.0.1:8080 --worker-class gthread --workers 1 --threads 32 \
   "media_preview_generator.web.wsgi:app"
 ```
 
-## Code style
+Keep `--workers 1`: job state, schedules and the frame cache live in the one process.
 
-### Python
+In the container, `DEV_RELOAD=true` turns on live reload.
 
-- Format and lint with `ruff format` and `ruff check`.
-- Type hints are required on function signatures.
-- Docstrings use Google style with Args, Returns and Raises.
-- Log with [`loguru`](https://loguru.readthedocs.io/), not stdlib `logging`.
+## Checks
 
 ```bash
-# Check and fix
-ruff check . --fix
-ruff format .
+pytest                          # unit tests (skips gpu, e2e, integration and tooling)
+pytest tests/config/test_config.py -v   # one file
+pytest -m tooling --no-cov      # repo tooling and docs tests
+ruff check . --fix && ruff format .
+mypy                            # CI fails on any error
+python scripts/check_prose.py   # wording of anything users read
 ```
 
-### Pre-commit hook
+- Browser tests: `pytest -m e2e -n 8 --no-cov`. Never use `-n auto` with them.
+- Mock the Plex API and FFmpeg, and use the fixtures in `tests/conftest.py`. Conventions:
+  [`.claude/rules/testing.md`](.claude/rules/testing.md).
+- Real Plex, Emby and Jellyfin in Docker: [tests/integration/README.md](tests/integration/README.md).
 
-Install [pre-commit](https://pre-commit.com/) to format on every commit:
+## Code and commits
 
-```bash
-pip install pre-commit
-pre-commit install
-```
+- Type hints on function signatures, Google-style docstrings, and [`loguru`](https://loguru.readthedocs.io/) for logs.
+- [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `test:`, `chore:`.
+- Branch from `dev`. `main` is the release branch.
+- After changing a dependency in `pyproject.toml`, run `uv lock` with the uv version the `dev` extras install. To move
+  one package without that, `uv lock --upgrade-package <name>`.
+- A new endpoint goes in `web/routes/api_*.py` with `@api_token_required`, a test and a row in `docs/reference.md`.
+- A new setting goes in `config/__init__.py`, in `_SAVE_SETTINGS_ALLOWED_FIELDS` (`web/routes/api_settings.py`, or saving
+  it is ignored), in `config/limits.py` if it is a number, and in `docs/reference.md`.
+- Code map and design: [ARCHITECTURE.md](ARCHITECTURE.md). Repo conventions: [AGENTS.md](AGENTS.md).
 
-It runs `ruff check --fix` and `ruff format` before each commit, so CI lint passes.
+## Pull requests
 
-### Commit messages
+Open pull requests against `dev`.
 
-Follow [Conventional Commits](https://www.conventionalcommits.org/):
+- Run the checks above and update the docs your change affects.
+- Describe the change, link the issue, and add screenshots for UI changes.
+- CI and an AI review check it, and the maintainer merges. A pull request from a fork gets its AI review when the
+  maintainer asks for it.
 
-```
-feat: Add AMD GPU support
-fix: Handle missing BIF directory
-docs: Update Docker configuration guide
-test: Add tests for SettingsManager
-```
+## Docs
 
-## Testing
-
-```bash
-pytest                                          # All tests
-pytest --cov=media_preview_generator             # With coverage
-pytest tests/test_config.py -v                  # Specific file
-pytest -m "not gpu"                             # Skip GPU tests
-pytest -m tooling --no-cov                      # Repo tooling and docs tests (skipped by default)
-pytest tests/ --ignore=tests/e2e -x             # Quick tests only
-```
-
-### Writing tests
-
-- Use pytest fixtures from `tests/conftest.py`
-- Mock external dependencies (Plex API, FFmpeg)
-
-```python
-def test_config_loads_from_env(monkeypatch, mock_config):
-    monkeypatch.setenv('PLEX_URL', 'http://test:32400')
-    config = load_config(...)
-    assert config.plex_url == 'http://test:32400'
-```
-
-## Project structure
-
-```
-media_preview_generator/
-├── config/       # Config dataclass, paths, validation
-├── gpu/          # GPU discovery, VAAPI/Vulkan probes, FFmpeg capability probing
-├── jobs/         # Orchestrator, dispatcher, worker pool, GPU fallback
-├── job_kinds.py  # Job kinds and their settings
-├── worker_groups.py  # Worker groups
-├── scan_filters.py   # Date added, recent seasons and release-year filters
-├── plex_client.py    # Plex library queries and path resolution
-├── bif_reader.py     # BIF parsing for the preview viewer
-├── processing/   # Per-file preview pipeline: routing, FFmpeg, frame cache, retry queue, HDR
-├── servers/      # Plex, Emby and Jellyfin clients, registry
-│                 # ownership.py maps a file path to the servers that own it
-├── output/       # Preview publishers: Plex bundle BIF, Emby sidecar BIF, Jellyfin trickplay
-│                 # journal.py writes the .meta sidecar that fingerprints the last publish
-├── markers/      # Intro & Credits detection, decisions, per-server publishers
-├── loudness/     # Loudness analysis jobs, resume and undo
-├── inspector/    # Per-file status for the Inspector page
-├── search/       # Library search query parsing and ranking
-├── nodes/        # Worker nodes: the app's client side, and the node server for MODE=node
-├── upgrade.py    # Settings migrations
-└── web/          # Flask app, auth, jobs, settings, scheduler, webhooks, templates, static files
-    ├── config_health.py    # Setup Health
-    ├── webhook_router.py   # /api/webhooks/incoming
-    ├── job_gate.py         # Job start-up gate
-    └── routes/   # HTTP and REST API blueprints (api_*.py per area)
-```
-
-## Architecture
-
-Keep these in mind when changing the web tier:
-
-- Run a single Gunicorn worker. Job state, schedules, and the in-memory frame cache all live in-process. Two or more Gunicorn workers would split that state, and one worker's job would be invisible to the other. The `gthread` worker class with a high thread count handles concurrency inside the one process.
-- WebSocket transport is Flask-SocketIO in `threading` mode, so one Gunicorn worker serves REST and WebSocket without an event-loop framework like eventlet.
-- Long jobs (a full library job can take hours) survive default reverse-proxy timeouts because the Dashboard follows progress over WebSocket, so no HTTP request stays open.
-
-Running more than one process would mean moving that state (frame cache, scheduler, SocketIO) to a shared service such as Redis.
-
-## Key development tasks
-
-### Adding an API endpoint
-
-1. Add route in the appropriate `web/routes/api_*.py` module:
-   ```python
-   @api.route('/new-endpoint')
-   @api_token_required
-   def new_endpoint():
-       return jsonify({'data': 'value'})
-   ```
-2. Add test in `tests/`
-3. Update API documentation in `docs/reference.md`
-
-### Adding a configuration option
-
-1. Add field to the `Config` dataclass in `config/__init__.py`
-2. Add loading / defaulting logic in `load_config()` (also in `config/__init__.py`); path/validation helpers live in `config/paths.py` and `config/validation.py`
-3. Add to `web/settings_manager.py` if the option is web-configurable
-4. Update `mock_config` fixture in `tests/conftest.py`
-5. Document in `docs/reference.md`
-
-### Editing a docs page
-
-The docs site is Jekyll (`docs/_config.yml`, theme in `docs/_layouts`, `docs/_includes`, `docs/assets`).
-Pages are plain GitHub-flavoured Markdown so they also read well on github.com: no Liquid in pages
-(add `render_with_liquid: false` to a page that quotes `{{ }}` template syntax).
-
-Preview it with Docker, no Ruby needed:
+The docs site is Jekyll, from `docs/`. Don't use Liquid in pages (add `render_with_liquid: false` to a page that quotes
+`{{ }}`). Preview it with Docker:
 
 ```bash
 docker run --rm -it -p 4000:4000 -u "$(id -u):$(id -g)" -e HOME=/tmp -e BUNDLE_PATH=/tmp/bundle \
@@ -194,103 +89,52 @@ docker run --rm -it -p 4000:4000 -u "$(id -u):$(id -g)" -e HOME=/tmp -e BUNDLE_P
   sh -c 'bundle install --quiet && bundle exec jekyll serve --host 0.0.0.0'
 ```
 
-After changing anything under `docs/` (a page, `_data/*.yml`, or the `nav` in `_config.yml`),
-regenerate `docs/llms-full.txt` (every docs page in one file, for AI agents):
+After changing anything under `docs/`, run `python scripts/generate_llms_full.py` and commit `docs/llms-full.txt`
+(tests fail when it is out of date).
 
-```bash
-python scripts/generate_llms_full.py         # writes docs/llms-full.txt
-python scripts/generate_llms_full.py --check # CI-style: exits non-zero if it's stale
-```
-
-`tests/test_llms_full.py` fails the build if `docs/llms-full.txt` drifts. `tests/test_docs_site.py`
-builds the real site (host Bundler, or the `ruby` Docker image when there is no Ruby).
+The screenshots come from the app with made-up servers and files:
+`python tests/e2e/snapshots/regen_readme.py --out docs/images/`. It needs `playwright install chromium`. Set
+`SCREENSHOT_SCRUB` to a comma-separated list of names to keep out of the pictures, such as your own domain.
 
 ## Docker build
 
 ```bash
-# Build the image
 docker build -t media-preview-generator:dev .
-
-# Run the development image
 docker run --rm -p 8080:8080 -v $(pwd)/config:/config media-preview-generator:dev
-
-# Multi-architecture build
-docker buildx build --platform linux/amd64,linux/arm64 \
-  -t stevezzau/media_preview_generator:dev --push .
 ```
 
 ## CI/CD for forks
 
-The GitHub Actions workflows live in `.github/workflows/`:
-
-| Workflow | Purpose | Fork action |
-|---|---|---|
-| `ci.yml` | Lint (ruff, actionlint), unit and e2e tests, integration tests, Docker image build/push for `main`, `dev` and tags | Change `DOCKER_IMAGE` (top of the file) to your Docker Hub namespace |
-| `docker-pr.yml` | Builds per-PR Docker previews on GHCR (needs the `build-docker` label) | Nothing to change |
-| `docker-pr-cleanup.yml` | Removes PR-preview images when PRs close | Nothing to change |
-| `docs.yml`, `docs-check.yml` | Build and publish the Jekyll docs site; check docs-only PRs | Nothing to change |
-| `emby-plugin.yml`, `jellyfin-plugin.yml`, `plugins-ci.yml` | Build and release the Emby and Jellyfin plugins | Nothing to change |
-| `marker-agent.yml` | Builds and publishes the Plex database node image to GHCR, and attaches the Windows node zip to the release, on `marker-agent-v*` tags | Nothing to change |
+| Workflows | What a fork needs to do |
+|---|---|
+| `ci.yml` (tests and images) | Change `DOCKER_IMAGE` at the top to your Docker Hub namespace |
+| `ai-review.yml`, `claude.yml` | Add `CLAUDE_CODE_OAUTH_TOKEN`, or disable them |
+| `triage.yml`, `stale.yml` | Set `client-id` in both to your own GitHub App and add its key (`triage.yml` also needs `CLAUDE_CODE_OAUTH_TOKEN`), or disable them |
+| The others | Nothing |
 
 Repository secrets (**Settings → Secrets and variables → Actions**):
 
-| Secret | Used by | Purpose |
-|---|---|---|
-| `DOCKER_USERNAME` / `DOCKER_PASSWORD` | `ci.yml` | Push the app image to Docker Hub |
-| `DOCKERHUB_TOKEN` | `ci.yml` (tag pushes) | Sync `DOCKERHUB_README.md` to the Docker Hub description |
-| `CODECOV_TOKEN` | `ci.yml` | Upload test coverage to Codecov (drives the README coverage badge) |
-| `PLEX_CLAIM_TOKEN` | `ci.yml` | Optional: claims the Plex container used by the real-vendor tests (those tests skip without it) |
-
-`docker-pr.yml`, `docker-pr-cleanup.yml` and `marker-agent.yml` publish to GHCR with the built-in `GITHUB_TOKEN`.
-
-## Debugging
-
-Set the log level to DEBUG in **Settings**, then open a shell in the container if you need one:
-
-```bash
-docker exec -it media-preview-generator /bin/bash
-```
-
-Check detected GPUs in the web UI under **Settings** → **Processing options** → **GPU device tuning**.
-
-## Pull requests
-
-Open pull requests against `dev`.
-
-1. Before submitting:
-   - All tests pass: `pytest` and `pytest -m tooling`
-   - Code formatted: `ruff format .`
-   - No lint errors: `ruff check .`
-   - No type errors: `mypy`
-   - Documentation updated if needed
-
-2. In the description:
-   - Describe the change
-   - Link to related issues
-   - Screenshots for UI changes
-
-3. After the merge:
-   - Delete your feature branch
-   - Update your fork
-
-Using an AI tool? Read [AI_POLICY.md](AI_POLICY.md) first.
+| Secret | Used for |
+|---|---|
+| `DOCKER_USERNAME` / `DOCKER_PASSWORD` | Push the app image to Docker Hub (`ci.yml`) |
+| `DOCKERHUB_TOKEN` | Sync `DOCKERHUB_README.md` to Docker Hub on tag pushes (`ci.yml`) |
+| `CODECOV_TOKEN` | Upload coverage to Codecov (`ci.yml`) |
+| `PLEX_CLAIM_TOKEN` | Optional: claims the test Plex server, for Plex Pass features (`ci.yml`) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | AI reviews and the issue bot |
+| `TRIAGE_APP_PRIVATE_KEY` | The GitHub App that labels and closes issues |
 
 ## Releases
 
-The maintainer cuts releases from `dev`: `main` is fast-forwarded to `dev`, then a GitHub release is published. Its tag is the bare version (`5.2.3`, no `v`), and `setuptools-scm` reads the package version from it. GitHub Actions builds and pushes the Docker image from the tag. The release notes follow the "Release notes" rules in `.claude/rules/writing.md` and appear in the app's "What's new" popup.
-
-The plugins and the Plex database node have their own tags, so an app release never includes them:
-
-- `plugin-v10.11.X.Y` builds both Jellyfin DLLs (`10.11.X.Y` and `12.0.X.Y`) and attaches both zips to one release. `.github/workflows/jellyfin-plugin.yml` also deploys the updated `manifest.json` (two `versions` entries, `targetAbi` `10.11.0.0` and `12.0.0.0`) with the docs site, which is how Jellyfin's catalogue sees the new version. Pull requests that touch the plugin build both in `.github/workflows/plugins-ci.yml`.
-- `emby-plugin-v*` builds the Emby plugin.
-- `marker-agent-v*` builds the Plex database node image and attaches the Windows node zip to the release.
+The maintainer releases from `main`, following [the release steps](.agents/skills/release/SKILL.md). The app's tag is
+the bare version (`5.2.3`, no `v`). The plugins and the Plex database node have their own tags: `plugin-v10.11.X.Y`
+(both Jellyfin builds), `emby-plugin-v*` and `marker-agent-v*`.
 
 ### Building the Jellyfin plugin locally
 
-There is one build per Jellyfin release family, picked with `-p:JellyfinAbi` (default `10.11`):
+Pick the Jellyfin version with `-p:JellyfinAbi` (default `10.11`):
 
 ```bash
-cd jellyfin-plugin
+cd plugins/jellyfin
 # Jellyfin 10.11 (.NET 9)
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src mcr.microsoft.com/dotnet/sdk:9.0 \
     dotnet build -c Release -p:JellyfinAbi=10.11 -o out/10.11
@@ -298,6 +142,13 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src mcr.m
 rm -rf obj
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src mcr.microsoft.com/dotnet/sdk:10.0 \
     dotnet build -c Release -p:JellyfinAbi=12.0 -o out/12.0
+```
+
+Run its tests the same way, one Jellyfin family at a time:
+
+```bash
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src mcr.microsoft.com/dotnet/sdk:9.0 \
+    dotnet test tests -c Release -p:JellyfinAbi=10.11
 ```
 
 Copy `out/<abi>/Jellyfin.Plugin.MediaPreviewBridge.dll` into `<jellyfin-config>/plugins/MediaPreviewBridge_<version>/` and restart Jellyfin.
@@ -310,16 +161,17 @@ On Windows with Python 3.12 and a git clone with its tags (the build reads the a
 powershell -ExecutionPolicy Bypass -File nodes\windows\build.ps1
 ```
 
-This makes `dist\PlexDbNode\` (about 25 MB) with `PlexDbNode.exe` (no window, what the logon entry runs) and `PlexDbNode-debug.exe` (the same program with a console). Only the Plex database role's libraries (`requirements-windows.txt`) are bundled, not FFmpeg or GPU libraries.
-
-`nodes/standalone/smoke_test.py` starts a build against a throwaway Plex folder and checks it answers and sees the database held open. `.github/workflows/windows-node.yml` runs it on every change, then installs the build both ways (logon entry and `-AtStartup`), calls it and uninstalls it.
+This makes `dist\PlexDbNode\`, with `PlexDbNode.exe` and `PlexDbNode-debug.exe` (the same program with a console).
+`nodes/standalone/smoke_test.py` checks a build against a throwaway Plex folder.
 
 ### Building the macOS node
 
-On a Mac with Apple silicon, with Python 3.12 (`python3.12` on `PATH`, or `PYTHON=/path/to/python3.12`) and a git clone with its tags:
+On a Mac with Apple silicon, with Python 3.12 (`python3.12` on `PATH`, or `PYTHON=/path/to/python3.12`) and a git clone
+with its tags:
 
 ```bash
 nodes/macos/build.sh
 ```
 
-This makes `dist/PlexDbNode/` with the `PlexDbNode` program, signed ad hoc by PyInstaller. Windows and macOS share the entry point (`nodes/standalone/plex_db_node.py`), the smoke test and the bundled libraries (`nodes/windows/requirements-windows.txt`). `.github/workflows/macos-node.yml` runs the Plex database tests on a Mac, builds the node, smoke-tests it, then installs it with `install.sh`, calls it and uninstalls it. `install.sh` and `install-worker.sh` source `nodes/macos/_common.sh` from their own folder, so every package that ships one of them ships `_common.sh` beside it. `.github/workflows/macos-worker-node.yml` installs the newest release with `install-worker.sh`, calls it and uninstalls it.
+This makes `dist/PlexDbNode/`. `install.sh` and `install-worker.sh` load `nodes/macos/_common.sh` from their own folder,
+so any package that ships one of them ships `_common.sh` too.

@@ -1,0 +1,50 @@
+/* The section sidebar and its phone menu (_settings_nav.html), for Settings and Nodes. */
+.settings-mobile-nav { display: none; }
+
+.settings-layout {
+    max-width: 1180px;
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    gap: 1.75rem;
+    align-items: start;
+}
+.settings-sidebar {
+    position: sticky;
+    top: calc(var(--settings-nav-h) + var(--settings-header-h) + 1.25rem);
+    max-height: calc(100vh - 9rem);
+    overflow-y: auto;
+    display: grid;
+    gap: 2px;
+}
+.settings-nav-group {
+    padding: 0.875rem 0.625rem 0.375rem;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    color: var(--muted);
+}
+.settings-nav-group:first-child { padding-top: 0; }
+.settings-sidebar .nav-link {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0.4375rem 0.625rem;
+    border-radius: var(--radius-ctl);
+    border-left: 0;
+    font-size: 0.875rem;
+    color: var(--muted);
+}
+.settings-sidebar .nav-link .bi { width: 1rem; color: var(--faint); }
+.settings-sidebar .nav-link:hover { background: var(--inset); color: var(--bs-body-color); }
+.settings-sidebar .nav-link.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 500; }
+.settings-sidebar .nav-link.active .bi { color: var(--accent-text); }
+.settings-sidebar .nav-link.nav-violet.active { background: var(--t-intro-soft); color: var(--t-intro); }
+.settings-sidebar .nav-link.nav-violet.active .bi { color: var(--t-intro); }
+.nav-state-dot { margin-left: auto; }
+.settings-content { min-width: 0; padding-bottom: 40vh; }
+
+@media (max-width: 991.98px) {
+    .settings-layout { grid-template-columns: minmax(0, 1fr); }
+    .settings-mobile-nav { display: block; margin-top: 0.5rem; }
+    .settings-mobile-nav .form-select { height: 2.75rem; }
+    .settings-content { padding-bottom: 60vh; }
+}

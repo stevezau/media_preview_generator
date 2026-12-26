@@ -5,17 +5,16 @@ from __future__ import annotations
 from flask import jsonify, request
 
 from ...library_health.models import Feature, ServerResult
-from ...library_health.runner import get_runner
+from ...library_health.runner import FILES_PER_JOB, get_runner
 from ...library_health.store import default_store
-from ...servers.base import ServerType
+from ...servers.base import ServerType, chapter_thumbnails_on
 from ..auth import api_token_required
 from ..builtin_jobs import LIBRARY_HEALTH_ID, load_builtin_jobs
-from ..scheduler import _LIBRARY_HEALTH_NIGHTLY, job_next_run
+from ..scheduler import LIBRARY_HEALTH_NIGHTLY, job_next_run
 from . import api
-from ._helpers import SERVER_NOT_FOUND
+from ._helpers import SERVER_NOT_FOUND, read_json_object, require_writable_config
+from ._request import int_arg
 
-# Above this many files the page runs a library job instead of a path job.
-PATH_JOB_LIMIT = 1000
 _TYPE_ORDER = {"plex": 0, "emby": 1, "jellyfin": 2}
 _MAX_QUERY_LENGTH = 200
 _MAX_LIMIT = 500
@@ -26,30 +25,16 @@ def _server_sort_key(server: ServerResult) -> tuple[int, str]:
 
 
 def _next_nightly_iso() -> str | None:
-    next_run = job_next_run(_LIBRARY_HEALTH_NIGHTLY)
+    next_run = job_next_run(LIBRARY_HEALTH_NIGHTLY)
     return next_run.isoformat() if next_run else None
 
 
-def _int_param(name: str, default: int) -> int | None:
-    """An integer query param, or None when it isn't one."""
-    raw = request.args.get(name)
-    if raw is None or raw == "":
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        return None
-
-
-def _configured_server_count() -> int | None:
-    """How many enabled media servers are saved; None when the setting can't be read."""
+def _configured_server_count() -> int:
+    """How many enabled media servers are saved."""
+    from ...servers.registry import saved_server_configs
     from ..settings_manager import get_settings_manager
 
-    try:
-        raw_servers = get_settings_manager().get("media_servers") or []
-        return sum(1 for server in raw_servers if server.get("enabled", True))
-    except Exception:
-        return None
+    return sum(server.enabled for server in saved_server_configs(get_settings_manager().get("media_servers")))
 
 
 @api.route("/library-health", methods=["GET"])
@@ -76,7 +61,7 @@ def get_library_health():
             "last_error": runner.last_error(),
             "next_nightly_at": _next_nightly_iso(),
             "nightly_enabled": load_builtin_jobs()[LIBRARY_HEALTH_ID]["enabled"],
-            "path_job_limit": PATH_JOB_LIMIT,
+            "path_job_limit": FILES_PER_JOB,
         }
     )
 
@@ -118,8 +103,8 @@ def list_library_health_files():
     query = request.args.get("q", "")
     if len(query) > _MAX_QUERY_LENGTH:
         return jsonify({"error": f"q must be at most {_MAX_QUERY_LENGTH} characters"}), 400
-    offset = _int_param("offset", 0)
-    limit = _int_param("limit", 100)
+    offset = int_arg("offset", 0)
+    limit = int_arg("limit", 100)
     if offset is None or offset < 0:
         return jsonify({"error": "offset must be a non-negative integer"}), 400
     if limit is None:
@@ -139,7 +124,7 @@ def list_library_health_files():
 @api_token_required
 def start_plex_reread():
     """Ask Plex to re-read the items whose previews exist but aren't showing."""
-    data = request.get_json(silent=True) or {}
+    data = read_json_object()
     server_id = data.get("server_id")
     if not isinstance(server_id, str) or not server_id:
         return jsonify({"error": "server_id is required"}), 400
@@ -151,6 +136,7 @@ def start_plex_reread():
 
 @api.route("/library-health/chapters-job", methods=["POST"])
 @api_token_required
+@require_writable_config
 def start_chapters_job():
     """Start preview jobs that make the chapter thumbnails a library still needs.
 
@@ -161,22 +147,22 @@ def start_chapters_job():
         ``{"started": true, "files": n}``; 400 when there's nothing to do or chapter thumbnails are off, 404 for an
         unknown server.
     """
-    from ...library_health.runner import _settings_registry, start_files_job
+    from ...library_health.runner import settings_registry, start_files_job
 
-    data = request.get_json(silent=True) or {}
+    data = read_json_object()
     server_id = data.get("server_id")
     library_id = data.get("library_id")
     if not isinstance(server_id, str) or not server_id or not isinstance(library_id, str) or not library_id:
         return jsonify({"error": "server_id and library_id are required"}), 400
-    registry = _settings_registry()
+    registry = settings_registry()
     cfg = next((c for c in registry.configs() if c.id == server_id), None) if registry else None
     if cfg is None:
         return jsonify({"error": SERVER_NOT_FOUND}), 404
-    if cfg.type is not ServerType.PLEX or cfg.output.get("chapter_thumbnails") is not True:
+    if cfg.type is not ServerType.PLEX or not chapter_thumbnails_on(cfg):
         return jsonify({"error": "Chapter thumbnails are off for this server"}), 400
     files = [(f.path, f.item_id) for f in default_store().todo_for(server_id, library_id, Feature.CHAPTERS)]
     if not files:
-        return jsonify({"error": "Nothing left to do here: run Check now."}), 400
+        return jsonify({"error": "Nothing left to do here: run Check again."}), 400
     library_name = next((lib.name for lib in cfg.libraries if lib.id == library_id), library_id)
     start_files_job(cfg, files, f"Chapter thumbnails for {library_name}")
     return jsonify({"started": True, "files": len(files)}), 202

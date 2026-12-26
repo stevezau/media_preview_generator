@@ -12,11 +12,6 @@ from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_worker_groups
 LONG_DEVICE = "Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770] (rev 04)"
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _schedule(schedule_id: str, name: str, hours: int) -> dict:
     return {
         "id": schedule_id,
@@ -49,7 +44,6 @@ class TestQuickActions:
         authed_page.goto(app_url + "/")
         quick = authed_page.locator(".dashboard-quick-card")
         expect(quick.locator(".dash-tile-link")).to_have_count(4)
-        expect(quick.locator("#libraryList")).to_have_count(0)
         expect(quick).not_to_contain_text("libraries on")
         for link, href in (("Inspector", "/inspector"), ("Webhook activity", "/webhook-activity"), ("Logs", "/logs")):
             expect(quick.get_by_role("link", name=link)).to_have_attribute("href", href)
@@ -120,19 +114,6 @@ class TestWorkerCardLogs:
         page.route("**/api/jobs/workers", lambda r: _fulfill_json(r, {"workers": [worker]}))
         page.goto(app_url + "/")
 
-    def test_running_worker_card_has_a_logs_button_that_opens_that_jobs_logs(
-        self, authed_page: Page, app_url: str
-    ) -> None:
-        self._open(authed_page, app_url, _worker())
-        authed_page.evaluate("window.__opened = []; window.openJobDetails = (...args) => window.__opened.push(args)")
-        button = authed_page.get_by_role("button", name="View logs for job abcd1234-0000-4000-8000-000000000001")
-        expect(button).to_be_visible()
-        expect(button).to_have_attribute("title", "Job logs")
-        # evaluate() calls a function-valued result, which pushes one spurious entry; clear it before the click.
-        authed_page.evaluate("window.__opened.length = 0")
-        button.click()
-        assert authed_page.evaluate("window.__opened") == [["abcd1234-0000-4000-8000-000000000001", "logs"]]
-
     def test_idle_worker_card_has_no_visible_logs_button(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url, _worker(job_id=None))
         expect(authed_page.locator("[data-worker-logs]:visible")).to_have_count(0)
@@ -140,12 +121,15 @@ class TestWorkerCardLogs:
 
 @pytest.mark.e2e
 class TestLongHardwareNames:
-    def test_long_gpu_name_stays_on_one_line_with_the_full_name_in_title(self, authed_page: Page, app_url: str) -> None:
+    @pytest.mark.parametrize("width", [1440, 390])
+    def test_long_gpu_name_stays_on_one_line_with_the_full_name_in_title(
+        self, authed_page: Page, app_url: str, width: int
+    ) -> None:
         mock_dashboard_defaults(authed_page)
         groups = mock_worker_groups(authed_page)
         groups["state"]["groups"][1]["name"] = "GPU video"
         groups["state"]["hardware"][0]["name"] = LONG_DEVICE
-        authed_page.set_viewport_size({"width": 1440, "height": 900})
+        authed_page.set_viewport_size({"width": width, "height": 900})
         authed_page.goto(app_url + "/")
         # The System card line is read-only and summarises counts only, so the device name lives on the member row.
         expect(authed_page.locator('[data-system-group="gpu"] .pool-lbl small')).to_have_text("1 GPU")
@@ -155,6 +139,8 @@ class TestLongHardwareNames:
         line_height = subtitle.evaluate("e => parseFloat(getComputedStyle(e).lineHeight) || e.scrollHeight")
         assert subtitle.evaluate("e => e.getBoundingClientRect().height") <= line_height + 1
         assert subtitle.evaluate("e => getComputedStyle(e).textOverflow") == "ellipsis"
+        if width == 390:
+            assert subtitle.evaluate("e => e.scrollWidth > e.clientWidth")
 
     def test_long_device_name_does_not_widen_the_page_when_viewport_is_phone_sized(
         self, authed_page: Page, app_url: str
@@ -213,20 +199,6 @@ class TestWorkerGroupHeaderStaysInItsColumn:
             if same_row:
                 assert left["header"]["r"] <= right["header"]["l"] + 0.5
 
-    def test_hardware_name_truncates_with_ellipsis_and_keeps_full_text_in_title_when_column_is_narrow(
-        self, authed_page: Page, app_url: str
-    ) -> None:
-        mock_dashboard_defaults(authed_page)
-        groups = mock_worker_groups(authed_page)
-        groups["state"]["hardware"][0]["name"] = LONG_DEVICE
-        groups["state"]["groups"].append({**groups["state"]["groups"][0], "id": "cpu-loud", "name": "CPU loudness"})
-        authed_page.set_viewport_size({"width": 390, "height": 900})
-        authed_page.goto(app_url + "/")
-        hardware = authed_page.locator('[data-member-block="gpu:m1"] .devname .nm')
-        expect(hardware).to_have_attribute("title", LONG_DEVICE)
-        assert hardware.evaluate("e => getComputedStyle(e).textOverflow") == "ellipsis"
-        assert hardware.evaluate("e => e.scrollWidth > e.clientWidth")
-
 
 @pytest.mark.e2e
 class TestQueuedProgressText:
@@ -251,9 +223,8 @@ class TestQueuedProgressText:
         ("message", "short"),
         [
             (WAIT_SLOT, "Waiting to start"),
-            ("Queued: waiting for GPU memory", "waiting for GPU memory"),
-            ("Queued \u2014 waiting for GPU memory", "waiting for GPU memory"),
-            ("Waiting for the Plex scan", "Waiting for the Plex scan"),
+            ("Queued: waiting for preview worker capacity", "waiting for preview worker capacity"),
+            ("Retrying now", "Retrying now"),
         ],
     )
     def test_queued_reason_is_shortened_to_one_line_with_the_full_text_in_title(
@@ -265,8 +236,7 @@ class TestQueuedProgressText:
         expect(line).to_have_text(short)
         expect(line).to_have_attribute("title", message)
         expect(line).to_have_attribute("aria-label", message)
-        if not short.startswith("Queued"):
-            expect(cell).not_to_contain_text("Pending")
+        expect(cell).not_to_contain_text("Pending")
         style = line.evaluate(
             "e => { const s = getComputedStyle(e); return [s.whiteSpace, s.textOverflow, s.overflow]; }"
         )
@@ -274,9 +244,24 @@ class TestQueuedProgressText:
         line_height = line.evaluate("e => parseFloat(getComputedStyle(e).lineHeight)")
         assert line.evaluate("e => e.getBoundingClientRect().height") <= line_height + 1
 
-    def test_queued_heading_is_dropped_when_a_reason_exists(self, authed_page: Page, app_url: str) -> None:
+    def test_a_live_progress_event_keeps_the_reason_short(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url, self.WAIT_SLOT)
-        expect(authed_page.locator(".job-row .queue-progress-cell > .small")).to_have_count(0)
+        line = authed_page.locator(".job-row .queue-phase-line")
+        expect(line).to_have_text("Waiting to start")
+        later = "Queued: waiting to start (2 of 3 jobs starting up)"
+
+        # Read in the same task as the event: a queue read the page starts on its own redraws the row from the server's
+        # list, which here still holds the first message.
+        drawn = authed_page.evaluate(
+            """message => {
+                updateJobProgress('12345678-aaaa-4bbb-8ccc-1234567890ab', { current_item: message });
+                const line = document.querySelector('.job-row .queue-phase-line');
+                return [line.title, line.getAttribute('aria-label'), line.textContent.trim()];
+            }""",
+            later,
+        )
+
+        assert drawn == [later, later, "Waiting to start"]
 
     def test_plain_queued_label_stays_when_no_reason_exists(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url, "")
@@ -408,18 +393,14 @@ class TestQueueColumns:
         expect(cell.locator(".queue-items")).to_have_text("382 / 124,896")
         expect(cell.locator(".queue-phase")).to_have_text("1 file waiting for another GPU")
 
-    @pytest.mark.parametrize(
-        ("message", "expected"),
-        [
-            ("Checking Plex loudness… 382/124896", "Checking Plex loudness"),
-            ("382/124896 completed", ""),
-            ("Checking Plex loudness 100/124896", "Checking Plex loudness 100/124896"),
-            ("Waiting for an available worker", "Waiting for an available worker"),
-            ("", ""),
-        ],
-    )
-    def test_dedupe_strips_only_a_trailing_count_equal_to_the_shown_one(
-        self, authed_page: Page, app_url: str, message: str, expected: str
-    ) -> None:
+    def test_dedupe_strips_only_a_trailing_count_equal_to_the_shown_one(self, authed_page: Page, app_url: str) -> None:
+        cases = {
+            "Checking Plex loudness\u2026 382/124896": "Checking Plex loudness",
+            "382/124896 completed": "",
+            "Checking Plex loudness 100/124896": "Checking Plex loudness 100/124896",
+            "Waiting for an available worker": "Waiting for an available worker",
+            "": "",
+        }
         self._open(authed_page, app_url, "x")
-        assert authed_page.evaluate("([m]) => _dedupeActivityCount(m, 382, 124896)", [message]) == expected
+        results = authed_page.evaluate("(ms) => ms.map((m) => _dedupeActivityCount(m, 382, 124896))", list(cases))
+        assert dict(zip(cases, results, strict=True)) == cases

@@ -7,14 +7,11 @@
 }
 .processing-feature:first-of-type { padding-top: .5rem; border-top: 0; }
 .processing-feature h3 { scroll-margin-top: 1rem; margin-bottom: .75rem; }
-.processing-feature h3 .small { display: inline-block; font-size: .8rem; font-weight: 400; }
+.processing-feature h3 .small { display: inline-block; font-size: .8125rem; font-weight: 400; }
 #editServerModal .processing-feature p { max-width: 75ch; }
 #editServerModal .nav-link,
 #editServerModal .modal-footer .btn,
-#editTestConnectionBtn,
-#serverList .card-footer .btn { min-height: 44px; }
-#serverList .card-footer { gap: .5rem !important; }
-#serverList .card-footer > div { gap: .5rem !important; }
+#editTestConnectionBtn { min-height: 44px; }
 #editServerModal .markers-opt { gap: 1rem; }
 #editServerModal .processing-feature,
 #editServerModal #markersAgentState { overflow-wrap: anywhere; }
@@ -37,8 +34,6 @@
     font-weight: 600;
     margin: 0 0 .65rem;
     line-height: 1.5;
-    text-transform: none;
-    letter-spacing: normal;
 }
 .job-results { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--bs-border-color); }
 .job-expanded-content > .job-results:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
@@ -58,8 +53,6 @@
 .job-detail-actions .btn { min-height: 44px; --bs-btn-color: var(--bs-body-color); --bs-btn-border-color: var(--bs-secondary-color); }
 .job-current-activity { overflow-wrap: anywhere; }
 .job-current-activity .d-flex { gap: .5rem 1rem; flex-wrap: wrap; }
-.job-current-activity [id^="activeJobItem-"] { min-width: 0; flex: 1 1 14rem; }
-.job-current-activity [id^="activeJobItems-"] { flex-shrink: 0; }
 #logsModalPublishers .job-results { margin-top: 0; padding-top: 0; border-top: 0; }
 @media (max-width: 575.98px) {
     .job-expanded-cell { padding: 1rem !important; }

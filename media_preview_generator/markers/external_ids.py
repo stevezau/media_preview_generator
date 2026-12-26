@@ -8,16 +8,16 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from .models import MediaIds
+from ..marker_types import MediaIds
 
 # tmdb/tvdb are bare digits; imdb requires the "tt" prefix. The optional "(?:tt)?" on the
 # shared value group lets `_ids_in` detect and reject a scheme/value mismatch (e.g. a stray
 # "{tmdb-tt0114709}") instead of silently accepting a malformed id.
 # "[-=]" also accepts Emby-style "[tmdbid=862]".
 _ID_RE = re.compile(r"[\{\[](tmdb|tvdb|imdb)(?:id)?[-=]((?:tt)?\d+)[\}\]]", re.IGNORECASE)
-# Season/episode width widened to 4 digits for daily/absolute numbering conventions
-# (e.g. "S2005E01", "S2024E13"); still anchored so a bare digit run never spills over.
-_SXXEYY_RE = re.compile(r"(?<![a-z0-9])s(\d{1,4})e(\d{1,4})(?![0-9])", re.IGNORECASE)
+# The SxxEyy of a file name, title or search: the season is group 1, the episode group 2. Both take up to 4 digits for
+# year seasons and long-running shows ("S2024E13"); anchored so a bare digit run never spills over.
+EPISODE_CODE_RE = re.compile(r"(?<![a-z0-9])s(\d{1,4})e(\d{1,4})(?![0-9])", re.IGNORECASE)
 # Non-English season-folder words: Spanish/Portuguese "Temporada", Italian "Stagione", Dutch "Seizoen",
 # Polish "Sezon", Swedish "Säsong", Danish "Sæson" (accent optional -- some filesystems/muxers drop it),
 # Finnish "Kausi". A bare "S01"-style folder (no word at all) is also a season folder.
@@ -30,9 +30,9 @@ _SEASON_DIR_RE = re.compile(
 _TRAILING_NUMBER_RE = re.compile(r"(\d{1,4})$")
 # Which id names a show folder's show when its name carries several (``show_key``).
 _SHOW_ID_ORDER = ("tvdb", "tmdb", "imdb")
-# Daily/talk-show dated episodes ("Show - 2024-01-15.mkv"): no SxxEyy to parse, and the
-# filename shape itself (not a movie convention) rules out guessing "movie" from a nearby id.
-_DATE_EPISODE_RE = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+# The full air date of a daily or talk show's episode ("Show - 2024-01-15.mkv", "Show.2024.01.15.mkv"): year, month and
+# day are groups 1 to 3. Only a real month and day, so a version or build number isn't one; a bare year never matches.
+AIR_DATE_RE = re.compile(r"(?<!\d)(\d{4})[-._](0[1-9]|1[0-2])[-._](0[1-9]|[12]\d|3[01])(?!\d)")
 # Plex "extra" suffixes (immediately before the extension) and an extras-folder name as the
 # immediate PARENT folder never get ids — they're not the primary feature file the online
 # sources describe, and Sonarr/Radarr never carry markers for them either. Only the parent is
@@ -111,6 +111,31 @@ def season_folder_number(name: str) -> int | None:
         return None
     digits = _TRAILING_NUMBER_RE.search(name)
     return int(digits.group(1)) if digits else 0
+
+
+def season_label(season: int) -> str:
+    """What a season is called on a page and in a job's name.
+
+    Args:
+        season: The season number.
+
+    Returns:
+        ``Season 2``, or ``Specials`` for season 0.
+    """
+    return "Specials" if season == 0 else f"Season {season}"
+
+
+def show_folder(canonical_path: str) -> str:
+    """The folder of an episode's show.
+
+    Args:
+        canonical_path: The episode's path (``/`` separators).
+
+    Returns:
+        Its season folder's parent, or its own folder when episodes sit straight in the show folder.
+    """
+    folder = os.path.dirname(canonical_path)
+    return os.path.dirname(folder) if is_season_folder(os.path.basename(folder)) else folder
 
 
 def show_key(name: str) -> tuple[str, str]:
@@ -230,20 +255,14 @@ def ids_from_path(canonical_path: str) -> MediaIds:
     if _is_extra(stem, folders):
         return MediaIds()
 
-    m = _SXXEYY_RE.search(stem)
+    m = EPISODE_CODE_RE.search(stem)
     if m:
         season, episode = int(m.group(1)), int(m.group(2))
-        show_folder: str | None = None
-        if folders:
-            if is_season_folder(folders[-1]):
-                show_folder = folders[-2] if len(folders) >= 2 else None
-            else:
-                show_folder = folders[-1]
-        found = _ids_in(show_folder) if show_folder else {}
+        found = _ids_in(os.path.basename(show_folder("/".join(parts))))
         return MediaIds("episode", found.get("tmdb"), found.get("imdb"), found.get("tvdb"), season, episode)
 
-    if _DATE_EPISODE_RE.search(stem):
-        return MediaIds()
+    if AIR_DATE_RE.search(stem):
+        return MediaIds()  # a film isn't named by a full date: never guess "movie" from a nearby id
 
     found = _ids_in(filename)
     if folders:
@@ -321,20 +340,60 @@ def server_identity(raw: dict | None) -> ServerIdentity:
     )
 
 
-# A second episode token after the first: "S01E01-E02", "S01E01E02", "S01E01 E02", "S01E01+E02", "S01E01xE02",
-# "S01E01 & E02", or a bare "S01E01-02" / "S01E01+02" (a number of up to 3 digits, not followed by a letter, a digit
-# or ".digit" as in "-5.1", and above the first episode). "-720p", "-4K", "-10bit" and "-2024" are not episodes.
-_MULTI_EPISODE_RE = re.compile(
-    r"s\d{1,4}e(\d{1,4})(?:[-_ .&+x]*e\d{1,4}|[-+](\d{1,3})(?![0-9a-z]|\.\d))", re.IGNORECASE
+# The episode code that starts a name's run of episode numbers, and each further one in the run: "S01E01-E02",
+# "S01E01E02", "S01E01 E02", "S01E01+E02", "S01E01xE02", "S01E01 & E02", "S01E01-S01E02", or a bare "S01E01-02" /
+# "S01E01+02" (up to 3 digits, not followed by a letter, a digit or ".digit" as in "-5.1", and above the episode
+# before). "-720p", "-4K", "-10bit" and "-2024" are not episodes.
+_FIRST_EPISODE_RE = re.compile(r"s(\d{1,4})e(\d{1,4})", re.IGNORECASE)
+_NEXT_EPISODE_RE = re.compile(
+    r"(?:([-_ .&+x]*)(?:s\d{1,4})?e(\d{1,4})|([-+])(\d{1,3})(?![0-9a-z]|\.\d))", re.IGNORECASE
 )
+
+
+def _episode_run(name: str, code: re.Match[str]) -> tuple[list[int], int]:
+    """The episode numbers of the run that ``code`` starts in a file name, and where the run ends."""
+    numbers, dashed, at = [int(code[2])], False, code.end()
+    while found := _NEXT_EPISODE_RE.match(name, at):
+        if found[2] is None and int(found[4]) <= numbers[-1]:
+            break
+        number = int(found[2] or found[4])
+        if number != numbers[-1]:
+            numbers.append(number)
+            dashed = "-" in (found[1] or found[3] or "")
+        at = found.end()
+    if len(numbers) == 2 and dashed and numbers[1] > numbers[0]:
+        numbers = list(range(numbers[0], numbers[1] + 1))
+    return numbers, at
+
+
+def episode_numbers(name: str) -> tuple[int, ...]:
+    """The episodes a file name says it holds: its first run of episode codes, then any later run of the same season
+    ("S01E01 - Title - S01E02-E03 - Title").
+
+    Two numbers joined by a dash are a range ("E04-E06" is 4, 5 and 6); otherwise each one is listed ("E04E05"). A
+    number repeated ("S09E14 - S09E14") counts once.
+
+    Args:
+        name: The file's name, with or without its extension.
+
+    Returns:
+        The numbers in the order named; empty when the name holds no episode code.
+    """
+    first = _FIRST_EPISODE_RE.search(name)
+    if first is None:
+        return ()
+    numbers, at = _episode_run(name, first)
+    while code := EPISODE_CODE_RE.search(name, at):
+        run, at = _episode_run(name, code)
+        if int(code[1]) == int(first[1]):
+            numbers += [number for number in run if number not in numbers]
+    return tuple(numbers)
 
 
 def is_multi_episode_file(canonical_path: str) -> bool:
     """Whether the file name holds more than one episode."""
     stem = os.path.splitext(os.path.basename(canonical_path))[0]
-    if len(_SXXEYY_RE.findall(stem)) > 1:
-        return True
-    return any(m.group(2) is None or int(m.group(2)) > int(m.group(1)) for m in _MULTI_EPISODE_RE.finditer(stem))
+    return len(set(episode_numbers(stem))) > 1 or len(set(EPISODE_CODE_RE.findall(stem))) > 1
 
 
 def merge_ids(primary: MediaIds, fallback: MediaIds) -> MediaIds:

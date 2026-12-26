@@ -33,8 +33,8 @@ TASK_LOGGED_EXTRA = "node_task_logged"
 # logs them again at the level it chooses. logging_config.HELD is the same name.
 HELD_EXTRA = "node_held"
 # A line that belongs to one file's step-by-step log (the app's own log keeps it only at DEBUG): the task's log carries
-# it as ``per_file`` so the app relays it the same way. logging_config.PER_FILE_LOG is the same name, which the node
-# server doesn't import (it needs the app's console dependencies).
+# it as ``per_file`` so the app relays it the same way. logging_config.PER_FILE_LOG is the same name, written out so
+# that this module imports nothing of the app.
 PER_FILE_EXTRA = "per_file_log"
 
 LineCallback = Callable[[str, str, bool], None]
@@ -60,7 +60,7 @@ class NodeLogBuffer:
             text += "\n" + "".join(traceback.format_exception(exc.type, exc.value, exc.traceback)).rstrip()
         when = record["time"]
         # ``time`` is the node's own wall clock (its offset included); ``ts`` (epoch seconds) is the same instant with
-        # no zone to read, so the app shows it in its own time (protocol §3: added beside ``time``, not replacing it).
+        # no zone to read, so the app shows it in its own time (added beside ``time``, not replacing it).
         line = {
             "time": when.isoformat(timespec="seconds"),
             "ts": round(when.timestamp(), 3),
@@ -112,7 +112,7 @@ def install() -> NodeLogBuffer:
 
 @contextmanager
 def capture_thread(callback: LineCallback) -> Iterator[None]:
-    """Send every loguru line the calling thread logs (INFO and up) to ``callback(level, message, per_file)`` while inside.
+    """Send the calling thread's loguru lines (INFO and up) to ``callback(level, message, per_file)`` while inside.
 
     Args:
         callback: Receives the level name, the message, and whether the line belongs to one file's step-by-step log

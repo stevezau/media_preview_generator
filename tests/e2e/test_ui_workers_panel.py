@@ -1,4 +1,4 @@
-"""TEST_AUDIT Phase 4 — Workers panel render-contract tests.
+"""Workers panel render-contract tests.
 
 Closes UI bug classes from recent commits:
   * 75c8da8 — Workers panel rows persist + show stable Device #N labels
@@ -6,16 +6,12 @@ Closes UI bug classes from recent commits:
   * 933a26d / 58829b2 — worker card current_phase rendering instead of "0.0%"
   * 1f09c3a — fallback badge / current_phase during slow reverse-lookup
 
-Production at app.js:2087-2148 builds the row container ONCE, then for
-each subsequent poll patches text/class on per-worker cached cards by
-``data-worker-key`` lookup. Workers that vanish are removed by key;
-new ones are appended. The contract this file pins:
+``updateWorkerStatuses`` builds the row container once, then each poll patches the cached card of every
+worker (``_patchWorkerCard``), found by ``data-worker-key``. The contract this file pins:
 
-1. Re-rendering with same workers DOES NOT recreate the per-worker
-   <div data-worker-key="..."> nodes (they're patched in place)
-2. Worker with ``current_phase`` set + ``ffmpeg_started`` false shows
-   the phase text (NOT "0.0%" or "Working…")
-3. Worker with ``fallback_active=true`` shows the CPU-fallback badge
+1. A worker that is no longer reported has its card removed
+2. A worker with ``current_phase`` set and ``ffmpeg_started`` false shows the phase text, not "0.0%" or "Working…"
+3. A worker with ``fallback_active`` shows the CPU fallback badge
 """
 
 from __future__ import annotations
@@ -23,94 +19,19 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._mocks import mock_dashboard_defaults, mock_worker_groups
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
+from ._mocks import capture_settings_save, mock_dashboard_defaults, mock_worker_groups
 
 
 @pytest.mark.e2e
-class TestWorkersPanelInPlaceUpdate:
-    """Workers panel must do per-card in-place updates, not wholesale
-    ``container.innerHTML = ...`` rebuild every poll. Without this, the
-    user sees panel jitter (cards visibly recreated each second) and
-    selection / hover state evaporates mid-interaction.
+class TestWorkersPanelRemoval:
+    """A poll patches the cards by ``data-worker-key``; one that is no longer reported must go.
+
+    That a card survives an update is covered in ``test_workers_dense_table.py``.
     """
-
-    def test_re_render_with_same_workers_preserves_card_node_identity(self, authed_page: Page, app_url: str) -> None:
-        """Render N workers → tag each card with a sentinel attribute →
-        re-render with same workers (different status) → assert sentinel
-        SURVIVES. If the panel rebuilt wholesale, the sentinel would be
-        gone (innerHTML on the row container would replace all children).
-
-        This is the core contract from app.js:2009-2014: "successive
-        polls don't blow away DOM nodes the user might be hovering /
-        selecting."
-        """
-        mock_dashboard_defaults(authed_page)
-        authed_page.goto(f"{app_url}/")
-        authed_page.wait_for_load_state("domcontentloaded")
-
-        result = authed_page.evaluate(
-            """
-            () => {
-                const container = document.getElementById('workerStatusContainer');
-                if (!container) return {error: 'no workerStatusContainer'};
-
-                // First render: 2 workers (one GPU, one CPU).
-                const initial = [
-                    {worker_id: 'gpu-0', slot_number: 1, worker_type: 'GPU', worker_name: 'GPU 0',
-                     status: 'idle', progress_percent: 0},
-                    {worker_id: 'cpu-0', slot_number: 1, worker_type: 'CPU', worker_name: 'CPU 0',
-                     status: 'idle', progress_percent: 0},
-                ];
-                window.updateWorkerStatuses(initial);
-
-                // Tag each freshly-rendered card with a sentinel.
-                const cards = container.querySelectorAll('[data-worker-key]');
-                if (cards.length !== 2) {
-                    return {error: `expected 2 cards, got ${cards.length}`};
-                }
-                cards.forEach(c => c.setAttribute('data-test-sentinel', '1'));
-
-                // Re-render with SAME worker ids but DIFFERENT status.
-                // In-place update should patch text/class only — sentinel
-                // attributes on the existing cards must survive.
-                const updated = [
-                    {worker_id: 'gpu-0', slot_number: 1, worker_type: 'GPU', worker_name: 'GPU 0',
-                     status: 'processing', progress_percent: 42, current_title: 'Test',
-                     ffmpeg_started: true, speed: '5.2x'},
-                    {worker_id: 'cpu-0', slot_number: 1, worker_type: 'CPU', worker_name: 'CPU 0',
-                     status: 'processing', progress_percent: 88, current_title: 'Test 2',
-                     ffmpeg_started: true, speed: '1.1x'},
-                ];
-                window.updateWorkerStatuses(updated);
-
-                // Count cards that STILL carry the sentinel.
-                const survivingCards = container.querySelectorAll('[data-worker-key][data-test-sentinel="1"]');
-                return {
-                    initialCount: cards.length,
-                    survivingCount: survivingCards.length,
-                };
-            }
-            """
-        )
-
-        assert result.get("error") is None, f"Setup failed: {result.get('error')!r}"
-        assert result["initialCount"] == 2, f"Initial render count wrong: {result['initialCount']}"
-        assert result["survivingCount"] == 2, (
-            f"In-place update must preserve card node identity; "
-            f"got {result['survivingCount']} of {result['initialCount']} cards still tagged. "
-            f"A regression that wholesale-rebuilds the container (innerHTML = ...) would "
-            f"strip the sentinel, jitter the panel, and destroy any user selection / hover "
-            f"state mid-interaction (commits e46e73c, 75c8da8)."
-        )
 
     def test_vanished_worker_card_is_removed_by_key(self, authed_page: Page, app_url: str) -> None:
         """Worker that disappears from the snapshot (job ended, pool resize)
-        is removed from the panel. App.js:2144-2148 walks row.children and
+        is removed from the panel. `updateWorkerStatuses` walks row.children and
         removes any whose data-worker-key isn't in the current snapshot.
 
         Pin this so a regression that always-keeps-cards leaves stale rows
@@ -158,8 +79,8 @@ class TestWorkersPanelInPlaceUpdate:
 @pytest.mark.e2e
 class TestWorkerCardPhaseRendering:
     """Worker card with ``current_phase`` set + ``ffmpeg_started=false``
-    must render the phase string (e.g. "Resolving item id on Jellyfin…")
-    INSTEAD of the misleading "0.0% / 0.0x". Production at app.js:2263-2271
+    must render the phase string (e.g. "Looking up the file on Jellyfin…")
+    INSTEAD of the misleading "0.0% / 0.0x". ``_patchWorkerCard``
     swaps the percent label for the phase text in this state.
 
     Closes commit 933a26d (worker progress stayed at 0.0% during pre-FFmpeg
@@ -178,7 +99,7 @@ class TestWorkerCardPhaseRendering:
                     worker_id: 'gpu-0', worker_type: 'GPU', worker_name: 'GPU 0',
                     status: 'processing',
                     current_title: 'Some movie',
-                    current_phase: 'Resolving item id on Jellyfin…',
+                    current_phase: 'Looking up the file on Jellyfin…',
                     ffmpeg_started: false,
                     progress_percent: 0,
                     speed: null,
@@ -189,22 +110,47 @@ class TestWorkerCardPhaseRendering:
                 const speed = card.querySelector('[data-speed]');
                 return {
                     percentText: percent ? percent.textContent : null,
-                    speedDisplay: speed ? speed.parentElement.style.display : null,
+                    speedShown: speed ? speed.parentElement.checkVisibility() : null,
                 };
             }
             """
         )
 
         assert result.get("error") is None, f"Setup failed: {result.get('error')!r}"
-        assert result["percentText"] == "Resolving item id on Jellyfin…", (
+        assert result["percentText"] == "Looking up the file on Jellyfin…", (
             f"Pre-FFmpeg phase must render the phase text in place of the percent label; "
             f"got {result['percentText']!r}. The misleading '0.0%' is what the user reported "
             f"as 'worker is hung' (commit 933a26d) — this rendering distinguishes the two."
         )
         # Speed chip is hidden during pre-FFmpeg phase (no meaningful value).
-        assert result["speedDisplay"] == "none", (
-            f"Speed chip must be hidden during pre-FFmpeg phase; got display={result['speedDisplay']!r}"
+        assert result["speedShown"] is False, "Speed chip must be hidden during pre-FFmpeg phase"
+
+    @pytest.mark.parametrize("kind", ["intro_credits", "loudness", "voice"])
+    def test_the_bar_stays_where_the_file_is_between_two_steps(
+        self, authed_page: Page, app_url: str, kind: str
+    ) -> None:
+        mock_dashboard_defaults(authed_page)
+        authed_page.goto(f"{app_url}/")
+        authed_page.wait_for_load_state("domcontentloaded")
+        widths = authed_page.evaluate(
+            """
+            (kind) => [[false, 0], [true, 40], [false, 40], [true, 55]].map(([ffmpeg_started, progress_percent]) => {
+                window.updateWorkerStatuses([{
+                    worker_id: 'gpu-0', worker_type: 'GPU', worker_name: 'GPU 0', status: 'processing',
+                    current_title: 'Some episode', job_kind: kind, current_phase: 'A step…',
+                    ffmpeg_started, progress_percent, speed: '2.0x',
+                }]);
+                const card = document.querySelector('[data-worker-key$="_gpu-0"]');
+                const bar = card.querySelector('[data-progress]');
+                return [
+                    bar.classList.contains('worker-indeterminate') ? 'moving' : bar.style.width,
+                    card.querySelector('[data-progress-wrap]').getAttribute('aria-valuenow'),
+                ];
+            })
+            """,
+            kind,
         )
+        assert widths == [["moving", None], ["40%", "40.0"], ["40%", "40.0"], ["55%", "55.0"]]
 
     def test_ffmpeg_started_phase_shows_percent_and_speed_normally(self, authed_page: Page, app_url: str) -> None:
         """Mirror test for the contract floor: when FFmpeg HAS started,
@@ -223,7 +169,7 @@ class TestWorkerCardPhaseRendering:
                     worker_id: 'gpu-0', worker_type: 'GPU', worker_name: 'GPU 0',
                     status: 'processing',
                     current_title: 'Some movie',
-                    current_phase: 'Resolving item id on Jellyfin…',  // would be stale
+                    current_phase: 'Looking up the file on Jellyfin…',  // would be stale
                     ffmpeg_started: true,
                     progress_percent: 42.5,
                     speed: '5.2x',
@@ -235,7 +181,7 @@ class TestWorkerCardPhaseRendering:
                 return {
                     percentText: percent ? percent.textContent : null,
                     speedText: speed ? speed.textContent : null,
-                    speedDisplay: speed ? speed.parentElement.style.display : null,
+                    speedShown: speed ? speed.parentElement.checkVisibility() : null,
                 };
             }
             """
@@ -246,9 +192,7 @@ class TestWorkerCardPhaseRendering:
             f"FFmpeg-started worker must show percent (NOT phase); got {result['percentText']!r}"
         )
         assert result["speedText"] == "5.2x", f"FFmpeg-started worker must show speed; got {result['speedText']!r}"
-        assert result["speedDisplay"] != "none", (
-            f"Speed chip must be visible during FFmpeg phase; got display={result['speedDisplay']!r}"
-        )
+        assert result["speedShown"] is True, "Speed chip must be visible during FFmpeg phase"
 
     def test_an_unknown_speed_shows_a_dash_not_zero(self, authed_page: Page, app_url: str) -> None:
         """A running file whose speed isn't known yet showed "0.0x" and "-", which read as a stalled worker."""
@@ -275,7 +219,7 @@ class TestWorkerCardPhaseRendering:
 
     def test_fallback_active_renders_cpu_fallback_badge(self, authed_page: Page, app_url: str) -> None:
         """Worker mid-CPU-fallback must show the warning badge so an op
-        scanning the panel can spot it. App.js:2199-2208 toggles the
+        scanning the panel can spot it. `_patchWorkerCard` toggles the
         d-none class on data-fallback-badge based on worker.fallback_active.
         """
         mock_dashboard_defaults(authed_page)
@@ -383,8 +327,8 @@ class TestChapterWorkerProgress:
                     stage: card.querySelector('[data-chapter-stage]').textContent,
                     width: card.querySelector('[data-progress]').style.width,
                     accessibleValue: card.querySelector('[data-progress-wrap]').getAttribute('aria-valuenow'),
-                    speedHidden: card.querySelector('[data-speed]').parentElement.style.display === 'none',
-                    etaHidden: card.querySelector('[data-eta]').parentElement.style.display === 'none',
+                    speedHidden: !card.querySelector('[data-speed]').parentElement.checkVisibility(),
+                    etaHidden: !card.querySelector('[data-eta]').parentElement.checkVisibility(),
                     cpuIcon: card.querySelector('[data-icon]').classList.contains('bi-cpu'),
                     fits: metrics.scrollWidth <= metrics.clientWidth,
                 };
@@ -437,14 +381,14 @@ class TestChapterWorkerProgress:
                     value: card.querySelector('[data-progress-wrap]').getAttribute('aria-valuenow'),
                     percent: card.querySelector('[data-percent]').textContent,
                     stage: card.querySelector('[data-chapter-stage]').textContent,
-                    speedHidden: card.querySelector('[data-speed]').parentElement.style.display === 'none',
+                    speedHidden: !card.querySelector('[data-speed]').parentElement.checkVisibility(),
                 };
                 Object.assign(worker, {chapter_progress: null, current_phase: '', progress_percent: 12.5});
                 window.updateWorkerStatuses([worker]);
                 return {...first,
                     videoPercent: card.querySelector('[data-percent]').textContent,
                     videoAnimated: card.querySelector('[data-progress]').classList.contains('progress-bar-animated'),
-                    videoSpeedVisible: card.querySelector('[data-speed]').parentElement.style.display !== 'none',
+                    videoSpeedVisible: card.querySelector('[data-speed]').parentElement.checkVisibility(),
                 };
             }""",
             stage,
@@ -502,6 +446,7 @@ class TestMemberRows:
         expect(section.locator("[data-member-block='cpu:m-gpu'] [data-member-indicator]")).to_contain_text("0/ 3")
 
     def test_member_stepper_posts_to_the_member_scale_route(self, authed_page: Page, app_url: str) -> None:
+        legacy = capture_settings_save(authed_page)
         api = self._open(authed_page, app_url)
         block = authed_page.locator("[data-member-block='cpu:m1']")
         block.locator("[data-member-scale='1']").click()
@@ -510,9 +455,11 @@ class TestMemberRows:
         assert write["url"] == f"{app_url}/api/worker-groups/cpu/members/m1/scale"
         assert write["method"] == "POST"
         assert write["body"] == {"delta": 1}
-        block.locator("[data-member-scale='-1']").click()
+        with authed_page.expect_response("**/api/worker-groups/cpu/members/m1/scale"):
+            block.locator("[data-member-scale='-1']").click()
         assert api["writes"][-1]["body"] == {"delta": -1}
         assert api["state"]["groups"][0]["members"][0]["count"] == 2
+        assert not legacy  # scaling never writes the old worker settings
 
     def test_stepper_minus_is_disabled_at_one_worker(self, authed_page: Page, app_url: str) -> None:
         mock_dashboard_defaults(authed_page)
@@ -560,7 +507,8 @@ class TestMemberRows:
         authed_page.goto(f"{app_url}/")
         section = authed_page.locator("[data-worker-group-shell='cpu']")
         expect(section.locator("[data-member-scale]")).to_have_count(0)
-        section.locator("[data-group-enable]").click()
+        with authed_page.expect_response("**/api/worker-groups/cpu/scale"):
+            section.locator("[data-group-enable]").click()
         assert api["writes"][-1]["url"] == f"{app_url}/api/worker-groups/cpu/scale"
         assert api["writes"][-1]["body"] == {"enabled": True}
 
@@ -568,6 +516,17 @@ class TestMemberRows:
         mock_dashboard_defaults(authed_page)
         mock_worker_groups(authed_page, cpu_count=4)
         authed_page.goto(f"{app_url}/")
+        expect(authed_page.locator("[data-system-group]")).to_have_count(2)
         line = authed_page.locator("[data-system-group='cpu']")
+        expect(line).to_contain_text("CPU workers")
         expect(line.locator("small")).to_have_text("4 CPU")
-        expect(authed_page.locator("#systemWorkerGroups .stepper")).to_have_count(0)
+        gpu_line = authed_page.locator("[data-system-group='gpu']")
+        expect(gpu_line).to_contain_text("GPU video")
+        expect(gpu_line).to_contain_text("1 GPU")
+        controls = "button, input, output, [data-member-scale], .stepper"
+        expect(authed_page.locator("#systemWorkerGroups").locator(controls)).to_have_count(0)
+        cpu_header = authed_page.locator('[data-group-id="cpu"]')
+        expect(cpu_header.get_by_role("img", name="Previews", exact=True)).to_be_visible()
+        expect(cpu_header.get_by_role("img", name="Plex loudness", exact=True)).to_be_visible()
+        gpu_header = authed_page.locator('[data-group-id="gpu"]')
+        expect(gpu_header.get_by_role("img", name="Plex loudness (not allowed)", exact=True)).to_be_visible()

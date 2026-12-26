@@ -7,78 +7,57 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from unittest.mock import MagicMock
 
 import pytest
 import requests
+from loguru import logger
 
 from media_preview_generator.library_health import plex
 from media_preview_generator.library_health.models import CellState, CheckCancelled, Feature
 from media_preview_generator.loudness import undecodable
 from media_preview_generator.loudness.analyze import ANALYSIS_VERSION, ln_fields
 from media_preview_generator.loudness.plex_db import VERSION_FIELD
-from media_preview_generator.markers.publishers.base import PublishError
-from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, encode_extra_data
-from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
-from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from media_preview_generator.markers.publishers.plex_chapters import chapter_images_folder, chapter_manifest_path
+from media_preview_generator.output.plex_bundle import PlexBundleAdapter
+from media_preview_generator.plex_db.codec import encode_extra_data
+from media_preview_generator.plex_db.database import LocalPlexDb
+from media_preview_generator.plex_db.errors import PublishError
+from media_preview_generator.plex_db.remote import RemotePlexDb
+from media_preview_generator.servers import plex_library
+from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.voice.guard import RemoteVoiceDb
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source
+from tests.helpers.plex_rows import read_rows
+from tests.library_health.plex_fixture import (
+    _FULL_LOUDNESS,
+    _MARKERS_ON,
+    _REPORT,
+    _THUMB,
+    _cell,
+    _cfg,
+    _episode,
+    _lib,
+    _movie,
+    _photo_item,
+    _with_chapters,
+)
 
 from .plex_fixture import SD_FLAG, FakeLocalDb, build_plex_db, write_bif
 
-_REPORT = {
-    "input_i": "-23.00",
-    "input_tp": "-5.00",
-    "input_lra": "7.00",
-    "input_thresh": "-33.00",
-    "target_offset": "0.00",
-}
-_FULL_LOUDNESS = encode_extra_data({**ln_fields(_REPORT), VERSION_FIELD: ANALYSIS_VERSION})
 _NATIVE_PARTIAL = encode_extra_data({"ln:loudness": "-23.00"})
-_MARKERS_ON = {"enabled": True, "library_ids": None, "plex": {"db_write_confirmed_at": "2026-01-01"}}
 
 
-def _cfg(tmp_path, libraries, **kwargs) -> ServerConfig:
-    return ServerConfig(
-        id="s1",
-        type=ServerType.PLEX,
-        name="Plex",
-        enabled=True,
-        url="http://x",
-        auth={},
-        libraries=libraries,
-        output={"plex_config_folder": str(tmp_path / "plex")},
-        markers=_MARKERS_ON,
-        loudness={"enabled": True, "library_ids": None},
-        **kwargs,
-    )
-
-
-def _lib(lib_id="1", name="Movies", kind="movie") -> Library:
-    return Library(id=lib_id, name=name, remote_paths=(), enabled=True, kind=kind)
-
-
-def _movie(title, file, bundle_hash=None, extra=None, audio=(), tags=(), section=1, parts=None):
-    part = {"file": file, "hash": bundle_hash, "extra_data": extra, "audio": list(audio)}
-    return {"section": section, "type": 1, "title": title, "parts": parts or [part], "tags": list(tags)}
-
-
-def _episode(title, file, section=2, tags=(), bundle_hash=None):
-    return {
-        "section": section,
-        "type": 4,
-        "title": title,
-        "show": "Show",
-        "season_index": 1,
-        "index": 3,
-        "parts": [{"file": file, "hash": bundle_hash, "extra_data": None, "audio": []}],
-        "tags": list(tags),
-    }
+def _media_folder(tmp_path):
+    """Plex's Media folder as any real one is: there, with bundles in it."""
+    (tmp_path / "plex" / "Media" / "localhost" / "0").mkdir(parents=True, exist_ok=True)
 
 
 def _run(monkeypatch, tmp_path, cfg, items, nothing_found=None, cancel=lambda: False, unreadable=None):
     db_path = tmp_path / "plex.db"
     build_plex_db(db_path, items)
+    _media_folder(tmp_path)
     monkeypatch.setattr(plex, "_open_db", lambda _cfg: FakeLocalDb(db_path))
     return plex.count_plex(
         cfg,
@@ -88,10 +67,6 @@ def _run(monkeypatch, tmp_path, cfg, items, nothing_found=None, cancel=lambda: F
         progress=lambda *_: None,
         unreadable=unreadable,
     )
-
-
-def _cell(result, library_id, feature):
-    return next(lib for lib in result.libraries if lib.library_id == library_id).cells[feature]
 
 
 def test_counts_previews_loudness_markers(monkeypatch, tmp_path):
@@ -136,6 +111,23 @@ def test_a_made_preview_waiting_for_plexs_window_is_counted_waiting_not_not_show
     assert (previews.total, previews.done, previews.waiting, previews.not_showing) == (2, 2, 1, 1)
     flagged = [t.path for t in result.todo if t.feature == Feature.PREVIEWS and t.not_showing]
     assert flagged == ["/m/c.mkv"]
+
+
+def test_a_made_preview_plex_is_about_to_read_is_counted_waiting(monkeypatch, tmp_path):
+    asked_for = []
+
+    def queued(server_id):
+        asked_for.append(server_id)
+        return {"/m/b.mkv"}
+
+    monkeypatch.setattr(plex, "queued_plex_refresh_paths", queued)
+    write_bif(tmp_path / "plex", "bb22")
+
+    result = _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib()]), [_movie("B", "/m/b.mkv", "bb22", None)])
+
+    previews = _cell(result, "1", Feature.PREVIEWS)
+    assert (previews.waiting, previews.not_showing) == (1, 0)
+    assert asked_for == ["s1"]
 
 
 def test_a_path_held_for_another_server_is_still_not_showing(monkeypatch, tmp_path):
@@ -297,6 +289,17 @@ def test_open_db_is_the_local_database_with_agent_off_and_a_folder(tmp_path):
     assert isinstance(db, LocalPlexDb)
 
 
+def _api_server():
+    """A Plex client for the API count: the real paged listing over a connection the test answers."""
+    server = MagicMock()
+    server.listing_videos = partial(PlexServer.listing_videos, server)
+    return server
+
+
+def _listed_keys(server):
+    return [call.args[0] for call in server.connect.return_value.query.call_args_list]
+
+
 def test_database_on_a_network_share_counts_previews_through_the_api_and_says_why(monkeypatch, tmp_path):
     # Docker Desktop on Windows mounts Plex's folder over 9p, where SQLite can't map the WAL's -shm file: opening the
     # database there fails with a bare "disk I/O error" on every library (#407).
@@ -304,8 +307,8 @@ def test_database_on_a_network_share_counts_previews_through_the_api_and_says_wh
         '<MediaContainer><Video ratingKey="7" type="movie" title="A"><Media>'
         '<Part file="/m/a.mkv" indexes="sd"/></Media></Video></MediaContainer>'
     )
-    server = MagicMock()
-    server._connect.return_value.query.return_value = root
+    server = _api_server()
+    server.connect.return_value.query.return_value = root
     monkeypatch.setattr(plex, "filesystem_type", lambda _path: "9p")
     monkeypatch.setattr(plex, "_read_rows", MagicMock(side_effect=AssertionError("must not open the database")))
 
@@ -320,21 +323,91 @@ def test_database_on_a_network_share_counts_previews_through_the_api_and_says_wh
     assert "network share (9p)" in loudness.reason
 
 
+def test_the_api_count_counts_a_file_no_job_could_read_as_cant_not_todo(tmp_path):
+    root = ET.fromstring(
+        "<MediaContainer>"
+        '<Video ratingKey="7" type="movie" title="A"><Media><Part file="/plex/a.mkv"/></Media></Video>'
+        '<Video ratingKey="8" type="movie" title="B"><Media><Part file="/plex/b.mkv"/></Media></Video>'
+        '<Video ratingKey="9" type="movie" title="C"><Media><Part file="/plex/c.mkv" indexes="sd"/></Media></Video>'
+        "</MediaContainer>"
+    )
+    server = _api_server()
+    server.connect.return_value.query.return_value = root
+    cfg = _cfg(tmp_path, [_lib()], path_mappings=[{"plex_prefix": "/plex", "local_prefix": "/m"}])
+    cfg.output = {}
+
+    result = plex.count_plex(
+        cfg,
+        server,
+        nothing_found={},
+        cancel_check=lambda: False,
+        progress=lambda *_: None,
+        unreadable={Feature.PREVIEWS: frozenset({"/m/a.mkv", "/m/c.mkv"}), Feature.LOUDNESS: frozenset({"/m/b.mkv"})},
+    )
+
+    previews = _cell(result, "1", Feature.PREVIEWS)
+    assert (previews.total, previews.done, previews.cant_do, previews.todo) == (3, 1, 1, 1)
+    assert [t.path for t in result.todo] == ["/m/b.mkv"]
+
+
+def test_unreadable_marker_results_are_an_error_and_the_rest_is_still_counted(monkeypatch, tmp_path):
+    db_path = tmp_path / "plex.db"
+    build_plex_db(db_path, [_episode("Pilot", "/tv/e.mkv", tags=["intro"])])
+    monkeypatch.setattr(plex, "_open_db", lambda _cfg: FakeLocalDb(db_path))
+
+    result = plex.count_plex(
+        _cfg(tmp_path, [_lib("2", "TV", "show")]),
+        MagicMock(),
+        nothing_found={},
+        cancel_check=lambda: False,
+        progress=lambda *_: None,
+        markers_error="Couldn't read markers.db",
+    )
+
+    for feature in (Feature.INTRO, Feature.CREDITS):
+        cell = _cell(result, "2", feature)
+        assert (cell.state, cell.reason) == (CellState.ERROR, "Couldn't read markers.db")
+    assert _cell(result, "2", Feature.PREVIEWS).todo == 1
+    assert not [t for t in result.todo if t.feature in (Feature.INTRO, Feature.CREDITS)]
+
+
+def test_without_the_database_intro_and_credits_need_it_whatever_state_the_marker_results_are_in(tmp_path):
+    server = _api_server()
+    server.connect.return_value.query.return_value = ET.fromstring("<MediaContainer/>")
+    cfg = _cfg(tmp_path, [_lib("2", "TV", "show")])
+    cfg.output = {}
+
+    result = plex.count_plex(
+        cfg,
+        server,
+        nothing_found={},
+        cancel_check=lambda: False,
+        progress=lambda *_: None,
+        markers_error="Couldn't read markers.db",
+    )
+
+    intro = _cell(result, "2", Feature.INTRO)
+    assert (intro.state, intro.reason) == (CellState.UNAVAILABLE, plex.NEEDS_DATABASE)
+
+
 def test_database_on_a_local_disk_is_read_directly(monkeypatch, tmp_path):
     monkeypatch.setattr(plex, "filesystem_type", lambda _path: "ext4")
     assert plex._network_share(_cfg(tmp_path, [_lib()])) is None
 
 
 def test_show_library_uses_episode_type_and_movie_library_uses_movie_type(tmp_path):
-    server = MagicMock()
-    server._connect.return_value.query.return_value = ET.fromstring("<MediaContainer/>")
+    server = _api_server()
+    server.connect.return_value.query.return_value = ET.fromstring("<MediaContainer/>")
     cfg = _cfg(tmp_path, [_lib("1"), _lib("2", "Shows", "show")])
     cfg.output = {}
 
     plex.count_plex(cfg, server, nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None)
 
-    queried = [call.args[0] for call in server._connect.return_value.query.call_args_list]
-    assert queried == ["/library/sections/1/all?type=1", "/library/sections/2/all?type=4"]
+    queried = [call.args[0] for call in server.connect.return_value.query.call_args_list]
+    assert queried == [
+        "/library/sections/1/all?type=1&sort=addedAt:desc,id:asc",
+        "/library/sections/2/all?type=4&sort=addedAt:desc,id:asc",
+    ]
     result = plex.count_plex(cfg, server, nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None)
     loudness = _cell(result, "1", Feature.LOUDNESS)
     assert loudness.state == CellState.UNAVAILABLE
@@ -346,8 +419,8 @@ def test_an_unreachable_helper_counts_previews_through_the_api_and_says_why(monk
         '<MediaContainer><Video ratingKey="7" type="movie" title="A"><Media>'
         '<Part file="/m/a.mkv" indexes="sd"/><Part file="/m/b.mkv"/></Media></Video></MediaContainer>'
     )
-    server = MagicMock()
-    server._connect.return_value.query.return_value = root
+    server = _api_server()
+    server.connect.return_value.query.return_value = root
     session = MagicMock()
     session.get.side_effect = requests.ConnectionError("refused")
     monkeypatch.setattr(plex, "_open_db", lambda _cfg: RemotePlexDb("http://agent:9", "k", session=session))
@@ -359,7 +432,7 @@ def test_an_unreachable_helper_counts_previews_through_the_api_and_says_why(monk
 
     previews = _cell(result, "1", Feature.PREVIEWS)
     assert (previews.total, previews.done, previews.todo) == (2, 1, 1)
-    server._connect.return_value.query.assert_called_once_with("/library/sections/1/all?type=1")
+    assert _listed_keys(server) == ["/library/sections/1/all?type=1&sort=addedAt:desc,id:asc"]
     loudness = _cell(result, "1", Feature.LOUDNESS)
     assert loudness.state == CellState.UNAVAILABLE and "Plex database node" in loudness.reason
     assert _cell(result, "1", Feature.INTRO).state == CellState.NOT_APPLICABLE
@@ -370,7 +443,7 @@ def test_an_unreachable_helper_counts_previews_through_the_api_and_says_why(monk
 def test_db_error_marks_cells_error(monkeypatch, tmp_path):
     class LockedDb:
         @contextmanager
-        def _database(self, *, read_only, deadline):
+        def database(self, *, read_only, deadline):
             raise PublishError("locked")
             yield
 
@@ -469,27 +542,23 @@ def test_an_undecodable_audio_stream_does_not_keep_the_part_to_do(monkeypatch, t
     assert (_cell(result, "1", Feature.LOUDNESS).done, _cell(result, "1", Feature.LOUDNESS).todo) == (1, 0)
 
 
-_THUMB = "/library/media/1/chapterImages/1?mpgChapter=abc"
-
-
 def _chapters_cfg(tmp_path):
     cfg = _cfg(tmp_path, [_lib()])
     cfg.output["chapter_thumbnails"] = True
     return cfg
 
 
-def _with_chapters(item, chapters, duration=600_000):
-    return {**item, "chapters": chapters, "duration": duration}
+# Plex bundle hashes (40 hex digits): the chapter folder is only worked out for one.
+_FAILED_HASH, _PAST_HASH, _OPEN_HASH, _NEW_HASH = "f1" * 20, "a1" * 20, "b1" * 20, "c1" * 20
 
 
 def _write_manifest(tmp_path, bundle_hash, media_path, **fields):
-    from media_preview_generator.output.plex_bundle import PlexBundleAdapter
     from media_preview_generator.output.plex_hash import get_source_fingerprint
 
-    folder = PlexBundleAdapter.bundle_bif_path(str(tmp_path / "plex"), bundle_hash).parent.parent / "Chapters"
+    folder = chapter_images_folder(str(tmp_path / "plex"), bundle_hash)
     folder.mkdir(parents=True, exist_ok=True)
     source = fields.pop("source", None) or list(get_source_fingerprint(media_path))
-    (folder / "chapter-thumbnails.mpg.json").write_text(json.dumps({"source": source, **fields}))
+    chapter_manifest_path(folder).write_text(json.dumps({"source": source, **fields}))
 
 
 def test_chapters_count_done_none_todo_and_cant_do(monkeypatch, tmp_path):
@@ -514,17 +583,23 @@ def test_chapters_count_done_none_todo_and_cant_do(monkeypatch, tmp_path):
     assert [t.path for t in result.todo if t.feature == Feature.CHAPTERS] == ["/m/c.mkv"]
 
 
+# Plex names a bundle after a 40 hex digit hash.
+_FAILED, _PAST, _OPEN, _NEW = ("f" * 40, "a" * 40, "b" * 40, "c" * 40)
+
+
 def test_chapter_manifest_marks_failed_files_and_real_past_end(monkeypatch, tmp_path):
     media = {name: tmp_path / f"{name}.mkv" for name in ("failed", "past", "open", "new")}
     for path in media.values():
         path.write_bytes(b"video")
-    _write_manifest(tmp_path, "f1", media["failed"], failed="decoder crashed")
-    _write_manifest(tmp_path, "p1", media["past"], images={"2": {"past_end": True}})
-    _write_manifest(tmp_path, "o1", media["open"], images={"2": {"sha256": "x"}})
+    _write_manifest(tmp_path, _FAILED_HASH, media["failed"], failed="decoder crashed")
+    _write_manifest(tmp_path, _PAST_HASH, media["past"], images={"2": {"past_end": True}})
+    _write_manifest(tmp_path, _OPEN_HASH, media["open"], images={"2": {"sha256": "x"}})
     bare = [(0, _THUMB), (590_000, "")]
     items = [
         _with_chapters(_movie(name, str(path), bundle_hash), bare)
-        for (name, path), bundle_hash in zip(media.items(), ("f1", "p1", "o1", "n1"), strict=True)
+        for (name, path), bundle_hash in zip(
+            media.items(), (_FAILED_HASH, _PAST_HASH, _OPEN_HASH, _NEW_HASH), strict=True
+        )
     ]
 
     result = _run(monkeypatch, tmp_path, _chapters_cfg(tmp_path), items)
@@ -537,8 +612,8 @@ def test_chapter_manifest_marks_failed_files_and_real_past_end(monkeypatch, tmp_
 def _manifest_part(tmp_path):
     media = tmp_path / "failed.mkv"
     media.write_bytes(b"video")
-    _write_manifest(tmp_path, "f1", media, failed="decoder crashed")
-    return media, plex._Part("1", 1, 1, str(media), "failed", "f1", "")
+    _write_manifest(tmp_path, _FAILED_HASH, media, failed="decoder crashed")
+    return media, plex._Part("1", 1, 1, str(media), "failed", _FAILED_HASH, "")
 
 
 @pytest.mark.parametrize("how", CTIME_ONLY_CHANGES)
@@ -574,17 +649,25 @@ def test_a_changed_file_is_a_to_do_in_its_new_folder(tmp_path):
     """A changed file gets a new Plex hash, so a new folder with no manifest yet."""
     _media, part = _manifest_part(tmp_path)
 
-    assert plex._chapter_manifest_state(str(tmp_path / "plex"), replace(part, bundle_hash="f2"), set()) == "todo"
+    assert plex._chapter_manifest_state(str(tmp_path / "plex"), replace(part, bundle_hash="f2" * 20), set()) == "todo"
 
 
 def test_chapters_off_skips_the_chapter_queries(monkeypatch, tmp_path):
     items = [_with_chapters(_movie("A", "/m/a.mkv"), [(0, "")])]
+    cfg = _cfg(tmp_path, [_lib()])
+    db_path = tmp_path / "plex.db"
+    build_plex_db(db_path, items)
+    _media_folder(tmp_path)
+    statements: list[str] = []
+    monkeypatch.setattr(plex, "_open_db", lambda _cfg: FakeLocalDb(db_path, statements=statements))
 
-    result = _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib()]), items)
+    result = plex.count_plex(cfg, MagicMock(), nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None)
 
     cell = _cell(result, "1", Feature.CHAPTERS)
-    assert cell.state == CellState.OFF and cell.total == 0
+    assert cell.state == CellState.OFF
     assert not [t for t in result.todo if t.feature == Feature.CHAPTERS]
+    assert any("media_parts" in sql for sql in statements)
+    assert not [sql for sql in statements if "tag_type = 9" in sql or "MAX(mdi.duration)" in sql]
 
 
 def test_files_a_job_found_it_can_never_do_count_as_cant_not_todo(monkeypatch, tmp_path):
@@ -796,10 +879,10 @@ def test_voice_no_audio_not_counted(monkeypatch, tmp_path):
 
 
 def test_voice_cant_do(monkeypatch, tmp_path):
-    from media_preview_generator.library_health.markers_db import path_key
+    from media_preview_generator.library_health.markers_db import nfc_path
 
     items = [_movie("A", "/m/a.mkv", audio=[None]), _movie("B", "/m/b.mkv", audio=[None])]
-    unreadable = {Feature.VOICE: frozenset({path_key("/m/a.mkv")})}
+    unreadable = {Feature.VOICE: frozenset({nfc_path("/m/a.mkv")})}
 
     result = _voice_run(monkeypatch, tmp_path, items, _VoiceDb(), unreadable=unreadable)
 
@@ -835,3 +918,276 @@ def test_voice_off_does_not_open_the_blobs_database(monkeypatch, tmp_path):
     result = _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib()]), [_movie("A", "/m/a.mkv", audio=[None])])
 
     assert _cell(result, "1", Feature.VOICE).state == CellState.OFF
+
+
+def test_a_photo_library_counts_its_videos_but_not_photos_or_movie_extras(monkeypatch, tmp_path):
+    two_versions = _with_chapters(_photo_item(12, "clip", "/p/clip.mp4"), [(0, ""), (30_000, "")])
+    two_versions["more_versions"] = [[{"file": "/p/clip2.mp4", "hash": None, "extra_data": None, "audio": [None]}]]
+    extra = _with_chapters(_photo_item(12, "trailer", "/m/trailer.mkv", section=1), [(0, "")])
+    extra["more_versions"] = [[{"file": "/m/trailer2.mkv", "hash": None, "extra_data": None, "audio": []}]]
+    items = [
+        two_versions,
+        _photo_item(13, "photo", "/p/photo.jpg"),
+        _photo_item(14, "album", "/p/album"),
+        _movie("A", "/m/a.mkv"),
+        extra,
+    ]
+    cfg = _chapters_cfg(tmp_path)
+    cfg.libraries = [_lib(), _lib("9", "Phone", "photo")]
+
+    result = _run(monkeypatch, tmp_path, cfg, items)
+
+    assert _cell(result, "9", Feature.PREVIEWS).total == 2
+    assert _cell(result, "1", Feature.PREVIEWS).total == 1
+    assert sorted({t.path for t in result.todo}) == ["/m/a.mkv", "/p/clip.mp4", "/p/clip2.mp4"]
+    assert _cell(result, "9", Feature.CHAPTERS).state == CellState.NOT_APPLICABLE
+    assert _cell(result, "1", Feature.CHAPTERS).total == 1
+
+
+def test_the_chapter_queries_read_clips_of_photo_libraries_only(tmp_path):
+    def clip(title, section):
+        item = _with_chapters(_photo_item(12, title, f"/{title}.mp4", section=section), [(0, "")])
+        item["more_versions"] = [[{"file": f"/{title}2.mp4", "hash": None, "extra_data": None, "audio": []}]]
+        return item
+
+    build_plex_db(tmp_path / "plex.db", [clip("phone", 9), clip("extra", 1)])
+    with FakeLocalDb(tmp_path / "plex.db").database(read_only=True, deadline=0) as conn:
+        rows = read_rows(conn, [1, 9], want_markers=False, want_chapters=True)
+
+    assert [row[0] for row in rows["chapters"]] == [1]
+    assert [row[0] for row in rows["chapter_versions"]] == [1]
+    assert {row[4] for row in rows["parts"]} == {"/phone.mp4", "/phone2.mp4"}
+
+
+def test_the_api_count_lists_a_photo_librarys_videos_including_albums(tmp_path):
+    server = _api_server()
+    server.connect.return_value.query.return_value = ET.fromstring(
+        '<MediaContainer><Video ratingKey="7" type="clip" title="IMG_0001"><Media>'
+        '<Part file="/p/a.mp4"/></Media></Video></MediaContainer>'
+    )
+    cfg = _cfg(tmp_path, [_lib("9", "Phone", "photo")])
+    cfg.output = {}
+
+    result = plex.count_plex(cfg, server, nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None)
+
+    assert _listed_keys(server) == ["/library/sections/9/all?type=12&addedAt>>=0&sort=addedAt:desc,id:asc"]
+    assert _cell(result, "9", Feature.PREVIEWS).total == 1
+    assert [(t.title, t.item_id) for t in result.todo] == [("IMG_0001", "7")]
+
+
+def _two_previews(monkeypatch, tmp_path, extra=()):
+    items = [_movie("A", "/m/a.mkv", "aa11", SD_FLAG), _movie("B", "/m/b.mkv", "bb22"), *extra]
+    return _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib()]), items)
+
+
+@pytest.mark.parametrize("how", ["unmounted", "gone"])
+def test_previews_under_a_media_folder_that_isnt_there_are_an_error_not_work_to_do(monkeypatch, tmp_path, how):
+    items = [_movie("A", "/m/a.mkv", "aa11", SD_FLAG), _movie("B", "/m/b.mkv", "bb22")]
+    db_path = tmp_path / "plex.db"
+    build_plex_db(db_path, items)
+    if how == "unmounted":
+        (tmp_path / "plex" / "Media" / "localhost").mkdir(parents=True)
+    monkeypatch.setattr(plex, "_open_db", lambda _cfg: FakeLocalDb(db_path))
+
+    result = plex.count_plex(
+        _cfg(tmp_path, [_lib()]), MagicMock(), nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None
+    )
+
+    cell = _cell(result, "1", Feature.PREVIEWS)
+    assert cell.state == CellState.ERROR
+    assert cell.reason.startswith("Couldn't look for the previews of 2 of 2 files: ")
+    assert not [t for t in result.todo if t.feature == Feature.PREVIEWS]
+
+
+def test_a_bif_this_app_may_not_look_at_is_not_counted_missing(monkeypatch, tmp_path):
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        if str(path).endswith("index-sd.bif"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(plex.os, "stat", stat)
+
+    result = _two_previews(monkeypatch, tmp_path)
+
+    cell = _cell(result, "1", Feature.PREVIEWS)
+    assert cell.state == CellState.ERROR
+    assert "Permission denied" in cell.reason
+
+
+def test_a_few_files_that_cant_be_looked_for_are_logged_and_counted_to_do(monkeypatch, tmp_path):
+    real_stat = os.stat
+    hashes = [f"c{n:03d}" for n in range(20)]
+    for bundle_hash in hashes:
+        write_bif(tmp_path / "plex", bundle_hash)
+    broken = str(PlexBundleAdapter.bundle_bif_path(str(tmp_path / "plex"), hashes[0]))
+
+    def stat(path, *args, **kwargs):
+        if str(path) == broken:
+            raise OSError(5, "Input/output error", str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(plex.os, "stat", stat)
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="WARNING")
+    items = [_movie(h, f"/m/{h}.mkv", h, SD_FLAG) for h in hashes]
+
+    result = _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib()]), items)
+    logger.remove(sink)
+
+    cell = _cell(result, "1", Feature.PREVIEWS)
+    assert (cell.state, cell.done, cell.todo) == (CellState.COUNTED, 19, 1)
+    assert len(lines) == 1
+    assert "1 of 20 files in Movies on Plex" in lines[0]
+
+
+def test_a_library_whose_previews_were_never_made_is_counted(monkeypatch, tmp_path):
+    result = _two_previews(monkeypatch, tmp_path)
+
+    cell = _cell(result, "1", Feature.PREVIEWS)
+    assert (cell.state, cell.done, cell.todo) == (CellState.COUNTED, 0, 2)
+
+
+@pytest.mark.parametrize("width", [12, 14])
+def test_part_rows_of_another_width_are_refused_as_an_unexpected_shape(width):
+    raw = {"parts": [list(range(width))], "loudness_streams": [], "audio_counts": [], "markers": [], "chapters": []}
+
+    with pytest.raises(ValueError, match="unexpected shape"):
+        plex._rows_from({**raw, "durations": []}, {})
+
+
+def test_one_library_failing_in_the_database_count_does_not_hide_the_other(monkeypatch, tmp_path):
+    real = plex._tally_library
+
+    def tally(scope, *args, **kwargs):
+        if scope.library_id == "1":
+            raise RuntimeError("bad row")
+        return real(scope, *args, **kwargs)
+
+    monkeypatch.setattr(plex, "_tally_library", tally)
+    cfg = _cfg(tmp_path, [_lib(), _lib("2", "TV", "show")])
+
+    result = _run(monkeypatch, tmp_path, cfg, [_movie("A", "/m/a.mkv"), _episode("E", "/tv/e.mkv")])
+
+    first = _cell(result, "1", Feature.PREVIEWS)
+    assert (first.state, first.reason) == (CellState.ERROR, "bad row")
+    second = _cell(result, "2", Feature.PREVIEWS)
+    assert (second.state, second.total) == (CellState.COUNTED, 1)
+
+
+def _api_video(number, file):
+    return f'<Video type="movie" ratingKey="{number}" title="T{number}"><Media><Part file="{file}"/></Media></Video>'
+
+
+def _api_count(tmp_path, cfg, query):
+    server = _api_server()
+    server.connect.return_value.query.side_effect = query
+    return plex._count_from_api(
+        cfg,
+        server,
+        plex.library_scopes(cfg),
+        unavailable=plex.NEEDS_DATABASE,
+        cancel_check=lambda: False,
+        progress=lambda *_: None,
+    )
+
+
+def test_one_library_failing_in_the_api_count_does_not_hide_the_other(tmp_path):
+    def query(key, **_kwargs):
+        if "/sections/1/" in key:
+            raise requests.ConnectionError("refused")
+        return ET.fromstring(f"<MediaContainer>{_api_video(1, '/tv/a.mkv')}</MediaContainer>")
+
+    libraries, todo = _api_count(tmp_path, _cfg(tmp_path, [_lib(), _lib("2", "TV", "show")]), query)
+
+    first = libraries[0].cells[Feature.PREVIEWS]
+    assert (first.state, first.reason) == (CellState.ERROR, "refused")
+    assert libraries[1].cells[Feature.PREVIEWS].state == CellState.COUNTED
+    assert [t.path for t in todo] == ["/tv/a.mkv"]
+
+
+def test_the_api_count_maps_paths_and_leaves_excluded_files_out(tmp_path):
+    cfg = _cfg(
+        tmp_path,
+        [_lib()],
+        path_mappings=[{"remote_prefix": "/plex", "local_prefix": "/local"}],
+        exclude_paths=[{"value": "/local/skip", "type": "path"}],
+    )
+    videos = _api_video(1, "/plex/a.mkv") + _api_video(2, "/plex/skip/b.mkv")
+
+    libraries, todo = _api_count(
+        tmp_path, cfg, lambda _key, **_kwargs: ET.fromstring(f"<MediaContainer>{videos}</MediaContainer>")
+    )
+
+    assert libraries[0].cells[Feature.PREVIEWS].total == 1
+    assert [t.path for t in todo] == ["/local/a.mkv"]
+
+
+def test_an_error_from_plex_is_shown_without_the_password_in_its_url(tmp_path):
+    def query(_key, **_kwargs):
+        raise requests.HTTPError("500 Server Error for url: http://user:hunter2@host:32400/library")
+
+    libraries, _todo = _api_count(tmp_path, _cfg(tmp_path, [_lib()]), query)
+
+    reason = libraries[0].cells[Feature.PREVIEWS].reason
+    assert "****@host" in reason and "hunter2" not in reason
+
+
+def _paged_answer(videos):
+    def query(_key, *, headers, **_kwargs):
+        start, size = int(headers["X-Plex-Container-Start"]), int(headers["X-Plex-Container-Size"])
+        return ET.fromstring(f"<MediaContainer>{''.join(videos[start : start + size])}</MediaContainer>")
+
+    return query
+
+
+def test_the_api_count_asks_for_a_library_a_page_at_a_time(monkeypatch, tmp_path):
+    monkeypatch.setattr(plex_library, "_LIST_ITEMS_PAGE_SIZE", 2)
+    server = _api_server()
+    server.connect.return_value.query.side_effect = _paged_answer([_api_video(n, f"/m/{n}.mkv") for n in range(5)])
+    cfg = _cfg(tmp_path, [_lib()])
+    cfg.output = {}
+
+    result = plex.count_plex(cfg, server, nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None)
+
+    headers = [call.kwargs["headers"] for call in server.connect.return_value.query.call_args_list]
+    assert [h["X-Plex-Container-Start"] for h in headers] == ["0", "2", "4"]
+    assert _cell(result, "1", Feature.PREVIEWS).total == 5
+
+
+def test_a_page_cut_short_is_asked_for_again(monkeypatch, tmp_path):
+    monkeypatch.setattr("media_preview_generator.servers.plex_client.time.sleep", lambda _seconds: None)
+    server = _api_server()
+    answer = ET.fromstring(f"<MediaContainer>{_api_video(1, '/m/a.mkv')}</MediaContainer>")
+    server.connect.return_value.query.side_effect = [ET.ParseError("cut short"), answer]
+    cfg = _cfg(tmp_path, [_lib()])
+    cfg.output = {}
+
+    result = plex.count_plex(cfg, server, nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None)
+
+    assert _cell(result, "1", Feature.PREVIEWS).total == 1
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["between-pages", "while-waiting-to-try-again"])
+def test_a_cancel_stops_the_api_count_before_the_next_page(monkeypatch, tmp_path, fails):
+    monkeypatch.setattr(plex_library, "_LIST_ITEMS_PAGE_SIZE", 2)
+    monkeypatch.setattr("media_preview_generator.servers.plex_client.time.sleep", lambda _seconds: None)
+    cancelled = []
+    answer = _paged_answer([_api_video(n, f"/m/{n}.mkv") for n in range(6)])
+
+    def query(key, **kwargs):
+        cancelled.append(True)
+        if fails:
+            raise requests.ConnectionError("refused")
+        return answer(key, **kwargs)
+
+    server = _api_server()
+    server.connect.return_value.query.side_effect = query
+    cfg = _cfg(tmp_path, [_lib()])
+    cfg.output = {}
+
+    with pytest.raises(CheckCancelled):
+        plex.count_plex(cfg, server, nothing_found={}, cancel_check=lambda: bool(cancelled), progress=lambda *_: None)
+
+    assert server.connect.return_value.query.call_count == 1

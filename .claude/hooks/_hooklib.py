@@ -52,9 +52,50 @@ def find_ruff(repo: Path) -> str | None:
     return str(venv_ruff) if venv_ruff.exists() else None
 
 
-def trim(text: str, limit: int = MAX_OUTPUT_LINES) -> str:
-    """The first `limit` lines of `text`, with a note when lines were cut."""
+def trim(text: str, limit: int = MAX_OUTPUT_LINES, keep_end: bool = False) -> str:
+    """The first `limit` lines of `text`, or the last ones with `keep_end`, with a note when lines were cut."""
     lines = text.strip().splitlines()
-    if len(lines) <= limit:
+    cut = len(lines) - limit
+    if cut <= 0:
         return "\n".join(lines)
-    return "\n".join([*lines[:limit], f"... ({len(lines) - limit} more lines)"])
+    if keep_end:
+        return "\n".join([f"... ({cut} earlier lines)", *lines[cut:]])
+    return "\n".join([*lines[:limit], f"... ({cut} more lines)"])
+
+
+def ancestors(pid: int) -> set[int]:
+    chain = set()
+    while pid > 1:
+        chain.add(pid)
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            pid = int(stat.rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return chain
+
+
+def other_pytest_running(repo: Path) -> int | None:
+    """The pid of a pytest controller running inside the repo and not above this process, else None."""
+    try:
+        listing = subprocess.run(["pgrep", "-af", "[p]ytest"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    mine = ancestors(os.getpid())
+    for row in listing.splitlines():
+        pid_text, _, args = row.partition(" ")
+        if not pid_text.isdigit() or int(pid_text) in mine or "execnet" in args:
+            continue
+        # Only a Python process is a test run; a CLI or shell loop can name pytest in its argv without running it.
+        try:
+            if not Path(f"/proc/{pid_text}/comm").read_text().startswith(("python", "pytest")):
+                continue
+        except OSError:
+            continue
+        try:
+            cwd = Path(f"/proc/{pid_text}/cwd").resolve()
+        except OSError:
+            continue
+        if cwd == repo or repo in cwd.parents:
+            return int(pid_text)
+    return None

@@ -15,19 +15,21 @@ out.
 
 from __future__ import annotations
 
-import glob
 import os
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from ..audio_jobs.file_fault import FILE_FAULT
+from ..utils import PERMISSION_ERRNOS, is_inside
 from . import protocol
 from .executor import NodeTaskCancelledError, NodeTaskError, run_on_node
 
 if TYPE_CHECKING:
     import numpy as np
 
-    from ..markers.credits.detector import CreditsTextResult
+    from ..markers.audio.title_text import FramesRead
+    from ..markers.credits.detector_reads import CreditsTextResult
 
 # Builds the local exception from the node's message and the error's extra fields.
 Rebuild = Callable[[str, dict], BaseException]
@@ -46,6 +48,23 @@ def _rebuilt(exc: NodeTaskError, known: Mapping[str, Rebuild], cancelled: Callab
         return cancelled()
     # A copy: every caller raises this ``from exc``, and raising exc from itself makes a cause chain with no end.
     return NodeTaskError(exc.kind, exc.message, error_type=exc.error_type, extra=exc.extra)
+
+
+def _family(*bases: type[BaseException]) -> dict[str, Rebuild]:
+    """``bases`` and every class derived from them, by name: a node sends the class it raised, so a class added to a
+    step's errors comes back as itself without being listed here."""
+    known: dict[str, Rebuild] = {}
+    for cls in bases:
+        known[cls.__name__] = _plain(cls)
+        known.update(_family(*cls.__subclasses__()))
+    return known
+
+
+def _file_fault_family(base: type[BaseException], fault: type[BaseException]) -> dict[str, Rebuild]:
+    """``_family``, with a ``base`` error the node marked ``FILE_FAULT`` rebuilt as ``fault``."""
+    known = _family(base)
+    known[base.__name__] = lambda message, extra: (fault if extra.get(FILE_FAULT) else base)(message)
+    return known
 
 
 def _gpu(gpu: str | None, gpu_device_path: str | None) -> tuple[str, str] | None:
@@ -89,20 +108,11 @@ class _Relay:
 # --- preview.frames --------------------------------------------------------------------------------------------------
 
 
-def _remove_frames(folder: str) -> None:
-    for frame in glob.glob(os.path.join(glob.escape(folder), "*.jpg")):
-        try:
-            os.remove(frame)
-        except OSError:
-            pass
-
-
 def _written_inside(exc: OSError, folder: str) -> bool:
     """Whether ``exc`` names a file in ``folder``."""
     if not isinstance(exc.filename, str):
         return False
-    path, root = os.path.realpath(exc.filename), os.path.realpath(folder)
-    return os.path.commonpath([path, root]) == root
+    return is_inside(os.path.realpath(exc.filename), os.path.realpath(folder))
 
 
 def generate_images(
@@ -125,17 +135,17 @@ def generate_images(
         WorkingFolderError: The frames couldn't be unpacked into ``output_folder`` (full, read-only, or not writable by
             this app's user); none are kept.
     """
-    from ..processing.generator import (
-        FOLDER_PERMISSION_ERRNOS,
+    from ..processing.failures import record_failure
+    from ..processing.ffmpeg_exits import (
         FOLDER_WRITE_ERRNOS,
         CancellationError,
         WorkingFolderError,
-        record_failure,
     )
+    from ..processing.ffmpeg_output import clean_output_images
 
     server_name = getattr(config, "server_display_name", None)
     params = {
-        "frame_interval": int(config.plex_bif_frame_interval),
+        "frame_interval": int(config.thumbnail_interval),
         "tonemap_algorithm": str(config.tonemap_algorithm),
         "thumbnail_quality": int(config.thumbnail_quality),
         "ffmpeg_threads": int(config.ffmpeg_threads),
@@ -144,9 +154,10 @@ def generate_images(
         "ffmpeg_threads_override": None if ffmpeg_threads_override is None else int(ffmpeg_threads_override),
     }
     # generate_images cleans the slot first, so a run only counts the frames it made itself.
-    _remove_frames(output_folder)
+    clean_output_images(output_folder)
     relay = None
     if progress_callback is not None:
+        # The position, the length, the speed and the time left.
         relay = _Relay(lambda percent, args: progress_callback(percent, *args, media_file=video_file))
     try:
         result = run_on_node(
@@ -170,10 +181,10 @@ def generate_images(
         # were unpacked into it: the frames already there are cut short, as a local run's would be. A permission error
         # counts only on a file in the folder: the video this app may not stat fails the same way.
         if exc.errno not in FOLDER_WRITE_ERRNOS or (
-            exc.errno in FOLDER_PERMISSION_ERRNOS and not _written_inside(exc, output_folder)
+            exc.errno in PERMISSION_ERRNOS and not _written_inside(exc, output_folder)
         ):
             raise
-        _remove_frames(output_folder)
+        clean_output_images(output_folder)
         raise WorkingFolderError(exc.errno, exc.strerror or os.strerror(exc.errno), output_folder) from exc
     for failure in result.get("failures") or []:
         record_failure(
@@ -182,8 +193,7 @@ def generate_images(
             protocol.relayed_text(str(failure.get("reason") or "")),
             protocol.relayed_text(str(failure.get("worker_type") or "")),
         )
-    # A node older than this field never sends it: the file counts as fast.
-    if result.get("slow_path") and slow_path_callback is not None:
+    if result["slow_path"] and slow_path_callback is not None:
         slow_path_callback()
     success, image_count, hw_used, seconds, speed, error_summary = result["generate_images"]
     return (
@@ -202,18 +212,7 @@ def generate_images(
 def _loudness_errors() -> dict[str, Rebuild]:
     from ..loudness import analyze
 
-    return {
-        cls.__name__: _plain(cls)
-        for cls in (
-            analyze.LoudnessError,
-            analyze.LoudnessCantMeasure,
-            analyze.LoudnessNoDecoder,
-            analyze.LoudnessFormatChanged,
-            analyze.LoudnessTooManyDropped,
-            analyze.LoudnessCancelled,
-            analyze.LoudnessTimeout,
-        )
-    }
+    return _file_fault_family(analyze.LoudnessError, analyze.LoudnessUnmeasurable)
 
 
 def _run_loudness(
@@ -308,7 +307,7 @@ def loudness_run_many(
             out[index] = {str(k): str(v) for k, v in row["fields"].items()}
         else:
             make = errors.get(str(row.get("error_type")), _plain(analyze.LoudnessError))
-            out[index] = make(protocol.relayed_text(str(row.get("message") or "")), {})  # type: ignore[assignment]
+            out[index] = make(protocol.relayed_text(str(row.get("message") or "")), row)  # type: ignore[assignment]
     return out
 
 
@@ -318,10 +317,7 @@ def loudness_run_many(
 def _voice_errors() -> dict[str, Rebuild]:
     from ..voice import analyze
 
-    return {
-        cls.__name__: _plain(cls)
-        for cls in (analyze.VoiceError, analyze.VoiceNoDecoder, analyze.VoiceCancelled, analyze.VoiceTimeout)
-    }
+    return _file_fault_family(analyze.VoiceError, analyze.VoiceUnanalysable)
 
 
 def voice_run(
@@ -379,16 +375,18 @@ def compute_fingerprint(
     retime: float | None = None,
     pause_check: Callable[[], bool] | None = None,
     progress: Callable[[float, Callable[[], float]], Any] | None = None,
+    span_s: tuple[float, float] | None = None,
 ) -> np.ndarray:
     """``markers.audio.fingerprint.compute_fingerprint`` on the node (its own chromaprint FFmpeg and time limit).
 
     Raises:
-        FingerprintError: ffmpeg failed, timed out or the job was cancelled (a ``FingerprintStalledError`` too).
+        FingerprintError: ffmpeg failed, timed out or the job was cancelled.
+        FingerprintStartError: The node couldn't start an ffmpeg (a ``FingerprintStalledError`` too).
     """
     import time
 
     from ..markers.audio import fingerprint
-    from ..markers.freeze import Freeze
+    from ..subprocesses.freeze import Freeze
 
     name = os.path.basename(path)
     clock = Freeze.of(pause_check).clock if pause_check is not None else time.monotonic
@@ -401,15 +399,17 @@ def compute_fingerprint(
         if step[0] is not None:
             step[0].update(done_s)
 
-    errors = {
-        cls.__name__: _plain(cls)
-        for cls in (fingerprint.FingerprintError, fingerprint.FingerprintStalledError, fingerprint._NoDecoderError)
-    }
+    errors = _family(fingerprint.FingerprintError)
     try:
         result = run_on_node(
             protocol.OP_INTRO_FINGERPRINT,
             path,
-            {"duration_ms": int(duration_ms), "retime": retime, "progress": progress is not None},
+            {
+                "duration_ms": int(duration_ms),
+                "retime": retime,
+                "progress": progress is not None,
+                **({} if span_s is None else {"span_s": list(span_s)}),
+            },
             gpu=None,  # chromaprint is CPU only
             cancel_check=cancel_check,
             pause_check=pause_check,
@@ -438,21 +438,14 @@ def _frame_errors() -> dict[str, Rebuild]:
     from ..markers.credits import frames
     from ..markers.credits.textdet_helper import TextDetCancelledError, TextDetUnavailableError
 
-    known: dict[str, Rebuild] = {
-        cls.__name__: _plain(cls)
-        for cls in (
-            frames.FrameDecodeError,
-            frames.ReadStalledError,
-            frames.NoDecoderError,
-            frames.DamagedVideoError,
-            frames.DecodeTimeoutError,
-            frames.DecodeCancelledError,
-            GpuAttemptFailedError,
-            TextDetCancelledError,
-            TextDetUnavailableError,
-        )
-    }
-    known["GpuReadNothingError"] = lambda message, _extra: frames.GpuReadNothingError(message)
+    known = _family(
+        frames.FrameDecodeError,
+        frames.DecodeCancelledError,
+        GpuAttemptFailedError,
+        TextDetCancelledError,
+        TextDetUnavailableError,
+    )
+    # This one carries more than a message.
     known["GpuDecodeError"] = lambda message, extra: frames.GpuDecodeError(
         message,
         stderr_tail=_stderr_tail(extra.get("stderr_tail")),
@@ -509,23 +502,69 @@ def decode_frames(
     return [(float(row["t"]), protocol.decode_array(row["frame"])) for row in result["frames"]]
 
 
+def read_opening(
+    path: str,
+    end_s: float,
+    *,
+    start_s: float = 0.0,
+    gpu: str | None,
+    gpu_device_path: str | None,
+    gpu_worker: bool,
+    ffmpeg: str,
+    cancel_check: Callable[[], bool] | None = None,
+    pause_check: Callable[[], bool] | None = None,
+    ffmpeg_threads: int | None = None,
+    fallback_callback: Callable[[str], None] | None = None,
+    progress_callback: Callable[..., None] | None = None,
+) -> FramesRead:
+    """``markers.audio.title_text.read_opening`` on the node, with the node's own text-detection pool."""
+    from ..markers.audio.title_text import FramesRead
+    from ..markers.credits import frames
+
+    relay = _Relay(
+        (lambda percent, args: progress_callback(percent, *args)) if progress_callback is not None else None,
+        fallback=fallback_callback,
+    )
+    params = {
+        "start_s": float(start_s),
+        "end_s": float(end_s),
+        "gpu_worker": bool(gpu_worker),
+        "ffmpeg_threads": ffmpeg_threads,
+        "progress": progress_callback is not None,
+    }
+    try:
+        result = run_on_node(
+            protocol.OP_INTRO_TITLE_TEXT,
+            path,
+            params,
+            gpu=_gpu(gpu, gpu_device_path),
+            cancel_check=cancel_check,
+            pause_check=pause_check,
+            progress_callback=relay,
+        )
+    except OSError as exc:
+        raise frames.FrameDecodeError(f"Couldn't read {os.path.basename(path)}: {exc}") from exc
+    except NodeTaskError as exc:
+        raise _rebuilt(exc, _frame_errors(), lambda: frames.DecodeCancelledError("cancelled")) from exc
+    words = [[str(line) for line in lines] for lines in result["words"]]
+    # A node from before the times were sent leaves the app to count the frames.
+    times = result.get("times")
+    return FramesRead(words, None if times is None else [float(at) for at in times])
+
+
 # --- credits.find ----------------------------------------------------------------------------------------------------
 
 
 def _rows(raw: Sequence) -> tuple:
-    """Rule J rows back from JSON: ``(pts, box count, luma[, boxes])`` tuples, boxes as tuples of int tuples."""
-    rows = []
-    for row in raw:
-        fields: list[Any] = [float(row[0]), int(row[1]), float(row[2])]
-        if len(row) > 3:
-            fields.append(tuple(tuple(int(v) for v in box) for box in row[3]))
-        rows.append(tuple(fields))
-    return tuple(rows)
+    """The roll rule rows back from JSON: ``(pts, box count, luma, boxes)`` tuples, boxes as tuples of int tuples."""
+    return tuple(
+        (float(row[0]), int(row[1]), float(row[2]), tuple(tuple(int(v) for v in box) for box in row[3])) for row in raw
+    )
 
 
 def credits_result(raw: dict) -> CreditsTextResult:
     """A :class:`CreditsTextResult` from its JSON form (``ops._jsonable``)."""
-    from ..markers.credits.detector import CreditsTextResult, Section
+    from ..markers.credits.detector_reads import CreditsTextResult, Section
 
     def seconds(value: object) -> float | None:
         return None if value is None else float(value)  # type: ignore[arg-type]
@@ -549,6 +588,8 @@ def credits_result(raw: dict) -> CreditsTextResult:
             for section in raw.get("sections") or ()
         ),
         server_sections_unread=bool(raw.get("server_sections_unread", False)),
+        scene_start_s=seconds(raw.get("scene_start_s")),
+        story_spans=tuple((float(start), float(end)) for start, end in raw.get("story_spans") or ()),
     )
 
 

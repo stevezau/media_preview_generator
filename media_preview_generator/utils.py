@@ -1,11 +1,14 @@
-"""Utility functions for Plex Video Preview Generator.
+"""Utility functions for Media Preview Generator.
 
 Contains general-purpose utility functions that can be reused across
 different modules in the application.
 """
 
+import errno
 import functools
+import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -16,9 +19,11 @@ import tempfile
 import time
 import traceback
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any
+
+from loguru import logger
 
 # A secret's name, then its value up to a separator. The name ends in token, api key, password or secret (so
 # ``plex_token``, ``PlexToken``, ``X-Emby-Token`` and ``client_secret`` count). Three ways to write one:
@@ -31,6 +36,11 @@ from typing import Any
 # here: its header's ``Token="…"`` is matched by its own name.
 # A name starts only where a run of word characters and dashes starts, and its prefix is capped: starting at every
 # ``\b`` inside a long dash-joined run (UUIDs, base64url) made each match attempt rescan the run, quadratic per line.
+# Every entry point loads this module first, so nothing this process wrote is older.
+# The errors that say this user isn't allowed to change something that is there.
+PERMISSION_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
+PROCESS_STARTED = time.time()
+
 _NAME_START = r"(?<![\w-])"
 _SECRET_NAME = r"[\w-]{0,64}?(?:token|api[_-]?key|passw(?:or)?d|secret)"
 _SECRET_RE = re.compile(
@@ -83,6 +93,61 @@ def redacted_traceback(exc: BaseException) -> str:
     return redact_secrets("".join(traceback.format_exception(exc))).rstrip()
 
 
+def log_failure(level: str, what: str, exc: BaseException) -> None:
+    """Log an unexpected error with its type, message and traceback, secrets masked.
+
+    Args:
+        level: The loguru level name.
+        what: What failed.
+        exc: The error.
+    """
+    logger.opt(depth=1).log(
+        level, "{}: {}: {}\n{}", what, type(exc).__name__, redact_secrets(str(exc)), redacted_traceback(exc)
+    )
+
+
+# Loguru ``extra`` key: a record bound with it stays out of a job's own log (the app log still has it) — a traceback,
+# say, that belongs in the log file but would bury the job's Logs panel. Honoured by both kinds' job logs.
+JOB_LOG_SKIP = "job_log_skip"
+
+
+def log_swallowed(level: str, message: str, *args: object, exc: BaseException) -> None:
+    """Log a failure that is caught on purpose, so that a fault in our own code can still be traced.
+
+    Args:
+        level: The message's level.
+        message: The message, with loguru ``{}`` fields; it should show ``exc``.
+        *args: Its fields.
+        exc: The exception. Its traceback is logged at DEBUG and kept out of a job's own log.
+    """
+    logger.opt(depth=1).log(level, message, *args)
+    logger.bind(**{JOB_LOG_SKIP: True}).opt(depth=1, lazy=True).debug(
+        "Traceback of that failure:\n{}", lambda: redacted_traceback(exc)
+    )
+
+
+def utcnow() -> datetime:
+    """The current time (UTC); the default clock of jobs and triggers, replaced in tests."""
+    return datetime.now(UTC)
+
+
+def parse_utc(raw: object) -> datetime | None:
+    """A time the app stored as ISO-8601 text, as an aware UTC datetime; one without a zone is taken as UTC.
+
+    Not for dates read from a media server: Plex's times without a zone are local.
+
+    Returns:
+        The time, or None when ``raw`` is missing, isn't text, can't be read or falls outside datetime's range.
+    """
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        when = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return when.replace(tzinfo=UTC) if when.tzinfo is None else when.astimezone(UTC)
+    except (ValueError, OverflowError):
+        return None
+
+
 def to_utc_naive(value: datetime) -> datetime:
     """Convert a datetime to a UTC-naive value safe for comparison.
 
@@ -107,63 +172,89 @@ def to_utc_naive(value: datetime) -> datetime:
     return datetime.fromtimestamp(value.timestamp(), tz=UTC).replace(tzinfo=None)
 
 
-def format_display_title(title: str, media_type: str, title_max_width: int) -> str:
-    """Format and truncate display title based on media type.
+# The file types treated as video wherever the app looks at files itself rather than at what a server lists.
+VIDEO_EXTENSIONS: frozenset[str] = frozenset(
+    {".avi", ".flv", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".ts", ".webm", ".wmv"}
+)
+
+
+def get_config_dir() -> str:
+    """The app's config folder: ``CONFIG_DIR``, or ``/config`` when it is unset or blank. Read on every call.
+
+    It lives here and not in the config package because the Plex database node reads it too, and its image leaves out
+    what importing that package needs.
+    """
+    return os.environ.get("CONFIG_DIR", "").strip() or "/config"
+
+
+_TRUE_WORDS = frozenset({"true", "1", "yes", "on"})
+_FALSE_WORDS = frozenset({"false", "0", "no", "off"})
+
+
+def parse_bool(value: object, default: bool) -> bool:
+    """Read an on/off value that may have been stored or sent as text (``bool("false")`` is True).
 
     Args:
-        title: The media title to format
-        media_type: 'episode' or 'movie'
-        title_max_width: Maximum width for the title
+        value: A bool, or a number or text that stands for one.
+        default: The answer for anything else, so a typo never switches a check off.
 
     Returns:
-        str: Formatted and truncated title
-
+        The value as a bool.
     """
-    if media_type == "episode":
-        # For episodes, ensure S01E01 format is always visible
-        if len(title) > title_max_width:
-            # Simple truncation: keep last 6 chars (S01E01) + show title
-            season_episode = title[-6:]  # Last 6 characters (S01E01)
-            available_space = title_max_width - 6 - 3  # 6 for S01E01, 3 for "..."
-            if available_space > 0:
-                show_title = title[:-6].strip()  # Everything except last 6 chars
-                if len(show_title) > available_space:
-                    show_title = show_title[:available_space]
-                display_title = f"{show_title}...{season_episode}"
-            else:
-                # Not enough space, just show the season/episode
-                display_title = f"...{season_episode}"
-        else:
-            display_title = title
-    else:
-        # For movies, use the title as-is
-        display_title = title
+    if isinstance(value, bool):
+        return value
+    word = str(value).strip().lower()
+    return word in _TRUE_WORDS or (default and word not in _FALSE_WORDS)
 
-        # Regular truncation for movies
-        if len(display_title) > title_max_width:
-            display_title = display_title[: title_max_width - 3] + "..."  # Leave room for "..."
 
-    # Add padding to prevent progress bar jumping (only if not already truncated)
-    if len(display_title) <= title_max_width:
-        padding_needed = title_max_width - len(display_title)
-        display_title = display_title + " " * padding_needed
-
-    return display_title
+# Docker leaves the first in every container, Podman the second.
+_CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")
 
 
 def is_docker_environment() -> bool:
-    """Check if running inside a Docker container."""
+    """Check if running inside a Docker (or Podman) container."""
     return (
-        os.path.exists("/.dockerenv")
+        any(os.path.exists(marker) for marker in _CONTAINER_MARKERS)
         or os.environ.get("container") == "docker"
         or os.environ.get("DOCKER_CONTAINER") == "true"
-        or "docker" in os.environ.get("HOSTNAME", "").lower()
     )
 
 
-def is_windows() -> bool:
-    """Check if running on Windows operating system."""
-    return os.name == "nt"
+def _cgroup_cpu_limit(cgroup_root: str) -> int | None:
+    """The whole cores a container's CPU limit (``--cpus``) rounds up to, from cgroup v2 or v1; None with no limit."""
+    try:
+        v2 = os.path.join(cgroup_root, "cpu.max")
+        if os.path.exists(v2):  # "<quota> <period>", or "max <period>" for no limit
+            with open(v2, encoding="ascii") as handle:
+                quota, _, period = handle.read().strip().partition(" ")
+            return None if quota == "max" else math.ceil(int(quota) / int(period))
+        values = []
+        for name in ("cpu.cfs_quota_us", "cpu.cfs_period_us"):
+            with open(os.path.join(cgroup_root, "cpu", name), encoding="ascii") as handle:
+                values.append(int(handle.read().strip()))
+        quota_us, period_us = values  # a quota of -1 is no limit
+        return None if quota_us < 0 else math.ceil(quota_us / period_us)
+    except (OSError, ValueError, ZeroDivisionError):
+        return None
+
+
+def available_cores(cgroup_root: str = "/sys/fs/cgroup") -> int:
+    """The CPU cores this process may use: the ones it may run on, capped by a container's CPU limit (``--cpus``).
+
+    ``os.cpu_count()`` is the host's: a container started with ``--cpus 0.5`` on a 20-core host would say 20.
+
+    Args:
+        cgroup_root: Where the cgroup files are (v2's ``cpu.max``, or v1's ``cpu/cpu.cfs_quota_us``).
+
+    Returns:
+        At least 1.
+    """
+    try:
+        cores = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):  # macOS and Windows have no affinity call
+        cores = os.cpu_count() or 1
+    limit = _cgroup_cpu_limit(cgroup_root)
+    return max(1, cores if limit is None else min(cores, limit))
 
 
 def is_macos() -> bool:
@@ -180,7 +271,8 @@ def is_node_mode() -> bool:
     return os.environ.get("MODE", "").strip().lower() == "node"
 
 
-# What each FFmpeg run's log in scratch_dir() is named from; a node removes the ones a killed process left, at its start.
+# What each FFmpeg run's log in scratch_dir() is named from; a node removes the ones a killed process left, at its
+# start.
 FFMPEG_LOG_PREFIX = "ffmpeg_output_"
 
 
@@ -211,6 +303,11 @@ def scratch_dir() -> str:
     fail. Else the system's temp folder.
     """
     return node_temp_root() if is_node_mode() else tempfile.gettempdir()
+
+
+def server_log_prefix(name: str | None) -> str:
+    """``[<name>] `` in front of a log line, so multi-server installs see which server it is about; "" without one."""
+    return f"[{name}] " if name else ""
 
 
 # Ends a per-file ERROR line, so a reader of that line alone knows the job did not stop.
@@ -310,7 +407,8 @@ def niced(args: list[str], level: int = 10) -> list[str]:
 
 
 def dies_with_caller(args: list[str]) -> tuple[list[str], Callable[[], None] | None]:
-    """The command and ``preexec_fn`` that have a child killed (SIGKILL) when the process that started it dies, on Linux.
+    """The command and ``preexec_fn`` that have a child killed (SIGKILL) when the process that started it dies, on
+    Linux.
 
     A node run outside Docker that exits or is killed left its FFmpeg decoding. In the app, the container outlives
     a web worker that gunicorn restarts (one that missed its heartbeat): its FFmpeg, and one a pause froze with
@@ -361,6 +459,26 @@ def dies_with_parent(args: list[str]) -> list[str]:
     return [setpriv, *_PDEATHSIG_KILL, *args] if setpriv else args
 
 
+# How setpriv, which FFmpeg starts behind in Docker and on a node (``dies_with_caller``), reports a command it could
+# not start; it exits 126 or 127 then. Popen only raises for setpriv itself.
+_SETPRIV_UNSTARTED = "setpriv: failed to execute "
+
+
+def setpriv_could_not_start(returncode: int, lines: Sequence[str]) -> str | None:
+    """setpriv's reason when the exit is its own failure to start the command, else None.
+
+    Args:
+        returncode: The exit code.
+        lines: The process's stderr lines.
+
+    Returns:
+        What setpriv said after "failed to execute ", or None when the command did start.
+    """
+    if returncode not in (126, 127):
+        return None
+    return next((line.removeprefix(_SETPRIV_UNSTARTED) for line in lines if line.startswith(_SETPRIV_UNSTARTED)), None)
+
+
 def _set_parent_death_signal() -> Callable[[], None] | None:
     """A ``preexec_fn`` that sets SIGKILL as the child's parent death signal; None without ``prctl``."""
     import ctypes
@@ -382,7 +500,7 @@ def _set_parent_death_signal() -> Callable[[], None] | None:
 def debug_logging_hint() -> str:
     """How to see FFmpeg's detailed output (a node keeps no DEBUG lines for the app to read; its console has them)."""
     if is_node_mode():
-        return "set LOG_LEVEL=DEBUG on the node and read its docker logs"
+        return "set LOG_LEVEL=DEBUG on the node and read its console output (docker logs, or the node's log files on a Mac)"
     return "enable Debug logging (Settings → Logging)"
 
 
@@ -415,25 +533,124 @@ def sanitize_path(path: str) -> str:
     return os.path.normpath(path)
 
 
-def _fsync_dir(path: str) -> None:
-    """Best-effort fsync of a directory so a just-renamed file survives power loss."""
+def is_inside(path: str, folder: str) -> bool:
+    """Whether ``path`` is ``folder`` or lies under it, compared by name: a caller that must follow links resolves both
+    first. Two Windows drives, or a relative path beside an absolute one, are not inside."""
+    path, root = os.path.normcase(path), os.path.normcase(folder)
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:
+        return False
+
+
+def normalise_server_path(path: object) -> str:
+    """A path a webhook or a server sent, with forward slashes and no ``.`` or ``..`` parts.
+
+    Backslashes become slashes before normalising, or the ``..\\..`` of a Windows-style path would survive it.
+
+    Args:
+        path: The path as sent.
+
+    Returns:
+        The path, or "" when there is no usable one (not text, blank, or holding a NUL byte).
+    """
+    text = str(path or "").strip().replace("\\", "/")
+    if not text or "\0" in text:
+        return ""
+    return sanitize_path(text).replace("\\", "/")
+
+
+def _fsync_dir(path: str, *, required: bool = False) -> None:
+    """Fsync a directory so a just-renamed file survives power loss.
+
+    Args:
+        path: The directory.
+        required: Raise when it can't be synced; else the sync is best-effort.
+    """
     try:
         fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
     except OSError:
-        return
+        if required:
+            raise
+
+
+def atomic_write_bytes(
+    path: str,
+    data: bytes,
+    *,
+    require_folder_sync: bool = False,
+    temp_prefix: str | None = None,
+    temp_suffix: str = ".tmp",
+) -> None:
+    """Replace ``path`` with ``data`` so a crash leaves the old file or the new one, never part of one.
+
+    The folder must exist: a caller decides whether a missing one is created.
+
+    Args:
+        path: Destination file path.
+        data: The file's new contents.
+        require_folder_sync: Fail when the folder can't be synced, for a caller that records the file as saved and
+            would lose it in a power cut. The new file is in place by then.
+        temp_prefix: How the temp file's name starts, for a caller that removes what a killed run left.
+        temp_suffix: How it ends.
+
+    Raises:
+        OSError: If the write or replace fails.
+    """
+    parent = os.path.dirname(path) or "."
+    fd, tmp_path = tempfile.mkstemp(dir=parent, prefix=temp_prefix, suffix=temp_suffix)
     try:
-        os.fsync(fd)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+        _fsync_dir(parent, required=require_folder_sync)
+    except BaseException:
+        _remove_if_there(tmp_path)
+        raise
+
+
+def copy_file_atomic(src: str, dst: str) -> None:
+    """Copy ``src`` to ``dst`` with its mode and modified time, leaving no cut-short ``dst`` when the copy fails.
+
+    The copy is made under a ``.tmp`` name beside ``dst``, so it never passes for a finished backup.
+
+    Args:
+        src: The file to copy.
+        dst: Where to put it.
+
+    Raises:
+        OSError: If the copy fails.
+    """
+    parent = os.path.dirname(dst) or "."
+    fd, tmp_path = tempfile.mkstemp(dir=parent, prefix=f"{os.path.basename(dst)}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        shutil.copy2(src, tmp_path)
+        with open(tmp_path, "rb") as copied:
+            os.fsync(copied.fileno())
+        os.replace(tmp_path, dst)
+        _fsync_dir(parent)
+    except BaseException:
+        _remove_if_there(tmp_path)
+        raise
+
+
+def _remove_if_there(path: str) -> None:
+    """Best-effort removal of a temp file after a failed write."""
+    try:
+        os.unlink(path)
     except OSError:
         pass
-    finally:
-        os.close(fd)
 
 
 def atomic_json_save(filepath: str, data: Any, *, permissions: int | None = None) -> None:
-    """Write JSON data to a file atomically.
-
-    Writes to a temporary file in the same directory first, then replaces
-    the target. This prevents corruption if the process is killed mid-write.
+    """Write JSON data to a file atomically (:func:`atomic_write_bytes`), creating its folder.
 
     Args:
         filepath: Destination file path.
@@ -444,22 +661,8 @@ def atomic_json_save(filepath: str, data: Any, *, permissions: int | None = None
         IOError: If the write or replace fails.
 
     """
-    parent = os.path.dirname(filepath) or "."
-    os.makedirs(parent, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=parent, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, filepath)
-        _fsync_dir(parent)
-    except BaseException:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
+    os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
+    atomic_write_bytes(filepath, json.dumps(data, indent=2).encode("utf-8"))
     if permissions is not None:
         try:
             os.chmod(filepath, permissions)
@@ -467,65 +670,46 @@ def atomic_json_save(filepath: str, data: Any, *, permissions: int | None = None
             pass
 
 
-def _backup_retention() -> int:
-    """How many timestamped backups to keep per file.
+def _backup_limit(key: str, env: str, default: int) -> int:
+    """A backup limit: settings.json ``key``, else the ``env`` variable, else ``default``, held to the key's range.
 
-    Resolution order: settings.json `config_backup_keep` → env
-    `CONFIG_BACKUP_KEEP` → default 10. Imported lazily to avoid an
-    import cycle (utils → settings_manager → utils via atomic save).
-
-    Uses :func:`peek_settings_manager` (a lock-free accessor) rather than
-    :func:`get_settings_manager`. The standard accessor acquires
-    ``_settings_lock``, which ``get_settings_manager`` holds around
-    ``SettingsManager.__init__``, so a save made while the singleton is
-    being built would deadlock re-entering it (every 3.7.5 upgrader hit
-    this once, when ``_load`` saved the ``plex_webhook_*`` move). When the
-    singleton isn't built yet, fall through to env / default — same value
-    a brand-new install gets.
+    The settings manager is imported lazily to avoid an import cycle (utils → settings_manager → utils via atomic
+    save), and read through :func:`peek_settings_manager`, which takes no lock. :func:`get_settings_manager` holds
+    ``_settings_lock`` around ``SettingsManager.__init__``, so a save made while the singleton is being built would
+    deadlock re-entering it: the constructor saves when a hand-written node record needs repair
+    (``_load`` -> ``_repair_hand_written_nodes`` -> ``_save``).
+    When the singleton isn't built yet, this falls through to env / default, as on a brand-new install.
     """
+    from .config.limits import SETTING_INT_RANGES  # here: the config package imports this module
+
+    low, high = SETTING_INT_RANGES[key]
     raw = None
     try:
         from .web.settings_manager import peek_settings_manager
 
         sm = peek_settings_manager()
         if sm is not None:
-            raw = sm.get("config_backup_keep")
-    except Exception:
+            raw = sm.get(key)
+    except Exception as exc:
+        logger.warning("Couldn't read the {} setting, so {} or its default is used: {}", key, env, exc)
         raw = None
     if raw in (None, ""):
-        raw = os.environ.get("CONFIG_BACKUP_KEEP", "10")
+        raw = os.environ.get(env, str(default))
     try:
         n = int(raw)
     except (TypeError, ValueError):
-        return 10
-    return max(1, min(n, 100))
+        return default
+    return max(low, min(n, high))
 
 
-def _backup_max_age_days() -> int:
-    """Drop backups older than this many days. 0 disables age-based pruning.
+def backup_retention() -> int:
+    """How many timestamped backups to keep per file."""
+    return _backup_limit("config_backup_keep", "CONFIG_BACKUP_KEEP", 10)
 
-    Resolution order: settings.json `config_backup_max_age_days` → env
-    `CONFIG_BACKUP_MAX_AGE_DAYS` → default 0 (disabled).
 
-    Uses :func:`peek_settings_manager` for the same reason as
-    :func:`_backup_retention` — avoids the first-boot deadlock.
-    """
-    raw = None
-    try:
-        from .web.settings_manager import peek_settings_manager
-
-        sm = peek_settings_manager()
-        if sm is not None:
-            raw = sm.get("config_backup_max_age_days")
-    except Exception:
-        raw = None
-    if raw in (None, ""):
-        raw = os.environ.get("CONFIG_BACKUP_MAX_AGE_DAYS", "0")
-    try:
-        n = int(raw)
-    except (TypeError, ValueError):
-        return 0
-    return max(0, min(n, 365))
+def backup_max_age_days() -> int:
+    """Drop backups older than this many days. 0 disables age-based pruning."""
+    return _backup_limit("config_backup_max_age_days", "CONFIG_BACKUP_MAX_AGE_DAYS", 0)
 
 
 _BACKUP_SUFFIX_RE = re.compile(r"\.[0-9]{8}-[0-9]{6}\.bak")
@@ -544,13 +728,27 @@ def timestamped_backups(filepath: str) -> list[str]:
     Returns:
         Paths of the app's own backups, oldest first.
     """
-    import glob
-
     return sorted(
         path
         for path in glob.glob(glob.escape(filepath) + ".*.bak")
         if _BACKUP_SUFFIX_RE.fullmatch(path[len(filepath) :])
     )
+
+
+def app_backups(filepath: str) -> list[tuple[str, float]]:
+    """The app's own backups of a file with their modified times, newest first.
+
+    These are the :func:`timestamped_backups` and the single ``<file>.bak`` older releases wrote; one that can't be
+    stat'ed is left out.
+    """
+    found: list[tuple[float, str]] = []
+    for path in [*timestamped_backups(filepath), f"{filepath}.bak"]:
+        try:
+            found.append((os.path.getmtime(path), path))
+        except OSError:
+            continue
+    found.sort(reverse=True)
+    return [(path, mtime) for mtime, path in found]
 
 
 def backup_file(filepath: str) -> str:
@@ -569,14 +767,14 @@ def backup_file(filepath: str) -> str:
     # Several saves can land in one second (a settings migration makes about seven). The first copy is the file
     # before any of them; overwriting it would leave only a half-changed state to roll back to.
     if not os.path.exists(bak_path):
-        shutil.copy2(filepath, bak_path)
-        # The copy carries the file's modified time; pruning by age (``_prune_old_backups``) would delete the backup
+        copy_file_atomic(filepath, bak_path)
+        # The copy carries the file's modified time; pruning by age (``prune_old_backups``) would delete the backup
         # of a file last changed before the cutoff as soon as it was made. A backup's time is when it was made.
         os.utime(bak_path)
     return bak_path
 
 
-def _prune_old_backups(filepath: str, keep: int, max_age_days: int = 0) -> None:
+def prune_old_backups(filepath: str, keep: int, max_age_days: int = 0) -> None:
     """Drop the app's own backups of ``filepath`` beyond the newest ``keep`` AND any older than ``max_age_days``.
 
     Best-effort — failures are swallowed (a stale backup never blocks the
@@ -584,8 +782,6 @@ def _prune_old_backups(filepath: str, keep: int, max_age_days: int = 0) -> None:
     ``max_age_days=0`` disables age-based pruning so existing installs keep
     behaving exactly as before until the user opts in.
     """
-    import time
-
     backups = timestamped_backups(filepath)
     to_delete: set[str] = set()
 
@@ -625,7 +821,7 @@ def atomic_json_save_with_backup(filepath: str, data: Any, *, permissions: int |
 
     Designed for the small, hand-editable JSON files this app owns
     (settings.json, schedules.json, webhook_history.json, setup_state.json).
-    For high-write-rate state, prefer SQLite (see web/jobs.py).
+    For high-write-rate state, prefer SQLite (see web/job_storage.py).
 
     Args:
         filepath: Destination file path.
@@ -638,16 +834,10 @@ def atomic_json_save_with_backup(filepath: str, data: Any, *, permissions: int |
     if os.path.exists(filepath):
         try:
             backup_file(filepath)
-            _prune_old_backups(filepath, _backup_retention(), _backup_max_age_days())
+            prune_old_backups(filepath, backup_retention(), backup_max_age_days())
         except OSError as exc:
-            # Don't import loguru at module load — keep this dep-light. Log
-            # via stderr so we don't pull in the logging stack just for a
-            # backup hiccup.
-            import sys
-
-            print(
-                f"[atomic_json_save_with_backup] Could not write a backup of {filepath}: {exc}",
-                file=sys.stderr,
+            logger.warning(
+                "Couldn't back up {} before saving it: {}. The save goes ahead without a backup.", filepath, exc
             )
     atomic_json_save(filepath, data, permissions=permissions)
 

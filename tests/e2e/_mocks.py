@@ -16,14 +16,32 @@ Two flavours of helper:
 Every handler that captures MUST append before it calls ``_fulfill_json``: tests wait for the *response* to know the
 body was recorded (waiting for the request doesn't, the browser sends that before this handler runs), so fulfilling
 first silently reintroduces a capture race that only shows under ``-n 8``.
+
+A handler that serves only some methods hands the others over with ``route.fallback()``, so two mocks of one URL work
+together. ``route.continue_()`` would send them to the network past the other mock.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
-from playwright.sync_api import Page, Route
+from playwright.sync_api import Locator, Page, Route
+
+from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
+
+
+def save_evidence(target: Page | Locator, filename: str, **options: Any) -> None:
+    """Save a picture of ``target`` when ``MPG_UX_EVIDENCE_DIR`` asks for them, for a person to check."""
+    folder = os.environ.get("MPG_UX_EVIDENCE_DIR")
+    if not folder:
+        return
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    target.screenshot(path=str(Path(folder) / filename), animations="disabled", **options)
 
 
 def _fulfill_json(route: Route, body: Any, status: int = 200) -> None:
@@ -55,6 +73,15 @@ def mock_plex_libraries(page: Page, libs: list[dict] | None = None, status: int 
     page.route("**/api/plex/libraries**", handler)
 
 
+def mock_plex_test(page: Page, server_name: str = "Attic Plex") -> None:
+    """POST /api/plex/test: the connected server's own name."""
+
+    def handler(route: Route) -> None:
+        _fulfill_json(route, {"success": True, "server_name": server_name, "error": None})
+
+    page.route("**/api/plex/test", handler)
+
+
 # ---------------------------------------------------------------------------
 # Servers (CRUD + auth + test-connection)
 # ---------------------------------------------------------------------------
@@ -68,7 +95,7 @@ def mock_servers_list(page: Page, servers: list[dict] | None = None) -> None:
         if route.request.method == "GET":
             _fulfill_json(route, {"servers": servers})
         else:
-            route.continue_()
+            route.fallback()
 
     page.route("**/api/servers", handler)
 
@@ -100,15 +127,12 @@ def capture_servers_save(
 
     def handler(route: Route) -> None:
         if route.request.method == "POST":
-            try:
-                captured.append(route.request.post_data_json or {})
-            except Exception:
-                captured.append({})
-            _fulfill_json(route, response)
+            captured.append(route.request.post_data_json or {})
+            _fulfill_json(route, response, status=201)
         elif route.request.method == "GET":
             _fulfill_json(route, {"servers": []})
         else:
-            route.continue_()
+            route.fallback()
 
     def patch_handler(route: Route) -> None:
         # PATCH /api/servers/<id> — used by the E/J wizard Step 3 to attach
@@ -117,7 +141,7 @@ def capture_servers_save(
         if route.request.method in ("GET", "PATCH", "PUT"):
             _fulfill_json(route, response)
         else:
-            route.continue_()
+            route.fallback()
 
     page.route("**/api/servers", handler)
     page.route(f"**/api/servers/{server_id}", patch_handler)
@@ -130,16 +154,15 @@ def mock_servers_test_connection(
     *,
     server_name: str = "Test Server",
     version: str | None = "1.40.0",
-    warnings: list[dict] | None = None,
     message: str = "Connected",
 ) -> None:
     """POST /api/servers/test-connection — connection probe used by Add Server modal."""
     body = {
         "ok": ok,
-        "server_name": server_name,
-        "version": version,
+        "server_id": "machine-1" if ok else None,
+        "server_name": server_name if ok else None,
+        "version": version if ok else None,
         "message": message,
-        "warnings": warnings or [],
     }
 
     def handler(route: Route) -> None:
@@ -150,11 +173,14 @@ def mock_servers_test_connection(
 
 def mock_emby_password_auth(page: Page, ok: bool = True, *, token: str = "emby-tok") -> None:
     """POST /api/servers/auth/emby/password."""
-    body = (
-        {"ok": True, "access_token": token, "user_id": "emby-user-1"}
-        if ok
-        else {"ok": False, "message": "Invalid credentials"}
-    )
+    body = {
+        "ok": ok,
+        "access_token": token if ok else None,
+        "user_id": "emby-user-1" if ok else None,
+        "server_id": "emby-machine-1" if ok else None,
+        "server_name": None,
+        "message": "Authenticated" if ok else "Invalid credentials",
+    }
 
     def handler(route: Route) -> None:
         _fulfill_json(route, body)
@@ -169,23 +195,26 @@ def mock_jellyfin_quick_connect(
     secret: str = "qc-secret",
     poll_attempts_until_authenticated: int = 1,
     final_token: str = "jf-qc-tok",
-) -> None:
+) -> list[bool]:
     """Mock the three Jellyfin Quick Connect endpoints to walk through the device-code flow.
 
     initiate → returns the code+secret.
-    poll → returns authenticated=False the first ``poll_attempts_until_authenticated``
-            times then authenticated=True.
+    poll → authenticated from poll number ``poll_attempts_until_authenticated`` on, still waiting before it, so 1
+            never shows the pending state.
     exchange → returns the final access_token + user_id.
+
+    Returns what each poll was told: False while waiting, True once authenticated.
     """
-    poll_count = {"n": 0}
+    polls: list[bool] = []
 
     def initiate(route: Route) -> None:
-        _fulfill_json(route, {"ok": True, "code": code, "secret": secret})
+        _fulfill_json(route, {"ok": True, "code": code, "secret": secret, "message": "Initiated"})
 
     def poll(route: Route) -> None:
-        poll_count["n"] += 1
-        authenticated = poll_count["n"] >= poll_attempts_until_authenticated
-        _fulfill_json(route, {"ok": True, "authenticated": authenticated})
+        authenticated = len(polls) + 1 >= poll_attempts_until_authenticated
+        polls.append(authenticated)
+        message = "Approved" if authenticated else "Pending"
+        _fulfill_json(route, {"ok": True, "authenticated": authenticated, "message": message})
 
     def exchange(route: Route) -> None:
         _fulfill_json(
@@ -194,13 +223,16 @@ def mock_jellyfin_quick_connect(
                 "ok": True,
                 "access_token": final_token,
                 "user_id": "jf-qc-user",
+                "server_id": "jf-machine-1",
                 "server_name": "Jellyfin",
+                "message": "Authenticated via Quick Connect",
             },
         )
 
     page.route("**/api/servers/auth/jellyfin/quick-connect/initiate", initiate)
     page.route("**/api/servers/auth/jellyfin/quick-connect/poll", poll)
     page.route("**/api/servers/auth/jellyfin/quick-connect/exchange", exchange)
+    return polls
 
 
 def mock_server_connection_probe(
@@ -219,8 +251,9 @@ def mock_server_connection_probe(
     """
     body = {
         "ok": ok,
-        "server_name": server_name,
-        "version": version,
+        "server_id": "machine-1" if ok else None,
+        "server_name": server_name if ok else None,
+        "version": version if ok else None,
         "message": message if ok else "Connection failed",
     }
 
@@ -286,7 +319,6 @@ def mock_server_previews_readiness(
             {
                 "id": "library_settings",
                 "title": "Library settings",
-                "docs_anchor": "library-settings",
                 "ok": overall_ok,
                 "severity": worst_severity,
                 "checks": checks,
@@ -306,7 +338,12 @@ def mock_servers_refresh_libraries(page: Page, count: int = 2) -> list[str]:
 
     def handler(route: Route) -> None:
         called.append(route.request.url)
-        _fulfill_json(route, {"ok": True, "count": count, "libraries": []})
+        server_id = route.request.url.rsplit("/", 2)[1]
+        libraries = [
+            {"id": str(n), "name": f"Library {n}", "remote_paths": [f"/data/{n}"], "enabled": True, "kind": "movie"}
+            for n in range(1, count + 1)
+        ]
+        _fulfill_json(route, {"server_id": server_id, "count": count, "libraries": libraries, "new_libraries_off": []})
 
     page.route("**/api/servers/*/refresh-libraries", handler)
     return called
@@ -317,13 +354,14 @@ def mock_servers_refresh_libraries(page: Page, count: int = 2) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def mock_setup_token_info(page: Page, *, env_controlled: bool = False) -> None:
+def mock_setup_token_info(page: Page, *, env_controlled: bool = False, generated: bool = True) -> None:
     """GET /api/setup/token-info."""
     body = {
         "env_controlled": env_controlled,
         "token": "****wxyz",
         "token_length": 32,
         "source": "environment" if env_controlled else "config",
+        "generated": generated and not env_controlled,
         "auth_method": "internal",
     }
 
@@ -336,14 +374,11 @@ def mock_setup_token_info(page: Page, *, env_controlled: bool = False) -> None:
 def capture_setup_set_token(page: Page, *, ok: bool = True, error: str | None = None) -> list[dict]:
     """POST /api/setup/set-token — capture submitted tokens."""
     captured: list[dict] = []
-    body = {"success": ok} if ok else {"success": False, "error": error or "Token rejected"}
+    body = {"success": True} if ok else {"success": False, "error": error or "Token rejected"}
     status = 200 if ok else 400
 
     def handler(route: Route) -> None:
-        try:
-            captured.append(route.request.post_data_json or {})
-        except Exception:
-            captured.append({})
+        captured.append(route.request.post_data_json or {})
         _fulfill_json(route, body, status=status)
 
     page.route("**/api/setup/set-token", handler)
@@ -362,16 +397,19 @@ def mock_setup_complete(page: Page, redirect: str = "/") -> list[bool]:
     return called
 
 
-def mock_setup_status(page: Page, *, complete: bool = False, plex_authenticated: bool = False) -> None:
-    """GET /api/setup/status — wizard polls this to gate next-button states."""
+def mock_setup_status(
+    page: Page, *, complete: bool = False, current_step: int = 0, plex_authenticated: bool = False
+) -> None:
+    """GET /api/setup/status — the wizard reads it to pick the step to resume, the dashboard to offer setup."""
 
     def handler(route: Route) -> None:
         _fulfill_json(
             route,
             {
-                "is_setup_complete": complete,
-                "plex_authenticated": plex_authenticated,
                 "configured": complete,
+                "setup_complete": complete,
+                "current_step": current_step,
+                "plex_authenticated": plex_authenticated,
             },
         )
 
@@ -414,29 +452,33 @@ def mock_setup_skip(page: Page) -> list[bool]:
 # ---------------------------------------------------------------------------
 
 
+SETTINGS_DEFAULTS: dict = {
+    "cpu_threads": 1,
+    "thumbnail_interval": 2,
+    "thumbnail_quality": 4,
+    "tonemap_algorithm": "hable",
+    "log_level": "INFO",
+    "log_rotation_size": "10 MB",
+    "log_retention_count": 5,
+    "job_history_days": 30,
+    "config_backup_keep": 10,
+    "config_backup_max_age_days": 0,
+    "gpu_config": [],
+    "path_mappings": [],
+    "exclude_paths": [],
+    "plex_verify_ssl": True,
+}
+
+
 def mock_settings_get(page: Page, settings: dict | None = None) -> None:
-    """GET /api/settings — used by SettingsManager.get()."""
-    body = settings or {
-        "cpu_threads": 1,
-        "thumbnail_interval": 2,
-        "thumbnail_quality": 4,
-        "tonemap_algorithm": "hable",
-        "log_level": "INFO",
-        "log_rotation_size": "10 MB",
-        "log_retention_count": 5,
-        "job_history_days": 30,
-        "gpu_config": [],
-        "path_mappings": [],
-        "exclude_paths": [],
-        "media_servers": [],
-        "plex_verify_ssl": True,
-    }
+    """GET /api/settings."""
+    body = settings or SETTINGS_DEFAULTS
 
     def handler(route: Route) -> None:
         if route.request.method == "GET":
             _fulfill_json(route, body)
         else:
-            route.continue_()
+            route.fallback()
 
     page.route("**/api/settings", handler)
 
@@ -447,13 +489,10 @@ def capture_settings_save(page: Page) -> list[dict]:
 
     def handler(route: Route) -> None:
         if route.request.method == "POST":
-            try:
-                captured.append(route.request.post_data_json or {})
-            except Exception:
-                captured.append({})
+            captured.append(route.request.post_data_json or {})
             _fulfill_json(route, {"success": True})
         else:
-            route.continue_()
+            route.fallback()
 
     page.route("**/api/settings", handler)
     return captured
@@ -504,7 +543,7 @@ def mock_settings_backups(
         if route.request.method == "GET":
             _fulfill_json(route, {"files": files, "markers_restore_pending": markers_restore_pending})
         else:
-            route.continue_()
+            route.fallback()
 
     page.route("**/api/settings/backups", handler)
 
@@ -514,10 +553,7 @@ def capture_settings_backups_restore(page: Page) -> list[dict]:
     captured: list[dict] = []
 
     def handler(route: Route) -> None:
-        try:
-            captured.append(route.request.post_data_json or {})
-        except Exception:
-            captured.append({})
+        captured.append(route.request.post_data_json or {})
         body = captured[-1] if captured else {}
         _fulfill_json(
             route,
@@ -551,31 +587,39 @@ def mock_full_backup_restore(page: Page, *, restored: list[str] | None = None) -
     return captured
 
 
-def mock_validate_plex_config_folder(page: Page, *, valid: bool = True, error: str | None = None) -> None:
-    """POST /api/settings/validate-plex-config-folder."""
-    if valid:
-        body = {
-            "exists": True,
-            "valid_plex_structure": True,
-            "shard_count": 16,
-            "writable": True,
-            "detail": "Looks like a valid Plex install (16/16 shards)",
-            "error": None,
-        }
-    else:
-        body = {
-            "exists": False,
-            "valid_plex_structure": False,
-            "shard_count": 0,
-            "writable": False,
-            "detail": "",
-            "error": error or "Folder not found",
-        }
+def mock_validate_plex_config_folder(
+    page: Page, *, valid: bool = True, error: str | None = None, valid_paths: set[str] | None = None
+) -> list[str]:
+    """POST /api/settings/validate-plex-config-folder. Returns the paths it was asked about.
+
+    ``valid_paths`` answers by the posted path (those are valid, every other is not) and overrides ``valid``.
+    """
+    found = {
+        "exists": True,
+        "valid_plex_structure": True,
+        "shard_count": 16,
+        "writable": True,
+        "detail": "Looks like a valid Plex install (16/16 shards)",
+        "error": None,
+    }
+    missing = {
+        "exists": False,
+        "valid_plex_structure": False,
+        "shard_count": 0,
+        "writable": False,
+        "detail": "",
+        "error": error or "Folder not found",
+    }
+    asked: list[str] = []
 
     def handler(route: Route) -> None:
-        _fulfill_json(route, body)
+        path = route.request.post_data_json["path"]
+        asked.append(path)
+        ok = valid if valid_paths is None else path in valid_paths
+        _fulfill_json(route, found if ok else missing)
 
     page.route("**/api/settings/validate-plex-config-folder", handler)
+    return asked
 
 
 def mock_validate_local_path(page: Page, *, exists: bool = True, error: str | None = None) -> None:
@@ -599,7 +643,7 @@ def mock_system_status(page: Page, gpus: list[dict] | None = None) -> None:
     def handler(route: Route) -> None:
         _fulfill_json(
             route,
-            {"gpus": gpus, "gpu_stats": [], "running_job": None, "pending_jobs": 0},
+            {"gpus": gpus, "gpu_check_unfinished": "", "gpu_check_error": "", "running_job": None, "pending_jobs": 0},
         )
 
     page.route("**/api/system/status", handler)
@@ -613,27 +657,30 @@ def mock_system_rescan_gpus(page: Page, gpus: list[dict] | None = None) -> list[
 
     def handler(route: Route) -> None:
         called.append(True)
-        _fulfill_json(route, {"gpus": gpus})
+        _fulfill_json(route, {"gpus": gpus, "gpu_check_unfinished": "", "gpu_check_error": ""})
 
     page.route("**/api/system/rescan-gpus", handler)
     return called
 
 
-def mock_browse_directories(page: Page, entries: list[dict] | None = None, path: str | None = None) -> None:
+def mock_browse_directories(
+    page: Page,
+    entries: list[dict] | None = None,
+    path: str | None = None,
+    *,
+    tree: dict[str, list[dict]] | None = None,
+) -> None:
     """GET /api/system/browse — folder picker contents.
 
     If `path` is None, the mock echoes back the requested ``?path=`` query
     string so the picker can navigate. Pass an explicit `path` to pin the
-    response (useful for "always return /plex" tests).
+    response (useful for "always return /plex" tests). ``tree`` gives each
+    folder its own entries, for tests that move between folders.
     """
     from urllib.parse import parse_qs, urlparse
 
     if entries is None:
-        entries = [
-            {"name": "data", "path": "/data"},
-            {"name": "plex", "path": "/plex"},
-            {"name": "config", "path": "/config"},
-        ]
+        entries = [{"name": name, "path": f"/{name}", "is_dir": True} for name in ("data", "plex", "config")]
 
     def handler(route: Route) -> None:
         if path is not None:
@@ -645,8 +692,8 @@ def mock_browse_directories(page: Page, entries: list[dict] | None = None, path:
             route,
             {
                 "path": resolved,
-                "parent": None if resolved == "/" else "/",
-                "entries": entries,
+                "parent": None if resolved == "/" else os.path.dirname(resolved),
+                "entries": entries if tree is None else tree.get(resolved, []),
                 "error": None,
             },
         )
@@ -657,18 +704,19 @@ def mock_browse_directories(page: Page, entries: list[dict] | None = None, path:
 def mock_token_set(page: Page, *, ok: bool = True, error: str | None = None) -> list[dict]:
     """POST /api/token/set."""
     captured: list[dict] = []
-    body = {"success": ok} if ok else {"success": False, "error": error or "Bad token"}
+    body = {"success": True, "token": "****wxyz"} if ok else {"success": False, "error": error or "Bad token"}
     status = 200 if ok else 400
 
     def handler(route: Route) -> None:
-        try:
-            captured.append(route.request.post_data_json or {})
-        except Exception:
-            captured.append({})
+        captured.append(route.request.post_data_json or {})
         _fulfill_json(route, body, status=status)
 
     page.route("**/api/token/set", handler)
     return captured
+
+
+# What the route answers: secrets.token_urlsafe(32), shown in full this one time.
+NEW_ACCESS_TOKEN = "f3Qk9Zr1vTn7YbXcJd2LmPa8SuWe4HgR0iOq5KxVt6M"
 
 
 def mock_token_regenerate(page: Page) -> list[bool]:
@@ -677,7 +725,7 @@ def mock_token_regenerate(page: Page) -> list[bool]:
 
     def handler(route: Route) -> None:
         called.append(True)
-        _fulfill_json(route, {"success": True})
+        _fulfill_json(route, {"success": True, "token": NEW_ACCESS_TOKEN})
 
     page.route("**/api/token/regenerate", handler)
     return called
@@ -686,6 +734,24 @@ def mock_token_regenerate(page: Page) -> list[bool]:
 # ---------------------------------------------------------------------------
 # Dashboard / pages with many endpoints — sensible defaults
 # ---------------------------------------------------------------------------
+
+
+def capture_posts(page: Page, pattern: str, response: dict, status: int = 201) -> list[dict]:
+    """Answer each POST to ``pattern`` with ``response`` and collect the bodies; other methods go on to older routes.
+
+    A body that isn't JSON raises here, and Playwright hands the error to the test at its next call.
+    """
+    captured: list[dict] = []
+
+    def handler(route: Route) -> None:
+        if route.request.method != "POST":
+            route.fallback()
+            return
+        captured.append(route.request.post_data_json or {})
+        _fulfill_json(route, response, status=status)
+
+    page.route(pattern, handler)
+    return captured
 
 
 def mock_dashboard_defaults(page: Page, *, with_gpus: bool = True) -> None:
@@ -708,20 +774,33 @@ def mock_dashboard_defaults(page: Page, *, with_gpus: bool = True) -> None:
     else:
         mock_system_status(page, gpus=[])
 
-    def empty_list(route: Route) -> None:
-        _fulfill_json(route, [])
-
-    def empty_dict(route: Route) -> None:
-        _fulfill_json(route, {})
-
     page.route("**/api/system/config", lambda r: _fulfill_json(r, {"gpu_threads": 0, "cpu_threads": 1}))
-    page.route("**/api/system/media-servers", lambda r: _fulfill_json(r, {"servers": []}))
+    mock_media_servers_status(page, servers=[])
     page.route("**/api/libraries", lambda r: _fulfill_json(r, {"libraries": []}))
-    page.route("**/api/jobs?**", lambda r: _fulfill_json(r, {"jobs": [], "total": 0, "page": 1}))
-    page.route("**/api/jobs/stats", lambda r: _fulfill_json(r, {"total": 0, "completed": 0, "failed": 0, "running": 0}))
+    page.route(
+        "**/api/jobs?**",
+        lambda r: _fulfill_json(
+            r,
+            {
+                "jobs": [],
+                "filter_options": {"servers": [], "libraries": []},
+                "chapter_warning_count": 0,
+                "total": 0,
+                "page": 1,
+                "per_page": 50,
+                "pages": 1,
+            },
+        ),
+    )
+    page.route(
+        "**/api/jobs/stats",
+        lambda r: _fulfill_json(
+            r, {"total": 0, "pending": 0, "running": 0, "completed": 0, "failed": 0, "cancelled": 0}
+        ),
+    )
     page.route("**/api/jobs/workers", lambda r: _fulfill_json(r, {"workers": []}))
-    page.route("**/api/schedules", lambda r: _fulfill_json(r, {"schedules": []}))
-    page.route("**/api/processing/state", lambda r: _fulfill_json(r, {"paused": False}))
+    page.route("**/api/schedules", lambda r: _fulfill_json(r, {"schedules": [], "load_status": {"status": "ok"}}))
+    page.route("**/api/processing/state", lambda r: _fulfill_json(r, {"paused": False, "reasons": []}))
     page.route("**/api/webhooks/pending", lambda r: _fulfill_json(r, {"pending": []}))
     page.route(
         "**/api/system/version",
@@ -732,6 +811,8 @@ def mock_dashboard_defaults(page: Page, *, with_gpus: bool = True) -> None:
                 "latest_version": "1.0.0",
                 "update_available": False,
                 "install_type": "docker",
+                "label": "v1.0.0",
+                "state": "current",
             },
         ),
     )
@@ -749,6 +830,8 @@ def mock_version_with_update(page: Page) -> None:
                 "latest_version": "2.0.0",
                 "update_available": True,
                 "install_type": "docker",
+                "label": "v1.0.0",
+                "state": "update",
             },
         ),
     )
@@ -767,12 +850,58 @@ def mock_media_servers_status(page: Page, servers: list[dict] | None = None) -> 
                 "url": "http://plex.local:32400",
             }
         ]
-    page.route("**/api/system/media-servers", lambda r: _fulfill_json(r, {"servers": servers}))
+    page.route(
+        "**/api/system/media-servers", lambda r: _fulfill_json(r, {"servers": servers, "cached": False, "ttl": 30})
+    )
 
 
-def mock_worker_groups(page: Page, *, cpu_count: int = 1) -> dict:
-    """Stateful group settings/scaling API (v22 members shape), with writes exposed for assertions."""
-    state = {
+def _scale_worker_group(groups: list[dict], target: str, body: dict) -> tuple[int, str] | None:
+    """Apply a ``POST /api/worker-groups/<target>/scale`` body to ``groups`` as the app does.
+
+    Args:
+        groups: The stored groups, changed in place.
+        target: ``<group id>`` or ``<group id>/members/<member id>``.
+        body: ``{"enabled": bool}`` for a group, ``{"delta": 1 or -1}`` for a member (all the page sends).
+
+    Returns:
+        The refusal's status and message, or None when the change was applied.
+    """
+    group_id, _, member_id = target.partition("/members/")
+    group = next((group for group in groups if group["id"] == group_id), None)
+    if group is None:
+        return 404, "Worker group no longer exists"
+    if not member_id:
+        group["enabled"] = body["enabled"]
+        return None
+    member = next((member for member in group["members"] if member["id"] == member_id), None)
+    if member is None:
+        return 404, "That device is no longer in this group"
+    if not group["enabled"]:
+        return 409, "Enable the group first"
+    count = member["count"] + body["delta"]
+    limit = MAX_CPU_WORKERS if member["resource"] == "cpu" else MAX_GPU_WORKERS
+    if not 1 <= count <= limit:
+        return 400, f"A device needs 1 to {limit} workers. To use zero, remove it in Settings, Workers."
+    member["count"] = count
+    return None
+
+
+def _refused_member_count(groups: list[dict]) -> str | None:
+    """The app's refusal of the first device in a saved ``groups`` whose worker count is out of range, or None."""
+    for group in groups:
+        for member in group["members"]:
+            limit = MAX_CPU_WORKERS if member["resource"] == "cpu" else MAX_GPU_WORKERS
+            if not 1 <= member["count"] <= limit:
+                label = "CPU" if member["resource"] == "cpu" else member["device"]
+                return (
+                    f"{group['name']} ({label}): worker count must be between 1 and {limit}; "
+                    "remove the device to use zero"
+                )
+    return None
+
+
+def _default_worker_group_state(cpu_count: int) -> dict:
+    return {
         "groups": [
             {
                 "id": "cpu",
@@ -807,11 +936,25 @@ def mock_worker_groups(page: Page, *, cpu_count: int = 1) -> dict:
         ],
         "revision": 1,
         "timezone": "Australia/Sydney",
-        "limits": {"cpu": 64, "gpu": 64, "members": 8},
+        "timezone_label": "Australia/Sydney",
+        "limits": {"cpu": MAX_CPU_WORKERS, "gpu": MAX_GPU_WORKERS},
         "hardware": [{"device": "/dev/nvidia0", "name": "GPU 0", "type": "nvidia", "status": "ok"}],
+        "nodes": [],
         "capacity": {"groups": []},
         "warnings": [],
+        "processing_paused": False,
+        "pause_reasons": [],
     }
+
+
+def mock_worker_groups(page: Page, *, cpu_count: int = 1, state: dict | None = None) -> dict:
+    """Stateful group settings/scaling API, the one fake of it.
+
+    Serves ``state`` (by default one CPU group of ``cpu_count`` workers and one GPU group), changes it as the app
+    would, and records each write as ``{"url", "method", "body"}`` in ``result["writes"]``. Set ``result["error"]``
+    to make the next writes fail with that message.
+    """
+    state = _default_worker_group_state(cpu_count) if state is None else state
     result = {"state": state, "writes": [], "error": None}
 
     def handler(route: Route) -> None:
@@ -825,23 +968,23 @@ def mock_worker_groups(page: Page, *, cpu_count: int = 1) -> dict:
             return
         if route.request.method == "PUT":
             if body["revision"] != state["revision"]:
-                route.fulfill(status=409, json={"error": "Worker groups changed"})
+                conflict = "Worker groups changed elsewhere. Reload them before applying your edits."
+                route.fulfill(status=409, json={"error": conflict, "revision": state["revision"]})
+                return
+            refusal = _refused_member_count(body["groups"])
+            if refusal:
+                route.fulfill(status=400, json={"error": refusal})
                 return
             state["groups"] = body["groups"]
-        elif "/members/" in route.request.url:
-            _, _, tail = route.request.url.partition("/api/worker-groups/")
-            group_id, _, rest = tail.partition("/members/")
-            member_id = rest.split("/")[0]
-            group = next(group for group in state["groups"] if group["id"] == group_id)
-            member = next(member for member in group["members"] if member["id"] == member_id)
-            member["count"] = min(32, max(1, member["count"] + body["delta"]))
         else:
-            group_id = route.request.url.split("/")[-2]
-            group = next(group for group in state["groups"] if group["id"] == group_id)
-            if "enabled" in body:
-                group["enabled"] = body["enabled"]
+            target = route.request.url.partition("/api/worker-groups/")[2].removesuffix("/scale")
+            refusal = _scale_worker_group(state["groups"], target, body)
+            if refusal:
+                status, message = refusal
+                route.fulfill(status=status, json={"error": message})
+                return
         state["revision"] += 1
-        _fulfill_json(route, state)
+        _fulfill_json(route, {**state, "success": True})
 
     page.route("**/api/worker-groups**", handler)
     return result
@@ -853,3 +996,46 @@ def pick_job_kind(page, kind_id: str) -> None:
     for other in ("jobKindPreviews", "jobKindMarkers", "jobKindLoudness", "jobKindVoice"):
         if other != kind_id:
             page.locator(f"#{other}").uncheck()
+
+
+# ---------------------------------------------------------------------------
+# The whole setup wizard
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class WizardMocks:
+    """What the wizard sent to the mocked app."""
+
+    settings_saved: list[dict]
+    worker_groups: dict
+    tokens: list[dict]
+    completed: list[bool]
+
+
+def mock_wizard(
+    page: Page,
+    *,
+    libs: list[dict] | None = None,
+    gpus: list[dict] | None = None,
+    plex_folder_valid: bool = True,
+    env_controlled: bool = False,
+) -> WizardMocks:
+    """Every endpoint a walk through the setup wizard touches, and a stand-in for "/" where Finish lands.
+
+    A mock registered afterwards takes over its own URL.
+    """
+    mock_plex_libraries(page, libs)
+    mock_plex_test(page)
+    settings_saved = capture_settings_save(page)
+    mock_settings_get(page)
+    mock_setup_status(page, complete=False)
+    mock_validate_plex_config_folder(page, valid=plex_folder_valid)
+    mock_system_status(page, gpus)
+    mock_setup_token_info(page, env_controlled=env_controlled)
+    worker_groups = mock_worker_groups(page)
+    tokens = capture_setup_set_token(page)
+    completed = mock_setup_complete(page, redirect="/")
+    # The wizard app never finishes setup, so the real "/" would send the browser back to /setup.
+    page.route(re.compile(r"/$"), lambda route: route.fulfill(content_type="text/html", body="<html>home</html>"))
+    return WizardMocks(settings_saved, worker_groups, tokens, completed)

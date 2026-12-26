@@ -1,0 +1,108 @@
+interactions:
+- request:
+    body: null
+    headers:
+      Accept:
+      - application/json
+      Accept-Encoding:
+      - gzip, deflate
+      Authorization:
+      - FAKE_AUTH
+      Connection:
+      - keep-alive
+      User-Agent:
+      - python-requests/2.34.2
+      X-Emby-Token:
+      - FAKE_EMBY_TOKEN
+    method: GET
+    uri: http://fake-server/Items?Fields=Path&IncludeItemTypes=Movie%2CEpisode&Limit=1&Path=%2Fem-media%2FMovies%2FZzzzzz+Nonexistent+Show+%282099%29%2FZzzzzz+Nonexistent+Show+%282099%29+-+S01E01+-+Pilot.mkv&Recursive=true
+  response:
+    body:
+      string: '{"Items":[],"TotalRecordCount":0}'
+    headers:
+      Access-Control-Allow-Headers:
+      - Accept, Accept-Language, Authorization, Cache-Control, Content-Disposition,
+        Content-Encoding, Content-Language, Content-Length, Content-MD5, Content-Range,
+        Content-Type, Date, Host, If-Match, If-Modified-Since, If-None-Match, If-Unmodified-Since,
+        Origin, OriginToken, Pragma, Range, Slug, Transfer-Encoding, Want-Digest,
+        X-MediaBrowser-Token, X-Emby-Token, X-Emby-Client, X-Emby-Client-Version,
+        X-Emby-Device-Id, X-Emby-Device-Name, X-Emby-Authorization
+      Access-Control-Allow-Methods:
+      - GET, POST, PUT, DELETE, PATCH, OPTIONS
+      Access-Control-Allow-Origin:
+      - '*'
+      Access-Control-Allow-Private-Network:
+      - 'true'
+      Content-Length:
+      - '33'
+      Content-Type:
+      - application/json; charset=utf-8
+      Cross-Origin-Resource-Policy:
+      - cross-origin
+      Date:
+      - Fri, 25 Dec 2026 15:25:50 GMT
+      Expires:
+      - '-1'
+      Private-Network-Access-Id:
+      - FAKE_PNA_ID
+      Private-Network-Access-Name:
+      - FAKE_PNA_NAME
+      Server:
+      - UPnP/1.0 DLNADOC/1.50
+    status:
+      code: 200
+      message: OK
+- request:
+    body: null
+    headers:
+      Accept:
+      - application/json
+      Accept-Encoding:
+      - gzip, deflate
+      Authorization:
+      - FAKE_AUTH
+      Connection:
+      - keep-alive
+      User-Agent:
+      - python-requests/2.34.2
+      X-Emby-Token:
+      - FAKE_EMBY_TOKEN
+    method: GET
+    uri: http://fake-server/Items?CollapseBoxSetItems=false&Fields=Path&IncludeItemTypes=Series&Limit=500&NameStartsWith=Zzzzzz&ParentId=3&Recursive=true
+  response:
+    body:
+      string: '{"Items":[],"TotalRecordCount":0}'
+    headers:
+      Access-Control-Allow-Headers:
+      - Accept, Accept-Language, Authorization, Cache-Control, Content-Disposition,
+        Content-Encoding, Content-Language, Content-Length, Content-MD5, Content-Range,
+        Content-Type, Date, Host, If-Match, If-Modified-Since, If-None-Match, If-Unmodified-Since,
+        Origin, OriginToken, Pragma, Range, Slug, Transfer-Encoding, Want-Digest,
+        X-MediaBrowser-Token, X-Emby-Token, X-Emby-Client, X-Emby-Client-Version,
+        X-Emby-Device-Id, X-Emby-Device-Name, X-Emby-Authorization
+      Access-Control-Allow-Methods:
+      - GET, POST, PUT, DELETE, PATCH, OPTIONS
+      Access-Control-Allow-Origin:
+      - '*'
+      Access-Control-Allow-Private-Network:
+      - 'true'
+      Content-Length:
+      - '33'
+      Content-Type:
+      - application/json; charset=utf-8
+      Cross-Origin-Resource-Policy:
+      - cross-origin
+      Date:
+      - Fri, 25 Dec 2026 15:25:50 GMT
+      Expires:
+      - '-1'
+      Private-Network-Access-Id:
+      - FAKE_PNA_ID
+      Private-Network-Access-Name:
+      - FAKE_PNA_NAME
+      Server:
+      - UPnP/1.0 DLNADOC/1.50
+    status:
+      code: 200
+      message: OK
+version: 1

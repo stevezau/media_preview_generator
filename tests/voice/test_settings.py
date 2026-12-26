@@ -8,7 +8,7 @@ from media_preview_generator.servers.base import Library, ServerConfig, ServerTy
 from media_preview_generator.voice import settings as vs
 
 
-def _cfg(voice, *, type_=ServerType.PLEX, server_id="p1", remote="/data/movies", exclude=None):
+def _cfg(voice, *, type_=ServerType.PLEX, server_id="p1", exclude=None):
     return ServerConfig(
         id=server_id,
         type=type_,
@@ -17,7 +17,7 @@ def _cfg(voice, *, type_=ServerType.PLEX, server_id="p1", remote="/data/movies",
         url="http://plex",
         auth={},
         libraries=[
-            Library(id="1", name="Films", remote_paths=(remote,), enabled=True, kind="movie"),
+            Library(id="1", name="Films", remote_paths=("/data/movies",), enabled=True, kind="movie"),
             Library(id="3", name="Music", remote_paths=("/data/music",), enabled=True, kind="track"),
         ],
         exclude_paths=exclude or [],
@@ -62,7 +62,15 @@ def test_missing_block_is_off_v25_settings():
     assert vs.voice_libraries(cfg) == []
     assert vs.voice_enabled_anywhere([cfg]) is False
     assert server_config_to_dict(cfg)["voice"] == {}
-    assert server_config_from_dict({"id": "p1", "type": "plex", "name": "Plex", "voice": "junk"}).voice == {}
+
+
+def test_enabled_anywhere_skips_disabled_servers():
+    on = _cfg({"enabled": True}, server_id="p1")
+    off = _cfg({"enabled": True}, server_id="p2")
+    off.enabled = False
+    assert vs.voice_enabled_anywhere([on]) is True
+    assert vs.voice_enabled_anywhere([off]) is False
+    assert vs.voice_enabled_anywhere([off, on]) is True
 
 
 def test_default_libraries_are_movies_and_tv():

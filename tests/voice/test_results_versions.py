@@ -7,9 +7,10 @@ import pytest
 from media_preview_generator.results_versions import actions, registry, report, state
 from media_preview_generator.voice import job as voice_job
 from media_preview_generator.voice import written
-from media_preview_generator.web.jobs import JobStatus, get_job_manager
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.test_results_versions_api import _entry
+from tests.helpers.results_versions import _entry
 
 
 def _seed():
@@ -20,6 +21,7 @@ def _seed():
 
 @pytest.fixture
 def world(client, monkeypatch):
+    monkeypatch.setattr(registry, "VOICE_VERSION", 1)  # the tests bump it to make a record older
     get_settings_manager().set("_pending_migration_notice", None)
     monkeypatch.setattr(report, "_is_enabled", lambda key: True)
     monkeypatch.setattr(voice_job, "start_voice_job_async", lambda *a: None)

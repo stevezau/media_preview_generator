@@ -8,22 +8,17 @@ decided times unchanged through ``POST /api/markers/item/markers`` (save = lock 
 from __future__ import annotations
 
 import re
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from playwright.sync_api import Page, expect
 
 from . import _inspector_fixtures as fx
 
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
-def _open(page: Page, app_url: str, path: str, *, view: str = "") -> None:
-    page.goto(f"{app_url}/inspector?path={quote(path)}" + (f"&view={view}" if view else ""))
-    expect(page.locator("#inspLoading")).to_have_count(0, timeout=10_000)
+LOCK_TIP = "Keep these times exactly as they are. Later checks won't change them, and your servers get them now."
+UNLOCK_TIP = (
+    "Let later checks set these times again. Your servers keep what they show until the next Intro & Credits job."
+)
 
 
 def _locked_episode() -> fx.InspectorApi:
@@ -38,7 +33,7 @@ def _locked_episode() -> fx.InspectorApi:
 class TestWholeSeason:
     def test_the_toggle_shows_every_episode_on_one_scale(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         expect(authed_page.locator("#inspScopeEpisode")).to_have_attribute("aria-pressed", "true")
         authed_page.locator("#inspScopeSeason").click()
 
@@ -92,7 +87,7 @@ class TestWholeSeason:
         target = fx.season_payload()["episodes"][2]["path"]
         api.add({**file, "canonical_path": target, "title": "Blood Legacy (2024) · S01E03"}, item)
         fx.install(authed_page, api)
-        _open(authed_page, app_url, fx.EPISODE, view="season")
+        fx.open_file(authed_page, app_url, fx.EPISODE, view="season")
         row = authed_page.locator("#inspSeason button.insp-season-row").nth(2)
         expect(row).to_have_attribute("data-path", target)
         row.click()
@@ -106,7 +101,7 @@ class TestWholeSeason:
 
     def test_publish_season_queues_the_season_job(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE, view="season")
+        fx.open_file(authed_page, app_url, fx.EPISODE, view="season")
         publish = authed_page.locator("#inspPublishSeason")
         expect(publish).to_have_text("Publish 9 to 2 servers")
         expect(publish.locator("xpath=following-sibling::button[contains(@class,'info-icon')]")).to_have_attribute(
@@ -119,26 +114,45 @@ class TestWholeSeason:
         expect(authed_page.locator("#toastBody")).to_contain_text("Pending")
         expect(authed_page.locator("#inspJobBanner")).to_contain_text("Pending for this file: Intro & Credits job")
 
+    def test_another_file_opened_during_a_publish_has_its_button(self, authed_page: Page, app_url: str) -> None:
+        api = fx.install(authed_page)
+        api.hold_writes = {"publish"}
+        fx.open_file(authed_page, app_url, fx.EPISODE, view="season")
+        publish = authed_page.locator("#inspPublishSeason")
+        publish.click()
+        expect(publish).to_have_text("Publishing…")
+
+        authed_page.locator("#inspShowResults").click()
+        authed_page.locator("#inspQuery").fill(fx.FILM)
+        authed_page.locator("#inspQuery").press("Enter")
+        expect(authed_page.locator("#inspPath")).to_have_text(fx.FILM)
+        authed_page.go_back()
+        authed_page.go_back()
+
+        expect(authed_page.locator("#inspPath")).to_have_text(fx.EPISODE)
+        expect(publish).to_be_enabled()
+        expect(publish).to_contain_text("to 2 servers")
+
     @pytest.mark.parametrize(("ready", "on"), [(0, True), (9, False)])
     def test_publish_is_off_with_nothing_ready_or_no_server_on(
         self, authed_page: Page, app_url: str, ready: int, on: bool
     ) -> None:
         api = fx.install(authed_page)
         api.season = fx.season_payload(ready=ready, markers_on=on)
-        _open(authed_page, app_url, fx.EPISODE, view="season")
+        fx.open_file(authed_page, app_url, fx.EPISODE, view="season")
         expect(authed_page.locator("#inspPublishSeason")).to_be_disabled()
 
-    def test_a_big_season_says_it_shows_the_nearest_forty(self, authed_page: Page, app_url: str) -> None:
+    def test_a_big_season_says_how_many_of_its_episodes_it_lists(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
         api.season = fx.season_payload(total=60)
-        _open(authed_page, app_url, fx.EPISODE, view="season")
+        fx.open_file(authed_page, app_url, fx.EPISODE, view="season")
         expect(authed_page.locator("#inspSeason .insp-season-title")).to_have_text(
-            "Season 1 · 60 episodes (showing the 40 nearest)"
+            "Season 1 · 60 episodes (showing the 10 nearest)"
         )
 
     def test_a_film_has_no_season_toggle(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.FILM)
+        fx.open_file(authed_page, app_url, fx.FILM)
         expect(authed_page.locator("#inspScopeSeason")).to_have_count(0)
 
 
@@ -146,12 +160,12 @@ class TestWholeSeason:
 class TestLock:
     def test_lock_sends_the_decided_times_unchanged(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         lock = authed_page.locator("#inspLock")
         expect(lock).to_have_text("Lock")
         # Beside Adjust, with a tooltip saying what it does.
         expect(lock.locator("xpath=following-sibling::button[contains(@class,'info-icon')]")).to_have_attribute(
-            "aria-label", fx_lock_tip()
+            "aria-label", LOCK_TIP
         )
         lock.click()
         confirm = authed_page.locator("#inspLockConfirmRow")
@@ -161,9 +175,7 @@ class TestLock:
         expect(confirm).to_contain_text("They go to Plex and Jellyfin now")
         fx.screenshot(authed_page, "20-lock-confirm")
 
-        with authed_page.expect_response(
-            lambda r: r.url.endswith("/api/markers/item/markers") and r.request.method == "POST"
-        ):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspLockConfirm").click()
         assert api.saves == [
             {
@@ -176,9 +188,44 @@ class TestLock:
         ]
         expect(authed_page.locator("#toastBody")).to_contain_text("has them now.")
 
+    def test_a_refused_lock_says_why_and_can_be_tried_again(self, authed_page: Page, app_url: str) -> None:
+        api = fx.install(authed_page)
+        api.answers["save"] = (409, {"error": "The file changed on disk since this page read it"})
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspLock").click()
+        authed_page.locator("#inspLockConfirm").click()
+
+        expect(authed_page.locator("#toastTitle")).to_have_text("Couldn't lock these times")
+        expect(authed_page.locator("#toastBody")).to_have_text("The file changed on disk since this page read it")
+        expect(authed_page.locator("#inspLock")).to_have_text("Lock")
+        expect(authed_page.locator("#inspLock")).to_be_enabled()
+
+    def test_lock_sends_every_credits_section(self, authed_page: Page, app_url: str) -> None:
+        file, item = fx.checked_episode()
+        item["decisions"]["credits"]["markers"] = [
+            fx.marker("credits", 1_499_000, 1_540_000, ["chapters"]),
+            fx.marker("credits", 1_560_000, fx.EPISODE_MS, ["credits_text"]),
+        ]
+        api = fx.install(authed_page, fx.api_with((file, item)))
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspLock").click()
+        with authed_page.expect_response(fx.is_save):
+            authed_page.locator("#inspLockConfirm").click()
+
+        assert api.saves == [
+            {
+                "path": fx.EPISODE,
+                "markers": [
+                    {"type": "intro", "start_ms": 165_000, "end_ms": 179_000},
+                    {"type": "credits", "start_ms": 1_499_000, "end_ms": 1_540_000},
+                    {"type": "credits", "start_ms": 1_560_000, "end_ms": None},
+                ],
+            }
+        ]
+
     def test_leave_them_sends_nothing(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspLock").click()
         authed_page.get_by_role("button", name="Leave them as they are").click()
         expect(authed_page.locator("#inspLockConfirmRow")).to_have_count(0)
@@ -199,22 +246,20 @@ class TestLock:
         api = fx.InspectorApi()
         api.add(file, item, fx.default_kinds(fx.EPISODE))
         fx.install(authed_page, api)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspLock").click()
-        with authed_page.expect_response(
-            lambda r: r.url.endswith("/api/markers/item/markers") and r.request.method == "POST"
-        ):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspLockConfirm").click()
         assert [m["type"] for m in api.saves[0]["markers"]] == ["intro", "credits"]
 
     def test_a_locked_file_offers_back_to_automatic_instead(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page, _locked_episode())
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         expect(authed_page.locator("#inspLock")).to_have_count(0)
         unlock = authed_page.locator("#inspUnlock")
         expect(unlock).to_have_text("Back to automatic")
         expect(unlock.locator("xpath=following-sibling::button[contains(@class,'info-icon')]")).to_have_attribute(
-            "aria-label", fx_unlock_tip()
+            "aria-label", UNLOCK_TIP
         )
         expect(authed_page.locator("#inspLocked .insp-ev-found")).to_have_text("Credits 24:59 → end")
         expect(authed_page.locator("#inspLocked .insp-ev-note")).to_have_text("Locked · later checks keep them")
@@ -234,31 +279,22 @@ class TestLock:
         authed_page.get_by_role("button", name="Keep them locked").click()
         expect(authed_page.locator("#inspUnlockConfirm")).to_have_count(0)
         unlock.click()
-        with authed_page.expect_response(
-            lambda r: r.url.endswith("/api/markers/item/markers") and r.request.method == "DELETE"
-        ):
+        with authed_page.expect_response(fx.is_unlock):
             authed_page.locator("#inspUnlockConfirm").click()
         assert api.unlocks == [{"path": fx.EPISODE, "types": ["credits"]}]
         assert api.saves == []
 
-    def test_lock_and_adjust_wait_while_adjusting(self, authed_page: Page, app_url: str) -> None:
+    def test_lock_adjust_and_reset_wait_while_adjusting(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.get_by_role("button", name="Adjust", exact=True).click()
         expect(authed_page.locator("#inspLock")).to_be_disabled()
+        expect(authed_page.locator("#inspAdjust")).to_have_text("Adjusting…")
+        expect(authed_page.locator("#inspAdjust")).to_be_disabled()
+        expect(authed_page.locator("#inspReset")).to_be_disabled()
 
     def test_a_file_with_nothing_decided_has_no_lock(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.UNDECIDED)
+        fx.open_file(authed_page, app_url, fx.UNDECIDED)
         expect(authed_page.locator("#inspLock")).to_have_count(0)
         expect(authed_page.locator("#inspUnlock")).to_have_count(0)
-
-
-def fx_lock_tip() -> str:
-    return "Keep these times exactly as they are. Later checks won't change them, and your servers get them now."
-
-
-def fx_unlock_tip() -> str:
-    return (
-        "Let later checks set these times again. Your servers keep what they show until the next Intro & Credits job."
-    )

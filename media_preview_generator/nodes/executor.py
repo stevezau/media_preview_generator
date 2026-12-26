@@ -1,7 +1,7 @@
-"""Runs one heavy step on a node for a remote worker: start, poll, log lines, cancel, pause, errors (spec §6, §10.3).
+"""Runs one heavy step on a node for a remote worker: start, poll, log lines, cancel, pause, errors.
 
-A remote worker is an ordinary worker whose thread carries a :class:`Placement` (:func:`placed_on`). Each of the five
-call sites that run a heavy step asks :func:`current_placement` and either calls the local function or hands the same
+A remote worker is an ordinary worker whose thread carries a :class:`Placement` (:func:`placed_on`). Each call
+site that runs a heavy step asks :func:`current_placement` and either calls the local function or hands the same
 arguments to ``nodes.remote_ops``, which runs the op here with :func:`run_on_node` and turns its answer back into what
 the local function returns.
 
@@ -26,8 +26,9 @@ from typing import Any, NamedTuple
 from loguru import logger
 
 from ..logging_config import per_file_logger
-from ..processing.generator import FALLBACK_CODEC, FALLBACK_HWACCEL, CodecNotSupportedError
+from ..processing.ffmpeg_exits import FALLBACK_CODEC, FALLBACK_HWACCEL, CodecNotSupportedError
 from ..shutdown import is_shutting_down, request_shutdown
+from ..subprocesses.freeze import Freeze
 from . import protocol
 from .client import (
     MAX_ARTIFACT_BYTES,
@@ -50,7 +51,7 @@ from .registry import NodeRegistry, get_registry
 POLL_INTERVAL_S = 1.0
 _SLICE_S = 0.2
 # A task's node counts as gone once its polls have failed for this long, and at least MAX_FAILED_POLLS of them in a
-# row (spec §6). By time, not count alone: a refused connection fails at once, so three polls would be a 2 s blip.
+# row. By time, not count alone: a refused connection fails at once, so three polls would be a 2 s blip.
 NODE_GONE_AFTER_S = 12.0
 MAX_FAILED_POLLS = 3
 # A cancelled task the node still reports running after this long is given up on: the node's own unpolled-task expiry
@@ -85,6 +86,7 @@ _OP_LABELS = {
     protocol.OP_VOICE_ANALYZE: "voice activity",
     protocol.OP_INTRO_FINGERPRINT: "season audio fingerprint",
     protocol.OP_INTRO_END_PICTURE: "end-picture frames",
+    protocol.OP_INTRO_TITLE_TEXT: "opening text",
     protocol.OP_CREDITS_FIND: "credit text",
 }
 
@@ -318,7 +320,7 @@ def _start_may_have_reached(exc: NodeError) -> bool:
     Not when the connection was never made (the client names why: refused, no such machine, TLS, a connect timeout)
     or the node answered that it took nothing (it refused the key or asked this address to wait, the task id was
     already deleted, its temp folder can't be used, or it is stopping). Anything else may have: no answer in time, a
-    dropped connection, a 5xx from a gateway in front of the node.
+    dropped connection, a 5xx from a gateway in front of the node. A node of another version did take the task.
     """
     if isinstance(
         exc, NodeAuthError | NodeRateLimitedError | NodeTaskDeletedError | NodeCantStartError | NodeStoppingError
@@ -399,12 +401,12 @@ class _TaskRun:
         except NodeRequestError as exc:
             raise NodeTaskError(protocol.KIND_REQUEST, f"{name} refused the task: {exc}") from exc
         except NodeError as exc:
-            # No answer, NodeCantStartError (its temp folder can't be used) or NodeStoppingError: the file goes back in
-            # the queue and the node is checked now, whose /v1/info then names the folder, or says it is stopping, and
-            # stops its work.
+            # No answer, NodeCantStartError (its temp folder can't be used), NodeStoppingError or NodeVersionError
+            # (replaced since its last check): the file goes back in the queue and the node is checked now, whose
+            # /v1/info then names the folder, says it is stopping, or gives its version, and stops its work.
             if _start_may_have_reached(exc):
-                # The node may have started it without the answer reaching us: stop it now rather than leave FFmpeg
-                # running there beside the file's next try until the node's unpolled-task expiry.
+                # The node may be running it (the answer didn't reach us, or came from another version): stop it now
+                # rather than leave FFmpeg there beside the file's next try until the node's unpolled-task expiry.
                 self._free_later(spec[protocol.CLIENT_TASK_ID_FIELD])
             raise self._unavailable(f"{name} couldn't start the task: {exc}", started=False) from exc
         # Live, as the node takes it: the step's own lines and progress follow under the same prefix.
@@ -464,10 +466,9 @@ class _TaskRun:
 
     def _add_held(self, seconds: float) -> None:
         # A shared markers Freeze carries the time held, so deadlines the app keeps across steps move out by a pause
-        # that happened on the node, as by one held here.
-        held = getattr(self._pause_check, "held_s", None)
-        if isinstance(held, float):
-            self._pause_check.held_s = held + seconds  # type: ignore[union-attr]
+        # that happened on the node, as by one held here. A plain callable has no deadline to move.
+        if isinstance(self._pause_check, Freeze):
+            self._pause_check.held_s += seconds
 
     def _controls_changed(self) -> bool:
         if self._cancel_seen_at is not None:
@@ -632,9 +633,9 @@ class _TaskRun:
         The node keeps a finished task for minutes, so a fetch lost to an error that came back at once (a 429, a
         dropped connection, a 5xx, a refused connection) is tried again, up to MAX_FAILED_POLLS fetches over
         NODE_GONE_AFTER_S, rather than throwing the finished work away. A fetch that waited out its whole timeout
-        (``ARTIFACT_HEADERS_TIMEOUT_S`` with no answer, or ``ARTIFACT_TIMEOUT_S`` with no byte partway through it) isn't tried again (each try
-        would wait as long again), nor is one the job's cancel or the app's stop is waiting on. A 429
-        given up on is no drop (neither the node's doing nor the file's).
+        (``ARTIFACT_HEADERS_TIMEOUT_S`` with no answer, or ``ARTIFACT_TIMEOUT_S`` with no byte partway through it)
+        isn't tried again (each try would wait as long again), nor is one the job's cancel or the app's stop is waiting
+        on. A 429 given up on is no drop (neither the node's doing nor the file's).
         """
         failed = 0
         failing_since = 0.0
@@ -680,13 +681,14 @@ class _TaskRun:
 
     def _free_later(self, task_id: str) -> None:
         """Send the DELETE of ``task_id`` from a short-lived thread at once, and again after each
-        ``DELETE_RETRY_DELAYS_S`` wait while nothing answers it; one still unanswered then is kept for the node's next
-        answer to a check (:func:`send_pending_deletes`).
+        ``DELETE_RETRY_DELAYS_S`` wait while nothing answers it; one still unanswered then, or with no thread to send
+        it from, is kept for the node's next answer to a check (:func:`send_pending_deletes`).
 
         Args:
             task_id: The node's task id (a start's client task id before the node answered with one).
         """
-        threading.Thread(target=self._retry_delete, args=(task_id,), name="node-task-delete", daemon=True).start()
+        if _start_daemon("node-task-delete", self._retry_delete, task_id) is None:
+            _keep_pending(self._placement.node_id, task_id)
 
     def _retry_delete(self, task_id: str) -> None:
         for delay in (0.0, *DELETE_RETRY_DELAYS_S):
@@ -694,6 +696,21 @@ class _TaskRun:
             if not _send_delete(self._client, task_id, self._prefix):
                 return
         _keep_pending(self._placement.node_id, task_id)
+
+
+def _start_daemon(name: str, target: Callable[..., None], *args: Any) -> threading.Thread | None:
+    """Start ``target(*args)`` on a daemon thread; None when the process has no thread to spare.
+
+    At a container's process limit, or as the interpreter shuts down, ``Thread.start`` raises ``RuntimeError``. These
+    threads only tidy up on a node, so that must not replace the result, or the error, of the file being finished.
+    """
+    thread = threading.Thread(target=target, args=args, name=name, daemon=True)
+    try:
+        thread.start()
+    except RuntimeError as exc:
+        logger.debug("No thread to spare for {}: {}", name, exc)
+        return None
+    return thread
 
 
 def _send_delete(client: NodeClient, task_id: str, prefix: str) -> bool:
@@ -707,14 +724,15 @@ def _send_delete(client: NodeClient, task_id: str, prefix: str) -> bool:
         return True
     except NodeError as exc:
         logger.debug("{}couldn't free the task: {}", prefix, exc)
-    except Exception:  # noqa: BLE001 - nothing waits on this thread to see it fail
+    except Exception:  # nothing waits on this thread to see it fail
         logger.opt(exception=True).debug("{}freeing the task failed", prefix)
     return False
 
 
-# DELETEs nothing answered after their retries (node id -> task ids, oldest first), sent again once a check hears the
-# node (send_pending_deletes), so an outage longer than the retries doesn't leave the node a finished task's temp dir
-# for 10 minutes. At most MAX_PENDING_DELETES per node, the oldest dropped first (the node's own expiry frees those).
+# DELETEs nothing answered after their retries, or that had no thread to be sent from (node id -> task ids, oldest
+# first), sent again once a check hears the node (send_pending_deletes), so an outage longer than the retries doesn't
+# leave the node a finished task's temp dir for 10 minutes. At most MAX_PENDING_DELETES per node, the oldest dropped
+# first (the node's own expiry frees those).
 # Under _pending_lock, which is taken alone.
 MAX_PENDING_DELETES = 256
 _pending_deletes: dict[str, dict[str, None]] = {}
@@ -730,7 +748,8 @@ def _keep_pending(node_id: str, task_id: str) -> None:
 
 
 def send_pending_deletes(node_id: str, client: NodeClient) -> None:
-    """Send the node's DELETEs nothing answered again, from a short-lived thread: a check just heard it answer.
+    """Send the node's DELETEs nothing answered again, from a short-lived thread: a check just heard it answer. With no
+    thread to spare they wait for its next answer.
 
     Args:
         node_id: The node.
@@ -738,10 +757,9 @@ def send_pending_deletes(node_id: str, client: NodeClient) -> None:
     """
     with _pending_lock:
         task_ids = list(_pending_deletes.pop(node_id, {}))
-    if task_ids:
-        threading.Thread(
-            target=_resend_deletes, args=(node_id, client, task_ids), name="node-task-delete", daemon=True
-        ).start()
+    if task_ids and _start_daemon("node-task-delete", _resend_deletes, node_id, client, task_ids) is None:
+        for task_id in task_ids:
+            _keep_pending(node_id, task_id)
 
 
 def _resend_deletes(node_id: str, client: NodeClient, task_ids: list[str]) -> None:
@@ -760,7 +778,7 @@ def _free_for_stop(run: _TaskRun, read_timeout: float) -> None:
         run._client.delete_task(run._task_id or run._start_id, read_timeout=read_timeout)
     except NodeError as exc:
         logger.debug("{}couldn't free the task as the app stops: {}", run._prefix, exc)
-    except Exception:  # noqa: BLE001 - nothing waits on this thread to see it fail
+    except Exception:  # nothing waits on this thread to see it fail
         logger.opt(exception=True).debug("{}freeing the task as the app stops failed", run._prefix)
 
 
@@ -772,7 +790,7 @@ def cancel_running_tasks(budget_s: float = STOP_DELETE_BUDGET_S) -> int:
     :func:`run_on_node` adds its tasks under: from then on no task starts on a node, and a file whose task was freed
     isn't queued again for another node (``_TaskRun._unavailable``). A task whose start is still on its way is freed
     by the id it asked for. Each DELETE runs on a daemon thread of its own, so a node that doesn't answer holds up none
-    of the others; one still unanswered after ``budget_s`` is left to that expiry.
+    of the others; one still unanswered after ``budget_s``, or with no thread to send it from, is left to that expiry.
 
     Args:
         budget_s: The most this waits in all.
@@ -787,15 +805,11 @@ def cancel_running_tasks(budget_s: float = STOP_DELETE_BUDGET_S) -> int:
         return 0
     logger.info("The app is stopping: freeing {} task(s) running on nodes", len(runs))
     deadline = time.monotonic() + budget_s
-    threads = [
-        threading.Thread(target=_free_for_stop, args=(run, budget_s), name="node-task-stop", daemon=True)
-        for run in runs
-    ]
-    for thread in threads:
-        thread.start()
+    started = [_start_daemon("node-task-stop", _free_for_stop, run, budget_s) for run in runs]
+    threads = [thread for thread in started if thread is not None]
     for thread in threads:
         thread.join(max(0.0, deadline - time.monotonic()))
-    return len(runs)
+    return len(threads)
 
 
 def run_on_node(

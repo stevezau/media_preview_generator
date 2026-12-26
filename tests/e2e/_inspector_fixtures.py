@@ -1,7 +1,8 @@
 """Payloads and a mocked API for the Inspector's e2e tests.
 
 Every Inspector call is answered here through one ``page.route`` dispatcher, in the shapes the real routes return
-(``api_inspector``, ``api_markers.marker_item``, ``api_jobs.media_search``). Frames are small JPEGs drawn with Pillow:
+(``api_inspector``, ``api_markers.marker_item``, ``api_media_search.media_search``).
+Frames are small JPEGs drawn with Pillow:
 scenes in colour, an intro's title card, credits as white lines on black, so a screenshot reads like the design.
 Writes (save, unlock, re-detect, regenerate) are captured, appended before they are answered (see ``_mocks``).
 ``InspectorApi.answers`` swaps a route's answer (an error, a different save result), ``hold_writes`` keeps a write
@@ -15,17 +16,20 @@ import copy
 import io
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from PIL import Image, ImageDraw
-from playwright.sync_api import Page, Route
+from playwright.sync_api import Page, Response, Route, expect
 
-from ._mocks import _fulfill_json
+from media_preview_generator.marker_types import Marker, MarkerType, Source
+from media_preview_generator.markers import inspect
+from media_preview_generator.markers.store_rows import EvidenceRow, read_detail
 
-SCREENSHOT_DIR = os.environ.get("INSPECTOR_SCREENSHOT_DIR", "")
+from ._helpers import settle
+from ._mocks import _fulfill_json, save_evidence
 
 SERVERS = [
     {"id": "plex-1", "name": "Plex", "type": "plex", "enabled": True},
@@ -38,6 +42,7 @@ FILM = "/data/movies/The Matrix (1999) {tmdb-603}/The Matrix (1999) {imdb-tt0133
 FILM_1080 = (
     "/data/movies/The Matrix (1999) {tmdb-603}/The Matrix (1999) {imdb-tt0133093} - [Bluray-1080p][DTS 5.1][x264].mkv"
 )
+FILM_BIF = "/plex/Media/localhost/b/matrix01.bundle/Contents/Indexes/index-sd.bif"
 FILM_MS = 8_178_000
 UNDECIDED = "/data/movies/10 Things I Hate About You (1999)/10 Things I Hate About You (1999) - [Bluray-1080p].mkv"
 UNDECIDED_MS = 5_820_000
@@ -48,14 +53,13 @@ _SCENE = [(59, 74, 92), (77, 63, 55), (47, 74, 68), (81, 71, 94), (61, 70, 82), 
 
 
 def screenshot(page: Page, name: str) -> None:
-    """Save a full-page screenshot when ``INSPECTOR_SCREENSHOT_DIR`` is set (for checking against the design)."""
-    if not SCREENSHOT_DIR:
+    """Save a full-page picture of an Inspector screen, for checking against the design. See ``save_evidence``."""
+    if not os.environ.get("MPG_UX_EVIDENCE_DIR"):
         return
-    Path(SCREENSHOT_DIR).mkdir(parents=True, exist_ok=True)
     # The design's canvas width; the page lays the strip out again for it before the picture is taken.
     page.set_viewport_size({"width": 1440, "height": 900})
     page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
-    page.screenshot(path=str(Path(SCREENSHOT_DIR) / f"{name}.png"), full_page=True)
+    save_evidence(page, f"{name}.png", full_page=True)
 
 
 def frame_jpeg(kind: str, seed: int, width: int = 320) -> bytes:
@@ -87,7 +91,7 @@ def frame_jpeg(kind: str, seed: int, width: int = 320) -> bytes:
     return buf.getvalue()
 
 
-def _type(status: str | None, marker: dict | None = None, *, reason: str = "", proposed: dict | None = None) -> dict:
+def decision(status: str | None, marker: dict | None = None, *, reason: str = "", proposed: dict | None = None) -> dict:
     return {
         "status": status,
         "reason": reason,
@@ -97,7 +101,7 @@ def _type(status: str | None, marker: dict | None = None, *, reason: str = "", p
     }
 
 
-def _marker(mtype: str, start: int, end: int, decided_by: list[str], *, locked: bool = False) -> dict:
+def marker(mtype: str, start: int, end: int, decided_by: list[str], *, locked: bool = False) -> dict:
     return {
         "type": mtype,
         "start_ms": start,
@@ -108,7 +112,7 @@ def _marker(mtype: str, start: int, end: int, decided_by: list[str], *, locked: 
     }
 
 
-def _server(sid: str, name: str, stype: str, **over: Any) -> dict:
+def server_row(sid: str, name: str, stype: str, **over: Any) -> dict:
     row = {
         "server_id": sid,
         "server_name": name,
@@ -132,7 +136,7 @@ def _server(sid: str, name: str, stype: str, **over: Any) -> dict:
     return row
 
 
-def _evidence(source: str, mtype: str | None, start: int | None, end: int | None, **over: Any) -> dict:
+def evidence_row(source: str, mtype: str | None, start: int | None, end: int | None, **over: Any) -> dict:
     row = {
         "source": source,
         "origin": "",
@@ -148,7 +152,36 @@ def _evidence(source: str, mtype: str | None, start: int | None, end: int | None
     return row
 
 
-def _preview_row(sid: str, name: str, stype: str, **over: Any) -> dict:
+def as_served(item: dict) -> dict:
+    """``item`` with each evidence row's ``stale`` and ``verdict``, worked out by the app's own code."""
+    decided = {
+        MarkerType(mtype): tuple(
+            Marker(MarkerType(m["type"]), m["start_ms"], m["end_ms"], tuple(m["decided_by"])) for m in d["markers"]
+        )
+        for mtype, d in item.get("decisions", {}).items()
+        if d["status"] == "decided"
+    }
+    rows = []
+    for row in item.get("evidence", []):
+        stored = EvidenceRow(
+            source=Source(row["source"]),
+            origin=row["origin"],
+            type=None if row["type"] is None else MarkerType(row["type"]),
+            start_ms=row["start_ms"],
+            end_ms=row["end_ms"],
+            confidence=row["confidence"],
+            detail=row["detail"],
+            fetched_at=row["fetched_at"],
+            label=row["label"],
+            state=read_detail(row["detail"]),
+        )
+        worked_out = inspect._evidence_dict(stored, decided, item["duration_ms"])
+        # A row's own ``verdict`` stands, as a recorded one does.
+        rows.append({**row, "stale": worked_out["stale"], "verdict": row.get("verdict") or worked_out["verdict"]})
+    return {**item, "evidence": rows}
+
+
+def preview_row(sid: str, name: str, stype: str, **over: Any) -> dict:
     row = {
         "server_id": sid,
         "server_name": name,
@@ -166,9 +199,9 @@ def _preview_row(sid: str, name: str, stype: str, **over: Any) -> dict:
 
 def checked_episode() -> tuple[dict, dict]:
     """Board 2: an episode with a decided intro and credits; Plex shows them, Jellyfin gets them on the next job."""
-    intro = _marker("intro", 165_000, 179_000, ["season_audio"])
-    credits = _marker("credits", 1_499_000, EPISODE_MS, ["chapters", "credits_text"])
-    plex_preview = _preview_row(
+    intro = marker("intro", 165_000, 179_000, ["season_audio"])
+    credits = marker("credits", 1_499_000, EPISODE_MS, ["chapters", "credits_text"])
+    plex_preview = preview_row(
         "plex-1",
         "Plex",
         "plex",
@@ -180,7 +213,7 @@ def checked_episode() -> tuple[dict, dict]:
         created_at="2026-09-27T14:19:00+00:00",
         item_id="557676",
     )
-    jf_preview = _preview_row(
+    jf_preview = preview_row(
         "jf-1",
         "Jellyfin",
         "jellyfin",
@@ -213,19 +246,22 @@ def checked_episode() -> tuple[dict, dict]:
         "canonical_path": EPISODE,
         "duration_ms": EPISODE_MS,
         "is_movie": False,
+        **ITEM_LIMITS,
         "decisions": {
-            "intro": _type("decided", intro),
-            "credits": _type("decided", credits),
-            "recap": _type("disabled", reason="detection off"),
-            "preview": _type("disabled", reason="detection off"),
+            "intro": decision("decided", intro),
+            "credits": decision("decided", credits),
+            "recap": decision("disabled", reason="detection off"),
+            "preview": decision("disabled", reason="detection off"),
         },
         "evidence": [
-            _evidence("season_audio", "intro", 165_000, 179_000, label="20/20"),
-            _evidence("chapters", "credits", 1_499_000, None, label="Credits"),
-            _evidence("credits_text", "credits", 1_502_000, None, detail="Read on the GPU (NVIDIA TITAN RTX) in 4.9 s"),
-            _evidence("introdb", None, None, None, detail="IntroDB has no entry for this episode"),
-            _evidence("skipdb", None, None, None, detail="SkipDB has no entry for this episode"),
-            _evidence(
+            evidence_row("season_audio", "intro", 165_000, 179_000, label="20/20"),
+            evidence_row("chapters", "credits", 1_499_000, None, label="Credits"),
+            evidence_row(
+                "credits_text", "credits", 1_502_000, None, detail="Read on the GPU (NVIDIA TITAN RTX) in 4.9 s"
+            ),
+            evidence_row("introdb", None, None, None, detail="IntroDB has no entry for this episode"),
+            evidence_row("skipdb", None, None, None, detail="SkipDB has no entry for this episode"),
+            evidence_row(
                 "server_markers",
                 "credits",
                 1_499_000,
@@ -235,7 +271,7 @@ def checked_episode() -> tuple[dict, dict]:
             ),
         ],
         "servers": [
-            _server(
+            server_row(
                 "plex-1",
                 "Plex",
                 "plex",
@@ -250,7 +286,7 @@ def checked_episode() -> tuple[dict, dict]:
                     {"type": "credits", "start_ms": 1_499_000, "end_ms": EPISODE_MS},
                 ],
             ),
-            _server("jf-1", "Jellyfin", "jellyfin", plan="will_add"),
+            server_row("jf-1", "Jellyfin", "jellyfin", plan="will_add"),
         ],
     }
     return file, item
@@ -258,11 +294,11 @@ def checked_episode() -> tuple[dict, dict]:
 
 def unchecked_film() -> tuple[dict, dict]:
     """Board 3: a film Intro & Credits hasn't checked; Plex shows two credits markers near the end."""
-    plex_preview = _preview_row(
+    plex_preview = preview_row(
         "plex-1",
         "Plex",
         "plex",
-        path="/plex/Media/localhost/b/matrix01.bundle/Contents/Indexes/index-sd.bif",
+        path=FILM_BIF,
         exists=True,
         frame_count=4089,
         interval_ms=2000,
@@ -288,10 +324,11 @@ def unchecked_film() -> tuple[dict, dict]:
         "canonical_path": FILM,
         "duration_ms": None,
         "is_movie": None,
-        "decisions": {t: _type(None) for t in ("intro", "credits", "recap", "preview")},
+        **ITEM_LIMITS,
+        "decisions": {t: decision(None) for t in ("intro", "credits", "recap", "preview")},
         "evidence": [],
         "servers": [
-            _server(
+            server_row(
                 "plex-1",
                 "Plex",
                 "plex",
@@ -309,7 +346,7 @@ def unchecked_film() -> tuple[dict, dict]:
 
 def undecided_film() -> tuple[dict, dict]:
     """Board 4: the credits weren't found; the chapter and the on-screen text disagree by 28 s."""
-    plex_preview = _preview_row(
+    plex_preview = preview_row(
         "plex-1",
         "Plex",
         "plex",
@@ -339,19 +376,20 @@ def undecided_film() -> tuple[dict, dict]:
         "canonical_path": UNDECIDED,
         "duration_ms": UNDECIDED_MS,
         "is_movie": True,
+        **ITEM_LIMITS,
         "decisions": {
-            "intro": _type("disabled", reason="detection off"),
-            "credits": _type("no_evidence", reason="sources disagree"),
-            "recap": _type("disabled", reason="detection off"),
-            "preview": _type("disabled", reason="detection off"),
+            "intro": decision("disabled", reason="detection off"),
+            "credits": decision("no_evidence", reason="sources disagree"),
+            "recap": decision("disabled", reason="detection off"),
+            "preview": decision("disabled", reason="detection off"),
         },
         "evidence": [
-            _evidence("chapters", "credits", 5_529_000, None, label="Credits"),
-            _evidence("credits_text", "credits", 5_557_000, None),
-            _evidence("server_markers", "credits", 5_557_000, None, origin="plex-1"),
+            evidence_row("chapters", "credits", 5_529_000, None, label="Credits"),
+            evidence_row("credits_text", "credits", 5_557_000, None),
+            evidence_row("server_markers", "credits", 5_557_000, None, origin="plex-1"),
         ],
         "servers": [
-            _server(
+            server_row(
                 "plex-1",
                 "Plex",
                 "plex",
@@ -366,6 +404,7 @@ def undecided_film() -> tuple[dict, dict]:
 FILM_CREDITS_MS = 7_765_000
 EMBY_FILM_BIF = f"{os.path.dirname(FILM)}/The Matrix (1999) {{imdb-tt0133093}} - [Bluray-2160p]-320-10.bif"
 LONG_FILM = "/data/movies/The Long Film (2020)/The Long Film (2020) - [Bluray-1080p].mkv"
+LONG_FILM_BIF = "/plex/Media/localhost/d/longfilm.bundle/Contents/Indexes/index-sd.bif"
 LONG_FILM_MS = 10_800_000
 
 
@@ -376,7 +415,7 @@ def checked_film() -> tuple[dict, dict]:
     jf_dir = f"{os.path.dirname(FILM)}/trickplay/The Matrix (1999)/320 - 10x10"
     file["known"] = True
     file["previews"] += [
-        _preview_row(
+        preview_row(
             "jf-1",
             "Jellyfin",
             "jellyfin",
@@ -388,33 +427,33 @@ def checked_film() -> tuple[dict, dict]:
             tile_width=10,
             tile_height=10,
         ),
-        _preview_row("emby-1", "Emby", "emby", path=EMBY_FILM_BIF, exists=True, frame_count=818, interval_ms=10_000),
+        preview_row("emby-1", "Emby", "emby", path=EMBY_FILM_BIF, exists=True, frame_count=818, interval_ms=10_000),
     ]
-    credits = _marker("credits", FILM_CREDITS_MS, FILM_MS, ["skipdb"])
+    credits = marker("credits", FILM_CREDITS_MS, FILM_MS, ["skipdb"])
     ours = [{"type": "credits", "start_ms": FILM_CREDITS_MS, "end_ms": None, "ours": True, "stale": False}]
     item.update(
         known=True,
         duration_ms=FILM_MS,
         is_movie=True,
         decisions={
-            "intro": _type("disabled", reason="films have no intro"),
-            "credits": _type("decided", credits),
-            "recap": _type("disabled", reason="detection off"),
-            "preview": _type("disabled", reason="detection off"),
+            "intro": decision("disabled", reason="films have no intro"),
+            "credits": decision("decided", credits),
+            "recap": decision("disabled", reason="detection off"),
+            "preview": decision("disabled", reason="detection off"),
         },
         evidence=[
-            _evidence("chapters", None, None, None, detail="Chapter names inside the file"),
-            _evidence("skipdb", "credits", FILM_CREDITS_MS, None),
-            _evidence("server_markers", "credits", 7_680_000, 7_710_000, origin="plex-1"),
-            _evidence("server_markers", "credits", 7_768_000, None, origin="plex-1"),
+            evidence_row("chapters", None, None, None, detail="Chapter names inside the file"),
+            evidence_row("skipdb", "credits", FILM_CREDITS_MS, None),
+            evidence_row("server_markers", "credits", 7_680_000, 7_710_000, origin="plex-1"),
+            evidence_row("server_markers", "credits", 7_768_000, None, origin="plex-1"),
         ],
     )
     item["servers"][0].update(plan="keeps_plex", markers_enabled=True)
     item["servers"] += [
-        _server(
+        server_row(
             "jf-1", "Jellyfin", "jellyfin", current=copy.deepcopy(ours), plan="up_to_date", publish_status="written"
         ),
-        _server("emby-1", "Emby", "emby", current=copy.deepcopy(ours), plan="up_to_date", publish_status="written"),
+        server_row("emby-1", "Emby", "emby", current=copy.deepcopy(ours), plan="up_to_date", publish_status="written"),
     ]
     return file, item
 
@@ -434,11 +473,11 @@ def mixed_film() -> tuple[dict, dict]:
 
 def long_film() -> tuple[dict, dict]:
     """A three-hour film with a preview frame every 2 s (5,400 frames): the strip must stay light on it."""
-    preview = _preview_row(
+    preview = preview_row(
         "plex-1",
         "Plex",
         "plex",
-        path="/plex/Media/localhost/d/longfilm.bundle/Contents/Indexes/index-sd.bif",
+        path=LONG_FILM_BIF,
         exists=True,
         frame_count=5400,
         interval_ms=2000,
@@ -459,21 +498,22 @@ def long_film() -> tuple[dict, dict]:
         "versions": [],
         "job": None,
     }
-    credits = _marker("credits", 10_500_000, LONG_FILM_MS, ["chapters"])
+    credits = marker("credits", 10_500_000, LONG_FILM_MS, ["chapters"])
     item = {
         "known": True,
         "canonical_path": LONG_FILM,
         "duration_ms": LONG_FILM_MS,
         "is_movie": True,
+        **ITEM_LIMITS,
         "decisions": {
-            "intro": _type("disabled"),
-            "credits": _type("decided", credits),
-            "recap": _type("disabled"),
-            "preview": _type("disabled"),
+            "intro": decision("disabled"),
+            "credits": decision("decided", credits),
+            "recap": decision("disabled"),
+            "preview": decision("disabled"),
         },
-        "evidence": [_evidence("chapters", "credits", 10_500_000, None, label="Credits")],
+        "evidence": [evidence_row("chapters", "credits", 10_500_000, None, label="Credits")],
         "servers": [
-            _server(
+            server_row(
                 "plex-1",
                 "Plex",
                 "plex",
@@ -483,14 +523,6 @@ def long_film() -> tuple[dict, dict]:
         ],
     }
     return file, item
-
-
-# Public names for the builders above, for tests that assemble their own payloads.
-decision = _type
-marker = _marker
-server_row = _server
-evidence_row = _evidence
-preview_row = _preview_row
 
 
 def save_row(sid: str, name: str, stype: str, result: str = "written", **over: Any) -> dict:
@@ -515,7 +547,7 @@ def save_answer(path: str | None, rows: list[dict]) -> dict:
 
 
 def search_results() -> list[dict]:
-    """``GET /api/media/search?q=matrix`` plus a show, as ``api_jobs.media_search`` merges them."""
+    """``GET /api/media/search?q=matrix`` plus a show, as ``search.all_servers.search_all_servers`` merges them."""
     plex = [{"id": "plex-1", "name": "Plex", "type": "plex"}]
     both = plex + [{"id": "jf-1", "name": "Jellyfin", "type": "jellyfin"}]
     return [
@@ -601,6 +633,13 @@ def show_seasons() -> list[dict]:
     return [season(1, 10), season(2, 8)]
 
 
+# The limits ``GET /api/markers/item`` carries (``markers.inspect.item_payload``'s shape).
+ITEM_LIMITS = {
+    "max_credits_sections": 8,
+    "share_max_ms": {"intro": 300_000, "recap": 1_200_000, "credits": 1_800_000, "preview": 1_800_000},
+}
+
+
 def season_payload(*, ready: int | None = None, total: int | None = None, markers_on: bool = True) -> dict:
     """``GET /api/markers/season`` for Blood Legacy season 1 (``markers.inspect.season_payload``'s shape)."""
     folder = f"{SHOW_FOLDER}/Season 01"
@@ -620,16 +659,16 @@ def season_payload(*, ready: int | None = None, total: int | None = None, marker
     for i, dur in enumerate(durations):
         n = i + 1
         path = EPISODE if n == 1 else f"{folder}/Blood Legacy (2024) - S01E{n:02d} - [WEBDL-1080p].mkv"
-        intro = _type("decided", _marker("intro", 165_000 + i * 2000, 179_000 + i * 2000, ["season_audio"]))
-        credits = _type(
-            "decided", _marker("credits", (dur or EPISODE_MS) - 157_000, dur or EPISODE_MS, ["chapters"], locked=n == 2)
+        intro = decision("decided", marker("intro", 165_000 + i * 2000, 179_000 + i * 2000, ["season_audio"]))
+        credits = decision(
+            "decided", marker("credits", (dur or EPISODE_MS) - 157_000, dur or EPISODE_MS, ["chapters"], locked=n == 2)
         )
         if n == 4:
-            intro = _type("no_evidence")
+            intro = decision("no_evidence")
         if n == 7:
-            intro, credits = _type(None), _type(None)
+            intro, credits = decision(None), decision(None)
         if n == 10:
-            credits = _type("no_evidence", reason="Sources disagree: chapters, credits_text")
+            credits = decision("no_evidence", reason="Sources disagree: chapters, credits_text")
         for d in (intro, credits):
             d.pop("shortened_by", None)
         dots = {
@@ -712,8 +751,9 @@ class InspectorApi:
     frames_error: tuple[int, dict] | None = None
     file_requests: list[str] = field(default_factory=list)
     item_requests: list[str] = field(default_factory=list)
-    # GET /api/bif/frame and /api/bif/trickplay/frame: the frame index of every image the page asked for.
-    image_requests: list[int] = field(default_factory=list)
+    # GET /api/bif/frame and /api/bif/trickplay/frame: (preview file or sheets folder, frame index) of every image the
+    # page asked for, also of one no mocked file has (which gets a 404).
+    image_requests: list[tuple[str, int]] = field(default_factory=list)
     search_requests: list[dict] = field(default_factory=list)
 
     def release(self) -> None:
@@ -738,6 +778,29 @@ class InspectorApi:
         self.files[path] = copy.deepcopy(file)
         self.items[path] = copy.deepcopy(item)
         self.kinds[path] = kinds or []
+
+    def image_sources(self) -> set[str]:
+        """Every preview the page asked an image of."""
+        return {source for source, _index in self.image_requests}
+
+    def bif_preview(self, bif_path: str) -> tuple[str, dict] | None:
+        """The file a BIF belongs to and its preview row; a ``?bif=`` open has no file, so the BIF stands for it."""
+        if bif_path in self.bif_info:
+            return bif_path, {"interval_ms": self.bif_info[bif_path]["frame_interval_ms"]}
+        return self._find_preview(lambda row: row["path"] == bif_path)
+
+    def trickplay_preview(self, server_id: str, sheets_dir: str) -> tuple[str, dict] | None:
+        """The file a server's trickplay folder belongs to and its preview row."""
+        return self._find_preview(lambda row: row["server_id"] == server_id and row.get("sheets_dir") == sheets_dir)
+
+    def _find_preview(self, matches: Callable[[dict], bool]) -> tuple[str, dict] | None:
+        for path, file in self.files.items():
+            if not isinstance(file, dict):
+                continue
+            for row in (file["preview"], *file["previews"]):
+                if row and row["exists"] and matches(row):
+                    return path, row
+        return None
 
     def kind_at(self, path: str, t_ms: int) -> str:
         for start, end, kind in self.kinds.get(path, []):
@@ -802,8 +865,21 @@ RESET_ROUTES: dict[str, tuple[str, dict, int]] = {
 }
 
 
+# Opening the editor or a confirm row glides the page there. On a busy machine a click lands while it still moves: the
+# button leaves between mouse down and mouse up, and Playwright's own retry scrolls glide too. So the page jumps here.
+_NO_GLIDE = """
+(() => {
+    const scroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (options) {
+        return scroll.call(this, Object.assign({}, options, { behavior: 'instant' }));
+    };
+})();
+"""
+
+
 def install(page: Page, api: InspectorApi | None = None) -> InspectorApi:
     """Route every Inspector call on ``page`` to ``api`` (a fresh one with the three boards when None)."""
+    page.add_init_script(_NO_GLIDE)
     if api is None:
         api = InspectorApi()
         for make in (checked_episode, unchecked_film, undecided_film):
@@ -879,7 +955,7 @@ def install(page: Page, api: InspectorApi | None = None) -> InspectorApi:
             elif item is None:
                 _fulfill_json(route, {"error": "That path isn't a file in any server library."}, status=400)
             else:
-                _fulfill_json(route, item)
+                _fulfill_json(route, as_served(item))
         elif p == "/api/markers/item/markers" and method == "POST":
             body = json_body(route)
             api.saves.append(body)
@@ -947,15 +1023,20 @@ def install(page: Page, api: InspectorApi | None = None) -> InspectorApi:
             ]
             _fulfill_json(route, {"path": path, "start_ms": start, "step_ms": 1000, "frames": frames})
         elif p == "/api/bif/frame" or p == "/api/bif/trickplay/frame":
-            index = int(q.get("index", "0"))
-            api.image_requests.append(index)
-            files = {f: file for f, file in api.files.items() if isinstance(file, dict)}
-            path = next(
-                (f for f, file in files.items() if (file.get("preview") or {}).get("path") == q.get("path")), ""
-            )
-            if not path:
-                path = next(iter(files), "")
-            step = ((files.get(path) or {}).get("preview") or {}).get("interval_ms") or 2000
+            index = int(q["index"])
+            if p == "/api/bif/frame":
+                source = q.get("path", "")
+                found = api.bif_preview(source)
+            else:
+                source = q.get("sheets_dir", "")
+                found = api.trickplay_preview(q.get("server_id", ""), source)
+            api.image_requests.append((source, index))
+            if found is None:
+                _fulfill_json(route, {"error": f"No mocked file has the preview {source!r}"}, status=404)
+                return
+            path, row = found
+            # A preview with no stated interval has no times, so any step draws it.
+            step = row["interval_ms"] or 2000
             route.fulfill(
                 status=200,
                 content_type="image/jpeg",
@@ -971,3 +1052,33 @@ def install(page: Page, api: InspectorApi | None = None) -> InspectorApi:
         handler,
     )
     return api
+
+
+def api_with(*boards: tuple[dict, Any]) -> InspectorApi:
+    """A mocked API that knows the given ``(file, item)`` boards, each with its default scenes."""
+    api = InspectorApi()
+    for file, item in boards:
+        api.add(file, item, default_kinds(file["canonical_path"]))
+    return api
+
+
+def open_file(page: Page, app_url: str, path: str, *, view: str = "") -> None:
+    """Open the Inspector on ``path`` and wait until the file has been read."""
+    page.goto(f"{app_url}/inspector?path={quote(path)}" + (f"&view={view}" if view else ""))
+    expect(page.locator("#inspLoading")).to_have_count(0, timeout=10_000)
+
+
+def is_save(response: Response) -> bool:
+    """The answer to a save of a file's times."""
+    return response.url.endswith("/api/markers/item/markers") and response.request.method == "POST"
+
+
+def is_unlock(response: Response) -> bool:
+    """The answer to an unlock of a file's times."""
+    return response.url.endswith("/api/markers/item/markers") and response.request.method == "DELETE"
+
+
+def let_debounce_pass(page: Page, ms: int = 1000) -> None:
+    """Fast-forward the page's timers past a debounce, then round-trip a request so any read it started is recorded."""
+    page.clock.run_for(ms)
+    settle(page)

@@ -4,9 +4,26 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.helpers.sign_in import sign_in
 from tests.markers.conftest import api_headers as _api_headers
+from tests.markers.fakes import editor_server
 
 SHARED_FLASK_APP = "signed_in"
+pytestmark = pytest.mark.usefixtures("configured_servers")
+
+
+@pytest.fixture(autouse=True)
+def configured_servers(app):
+    """The servers the requests name; an id that isn't configured is refused."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().set("media_servers", [{"id": "plex-1", "type": "plex"}, {"id": "jf-1", "type": "jellyfin"}])
+
+
+@pytest.fixture
+def jellyfin_only(media_root):
+    """A ``media_servers`` setting with one Jellyfin server that has Intro & Credits on."""
+    return [editor_server("jf-1", "jellyfin", media_root)]
 
 
 @pytest.mark.parametrize(
@@ -81,9 +98,9 @@ def test_create_marker_job_for_libraries(client, created, body, expected):
 
 
 @pytest.mark.parametrize(("priority", "expected"), [(1, 1), (3, 3), ("high", 1), ("normal", 2), (None, 3)])
-def test_create_marker_job_for_files(client, created, media, priority, expected):
-    episode = media / "tv" / "a.mkv"
-    body = {"file_paths": [f"  {episode}  ", str(media / "tv")], "force": True}
+def test_create_marker_job_for_files(client, created, media_root, priority, expected):
+    episode = media_root / "tv" / "a.mkv"
+    body = {"file_paths": [f"  {episode}  ", str(media_root / "tv")], "force": True}
     if priority is not None:
         body["priority"] = priority
     resp = client.post("/api/markers/jobs", json=body, headers=_api_headers())
@@ -94,7 +111,7 @@ def test_create_marker_job_for_files(client, created, media, priority, expected)
             "priority": expected,
             "source": "manual",
             "libraries": [],
-            "file_paths": [str(episode), str(media / "tv")],
+            "file_paths": [str(episode), str(media_root / "tv")],
             "force": True,
             "redo_older": False,
             "scan_filters": {},
@@ -163,25 +180,27 @@ def test_non_object_body_is_rejected(client, created):
     assert created == []
 
 
-def test_file_outside_the_media_root_is_rejected(client, created, media, monkeypatch):
-    from media_preview_generator.web.routes import api_markers
+def test_file_outside_the_media_root_is_rejected(client, created, media_root, monkeypatch):
+    from media_preview_generator.web.routes import _shared_requests
 
-    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(media))
+    monkeypatch.setattr(_shared_requests, "MEDIA_ROOT", str(media_root))
     resp = client.post(
-        "/api/markers/jobs", json={"file_paths": [str(media / ".." / "secrets.mkv")]}, headers=_api_headers()
+        "/api/markers/jobs", json={"file_paths": [str(media_root / ".." / "secrets.mkv")]}, headers=_api_headers()
     )
     assert resp.status_code == 400
     assert "outside" in resp.get_json()["error"]
     assert created == []
 
 
-def test_file_inside_the_media_root_is_accepted(client, created, media, monkeypatch):
-    from media_preview_generator.web.routes import api_markers
+def test_file_inside_the_media_root_is_accepted(client, created, media_root, monkeypatch):
+    from media_preview_generator.web.routes import _shared_requests
 
-    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(media))
-    resp = client.post("/api/markers/jobs", json={"file_paths": [str(media / "tv" / "a.mkv")]}, headers=_api_headers())
+    monkeypatch.setattr(_shared_requests, "MEDIA_ROOT", str(media_root))
+    resp = client.post(
+        "/api/markers/jobs", json={"file_paths": [str(media_root / "tv" / "a.mkv")]}, headers=_api_headers()
+    )
     assert resp.status_code == 201
-    assert created[0]["file_paths"] == [str(media / "tv" / "a.mkv")]
+    assert created[0]["file_paths"] == [str(media_root / "tv" / "a.mkv")]
     assert created[0]["library_name"] == "Intro & Credits: 1 file"
 
 
@@ -198,8 +217,7 @@ def test_intro_credits_routes_need_a_csrf_token_only_from_a_browser_session(app,
     client = app.test_client()
     headers = _api_headers()
     if auth == "session":
-        with client.session_transaction() as sess:
-            sess["authenticated"] = True
+        sign_in(client)
         headers = {"Content-Type": "application/json"}
     resp = client.post(url, json={"libraries": []}, headers=headers)
     body = resp.get_data(as_text=True)
@@ -211,20 +229,7 @@ def test_intro_credits_routes_need_a_csrf_token_only_from_a_browser_session(app,
         assert (resp.status_code == 201 and len(created) == 1) is not csrf_refused
 
 
-def test_requires_authentication(app, created):
-    resp = app.test_client().post("/api/markers/jobs", json={}, headers={"Content-Type": "application/json"})
-    assert resp.status_code == 401
-    assert created == []
-
-
-def test_unwritable_config_refuses_to_start_a_job(client, created, monkeypatch):
-    import media_preview_generator.web.config_health as config_health
-
-    monkeypatch.setattr(
-        config_health,
-        "probe_config_health",
-        lambda config_dir: {"writable": False, "detail": "/config is read-only", "hint": "fix the mount"},
-    )
+def test_unwritable_config_refuses_to_start_a_job(client, created, unwritable_config):
     resp = client.post("/api/markers/jobs", json={}, headers=_api_headers())
     assert resp.status_code == 503
     assert created == []
@@ -288,15 +293,12 @@ class TestCheckServersRoute:
         resp = client.post("/api/markers/reconcile", json={"priority": "high"}, headers=_api_headers())
         assert resp.status_code == 202 and resp.get_json() == {"job_id": "r1", "already_queued": True}
 
-    def test_a_pending_check_servers_job_in_the_job_manager_is_reused(self, client):
+    def test_a_pending_check_servers_job_in_the_job_manager_is_reused(self, client, jellyfin_only):
         from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        get_settings_manager().set(
-            "media_servers",
-            [{"id": "jf-1", "type": "jellyfin", "name": "JF", "enabled": True, "markers": {"enabled": True}}],
-        )
+        get_settings_manager().set("media_servers", jellyfin_only)
         jm = get_job_manager()
         pending = jm.create_job(
             library_name="Intro & Credits · Check servers", config={"reconcile": True}, kind=JOB_KIND_INTRO_CREDITS
@@ -306,15 +308,12 @@ class TestCheckServersRoute:
         assert resp.status_code == 202 and resp.get_json() == {"job_id": pending.id, "already_queued": True}
         assert {job.id for job in jm.get_all_jobs()} == before
 
-    def test_a_paused_check_servers_job_is_named_as_paused(self, client):
+    def test_a_paused_check_servers_job_is_named_as_paused(self, client, jellyfin_only):
         from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        get_settings_manager().set(
-            "media_servers",
-            [{"id": "jf-1", "type": "jellyfin", "name": "JF", "enabled": True, "markers": {"enabled": True}}],
-        )
+        get_settings_manager().set("media_servers", jellyfin_only)
         jm = get_job_manager()
         paused = jm.create_job(
             library_name="Intro & Credits · Check servers", config={"reconcile": True}, kind=JOB_KIND_INTRO_CREDITS
@@ -343,17 +342,8 @@ class TestCheckServersRoute:
         assert resp.status_code == 400 and resp.get_json()["error"]
         assert run.calls == []
 
-    def test_refused_when_the_config_folder_isnt_writable(self, client, run, monkeypatch):
-        import media_preview_generator.web.config_health as config_health
-
-        monkeypatch.setattr(
-            config_health, "probe_config_health", lambda config_dir: {"writable": False, "detail": "ro", "hint": "fix"}
-        )
+    def test_refused_when_the_config_folder_isnt_writable(self, client, run, unwritable_config):
         assert client.post("/api/markers/reconcile", headers=_api_headers()).status_code == 503
-        assert run.calls == []
-
-    def test_needs_auth(self, app, run):
-        assert app.test_client().post("/api/markers/reconcile").status_code == 401
         assert run.calls == []
 
 
@@ -361,19 +351,16 @@ class TestRerunIntroCreditsJobs:
     """POST /api/jobs/<id>/reprocess on a finished Intro & Credits job (real JobManager)."""
 
     @pytest.fixture
-    def jm(self, client):
+    def jm(self, client, jellyfin_only):
         from unittest.mock import patch
 
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        get_settings_manager().set(
-            "media_servers",
-            [{"id": "jf-1", "type": "jellyfin", "name": "JF", "enabled": True, "markers": {"enabled": True}}],
-        )
+        get_settings_manager().set("media_servers", jellyfin_only)
         with (
             patch("media_preview_generator.markers.triggers.start_intro_credits_job_async"),
-            patch("media_preview_generator.web.routes.api_jobs._start_job_async"),
+            patch("media_preview_generator.web.routes.api_jobs.start_job_async"),
         ):
             yield get_job_manager()
 
@@ -436,53 +423,71 @@ class TestRerunIntroCreditsJobs:
         assert resp.status_code == 200
         assert resp.get_json() == {"job_id": None, "reason": "Intro & Credits is off on every server"}
 
-    @pytest.mark.parametrize("state", ["none-queued", "already-queued", "already-queued-paused", "off-everywhere"])
-    def test_a_check_servers_rerun_clears_pause_all_like_any_rerun(self, client, jm, state):
+    @staticmethod
+    def _rerun_under_pause_all(client, jm, finished):
+        """Re-run ``finished`` with Pause all on; the drain records the Check servers jobs it found waiting."""
         from unittest.mock import patch
 
         from media_preview_generator.web.settings_manager import get_settings_manager
 
-        finished = self._finished(jm, config=self._check_servers_config())
-        existing = None
-        if state.startswith("already-queued"):
-            existing = jm.create_job(library_name="waiting", config=self._check_servers_config(), kind="intro_credits")
-        if state == "already-queued-paused":
-            jm.start_job(existing.id)
-            assert jm.request_pause(existing.id)  # paused on its own, beside Pause all
         sm = get_settings_manager()
-        if state == "off-everywhere":
-            sm.set("media_servers", [])
         sm.processing_paused = True
+        live_at_drain = []
+
+        def drain_side_effect():
+            live_at_drain.extend(j.id for j in jm.get_pending_jobs() if (j.config or {}).get("reconcile"))
+
         try:
-            live_at_drain = []
-
-            def drain_side_effect():
-                live_at_drain.extend(j.id for j in jm.get_pending_jobs() if (j.config or {}).get("reconcile"))
-
             with patch(
-                "media_preview_generator.web.routes.job_runner.resume_running_and_drain_pending",
+                "media_preview_generator.jobs.start.start_pending_jobs",
                 side_effect=drain_side_effect,
             ) as drain:
                 resp = client.post(f"/api/jobs/{finished.id}/reprocess", headers=_api_headers())
-            if state == "off-everywhere":
-                # Nothing was queued to run, so the pause stays.
-                assert resp.status_code == 200 and sm.processing_paused is True
-                drain.assert_not_called()
-            else:
-                body = resp.get_json()
-                assert resp.status_code == 202 and body["already_queued"] is state.startswith("already-queued")
-                # The answer says when the job already there is paused on its own, and the Re-run doesn't resume it.
-                assert body.get("paused", False) is (state == "already-queued-paused")
-                if existing is not None:
-                    assert body["job_id"] == existing.id
-                    assert jm.get_job(existing.id).paused is (state == "already-queued-paused")
-                assert sm.processing_paused is False
-                drain.assert_called_once_with()
-                if state == "none-queued":
-                    # Pause all is cleared before the job exists, so its own start isn't swallowed by the pause.
-                    assert live_at_drain == []
+            return SimpleNamespace(resp=resp, still_paused=sm.processing_paused, drain=drain, at_drain=live_at_drain)
         finally:
             sm.processing_paused = False
+
+    def test_a_check_servers_rerun_with_none_queued_clears_pause_all_before_the_job_exists(self, client, jm):
+        finished = self._finished(jm, config=self._check_servers_config())
+
+        run = self._rerun_under_pause_all(client, jm, finished)
+
+        body = run.resp.get_json()
+        assert run.resp.status_code == 202 and body["already_queued"] is False and "paused" not in body
+        assert run.still_paused is False
+        run.drain.assert_called_once_with()
+        # Cleared before the job exists, so the job's own start isn't swallowed by the pause.
+        assert run.at_drain == []
+
+    @pytest.mark.parametrize("paused_on_its_own", [False, True], ids=["waiting", "paused-on-its-own"])
+    def test_a_check_servers_rerun_reuses_the_queued_job_and_clears_pause_all(self, client, jm, paused_on_its_own):
+        finished = self._finished(jm, config=self._check_servers_config())
+        existing = jm.create_job(library_name="waiting", config=self._check_servers_config(), kind="intro_credits")
+        if paused_on_its_own:
+            jm.start_job(existing.id)
+            assert jm.request_pause(existing.id)
+
+        run = self._rerun_under_pause_all(client, jm, finished)
+
+        # The answer says when the job already there is paused on its own, and the Re-run doesn't resume it.
+        expected = {"job_id": existing.id, "already_queued": True, **({"paused": True} if paused_on_its_own else {})}
+        assert run.resp.status_code == 202 and run.resp.get_json() == expected
+        assert jm.get_job(existing.id).paused is paused_on_its_own
+        assert run.still_paused is False
+        run.drain.assert_called_once_with()
+
+    def test_a_check_servers_rerun_with_intro_and_credits_off_everywhere_keeps_pause_all(self, client, jm):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        finished = self._finished(jm, config=self._check_servers_config())
+        get_settings_manager().set("media_servers", [])
+
+        run = self._rerun_under_pause_all(client, jm, finished)
+
+        # Nothing was queued to run, so the pause stays.
+        assert run.resp.status_code == 200
+        assert run.still_paused is True
+        run.drain.assert_not_called()
 
     def test_a_rerun_doesnt_carry_a_stop_time_pause_record(self, client, jm):
         config = {"kind": "intro_credits", "source": "schedule", "libraries": [], "paused_by_schedule": True}
@@ -558,4 +563,14 @@ def test_create_marker_job_rejects_bad_scan_filters(client, created, scan_filter
     body = {"libraries": [{"server_id": "plex-1", "library_id": "1"}], "scan_filters": scan_filters}
     resp = client.post("/api/markers/jobs", json=body, headers=_api_headers())
     assert resp.status_code == 400, resp.get_json()
+    assert created == []
+
+
+def test_a_library_of_a_server_that_isnt_configured_is_refused(client, created):
+    body = {"libraries": [{"server_id": "plex-1", "library_id": "1"}, {"server_id": "gone", "library_id": "1"}]}
+
+    resp = client.post("/api/markers/jobs", json=body, headers=_api_headers())
+
+    assert resp.status_code == 400
+    assert resp.get_json()["error"].startswith("Server not found")
     assert created == []

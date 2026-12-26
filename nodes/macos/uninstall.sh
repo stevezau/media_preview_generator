@@ -29,18 +29,22 @@ while [[ $# -gt 0 ]]; do
         --remove-data) remove_data=true; shift ;;
         --remove-undo-record) remove_undo_record=true; shift ;;
         -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) echo "Unknown option $1. Run $0 --help for the options." >&2; exit 1 ;;
+        *) fail "Unknown option $1. Run $0 --help for the options." ;;
     esac
 done
+
+require_mac "This removes the macOS node." "Plex database node" \
+    "Run this as the macOS user who runs the node, without sudo."
+[[ -n "$HOME" && "$HOME" != "/" ]] || fail "HOME isn't set to your home folder."
 
 # bootout stops the job's whole process group and waits until launchd has dropped it, so no node is left running from
 # the folder deleted below. A node started by hand isn't launchd's; stop it yourself first.
 bootout_agent "$label" || fail "launchd didn't stop the node ($label). Run this again in a minute."
 rm -f "$agent"
 
-if "$firewall" --listapps 2>/dev/null | grep -qF "$exe"; then
+if firewall_lists "$exe"; then
     echo "Removing the node's firewall entry (asks for your password once)."
-    sudo "$firewall" --remove "$exe" >/dev/null || echo "Warning: couldn't remove the firewall entry for $exe." >&2
+    firewall_remove "$exe" || echo "Warning: couldn't remove the firewall entry for $exe." >&2
 fi
 rm -rf "$install_dir"
 echo "Removed the Plex database node and its login entry."

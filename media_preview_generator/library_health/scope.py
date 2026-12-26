@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from ..audio_jobs.settings import library_chosen
 from ..config.paths import is_path_excluded
-from ..loudness.settings import library_chosen, load_server_loudness
+from ..loudness.settings import load_server_loudness
 from ..markers.settings import library_allowed, load_server
-from ..processing.multi_server import MOVIE_LIBRARY_KINDS
-from ..servers.base import ServerConfig, ServerType
+from ..processing.preview_sources import MOVIE_LIBRARY_KINDS
+from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType, chapter_thumbnails_on
 from ..voice.settings import load_server_voice
-from .models import Cell, CellState, Feature
+from .models import Cell, CellState, Feature, LibraryResult, error_reason
 
 
 @dataclass(frozen=True)
@@ -24,12 +25,30 @@ class LibraryScope:
     is_movie_library: bool
     features: dict[Feature, Cell | None]
 
+    @property
+    def to_count(self) -> set[Feature]:
+        """The features without a fixed cell."""
+        return {feature for feature, fixed in self.features.items() if fixed is None}
 
-def library_scopes(cfg: ServerConfig) -> list[LibraryScope]:
+    def cells(self, counted: Cell) -> dict[Feature, Cell]:
+        """This library's cells: its fixed ones, and a copy of ``counted`` for every feature to be counted."""
+        return {
+            feature: replace(counted if fixed is None else fixed)  # copies: the counters fill them in
+            for feature, fixed in self.features.items()
+        }
+
+    def uncounted(self, state: CellState, reason: str) -> LibraryResult:
+        """The result of a library that couldn't be counted: every feature to be counted gets ``state``."""
+        cells = self.cells(Cell(state, reason=error_reason(reason)))
+        return LibraryResult(self.library_id, self.name, self.kind, 0, cells)
+
+
+def library_scopes(cfg: ServerConfig, *, markers_error: str = "") -> list[LibraryScope]:
     """Work out what to count for each library of a server.
 
     Args:
         cfg: The server's saved configuration.
+        markers_error: Why the Intro & Credits results can't be read; those features then get an ERROR cell.
 
     Returns:
         One scope per library; a feature mapped to None is to be counted, a Cell is its fixed state.
@@ -49,7 +68,7 @@ def library_scopes(cfg: ServerConfig) -> list[LibraryScope]:
 
         if cfg.type != ServerType.PLEX:
             features[Feature.CHAPTERS] = Cell(CellState.NOT_APPLICABLE, reason="Plex only")
-        elif cfg.output.get("chapter_thumbnails") is not True:
+        elif not chapter_thumbnails_on(cfg):
             features[Feature.CHAPTERS] = Cell(CellState.OFF, reason="Chapter thumbnails are off for this server")
         elif not lib.enabled:
             # Chapter thumbnails are made by the preview job, so they follow the library's previews switch.
@@ -79,6 +98,13 @@ def library_scopes(cfg: ServerConfig) -> list[LibraryScope]:
         features[Feature.CREDITS] = Cell(CellState.OFF, reason=off_reason) if markers_off else None
         if is_movie:
             features[Feature.INTRO] = Cell(CellState.NOT_APPLICABLE, reason="Films don't get intro markers")
+        if lib.kind == PHOTO_LIBRARY_KIND:
+            for feature in (Feature.CHAPTERS, Feature.INTRO, Feature.CREDITS, Feature.LOUDNESS, Feature.VOICE):
+                features[feature] = Cell(CellState.NOT_APPLICABLE, reason="Movies and TV only")
+        if markers_error:
+            for feature in (Feature.INTRO, Feature.CREDITS):
+                if features[feature] is None:
+                    features[feature] = Cell(CellState.ERROR, reason=error_reason(markers_error))
 
         scopes.append(LibraryScope(lib.id, lib.name, lib.kind, is_movie, features))
     return scopes

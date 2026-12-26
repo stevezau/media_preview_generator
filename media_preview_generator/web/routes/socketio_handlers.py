@@ -1,9 +1,12 @@
 """SocketIO event handlers for real-time job and log updates."""
 
+from typing import Any, cast
+
+from flask import request
 from flask_socketio import disconnect, join_room, leave_room
 from loguru import logger
 
-from ..auth import is_authenticated, is_cross_site_request
+from ..auth import is_authenticated, is_cross_site_request, set_token_change_listener, signed_in_by_proxy
 
 # Ordered list of log levels from most to least verbose
 _LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -11,8 +14,8 @@ _VALID_LEVELS = set(_LOG_LEVELS)
 
 
 def _join_rooms_for_level(min_level: str) -> None:
-    """Join SocketIO rooms for *min_level* and every level above it."""
-    idx = _LOG_LEVELS.index(min_level) if min_level in _VALID_LEVELS else 1
+    """Join SocketIO rooms for *min_level* (one of ``_LOG_LEVELS``) and every level above it."""
+    idx = _LOG_LEVELS.index(min_level)
     for lvl in _LOG_LEVELS[idx:]:
         join_room(lvl)
 
@@ -33,8 +36,28 @@ def _may_connect() -> bool:
     return not is_cross_site_request() and is_authenticated()
 
 
+def _client_sid() -> str:
+    """The Socket.IO id of the client whose event is being handled."""
+    # Flask-SocketIO adds ``sid`` to Flask's request while it runs an event handler; Flask's types don't know it.
+    return cast(Any, request).sid
+
+
 def register_socketio_handlers(socketio):
     """Register SocketIO event handlers."""
+    # (namespace, sid) of each open client that signed in with the access token. A socket is checked only when it
+    # connects and subscribes, so a token change has to close these. A proxy's sign-in doesn't depend on the token.
+    token_clients: set[tuple[str, str]] = set()
+
+    def remember_client(namespace: str) -> None:
+        if not signed_in_by_proxy():
+            token_clients.add((namespace, _client_sid()))
+
+    def disconnect_token_clients() -> None:
+        for namespace, sid in list(token_clients):
+            token_clients.discard((namespace, sid))
+            socketio.server.disconnect(sid, namespace=namespace)
+
+    set_token_change_listener(disconnect_token_clients)
 
     # ----- /jobs namespace -----
 
@@ -44,33 +67,14 @@ def register_socketio_handlers(socketio):
         if not _may_connect():
             disconnect()
             return False
+        remember_client("/jobs")
         logger.debug("Client connected to jobs namespace")
 
     @socketio.on("disconnect", namespace="/jobs")
     def handle_disconnect():
         """Handle client disconnection."""
+        token_clients.discard(("/jobs", _client_sid()))
         logger.debug("Client disconnected from jobs namespace")
-
-    @socketio.on("subscribe", namespace="/jobs")
-    def handle_subscribe(data):
-        """Subscribe to job updates."""
-        if not is_authenticated():
-            disconnect()
-            return
-        job_id = data.get("job_id") if isinstance(data, dict) else None
-        if job_id:
-            join_room(job_id)
-            logger.debug("Client subscribed to job {}", job_id)
-
-    @socketio.on("unsubscribe", namespace="/jobs")
-    def handle_unsubscribe(data):
-        """Unsubscribe from job updates."""
-        if not is_authenticated():
-            disconnect()
-            return
-        job_id = data.get("job_id") if isinstance(data, dict) else None
-        if job_id:
-            leave_room(job_id)
 
     # ----- /logs namespace -----
 
@@ -80,12 +84,18 @@ def register_socketio_handlers(socketio):
         if not _may_connect():
             disconnect()
             return False
+        remember_client("/logs")
         from ..settings_manager import get_settings_manager
 
         default_level = str(get_settings_manager().get("log_level") or "INFO").upper()
         if default_level not in _VALID_LEVELS:
             default_level = "INFO"
         _join_rooms_for_level(default_level)
+
+    @socketio.on("disconnect", namespace="/logs")
+    def handle_logs_disconnect():
+        """Forget a client that left."""
+        token_clients.discard(("/logs", _client_sid()))
 
     @socketio.on("set_level", namespace="/logs")
     def handle_set_level(data):

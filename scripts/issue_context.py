@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import issue_bot  # noqa: E402
+import issue_bot
 
 CODE_ROOT = issue_bot.CODE_ROOT
 # Application source only: no binaries, no fixtures, and never anything that could hold a secret. `git ls-files`
@@ -44,8 +44,12 @@ SCHEMA = {
     "type": "object",
     "properties": {
         "kind": {"type": "string", "enum": list(issue_bot.KIND_LABELS)},
-        "topics": {"type": "array", "maxItems": 2, "items": {"type": "string", "enum": list(issue_bot.TOPICS)}},
-        "duplicates": {"type": "array", "maxItems": 3, "items": {"type": "integer"}},
+        "topics": {
+            "type": "array",
+            "maxItems": issue_bot.MAX_TOPICS,
+            "items": {"type": "string", "enum": list(issue_bot.TOPICS)},
+        },
+        "duplicates": {"type": "array", "maxItems": issue_bot.MAX_DUPLICATE_CANDIDATES, "items": {"type": "integer"}},
         "likely_files": {"type": "array", "maxItems": issue_bot.MAX_FILES, "items": {"type": "string"}},
         "docs_pages": {
             "type": "array",
@@ -79,9 +83,9 @@ Your answer is a set of choices. None of your words are shown to anyone; a progr
 fixed list and writes the reply itself. Return:
 - kind: bug (something that should work doesn't), feature (a request for new behaviour), question (how do I / is
   it possible) or docs (the docs are wrong or missing).
-- topics: at most two of {topics}, only when the issue is clearly about them. gpu covers detection, drivers and
-  workers.
-- duplicates: up to three numbers from OTHER_ISSUES that report the same problem or request. Clear matches only.
+- topics: at most {max_topics} of {topics}: what the issue is most about, and only when it clearly is. gpu covers
+  detection, drivers and workers.
+- duplicates: up to {max_duplicates} numbers from OTHER_ISSUES that report the same problem or request. Clear matches only.
 - likely_files: for a bug only, up to {max_files} paths from FILES most likely to hold the cause. Empty when unsure.
 - docs_pages: up to {max_pages} pages from DOCS_PAGES that answer a question, show that a requested feature
   exists, or are the page a docs issue is about. Empty when none fits.
@@ -129,6 +133,8 @@ def prompt(issue: str, others: str, files: list[str], marker: str | None = None)
         marker=marker,
         topics=", ".join(issue_bot.TOPICS),
         missing=", ".join(f"{key} ({name})" for key, name in MISSING_NAMES.items()),
+        max_topics=issue_bot.MAX_TOPICS,
+        max_duplicates=issue_bot.MAX_DUPLICATE_CANDIDATES,
         max_files=issue_bot.MAX_FILES,
         max_pages=issue_bot.MAX_PAGES,
         issue=_fenced(issue, marker),

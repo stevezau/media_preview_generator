@@ -13,22 +13,27 @@ import pytest
 
 from media_preview_generator import shutdown
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, ItemOutcome, KindHandlers
-from media_preview_generator.jobs.dispatcher import reset_dispatcher
-from media_preview_generator.markers import job_runner, pipeline, triggers
-from media_preview_generator.markers.pipeline import PipelineContext
-from media_preview_generator.markers.probe import Chapter, MediaProbe
-from media_preview_generator.markers.publishers import plex_db
-from media_preview_generator.markers.publishers.base import ItemNotFoundError, PublishError
+from media_preview_generator.jobs import admission, group_runtime, lifecycle
+from media_preview_generator.jobs.worker import is_job_thread_for
+from media_preview_generator.markers import job_runner, pipeline, pipeline_publish, pipeline_server_markers, triggers
+from media_preview_generator.markers.credits.textdet_helper import TextDetState
+from media_preview_generator.markers.pipeline_context import PipelineContext
+from media_preview_generator.markers.pipeline_setup import default_local_detectors
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.media.ffprobe import Chapter, MediaProbe
+from media_preview_generator.plex_db import errors
+from media_preview_generator.plex_db.errors import ItemNotFoundError, PublishError
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
-from media_preview_generator.web.job_gate import JobGate
-from media_preview_generator.web.jobs import JobManager, JobStatus, is_user_visible_job
-from media_preview_generator.web.settings_manager import reset_settings_manager
-from tests.markers.fakes import FakeRegistry, ready_publisher, server_config, wait_for
-from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS
+from media_preview_generator.web.job_models import JobStatus, is_user_visible_job
+from media_preview_generator.web.jobs import JobManager
+from media_preview_generator.web.settings_manager import get_settings_manager
+from media_preview_generator.worker_groups import groups_from_legacy
+from tests.helpers.waiting import wait_for
+from tests.markers.fakes import FakeRegistry, ready_publisher, ready_publisher_for, server_config
+from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS, patched_publisher_for
 
 DURATION = 1_321_472
 CHAPTERS = (
@@ -39,39 +44,41 @@ CHAPTERS = (
 )
 
 
-@pytest.fixture
-def engine(tmp_path, monkeypatch):
-    """Real JobManager + JobGate + shared dispatcher (1 CPU worker); settings, config and GPUs stubbed."""
-    # The pool reads its worker groups from the live settings singleton first: one an earlier test left behind
-    # would rebuild this test's workers from that test's groups. JobManager rebuilds the singleton from CONFIG_DIR,
-    # so it gets an empty folder too, not the shared one earlier tests may have saved groups into.
-    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "settings"))
-    reset_settings_manager()
-    reset_dispatcher()
-    jm = JobManager(config_dir=str(tmp_path / "config"))
-    gate = JobGate()
-    settings = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
-    sm = MagicMock(processing_paused=False, gpu_config=[])
-    sm.get.side_effect = lambda key, default=None: settings.get(key, default)
-    config = SimpleNamespace(cpu_threads=1, gpu_threads=0, scan_workers=4, ffmpeg_path="ffmpeg")
-    monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
-    monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
-    monkeypatch.setattr("media_preview_generator.web.jobs.get_job_manager", lambda *a, **k: jm)
-    monkeypatch.setattr(job_runner, "get_settings_manager", lambda: sm)
-    monkeypatch.setattr(job_runner, "get_job_gate", lambda: gate)
-    monkeypatch.setattr(job_runner, "load_config", lambda: config)
-    monkeypatch.setattr(job_runner, "_build_selected_gpus", lambda s, **kw: [])
-    yield SimpleNamespace(jm=jm, gate=gate, settings=settings)
-    reset_dispatcher()
-    reset_settings_manager()
-
-
 def _outcome(jm, job_id):
     return {k: v for k, v in (jm.get_job(job_id).progress.outcome or {}).items() if v}
 
 
-class TestRetryThroughThePipeline:
-    """Files a server hasn't indexed yet: the real pipeline marks them, the job queues a retry, the retry publishes."""
+def _context_factory(store, settings, *, credit_text: bool = False):
+    """A stand-in for ``job_runner.build_context`` over the test's own store and settings. ``settings`` is the settings,
+    or a function that builds them at each job. ``credit_text`` gives the run the app's own local detectors, with text
+    detection available."""
+
+    def build_context(*, registry, config, priority, force=False, recheck_empty_server_markers=False):
+        current = settings() if callable(settings) else settings
+        detectors = {}
+        if credit_text:
+            state = TextDetState.AVAILABLE
+            local = default_local_detectors(current, config, credits_text=state)
+            detectors = {"local_detectors": local, "credits_text": state}
+        return PipelineContext(
+            registry=registry,
+            config=config,
+            settings=current,
+            store=store,
+            priority=priority,
+            ffprobe="ffprobe",
+            force=force,
+            clients={},
+            live_config=registry.get_config,  # the fake registry stands in for the saved servers
+            recheck_empty_server_markers=recheck_empty_server_markers,
+            **detectors,
+        )
+
+    return build_context
+
+
+class _JobsThroughThePipeline:
+    """One episode on a fake server, and helpers to run its job and retries on the real runner and pipeline."""
 
     @pytest.fixture
     def setup(self, engine, tmp_path, monkeypatch):
@@ -97,34 +104,10 @@ class TestRetryThroughThePipeline:
 
         def make(servers):
             registry = FakeRegistry({sid: server_config(sid, stype, root=root) for sid, stype in servers})
-            publishers = {
-                sid: ready_publisher("plex_db" if stype is ServerType.PLEX else "jellyfin_bridge")
-                for sid, stype in servers
-            }
+            publishers = {sid: ready_publisher_for(stype) for sid, stype in servers}
 
-            def build_context(
-                *,
-                registry,
-                config,
-                priority,
-                force=False,
-                recheck_empty_server_markers=False,
-            ):
-                return PipelineContext(
-                    registry=registry,
-                    config=config,
-                    settings=settings,
-                    store=store,
-                    priority=priority,
-                    ffprobe="ffprobe",
-                    force=force,
-                    clients={},
-                    live_config=registry.get_config,  # the fake registry stands in for the saved servers
-                    recheck_empty_server_markers=recheck_empty_server_markers,
-                )
-
-            monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
-            monkeypatch.setattr(job_runner, "build_context", build_context)
+            monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
+            monkeypatch.setattr(job_runner, "build_context", _context_factory(store, settings))
             monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
             monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
             return registry, publishers
@@ -135,7 +118,7 @@ class TestRetryThroughThePipeline:
     def _run_pipeline(self, publishers):
         return (
             patch.object(pipeline, "probe_media", return_value=MediaProbe(DURATION, CHAPTERS)),
-            patch.object(pipeline, "publisher_for", side_effect=lambda srv, cfg, **kw: publishers[cfg.id]),
+            patched_publisher_for(side_effect=lambda srv, cfg, **kw: publishers[cfg.id]),
         )
 
     def _retries(self, jm):
@@ -143,8 +126,12 @@ class TestRetryThroughThePipeline:
 
     def _run_retry(self, monkeypatch, retry):
         due = datetime.fromisoformat(retry.config["retry_not_before"])
-        monkeypatch.setattr(job_runner, "_utcnow", lambda: due + timedelta(seconds=1))
+        monkeypatch.setattr(lifecycle, "_utcnow", lambda: due + timedelta(seconds=1))
         job_runner.run_intro_credits_job(retry.id)
+
+
+class TestRetryThroughThePipeline(_JobsThroughThePipeline):
+    """Files a server hasn't indexed yet: the real pipeline marks them, the job queues a retry, the retry publishes."""
 
     @staticmethod
     def _assert_chain_head_waits_for(jm, head_id, retry, attempt, count=3):
@@ -191,7 +178,7 @@ class TestRetryThroughThePipeline:
                 priority=2,
                 source=source,
                 file_paths=[setup.path],
-                follows_job_id=follows,  # the preview job is gone, so the follow-up doesn't wait for it
+                follows_job_id=follows,  # a follow-up never waits for the job it names
             ).id
             job_runner.run_intro_credits_job(first)
 
@@ -237,6 +224,7 @@ class TestRetryThroughThePipeline:
             def __init__(self, ctx, paths, **kwargs):
                 super().__init__(ctx, paths, **kwargs)
                 self.paths, self.closed, self.ctx = list(paths), False, ctx
+                self.scope = kwargs["scope"]
                 made.append(self)
 
             def close(self):
@@ -253,6 +241,10 @@ class TestRetryThroughThePipeline:
         assert engine.jm.get_job(job).status is JobStatus.COMPLETED
         assert [(a.paths, a.closed, a.ctx.season_read_ahead is a) for a in made] == [([setup.path], True, True)]
         assert made[0]._threads == []  # one season: nothing after it to list
+        # What a listing is done in ties its thread to this job's log, for that time only.
+        with made[0].scope():
+            assert is_job_thread_for(threading.get_ident(), job)
+        assert not is_job_thread_for(threading.get_ident(), job)
 
     def test_a_file_the_first_run_couldnt_find_counts_in_decided_by_once_the_retry_decides_it(
         self, engine, setup, monkeypatch
@@ -268,13 +260,15 @@ class TestRetryThroughThePipeline:
             job_runner.run_intro_credits_job(first)
             (retry,) = self._retries(engine.jm)
             assert _outcome(engine.jm, first) == {"skipped_file_not_found": 1}
+            assert (retry.config["file_paths"], retry.config["retry_attempt"]) == ([setup.path], 1)
             assert not engine.jm.get_job(first).progress.marker_sources
             os.rename(copying, setup.path)
             self._run_retry(monkeypatch, retry)
 
         head = engine.jm.get_job(first)
-        assert head.status is JobStatus.COMPLETED
+        assert (head.status, head.error, head.config["last_outcome"]) == (JobStatus.COMPLETED, None, "completed")
         assert _outcome(engine.jm, first) == {"markers_published": 1}
+        assert publishers["jf-1"].write.call_count == 1
         assert head.progress.marker_sources == {"intro": {"chapters": 1}, "credits": {"chapters": 1}}
 
     def test_a_retry_revived_after_a_restart_with_its_file_done_ends_the_chain(self, engine, setup, monkeypatch):
@@ -374,7 +368,7 @@ class TestRetryThroughThePipeline:
         engine.settings["webhook_retry_count"] = 2
         _registry, publishers = setup.make([("plex-1", ServerType.PLEX)])
         publisher = publishers["plex-1"]
-        busy = plex_db.plex_busy_error(121)
+        busy = errors.plex_busy_error(121)
         publisher.write.side_effect = busy
         first_patch, second_patch = self._run_pipeline(publishers)
         with first_patch, second_patch:
@@ -418,37 +412,6 @@ class TestRetryThroughThePipeline:
             assert str(busy).endswith("; trying again on the next job")
             assert publisher.write.call_count == 3
             assert len(self._retries(engine.jm)) == 2
-
-    def test_an_old_top_level_retry_job_still_runs(self, engine, setup, monkeypatch):
-        # A "Retry: …" job from before retries ran in their job's row (retry_attempt, no chain) runs as it did.
-        registry, publishers = setup.make([("jf-1", ServerType.JELLYFIN)])
-        first_patch, second_patch = self._run_pipeline(publishers)
-        not_before = "2026-09-22T10:00:00+00:00"
-        old = engine.jm.create_job(
-            library_name="Retry: Intro & Credits · Pilot",
-            kind=JOB_KIND_INTRO_CREDITS,
-            priority=2,
-            config={
-                "kind": JOB_KIND_INTRO_CREDITS,
-                "source": "sonarr",
-                "libraries": [],
-                "file_paths": [setup.path],
-                "follows_job_id": None,
-                "force": False,
-                "webhook_item_id_hints": {},
-                "retry_attempt": 1,
-                "retry_delay": 60,
-                "retry_not_before": not_before,
-            },
-        )
-        assert is_user_visible_job(old)
-        with first_patch, second_patch:
-            job_runner.run_intro_credits_job(old.id)
-        job = engine.jm.get_job(old.id)
-        assert (job.status, job.error) == (JobStatus.COMPLETED, None)
-        assert _outcome(engine.jm, old.id) == {"markers_published": 1}
-        assert publishers["jf-1"].write.call_args.args[0] == "item-jf-1"
-        assert engine.jm.get_all_jobs() == [job]
 
     def test_retry_for_one_server_does_not_write_the_server_that_already_has_the_markers(
         self, engine, setup, monkeypatch
@@ -557,7 +520,7 @@ class TestRetryThroughThePipeline:
         enumerate_items = MagicMock(
             side_effect=lambda candidates, **kw: ([(candidates[0], ProcessableItem(p, "jf-1")) for p in listed], [])
         )
-        monkeypatch.setattr(orchestrator, "_enumerate_items_for_servers", enumerate_items)
+        monkeypatch.setattr(orchestrator, "enumerate_items_for_servers", enumerate_items)
         first_patch, second_patch = self._run_pipeline(publishers)
         with first_patch, second_patch:
             job = triggers.create_intro_credits_job(
@@ -571,20 +534,8 @@ class TestRetryThroughThePipeline:
         self._assert_only_the_episode_was_checked(engine, job, setup.path, extras, publishers["jf-1"], server)
 
 
-class TestCheckServersThroughThePipeline(TestRetryThroughThePipeline):
+class TestCheckServersThroughThePipeline(_JobsThroughThePipeline):
     """Check servers on the real runner and pipeline: only a server that dropped our markers is written again."""
-
-    # The retry tests aren't run again under this class.
-    test_file_the_server_adds_later_is_published_by_the_retry_in_the_jobs_own_row = None
-    test_files_that_settled_keep_their_results_while_the_waiting_one_retries = None
-    test_a_file_the_server_never_adds_fails_the_row_when_retries_run_out_as_a_preview_chain_does = None
-    test_an_old_top_level_retry_job_still_runs = None
-    test_a_retry_revived_after_a_restart_with_its_file_done_ends_the_chain = None
-    test_a_file_the_first_run_couldnt_find_counts_in_decided_by_once_the_retry_decides_it = None
-    test_retry_for_one_server_does_not_write_the_server_that_already_has_the_markers = None
-    test_a_failed_server_on_the_file_still_retries_the_server_that_hasnt_indexed_it = None
-    test_a_folder_job_skips_its_extras_and_queues_no_retry_for_them = None
-    test_a_library_job_skips_the_extras_the_listing_returns = None
 
     def _check_servers(self, engine, setup, monkeypatch, publishers):
         from media_preview_generator.markers import reconcile
@@ -606,7 +557,7 @@ class TestCheckServersThroughThePipeline(TestRetryThroughThePipeline):
     def test_a_server_that_dropped_our_markers_gets_them_again_and_nothing_else_is_written(
         self, engine, setup, monkeypatch
     ):
-        from media_preview_generator.markers.publishers.base import Shown
+        from media_preview_generator.plex_db.plan import Shown
 
         registry, publishers = setup.make([("plex-1", ServerType.PLEX), ("jf-1", ServerType.JELLYFIN)])
         first_patch, second_patch = self._run_pipeline(publishers)
@@ -620,8 +571,7 @@ class TestCheckServersThroughThePipeline(TestRetryThroughThePipeline):
             jellyfin.shows.return_value = Shown.MISSING  # a Jellyfin rescan dropped the segments
 
             def rewrite(item_id, markers, **kwargs):
-                jellyfin.last_write_changed = True  # the plugin serves them again
-                return jellyfin.project(markers)
+                return jellyfin.answer(jellyfin.project(markers))  # changed: the plugin serves them again
 
             jellyfin.write.side_effect = rewrite
             job = self._check_servers(engine, setup, monkeypatch, publishers)
@@ -644,7 +594,7 @@ class TestCheckServersThroughThePipeline(TestRetryThroughThePipeline):
     def test_an_item_the_server_dropped_leaves_check_servers_only_once_the_server_confirms_it(
         self, engine, setup, monkeypatch, case
     ):
-        from media_preview_generator.markers.publishers.base import Shown
+        from media_preview_generator.plex_db.plan import Shown
 
         registry, publishers = setup.make([("plex-1", ServerType.PLEX), ("jf-1", ServerType.JELLYFIN)])
         first_patch, second_patch = self._run_pipeline(publishers)
@@ -720,7 +670,7 @@ class TestCheckServersThroughThePipeline(TestRetryThroughThePipeline):
         assert publishers["jf-1"].write.call_count == 1
 
 
-class TestGoneFromDiskThroughThePipeline:
+class TestGoneFromDiskThroughThePipeline(_JobsThroughThePipeline):
     """A file missing from disk, on the real runner and pipeline, as previews treat it (``source_replaced_reason``).
 
     Sonarr replaced a file with a new release. The preview job counted the
@@ -728,11 +678,6 @@ class TestGoneFromDiskThroughThePipeline:
     and an ERROR. A file a newer one replaced in its folder now ends "Gone from disk" with no retry and the job green;
     one with no replacement keeps today's retry (a webhook's file may still be copying) or today's "not found" (a scan).
     """
-
-    setup = TestRetryThroughThePipeline.setup
-    _run_pipeline = TestRetryThroughThePipeline._run_pipeline
-    _retries = TestRetryThroughThePipeline._retries
-    _run_retry = TestRetryThroughThePipeline._run_retry
 
     STALE_NAME = "Rick and Morty (2013) - S01E01 - Pilot-CAKES.mkv"
 
@@ -748,7 +693,7 @@ class TestGoneFromDiskThroughThePipeline:
             listed = MagicMock(
                 side_effect=lambda candidates, **kw: ([(candidates[0], ProcessableItem(path, "plex-1"))], [])
             )
-            monkeypatch.setattr(orchestrator, "_enumerate_items_for_servers", listed)
+            monkeypatch.setattr(orchestrator, "enumerate_items_for_servers", listed)
             job_id = triggers.create_intro_credits_job(
                 library_name="TV Shows",
                 priority=3,
@@ -791,24 +736,6 @@ class TestGoneFromDiskThroughThePipeline:
             "Pilot.mkv)"
         ) in messages, logs
         assert not any("Source file" in line for line in logs), logs
-
-    def test_a_webhook_file_missing_that_appears_later_is_published_by_the_retry(self, engine, setup, monkeypatch):
-        _, publishers = setup.make([("plex-1", ServerType.PLEX)])
-        copying = setup.path + ".partial"  # not a video: no replacement, so the file may still be copying in
-        os.rename(setup.path, copying)
-        first_patch, second_patch = self._run_pipeline(publishers)
-        with first_patch, second_patch:
-            first = self._job(engine, monkeypatch, setup.path, "sonarr")
-            assert _outcome(engine.jm, first) == {"skipped_file_not_found": 1}
-            (retry,) = self._retries(engine.jm)
-            assert (retry.config["file_paths"], retry.config["retry_attempt"]) == ([setup.path], 1)
-            os.rename(copying, setup.path)
-            self._run_retry(monkeypatch, retry)
-
-        head = engine.jm.get_job(first)
-        assert (head.status, head.error, head.config["last_outcome"]) == (JobStatus.COMPLETED, None, "completed")
-        assert _outcome(engine.jm, first) == {"markers_published": 1}
-        assert publishers["plex-1"].write.call_count == 1
 
     def test_a_webhook_file_a_newer_file_replaces_while_it_waits_ends_the_chain_green(self, engine, setup, monkeypatch):
         _, publishers = setup.make([("plex-1", ServerType.PLEX)])
@@ -888,7 +815,7 @@ class TestRealJobThread:
             outcome_keys=("markers_published", "failed"),
             check_share=0.25,
         )
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: MagicMock())
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: MagicMock())
         # The real job manager stores the context's counts on the job, so those have to be real.
         monkeypatch.setattr(
             job_runner,
@@ -902,36 +829,37 @@ class TestRealJobThread:
         job = triggers.create_intro_credits_job(library_name="real thread", priority=3, source="manual")
         jm, gate = engine.jm, engine.gate
         try:
-            assert wait_for(lambda: "/m/slow.mkv" in checked), "the job thread never dispatched"
+            wait_for(lambda: "/m/slow.mkv" in checked, what="the job thread never dispatched")
             assert jm.get_job(job.id).status is JobStatus.RUNNING
-            assert wait_for(lambda: gate.snapshot()[0] == 0), "a submitted job kept its start-up slot"
+            wait_for(lambda: gate.snapshot()[0] == 0, what="a submitted job kept its start-up slot")
             assert jm.request_pause(job.id)
             assert gate.acquire(1, cancel_check=lambda: False) is True  # a HIGH preview job starts up at once
             gate.release()
             release_item.set()
             assert jm.request_resume(job.id)
-            assert wait_for(lambda: jm.get_job(job.id).status is JobStatus.COMPLETED), jm.get_job(job.id).status
+            wait_for(
+                lambda: jm.get_job(job.id).status is JobStatus.COMPLETED, what=lambda: f"{jm.get_job(job.id).status}"
+            )
         finally:
             release_item.set()
         assert _outcome(jm, job.id) == {"markers_published": 3}
         # The job is marked completed before its thread's teardown gives the slot back.
-        assert wait_for(lambda: gate.snapshot()[0] == 0), "the finished job kept its slot"
+        wait_for(lambda: gate.snapshot()[0] == 0, what="the finished job kept its slot")
         assert sorted(r["file"] for r in jm.get_file_results(job.id)) == ["/m/a.mkv", "/m/c.mkv", "/m/slow.mkv"]
-        assert wait_for(lambda: job.id not in job_runner._inflight_jobs)
+        wait_for(lambda: job.id not in admission._inflight_jobs)
 
 
 class TestCreditTextOnTheWorkers:
-    """Worker → pipeline → credit text detector on the real runner, gate, dispatcher and worker (the text is read on the worker's own GPU, a GPU decode failure reruns the file on the CPU in the same worker,
-    and a cancel or a text detection failure gives every worker and job slot back. Only the decode (with its start-time
-    probe) and the helper pool are faked (the frame and helper boundaries)."""
+    """Worker → pipeline → credit text detector on the real runner, gate, dispatcher and worker (the text is read on the
+    worker's own GPU), a GPU decode failure reruns the file on the CPU in the same worker, and a cancel or a text
+    detection failure gives every worker and job slot back. Only the decode (with its start-time probe) and the helper
+    pool are faked (the frame and helper boundaries)."""
 
     @pytest.fixture
     def setup(self, engine, tmp_path, monkeypatch):
         import numpy as np
 
         from media_preview_generator.markers.credits import detector, frames
-        from media_preview_generator.markers.credits.textdet_helper import TextDetState
-        from media_preview_generator.markers.pipeline import default_local_detectors
 
         folder = tmp_path / "tv" / "Rick and Morty (2013) {tvdb-275274}" / "Season 01"
         folder.mkdir(parents=True)
@@ -947,38 +875,20 @@ class TestCreditTextOnTheWorkers:
         registry = FakeRegistry({"plex-1": server_config("plex-1", ServerType.PLEX, root=str(tmp_path / "tv"))})
         publisher = ready_publisher()
         # One GPU worker and no CPU worker: the CPU rerun can only be that same worker's.
+        groups = groups_from_legacy(
+            {"cpu_threads": 0, "gpu_config": [{"device": "cuda:0", "name": "Test GPU", "workers": 1}]}
+        )
+        get_settings_manager().set("worker_groups", groups)
         config = SimpleNamespace(cpu_threads=0, gpu_threads=1, scan_workers=4, ffmpeg_path="ffmpeg")
         monkeypatch.setattr(job_runner, "load_config", lambda: config)
-        monkeypatch.setattr(
-            job_runner, "_build_selected_gpus", lambda s, **kw: [("NVIDIA", "cuda:0", {"name": "Test GPU"})]
-        )
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
+        selected = [("NVIDIA", "cuda:0", {"name": "Test GPU"})]
+        for module in (job_runner, group_runtime):  # the pool's GPUs, and the ones the capacity check counts
+            monkeypatch.setattr(module, "build_selected_gpus", lambda s, **kw: selected)
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
         monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
         monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
 
-        def build_context(
-            *,
-            registry,
-            config,
-            priority,
-            force=False,
-            recheck_empty_server_markers=False,
-        ):
-            return PipelineContext(
-                registry=registry,
-                config=config,
-                settings=settings,
-                store=store,
-                priority=priority,
-                ffprobe="ffprobe",
-                force=force,
-                clients={},
-                local_detectors=default_local_detectors(settings, config, credits_text=TextDetState.AVAILABLE),
-                credits_text=TextDetState.AVAILABLE,
-                live_config=registry.get_config,
-            )
-
-        monkeypatch.setattr(job_runner, "build_context", build_context)
+        monkeypatch.setattr(job_runner, "build_context", _context_factory(store, settings, credit_text=True))
         decodes: list[tuple] = []
         effects: dict = {}
 
@@ -1008,7 +918,7 @@ class TestCreditTextOnTheWorkers:
     def _run(self, engine, setup):
         with (
             patch.object(pipeline, "probe_media", return_value=MediaProbe(DURATION, ())),
-            patch.object(pipeline, "publisher_for", return_value=setup.publisher),
+            patched_publisher_for(return_value=setup.publisher),
         ):
             job = triggers.create_intro_credits_job(library_name="TV", priority=2, source="manual",
                                                     file_paths=[setup.path])  # fmt: skip
@@ -1019,7 +929,7 @@ class TestCreditTextOnTheWorkers:
     def _worker():
         from media_preview_generator.jobs.dispatcher import get_dispatcher
 
-        (worker,) = get_dispatcher().worker_pool._snapshot_workers()
+        (worker,) = get_dispatcher().worker_pool.snapshot_workers()
         return worker
 
     def _released(self, engine):
@@ -1037,8 +947,8 @@ class TestCreditTextOnTheWorkers:
         assert self._released(engine)
 
     def test_a_gpu_decode_failure_reruns_the_file_on_the_cpu_in_the_same_worker(self, engine, setup):
-        from media_preview_generator.markers.credits import detector, frames
-        from media_preview_generator.markers.models import Source
+        from media_preview_generator.marker_types import Source
+        from media_preview_generator.markers.credits import detector_due, frames
 
         setup.effects["gpu"] = frames.GpuDecodeError("ffmpeg exited 1 decoding S01E01.mkv on the GPU")
         job = self._run(engine, setup)
@@ -1049,11 +959,11 @@ class TestCreditTextOnTheWorkers:
         worker = self._worker()
         assert worker.fallback_active is True and "exited 1" in worker.fallback_reason
         rec = setup.store.get_file(setup.path)
-        assert setup.store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION
+        assert setup.store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector_due.CREDITS_TEXT_VERSION
         # Counted once, as the CPU rerun ended.
         assert job.status is JobStatus.COMPLETED and _outcome(engine.jm, job.id) == {"markers_none": 1}
         [row] = engine.jm.get_file_results(job.id)
-        assert row["worker"] == "GPU Worker 1 (Test GPU)"
+        assert row["worker"] == "Test GPU · 1"
         assert self._released(engine)
 
     @pytest.mark.parametrize("rerun", [False, True], ids=["on-the-gpu", "cpu-rerun"])
@@ -1074,7 +984,7 @@ class TestCreditTextOnTheWorkers:
         assert all(stamped), logs
         messages = [match.group(2) for match in stamped]
         episode = "Rick and Morty (2013) S01E01"
-        worker = "GPU Worker 1 (Test GPU)"
+        worker = "Test GPU · 1"
         # One start line replaces the runner's, the job manager's and the dispatcher's.
         assert messages[0] == f"Intro & Credits job {job.id[:8]} started: 1 file, manual run"
         assert not [m for m in messages if m.startswith(("Started job", "Dispatcher: submitted"))]
@@ -1086,9 +996,9 @@ class TestCreditTextOnTheWorkers:
             )
             reading.append(f"{episode} · Reading credit text on the CPU…")
         start = messages.index(f"{episode}: checking credits")
-        assert messages[start : start + 3 + len(reading)] == [
+        # Chapters is off here, so the file's lines go from its start straight to the worker.
+        assert messages[start : start + 2 + len(reading)] == [
             f"{episode}: checking credits",
-            f"{episode} · Checking chapters… none (asked now)",
             f"{worker} picked up: {episode}, checking credits",
             *reading,
         ]
@@ -1112,8 +1022,8 @@ class TestCreditTextOnTheWorkers:
 
     def test_a_file_cut_short_is_no_gpu_fallback_and_is_not_read_again(self, engine, setup, monkeypatch):
         # Most GPU->CPU fallbacks seen in production were files cut short, the GPU blamed for each.
-        from media_preview_generator.markers.credits import detector, frames
-        from media_preview_generator.markers.models import Source
+        from media_preview_generator.marker_types import Source
+        from media_preview_generator.markers.credits import detector_due, frames
 
         setup.effects["gpu"] = frames.GpuReadNothingError()
         measured = []
@@ -1151,10 +1061,10 @@ class TestCreditTextOnTheWorkers:
         assert f"INFO - {episode}: checking credits" in messages
         assert f"INFO - {episode} · Credit text: {cut_short}" in messages
         assert f"INFO - {episode} · Decided: credits nothing found" in messages
-        assert detector.credits_text_failed_here(rec, SimpleNamespace(store=setup.store)) is True
+        assert detector_due.credits_text_failed_here(rec, SimpleNamespace(store=setup.store)) is True
 
     def test_a_detector_stopped_by_a_siblings_folder_leaves_the_job_green(self, engine, setup):
-        from media_preview_generator.markers.pipeline import DetectorUnavailableError
+        from media_preview_generator.markers.pipeline_context import DetectorUnavailableError
 
         # Season audio's listing error on other episodes' folders, as the detector raises it: not this file's read.
         setup.effects["gpu"] = DetectorUnavailableError("Season 02 can't be read")
@@ -1237,9 +1147,9 @@ class TestCreditTextOnTheWorkers:
 
     @pytest.mark.parametrize("where", ["gpu-helper", "cpu-helper-after-gpu-decode-failure"])
     def test_a_text_detection_failure_fails_the_file_unanswered_and_frees_every_slot(self, engine, setup, where):
+        from media_preview_generator.marker_types import Source
         from media_preview_generator.markers.credits import frames
         from media_preview_generator.markers.credits.textdet_helper import TextDetUnavailableError
-        from media_preview_generator.markers.models import Source
 
         # The pool itself moves a crashed GPU helper's device to the CPU; what reaches the detector is the CPU helper
         # failing too (``TextDetectorPool.detect_boxes``).
@@ -1325,11 +1235,9 @@ class TestACancelStopsTheFileWheneverItLands:
 
     @pytest.fixture
     def lab(self, engine, tmp_path, monkeypatch):
-        from media_preview_generator.markers.audio import end_picture, season
+        from media_preview_generator.markers.audio import end_picture, season, season_members
         from media_preview_generator.markers.credits import detector, frames
-        from media_preview_generator.markers.credits.textdet_helper import TextDetState
-        from media_preview_generator.markers.pipeline import default_local_detectors
-        from media_preview_generator.markers.probe import StreamStarts
+        from media_preview_generator.media.ffprobe import StreamStarts
 
         folder = tmp_path / "tv" / "Rick and Morty (2013) {tvdb-275274}" / "Season 01"
         folder.mkdir(parents=True)
@@ -1346,24 +1254,19 @@ class TestACancelStopsTheFileWheneverItLands:
         db_path = str(tmp_path / "markers.db")
         store = MarkerStore(db_path)
         registry = FakeRegistry({"plex-1": server_config("plex-1", ServerType.PLEX, root=str(tmp_path / "tv"))})
-        # One GPU worker and no CPU worker, as the lab's app.
+        # One GPU worker and no CPU worker.
         config = SimpleNamespace(cpu_threads=0, gpu_threads=1, scan_workers=4, ffmpeg_path=str(ffmpeg))
         lab = SimpleNamespace(
             episodes=episodes, store=store, publisher=ready_publisher(), source="credits_text", hold=_Hold(),
             hold_at="", picked_up=[],
         )  # fmt: skip
 
-        def build_context(*, registry, config, priority, force=False, **_kwargs):
+        def settings():  # built at each job: a test sets ``lab.source`` after this fixture
             raw = {
                 "detect": {"intro": lab.source == "season_audio", "credits": lab.source == "credits_text"},
                 "sources": [{"id": source, "enabled": source == lab.source} for source in self.SOURCES],
             }
-            settings = load_global(validate_global(raw, None)[0])
-            return PipelineContext(
-                registry=registry, config=config, settings=settings, store=store, priority=priority, ffprobe="ffprobe",
-                force=force, clients={}, credits_text=TextDetState.AVAILABLE, live_config=registry.get_config,
-                local_detectors=default_local_detectors(settings, config, credits_text=TextDetState.AVAILABLE),
-            )  # fmt: skip
+            return load_global(validate_global(raw, None)[0])
 
         def held_at(step):
             if lab.hold_at == step:
@@ -1397,10 +1300,10 @@ class TestACancelStopsTheFileWheneverItLands:
         pool.read_text.side_effect = read_text
         monkeypatch.setattr(job_runner, "load_config", lambda: config)
         monkeypatch.setattr(
-            job_runner, "_build_selected_gpus", lambda s, **kw: [("NVIDIA", "cuda:0", {"name": "Test GPU"})]
+            job_runner, "build_selected_gpus", lambda s, **kw: [("NVIDIA", "cuda:0", {"name": "Test GPU"})]
         )
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
-        monkeypatch.setattr(job_runner, "build_context", build_context)
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
+        monkeypatch.setattr(job_runner, "build_context", _context_factory(store, settings, credit_text=True))
         monkeypatch.setattr(job_runner, "run_detector_checks", lambda *args, **kwargs: None)
         # Every decode loop asks the job's freeze check once per poll: a poll held there hasn't looked at the cancel.
         monkeypatch.setattr(job_runner, "job_freeze_check", lambda jm, job_id: frozen)
@@ -1408,8 +1311,9 @@ class TestACancelStopsTheFileWheneverItLands:
         monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
         monkeypatch.setattr(pipeline, "log_pickup", log_pickup)
         monkeypatch.setattr(pipeline, "probe_media", probe)
-        monkeypatch.setattr(pipeline, "publisher_for", lambda *args, **kwargs: lab.publisher)
-        monkeypatch.setattr(season, "probe_media", lambda path, **kwargs: MediaProbe(DURATION, ()))
+        monkeypatch.setattr(pipeline_server_markers, "publisher_for", lambda *args, **kwargs: lab.publisher)
+        monkeypatch.setattr(pipeline_publish, "publisher_for", lambda *args, **kwargs: lab.publisher)
+        monkeypatch.setattr(season_members, "probe_media", lambda path, **kwargs: MediaProbe(DURATION, ()))
         monkeypatch.setattr(season, "chromaprint_ffmpeg", lambda configured: configured)
         monkeypatch.setattr(end_picture, "stream_starts", lambda path, **kwargs: StreamStarts(0.0, 0.0))
         monkeypatch.setattr(frames, "container_start_s", lambda *args, **kwargs: 0.0)
@@ -1453,16 +1357,14 @@ class TestACancelStopsTheFileWheneverItLands:
         runner = threading.Thread(target=job_runner.run_intro_credits_job, args=(job.id,), daemon=True)
         runner.start()
         if arm_on is not None:
-            assert wait_for(lambda: any(arm_on in argv for _pid, argv in lab.started())), lab.started()
+            wait_for(lambda: any(arm_on in argv for _pid, argv in lab.started()), what=lambda: f"{lab.started()}")
             lab.hold.armed.set()
         assert lab.hold.reached.wait(10), f"the file never reached the {hold_at}"
         if before_cancel is not None:
             before_cancel(job)
         stored = lab.snapshot()
         # POST /api/jobs/<id>/cancel
-        engine.jm.request_cancellation(job.id)
-        engine.jm.add_log(job.id, "WARNING - Cancellation requested by user")
-        engine.jm.cancel_job(job.id)
+        engine.jm.cancel_job_if_active(job.id)
         runner.join(10)
         assert not runner.is_alive(), "the job's thread didn't end after the cancel"
         # The teardown cleared the job's cancel flag: from here on the file sees only what the dispatcher kept.
@@ -1475,7 +1377,9 @@ class TestACancelStopsTheFileWheneverItLands:
     @staticmethod
     def _assert_stopped_with_nothing_kept(engine, lab, job, stored, *, decodes):
         worker = TestCreditTextOnTheWorkers._worker()
-        assert wait_for(lambda: not worker.is_busy, timeout=5), f"the file ran on after the cancel: {lab.started()}"
+        wait_for(
+            lambda: not worker.is_busy, timeout=5, what=lambda: f"the file ran on after the cancel: {lab.started()}"
+        )
         assert len(lab.started()) == decodes, lab.started()
         assert not [pid for pid, _argv in lab.started() if _running(pid)], "a decode outlived the cancel"
         assert lab.snapshot() == stored  # no answer, fingerprint, end picture or decision stored after the cancel
@@ -1493,7 +1397,7 @@ class TestACancelStopsTheFileWheneverItLands:
 
         def other_queued(job):
             tracker = get_dispatcher()._trackers[job.id]
-            assert wait_for(lambda: len(tracker.item_queue) == 1)
+            wait_for(lambda: len(tracker.item_queue) == 1)
             queued.extend(item.canonical_path for item in tracker.item_queue)
 
         job, stored = self._cancel_while_held(engine, lab, [first, second], hold_at="pickup",
@@ -1516,15 +1420,17 @@ class TestACancelStopsTheFileWheneverItLands:
     def _decode_ends_while_held(lab):
         # The request is still busy (a helper starting takes 10-14 s): the decode must already be gone, not wait for it.
         def check():
-            assert wait_for(lambda: not [pid for pid, _argv in lab.started() if _running(pid)], timeout=3), (
-                "the decode ran on while text detection was busy"
+            wait_for(
+                lambda: not [pid for pid, _argv in lab.started() if _running(pid)],
+                timeout=3,
+                what="the decode ran on while text detection was busy",
             )
 
         return check
 
     def test_a_cancel_while_a_fresh_apps_text_detection_helper_starts_stops_the_credit_text_decode(self, engine, lab):
         # The first text detection request of a fresh app waits for its helper to start and self-test (10-14 s): the
-        # the cancel lands there, just after the decode appears, and ffmpeg stops then, not after the request.
+        # cancel lands there, just after the decode appears, and ffmpeg stops then, not after the request.
         job, stored = self._cancel_while_held(engine, lab, lab.episodes[:1], hold_at="text detection",
                                               before_release=self._decode_ends_while_held(lab))  # fmt: skip
         self._assert_stopped_with_nothing_kept(engine, lab, job, stored, decodes=1)
@@ -1534,12 +1440,12 @@ class TestACancelStopsTheFileWheneverItLands:
         # Credit text v8 reads the card the credits start lands on: a full-size one-second decode whose frame goes to
         # the helper's reader. The roll's own readings are stood in for (a start on a dark card, and the card's 1 fps
         # rows), so the file's first decode is the card read, held in the reader when the cancel lands.
-        from media_preview_generator.markers.credits import detector, frames
+        from media_preview_generator.markers.credits import detector, detector_reads, frames
 
         start_s = DURATION / 1000 - 100
         card = ((30, 70, 290, 80),)
-        found = detector.CreditsTextResult(start_s, None, ((start_s, 1, 12.0, card),), (), (), ())
-        monkeypatch.setattr(detector, "_the_roll", lambda path, read: found)
+        found = detector_reads.CreditsTextResult(start_s, None, ((start_s, 1, 12.0, card),), (), (), ())
+        monkeypatch.setattr(detector, "the_roll", lambda path, read: found)
         monkeypatch.setattr(frames, "decode_rows", lambda path, **kwargs: [
             (start_s + t, 1, 12.0, card) for t in range(5)
         ])  # fmt: skip
@@ -1558,7 +1464,7 @@ class TestACancelStopsTheFileWheneverItLands:
     def test_a_cancel_during_the_end_picture_decode_stops_it(self, engine, lab, monkeypatch):
         # The season's fingerprints match on an intro in the first 30 s, so its end picture is decoded.
         from media_preview_generator.markers.audio import fingerprint
-        from tests.markers.audio.test_season import early_points
+        from tests.markers.audio.helpers import early_points
 
         monkeypatch.setattr(fingerprint, "compute_fingerprint", lambda path, duration_ms, **kwargs: early_points(path))
         lab.source = "season_audio"
@@ -1577,7 +1483,7 @@ class TestStopDuringAFile:
             process_fn=lambda item, **kw: ItemOutcome("failed", "unexpected worker stage"),
             outcome_keys=("markers_published", "failed"),
         )
-        monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: MagicMock())
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: MagicMock())
         monkeypatch.setattr(
             job_runner,
             "build_context",

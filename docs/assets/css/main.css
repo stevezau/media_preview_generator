@@ -35,7 +35,6 @@
   --bg-soft: #0d0d10;
   --surface: #121216;
   --surface-2: #191920;
-  --surface-3: #22222b;
   --border: rgba(255, 255, 255, 0.09);
   --border-strong: rgba(255, 255, 255, 0.16);
   --text: #f4f4f5;
@@ -66,7 +65,6 @@
   --bg-soft: #f6f6f4;
   --surface: #ffffff;
   --surface-2: #f7f7f5;
-  --surface-3: #eeeeeb;
   --border: rgba(24, 24, 27, 0.11);
   --border-strong: rgba(24, 24, 27, 0.22);
   --text: #18181b;
@@ -473,12 +471,6 @@ hr {
   .nav-pill--star {
     display: none;
   }
-  .brand__name--full {
-    display: none;
-  }
-  .brand__name--short {
-    display: inline;
-  }
 }
 
 /* --------------------------------------------------------------- buttons -- */
@@ -496,7 +488,8 @@ hr {
   font-weight: 600;
   text-decoration: none;
   cursor: pointer;
-  white-space: nowrap;
+  /* A long label wraps on a narrow phone; on one line it would push the page sideways. */
+  max-width: 100%;
   transition:
     transform 0.12s var(--ease),
     background 0.15s var(--ease),
@@ -552,11 +545,6 @@ hr {
 .section__head {
   max-width: 42rem;
   margin-bottom: clamp(2rem, 1rem + 3vw, 3.25rem);
-}
-
-.section__head--center {
-  margin-inline: auto;
-  text-align: center;
 }
 
 .section h2 {
@@ -650,12 +638,6 @@ hr {
   color: var(--muted);
 }
 
-.hero__meta span {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-}
-
 .hero__meta svg {
   width: 14px;
   height: 14px;
@@ -670,7 +652,7 @@ hr {
 /* --------------------------------------------------------- media frames -- */
 
 /* Screenshots need a container or they read as loose rectangles on the page.
-   The Plex row shot gets a plain frame; app shots get a faux title bar. */
+   Player captures get a plain frame; app captures get a faux title bar. */
 .frame {
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -690,14 +672,6 @@ hr {
   padding: 0.6rem 0.85rem;
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
-}
-
-.frame__dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--surface-3);
-  flex: none;
 }
 
 .frame__title {
@@ -808,8 +782,8 @@ figcaption {
 
 /* --------------------------------------------------------- works with -- */
 
-/* Capped at three columns so the six groups land as two even rows. The plain
-   .grid--3 stretches to four on a wide screen and leaves two orphans. */
+/* Capped at three columns, so cards in multiples of three fill their rows. The
+   plain .grid--3 stretches to four on a wide screen and leaves orphans. */
 .grid--trio {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
   max-width: 68rem;
@@ -848,9 +822,8 @@ figcaption {
      wide, no script   two columns, each step beside its own picture
      wide, with script every picture moves into one pinned frame that changes
    Only the third is scoped under .js-tour-ready, and only site.js adds that class
-   (after proving it can drive it — same contract as .reveal at the foot of this
-   file). Nothing here is hidden or dimmed by CSS alone, so a blocked script leaves
-   five readable steps and five visible pictures instead of a page of grey. */
+   (after proving it can drive it). Nothing here is hidden or dimmed by CSS alone, so a blocked script leaves
+   every step readable and every picture visible instead of a page of grey. */
 
 /* `minmax(0, 1fr)`, not the implicit `auto`: an auto column is at least as wide
    as its widest item's min-content, and at 320 the address bar's monospace path
@@ -922,8 +895,8 @@ figcaption {
 }
 
 @media (min-width: 901px) {
-  /* Wider pictures than Shortlist's 0.92fr / 1.08fr: four of the five captures are strips four to
-     five times as wide as they are tall, and at Shortlist's split their text came out half size. */
+  /* Wider pictures than Shortlist's 0.92fr / 1.08fr: the captures are much wider than they are
+     tall, and at Shortlist's split their text came out too small to read. */
   .tour {
     grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
     column-gap: clamp(2rem, 1rem + 3.5vw, 4rem);
@@ -987,10 +960,10 @@ figcaption {
   /* Every panel occupies the whole second column and sticks inside it. `1 / -1`
      needs the rows to be explicit, which is what --tour-steps is for. */
   /* Stacked in one grid area, so each is its own box and none of them affects
-     any other's size. Giving them all ONE fixed shape is the trap: these five
-     run from 1.13:1 (the webhook page) to 5.2:1 (the server cards), and one
-     shared frame would either shrink the tallest until the app's text is
-     unreadable or leave the strips floating in a box of empty space.
+     any other's size. Giving them all ONE fixed shape is the trap: the
+     captures differ in shape, and one shared frame would either shrink the
+     tallest until the app's text is unreadable or leave the widest floating in
+     a box of empty space.
      `object-fit: contain` stops a picture being cropped, not being shrunk. Each
      panel keeps its own shape instead; only the height cap below ever makes one
      letterbox, and only on a viewport too short to show it whole. */
@@ -1000,7 +973,7 @@ figcaption {
     align-self: start;
     position: sticky;
     top: calc(var(--nav-h) + 7vh);
-    /* One box for all five, with the picture centred in it, so the frame stops
+    /* One box for every panel, with the picture centred in it, so the frame stops
        jumping up and down the viewport as the pictures swap. */
     height: calc(100vh - var(--nav-h) - 14vh);
     display: flex;
@@ -1070,13 +1043,6 @@ figcaption {
   margin-bottom: 0.75rem;
 }
 
-.cta p {
-  margin: 0;
-  max-width: 34rem;
-  color: var(--muted);
-  text-wrap: pretty;
-}
-
 .cta .hero__cta {
   justify-content: flex-start;
   margin-top: 1.75rem;
@@ -1129,15 +1095,6 @@ figcaption {
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;
-}
-
-.yes {
-  color: var(--good);
-  font-weight: 700;
-}
-
-.no {
-  color: var(--muted);
 }
 
 /* ---------------------------------------------------------------- code -- */
@@ -1319,8 +1276,8 @@ figcaption {
 }
 
 .footer__heading a {
-  /* "Plex how-to" is both a column heading and a real page, so its heading is a link. It must still
-     read as a heading rather than as the first item in its own list. */
+  /* A column heading that is also a page is a link. It must still read as a heading rather than as
+     the first item in its own list. */
   color: inherit;
   text-decoration: none;
 }
@@ -1611,23 +1568,6 @@ figcaption {
 }
 .breadcrumbs { margin: 0 0 1rem; color: var(--muted); font-size: 0.86rem; }
 .breadcrumbs span { margin-inline: 0.35rem; }
-.task-links {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.65rem;
-  margin: 0 0 1.5rem;
-}
-.task-links a {
-  display: block;
-  min-height: 44px;
-  padding: 0.8rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  text-decoration: none;
-}
-.task-links strong, .task-links span { display: block; }
-.task-links span { margin-top: 0.2rem; color: var(--muted); font-size: 0.78rem; line-height: 1.4; }
 .page-toc {
   margin: 1.25rem 0 2rem;
   border: 1px solid var(--border);
@@ -1638,13 +1578,10 @@ figcaption {
 .page-toc > div { padding: 0 1rem 0.9rem; }
 
 @media (max-width: 700px) {
-  .prose { padding-top: 1.5rem; }
-  .prose__head { margin-bottom: 1.25rem; padding-bottom: 1rem; }
   .setup-path { padding: 0.85rem; }
   .setup-path__head p:last-child, .setup-path__result { font-size: 0.8rem; }
   .setup-path__choices { grid-template-columns: 1fr; gap: 0.45rem; margin-top: 0.7rem; }
   .setup-path select { margin-top: 0.15rem; }
-  .task-links { grid-template-columns: 1fr; }
   .prose table.decision-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .prose table.decision-table,
   .prose table.decision-table tbody,
@@ -2027,47 +1964,8 @@ figcaption {
 
 /* ---------------------------------------------------------------- utils -- */
 
-.center {
-  text-align: center;
-}
-
 .mt-lg {
   margin-top: clamp(1.75rem, 1rem + 2.5vw, 2.75rem);
-}
-
-/* --------------------------------------------------------------- reveal -- */
-/* Fade-up for section reveals. Visible at rest by design: `.reveal` on its own
-   carries no hidden state, so this file plus no JS (or JS that threw, or a
-   browser with no IntersectionObserver) renders every section normally. Only
-   site.js adds `.js-reveal-ready` to <html>, and only after it has confirmed it
-   can un-hide again — CSS never hides content on its own.
-
-   No prefers-reduced-motion block here: the sitewide rule near the top of this
-   file already forces transition-duration to 0.01ms on every element, so this
-   transition is already imperceptible under it. site.js skips the observer
-   entirely in that case, so the class is never even added. */
-.reveal {
-  opacity: 1;
-  transform: none;
-}
-
-.js-reveal-ready .reveal {
-  opacity: 0;
-  transform: translateY(16px);
-}
-
-/* The transition lives on the VISIBLE state, not the hidden one. Put it on the
-   hidden rule and the browser animates INTO it: site.js adds .js-reveal-ready
-   after first paint, every section below the fold fades out over half a second,
-   and only then fades back in. Measured, not guessed — an offscreen section
-   read opacity 0.0166 mid-fade-out. Here the hide is instantaneous and only the
-   reveal animates, because a transition is read from the after-change style. */
-.js-reveal-ready .reveal.is-visible {
-  opacity: 1;
-  transform: none;
-  transition:
-    opacity 0.5s var(--ease),
-    transform 0.5s var(--ease);
 }
 
 /* ------------------------------------------------ GitHub alert callouts -- */
@@ -2181,8 +2079,8 @@ figcaption {
   }
 }
 
-/* The hero's requirement is a link to the mounts it means. Laid out like the ticks beside it: the
-   base rule makes every svg a block, which would put the icon on a line of its own. */
+/* The hero's requirement is a link to the mounts it means. A flex row, because the base rule makes
+   every svg a block, which would put the icon on a line of its own. */
 .hero__meta a {
   display: inline-flex;
   align-items: center;
@@ -2193,15 +2091,6 @@ figcaption {
 }
 .hero__meta a:hover {
   color: var(--text);
-}
-
-/* The tour's captures are cut to one idea each: four wide strips and one nearly square (the webhook
-   steps). Across the picture column the square one would show the app a third to a half larger than
-   the strips and fill the pinned frame top to bottom; narrowed to the strips' scale, it reads as one
-   more card from the same app. */
-.tour-panel--tall .frame {
-  max-width: 32rem;
-  margin-inline: auto;
 }
 
 /* Each tour picture links to the full-size capture, for a closer look. */
@@ -2220,7 +2109,7 @@ figcaption {
   }
 }
 
-/* One column (phones, small tablets): fitted to the width, a strip's app text came out a third of
+/* One column (phones, small tablets): fitted to the width, a capture's app text came out a third of
    its size and couldn't be read. Below 901px each picture is shown at 0.6 of its own size or the
    column width, whichever is larger, and scrolls sideways inside its frame. The cut-off edge shows
    there is more; a tap opens the whole capture. --shot-w is the capture's CSS width (tour.yml). */
@@ -2257,21 +2146,13 @@ figcaption {
   text-wrap: balance;
 }
 
-/* A section's closing button may wrap: "See the side-by-side comparison" is wider than a 320px
-   phone's column, and .btn never wraps, so it pushed the page sideways. */
-.center > .btn {
-  max-width: 100%;
-  white-space: normal;
-}
-
 /* Keeps a hyphenated word whole: "built-in" and "read-write" broke at the hyphen on a phone. */
 .nowrap {
   white-space: nowrap;
 }
 
-/* Room between the "only a media server and Docker" line and the cards it introduces. */
 .works-with__note {
-  margin: 1.75rem auto 1.5rem;
+  margin: 0 0 0.9rem;
   text-align: center;
   color: var(--muted);
   font-size: 0.92rem;
@@ -2282,8 +2163,4 @@ figcaption {
 .works-with__skip {
   max-width: 34rem;
   margin: 1.75rem auto 0;
-}
-
-.works-with__skip .works-with__note {
-  margin: 0 0 0.9rem;
 }

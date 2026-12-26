@@ -1,16 +1,32 @@
-"""The loudness save route (servers PUT) and POST /api/loudness/jobs."""
+"""POST /api/loudness/jobs, a loudness job's retries, and what only loudness needs on the servers PUT route.
+
+What that route does with the loudness and voice blocks alike is in ``tests/web/test_api_server_job_blocks.py``.
+"""
 
 from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.loudness import settings as ls
 from tests.markers.conftest import api_headers
 
 CONFIRMED = {"plex": {"db_write_confirmed_at": "2026-09-29T00:00:00+00:00"}}
 
 
 SHARED_FLASK_APP = "signed_in"
+pytestmark = pytest.mark.usefixtures("configured_servers")
+
+
+def _retry_chain():
+    """A loudness retry chain: its head job and the pending child waiting to run."""
+    from media_preview_generator.web.jobs import get_job_manager
+
+    jm = get_job_manager()
+    head = jm.create_job(kind="loudness", config={"is_retry_chain": True, "max_retries": 3})
+    child = jm.create_job(
+        kind="loudness",
+        config={"is_retry": True, "parent_job_id": head.id, "retry_attempt": 1, "server_id": "plex-1"},
+    )
+    return jm, head, child
 
 
 @pytest.mark.parametrize(
@@ -21,15 +37,8 @@ SHARED_FLASK_APP = "signed_in"
         ({"failed": 2}, 0),
     ],
 )
-def test_loudness_attempts_explain_pending_plex_and_retry_now_targets_its_child(client, counts, expected):
-    from media_preview_generator.web.jobs import get_job_manager
-
-    jm = get_job_manager()
-    head = jm.create_job(kind="loudness", config={"is_retry_chain": True, "max_retries": 3})
-    child = jm.create_job(
-        kind="loudness",
-        config={"is_retry": True, "parent_job_id": head.id, "retry_attempt": 1, "server_id": "plex-1"},
-    )
+def test_attempts_endpoint_reports_loudness_pending_servers(client, counts, expected):
+    jm, head, child = _retry_chain()
     jm.set_publishers(
         child.id,
         [{"server_id": "plex-1", "server_name": "Home Plex", "server_type": "plex", "counts": counts}],
@@ -42,7 +51,13 @@ def test_loudness_attempts_explain_pending_plex_and_retry_now_targets_its_child(
         if expected
         else []
     )
+
+
+def test_retry_now_keeps_the_loudness_childs_config(client):
+    _jm, head, child = _retry_chain()
+
     response = client.post(f"/api/jobs/{head.id}/retry-now", headers=api_headers())
+
     assert response.status_code == 200
     assert response.get_json()["retry_job_id"] == child.id
     assert child.config == {
@@ -89,23 +104,6 @@ def _saved():
     return get_settings_manager().get("media_servers")[0]["loudness"]
 
 
-def test_save_enables_loudness_and_keeps_the_library_choice(client):
-    sid = _add_plex(loudness={"enabled": False, "library_ids": ["4"]})
-    resp = client.put(f"/api/servers/{sid}", json={"loudness": {"enabled": True}})
-    assert resp.status_code == 200, resp.get_json()
-    assert _saved() == {"enabled": True, "library_ids": ["4"]}
-    assert resp.get_json()["loudness"] == {"enabled": True, "library_ids": ["4"]}
-
-
-@pytest.mark.parametrize("enabled", ["false", "true", "", 0, 1, {}, [], None])
-def test_save_rejects_non_boolean_enable_without_changing_the_opt_in(client, enabled):
-    sid = _add_plex(loudness=ls.default_server_loudness())
-    response = client.put(f"/api/servers/{sid}", json={"loudness": {"enabled": enabled}})
-    assert response.status_code == 400
-    assert response.get_json()["error"] == "loudness.enabled must be a boolean"
-    assert _saved() == ls.default_server_loudness()
-
-
 def test_save_enables_loudness_without_marker_write_confirmation(client):
     sid = _add_plex(markers={"enabled": False, "library_ids": None, "plex": {"db_write_confirmed_at": None}})
     resp = client.put(f"/api/servers/{sid}", json={"loudness": {"enabled": True}})
@@ -132,44 +130,6 @@ def test_enabling_the_helper_keeps_loudness_on(client):
     resp = client.put(f"/api/servers/{sid}", json={"markers": _HELPER})
     assert resp.status_code == 200, resp.get_json()
     assert _saved()["enabled"] is True
-
-
-def test_save_without_loudness_key_carries_the_block_forward(client):
-    sid = _add_plex(loudness={"enabled": True, "library_ids": ["2"]})
-    assert client.put(f"/api/servers/{sid}", json={"name": "renamed"}).status_code == 200
-    assert _saved() == {"enabled": True, "library_ids": ["2"]}
-
-
-def test_non_plex_servers_keep_no_loudness_block(client):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    get_settings_manager().set(
-        "media_servers",
-        [{"id": "jf-1", "type": "jellyfin", "name": "jf", "enabled": True, "url": "http://x:1", "auth": {}}],
-    )
-    assert client.put("/api/servers/jf-1", json={"name": "renamed", "loudness": {}}).status_code == 200
-    assert "loudness" not in get_settings_manager().get("media_servers")[0]
-
-
-def test_save_gives_a_server_without_a_block_the_default(client):
-    sid = _add_plex()
-    assert client.put(f"/api/servers/{sid}", json={"name": "renamed"}).status_code == 200
-    assert _saved() == ls.default_server_loudness()
-
-
-def test_save_refuses_explicit_music_library(client):
-    sid = _add_plex(loudness=ls.default_server_loudness())
-    libraries = [{"id": "music", "name": "Music", "kind": "track", "enabled": True, "remote_paths": []}]
-    response = client.put(
-        f"/api/servers/{sid}",
-        json={
-            "libraries": libraries,
-            "loudness": {"enabled": True, "library_ids": ["music"]},
-        },
-    )
-    assert response.status_code == 400
-    assert "movie and TV" in response.get_json()["error"]
-    assert not _saved()["enabled"]
 
 
 @pytest.fixture
@@ -203,26 +163,6 @@ def test_job_route_starts_a_library_job(client, created):
     ]
 
 
-@pytest.mark.parametrize(("sent", "passed"), [("random", "random"), ("oldest", "oldest"), ("default", None)])
-def test_job_route_passes_the_processing_order(client, created, sent, passed):
-    body = {"libraries": [{"server_id": "plex-1", "library_id": "4"}], "sort_by": sent}
-    resp = client.post("/api/loudness/jobs", json=body, headers=api_headers())
-    assert resp.status_code == 201, resp.get_json()
-    assert created[0]["sort_by"] == passed
-
-
-def test_job_route_rejects_an_unknown_processing_order(client, created):
-    body = {"libraries": [{"server_id": "plex-1", "library_id": "4"}], "sort_by": "shuffle"}
-    resp = client.post("/api/loudness/jobs", json=body, headers=api_headers())
-    assert resp.status_code == 400 and created == []
-
-
-def test_job_route_refuses_libraries_and_files_together(client, created):
-    body = {"libraries": [{"server_id": "p", "library_id": "1"}], "file_paths": ["/x"]}
-    resp = client.post("/api/loudness/jobs", json=body, headers=api_headers())
-    assert resp.status_code == 400 and created == []
-
-
 def test_job_route_passes_validated_scan_filters(client, created):
     filters = {"added_filter": "last_days", "added_last_days": 3, "movie_year_to": 2010}
     body = {"libraries": [{"server_id": "plex-1", "library_id": "4"}], "scan_filters": filters}
@@ -235,3 +175,13 @@ def test_job_route_rejects_bad_scan_filters(client, created):
     body = {"scan_filters": {"added_filter": "last_days", "added_last_days": 0}}
     resp = client.post("/api/loudness/jobs", json=body, headers=api_headers())
     assert resp.status_code == 400 and created == []
+
+
+def test_a_library_of_a_server_that_isnt_configured_is_refused(client, created):
+    body = {"libraries": [{"server_id": "plex-1", "library_id": "1"}, {"server_id": "gone", "library_id": "1"}]}
+
+    resp = client.post("/api/loudness/jobs", json=body, headers=api_headers())
+
+    assert resp.status_code == 400
+    assert resp.get_json()["error"].startswith("Server not found")
+    assert created == []

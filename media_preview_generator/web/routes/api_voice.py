@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ...job_kinds import JOB_KIND_LABELS, JOB_KIND_VOICE
 from ..auth import api_token_required
 from . import api
 from ._audio_jobs import create_audio_job_response
@@ -23,4 +24,4 @@ def create_voice_job_route():
     """
     from ...voice.job import create_voice_job
 
-    return create_audio_job_response(create_voice_job, "Plex voice activity")
+    return create_audio_job_response(create_voice_job, JOB_KIND_LABELS[JOB_KIND_VOICE])

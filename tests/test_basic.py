@@ -2,8 +2,6 @@
 Basic functionality tests for media_preview_generator.
 """
 
-import pytest
-
 
 class TestBasicFunctionality:
     """Test basic functionality without complex mocking."""
@@ -21,10 +19,3 @@ class TestBasicFunctionality:
         assert re.match(version_pattern, media_preview_generator.__version__), (
             f"Version '{media_preview_generator.__version__}' doesn't match PEP 440 format"
         )
-
-    def test_no_cli_module(self):
-        """Test that CLI module has been removed."""
-        import importlib
-
-        with pytest.raises(ModuleNotFoundError):
-            importlib.import_module("media_preview_generator.cli")

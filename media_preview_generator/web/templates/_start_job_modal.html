@@ -13,29 +13,9 @@
                     {% with prefix='job', libraries_tip='Which libraries this job processes.' %}{% include '_job_libraries.html' %}{% endwith %}
                     <section class="ov-sec" id="jobOptionsGroup">
                         <div class="ov-sec-h"><span class="ov-n" aria-hidden="true"></span>Options</div>
-                        <div class="ov-fld" id="jobProcessingModeGroup">
-                            <div class="ov-lbl" id="jobProcessingModeLabel">Processing mode
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Missing only skips files that already have a preview. Regenerate all redoes every file." data-explain-title="Processing mode" data-explain-template="infoJobProcessingModeTpl" aria-label="Missing only skips files that already have a preview. Regenerate all redoes every file."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
-                            </div>
-                            <div class="ov-seg" role="radiogroup" aria-labelledby="jobProcessingModeLabel">
-                                <span class="ov-seg-opt"><input type="radio" name="jobProcessingMode" id="jobMissingOnly" value="missing" checked><label for="jobMissingOnly"><i class="bi bi-funnel" aria-hidden="true"></i>Missing only</label></span>
-                                <span class="ov-seg-opt" data-warn><input type="radio" name="jobProcessingMode" id="jobRegenerateAll" value="regenerate"><label for="jobRegenerateAll"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>Regenerate all</label></span>
-                            </div>
-                            <div class="ov-hint" id="jobProcessingModeHint">Skips files that already have a preview.</div>
-                        </div>
-                        <div class="ov-fld" id="jobMarkersForceGroup" hidden>
-                            <label class="ov-switch" for="jobMarkersForce">
-                                <input type="checkbox" id="jobMarkersForce"><span class="ov-track" aria-hidden="true"></span>Check files again
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Detects every file again, including files already checked." aria-label="Detects every file again, including files already checked."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
-                            </label>
-                            <div class="ov-hint">Off skips files already checked.</div>
-                        </div>
+                        {% with prefix='job' %}{% include '_job_mode_fields.html' %}{% endwith %}
                         {% with prefix='job' %}{% include '_job_options.html' %}{% endwith %}
                     </section>
-<template id="infoJobProcessingModeTpl">
-    <p><strong>Missing only</strong> skips files that already have a preview.</p>
-    <p><strong>Regenerate all</strong> redoes every file, including ones that already exist, e.g. after changing thumbnail quality.</p>
-</template>
                 </form>
             </div>
             <div class="modal-footer">
@@ -48,3 +28,6 @@
         </div>
     </div>
 </div>
+<template id="infoJobProcessingModeTpl">
+    <p><strong>Regenerate all</strong> redoes every file, including ones that already exist, e.g. after changing thumbnail quality.</p>
+</template>

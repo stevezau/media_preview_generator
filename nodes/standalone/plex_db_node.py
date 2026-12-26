@@ -3,9 +3,9 @@ the user Plex runs as.
 
 Plex installed on Windows or macOS keeps its database on the machine's own disk, and SQLite's locks only work between
 processes on that machine (a Docker Desktop share crosses into a Linux VM), so an app elsewhere can only write markers
-through a node running here. This is that node, built into a self-contained folder by ``nodes/windows/plex-db-node.spec``
-(started at logon by ``install.ps1``, ``HKCU\\...\\Run``, no admin) or ``nodes/macos/plex-db-node.spec`` (started at
-login by ``install.sh``, a launchd agent in ``~/Library/LaunchAgents``).
+through a node running here. This is that node, built into a self-contained folder by
+``nodes/windows/plex-db-node.spec`` (started at logon by ``install.ps1``, ``HKCU\\...\\Run``, no admin) or
+``nodes/macos/plex-db-node.spec`` (started at login by ``install.sh``, a launchd agent in ``~/Library/LaunchAgents``).
 
 Its own files (``node.json`` with the node's id and key, ``logs/node.log``, ``loudness-writes.jsonl``: the undo record
 of each loudness write) live in :func:`node_config_dir`, which it makes its ``CONFIG_DIR``. Plex's folder is
@@ -26,10 +26,8 @@ from loguru import logger
 
 # Every interface: the app on another machine is the whole point.
 DEFAULT_HOST = "0.0.0.0"  # nosec B104
+# nodes.protocol.DEFAULT_PORT, written out: the package is imported only after logging is set up.
 DEFAULT_PORT = 9494
-# The node's own default (nodes.server.wsgi.DEFAULT_THREADS): an app's workers send a few dozen requests at once, and
-# with fewer threads they wait in a queue rather than for Plex's database.
-THREADS = 16
 # A line bound with this extra goes to the console only (the node's one-time key notice). The same name as
 # nodes.server.nodelog.SECRET_EXTRA, written out: the package is imported only after logging is set up.
 CONSOLE_ONLY = "node_secret"
@@ -52,10 +50,10 @@ def node_config_dir() -> str:
 def _platform() -> ModuleType:
     """``macplatform`` on macOS, else ``winplatform``: where Plex keeps its folder and its server id."""
     if IS_MACOS:
-        from media_preview_generator.nodes.server import macplatform
+        from media_preview_generator.plex_db import macplatform
 
         return macplatform
-    from media_preview_generator.nodes.server import winplatform
+    from media_preview_generator.plex_db import winplatform
 
     return winplatform
 
@@ -136,6 +134,7 @@ def self_test() -> int:
     Returns:
         0 when everything loads.
     """
+    import importlib
     import io
 
     from PIL import Image
@@ -144,6 +143,9 @@ def self_test() -> int:
     from media_preview_generator.markers.publishers import plex_chapters, plex_db  # noqa: F401
     from media_preview_generator.nodes.server import app  # noqa: F401
 
+    # The role itself, with voice activity: create_node_app imports it only when it mounts it.
+    importlib.import_module("media_preview_generator.nodes.server.plex_db")
+
     buf = io.BytesIO()
     Image.new("RGB", (2, 2)).save(buf, format="JPEG")
     with Image.open(io.BytesIO(buf.getvalue())) as image:
@@ -151,12 +153,12 @@ def self_test() -> int:
         if image.format != "JPEG":
             raise SystemExit(f"read back as {image.format}")
     if IS_MACOS:
-        from media_preview_generator.markers import fs
+        from media_preview_generator import filesystem
 
         # statfs inside the build: the node's own folder sits on the Mac's disk, so it must read as one.
         home = os.path.expanduser("~")
-        if not fs.is_local_filesystem(fs.filesystem_type(home)):
-            raise SystemExit(f"{home} reads as {fs.filesystem_type(home)!r}, not a local disk")
+        if not filesystem.is_local_filesystem(filesystem.filesystem_type(home)):
+            raise SystemExit(f"{home} reads as {filesystem.filesystem_type(home)!r}, not a local disk")
         _platform().default_plex_config_dir()
     else:
         _platform().is_local_drive(os.path.abspath(os.sep))
@@ -187,16 +189,16 @@ def _recorded_databases(log: str) -> set[str]:
 def undo_loudness(args: argparse.Namespace) -> int:
     """Run the loudness undo (``loudness.undo``) on this node's undo record and the Plex database it wrote.
 
-    The Windows and macOS counterpart of running ``python3 -m media_preview_generator.loudness.undo`` in a node's container.
-    Without ``--plex-config-dir`` it undoes the database the record names, so a node installed with ``-PlexConfigDir``
-    needs nothing more: the undo itself still refuses any file that isn't that exact database.
+    The Windows and macOS counterpart of running ``python3 -m media_preview_generator.loudness.undo`` in a node's
+    container. Without ``--plex-config-dir`` it undoes the database the record names, so a node installed with
+    ``-PlexConfigDir`` needs nothing more: the undo itself still refuses any file that isn't that exact database.
 
     Returns:
         The undo's exit code.
     """
     from media_preview_generator.loudness import undo
     from media_preview_generator.loudness.plex_db import write_log_path
-    from media_preview_generator.markers.publishers.plex_db import plex_db_path
+    from media_preview_generator.plex_db.locks import plex_db_path
 
     log = write_log_path()
     if not os.path.isfile(log):
@@ -219,7 +221,8 @@ def undo_loudness(args: argparse.Namespace) -> int:
 
 
 def keys(args: argparse.Namespace) -> int:
-    """``--store-key`` and ``--print-key``: what the macOS installer does with the key, without parsing JSON in shell.
+    """``--store-key`` and ``--print-key``: how the macOS and Windows installers handle the key, leaving node.json to
+    the node.
 
     Returns:
         0 when done, 1 when ``--store-key`` has no ``NODE_KEY`` to keep.
@@ -287,17 +290,19 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         from media_preview_generator.nodes.server.app import create_node_app
-        from media_preview_generator.nodes.server.wsgi import _host_port, create_node_server
+        from media_preview_generator.nodes.server.wsgi import DEFAULT_THREADS, create_node_server, host_port
 
         app = create_node_app(config_dir=args.config_dir, roles=[ROLE_PLEX_DB])
-        server = create_node_server(app, host=args.host, port=args.port, threads=THREADS, ident="mpg-plex-db-node")
-        logger.info("Listening on http://{} ({} threads)", _host_port(args.host, args.port), THREADS)
+        server = create_node_server(
+            app, host=args.host, port=args.port, threads=DEFAULT_THREADS, ident="mpg-plex-db-node"
+        )
+        logger.info("Listening on http://{} ({} threads)", host_port(args.host, args.port), DEFAULT_THREADS)
         server.run()
     except OSError as exc:
         # Most often a second copy (the logon entry or launchd agent, and a manual start): the port is already taken.
         logger.error(
             "Couldn't listen on {}: {}. Another copy of the node may already be running.",
-            _host_port(args.host, args.port),
+            host_port(args.host, args.port),
             exc,
         )
         return 1

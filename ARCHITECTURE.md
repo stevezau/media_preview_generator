@@ -1,123 +1,99 @@
 # Architecture
 
-Media Preview Generator makes the scrubbing previews that Plex, Emby and Jellyfin show when you drag along a video's
-timeline. It runs as one Docker container: a Flask web app, a pool of workers and FFmpeg. The web UI is the only
-interface. The same container also finds Intro & Credits markers and analyses loudness. This page is the ten-minute
-tour. For what the app does and how to run it, see [README.md](README.md).
+The app is one Docker container: a Flask web app, a pool of workers and FFmpeg. It makes the scrubbing previews that
+Plex, Emby and Jellyfin show, finds Intro & Credits markers and, for Plex, analyses loudness and finds voice activity.
 
-## The main parts and one preview
+## One preview
 
 ```
-                       one Docker container
- +--------------------------------------------------------------+
- |  Web UI + API (web/)  --- settings.json, schedules, webhooks |
- |        |                                                     |
- |        v                                                     |
- |  jobs/  dispatcher -> worker pool -> processing/ -> FFmpeg   |
- |                                          |                   |
- |                                          v                   |
- |                                   output/ publishers         |
- +--------------------------------------------------------------+
-       |                  |                       |
-       v                  v                       v
-   Plex config        next to the video       Jellyfin config
-   folder (BIF)       (Emby BIF, Jellyfin     folder (off-media
-                      trickplay)              trickplay)
-
- One file:
-   1. trigger    a manual job, a schedule, a webhook or a Recently added scan names a media path
-   2. routing    find every configured server whose enabled libraries contain the path
-   3. frames     FFmpeg decodes on the GPU (or CPU) and extracts one frame per interval
-   4. publish    each owning server's publisher packs the frames: a BIF for Plex and Emby,
-                 trickplay sheets for Jellyfin
-   5. refresh    the server is told to pick the new preview up, where it needs telling
+ trigger    a manual job, a schedule, a webhook or a Recently added scan names a media path      web/, jobs/
+ routing    find every configured server whose enabled libraries contain the path                servers/ownership.py
+ frames     FFmpeg decodes on the worker's device and extracts one frame per interval            processing/
+ publish    a BIF for Plex (its config folder) and Emby (beside the video); trickplay sheets
+            for Jellyfin (beside the video, or in its config folder)                             output/
+ refresh    tell the server to pick the preview up, where it needs telling                       servers/
 ```
 
 One FFmpeg pass serves every server that owns the file. A job pinned to one server publishes only there.
 
-## Code map
+## Where things are
 
 ```
-media_preview_generator/   the Python package
-nodes/                     remote worker nodes and Plex database nodes (own CI)
-emby-plugin/ jellyfin-plugin/   C# plugins for the two servers (own CI)
-tests/                     flat tests/test_<topic>.py plus one folder per area; tests/e2e is Playwright
-tools/markers_eval/        offline evaluation for Intro & Credits detection
-scripts/                   repo checks (check_prose.py), docs generation, release helpers
-docs/                      the user docs site (mediapreviewgenerator.dev) and, under docs/design/, design records
-.claude/ .agents/          the AI agent team, rules and skills
+media_preview_generator/        the Python package
+nodes/                          installers and images for worker nodes and Plex database nodes
+plugins/                        C# plugins for Emby and Jellyfin
+docker/                         what the image starts with, and the loudness analyser it builds
+tests/                          one folder per area of the package; tests/e2e drives the web UI with Playwright
+scripts/                        repo checks, docs generation, model downloads, release and CI helpers;
+                                claude-cli/ locks the Claude Code version the CI bots run
+docs/                           the user docs site (mediapreviewgenerator.dev)
+.claude/ .agents/               the AI agents, their rules and skills
 ```
 
-Inside `media_preview_generator/`:
+Inside `media_preview_generator/`, start here:
 
-- `web/`: `app.py` (Flask app factory, SocketIO), `auth.py` (access tokens, `@login_required`,
-  `@api_token_required`), `settings_manager.py` (`settings.json`), `scheduler.py` (APScheduler),
-  `webhooks.py` and `webhook_router.py`, `routes/` (one `api_*.py` module per area), `templates/`, `static/`.
-- `config/`: the `Config` dataclass, `load_config()`, paths and validation.
-- `upgrade.py`: first-start migration of env vars and the settings schema steps (`_migrate_schema`).
-- `jobs/`: `orchestrator.py` (`run_processing`), `dispatcher.py` (`JobDispatcher`, several jobs at once),
-  `worker.py` (`Worker`, `WorkerPool`, `resolve_per_item_pin`), `gpu_fallback.py` (GPU to CPU).
-- `servers/`: one client per server type (`plex.py`, `emby.py`, `jellyfin.py`) behind `MediaServer` in `base.py`;
-  `registry.py` (`ServerRegistry`) and `ownership.py` (`find_owning_servers`) decide who owns a path.
-- `processing/`: `multi_server.py` (`process_canonical_path`, the per-file entry point), `ffmpeg_runner.py`,
-  `filter_chain.py`, `hdr_detection.py`, `frame_cache.py`, `retry_cascade.py`, `generator.py` (`generate_bif`).
-- `output/`: `OutputAdapter` in `base.py` and one publisher per layout: `plex_bundle.py`, `emby_sidecar.py`,
-  `jellyfin_trickplay.py`. `journal.py` keeps the `.meta` notes that tell whether an output is current.
-- `gpu/`: GPU discovery for NVIDIA, AMD, Intel and Apple, VAAPI and Vulkan probes, FFmpeg capabilities.
-- `markers/`: Intro & Credits detection (`sources/`, `credits/`, `audio/`), the decision (`decide.py`) and one
-  publisher per server (`publishers/`).
-- `loudness/`, `library_health/`, `inspector/`, `search/`: loudness analysis, the Library Health checks, the
-  Inspector page's per-file status, and library search.
-- `audio_jobs/`: the Plex audio-job runner that loudness and voice activity share.
-- `nodes/`: the app's side of remote nodes (`registry.py`, `client.py`, `executor.py`).
-- `plex_client.py` (Plex API with `retry_plex_call`), `bif_reader.py` (BIF parsing for the web viewer),
-  `utils.py` (`sanitize_path`, `is_docker_environment`), `worker_groups.py`, `version_check.py`.
+- `web/`: `app.py` builds the Flask app, `routes/` has one thin module per area, `jobs.py` is the saved job store and
+  `settings_manager.py` reads and writes `settings.json`. Every webhook address queues through `queue_webhook_files`.
+- `jobs/`: `run_processing` (`orchestrator.py`) runs a job, `JobDispatcher` shares the workers between jobs, and
+  `resolve_per_item_pin` (`worker.py`) decides which servers a file may go to. Code here and in `markers/` and
+  `audio_jobs/` runs without a request, so it uses the job store and the settings directly.
+- `processing/`: `process_canonical_path` (`multi_server.py`) is the entry point for one file. `preview_publish.py` makes
+  its frames once and writes them for every server.
+- `servers/`: one client per server type behind `MediaServer` (`base.py`).
+- `output/`: one publisher per file layout behind `OutputAdapter` (`base.py`). `journal.py` keeps the `.meta` notes that
+  say whether an output is current.
+- `gpu/`: finds the graphics cards and what each can do.
+- `media/`: what ffprobe and FFmpeg say about a file. `subprocesses/`: starts, watches, pauses and kills them.
+- `markers/`: `pipeline.py` takes a file through its steps. Answers come from `sources/`, `credits/` and `audio/`;
+  `decide.py` turns stored answers into markers; `publishers/` writes them to each server. The order of the intro rules is
+  two lists: `_INTRO_PASSES` (`intro_passes.py`, which answers are asked) and `_INTRO_STAGES` (`decide.py`, what one asking
+  tries). Code asks a decision for its rule id and a stored answer for its `state`, never for the words of a reason.
+- `plex_db/`: reads and writes Plex's own database safely, here or through a Plex database node. Markers, loudness and
+  voice activity all go through it, and it imports none of them.
+- `loudness/` and `voice/` don't import each other. What they share is in `audio_jobs/`.
+- `library_health/`, `inspector/`, `search/`: the data behind those pages.
+- `results_versions/`: which version of a feature made a result, and the offer to redo older ones.
+- `nodes/`: the app's side of nodes; `server/` is the program a node runs. A Plex database node installs only a few
+  packages, so the modules it loads may import no others (`tests/nodes/test_plex_db_node_imports.py`).
+- `config/` loads settings into `Config`; `upgrade.py` migrates them; `allowed_paths.py` holds the folders a path from a
+  browser or webhook may be in; `job_kinds.py` is the contract for job types other than previews.
 
-## Key design decisions
+## Design decisions
 
-- **`settings.json` is the only source of truth.** Env vars only seed it on first start. Everything is editable in
-  the UI and survives a container rebuild. Only infrastructure values (`CONFIG_DIR`, `WEB_PORT`, `PUID`, `PGID`,
-  `TZ`, `CORS_ORIGINS`) stay live env vars. A schema change is a step in `upgrade.py`.
-- **Workers follow their device.** A worker group is a set of workers on one device (a GPU or the CPU) with its own
-  settings. A GPU worker uses the GPU and a CPU worker uses the CPU. The one fallback is GPU to CPU when FFmpeg
-  raises `CodecNotSupportedError`.
-- **One entry point per file.** Webhooks, full scans and schedules all reach `process_canonical_path`, so a file is
-  handled the same way whichever way it arrived. A job can pin itself to one server; a webhook from Emby or
-  Jellyfin pins to the sender.
-- **Write only preview outputs.** The three publishers are the only code that writes under a media or server
-  folder. Their rules are in [.claude/rules/library-safety.md](.claude/rules/library-safety.md).
-- **Atomic writes.** A BIF is packed to a temp file and renamed over the old one. Jellyfin trickplay goes to a
-  staging folder and is renamed into place. A crash leaves the old preview.
-- **Skip what is current.** The `.meta` journal records the source file's identity next to Emby and Jellyfin
-  outputs, so a re-run skips a file that hasn't changed. Plex's bundle path is derived from the file's hash, so a
-  changed file lands at a new path.
-- **Docker only for the app.** The container is the supported deployment of the app; the worker and Plex database
-  nodes may also run natively on macOS. `utils.is_docker_environment()` gates container-specific behaviour.
+- **`settings.json` is the only source of truth.** Env vars seed it on the first start. Only infrastructure values
+  (`CONFIG_DIR`, `WEB_PORT`, `PUID`, `PGID`, `TZ`, `CORS_ORIGINS`) stay live env vars.
+- **Workers follow their device.** A worker group is a set of workers on one device with its own settings. When a GPU
+  can't run a file (`CodecNotSupportedError`), another GPU that runs the same kind of job tries it, and the last GPU to
+  fail reruns it on its CPU. A disk stall or read error goes straight to the CPU rerun.
+- **One entry point per file.** Webhooks, scans and schedules all reach `process_canonical_path`, so a file is handled the
+  same way however it arrived. A server's notification publishes only to that server. A Plex event on the shared
+  `/api/webhooks/incoming` address and a body with only a path go to every owning server.
+- **Write only preview outputs.** The three preview publishers and `processing/chapters.py` are the only code that writes
+  files under a media or server folder. Markers, loudness and voice activity go through a server's API or into Plex's own
+  database. The rules are in [library-safety.md](.claude/rules/library-safety.md).
+- **Atomic writes.** A preview is built beside its target and renamed over it, so a crash leaves the old one.
+- **Skip what is current.** The `.meta` note beside an Emby or Jellyfin preview records the source file's identity. Plex's
+  path comes from the file's hash, so a changed file lands at a new path.
+- **An upgrade never redoes finished work by itself.** Redoing a large library can take nights, so when a release improves
+  a feature's results the app offers **Redo** or **Keep**. Raise the feature's version only when its
+  results change; `results_versions/registry.py` says where each one is. A redo never replaces locked markers, or chapter images and loudness that Plex made.
+- **A wrong skip is worse than a missing one.** Detection rules are general: nothing is tuned to one file, show or library.
+- **An intro is the title sequence**, with the theme montage before its card when that montage is the same in every
+  episode. A recap, a cold open, a network ident and an episode title card are not part of it.
+- **Credits are found by reading words.** Plex marks any text near the end, which also skips signs, scoreboards and
+  epilogue cards. Here a section counts only when its words are credit roles or names. Names over the final scene count;
+  when people still talk or the scene goes on behind them, the credits start after it (`credits/final_scene.py`).
+- **A marker type's answer is a list of spans**, so a scene between two credits sections is never skipped. Plex and
+  Jellyfin get every section. Emby holds one credits start per item and gets the first.
+- **Voice activity matches Plex's own detector**: the same model, audio filter and track choice, so Plex's subtitle sync
+  works from it as from its own. When FFmpeg can't decode that track, another one is tried.
+- **Docker only for the app.** Worker nodes also run natively on macOS, and Plex database nodes on macOS or Windows.
 
-## Testing and CI
+## CI and branches
 
-- **Unit tests:** pytest with xdist (`--dist worksteal`) and a 70 percent coverage floor. Plex, Emby, Jellyfin,
-  FFmpeg and the filesystem are mocked. Shared fixtures are in `tests/conftest.py`. HTTP behaviour is recorded
-  in cassettes (`tests/cassettes/`, `tests/test_servers_*_vcr.py`).
-- **End to end:** Playwright drives the web UI (`tests/e2e/`, `-m e2e`).
-- **CI** (`.github/workflows/ci.yml`): `lint` (ruff, prose check, actionlint), `typecheck` (mypy and the tooling tests), `unit` tests feeding the required `test` check and `e2e`, both
-  split into shards by stored durations (`.test_durations`, `.test_durations_e2e`), then the Docker image build and publish. The plugins
-  and nodes have their own workflows.
-- **Branches:** `dev` is the working branch and publishes the `:dev` image on every push. `main` moves only at
-  release time, and `X.Y.Z` tags publish versioned images. The release steps are in
-  [.agents/skills/release/SKILL.md](.agents/skills/release/SKILL.md).
+`ci.yml` runs lint, type checks, unit tests (split by count) and browser tests (split by the times in
+`.test_durations_e2e`), then builds the image. HTTP behaviour is recorded in cassettes (`tests/servers/cassettes/`). The
+plugins and nodes have their own workflows.
 
-## Where AI agents fit
-
-The repo is built with a small team of Claude Code agents: a scout, planner, implementer, verifier, and three
-reviewers. A person approves each plan before code is written and reads and merges every pull request. Agents never
-merge, never push `dev` or `main`, and never touch a real media server. Hooks enforce the coding rules and the
-tests. The map is in [.claude/README.md](.claude/README.md); the rules agents follow are in [AGENTS.md](AGENTS.md).
-
-## Where to read next
-
-- [README.md](README.md): what the app does and how to run it.
-- [nodes/README.md](nodes/README.md): worker nodes and Plex database nodes.
-- [.claude/rules/library-safety.md](.claude/rules/library-safety.md): what the app may write, and where.
-- [docs/design/](docs/design/): design records for larger features.
-- [CONTRIBUTING.md](CONTRIBUTING.md) and [AI_POLICY.md](AI_POLICY.md): how to contribute.
+`dev` is the working branch, and every green push publishes the `:dev` image. `main` moves only at a release, and an
+`X.Y.Z` tag publishes the versioned image.

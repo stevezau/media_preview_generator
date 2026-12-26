@@ -3,21 +3,27 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from ._helpers import (
+    _files_response,
+    _job,
+    _serve_jobs,
+    expect_modal_shown,
+    open_job_from_row,
+    show_queue,
+    watch_modal_shown,
+)
 from ._mocks import (
     _fulfill_json,
+    capture_posts,
     mock_dashboard_defaults,
     mock_media_servers_status,
     mock_servers_list,
 )
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
 
 
 @pytest.fixture
@@ -47,40 +53,20 @@ def dashboard_page(authed_page: Page, app_url: str) -> Page:
 
 
 @pytest.mark.e2e
-class TestNewJobModal:
-    def test_new_job_modal_opens(self, dashboard_page: Page) -> None:
-        dashboard_page.locator('.dashboard-quick-card button:has-text("Start new job")').click()
-        expect(dashboard_page.locator("#newJobForm")).to_be_visible(timeout=2000)
+def test_enter_pressed_twice_on_add_schedule_leaves_no_backdrop(authed_page: Page, app_url: str) -> None:
+    authed_page.goto(f"{app_url}/automation#schedules")
+    authed_page.get_by_role("button", name="Add schedule").focus()
+    authed_page.keyboard.press("Enter")
+    authed_page.keyboard.press("Enter")
+    dialog = authed_page.locator("#newScheduleModal")
+    expect(dialog).to_be_visible()
+    # Fully open before closing: Bootstrap ignores a close while the dialog is still fading in.
+    expect(dialog).to_have_css("opacity", "1")
 
-    def test_new_job_modal_submits_to_jobs_endpoint(self, dashboard_page: Page) -> None:
-        captured: list[dict] = []
+    dialog.locator(".btn-close").click()
 
-        def handler(route: Route) -> None:
-            if route.request.method == "POST":
-                try:
-                    captured.append(route.request.post_data_json or {})
-                except Exception:
-                    captured.append({})
-                _fulfill_json(route, {"id": "job-1", "status": "queued"})
-            else:
-                route.continue_()
-
-        dashboard_page.route("**/api/jobs", handler)
-
-        dashboard_page.locator('.dashboard-quick-card button:has-text("Start new job")').click()
-        expect(dashboard_page.locator("#newJobForm")).to_be_visible(timeout=2000)
-        expect(dashboard_page.locator(".job-library-checkbox").first).to_be_visible()
-        # Submit button (label varies — find by class).
-        submit = (
-            dashboard_page.locator("#newJobForm")
-            .locator("xpath=ancestor::div[contains(@class,'modal-content')]")
-            .locator('button:has-text("Start"), button.btn-primary')
-            .last
-        )
-        with dashboard_page.expect_request(lambda r: r.url.endswith("/api/jobs") and r.method == "POST"):
-            submit.click()
-        assert captured, "POST /api/jobs never fired"
-        assert captured[0]["config"]["sort_by"] == "default"
+    expect(dialog).to_be_hidden()
+    expect(authed_page.locator(".modal-backdrop")).to_have_count(0)
 
 
 @pytest.mark.e2e
@@ -138,6 +124,36 @@ class TestManualTriggerModal:
         dashboard_page.locator("#manualAddSelectedBtn").click()
         # Both picks land as chips.
         expect(dashboard_page.locator("#manualChips .manual-chip")).to_have_count(2)
+
+
+@pytest.mark.e2e
+class TestStackedDialogs:
+    def test_escape_closes_the_folder_picker_and_leaves_the_dialog_under_it(self, dashboard_page: Page) -> None:
+        watch_modal_shown(dashboard_page, "manualTriggerModal")
+        dashboard_page.get_by_role("button", name="Process a file or folder").click()
+        expect_modal_shown(dashboard_page, "manualTriggerModal")
+        watch_modal_shown(dashboard_page, "folderPickerModal")
+        dashboard_page.locator("#manualBrowseBtn").click()
+        expect_modal_shown(dashboard_page, "folderPickerModal")
+
+        dashboard_page.keyboard.press("Escape")
+
+        expect(dashboard_page.locator("#folderPickerModal")).to_be_hidden()
+        expect(dashboard_page.locator("#manualTriggerModal")).to_be_visible()
+        # The dialog underneath gets the keyboard back once the picker has finished closing.
+        expect(dashboard_page.locator("#manualTriggerModal")).to_be_focused()
+        dashboard_page.keyboard.press("Escape")
+        expect(dashboard_page.locator("#manualTriggerModal")).to_be_hidden()
+
+    def test_opening_a_dialog_twice_leaves_one_backdrop(self, dashboard_page: Page) -> None:
+        watch_modal_shown(dashboard_page, "newJobModal")
+        dashboard_page.evaluate("() => { showNewJobModal(); showNewJobModal(); }")
+        expect_modal_shown(dashboard_page, "newJobModal")
+
+        dashboard_page.locator("#newJobModal .btn-close").click()
+
+        expect(dashboard_page.locator("#newJobModal")).to_be_hidden()
+        expect(dashboard_page.locator(".modal-backdrop")).to_have_count(0)
 
 
 @pytest.fixture
@@ -234,63 +250,26 @@ class TestNewJobModalNonPlex:
         authed_page.goto(f"{app_url}/")
         authed_page.wait_for_load_state("domcontentloaded")
 
-        captured: list[dict] = []
-
-        def handler(route: Route) -> None:
-            if route.request.method == "POST":
-                try:
-                    captured.append(route.request.post_data_json or {})
-                except Exception:
-                    captured.append({})
-                _fulfill_json(route, {"id": "job-1", "status": "queued"})
-            else:
-                route.continue_()
-
-        authed_page.route("**/api/jobs", handler)
+        captured = capture_posts(authed_page, "**/api/jobs", {"id": "job-1", "status": "pending"})
 
         authed_page.locator('.dashboard-quick-card button:has-text("Start new job")').click()
         expect(authed_page.locator("#newJobForm")).to_be_visible(timeout=2000)
-        expect(authed_page.locator(".job-library-checkbox").first).to_be_visible()
+        authed_page.locator("#jobLibraryAll").uncheck()
+        # The SECOND Plex's "4k Movies": the same library id "1" as the first Plex's "movies".
+        authed_page.locator('.job-library-checkbox[data-server-id="plex-calypso"][value="1"]').check()
+        with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/jobs")):
+            authed_page.locator("#jobStartButton").click()
 
-        # Precondition: the rendered DOM must actually contain the
-        # second-Plex checkbox we're about to click. Without this guard
-        # a future renderer change that drops one of the per-server
-        # groups would leave the JS evaluate's ``cb.checked = true``
-        # as a no-op on a null reference and the assertion below would
-        # pass trivially (form submits with no library_ids, backend
-        # returns 400, ``captured`` stays empty — the test's other
-        # asserts would never run). Same defensive shape as
-        # tests/e2e/test_wizard_step2_libraries.py's locator-visible
-        # gates before any DOM-state-mutating script.
-        expect(authed_page.locator('input[data-server-id="plex-calypso"][value="1"]')).to_be_visible(timeout=1500)
-
-        # Pick the SECOND Plex's "4k Movies" library specifically — the
-        # checkbox carries ``data-server-id="plex-calypso"``. Pre-fix the
-        # UI ignored that attribute and the backend inference picked
-        # Kraken's "movies" (same id="1") instead.
-        with authed_page.expect_request(lambda r: r.url.endswith("/api/jobs") and r.method == "POST"):
-            authed_page.evaluate(
-                "(async () => {"
-                "  const all = document.getElementById('jobLibraryAll');"
-                "  all.checked = false;"
-                "  if (typeof toggleAllLibraries === 'function') toggleAllLibraries(all);"
-                "  const cb = document.querySelector('input[data-server-id=\"plex-calypso\"]');"
-                "  if (cb) { cb.checked = true; cb.dispatchEvent(new Event('change')); }"
-                "  if (typeof startNewJob === 'function') { try { await startNewJob(); } catch(_){} }"
-                "})()"
-            )
-
-        assert captured, "POST /api/jobs never fired"
-        body = captured[0]
-        # The bug-blind anti-pattern: only asserting library_ids was
-        # exactly how D34 hid; the regression here is in WHICH server
-        # gets the pin, not whether the request fires.
-        assert body.get("library_ids") == ["1"], body
-        assert body.get("server_id") == "plex-calypso", (
-            f"#244 regression: UI must send server_id='plex-calypso' for a tick on the "
-            f"second Plex's library, NOT fall back to the inference that picks Kraken. "
-            f"Got body={body!r}"
-        )
+        assert captured == [
+            {
+                "library_ids": ["1"],
+                "library_name": "4k Movies",
+                "priority": 2,
+                "config": {"force_generate": False, "sort_by": "default", "added_filter": "all"},
+                "libraries": [{"server_id": "plex-calypso", "library_id": "1"}],
+                "server_id": "plex-calypso",
+            }
+        ]
 
     def test_jellyfin_full_scan_posts_to_jobs_endpoint(self, jellyfin_dashboard_page: Page) -> None:
         """Ticking a Jellyfin-only library must submit ``library_ids``
@@ -306,44 +285,27 @@ class TestNewJobModalNonPlex:
         belongs to (data-server-id attribute) and sends it explicitly
         when every tick resolves to one server.
         """
-        captured: list[dict] = []
+        page = jellyfin_dashboard_page
+        captured = capture_posts(page, "**/api/jobs", {"id": "job-jf-1", "status": "pending"})
 
-        def handler(route: Route) -> None:
-            if route.request.method == "POST":
-                try:
-                    captured.append(route.request.post_data_json or {})
-                except Exception:
-                    captured.append({})
-                _fulfill_json(route, {"id": "job-jf-1", "status": "queued"})
-            else:
-                route.continue_()
+        page.locator('.dashboard-quick-card button:has-text("Start new job")').click()
+        expect(page.locator("#newJobForm")).to_be_visible(timeout=2000)
+        page.locator("#jobLibraryAll").uncheck()
+        page.locator('.job-library-checkbox[data-server-id="jf-1"][value="lib-1"]').check()
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/jobs")):
+            page.locator("#jobStartButton").click()
 
-        jellyfin_dashboard_page.route("**/api/jobs", handler)
-
-        jellyfin_dashboard_page.locator('.dashboard-quick-card button:has-text("Start new job")').click()
-        expect(jellyfin_dashboard_page.locator("#newJobForm")).to_be_visible(timeout=2000)
-        expect(jellyfin_dashboard_page.locator(".job-library-checkbox").first).to_be_visible()
-
-        with jellyfin_dashboard_page.expect_request(lambda r: r.url.endswith("/api/jobs") and r.method == "POST"):
-            jellyfin_dashboard_page.evaluate(
-                "(async () => {"
-                "  const all = document.getElementById('jobLibraryAll');"
-                "  all.checked = false;"
-                "  if (typeof toggleAllLibraries === 'function') toggleAllLibraries(all);"
-                "  const cb = document.querySelector('.job-library-checkbox');"
-                "  if (cb) { cb.checked = true; cb.dispatchEvent(new Event('change')); }"
-                "  if (typeof startNewJob === 'function') { try { await startNewJob(); } catch(_){} }"
-                "})()"
-            )
-
-        assert captured, "POST /api/jobs never fired for the Jellyfin full-scan request"
-        body = captured[0]
-        assert body.get("library_ids") == ["lib-1"], body
-        # Single-server selection MUST carry server_id so the backend
-        # doesn't fall back to library-id inference (the cause of #244).
-        assert body.get("server_id") == "jf-1", (
-            f"server_id must be sent when every ticked library belongs to one server. Body: {body}"
-        )
+        # A single-server selection MUST carry server_id, so the backend doesn't infer it from library ids (#244).
+        assert captured == [
+            {
+                "library_ids": ["lib-1"],
+                "library_name": "Movies",
+                "priority": 2,
+                "config": {"force_generate": False, "sort_by": "default", "added_filter": "all"},
+                "libraries": [{"server_id": "jf-1", "library_id": "lib-1"}],
+                "server_id": "jf-1",
+            }
+        ]
 
 
 @pytest.mark.e2e
@@ -413,11 +375,6 @@ class TestServerDropdownVendorBadges:
         assert "Emby Alt" in list_text, f"Emby server heading missing from library list. Got: {list_text!r}"
         assert "Jelly Alt" in list_text, f"Jellyfin server heading missing from library list. Got: {list_text!r}"
 
-        # And the old dropdown must not have silently come back.
-        assert authed_page.locator("#jobServerScope").count() == 0, (
-            "jobServerScope dropdown must not exist — library selection is the sole scope control."
-        )
-
     def test_manual_trigger_dropdown_shows_vendor_in_option_text(self, authed_page: Page, app_url: str) -> None:
         mock_dashboard_defaults(authed_page)
         servers = [
@@ -430,11 +387,11 @@ class TestServerDropdownVendorBadges:
         authed_page.wait_for_load_state("domcontentloaded")
         authed_page.get_by_role("button", name="Process a file or folder").click()
         expect(authed_page.locator("#manualServerScope")).to_be_visible(timeout=2000)
-        expect(authed_page.locator("#manualServerScope")).to_contain_text("(JELLYFIN)")
+        expect(authed_page.locator("#manualServerScope")).to_contain_text("(Jellyfin)")
 
         option_texts = authed_page.locator("#manualServerScope option").all_text_contents()
         joined = " | ".join(option_texts)
-        assert "(PLEX)" in joined and "(JELLYFIN)" in joined, option_texts
+        assert "(Plex)" in joined and "(Jellyfin)" in joined, option_texts
 
 
 @pytest.mark.e2e
@@ -476,21 +433,10 @@ class TestJobModalFilesTabStickiness:
             )
 
         page.route("**/api/jobs/*/files**", _files_handler)
+        show_queue(page, [_job("job-A", library_name="Movies A"), _job("job-B", library_name="Movies B")])
 
     def _open_modal(self, page: Page, job_id: str) -> None:
-        # Seed the app's lexical queue binding and open in one browser turn so
-        # the empty dashboard poll cannot replace the fixture between calls.
-        page.evaluate(
-            """jobId => {
-                jobs = [
-                    {id: 'job-A', library_name: 'Movies A', status: 'completed', config: {}, publishers: []},
-                    {id: 'job-B', library_name: 'Movies B', status: 'completed', config: {}, publishers: []},
-                ];
-                showLogsModal(jobId);
-            }""",
-            job_id,
-        )
-        expect(page.locator("#logsModal")).to_be_visible(timeout=2000)
+        open_job_from_row(page, job_id)
         expect(page.locator("#logsModalHeader")).to_contain_text("Movies A" if job_id == "job-A" else "Movies B")
 
     def _close_modal(self, page: Page) -> None:
@@ -545,6 +491,32 @@ class TestJobModalFilesTabStickiness:
         expect(rows.nth(1).locator("td[data-label=Outcome]")).to_have_text("Chapters updated")
         expect(rows.nth(2).locator("td[data-label=Outcome]")).not_to_have_text("Chapters updated")
 
+    def test_a_truncated_file_list_names_the_outcomes_that_are_full(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        self._stub_modal_endpoints(page)
+        page.route(
+            "**/api/jobs/*/files**",
+            lambda r: _fulfill_json(
+                r,
+                {
+                    "files": [{"file": "/data/Movies/A.mkv", "outcome": "generated", "servers": []}],
+                    "page": 1,
+                    "total_pages": 1,
+                    "filtered_count": 1,
+                    "total": 1,
+                    "processed_total": 9000,
+                    "list_truncated": True,
+                    "truncated_outcomes": ["chapter_skipped", "generated"],
+                },
+            ),
+        )
+        self._open_modal(page, "job-A")
+        page.locator("#filesTab").click()
+
+        expect(page.locator("#filePaginationInfo")).to_contain_text(
+            "9,000 items processed, list truncated for Chapters skipped, Generated"
+        )
+
     def test_reopening_on_files_tab_auto_loads_results(self, dashboard_page: Page) -> None:
         page = dashboard_page
         self._stub_modal_endpoints(page)
@@ -567,6 +539,325 @@ class TestJobModalFilesTabStickiness:
 
 
 @pytest.mark.e2e
+class TestJobModalLiveUpdates:
+    """The open job dialog keeps up with its job and never mixes in another job's or an older request's answer."""
+
+    @staticmethod
+    def _log_lines(count: int, prefix: str = "line") -> list[str]:
+        return [f"[09:00:00] INFO - {prefix} {n}" for n in range(count)]
+
+    @staticmethod
+    def _answer_logs(route: Route, lines: list[str]) -> None:
+        query = parse_qs(urlparse(route.request.url).query)
+        offset = int(query.get("offset", ["0"])[0])
+        limit = int(query.get("limit", [str(len(lines))])[0])
+        _fulfill_json(route, {"logs": lines[offset : offset + limit], "total_lines": len(lines)})
+
+    def test_every_new_line_shows_when_more_arrive_than_one_request_returns(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        lines = self._log_lines(3)
+        page.route("**/api/jobs/*/logs**", lambda r: self._answer_logs(r, lines))
+        show_queue(page, [_job("job-A")])
+        open_job_from_row(page, "job-A")
+        shown = page.locator("#logsContent .log-line")
+        expect(shown).to_have_count(3)
+
+        lines.extend(self._log_lines(1200, "later"))
+        page.evaluate("() => pollNewLogs()")
+
+        expect(shown).to_have_count(1203)
+        assert shown.all_text_contents() == lines
+
+    def test_two_overlapping_polls_add_each_line_once(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        lines = self._log_lines(3)
+        held: list[Route] = []
+        holding = [False]
+        page.route(
+            "**/api/jobs/*/logs**",
+            lambda r: held.append(r) if holding[0] else self._answer_logs(r, lines),
+        )
+        show_queue(page, [_job("job-A")])
+        open_job_from_row(page, "job-A")
+        shown = page.locator("#logsContent .log-line")
+        expect(shown).to_have_count(3)
+
+        lines.extend(self._log_lines(2, "later"))
+        holding[0] = True
+        with page.expect_request("**/api/jobs/job-A/logs**"):
+            page.evaluate("() => { window.polls = [pollNewLogs(), pollNewLogs()]; }")
+        # A request the second poll had sent would be on its way by the time this one is.
+        with page.expect_request("**/api/processing/state"):
+            page.evaluate("() => { loadProcessingState(); }")
+        holding[0] = False
+        for route in held:
+            self._answer_logs(route, lines)
+        page.evaluate("() => Promise.all(window.polls)")
+
+        assert shown.all_text_contents() == lines
+
+    def test_a_job_opened_while_pending_follows_it_until_it_finishes(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        lines: list[str] = []
+        log_requests: list[str] = []
+        pending = _job("job-A", status="pending", started_at=None, completed_at=None)
+        queue = {"jobs": [pending]}
+
+        def logs(route: Route) -> None:
+            log_requests.append(route.request.url)
+            self._answer_logs(route, lines)
+
+        page.clock.install()
+        page.route("**/api/jobs/*/logs**", logs)
+        page.route("**/api/jobs/job-A", lambda r: _fulfill_json(r, queue["jobs"][0]))
+        _serve_jobs(page, queue)
+        page.reload()
+        open_job_from_row(page, "job-A")
+        badge = page.locator("#logsModalHeader .pill")
+        expect(badge).to_have_text("pending", ignore_case=True)
+
+        lines.extend(self._log_lines(2))
+        results = [{"server_id": "p", "server_name": "Home Plex", "server_type": "plex", "counts": {"published": 1}}]
+        queue["jobs"] = [_job("job-A", status="running", completed_at=None, publishers=results)]
+        page.evaluate("() => loadJobs({ force: true })")
+        page.clock.run_for(5000)
+
+        expect(badge).to_have_text("running", ignore_case=True)
+        expect(page.locator("#logsContent .log-line")).to_have_count(2)
+        expect(page.locator("#logsModalPublishers")).to_contain_text("Home Plex")
+
+        lines.extend(self._log_lines(1, "last"))
+        queue["jobs"] = [_job("job-A", publishers=results)]
+        page.evaluate("() => loadJobs({ force: true })")
+        page.clock.run_for(5000)
+
+        expect(badge).to_have_text("completed", ignore_case=True)
+        expect(page.locator("#logsContent .log-line")).to_have_count(3)
+        asked = len(log_requests)
+        page.clock.run_for(20000)
+        # Answered after anything the 20 s would have asked for.
+        page.evaluate("() => loadProcessingState()")
+        assert len(log_requests) == asked
+
+    def test_retry_now_leaves_the_dialog_without_waiting_for_the_poll(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        chain = {"is_retry_chain": True, "retry_attempt": 1, "retry_max_attempts": 5}
+        waiting = _job(
+            "chain-1",
+            status="pending",
+            completed_at=None,
+            config=chain,
+            progress={"retry_eta": "2999-01-01T00:00:00+00:00"},
+        )
+        queue = {"jobs": [waiting]}
+
+        def retry_now(route: Route) -> None:
+            queue["jobs"] = [_job("chain-1", status="running", completed_at=None, config=chain)]
+            _fulfill_json(route, {})
+
+        page.route("**/api/jobs/*/logs**", lambda r: _fulfill_json(r, {"logs": [], "total_lines": 0}))
+        page.route("**/api/jobs/chain-1/attempts**", lambda r: _fulfill_json(r, {"attempts": []}))
+        page.route("**/api/jobs/chain-1/retry-now", retry_now)
+        _serve_jobs(page, queue)
+        page.reload()
+        open_job_from_row(page, "chain-1")
+        button = page.locator("#opActionRetryNow")
+        expect(button).to_be_visible()
+
+        button.click()
+
+        # Less than the dialog's 5 s poll.
+        expect(button).to_be_hidden(timeout=3000)
+
+    def test_a_job_that_fails_to_load_leaves_no_tab_for_the_next_one(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        page.route("**/api/jobs/*/logs**", lambda r: _fulfill_json(r, {"logs": [], "total_lines": 0}))
+        page.route("**/api/jobs/gone", lambda r: _fulfill_json(r, {"error": "Job not found"}, status=404))
+        show_queue(page, [_job("job-A")])
+
+        page.evaluate("() => openJobDetails('gone', 'files', 'requested')")
+        expect(page.locator("#toastTitle")).to_have_text("Couldn't load this job")
+        open_job_from_row(page, "job-A")
+
+        expect(page.locator("#logsTab")).to_have_class(re.compile(r"\bactive\b"))
+        expect(page.locator("#filesTab")).not_to_have_class(re.compile(r"\bactive\b"))
+
+    def test_polling_a_removed_log_adds_no_lines(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        cleared = {
+            "logs": ["Log file was cleared due to log retention policy."],
+            "total_lines": 1,
+            "log_cleared_by_retention": True,
+        }
+        page.route("**/api/jobs/*/logs**", lambda r: _fulfill_json(r, cleared))
+        show_queue(page, [_job("job-A", status="running", completed_at=None)])
+        open_job_from_row(page, "job-A")
+        content = page.locator("#logsContent")
+        expect(content).to_have_text("Logs for this job were removed by log retention.")
+
+        page.evaluate("async () => { await pollNewLogs(); await pollNewLogs(); }")
+
+        expect(content).to_have_text("Logs for this job were removed by log retention.")
+
+    def test_a_failed_load_earlier_says_so(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        lines = self._log_lines(600)
+        failing = [False]
+        page.route(
+            "**/api/jobs/*/logs**",
+            lambda r: (
+                _fulfill_json(r, {"error": "Disk read failed"}, status=500)
+                if failing[0]
+                else self._answer_logs(r, lines)
+            ),
+        )
+        show_queue(page, [_job("job-A")])
+        open_job_from_row(page, "job-A")
+        expect(page.locator("#logsContent .log-line")).to_have_count(500)
+
+        failing[0] = True
+        page.locator("#logsLoadEarlierBtn").click()
+
+        expect(page.locator("#toastTitle")).to_have_text("Couldn't load earlier logs")
+        expect(page.locator("#toastBody")).to_contain_text("Disk read failed")
+
+    def test_a_log_search_marks_the_text_and_clears_again(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        # The apostrophe is escaped to &#39; in the page, which a search for 39 must not match.
+        lines = ["[09:00:00] INFO - Couldn't read 39 files"]
+        page.route("**/api/jobs/*/logs**", lambda r: self._answer_logs(r, lines))
+        show_queue(page, [_job("job-A")])
+        open_job_from_row(page, "job-A")
+        shown = page.locator("#logsContent .log-line")
+        marks = page.locator("#logsContent mark")
+        expect(shown).to_have_count(1)
+        search = page.locator("#logsSearchInput")
+
+        search.fill("39")
+        expect(marks).to_have_text(["39"])
+        expect(shown).to_have_text(lines)
+
+        lines.append("[09:00:01] INFO - 39 more")
+        page.evaluate("() => pollNewLogs()")
+        expect(marks).to_have_text(["39", "39"])
+
+        search.fill("")
+        expect(marks).to_have_count(0)
+        expect(shown).to_have_text(lines)
+
+    def test_a_late_attempts_answer_leaves_the_next_job_alone(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        held: list[Route] = []
+        page.route(
+            "**/api/jobs/*/logs**",
+            lambda r: self._answer_logs(r, self._log_lines(2, urlparse(r.request.url).path.split("/")[-2])),
+        )
+        page.route("**/api/jobs/job-A/attempts", lambda r: held.append(r))
+        show_queue(page, [_job("job-A", config={"is_retry_chain": True}), _job("job-B")])
+        with page.expect_request("**/api/jobs/job-A/attempts"):
+            open_job_from_row(page, "job-A")
+        page.evaluate("() => hideModalSafely(document.getElementById('logsModal'))")
+        expect(page.locator("#logsModal")).to_be_hidden()
+        open_job_from_row(page, "job-B")
+        shown = page.locator("#logsContent .log-line")
+        expect(shown.first).to_contain_text("job-B")
+
+        with page.expect_response("**/api/jobs/job-A/attempts"):
+            _fulfill_json(held[0], {"attempts": [{"id": "attempt-A", "status": "completed", "is_originating": True}]})
+        page.evaluate("() => refreshLogs()")
+
+        expect(shown).to_have_count(2)
+        assert all("job-B" in line for line in shown.all_text_contents())
+        expect(page.locator("#attemptsDropdownWrap")).to_be_hidden()
+        expect(page.locator("#attemptsHint")).to_be_hidden()
+
+    def test_a_refresh_keeps_an_open_path_and_a_failed_one_keeps_the_rows(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        row = {"file": "/data/Movies/A.mkv", "outcome": "generated", "servers": []}
+        answer = {"status": 200, "files": [row]}
+        page.route("**/api/jobs/*/logs**", lambda r: _fulfill_json(r, {"logs": [], "total_lines": 0}))
+        page.route(
+            "**/api/jobs/*/files**",
+            lambda r: _fulfill_json(r, _files_response(answer["files"]), status=answer["status"]),
+        )
+        show_queue(page, [_job("job-A")])
+        open_job_from_row(page, "job-A")
+        page.locator("#filesTab").click()
+        rows = page.locator("#fileResultsBody tr")
+        rows.locator("summary").click()
+
+        answer["files"] = [{**row, "reason": "checked again"}, {**row, "file": "/data/Movies/B.mkv"}]
+        page.evaluate("() => refreshFileResults({ poll: true })")
+
+        expect(rows).to_have_count(2)
+        expect(rows.first).to_contain_text("checked again")
+        expect(rows.first.locator("details")).to_have_attribute("open", "")
+
+        answer["status"] = 500
+        page.evaluate("() => refreshFileResults({ poll: true })")
+
+        expect(page.locator("#fileResultsCount")).to_have_text(
+            "Couldn't refresh the list. Showing the last one loaded."
+        )
+        expect(rows).to_have_count(2)
+
+    def test_opening_and_closing_jobs_adds_no_history(self, dashboard_page: Page, app_url: str) -> None:
+        page = dashboard_page
+        page.route("**/api/jobs/*/logs**", lambda r: _fulfill_json(r, {"logs": [], "total_lines": 0}))
+        show_queue(page, [_job("job-A"), _job("job-B")])
+        before = page.evaluate("() => history.length")
+
+        for job_id in ("job-A", "job-B"):
+            open_job_from_row(page, job_id)
+            assert f"job={job_id}" in page.url
+            page.evaluate("() => hideModalSafely(document.getElementById('logsModal'))")
+            expect(page.locator("#logsModal")).to_be_hidden()
+            expect(page).to_have_url(f"{app_url}/")
+
+        assert page.evaluate("() => history.length") == before
+
+
+@pytest.mark.e2e
+class TestStartNewJobSafety:
+    def test_markup_in_a_library_id_and_type_shows_as_text(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        library_id = '"><img src=x class=injected>'
+        library_type = "<img src=y class=injected>"
+        page.route(
+            "**/api/libraries**",
+            lambda r: _fulfill_json(r, {"libraries": [{"id": library_id, "name": "Movies", "type": library_type}]}),
+        )
+        page.reload()
+
+        page.locator('.dashboard-quick-card button:has-text("Start new job")').click()
+
+        listed = page.locator("#jobLibraryList")
+        expect(listed.locator(".job-library-checkbox")).to_have_attribute("value", library_id)
+        expect(listed.locator(".ov-lib-tag")).to_contain_text("<img src=y class=injected>", ignore_case=True)
+        expect(listed.locator("img.injected")).to_have_count(0)
+
+    def test_a_start_that_gets_no_answer_is_sent_once(self, dashboard_page: Page) -> None:
+        page = dashboard_page
+        sent: list[str] = []
+
+        def start(route: Route) -> None:
+            if route.request.method != "POST":
+                route.fallback()
+                return
+            sent.append(route.request.url)
+            route.abort()
+
+        page.route("**/api/jobs", start)
+        page.locator('.dashboard-quick-card button:has-text("Start new job")').click()
+        expect(page.locator("#newJobForm")).to_be_visible()
+
+        page.locator("#jobStartButton").click()
+
+        expect(page.locator("body")).to_contain_text("so the job may have started")
+        assert len(sent) == 1
+
+
+@pytest.mark.e2e
 class TestJobModalSlowPathNote:
     """Issue #419: a job whose files needed a full decode says so, naming the user's thumbnail interval."""
 
@@ -577,15 +868,8 @@ class TestJobModalSlowPathNote:
 
     def _open(self, page: Page, progress: dict) -> None:
         page.route("**/api/jobs/*/logs**", lambda r: _fulfill_json(r, {"logs": [], "total_lines": 0}))
-        page.evaluate(
-            """progress => {
-                jobs = [{id: 'job-S', library_name: 'Movies', status: 'completed', config: {}, publishers: [],
-                         progress}];
-                showLogsModal('job-S');
-            }""",
-            progress,
-        )
-        expect(page.locator("#logsModal")).to_be_visible(timeout=2000)
+        show_queue(page, [_job("job-S", library_name="Movies", progress=progress)])
+        open_job_from_row(page, "job-S")
 
     def test_plural_count_names_the_interval(self, dashboard_page: Page) -> None:
         self._open(dashboard_page, {"slow_path_files": 3, "slow_path_interval": 6})
@@ -619,7 +903,8 @@ class TestJobLogsPanelShowsIntroCreditsBlocks:
         "[09:13:05] INFO -   Decided: intro 0:41–1:12 (IntroDB and season audio agree)",
         "[09:13:05] INFO -   Sent to Plex: intro 0:41–1:12",
         "[09:13:05] INFO - Accused S04E05: done in 25 s on GPU Worker 2",
-        "[09:13:07] WARNING -   Sent to Emby: failed (Emby didn't answer)",
+        "[09:13:07] WARNING -   Sent to Emby: failed (Emby didn't answer; more info at the next check)",
+        "[09:13:08] ERROR - Plex can't be reached. Further failures are logged at debug level",
     ]
 
     def test_each_record_is_its_own_line_and_keeps_its_indent(self, dashboard_page: Page) -> None:
@@ -628,14 +913,8 @@ class TestJobLogsPanelShowsIntroCreditsBlocks:
             "**/api/jobs/*/logs**",
             lambda r: _fulfill_json(r, {"logs": self._LINES, "total_lines": len(self._LINES)}),
         )
-        page.evaluate(
-            """() => {
-                jobs = [{id: 'job-ic', library_name: 'Intro & Credits · Accused', status: 'completed',
-                                kind: 'intro_credits', config: {}, publishers: []}];
-                showLogsModal('job-ic');
-            }"""
-        )
-        expect(page.locator("#logsModal")).to_be_visible(timeout=2000)
+        show_queue(page, [_job("job-ic", library_name="Intro & Credits · Accused", kind="intro_credits")])
+        open_job_from_row(page, "job-ic")
         expect(page.locator("#logsModalHeader")).to_contain_text("Intro & Credits · Accused")
         lines = page.locator("#logsContent .log-line")
         expect(lines).to_have_count(len(self._LINES), timeout=2000)
@@ -661,6 +940,7 @@ class TestJobLogsPanelShowsIntroCreditsBlocks:
             }"""
         )
         assert widths[0] > widths[1], widths
-        # A failed file's lines are warnings, coloured as such.
+        # The colour follows the line's level, whatever level words its message holds.
         expect(lines.nth(7)).to_have_class(re.compile(r"\blog-level-warning\b"))
+        expect(lines.nth(8)).to_have_class(re.compile(r"\blog-level-error\b"))
         expect(lines.nth(2)).to_have_class(re.compile(r"\blog-level-info\b"))

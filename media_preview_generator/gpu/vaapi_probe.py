@@ -18,6 +18,8 @@ from __future__ import annotations
 import subprocess
 from functools import cache
 
+from ..subprocesses import bounded_process
+
 # Kernel drivers that correspond to Intel GPUs (worth probing vainfo for
 # the user-space VA-API driver identity, since the kernel driver name
 # alone is misleading — i915/xe sit underneath iHD).
@@ -46,14 +48,12 @@ def _probe_vaapi_driver(render_device: str) -> str | None:
         success, or None if the probe could not determine a driver.
     """
     try:
-        result = subprocess.run(
+        result = bounded_process.run_bounded(
             ["vainfo", "--display", "drm", "--device", render_device],
-            capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=5,
-            check=False,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return None
@@ -67,7 +67,7 @@ def _probe_vaapi_driver(render_device: str) -> str | None:
     return None
 
 
-def _format_driver_label(render_device: str, kernel_driver: str) -> str:
+def format_driver_label(render_device: str, kernel_driver: str) -> str:
     """Build the parenthesised driver label for a GPU log line.
 
     For Intel GPUs the label shows both the kernel DRM driver (``i915``

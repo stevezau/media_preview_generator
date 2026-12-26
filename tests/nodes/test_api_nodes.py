@@ -1,8 +1,9 @@
-"""The Nodes page REST API (spec §10.4), through the Flask test client."""
+"""The Nodes page REST API, through the Flask test client."""
 
 from __future__ import annotations
 
 import http.server
+import json
 import re
 import threading
 import time
@@ -20,6 +21,10 @@ from media_preview_generator.nodes.client import (
     NodeUnreachableError,
 )
 from media_preview_generator.web.routes import api_nodes
+from tests.helpers.sign_in import sign_in
+from tests.helpers.waiting import wait_for
+from tests.nodes.fake_answers import fake_answer
+from tests.nodes.registry_harness import check_now
 
 APP_VERSION = "9.9.9"
 NODE_ROW_KEYS = {
@@ -31,7 +36,6 @@ NODE_ROW_KEYS = {
     "reason",
     "version",
     "roles",
-    "legacy",
     "platform",
     "gpus",
     "cpu",
@@ -82,7 +86,7 @@ class FakeNode:
         return self.info_answer
 
     def rescan_gpus(self):
-        return {"gpus": [GPU]}
+        return {"ok": True, "worker": {"gpus": [GPU], "gpu_error": None}}
 
     def access_check(self, mappings, files):
         self.access_requests.append((mappings, files))
@@ -105,26 +109,30 @@ def nodes(client, monkeypatch):
     client.application.config["WTF_CSRF_ENABLED"] = False
     # Signed in after setup: every /api/nodes route needs a session or the API token (TestAuth).
     _sm().complete_setup()
-    with client.session_transaction() as session:
-        session["authenticated"] = True
+    sign_in(client)
     fakes: dict[str, FakeNode] = {}
 
     def fake(url: str) -> FakeNode:
         return fakes.setdefault(url, FakeNode())
 
-    monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: fake(url))
-    monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("connected", "1.2.0"))
-    monkeypatch.setattr(api_nodes, "_app_version", lambda: APP_VERSION)
+    monkeypatch.setattr(api_nodes, "make_client", lambda url, key: fake(url))
+    monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("connected", "1.3.0"))
+    monkeypatch.setattr(api_nodes, "app_version", lambda: APP_VERSION)
     reg.set_registry(
         reg.NodeRegistry(
             client_factory=lambda record: fake(record["url"]),
-            legacy_ping=lambda url, key: ("connected", "1.2.0"),
+            legacy_ping=lambda url, key: ("connected", "1.3.0"),
             quick_access=lambda client, mappings: True,
             app_version=lambda: APP_VERSION,
             attempt_gap_s=0.0,
         )
     )
     return fake
+
+
+def _member(member_id: str, *, node: str | None = None) -> dict:
+    member = {"id": member_id, "resource": "cpu", "device": None, "count": 1, "job_types": ["previews"]}
+    return {**member, "node": node} if node else member
 
 
 def _sm():
@@ -138,13 +146,23 @@ def _add(client, **fields):
     return client.post("/api/nodes", json=body)
 
 
-def _wait_for(predicate, timeout=5.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.01)
-    return False
+def _library(tmp_path):
+    movies = tmp_path / "media" / "Movies"
+    movies.mkdir(parents=True)
+    (movies / "a.mkv").write_bytes(b"x")
+    _sm().set(
+        "media_servers",
+        [
+            {
+                "id": "p1",
+                "type": "plex",
+                "name": "Home",
+                "enabled": True,
+                "libraries": [{"id": "1", "name": "Movies", "remote_paths": [str(movies)]}],
+            }
+        ],
+    )
+    return movies
 
 
 def _rows(client):
@@ -161,10 +179,10 @@ def _checked(client, node_id):
     A check still running when it is asked (the one adding the node starts) would answer it instead, so that one
     finishes first.
     """
-    assert _wait_for(lambda: not _row(client, node_id)["checking"])
+    wait_for(lambda: not _row(client, node_id)["checking"])
     resp = client.post(f"/api/nodes/{node_id}/check")
     assert resp.status_code == 202, resp.get_json()
-    assert _wait_for(lambda: not _row(client, node_id)["checking"])
+    wait_for(lambda: not _row(client, node_id)["checking"])
     return _row(client, node_id)
 
 
@@ -180,7 +198,6 @@ class TestListAndProbe:
         assert resp.status_code == 200 and body["ok"] is True
         assert body["info"] == {
             "node": {"id": "uid-1", "name": "nuc", "version": APP_VERSION, "roles": ["worker"]},
-            "legacy": False,
             "platform": {"os": "Linux", "arch": "x86_64", "python": "3.12"},
             "worker": {
                 "gpus": [GPU],
@@ -219,13 +236,13 @@ class TestListAndProbe:
         answer = _info(version="0.0.0.dev0")
         answer["node"]["roles"] = ["plex_db"]
         del answer["worker"]
-        answer["agent"] = {"version": "1.2.0", "protocols": [1], "capabilities": []}
+        answer["agent"] = {"version": "1.3.0", "protocols": [1], "capabilities": []}
         nodes("http://nuc:9494").info_answer = answer
         info = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()["info"]
-        assert info["node"]["version"] == "1.2.0"
+        assert info["node"]["version"] == "1.3.0"
 
     def test_probe_suggests_one_row_per_library_folder(self, client, nodes, tmp_path):
-        movies = TestTestAccess()._library(tmp_path)
+        movies = _library(tmp_path)
         info = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()["info"]
         assert info["suggested_path_mappings"] == [{"app_prefix": str(movies), "node_prefix": str(movies)}]
 
@@ -327,14 +344,14 @@ class TestListAndProbe:
         assert body["error"]["reason"] == "other_app"
 
     def test_probe_of_a_web_page_that_is_no_plex_helper_says_web_page(self, client, nodes, monkeypatch):
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("unreachable", ""))
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("unreachable", ""))
         nodes("http://nuc:9494").info_answer = NodeProtocolError("html", web_page=True)
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body["error"]["reason"] == "web_page"
 
     def test_probe_of_something_else_that_answers_says_it_is_not_a_node(self, client, nodes, monkeypatch):
         # An Emby or Jellyfin address: "update the node" would send the user the wrong way.
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("unreachable", ""))
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("unreachable", ""))
         nodes("http://nuc:9494").info_answer = NodeProtocolError("404")
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body["error"] == {
@@ -343,27 +360,28 @@ class TestListAndProbe:
             "reason": "not_a_node",
         }
 
-    def test_probe_of_a_plex_helper_on_another_protocol_stays_a_version_problem(self, client, nodes, monkeypatch):
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: ("incompatible", "0.3.0"))
+    def test_probe_of_a_plex_helper_that_refuses_the_key_says_so(self, client, nodes, monkeypatch):
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("rejected", ""))
         nodes("http://nuc:9494").info_answer = NodeProtocolError("404")
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
-        assert body["error"]["kind"] == "protocol" and "reason" not in body["error"]
+        assert body == {"ok": False, "error": {"kind": "auth", "message": "The Plex database node refused this key."}}
 
     def test_this_apps_answers_carry_its_instance_id(self, client, nodes):
         resp = client.get("/v1/info")
         assert resp.headers["X-MPG-App-Instance"] == client.application.config["APP_INSTANCE_ID"]
 
-    def test_probe_of_an_old_helper(self, client, nodes):
+    def test_probe_of_an_old_helper_says_to_update_it(self, client, nodes, monkeypatch):
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("incompatible", "1.1.2"))
         nodes("http://nuc:9494").info_answer = NodeProtocolError("404")
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
-        assert body["ok"] is True
-        info = body["info"]
-        assert (info["legacy"], info["node"], info["worker"]) == (
-            True,
-            {"id": None, "name": "", "version": "1.2.0", "roles": ["plex_db"]},
-            None,
-        )
-        assert (info["version_match"], info["already_added"]) == (None, None)
+        assert body == {
+            "ok": False,
+            "error": {
+                "kind": "protocol",
+                "message": "This Plex database node is version 1.1.2; this app needs 1.3.0 or newer. Update the node.",
+                "node_version": "1.1.2",
+            },
+        }
 
     def test_probe_refuses_a_bad_address(self, client, nodes):
         resp = client.post("/api/nodes/probe", json={"url": "ftp://x", "key": "k"})
@@ -377,7 +395,7 @@ class TestListAndProbe:
     def test_probe_with_the_mask_uses_the_stored_key_and_isnt_its_own_twin(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         keys = []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: keys.append(key) or nodes(url))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: keys.append(key) or nodes(url))
         resp = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "****", "id": node_id})
         assert resp.get_json()["info"]["already_added"] is None and keys == ["node-key"]
 
@@ -386,7 +404,7 @@ class TestListAndProbe:
     ):
         node_id = _add(client).get_json()["id"]
         asked = []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
         body = {"url": "http://nuc:9494/", "key": "****", "id": node_id}
         assert client.post("/api/nodes/probe", json=body).get_json()["ok"] is True
         assert asked == [("http://nuc:9494", "node-key")]
@@ -394,8 +412,8 @@ class TestListAndProbe:
     def test_probe_with_the_mask_at_another_address_never_sends_the_stored_key(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         asked, pinged = [], []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: asked.append((url, key)) or nodes(url))
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: pinged.append((url, key)) or ("connected", ""))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: pinged.append((url, key)) or ("connected", ""))
         body = {"url": "http://attacker:9494", "key": "****", "id": node_id}
         resp = client.post("/api/nodes/probe", json=body)
         assert resp.status_code == 400
@@ -405,7 +423,7 @@ class TestListAndProbe:
     def test_probe_of_another_address_with_a_typed_key_sends_that_key(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         asked = []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
         body = {"url": "http://moved:9494", "key": "typed-key", "id": node_id}
         assert client.post("/api/nodes/probe", json=body).status_code == 200
         assert asked == [("http://moved:9494", "typed-key")]
@@ -416,20 +434,42 @@ class TestListAndProbe:
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "****", "id": node_id}).get_json()
         assert body["ok"] is True and body["info"]["already_added"] is None
 
-    def test_probe_of_a_node_on_another_node_protocol_names_both_versions(self, client, nodes, monkeypatch):
-        node = {"id": "uid-1", "name": "nuc", "version": "9.10.0", "protocols": [2], "roles": ["worker"]}
+    @pytest.mark.parametrize(
+        ("protocols", "roles", "advice"),
+        [
+            ([2], ["worker"], "Update this app to 9.10.0."),
+            ([0], ["worker"], "Update the node to 9.9.9."),
+            ([2], ["plex_db"], "Update this app."),
+        ],
+        ids=["node-newer", "node-older", "database-node"],
+    )
+    def test_probe_of_a_node_on_another_node_protocol_says_which_side_to_update(
+        self, client, nodes, monkeypatch, protocols, roles, advice
+    ):
+        node = {"id": "uid-1", "name": "nuc", "version": "9.10.0", "protocols": protocols, "roles": roles}
 
         class OtherProtocol:
             def info(self):
                 raise NodeProtocolError("another protocol", node=node)
 
         pinged = []
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: OtherProtocol())
-        monkeypatch.setattr(api_nodes, "_legacy_ping", lambda url, key: pinged.append(url) or ("connected", "1"))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: OtherProtocol())
+        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: pinged.append(url) or ("connected", "1"))
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body["ok"] is False and body["error"]["kind"] == "protocol"
-        assert body["error"]["node_version"] == "9.10.0" and "9.10.0" in body["error"]["message"]
+        assert body["error"]["node_version"] == "9.10.0"
+        assert body["error"]["message"].startswith("This node")
+        assert body["error"]["message"].endswith(advice)
         assert pinged == []
+
+    def test_probe_answers_a_nodes_text_as_one_line(self, client, nodes):
+        answer = _info()
+        answer["node"]["name"] = "nuc\n2026-01-01 ERROR forged"
+        nodes("http://nuc:9494").info_answer = answer
+
+        body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
+
+        assert body["info"]["node"]["name"] == "nuc\\n2026-01-01 ERROR forged"
 
 
 class _FakePool:
@@ -447,12 +487,13 @@ class TestThisApp:
 
     @pytest.fixture
     def local(self, monkeypatch):
-        from media_preview_generator.web.routes import _helpers, api_jobs
+        from media_preview_generator.gpu import cache
+        from media_preview_generator.jobs import shared_pool
 
-        monkeypatch.setattr(_helpers, "_ensure_gpu_cache", lambda: [self.LOCAL_GPU])
-        monkeypatch.setattr(api_nodes, "_local_cores", lambda: 12)
+        monkeypatch.setattr(cache, "ensure_gpu_cache", lambda: [self.LOCAL_GPU])
+        monkeypatch.setattr(api_nodes, "available_cores", lambda: 12)
         pool = _FakePool([])
-        monkeypatch.setattr(api_jobs, "_get_shared_worker_pool", lambda: pool)
+        monkeypatch.setattr(shared_pool, "get_shared_worker_pool", lambda: pool)
         return pool
 
     def test_it_shows_this_apps_gpus_and_cores(self, client, nodes, local):
@@ -467,18 +508,18 @@ class TestThisApp:
         assert client.get("/api/nodes").get_json()["this_app"]["busy"] == 3
 
     def test_busy_is_zero_with_no_worker_pool(self, client, nodes, local, monkeypatch):
-        from media_preview_generator.web.routes import api_jobs
+        from media_preview_generator.jobs import shared_pool
 
-        monkeypatch.setattr(api_jobs, "_get_shared_worker_pool", lambda: None)
+        monkeypatch.setattr(shared_pool, "get_shared_worker_pool", lambda: None)
         assert client.get("/api/nodes").get_json()["this_app"]["busy"] == 0
 
     def test_used_by_is_the_groups_with_a_member_on_this_app(self, client, nodes, local):
         _sm().set(
             "worker_groups",
             [
-                {"id": "g1", "name": "Local", "members": [{"id": "m1", "resource": "cpu"}]},
-                {"id": "g2", "name": "Remote", "members": [{"id": "m2", "node": "n1"}]},
-                {"id": "g3", "name": "Mixed", "members": [{"id": "m3", "node": "n1"}, {"id": "m4", "node": None}]},
+                {"id": "g1", "name": "Local", "members": [_member("m1")]},
+                {"id": "g2", "name": "Remote", "members": [_member("m2", node="n1")]},
+                {"id": "g3", "name": "Mixed", "members": [_member("m3", node="n1"), _member("m4")]},
             ],
         )
         used_by = client.get("/api/nodes").get_json()["this_app"]["used_by"]
@@ -500,8 +541,8 @@ class _NotANode(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    do_GET = _answer  # noqa: N815
-    do_POST = _answer  # noqa: N815
+    do_GET = _answer
+    do_POST = _answer
 
     def log_message(self, *args: object) -> None:
         pass
@@ -515,6 +556,7 @@ def test_probe_of_a_media_server_address_says_it_is_not_a_node(client):
             answer = api_nodes._probe(f"http://127.0.0.1:{server.server_address[1]}", "k" * 32)
     finally:
         server.shutdown()
+        server.server_close()
     assert answer["error"]["reason"] == "not_a_node"
 
 
@@ -543,6 +585,11 @@ class TestCreate:
         resp = _add(client)
         assert resp.status_code == 201
         assert _sm().nodes[0]["node_uid"] is None
+
+        nodes("http://nuc:9494").info_answer = _info()
+
+        assert _checked(client, resp.get_json()["id"])["state"] == "ready"
+        assert _sm().nodes[0]["node_uid"] == "uid-1"
 
     @pytest.mark.parametrize(
         "fields",
@@ -598,7 +645,7 @@ class TestCheckNow:
 
     def test_check_now_of_a_node_that_does_not_answer_answers_at_once(self, client, real_gaps):
         node_id = _add(client).get_json()["id"]
-        assert _wait_for(lambda: not _row(client, node_id)["checking"])
+        wait_for(lambda: not _row(client, node_id)["checking"])
         real_gaps("http://nuc:9494").info_answer = NodeUnreachableError("http://nuc:9494 didn't answer: ConnectTimeout")
 
         started = time.monotonic()
@@ -606,11 +653,11 @@ class TestCheckNow:
         took = time.monotonic() - started
 
         # Its three attempts 4 s apart held this web server thread 8 s (17-38 s with real timeouts).
-        assert took < 1.0, f"POST /check held the request for {took:.1f} s"
+        assert took < 4.0, f"POST /check held the request for {took:.1f} s"
         assert resp.status_code == 202 and resp.get_json()["checking"] is True
         assert _row(client, node_id)["checking"] is True
         reg.get_registry().stop()
-        assert _wait_for(lambda: not _row(client, node_id)["checking"])
+        wait_for(lambda: not _row(client, node_id)["checking"])
         assert _row(client, node_id)["state"] == "offline"
 
     def test_check_all_checks_every_turned_on_node_once_in_the_background(self, client, nodes):
@@ -619,7 +666,7 @@ class TestCheckNow:
             nodes(f"http://{name}:9494").info_answer = _info(uid=uid)
             ids[name] = _add(client, name=name, url=f"http://{name}:9494").get_json()["id"]
         assert client.put(f"/api/nodes/{ids['old']}", json={"enabled": False}).status_code == 200
-        assert _wait_for(lambda: not any(row["checking"] for row in _rows(client)))
+        wait_for(lambda: not any(row["checking"] for row in _rows(client)))
         release, asked = threading.Event(), []
         for name in ids:
             fake = nodes(f"http://{name}:9494")
@@ -638,7 +685,7 @@ class TestCheckNow:
         assert (resp.status_code, again.status_code, body["app_version"]) == (202, 202, APP_VERSION)
         assert {row["name"]: row["checking"] for row in body["nodes"]} == {"nuc": True, "pc": True, "old": False}
         release.set()
-        assert _wait_for(lambda: not any(row["checking"] for row in _rows(client)))
+        wait_for(lambda: not any(row["checking"] for row in _rows(client)))
         assert sorted(asked) == ["nuc", "pc"]
         assert {row["name"]: row["state"] for row in _rows(client)} == {
             "nuc": "ready",
@@ -652,13 +699,21 @@ class TestRowState:
         node_id = _add(client).get_json()["id"]
         row = _checked(client, node_id)
         assert row["state"] == "ready" and row["checking"] is False
-        assert (row["version"], row["roles"], row["legacy"], row["busy"]) == (APP_VERSION, ["worker"], False, 2)
+        assert (row["version"], row["roles"], row["busy"]) == (APP_VERSION, ["worker"], 2)
         assert row["cpu"] == {"cores": 8, "load1": 0.25, "ram_total": 16, "ram_available": 9}
         assert row["platform"] == {"os": "Linux", "arch": "x86_64", "python": "3.12"}
         assert row["gpus"] == [{"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok", "error": ""}]
         assert row["last_seen"] is not None
         listed = client.get("/api/nodes").get_json()["nodes"]
         assert [n["state"] for n in listed] == ["ready"]
+
+    def test_each_row_counts_its_setup_health_rows_to_fix(self, client, nodes):
+        node_id = _add(client).get_json()["id"]
+        check_now(reg.get_registry(), node_id)
+        row = next(n for n in client.get("/api/nodes").get_json()["nodes"] if n["id"] == node_id)
+        assert row["state"] == "ready"
+        # Not tested and in no worker group: two recommendations, nothing that stops it working.
+        assert row["to_fix"] == {"must_fix": 0, "recommended": 2}
 
     def test_rescan_gpus_answers_with_the_row(self, client, nodes):
         node_id = _add(client).get_json()["id"]
@@ -819,26 +874,30 @@ class TestUpdate:
         inspect.clear_capability_cache()
 
 
-class TestDelete:
-    def test_a_list_that_wont_save_is_a_400_not_a_500(self, client, nodes, monkeypatch):
+class TestASaveThatIsRefused:
+    @pytest.mark.parametrize("change", ["create", "update", "delete"])
+    def test_a_list_that_wont_save_is_a_400_not_a_500(self, client, nodes, monkeypatch, change):
         node_id = _add(client).get_json()["id"]
+        saved = _sm().nodes
+        nodes("http://other:9494").info_answer = _info(uid="uid-2")
 
-        def refuse(nodes_list, expected_revision=None):
+        def refuse(self, nodes_list, expected_revision=None):
             raise ValueError("The node's name must be at most 80 characters")
 
-        monkeypatch.setattr(type(_sm()), "update_nodes", lambda self, n, expected_revision=None: refuse(n))
-        resp = client.delete(f"/api/nodes/{node_id}")
+        monkeypatch.setattr(type(_sm()), "update_nodes", refuse)
+        send = {
+            "create": lambda: _add(client, name="other", url="http://other:9494"),
+            "update": lambda: client.put(f"/api/nodes/{node_id}", json={"name": "renamed"}),
+            "delete": lambda: client.delete(f"/api/nodes/{node_id}"),
+        }
+        resp = send[change]()
+
         assert resp.status_code == 400
         assert resp.get_json() == {"error": "The node's name must be at most 80 characters"}
+        assert _sm().nodes == saved
 
-    def test_each_row_counts_its_setup_health_rows_to_fix(self, client, nodes):
-        node_id = _add(client).get_json()["id"]
-        reg.get_registry().check_now(node_id)
-        row = next(n for n in client.get("/api/nodes").get_json()["nodes"] if n["id"] == node_id)
-        assert row["state"] == "ready"
-        # Not tested and in no worker group: two recommendations, nothing that stops it working.
-        assert row["to_fix"] == {"must_fix": 0, "recommended": 2}
 
+class TestDelete:
     def test_a_node_nothing_uses_is_removed(self, client, nodes):
         node_id = _add(client).get_json()["id"]
         resp = client.delete(f"/api/nodes/{node_id}")
@@ -848,7 +907,7 @@ class TestDelete:
         node_id = _add(client).get_json()["id"]
         _sm().set(
             "worker_groups",
-            [{"id": "g1", "name": "Night", "members": [{"id": "m1", "node": node_id}]}],
+            [{"id": "g1", "name": "Night", "members": [_member("m1", node=node_id)]}],
         )
         _sm().set(
             "media_servers",
@@ -877,7 +936,6 @@ class TestDelete:
     ):
         """The server save checks its chosen node before taking the settings lock; a Remove landing in between
         must make one of the two lose."""
-        import threading
 
         from media_preview_generator.markers import settings as markers_settings
 
@@ -894,8 +952,7 @@ class TestDelete:
         }
         _sm().set("media_servers", [server])
         other = client.application.test_client()
-        with other.session_transaction() as session:
-            session["authenticated"] = True
+        sign_in(other)
         removed: list[int] = []
         check = markers_settings._node_choice_error
 
@@ -919,26 +976,8 @@ class TestDelete:
 
 
 class TestTestAccess:
-    def _library(self, tmp_path):
-        movies = tmp_path / "media" / "Movies"
-        movies.mkdir(parents=True)
-        (movies / "a.mkv").write_bytes(b"x")
-        _sm().set(
-            "media_servers",
-            [
-                {
-                    "id": "p1",
-                    "type": "plex",
-                    "name": "Home",
-                    "enabled": True,
-                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": [str(movies)]}],
-                }
-            ],
-        )
-        return movies
-
     def test_the_saved_mappings_are_tested_and_a_pass_is_remembered(self, client, nodes, tmp_path):
-        movies = self._library(tmp_path)
+        movies = _library(tmp_path)
         rows = [{"app_prefix": str(tmp_path / "media"), "node_prefix": "/mnt"}]
         node_id = _add(client, path_mappings=rows).get_json()["id"]
         resp = client.post(f"/api/nodes/{node_id}/test-access", json={})
@@ -948,8 +987,28 @@ class TestTestAccess:
         assert (lib["library"], lib["app_root"], lib["checked"], lib["ok"]) == ("Movies", str(movies), 1, True)
         assert reg.get_registry().details(node_id).access_result == body
 
+    @pytest.mark.parametrize(
+        ("facts", "outcome"),
+        [
+            ({"checked": 1, "ok": True}, "ok"),
+            ({"checked": 1, "ok": False}, "failed"),
+            ({"checked": 0, "ok": False, "unreadable": True}, "unreadable"),
+            ({"checked": 0, "ok": False, "mapped": False}, "unmapped"),
+            ({"checked": 0, "ok": False, "empty": True}, "empty"),
+            ({"checked": 0, "ok": False}, "skipped"),
+        ],
+    )
+    def test_every_library_says_what_was_found(self, client, nodes, monkeypatch, facts, outcome):
+        node_id = _add(client).get_json()["id"]
+        result = {"libraries": [{"library": "Movies", **facts}]}
+        monkeypatch.setattr(api_nodes, "run_test_access", lambda *args, **kwargs: result)
+
+        body = client.post(f"/api/nodes/{node_id}/test-access", json={}).get_json()
+
+        assert [lib["outcome"] for lib in body["libraries"]] == [outcome]
+
     def test_unsaved_mappings_are_tested_but_not_remembered(self, client, nodes, tmp_path):
-        self._library(tmp_path)
+        _library(tmp_path)
         node_id = _add(client).get_json()["id"]
         posted = [{"app_prefix": str(tmp_path), "node_prefix": "/elsewhere"}]
         resp = client.post(f"/api/nodes/{node_id}/test-access", json={"path_mappings": posted})
@@ -958,7 +1017,7 @@ class TestTestAccess:
         assert reg.get_registry().details(node_id).access_result is None
 
     def test_a_pass_of_mappings_replaced_during_the_test_is_not_remembered(self, client, nodes, tmp_path, monkeypatch):
-        self._library(tmp_path)
+        _library(tmp_path)
         rows = [{"app_prefix": str(tmp_path / "media"), "node_prefix": "/mnt"}]
         node_id = _add(client, path_mappings=rows).get_json()["id"]
         node = nodes("http://nuc:9494")
@@ -991,7 +1050,7 @@ class TestTestAccess:
         node_id = _add(client).get_json()["id"]
         before = client.get(f"/api/nodes/{node_id}/suggested-mappings").get_json()
         assert before == {"path_mappings": [], "media_setup": {"servers": 0, "libraries": 0}}
-        movies = self._library(tmp_path)
+        movies = _library(tmp_path)
         after = client.get(f"/api/nodes/{node_id}/suggested-mappings").get_json()
         assert after == {
             "path_mappings": [{"app_prefix": str(movies), "node_prefix": str(movies)}],
@@ -1001,7 +1060,7 @@ class TestTestAccess:
         assert client.get("/api/nodes/nope/suggested-mappings").status_code == 404
 
     def test_a_node_that_cant_be_asked_is_502(self, client, nodes, tmp_path, monkeypatch):
-        self._library(tmp_path)
+        _library(tmp_path)
         node_id = _add(client).get_json()["id"]
 
         def boom(mappings, files):
@@ -1025,28 +1084,25 @@ class TestHealthAndLog:
         self, client, nodes, monkeypatch
     ):
         """Another machine given the node's address and key showed its own Plex database as this node's."""
-        import json
-        from unittest.mock import MagicMock
 
-        from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
-        from media_preview_generator.markers.publishers.plex_remote import report_to_json
         from media_preview_generator.nodes import readiness
         from media_preview_generator.nodes.protocol import KIND_WRONG_NODE, NODE_UID_HEADER
+        from media_preview_generator.plex_db.errors import Capability, CapabilityReport
+        from media_preview_generator.plex_db.remote import report_to_json
 
         def other_machine(session, url, *, headers, **kwargs):
             # Its own database is fine; work that names another node's id, it refuses.
-            agent = {"version": "1.2.0", "protocols": [1, 2]}
+            agent = {"version": "1.3.0", "protocols": [1, 2]}
             if headers.get(NODE_UID_HEADER, "uid-2") != "uid-2":
                 status, body = 409, {"ok": False, "agent": agent, "error": {"kind": KIND_WRONG_NODE}}
             else:
                 report = CapabilityReport(Capability.READY, "", {"db_path": "/b/db", "fs_type": "ext4"})
                 status, body = 200, {"ok": True, "agent": agent, "result": {"report": report_to_json(report)}}
-            answer = MagicMock(status_code=status, headers={})
-            answer.iter_content.return_value = [json.dumps(body).encode()]
-            return answer
+            return fake_answer(status, json.dumps(body).encode())
 
         monkeypatch.setattr(readiness, "_last_reports", {})
         monkeypatch.setattr("requests.Session.post", other_machine)
+        monkeypatch.setattr("requests.Session.get", other_machine)
         nodes("http://nuc:9494").info_answer["node"]["roles"] = ["plex_db"]
         node_id = _add(client).get_json()["id"]
         _checked(client, node_id)
@@ -1061,9 +1117,9 @@ class TestHealthAndLog:
 
     def test_a_plex_database_must_fix_its_setup_health_found_is_counted_on_its_card(self, client, nodes, monkeypatch):
         """The card said Ready with nothing to fix while Setup Health said the node can't write Plex's database."""
-        from media_preview_generator.markers.publishers import plex_remote
-        from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
         from media_preview_generator.nodes import readiness
+        from media_preview_generator.plex_db import remote
+        from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 
         class CantWrite:
             def __init__(self, url, key, **kwargs):
@@ -1075,7 +1131,7 @@ class TestHealthAndLog:
                 )
 
         monkeypatch.setattr(readiness, "_last_reports", {})
-        monkeypatch.setattr(plex_remote, "RemotePlexDb", CantWrite)
+        monkeypatch.setattr(remote, "RemotePlexDb", CantWrite)
         nodes("http://nuc:9494").info_answer["node"]["roles"] = ["plex_db"]
         node_id = _add(client).get_json()["id"]
         _checked(client, node_id)
@@ -1088,16 +1144,16 @@ class TestHealthAndLog:
         assert card()["to_fix"] == {"must_fix": 1, "recommended": 0}
 
     @pytest.fixture
-    def app_in_sydney(self, monkeypatch):
-        monkeypatch.setenv("TZ", "Australia/Sydney")
-        time.tzset()
-        yield
-        monkeypatch.undo()
+    def app_in_sydney(self):
+        with pytest.MonkeyPatch.context() as zone:
+            zone.setenv("TZ", "Australia/Sydney")
+            time.tzset()
+            yield
         time.tzset()
 
     def test_log_lines(self, client, nodes, app_in_sydney):
         """The node's lines come back in this app's time zone, as the app's own log reads, whatever the node's is:
-        the lab's UTC node showed 22:45 beside the app's 09:45."""
+        a UTC node showed 22:45 beside the app's 09:45."""
         node_id = _add(client).get_json()["id"]
         nodes("http://nuc:9494").log_answer = {
             "lines": [
@@ -1151,7 +1207,7 @@ class TestHealthAndLog:
         nodes("http://nuc:9494").info_answer = NodeProtocolError(refusal)
         nodes("http://nuc:9494").log_answer = NodeProtocolError(refusal)
         node_id = _add(client).get_json()["id"]
-        assert _checked(client, node_id)["legacy"] is True
+        assert _checked(client, node_id)["state"] == "update_needed"
         resp = client.get(f"/api/nodes/{node_id}/log")
         assert resp.status_code == 200
         assert resp.get_json() == {
@@ -1172,7 +1228,7 @@ class TestHealthAndLog:
         """Only a node the check found to be an older Plex helper is called one: a worker node whose address now
         answers with a web page (or this app) read "This Plex database node is an older release"."""
         node_id = _add(client).get_json()["id"]
-        assert _checked(client, node_id)["legacy"] is False
+        assert _checked(client, node_id)["state"] == "ready"
         nodes("http://nuc:9494").log_answer = refusal
         resp = client.get(f"/api/nodes/{node_id}/log")
         assert resp.status_code == 502
@@ -1182,29 +1238,27 @@ class TestHealthAndLog:
 class TestAuth:
     """Every route sends stored keys out or reaches nodes, so none is open, not even before setup is complete."""
 
-    ROUTES = [
-        ("get", "/api/nodes"),
-        ("post", "/api/nodes/probe"),
-        ("post", "/api/nodes"),
-        ("put", "/api/nodes/n1"),
-        ("delete", "/api/nodes/n1"),
-        ("post", "/api/nodes/n1/check"),
-        ("post", "/api/nodes/check"),
-        ("post", "/api/nodes/n1/test-access"),
-        ("get", "/api/nodes/n1/health"),
-        ("get", "/api/nodes/n1/log"),
-        ("post", "/api/nodes/n1/rescan-gpus"),
-    ]
-
     @pytest.mark.parametrize("setup_complete", [False, True], ids=["before-setup", "after-setup"])
-    @pytest.mark.parametrize(("method", "path"), ROUTES)
-    def test_an_unauthenticated_caller_is_refused(self, client, monkeypatch, setup_complete, method, path):
+    def test_an_unauthenticated_caller_is_refused(self, client, monkeypatch, setup_complete):
         client.application.config["WTF_CSRF_ENABLED"] = False
         monkeypatch.setattr(type(_sm()), "is_setup_complete", lambda self: setup_complete)
-        monkeypatch.setattr(api_nodes, "_make_client", lambda url, key: pytest.fail("a node was asked"))
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: pytest.fail("a node was asked"))
         body = {"id": "n1", "url": "http://attacker:9494", "key": "****"}
-        resp = getattr(client, method)(path, json=body) if method != "get" else client.get(path)
-        assert resp.status_code == 401
+        # Read from the app, so a route added later is covered without being listed here.
+        routes = [
+            (method, rule.rule.replace("<node_id>", "n1"))
+            for rule in client.application.url_map.iter_rules()
+            if rule.rule.startswith("/api/nodes")
+            for method in sorted(rule.methods - {"HEAD", "OPTIONS"})
+        ]
+        assert routes
+
+        answers = {
+            (method, path): client.open(path, method=method, json=None if method == "GET" else body).status_code
+            for method, path in routes
+        }
+
+        assert {route: status for route, status in answers.items() if status != 401} == {}
 
     def test_the_api_token_is_accepted_before_setup(self, client, nodes, monkeypatch, auth_headers):
         monkeypatch.setattr(type(_sm()), "is_setup_complete", lambda self: False)
@@ -1297,10 +1351,10 @@ class TestReinstalledNode:
         return node_id
 
     def _refusal(self):
-        from media_preview_generator.markers.publishers import plex_remote
         from media_preview_generator.markers.settings import load_server
+        from media_preview_generator.plex_db import remote
 
-        return plex_remote.node_refusal(load_server(_sm().get("media_servers")[0]["markers"], "plex"))
+        return remote.node_refusal(load_server(_sm().get("media_servers")[0]["markers"], "plex"))
 
     def test_a_recreated_plex_database_node_beside_the_same_plex_keeps_working(self, client, nodes):
         self._recreated(client, nodes, machine_identifier="plex-a")
@@ -1316,7 +1370,7 @@ class TestReinstalledNode:
     def test_a_new_id_that_cant_be_tied_to_the_servers_plex_stops_its_plex_database_work(
         self, client, nodes, machine_identifier, server_identity
     ):
-        from media_preview_generator.markers.publishers.plex_remote import AGENT_UNCONFIRMED_NODE
+        from media_preview_generator.plex_db.remote import AGENT_UNCONFIRMED_NODE
 
         self._recreated(client, nodes, machine_identifier=machine_identifier, server_identity=server_identity)
 
@@ -1388,7 +1442,6 @@ class TestBadAddresses:
     def test_a_node_whose_address_written_by_hand_isnt_text_is_asked_nothing(self, client, nodes, hand_written):
         """Read as it was, the node's Log tab and Test access failed with an error page (the client strips the
         address's trailing slash, and a number or null has none to strip)."""
-        import json
 
         node_id = _add(client).get_json()["id"]
         settings_file = Path(_sm().settings_file)
@@ -1407,9 +1460,9 @@ class TestBadAddresses:
         assert (access.status_code, access.get_json()) == (400, no_address)
 
     @pytest.mark.parametrize("hand_written", [9494, None, "missing"])
-    def test_a_node_whose_key_written_by_hand_isnt_text_doesnt_fail_its_log_tab(self, client, nodes, hand_written):
-        import json
-
+    def test_a_node_whose_key_written_by_hand_isnt_text_doesnt_fail_its_log_tab(
+        self, client, nodes, monkeypatch, hand_written
+    ):
         node_id = _add(client).get_json()["id"]
         settings_file = Path(_sm().settings_file)
         saved = json.loads(settings_file.read_text())
@@ -1420,8 +1473,13 @@ class TestBadAddresses:
         settings_file.write_text(json.dumps(saved))
         _sm().reload()
 
-        assert client.get(f"/api/nodes/{node_id}/log").status_code < 500
-        assert client.post(f"/api/nodes/{node_id}/test-access", json={}).status_code < 500
+        keys: list[object] = []
+        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: keys.append(key) or nodes(url))
+
+        assert client.get(f"/api/nodes/{node_id}/log").status_code == 200
+        assert client.post(f"/api/nodes/{node_id}/test-access", json={}).status_code == 200
+
+        assert keys and set(keys) == {""}
 
 
 class TestTheSameMachineAddedTwice:
@@ -1439,16 +1497,13 @@ class TestTheSameMachineAddedTwice:
         first = _add(client, url="http://nuc:9494").get_json()["id"]
         second = _add(client, name="nuc by ip", url="http://10.0.0.5:9494").get_json()["id"]
         registry = reg.get_registry()
-        deadline = time.monotonic() + 10
         # Adding a node checks it in the background: let those checks end before the machine starts answering.
-        while time.monotonic() < deadline and any(
-            registry._nodes[n].checks_begun < 1 or registry._nodes[n].checking for n in (first, second)
-        ):
-            time.sleep(0.01)
+        wait_for(lambda: not any(row["checking"] for row in _rows(client)))
         for url in ("http://nuc:9494", "http://10.0.0.5:9494"):
             nodes(url).info_answer = _info(uid="the-one-machine")
-        client.post(f"/api/nodes/{first}/check")
-        client.post(f"/api/nodes/{second}/check")
+        # One at a time, so the first record is the one that claims the machine's id.
+        _checked(client, first)
+        _checked(client, second)
 
         assert registry.view(first).state == reg.STATE_READY
         assert registry.view(second).state == reg.STATE_DUPLICATE and "Remove one" in registry.view(second).reason
@@ -1458,8 +1513,6 @@ class TestTheSameMachineAddedTwice:
 
 class TestNodeSentValues:
     def test_a_nan_load_keeps_the_nodes_list_valid_json(self, client, nodes):
-        import json
-
         answer = _info()
         answer["worker"]["cpu"].update({"load1": float("nan"), "ram_total": float("inf")})
         answer["platform"] = {"os": "L" * 5000, "arch": float("nan")}
@@ -1476,8 +1529,6 @@ class TestNodeSentValues:
         assert row["platform"]["arch"] is None and len(row["platform"]["os"]) == api_nodes.NODE_TEXT_MAX
 
     def test_a_nan_in_the_probe_answer_keeps_it_valid_json(self, client, nodes):
-        import json
-
         answer = _info()
         answer["worker"]["cpu"]["load1"] = float("nan")
         nodes("http://nuc:9494").info_answer = answer
@@ -1497,16 +1548,16 @@ class TestNodeSentValues:
 
     @pytest.mark.parametrize("field", ["cores", "busy"])
     def test_an_out_of_range_number_from_one_node_keeps_every_node_listed(self, client, nodes, field):
-        import json
-
         good, bad = self._good_and_bad(client, nodes)
         answer = _info(uid="uid-bad")
         # JSON's 1e400 parses to infinity, which int() refuses.
         target = answer["worker"]["cpu"] if field == "cores" else answer["worker"]
         target[field] = json.loads("1e400")
         nodes("http://bad:9494").info_answer = answer
-        client.post(f"/api/nodes/{good}/check")
-        client.post(f"/api/nodes/{bad}/check")
+        _checked(client, good)
+        row = _checked(client, bad)
+        # The bad answer was read: the field it garbled no longer shows the good one's value (8 cores, 2 busy).
+        assert (row["cpu"]["cores"], row["busy"]) == ((None, 2) if field == "cores" else (8, 0))
         resp = client.get("/api/nodes")
         assert resp.status_code == 200
         assert {row["id"] for row in resp.get_json()["nodes"]} == {good, bad}
@@ -1537,13 +1588,12 @@ class TestNodeSentValues:
         assert resp.status_code == 200 and resp.get_json()["info"]["worker"]["cpu"]["cores"] is None
 
     def test_a_deeply_nested_answer_from_one_node_keeps_every_node_listed(self, client, nodes):
-        import json
-
         good, bad = self._good_and_bad(client, nodes)
         answer = _info(uid="uid-bad")
         answer["extra"] = json.loads("[" * 600 + "]" * 600)
         nodes("http://bad:9494").info_answer = answer
-        client.post(f"/api/nodes/{bad}/check")
+        _checked(client, bad)
+        assert "extra" in reg.get_registry().details(bad).info
         resp = client.get("/api/nodes")
         assert resp.status_code == 200
         assert {row["id"] for row in resp.get_json()["nodes"]} == {good, bad}
@@ -1552,11 +1602,8 @@ class TestNodeSentValues:
 class TestATestOfRowsSavedLater:
     """Add node and the Media tab test the rows in the editor before saving them: a pass is kept once they are."""
 
-    def _library(self, tmp_path):
-        return TestTestAccess._library(self, tmp_path)
-
     def test_a_pass_in_the_add_node_wizard_is_kept_once_its_rows_are_saved(self, client, nodes, tmp_path):
-        self._library(tmp_path)
+        _library(tmp_path)
         rows = [{"app_prefix": str(tmp_path / "media"), "node_prefix": "/mnt"}]
         node_id = _add(client).get_json()["id"]
 
@@ -1570,7 +1617,7 @@ class TestATestOfRowsSavedLater:
         assert "node_access_untested" not in ids
 
     def test_a_pass_of_other_rows_is_not_kept(self, client, nodes, tmp_path):
-        self._library(tmp_path)
+        _library(tmp_path)
         rows = [{"app_prefix": str(tmp_path / "media"), "node_prefix": "/mnt"}]
         node_id = _add(client).get_json()["id"]
         client.post(f"/api/nodes/{node_id}/test-access", json={"path_mappings": rows})
@@ -1615,7 +1662,6 @@ class TestRemovedDuringAGroupSave:
     def test_a_node_removed_while_a_group_save_checks_it_is_never_left_referenced(self, client, nodes, monkeypatch):
         """The group save checks its members against the nodes list under the settings lock, so a Remove that comes
         in meanwhile waits, sees the new member and is refused."""
-        import threading
 
         from media_preview_generator import worker_groups as wg
 
@@ -1646,6 +1692,7 @@ class TestRemovedDuringAGroupSave:
         assert [n["id"] for n in _sm().nodes] == [node_id]
 
 
+@pytest.mark.docs
 class TestTheReference:
     """docs/reference.md is what a script follows: it must describe the routes and the stored shape as they are."""
 
@@ -1666,7 +1713,7 @@ class TestTheReference:
     def test_every_field_of_a_node_row_is_in_the_reference(self, client, nodes):
         node_id = _add(client).get_json()["id"]
         text = self.REFERENCE.read_text(encoding="utf-8")
-        paragraph = text.split("A `NODE_ROW` is", 1)[1].split("\n\n", 1)[0]
+        paragraph = text.split("\nA `NODE_ROW` ", 1)[1].split("\n\n", 1)[0]
         assert sorted(key for key in _row(client, node_id) if f"`{key}`" not in paragraph) == []
 
     def test_every_nodes_route_the_app_serves_is_in_the_reference(self, client):

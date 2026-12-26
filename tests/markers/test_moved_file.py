@@ -10,13 +10,13 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.marker_types import FileIdentity, Marker, MarkerType
 from media_preview_generator.markers import missing
-from media_preview_generator.markers.audio import season
+from media_preview_generator.markers.audio import season_members
 from media_preview_generator.markers.locks import FILE_RUN_LOCKS
-from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
 from media_preview_generator.markers.outcomes import FileOutcome
-from media_preview_generator.markers.probe import Chapter, MediaProbe
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.media.ffprobe import Chapter, MediaProbe
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _ctx, _registry, _run
@@ -129,27 +129,32 @@ def _stored(store, path, size=1000, mtime_ns=5, season_key=None):
     return store.upsert_file(FileIdentity(path, size, mtime_ns), duration_ms=DUR, season_key=season_key, is_movie=False)
 
 
+@pytest.fixture
+def ticking_store(tmp_path):
+    """A marker store whose clock moves on a minute at every reading."""
+    times = iter(datetime(2026, 10, 1, tzinfo=UTC) + timedelta(minutes=n) for n in range(100))
+    store = MarkerStore(str(tmp_path / "clocked.db"), clock=lambda: next(times))
+    yield store
+    store.close()
+
+
 class TestAdoptMoved:
-    def test_of_several_gone_rows_the_one_looked_at_last_is_adopted(self, tmp_path):
+    def test_of_several_gone_rows_the_one_looked_at_last_is_adopted(self, tmp_path, ticking_store):
         # Moved twice before this was kept: a row at each earlier path, the later one holding the newer results.
-        times = iter(datetime(2026, 10, 1, tzinfo=UTC) + timedelta(minutes=n) for n in range(100))
-        store = MarkerStore(str(tmp_path / "clocked.db"), clock=lambda: next(times))
+        store = ticking_store
         first, later = _stored(store, str(tmp_path / "a.mkv")), _stored(store, str(tmp_path / "b.mkv"))
         _stored(store, first.canonical_path)  # looked at again last, though stored first
         moved = missing.adopt_moved(store, str(tmp_path / "c.mkv"), 1000, 5)
         assert moved.id == first.id
         assert store.get_file(later.canonical_path).id == later.id
-        store.close()
 
-    def test_a_row_whose_file_is_still_there_is_passed_over_for_one_that_is_gone(self, tmp_path):
-        times = iter(datetime(2026, 10, 1, tzinfo=UTC) + timedelta(minutes=n) for n in range(100))
-        store = MarkerStore(str(tmp_path / "clocked.db"), clock=lambda: next(times))
+    def test_a_row_whose_file_is_still_there_is_passed_over_for_one_that_is_gone(self, tmp_path, ticking_store):
+        store = ticking_store
         gone, there = _stored(store, str(tmp_path / "gone.mkv")), _stored(store, str(tmp_path / "there.mkv"))
         (tmp_path / "there.mkv").write_bytes(b"x")  # looked at last, but a copy is still at its path
         moved = missing.adopt_moved(store, str(tmp_path / "new.mkv"), 1000, 5)
         assert moved.id == gone.id and moved.canonical_path == str(tmp_path / "new.mkv")
         assert store.get_file(there.canonical_path).id == there.id
-        store.close()
 
     def test_every_file_still_there_adopts_nothing(self, tmp_path, store):
         _stored(store, str(tmp_path / "a.mkv"))
@@ -224,6 +229,16 @@ class TestMoveFile:
 
 
 class TestSeasonMember:
+    def test_a_sibling_whose_end_read_never_answered_is_not_stored(self, tmp_path, store):
+        # Its length is the container's unchecked claim: only the file's own run may decide what to do with it.
+        sibling = _episode(tmp_path)
+        ctx = _ctx(store, _registry(sibling, ServerType.PLEX), settings_raw=NOTHING)
+        unchecked = MediaProbe(duration_ms=4_297_767_936, chapters=(), end_read_unanswered=True)
+        with patch.object(season_members, "probe_media", return_value=unchecked):
+            rec = season_members.member_record(ctx, sibling, with_frame_rate=False)
+        assert rec is None
+        assert store.get_file(sibling) is None
+
     def test_a_moved_sibling_the_season_step_reads_first_keeps_its_row(self, tmp_path, store):
         # A whole show moved: the season step of one episode reads its siblings before their own runs do.
         sibling = _episode(tmp_path, name="Example Show (2026) - S01E13 - TBA.mkv")
@@ -231,7 +246,7 @@ class TestSeasonMember:
         before = store.get_file(sibling)
         new = _move(sibling, tmp_path)
         ctx = _ctx(store, _registry(new, ServerType.PLEX), settings_raw=NOTHING)
-        with patch.object(season, "probe_media") as probe:
-            rec = season._member_record(ctx, new, with_frame_rate=False)
+        with patch.object(season_members, "probe_media") as probe:
+            rec = season_members.member_record(ctx, new, with_frame_rate=False)
         assert rec.id == before.id and rec.canonical_path == new
         assert probe.call_count == 0

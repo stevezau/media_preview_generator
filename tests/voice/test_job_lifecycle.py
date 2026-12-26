@@ -5,43 +5,42 @@ from __future__ import annotations
 
 import os
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import MagicMock
 
 import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
-from media_preview_generator.jobs.dispatcher import JobDispatcher
-from media_preview_generator.jobs.worker import WorkerPool
+from media_preview_generator.audio_jobs.ledger import CompletionLedger
+from media_preview_generator.jobs import lifecycle as lifecycle_mod
 from media_preview_generator.loudness import job as shared
-from media_preview_generator.loudness.resume import CompletionLedger
 from media_preview_generator.markers import job_runner as shared_runner
-from media_preview_generator.markers.publishers.base import Capability, PublishError
 from media_preview_generator.output.plex_hash import calculate_plex_hash
-from media_preview_generator.servers.base import Library, ServerConfig, ServerType
-from media_preview_generator.servers.registry import ServerRegistry
+from media_preview_generator.plex_db.errors import Capability, PublishError
 from media_preview_generator.voice import job
 from media_preview_generator.web import jobs
-from media_preview_generator.web.job_gate import JobGate
-from media_preview_generator.web.jobs import Job, JobManager, JobStatus, is_user_visible_job
+from media_preview_generator.web.job_models import JobStatus, is_user_visible_job
+from media_preview_generator.web.jobs import JobManager
+from tests.audio_jobs import lifecycle as audio_lifecycle
+from tests.audio_jobs.lifecycle import AudioLifecycle, lifecycle_env, wire_audio_job
 from tests.voice.conftest import execute, query
 
 
-@dataclass
-class Lifecycle:
-    """A temporary Plex library and blobs database, a real job manager and dispatcher; only the audio analysis and
-    Plex's API are simulated."""
+@dataclass(kw_only=True)
+class Lifecycle(AudioLifecycle):
+    """A temporary Plex library and blobs database; only the audio analysis and Plex's API are simulated."""
 
-    manager: JobManager
-    dispatcher: JobDispatcher
+    kind: ClassVar[str] = "voice"
+    library_name: ClassVar[str] = "Voice lifecycle"
+
     plex: SimpleNamespace
-    media: Path
-    settings: dict = field(default_factory=lambda: {"webhook_retry_count": 1, "webhook_retry_delay": 10})
-    api_ready: bool = False
-    analyses: list[tuple[str, int]] = field(default_factory=list)
     on_analysis: object = None
+
+    def run_job(self, job_id: str) -> None:
+        job.run_voice_job(job_id)
 
     def add_file(self, name: str) -> str:
         path = self.media / name
@@ -78,85 +77,22 @@ class Lifecycle:
         if not self.api_ready:
             raise PublishError("Plex doesn't show the voice activity yet", state=Capability.UNREACHABLE)
 
-    def start(self, paths: list[str]) -> Job:
-        parent = self.manager.create_job(
-            library_name="Voice lifecycle",
-            kind="voice",
-            priority=2,
-            config={"kind": "voice", "source": "manual", "file_paths": paths, "server_id": "plex"},
-        )
-        job.run_voice_job(parent.id)
-        return parent
-
-    def children(self, parent: Job) -> list[Job]:
-        return [entry for entry in self.manager._jobs.values() if entry.config.get("parent_job_id") == parent.id]
-
-    def retry(self, child: Job) -> None:
-        self.manager.merge_job_config(child.id, {"retry_not_before": "2000-01-01T00:00:00+00:00"})
-        job.run_voice_job(child.id)
-
     def ledger(self, job_id: str) -> Path:
         return Path(self.manager.config_dir) / "job_loudness_resume" / f"{job_id}.sqlite3"
 
 
 @pytest.fixture
 def lifecycle(plex, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-    media = tmp_path / "media"
-    media.mkdir()
-    manager = JobManager(config_dir=str(tmp_path))
-    dispatcher = JobDispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
-    env = Lifecycle(manager, dispatcher, plex, media)
-    plex.db.verify_parts = env.verify_parts
-    config = SimpleNamespace(
-        cpu_threads=1,
-        gpu_threads=0,
-        scan_workers=1,
-        ffmpeg_path="ffmpeg",
-        regenerate_thumbnails=False,
-        server_id_filter=None,
-    )
-    cfg = ServerConfig(
-        id="plex",
-        name="Plex",
-        type=ServerType.PLEX,
-        enabled=True,
-        url="http://plex.invalid",
-        auth={},
-        libraries=[Library(id="1", name="Movies", remote_paths=(str(media),), kind="movie", enabled=True)],
-        voice={"enabled": True, "library_ids": None},
-    )
-    registry = ServerRegistry()
-    registry._configs = {cfg.id: cfg}
-    registry._servers = {cfg.id: MagicMock()}
-    settings = SimpleNamespace(processing_paused=False, get=lambda key, default=None: env.settings.get(key, default))
-    gate = JobGate()
-    for module in (audio_runner, shared_runner):
-        monkeypatch.setattr(module, "get_job_manager", lambda: manager)
-        monkeypatch.setattr(module, "get_settings_manager", lambda: settings)
-        monkeypatch.setattr(module, "get_job_gate", lambda: gate)
-    monkeypatch.setattr(jobs, "get_job_manager", lambda: manager)
-    monkeypatch.setattr(audio_runner, "load_config", lambda: config)
-    monkeypatch.setattr(audio_runner, "_build_multi_server_registry", lambda: registry)
-    monkeypatch.setattr(audio_runner, "fit_pool_to_settings", lambda *args: None)
-    monkeypatch.setattr(audio_runner, "_build_selected_gpus", lambda *args, **kwargs: [])
-    monkeypatch.setattr(audio_runner, "get_or_create_dispatcher", lambda *args: dispatcher)
-    # Persist the real retry job, but advance its stored due time and run its runner explicitly in each test.
-    monkeypatch.setattr(job, "start_voice_job_async", lambda *args, **kwargs: None)
-    monkeypatch.setattr(job, "create_voice_db", lambda *args, **kwargs: plex.db)
-    monkeypatch.setattr(job, "loudness_nice_level", lambda: 10)
-    monkeypatch.setattr(job.analyze, "run", env.analyze)
-    try:
+    with lifecycle_env(Lifecycle, tmp_path, monkeypatch, plex=plex) as env:
+        plex.db.verify_parts = env.verify_parts
+        wire_audio_job(env, monkeypatch, job, MagicMock(), voice={"enabled": True, "library_ids": None})
+        monkeypatch.setattr(job, "create_voice_db", lambda *args, **kwargs: plex.db)
+        monkeypatch.setattr(job, "loudness_nice_level", lambda: 10)
+        monkeypatch.setattr(job.analyze, "run", env.analyze)
         yield env
-    finally:
-        dispatcher.shutdown()
-        manager.close()
 
 
-@pytest.fixture
-def crash_keeps_ledger(monkeypatch):
-    """Tests that re-run a finished job to stand in for a crash: a real crash never reaches the ledger cleanup."""
-    monkeypatch.setattr(audio_runner, "delete_ledger", lambda *args: None)
+crash_keeps_ledger = audio_lifecycle.crash_keeps_ledger
 
 
 def test_job_writes_each_file_and_removes_its_ledger(lifecycle):
@@ -170,7 +106,7 @@ def test_job_writes_each_file_and_removes_its_ledger(lifecycle):
     assert len(query(lifecycle.plex.blobs, "SELECT id FROM blobs")) == 2
 
 
-def test_pause_cancel_resume_ledger(crash_keeps_ledger, lifecycle):
+def test_a_crashed_job_resumes_from_its_ledger_without_analysing_finished_files_again(crash_keeps_ledger, lifecycle):
     lifecycle.api_ready = True
     paths = [lifecycle.add_file("a.mkv"), lifecycle.add_file("b.mkv")]
     parent = lifecycle.start(paths)
@@ -258,16 +194,13 @@ def test_retry_chain_uses_voice_create(lifecycle, monkeypatch):
     assert lifecycle.analyses == [(path, 1)]
 
 
-@pytest.mark.parametrize("head_counted", [True, False], ids=["head counted its files", "head has no counts"])
-def test_a_voice_retry_wait_keeps_the_heads_counts(lifecycle, monkeypatch, head_counted):
+def test_a_voice_retry_wait_keeps_the_heads_counts(lifecycle, monkeypatch):
     path = lifecycle.add_file("waiting.mkv")
     parent = lifecycle.start([path])
     (child,) = lifecycle.children(parent)
-    lifecycle.manager.update_progress(parent.id, total_items=7 if head_counted else 0)
-    if not head_counted:
-        lifecycle.manager.merge_job_config(parent.id, {"file_counts_from_retry": True})
+    lifecycle.manager.update_progress(parent.id, total_items=7)
     lifecycle.manager.merge_job_config(child.id, {"retry_not_before": "2099-01-01T00:00:00+00:00"})
-    monkeypatch.setattr(shared_runner, "_is_force_fire_now_set", lambda *_: True)
+    monkeypatch.setattr(lifecycle_mod, "is_force_fire_now_set", lambda *_: True)
     writes = []
     real = lifecycle.manager.update_progress
 
@@ -282,8 +215,7 @@ def test_a_voice_retry_wait_keeps_the_heads_counts(lifecycle, monkeypatch, head_
     waiting = next(i for i, kwargs in enumerate(writes) if kwargs.get("retry_eta"))
     countdown = writes[waiting]
     assert countdown["retry_wait_total"] > 0
-    head_was_zeroed = "total_items" in countdown
-    assert head_was_zeroed is not head_counted
+    assert "total_items" not in countdown
 
 
 def test_restart_revives(lifecycle, monkeypatch):
@@ -296,7 +228,7 @@ def test_restart_revives(lifecycle, monkeypatch):
         revived = restored.requeue_interrupted_jobs()
         assert [entry.id for entry in revived] == [child.id]
         assert revived[0].kind == "voice"
-        assert [entry.id for entry in restored.interrupted_retry_chains()] == [parent.id]
+        assert [entry.id for entry in restored.consume_interrupted_retry_chains()] == [parent.id]
         lifecycle.manager = restored
         for module in (audio_runner, shared_runner, jobs):
             monkeypatch.setattr(module, "get_job_manager", lambda: restored)

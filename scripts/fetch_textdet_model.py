@@ -3,7 +3,7 @@
 
 Downloads the pinned rapidocr_onnxruntime 1.4.4 wheel from PyPI, checks its sha256, takes the PP-OCRv4 detection model
 out of it, checks that too, and writes it to --out. Then downloads PP-OCRv5's Latin recognition model from RapidOCR's
-model repository at a pinned tag and checks its sha256 (spec §5.4, "A prose card"), and the same repository's Chinese
+model repository at a pinned tag and checks its sha256, and the same repository's Chinese
 and Japanese model and Korean model (credits in those scripts). Any mismatch fails the build.
 
     python3 scripts/fetch_textdet_model.py --out /models
@@ -14,12 +14,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
-import os
 import sys
-import time
-import urllib.request
 import zipfile
 from pathlib import Path
+
+# The macOS installer runs this with `python -I`, which leaves the script's own folder off sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from model_fetch import download, kept, write_atomic
 
 WHEEL_URL = (
     "https://files.pythonhosted.org/packages/ba/12/1e5497183bdbe782dbb91bad1d0d2297dba4d2831b2652657f7517bfc6df/"
@@ -52,46 +53,6 @@ ENV_FILES = {
 }
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
-    """Write ``data`` to ``path`` through ``path.tmp``, so a node that has the model open never reads half of it."""
-    temporary = path.with_name(path.name + ".tmp")
-    try:
-        temporary.write_bytes(data)
-        os.replace(temporary, path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-
-
-def _download(url: str) -> bytes:
-    """Download ``url``, retrying transient network errors with backoff.
-
-    Args:
-        url: HTTPS URL to fetch.
-
-    Returns:
-        The response body.
-
-    Raises:
-        OSError: If all attempts fail.
-    """
-    for attempt in range(1, 6):
-        try:
-            # The only callers pass URLs built from the module-level constants (pinned https), never user input, and each response is sha256-checked before anything is written to disk.
-            with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310  # nosec B310
-                return response.read()
-        except OSError:
-            if attempt == 5:
-                raise
-            time.sleep(3 * attempt)
-    raise AssertionError("unreachable")
-
-
-def _kept(path: Path, size: int, sha256: str) -> bool:
-    """Whether ``path`` already holds the pinned model (size and sha256), so it needn't be downloaded again."""
-    return path.is_file() and path.stat().st_size == size and hashlib.sha256(path.read_bytes()).hexdigest() == sha256
-
-
 def main(argv: list[str] | None = None) -> int:
     """Fetch, verify, and write the credit text models.
 
@@ -115,29 +76,25 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     # (file, data) to write; a model already in --out with the pinned size and sha256 is kept and not downloaded.
     fetched: list[tuple[str, bytes]] = []
-    if not _kept(out / MODEL_FILE, MODEL_SIZE, MODEL_SHA256):
-        wheel = _download(WHEEL_URL)
+    if not kept(out / MODEL_FILE, MODEL_SIZE, MODEL_SHA256):
+        wheel = download(WHEEL_URL)
         if hashlib.sha256(wheel).hexdigest() != WHEEL_SHA256:
             sys.exit("rapidocr_onnxruntime wheel sha256 mismatch")
         model = zipfile.ZipFile(io.BytesIO(wheel)).read(MODEL_MEMBER)
         if len(model) != MODEL_SIZE or hashlib.sha256(model).hexdigest() != MODEL_SHA256:
             sys.exit("text detection model sha256 mismatch")
         fetched.append((MODEL_FILE, model))
-    if not _kept(out / REC_FILE, REC_SIZE, REC_SHA256):
-        rec = _download(REC_URL)
-        if len(rec) != REC_SIZE or hashlib.sha256(rec).hexdigest() != REC_SHA256:
-            sys.exit("text recognition model sha256 mismatch")
-        fetched.append((REC_FILE, rec))
-    for name, sha256, size in SCRIPT_MODELS:
-        if _kept(out / name, size, sha256):
+    # The recognition models sit in one folder of the model repository.
+    for name, sha256, size in ((REC_FILE, REC_SHA256, REC_SIZE), *SCRIPT_MODELS):
+        if kept(out / name, size, sha256):
             continue
-        data = _download(REC_URL.rsplit("/", 1)[0] + "/" + name)
+        data = download(REC_URL.rsplit("/", 1)[0] + "/" + name)
         if len(data) != size or hashlib.sha256(data).hexdigest() != sha256:
             sys.exit(f"{name} sha256 mismatch")
         fetched.append((name, data))
     out.mkdir(parents=True, exist_ok=True)
     for name, data in fetched:
-        _write_atomic(out / name, data)
+        write_atomic(out / name, data)
         print(f"{name}: {len(data)} bytes")
     return 0
 

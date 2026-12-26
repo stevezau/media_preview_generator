@@ -51,10 +51,8 @@ function redoResultsVersion(feature, button) {
     button.disabled = true;
     apiPost('/api/results-versions/' + encodeURIComponent(feature) + '/redo')
         .then(function () {
-            if (typeof showToast === 'function') {
-                showToast('Job started', 'The redo is on the Dashboard.', 'info');
-            }
-            if (typeof loadNotifications === 'function') loadNotifications();
+            showToast('Job started', 'The redo is on the Dashboard.', 'info');
+            loadNotifications();
             return loadResultsVersionLines();
         })
         .catch(function (err) {

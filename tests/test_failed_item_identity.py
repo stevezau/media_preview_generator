@@ -16,13 +16,12 @@ import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from media_preview_generator.jobs import orchestrator
-from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker, reset_dispatcher
-from media_preview_generator.jobs.worker import WorkerPool
-from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
+from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.job_tracker import JobTracker
+from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
 from media_preview_generator.processing.types import ProcessableItem
+from tests.helpers.pools import counted_pool
 
 MODULE = "media_preview_generator.jobs.orchestrator"
 
@@ -35,7 +34,6 @@ def _config():
     config = MagicMock()
     config.cpu_threads = 1
     config.gpu_threads = 0
-    config.worker_pool_timeout = 5
     return config
 
 
@@ -55,24 +53,34 @@ def _process_failing(failing: set[str]):
 
 class TestWebhookPhaseRetriesTheFailedPaths:
     def _run_phase(self, raw_paths, canonical_by_raw, dispatch_result, unowned=(), cancel_check=None, totals=None):
-        config = SimpleNamespace(webhook_paths=raw_paths, webhook_item_id_hints=None)
+        config = SimpleNamespace(
+            webhook_paths=raw_paths,
+            webhook_item_id_hints=None,
+            server_id_filter=None,
+            regenerate_thumbnails=False,
+            library_ids_by_server=None,
+            retry_owed={},
+            webhook_source=None,
+            webhook_deleted_paths=None,
+            routing_rules={},
+        )
         registry = MagicMock()
         registry.configs.return_value = []
         self.dispatched = []
         with (
             patch(
-                "media_preview_generator.plex_client._expand_directory_to_media_files",
+                "media_preview_generator.servers.plex_client.expand_directory_to_media_files",
                 autospec=True,
                 side_effect=lambda p, m, cancel_check=None: p,
             ) as self.walk,
             patch(f"{MODULE}._log_webhook_owning_servers"),
             patch(
-                f"{MODULE}._resolve_webhook_path_to_canonical",
+                f"{MODULE}.resolve_webhook_path_to_canonical",
                 side_effect=lambda p, cfgs: (canonical_by_raw[p], [] if p in unowned else ["owner"]),
             ),
             # A hint for every path it's asked about, so a found file's row borrowing the not-found hint shows.
             patch(
-                f"{MODULE}._build_path_mapping_mismatch_hints",
+                f"{MODULE}.build_path_mapping_mismatch_hints",
                 side_effect=lambda paths, cfgs: {p: f"Add the webhook's path root for {p}" for p in paths},
             ),
         ):
@@ -82,7 +90,6 @@ class TestWebhookPhaseRetriesTheFailedPaths:
                 dispatch_items=lambda items, label: self.dispatched.append(items) or dispatch_result,
                 progress_callback=None,
                 cancel_check=cancel_check,
-                job_id="job-1",
                 totals=totals
                 if totals is not None
                 else {"processed": 0, "successful": 0, "failed": 0, "cancelled": False},
@@ -116,7 +123,6 @@ class TestWebhookPhaseRetriesTheFailedPaths:
         assert self.dispatched == []
         assert result == {
             "unresolved_paths": [],
-            "skipped_paths": [],
             "resolved_count": 0,
             "total_paths": 0,
             "path_hints": [],
@@ -214,16 +220,10 @@ class TestWebhookPhaseRetriesTheFailedPaths:
 class TestTrackerNamesFailedItems:
     """Every place a dispatcher item can fail records which file it was."""
 
-    @pytest.fixture(autouse=True)
-    def _reset(self):
-        reset_dispatcher()
-        yield
-        reset_dispatcher()
-
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_worker_failure_named_when_middle_item_fails(self, mock_process):
         mock_process.side_effect = _process_failing({"/data/b.mkv"})
-        dispatcher = JobDispatcher(WorkerPool(gpu_workers=0, cpu_workers=2, selected_gpus=[]))
+        dispatcher = JobDispatcher(counted_pool(gpu_workers=0, cpu_workers=2, selected_gpus=[]))
         try:
             tracker = dispatcher.submit_items(
                 job_id="job-1",
@@ -244,7 +244,7 @@ class TestTrackerNamesFailedItems:
             job_id="job-1", items=[_item("/data/a.mkv"), _item("/data/b.mkv")], config=_config(), registry=MagicMock()
         )
 
-        with patch("media_preview_generator.processing.generator._notify_file_result"):
+        with patch("media_preview_generator.jobs.file_results.notify_file_result"):
             tracker.record_check_result(
                 _item("/data/a.mkv"), MultiServerResult(canonical_path="/data/a.mkv", status=MultiServerStatus.SKIPPED)
             )
@@ -255,11 +255,11 @@ class TestTrackerNamesFailedItems:
         assert tracker.get_result()["failed_paths"] == ["/data/b.mkv"]
 
     def test_unstarted_item_named(self):
-        dispatcher = JobDispatcher(WorkerPool(gpu_workers=0, cpu_workers=1, selected_gpus=[]))
+        dispatcher = JobDispatcher(counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[]))
         try:
             tracker = JobTracker(job_id="job-1", items=[_item("/data/a.mkv")], config=_config(), registry=MagicMock())
             worker = dispatcher.worker_pool.workers[0]
-            with patch("media_preview_generator.processing.generator._notify_file_result"):
+            with patch("media_preview_generator.jobs.file_results.notify_file_result"):
                 dispatcher._fail_unstarted_item(worker, tracker, _item("/data/a.mkv"), RuntimeError("no thread"))
         finally:
             dispatcher.shutdown()
@@ -290,7 +290,6 @@ class TestResumedWebhookJobReportsFailuresAsFailures:
         context = {
             "webhook_resolution": {
                 "unresolved_paths": ["/elsewhere/x.mkv"],
-                "skipped_paths": [],
                 "total_paths": 3,
                 "input_by_canonical": {"/data/tv/a.mkv": "/tv/a.mkv", "/data/tv/b.mkv": "/tv/b.mkv"},
                 "path_hint_map": {"/elsewhere/x.mkv": "Add the webhook's path root"},
@@ -304,7 +303,7 @@ class TestResumedWebhookJobReportsFailuresAsFailures:
             "node_failures": {"/data/tv/b.mkv": why},
         }
         with (
-            patch(f"{MODULE}._build_multi_server_registry", return_value=MagicMock()),
+            patch(f"{MODULE}.build_multi_server_registry", return_value=MagicMock()),
             patch(f"{MODULE}.checkpoint_items", return_value=[]),
             patch(f"{MODULE}._dispatch_processable_items", return_value=resumed),
         ):
@@ -315,7 +314,7 @@ class TestResumedWebhookJobReportsFailuresAsFailures:
                 job_id="job-1",
             )
 
-        resolution = result["webhook_resolution"]
+        resolution = result.webhook_resolution
         assert resolution["unresolved_paths"] == ["/elsewhere/x.mkv"]
         assert resolution["failed_paths"] == ["/tv/a.mkv"]
         assert resolution["node_failed"] == {"/tv/b.mkv": why}

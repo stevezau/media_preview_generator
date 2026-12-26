@@ -9,7 +9,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from .conftest import get_free_port
+from ._backend import TOKEN
+from .app_harness import get_free_port
 
 # ``fetch`` with no X-CSRFToken header, the way a call site that forgot it would send it.
 _BARE_POST = """async (url) => {
@@ -30,18 +31,14 @@ _NATIVE_POST = """async (url) => {
 @pytest.mark.e2e
 class TestCsrfFetchWrapper:
     @pytest.mark.parametrize("page_path", ["/", "/settings"])
-    def test_a_bare_post_from_any_page_is_accepted(
-        self, authed_page: Page, app_url: str, complete_setup: None, page_path: str
-    ) -> None:
+    def test_a_bare_post_from_any_page_is_accepted(self, authed_page: Page, app_url: str, page_path: str) -> None:
         authed_page.goto(f"{app_url}{page_path}")
 
         result = authed_page.evaluate(_BARE_POST, "/api/system/whats-new/dismiss")
 
         assert result["status"] == 200, result
 
-    def test_the_server_refuses_the_same_post_without_the_token(
-        self, authed_page: Page, app_url: str, complete_setup: None
-    ) -> None:
+    def test_the_server_refuses_the_same_post_without_the_token(self, authed_page: Page, app_url: str) -> None:
         # Proves the check above isn't passing only because the server lets everything through.
         authed_page.goto(f"{app_url}/logs")
 
@@ -50,7 +47,7 @@ class TestCsrfFetchWrapper:
         assert result["status"] == 400
         assert "security token" in result["body"]
 
-    def test_the_token_never_goes_to_another_site(self, authed_page: Page, app_url: str, complete_setup: None) -> None:
+    def test_the_token_never_goes_to_another_site(self, authed_page: Page, app_url: str) -> None:
         seen: dict = {}
 
         def capture(route):
@@ -67,7 +64,7 @@ class TestCsrfFetchWrapper:
         assert seen, "the cross-site request never went out"
         assert "x-csrftoken" not in seen
 
-    def test_a_get_goes_out_without_the_token(self, authed_page: Page, app_url: str, complete_setup: None) -> None:
+    def test_a_get_goes_out_without_the_token(self, authed_page: Page, app_url: str) -> None:
         seen: dict = {}
 
         def capture(route):
@@ -85,11 +82,11 @@ class TestCsrfFetchWrapper:
 
 @pytest.mark.e2e
 class TestLoginFormWithCsrf:
-    # Signing in through the form with its token is covered by test_webapp.py's login tests.
-    def test_an_expired_sign_in_page_says_so(self, page: Page, app_url: str, complete_setup: None) -> None:
+    # Signing in through the form with its token is covered by test_webapp.py's login test.
+    def test_an_expired_sign_in_page_says_so(self, page: Page, app_url: str) -> None:
         page.goto(f"{app_url}/login")
         page.context.clear_cookies()  # the session holding the form's token is gone, as after a restart
-        page.locator("#token").fill("e2e-test-token")
+        page.locator("#token").fill(TOKEN)
         page.locator('button[type="submit"]').click()
 
         expect(page.locator(".alert-warning")).to_contain_text("This sign-in page expired.", timeout=3000)
@@ -97,7 +94,7 @@ class TestLoginFormWithCsrf:
 
 @pytest.mark.e2e
 class TestSignOut:
-    def test_the_navs_logout_signs_out(self, authed_page: Page, app_url: str, complete_setup: None) -> None:
+    def test_the_navs_logout_signs_out(self, authed_page: Page, app_url: str) -> None:
         authed_page.goto(f"{app_url}/logs")
 
         authed_page.locator("#navLogoutBtn").click()
@@ -106,9 +103,7 @@ class TestSignOut:
         authed_page.goto(f"{app_url}/logs")
         expect(authed_page).to_have_url(f"{app_url}/login", timeout=5000)
 
-    def test_another_app_on_this_host_cant_sign_the_user_out(
-        self, authed_page: Page, app_url: str, complete_setup: None
-    ) -> None:
+    def test_another_app_on_this_host_cant_sign_the_user_out(self, authed_page: Page, app_url: str) -> None:
         # A page on another port of this host is the same site, so the browser sends the session cookie with anything
         # it makes it fetch; a link it follows sends it from any site. (An <img> sends it too, but the browser throws
         # away an image request's HTML answer, so a test can't tell what the app did with it.)
@@ -125,9 +120,7 @@ class TestSignOut:
         expect(authed_page).to_have_url(f"{app_url}/logs")
         expect(authed_page.locator("#navLogoutBtn")).to_be_visible()
 
-    def test_opening_logout_asks_first_and_its_button_signs_out(
-        self, authed_page: Page, app_url: str, complete_setup: None
-    ) -> None:
+    def test_opening_logout_asks_first_and_its_button_signs_out(self, authed_page: Page, app_url: str) -> None:
         authed_page.goto(f"{app_url}/logout")
         expect(authed_page.locator("#logoutConfirm")).to_contain_text("Sign out?")
 

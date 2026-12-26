@@ -1,0 +1,14 @@
+name: Set up Docker Buildx (through the Docker Hub mirror)
+description: >-
+  Buildx with BuildKit's image and Docker Hub base images coming through Google's Docker Hub mirror: setup-buildx
+  pulls BuildKit before any login, and anonymous pulls from shared runners hit Docker Hub's rate limit (429).
+  BuildKit falls back to Docker Hub on a miss.
+runs:
+  using: composite
+  steps:
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+        buildkitd-config-inline: |
+          [registry."docker.io"]
+            mirrors = ["mirror.gcr.io"]

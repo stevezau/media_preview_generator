@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterator
 from typing import Protocol
 
 from ..scan_filters import ScanFilters
-from ..servers.base import Library, ServerConfig
+from ..servers.base import ServerConfig
 from .types import ProcessableItem
 
 
@@ -31,15 +31,6 @@ class VendorProcessor(Protocol):
     vendor-specific construction logic — the orchestrator only sees
     ``ServerConfig`` and ``ProcessableItem``.
     """
-
-    def list_libraries(self, server_config: ServerConfig) -> list[Library]:
-        """Return the library snapshot the vendor exposes.
-
-        Should round-trip every library the configured credentials can see,
-        with the per-library ``enabled`` flag respecting the user's settings.
-        Empty list on transport / auth failure (logged by the implementation).
-        """
-        ...
 
     def list_canonical_paths(
         self,
@@ -69,6 +60,10 @@ class VendorProcessor(Protocol):
         Yields:
             One :class:`ProcessableItem` per video file found, with
             ``canonical_path`` already path-mapped to the local filesystem.
+
+        Raises:
+            Exception: The server or one of its libraries couldn't be listed. It is raised after every item that
+                could be listed has been yielded, so the job can process those and warn about the rest.
         """
         ...
 
@@ -82,22 +77,11 @@ class VendorProcessor(Protocol):
         """Yield items added within the lookback window.
 
         Used by the recently-added scheduler. Implementations query the
-        vendor's "sort by date added" endpoint (Plex: ``/library/recentlyAdded``,
-        Emby/Jellyfin: ``/Users/{userId}/Items?SortBy=DateCreated``) and filter
+        vendor for the newest items (Plex: a section search by ``addedAt``,
+        Emby/Jellyfin: ``/Items?SortBy=DateCreated``) and filter
         client-side to the lookback window.
-        """
-        ...
 
-    def resolve_canonical_path(
-        self,
-        server_config: ServerConfig,
-        *,
-        item_id: str,
-    ) -> str | None:
-        """Vendor item-id → local canonical path. Used by webhooks.
-
-        Returns ``None`` when the item is not yet indexed by the vendor
-        (a typical race for webhook-driven flows where the source system
-        publishes before the media server has finished its own scan).
+        Raises:
+            Exception: As for :meth:`list_canonical_paths`.
         """
         ...

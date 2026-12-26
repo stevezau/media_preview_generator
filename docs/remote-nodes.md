@@ -1,34 +1,30 @@
 ---
 title: Use another machine's GPU for Plex, Emby and Jellyfin previews
 heading: Use another machine's GPU, or reach Plex on another machine
-description: Lend the app another machine's GPU with a worker node, or run a Plex database node beside Plex on Linux, Windows or macOS for markers and loudness.
+description: Lend the app another machine's GPU with a worker node, or run a Plex database node beside Plex for markers, loudness and voice activity.
 ---
 
-A **node** is another machine that runs part of the app's work. The app keeps the queue, the schedules, your server tokens and
-every write to your servers. A node runs the heavy step it is handed and sends the result back.
+A **node** is another machine that runs part of the app's work and sends the result back. The app keeps the queue, the schedules,
+your server tokens and every write to your servers.
 
 ![The Nodes page with two Ready nodes: gpu-box, a Linux worker node, and plex-windows, a Plex database node](images/nodes.webp)
 
 ## Do you need one?
 
-You need a node if any of these is true:
+- Your GPU is in a different machine from the app, or you have GPUs in more than one machine: use a **worker node**.
+- Plex runs on another machine, or is installed on Windows or macOS without Docker, and you want Intro & Credits markers,
+  chapter thumbnails, loudness or voice activity in it: use a **Plex database node**. Previews alone only need Plex's config
+  folder mounted.
 
-- Your GPU is in a different machine from the app, or you have GPUs in more than one machine. Use a **worker node**.
-- Plex runs on another machine and you want Intro & Credits markers, chapter thumbnails, loudness or voice activity in it. Use a
-  **Plex database node**. Previews alone don't need one: they only need Plex's config folder mounted.
-- Plex is installed on Windows or macOS without Docker. Use a **Plex database node** for Windows or macOS. Docker
-  Desktop can't open Plex's database safely through a Windows or Mac folder mount.
-
-If the app runs on the same machine as the GPU and Plex, you don't need a node.
+If the app runs on the same machine as the GPU and Plex in Docker, you don't need a node.
 
 ## Two kinds of node
 
-- A **worker node** lends its GPU or CPU for previews, Intro & Credits detection, loudness and voice activity. Run it on any machine
-  that can read your media. It never gets a server token and writes nothing outside its own temp folder.
-- A **Plex database node** runs on the machine Plex runs on and opens Plex's database there. It runs in Docker or
-  natively on Windows or macOS.
+- A **worker node** lends its GPU or CPU for previews, Intro & Credits detection, loudness and voice activity. It must be able
+  to read your media. It never gets a server token and writes nothing outside its own temp folder.
+- A **Plex database node** runs on the machine Plex runs on (Docker, Windows or macOS) and opens Plex's database there.
 
-One container on the Plex machine can be both.
+One container on the Plex machine can be [both](guides.md#one-node-with-both-roles).
 
 ## Set up a worker node
 
@@ -80,6 +76,6 @@ Then add it under **Settings → Nodes**, and pick it in **Servers → your Plex
 
 ## More detail
 
-The [Remote nodes guide](guides.md#remote-nodes) covers every node state, updating and removing nodes, one node with
+The [nodes guide](guides.md#remote-nodes) covers every node state, updating and removing nodes, one node with
 both roles, and running a node behind a reverse proxy. Environment variables are in the
 [reference](reference.md#nodes).

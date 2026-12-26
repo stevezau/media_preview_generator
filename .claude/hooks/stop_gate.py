@@ -26,7 +26,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from _hooklib import find_ruff, read_payload, relative_to_repo, repo_root, trim
+from _hooklib import find_ruff, other_pytest_running, read_payload, relative_to_repo, repo_root, trim
 from review_paths import PACKAGE
 
 MAX_BLOCKS = 3
@@ -68,13 +68,22 @@ def is_test_file(relative: Path) -> bool:
     )
 
 
+NODE_TESTS = "tests/nodes"
 # Tooling sources and the tests that cover them, besides `scripts/<name>.py` -> `tests/test_<name>.py`.
 # The default selection leaves tooling tests out, but the `-m` in pytest_command puts them back.
 TOOLING_TESTS = {
     ".claude/hooks/review_paths.py": ["tests/test_review_paths.py"],
-    "scripts/benchmark_previews.py": ["tests/test_benchmark_summary.py"],
+    "scripts/fetch_textdet_model.py": ["tests/test_dockerfile_textdet_model.py", f"{NODE_TESTS}/test_macos_models.py"],
+    "scripts/fetch_voice_model.py": ["tests/test_dockerfile_voice_model.py", f"{NODE_TESTS}/test_macos_models.py"],
+    "scripts/model_fetch.py": [
+        "tests/test_model_fetch.py",
+        "tests/test_dockerfile_textdet_model.py",
+        "tests/test_dockerfile_voice_model.py",
+        f"{NODE_TESTS}/test_macos_models.py",
+    ],
     "scripts/generate_llms_full.py": ["tests/test_llms_full.py"],
-    "scripts/voice_parity_audit.py": ["tests/voice/test_parity_audit.py"],
+    "scripts/issue_context.py": ["tests/test_issue_bot.py"],
+    "scripts/plex_db_node_fixture.py": [f"{NODE_TESTS}/test_plex_db_image_fixture.py"],
     "tests/conftest.py": ["tests/test_collection_order.py", "tests/test_suite_config_isolation.py"],
     "tests/docs_toolchain.py": ["tests/test_docs_site.py"],
     "tests/helpers/vcr_scrub.py": ["tests/test_vcr_scrub.py"],
@@ -82,14 +91,12 @@ TOOLING_TESTS = {
 
 
 def tooling_tests_for(relative: Path, repo: Path) -> list[Path]:
-    """The existing tests of a tooling source: a hook, a dev script, tools/markers_eval, or the test setup."""
+    """The existing tests of a tooling source: a hook, a dev script, or the test setup."""
     names = list(TOOLING_TESTS.get(relative.as_posix(), []))
     if relative.parts[:2] == (".claude", "hooks"):
         names.append("tests/test_claude_hooks.py")
     elif relative.parts[:1] == ("scripts",):
         names.append(f"tests/test_{relative.stem}.py")
-    elif relative.parts[:2] == ("tools", "markers_eval"):
-        names.append("tests/markers_eval")
     return [repo / name for name in names if (repo / name).exists()]
 
 
@@ -116,44 +123,6 @@ def tests_for(files: list[Path], repo: Path) -> list[Path]:
                     if candidate.is_file():
                         tests[candidate.resolve()] = None
     return list(tests)
-
-
-def ancestors(pid: int) -> set[int]:
-    chain = set()
-    while pid > 1:
-        chain.add(pid)
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text()
-            pid = int(stat.rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
-            break
-    return chain
-
-
-def other_pytest_running(repo: Path) -> int | None:
-    """The pid of a pytest controller running inside the repo, else None (same idea as pytest-serialize.sh)."""
-    try:
-        listing = subprocess.run(["pgrep", "-af", "[p]ytest"], capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return None
-    mine = ancestors(os.getpid())
-    for row in listing.splitlines():
-        pid_text, _, args = row.partition(" ")
-        if not pid_text.isdigit() or int(pid_text) in mine or "execnet" in args:
-            continue
-        # Only a Python process is a test run; a CLI or shell loop can name pytest in its argv without running it.
-        try:
-            if not Path(f"/proc/{pid_text}/comm").read_text().startswith(("python", "pytest")):
-                continue
-        except OSError:
-            continue
-        try:
-            cwd = Path(f"/proc/{pid_text}/cwd").resolve()
-        except OSError:
-            continue
-        if cwd == repo or repo in cwd.parents:
-            return int(pid_text)
-    return None
 
 
 def wait_for_other_pytest(repo: Path, seconds: float) -> int | None:
@@ -214,9 +183,10 @@ def pytest_command(repo: Path, tests: list[Path]) -> list[str]:
     return [*command, *extra, *map(str, tests)]
 
 
-def counter_path(session_id: str) -> Path:
+def session_file(session_id: str, suffix: str) -> Path:
+    """Where the gate keeps something for one session: its block count (`.count`), its last failed run (`.log`)."""
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "unknown")
-    return Path(tempfile.gettempdir()) / f"mpg-stop-gate-{safe}.count"
+    return Path(tempfile.gettempdir()) / f"mpg-stop-gate-{safe}{suffix}"
 
 
 def read_count(path: Path) -> int:
@@ -241,7 +211,7 @@ def main() -> int:
     key = str(payload.get("session_id") or "")
     if is_subagent:
         key += "-" + str(payload.get("agent_id") or "agent")
-    counter = counter_path(key)
+    counter = session_file(key, ".count")
     failures = ruff_failures(files, repo)
     tests = tests_for(files, repo)
     if tests:
@@ -258,7 +228,10 @@ def main() -> int:
             budget = max(60, int(PYTEST_TIMEOUT_S - (time.monotonic() - started)))
             code, output = run(pytest_command(repo, tests), repo, budget)
             if code not in (0, 5):  # 5: every test deselected, nothing failed
-                failures.append(f"pytest failed:\n{trim(output)}")
+                # The error and the summary come last; an intermittent failure can only be read back from the file.
+                log = session_file(key, ".log")
+                log.write_text(output, encoding="utf-8")
+                failures.append(f"pytest failed (full output: {log}):\n{trim(output, keep_end=True)}")
 
     if not failures:
         counter.unlink(missing_ok=True)

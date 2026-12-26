@@ -3,12 +3,15 @@
 Each feature keeps its own module (``loudness.measured``, ``voice.written``), its own lock and its own log wording,
 because its value columns differ. Table and column names passed here are constants in those modules, never user data,
 so they are formatted into the statements; values are always bound.
+
+A column added to one of these tables must be nullable or have a default: the writes name their columns, so a
+rolled-back release leaves the new one out and fails on a NOT NULL one.
 """
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 
 TIMEOUT_S = 30
 
@@ -24,7 +27,6 @@ def connect(
     schema: str,
     *,
     migrate_from: tuple[str, str] | None = None,
-    before_copy: Callable[[sqlite3.Connection], None] | None = None,
 ) -> sqlite3.Connection:
     """Open the store, creating ``table`` and, the first time, copying the rows of the table it replaces.
 
@@ -39,8 +41,6 @@ def connect(
         migrate_from: ``(legacy table, copy SQL)``: the table ``table`` replaces and an
             ``INSERT INTO <table> SELECT ... FROM <legacy table>``, run once with ``table``'s creation when the
             legacy table exists.
-        before_copy: Called with the connection, in the copy's transaction, just before the copy SQL runs; for a
-            legacy table that needs a column added so the copy can read it.
 
     Returns:
         The open connection.
@@ -61,8 +61,6 @@ def connect(
             if not _has_table(conn, table):
                 conn.execute(schema)
                 if _has_table(conn, legacy_table):
-                    if before_copy is not None:
-                        before_copy(conn)
                     conn.execute(copy_sql)
             conn.commit()
         except BaseException:
@@ -76,19 +74,19 @@ def connect(
 
 def delete_older(conn: sqlite3.Connection, table: str, version: int) -> None:
     """Drop every row of ``table`` below ``version``, whichever server or key it has."""
-    conn.execute(f"DELETE FROM {table} WHERE results_version < ?", (version,))  # noqa: S608
+    conn.execute(f"DELETE FROM {table} WHERE results_version < ?", (version,))
     conn.commit()
 
 
 def count_older(conn: sqlite3.Connection, table: str, version: int, extra_where: str = "") -> int:
     """How many rows of ``table`` are below ``version``, optionally also matching ``extra_where`` (a constant)."""
     where = f"results_version < ?{f' AND {extra_where}' if extra_where else ''}"
-    row = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}", (version,)).fetchone()  # noqa: S608
+    row = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}", (version,)).fetchone()
     return int(row[0])
 
 
 def delete_keys(conn: sqlite3.Connection, table: str, key_cols: Sequence[str], keys: Iterable[Sequence]) -> None:
     """Drop the rows of ``table`` whose ``key_cols`` equal each of ``keys``; nothing else."""
     where = " AND ".join(f"{col} = ?" for col in key_cols)
-    conn.executemany(f"DELETE FROM {table} WHERE {where}", [tuple(key) for key in keys])  # noqa: S608
+    conn.executemany(f"DELETE FROM {table} WHERE {where}", [tuple(key) for key in keys])
     conn.commit()

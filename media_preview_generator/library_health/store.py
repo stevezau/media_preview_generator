@@ -7,11 +7,15 @@ import os
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 
-from ..sqlite_maintenance import ensure_incremental_autovacuum, reclaim_space
-from .models import Feature, ServerResult, TodoFile
+from loguru import logger
+
+from ..sqlite_maintenance import ensure_incremental_autovacuum, reclaim_space, set_aside_if_corrupt
+from ..utils import get_config_dir
+from .markers_db import nfc_path
+from .models import Feature, ServerResult, TodoFile, known_value
 
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS servers (server_id TEXT PRIMARY KEY, json TEXT NOT NULL, checked_at REAL NOT NULL)",
@@ -45,6 +49,11 @@ def _escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _fold(text: str) -> str:
+    """The form search compares in: SQLite's LOWER only lowers ASCII, and accents come composed or decomposed."""
+    return nfc_path(text).casefold()
+
+
 class HealthStore:
     """Holds one row per server plus its to-do files.
 
@@ -55,8 +64,10 @@ class HealthStore:
     def __init__(self, db_path: str) -> None:
         """Open (creating if needed) the database at ``db_path``."""
         self._lock = threading.Lock()
+        set_aside_if_corrupt(db_path, "Library Health DB")
         self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=10)
         self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.create_function("fold", 1, _fold, deterministic=True)
         ensure_incremental_autovacuum(self._conn, "Library Health DB")
         with self._lock, self._conn:
             for statement in _SCHEMA:
@@ -67,6 +78,7 @@ class HealthStore:
                 (r[0], r[1]) for r in self._conn.execute("SELECT feature, path FROM permanent_failures")
             }
         self._failure_lock = threading.Lock()
+        self._unreadable_rows: set[str] = set()  # server ids whose stored row has been warned about
 
     @contextmanager
     def _locked(self) -> Iterator[sqlite3.Connection]:
@@ -143,8 +155,8 @@ class HealthStore:
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (feature.value, path, size, mtime_ns, reason, time.time()),
             )
-        with self._failure_lock:
-            self._failure_keys.add((feature.value, path))
+            with self._failure_lock:
+                self._failure_keys.add((feature.value, path))
 
     def clear_failure(self, feature: Feature, path: str) -> None:
         """Forget a recorded failure, as when the feature has since worked for the file."""
@@ -154,20 +166,53 @@ class HealthStore:
                 return
         with self._locked() as conn, conn:
             conn.execute("DELETE FROM permanent_failures WHERE feature = ? AND path = ?", key)
-        with self._failure_lock:
-            self._failure_keys.discard(key)
+            with self._failure_lock:
+                self._failure_keys.discard(key)
+
+    def remove_stale_failures(self, records: Iterable[tuple[Feature, str, int, int]]) -> None:
+        """Delete ``(feature, path, size, mtime_ns)`` records whose file is gone or has changed.
+
+        A record a job has since written again, with another size or mtime, stays.
+        """
+        with self._locked() as conn, conn:
+            for feature, path, size, mtime_ns in records:
+                deleted = conn.execute(
+                    "DELETE FROM permanent_failures WHERE feature = ? AND path = ? AND size = ? AND mtime_ns = ?",
+                    (feature.value, path, size, mtime_ns),
+                ).rowcount
+                if deleted:
+                    with self._failure_lock:
+                        self._failure_keys.discard((feature.value, path))
 
     def failures(self) -> dict[tuple[Feature, str], tuple[int, int]]:
         """Every recorded failure as ``(feature, path) -> (size, mtime_ns)``."""
         with self._locked() as conn:
             rows = conn.execute("SELECT feature, path, size, mtime_ns FROM permanent_failures").fetchall()
-        return {(Feature(r[0]), r[1]): (r[2], r[3]) for r in rows}
+        records = ((known_value(Feature, r[0]), r[1], (r[2], r[3])) for r in rows)
+        return {(feature, path): seen for feature, path, seen in records if feature is not None}
 
     def load(self) -> list[ServerResult]:
-        """All stored servers, oldest-inserted first; their ``todo`` lists are left empty."""
+        """All stored servers, oldest-inserted first; their ``todo`` lists are left empty.
+
+        A row that can't be read is left out, so the next check writes it again.
+        """
         with self._locked() as conn:
-            rows = conn.execute("SELECT json FROM servers ORDER BY rowid").fetchall()
-        return [ServerResult.from_dict(json.loads(row[0])) for row in rows]
+            rows = conn.execute("SELECT server_id, json FROM servers ORDER BY rowid").fetchall()
+        results = []
+        for server_id, text in rows:
+            try:
+                results.append(ServerResult.from_dict(json.loads(text)))
+            except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                if server_id not in self._unreadable_rows:
+                    self._unreadable_rows.add(server_id)
+                    logger.warning(
+                        "Library Health: leaving out the saved result of server {}, which can't be read ({}: {}). "
+                        "The next check replaces it.",
+                        server_id,
+                        type(exc).__name__,
+                        exc,
+                    )
+        return results
 
     def list_todo(
         self,
@@ -199,8 +244,8 @@ class HealthStore:
         where = "server_id = ? AND library_id = ? AND feature = ? AND not_showing = ?"
         params: list[object] = [server_id, library_id, feature.value, int(not_showing)]
         if q:
-            where += " AND LOWER(path) LIKE ? ESCAPE '\\'"
-            params.append(f"%{_escape_like(q.lower())}%")
+            where += " AND fold(path) LIKE ? ESCAPE '\\'"
+            params.append(f"%{_escape_like(_fold(q))}%")
         with self._locked() as conn:
             total = conn.execute(f"SELECT COUNT(*) FROM todo WHERE {where}", params).fetchone()[0]
             rows = conn.execute(
@@ -248,12 +293,19 @@ _default: HealthStore | None = None
 _default_lock = threading.Lock()
 
 
+def reset_health_store() -> None:
+    """Close and forget the process-wide store (tests and the test reset route)."""
+    global _default
+    with _default_lock:
+        if _default is not None:
+            _default._conn.close()
+            _default = None
+
+
 def default_store() -> HealthStore:
     """The process-wide store at ``<CONFIG_DIR>/library_health.db``, opened on first use."""
     global _default
     with _default_lock:
         if _default is None:
-            from ..web.auth import get_config_dir
-
             _default = HealthStore(os.path.join(get_config_dir(), "library_health.db"))
         return _default

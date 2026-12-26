@@ -1,4 +1,5 @@
-"""What an audio job kind supplies to the shared runner (``runner.run_kind_job``), and what every kind's context shares."""
+"""What an audio job kind supplies to the shared runner (``runner.run_kind_job``), and what every kind's context
+shares."""
 
 from __future__ import annotations
 
@@ -11,15 +12,15 @@ from typing import Any
 
 from loguru import logger
 
-from ..job_kinds import ItemOutcome, KindHandlers
+from ..job_kinds import PARTLY_FAILED, ItemOutcome, KindHandlers
 from ..jobs.worker import JOB_LOG_SKIP
-from ..loudness.plex_db import SourceChangedError, SourceFingerprint
 from ..markers.job_log import display_name, write_line
 from ..markers.outcomes import FileOutcome
-from ..markers.publishers.base import Capability
-from ..markers.publishers.plex_db import BUSY_TIMEOUT_S
-from ..processing.multi_server import source_replaced_reason
+from ..plex_db.errors import Capability, SourceChangedError
+from ..plex_db.locks import BUSY_TIMEOUT_S
+from ..processing.preview_sources import source_replaced_reason
 from ..servers.base import ServerConfig
+from .fingerprint import SourceFingerprint
 
 FILE_NOT_FOUND = FileOutcome.FILE_NOT_FOUND.value
 SOURCE_GONE = FileOutcome.SOURCE_GONE.value
@@ -44,6 +45,8 @@ class AudioJobKind:
         written, up_to_date, waiting, not_in_library, skipped: The kind's outcome keys.
         enabled: Whether the feature is on for a server.
         libraries: The libraries the feature goes to on a server.
+        enabled_anywhere: Whether any of the given servers has the feature on.
+        matches: The given servers' libraries that own a path and have the feature on, per server.
         pick_ffmpeg: The FFmpeg this kind runs, from the configured one. Loudness takes the image's patched analyser,
             which is built with only what loudness needs; voice activity keeps the configured FFmpeg.
         make_context: Builds the context every item of a job shares, from keyword arguments ``registry``, ``ffmpeg``,
@@ -65,6 +68,8 @@ class AudioJobKind:
     skipped: str
     enabled: Callable[[ServerConfig], bool]
     libraries: Callable[[ServerConfig], list]
+    enabled_anywhere: Callable[[list[ServerConfig]], bool]
+    matches: Callable[[str, list[ServerConfig]], dict]
     pick_ffmpeg: Callable[[str], str]
     make_context: Callable[..., Any]
     check_item: Callable[..., ItemOutcome | None]
@@ -91,10 +96,11 @@ class PlexAudioContext:
     registry: Any
     ffmpeg: str
     freeze_check: Callable[[], bool] | None = None
-    # The job's pin (``job_runner.server_pin``): only this server; None = every server with the feature on.
+    # The job's pin (``jobs.lifecycle.server_pin``): only this server; None = every server with the feature on.
     server_id: str | None = None
     deleted_paths: frozenset[str] = frozenset()
-    # Library scans only (``trusts_server_hash``): Plex's part hash stands in for reading the file when the size matches.
+    # Library scans only (``trusts_server_hash``): Plex's part hash stands in for reading the file when the size
+    # matches.
     trust_server_hash: bool = False
     _dbs: dict[str, Any] = field(default_factory=dict)
     # server id → (why it can't be written, "" when it can; when that was found)
@@ -126,10 +132,11 @@ class PlexAudioContext:
             server = self.registry.get(cfg.id)
             if server is None:
                 return
-            server.trigger_refresh(item_id=None, remote_path=path)
-            write_line(
-                f"{display_name(path)}: Plex hasn't added this file yet; requested a scan of its folder from {cfg.name}"
-            )
+            if server.trigger_refresh(item_id=None, remote_path=path):
+                write_line(
+                    f"{display_name(path)}: Plex hasn't added this file yet; "
+                    f"requested a scan of its folder from {cfg.name}"
+                )
         except Exception as exc:
             logger.warning("Couldn't ask {} to scan the folder of {}: {}", cfg.name, path, exc)
 
@@ -183,14 +190,15 @@ def read_source(path: str) -> SourceFingerprint | None:
 
 def not_on_disk(path: str, ctx: PlexAudioContext) -> ItemOutcome:
     """The outcome of a file not on disk, by previews' rule (``source_replaced_reason``): one a newer file replaced in
-    its folder is gone for good and queues no retry; any other may still be copying in, so a webhook's job retries it."""
+    its folder is gone for good and queues no retry; any other may still be copying in, so a webhook's job retries
+    it."""
     replaced = source_replaced_reason(path, ctx.registry)
     if replaced is None:
         write_line(f"{display_name(path)}: not on disk")
         return ItemOutcome(FILE_NOT_FOUND, "Not on disk")
     logger.bind(**{JOB_LOG_SKIP: True}).info(
         "{} was replaced by a newer file ({}), so it is skipped. "
-        "The newer file is measured on its own webhook or the next scan.",
+        "The newer file gets its own job, from its webhook or the next scan.",
         path,
         replaced.removeprefix("Skipped: "),
     )
@@ -199,13 +207,15 @@ def not_on_disk(path: str, ctx: PlexAudioContext) -> ItemOutcome:
 
 
 def settle(rows: list[dict], spec: AudioJobKind) -> ItemOutcome:
-    """The file's outcome from its per-server rows (``AudioJobKind.precedence``): a failure anywhere fails it, a server still to
-    try again keeps it for the retry, else written beats up to date."""
+    """The file's outcome from its per-server rows (``AudioJobKind.precedence``): a failure anywhere fails it (partly,
+    when another server has the result), a server
+    still to try again keeps it for the retry, else written beats up to date."""
     statuses = {r["status"] for r in rows}
     key = next(k for k in spec.precedence if k in statuses)
+    partly = key == FAILED and bool(statuses & spec.success_keys)
     # Two servers saying the same thing ("Extras aren't analysed for loudness") say it once.
     message = "; ".join(dict.fromkeys(r["message"] for r in rows if r["status"] == key and r["message"]))
-    return ItemOutcome(key, message, publisher_rows=rows)
+    return ItemOutcome(PARTLY_FAILED if partly else key, message, publisher_rows=rows)
 
 
 # Sources whose jobs list a whole library (started by hand or by a schedule), not files a sender just reported.

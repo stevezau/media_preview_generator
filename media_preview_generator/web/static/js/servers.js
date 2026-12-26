@@ -9,26 +9,24 @@
     const $ = (sel, el) => (el || document).querySelector(sel);
     const $$ = (sel, el) => Array.from((el || document).querySelectorAll(sel));
 
-    async function api(method, url, body) {
-        const opts = { method };
-        if (body !== undefined) {
-            opts.headers = { 'Content-Type': 'application/json' };
-            opts.body = JSON.stringify(body);
-        }
-        let r;
-        try {
-            r = await fetch(url, opts);
-        } catch (_) {
-            return { ok: false, status: 0, data: { error: 'Network error' } };
-        }
-        let data = null;
-        try { data = await r.json(); } catch (_) { /* non-JSON */ }
-        return { ok: r.ok, status: r.status, data };
-    }
+    const api = window.MPGShared.requestJson;
+    const { health, isServerType, serverTypeName } = window.MPGShared;
 
     // The reason a failed api() call gives, for showFailure(); empty when the app gave none.
     function reasonOf(r) {
         return (r.data && (r.data.error || r.data.message)) || '';
+    }
+
+    // Plex lists a library it has just found switched off, so nothing else says it gets no previews.
+    function announceNewLibrariesOff(answer) {
+        const off = new Set(((answer && answer.new_libraries_off) || []).map(String));
+        if (!off.size) return;
+        const names = (answer.libraries || []).filter((lib) => off.has(String(lib.id))).map((lib) => lib.name || lib.id);
+        showToast(
+            off.size === 1 ? 'A new library is off' : 'New libraries are off',
+            `${names.join(', ')}: turn on Previews in the server's Libraries tab to make previews.`,
+            'warning',
+        );
     }
 
     // ---------- inline form-validation helpers --------------------------------
@@ -41,12 +39,15 @@
         // Override the static feedback message if one was provided.
         const fb = input.parentElement && input.parentElement.querySelector('.invalid-feedback');
         if (fb && msg) fb.textContent = msg;
-        // Re-clear once the user edits the field, so the red doesn't stick.
-        if (!input.dataset.invalidWired) {
-            input.addEventListener('input', () => input.classList.remove('is-invalid'), { once: true });
-            input.dataset.invalidWired = '1';
-        }
+        // Adding the same function twice is ignored, so this needs no flag.
+        input.addEventListener('input', clearInvalidOnInput);
+        const closed = input.closest('details:not([open])');
+        if (closed) closed.open = true;
         input.focus();
+    }
+
+    function clearInvalidOnInput(event) {
+        event.currentTarget.classList.remove('is-invalid');
     }
 
     function clearFieldErrors(rootSelector) {
@@ -68,6 +69,19 @@
     }
 
     // ---------- list rendering -------------------------------------------------
+    // /servers#webhook-plex (or -emby, -jellyfin), linked from the Automation page: open that server's Webhook & Scanner
+    // tab, or Add server when there is none of that type yet. With several, the user picks which one.
+    function openLinkedWebhook(servers) {
+        const type = (/^#webhook-(plex|emby|jellyfin)$/.exec(window.location.hash) || [])[1];
+        if (!type) return;
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+        const matches = servers.filter((sv) => (sv.type || '').toLowerCase() === type);
+        const name = type[0].toUpperCase() + type.slice(1);
+        if (matches.length === 1) openEditModal(matches[0].id, { openTab: 'webhook' });
+        else if (matches.length) showToast(`Choose a ${name} server`, 'Click Edit on the one you want, then open Webhook & Scanner.', 'info');
+        else bootstrap.Modal.getOrCreateInstance('#addServerModal').show();
+    }
+
     async function loadServers() {
         const list = $('#serverList');
         list.className = 'srv-grid';
@@ -78,6 +92,7 @@
             return;
         }
         const servers = (r.data && r.data.servers) || [];
+        openLinkedWebhook(servers);
         if (servers.length === 0) {
             list.className = 'srv-grid';
             renderServerSummary([]);
@@ -98,7 +113,7 @@
         // classes and data attributes, so every handler below (and the probes) work on either.
         const asRows = servers.length <= ROW_LAYOUT_MAX;
         list.className = asRows ? 'srv-rows' : 'srv-grid';
-        list.innerHTML = servers.map(asRows ? serverRow : serverCard).join('') + (asRows ? addServerRow() : addServerTile());
+        list.innerHTML = servers.map(asRows ? serverRow : serverCard).join('');
         renderServerSummary(servers);
         $$('.delete-server-btn').forEach((btn) => {
             btn.addEventListener('click', (ev) => {
@@ -121,8 +136,10 @@
                 target.disabled = true;
                 target.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
                 const r = await api('POST', `/api/servers/${encodeURIComponent(id)}/refresh-libraries`);
-                if (r.ok) loadServers();
-                else {
+                if (r.ok) {
+                    announceNewLibrariesOff(r.data);
+                    loadServers();
+                } else {
                     showFailure('refresh libraries', reasonOf(r) || `HTTP ${r.status}`);
                     target.disabled = false;
                     target.innerHTML = '<i class="bi bi-arrow-clockwise"></i>';
@@ -164,65 +181,45 @@
                     showToast(enabled ? 'Server enabled' : 'Server disabled', '', 'success');
                     // Re-probe connection status — disabled servers shouldn't
                     // probe (we'd hit a server the user just paused).
-                    if (enabled) probeServerConnection(id);
-                    else {
-                        updateServerStatusPill(id, { ok: null, message: 'Disabled' });
-                        updateServerReadinessGlyph(id, null);
-                    }
+                    if (enabled) checkServer(id);
+                    else showServerDisabled(id);
                 } else {
                     target.checked = !enabled;  // revert on error
                     showFailure('update the server', reasonOf(r) || `HTTP ${r.status}`);
                 }
             });
         });
-        // Per-card connection + readiness probe — sequential per server
-        // to avoid hammering 3+ servers in parallel from the same
-        // browser tab. Each probe is ~200-1500ms; on a Plex with Intro &
-        // Credits switched on the readiness also runs the marker
-        // capability check, which waits on Plex's SQLite lock for
-        // markers.inspect.UI_DB_WAIT_S (5 s) per check rather than a
-        // job's 30 s budget, and is cached 60 s — 5 s while it isn't
-        // healthy. A load that finds a check already running for the
-        // same server is served the last answer instead of queueing
-        // behind it. Connection runs
-        // first and returns its status; when the server is unreachable
-        // we SKIP the readiness probe (the endpoint would error out and
-        // paint a misleading "unknown" glyph when the real problem is
-        // the connection pill below).
+        // One server at a time, so one browser tab doesn't probe every server at once. A health check on a Plex with
+        // Intro & Credits on can wait several seconds on Plex's database.
         (async () => {
             for (const s of servers) {
-                if (!s.enabled) {
-                    updateServerStatusPill(s.id, { ok: null, message: 'Disabled' });
-                    updateServerReadinessGlyph(s.id, null);
-                    continue;
-                }
-                const connOk = await probeServerConnection(s.id);
-                if (connOk) {
-                    await probeServerReadiness(s.id);
-                } else {
-                    // Connection failed — hide the readiness glyph; the
-                    // connection pill already signals the underlying
-                    // problem, no need to double-warn.
-                    updateServerReadinessGlyph(s.id, { unknown: true });
-                }
+                if (s.enabled) await checkServer(s.id);
+                else showServerDisabled(s.id);
             }
         })();
     }
 
+    function showServerDisabled(serverId) {
+        updateServerStatusPill(serverId, { ok: null, message: 'Disabled' });
+        updateServerReadinessGlyph(serverId, null);
+    }
+
+    // Connection first, then setup health. An unreachable server skips the health check: the connection pill
+    // already says what is wrong, and the check would only report that it couldn't run.
+    async function checkServer(serverId) {
+        updateServerReadinessGlyph(serverId, { checking: true });
+        if (await probeServerConnection(serverId)) await probeServerReadiness(serverId);
+        else updateServerReadinessGlyph(serverId, { unknown: true });
+    }
+
     async function probeServerConnection(serverId) {
-        try {
-            const r = await api('POST', `/api/servers/${encodeURIComponent(serverId)}/test-connection`);
-            const data = r.data || {};
-            const ok = data.ok === true;
-            updateServerStatusPill(serverId, {
-                ok,
-                message: data.message || (ok ? 'Connected' : 'Connection failed'),
-            });
-            return ok;
-        } catch (e) {
-            updateServerStatusPill(serverId, { ok: false, message: 'Connection failed' });
-            return false;
-        }
+        const r = await api('POST', `/api/servers/${encodeURIComponent(serverId)}/test-connection`);
+        const ok = (r.data || {}).ok === true;
+        updateServerStatusPill(serverId, {
+            ok,
+            message: reasonOf(r) || (ok ? 'Connected' : 'Connection failed'),
+        });
+        return ok;
     }
 
     // The status element is a dot; its title/aria-label carry the words. A failure message also lands in the
@@ -239,7 +236,7 @@
             tone = 'ok';
             label = message || 'Connected';
         }
-        dot.className = `srv-dot ${tone}`.trim();
+        dot.className = `dot srv-dot ${tone}`.trim();
         dot.title = label;
         dot.setAttribute('aria-label', label);
         const statusText = document.getElementById(`server-status-text-${serverId}`);
@@ -265,71 +262,52 @@
         }
     }
 
+    // The server's Setup Health answer as {data}, or {error} with the reason the check didn't run.
+    async function loadReadiness(serverId) {
+        const r = await api('GET', `/api/servers/${encodeURIComponent(serverId)}/previews-readiness`);
+        if (r.ok && r.data && r.data.ok !== false && Array.isArray(r.data.sections)) return { data: r.data };
+        return { error: reasonOf(r) || (r.ok ? 'the check gave no result' : `HTTP ${r.status}`) };
+    }
+
+    // The worst that is failing ('critical', 'recommended' or 'ok') with the failing checks, for the card and the dialog.
+    function summarizeReadiness(sections) {
+        const { mustFix, recommended } = health.splitChecks(sections);
+        // A section's own ok/severity counts only when it has no checks.
+        const bare = (severity) => sections.some(
+            (s) => !(s.checks && s.checks.length) && s.ok === false && s.severity === severity,
+        );
+        let tier = 'ok';
+        if (mustFix.length || bare('critical')) tier = 'critical';
+        else if (recommended.length || bare('recommended')) tier = 'recommended';
+        return { tier, mustFix, recommended };
+    }
+
+    // The pill beside each server name reads the same endpoint as the Edit dialog's Setup Health tab.
     async function probeServerReadiness(serverId) {
-        // Unified Setup Health probe — drives the inline glyph next to
-        // each server name on the card. Same endpoint the Edit modal's
-        // Setup Health section consumes, so the glyph and modal agree
-        // without a second probe. Single source of truth.
-        try {
-            const r = await api('GET', `/api/servers/${encodeURIComponent(serverId)}/previews-readiness`);
-            if (!r.ok || !r.data) {
-                updateServerReadinessGlyph(serverId, { unknown: true });
-                return;
-            }
-            // Roll up sections[] to the worst severity present. Mirrors
-            // the modal's _deriveBadgeState walker — BOTH section-level
-            // (section.ok/severity) AND per-check (check.ok/severity)
-            // are checked so the glyph and the modal badge can never
-            // disagree. Per-check counts drive the tooltip copy; a
-            // section-level-only failure still registers in anyCritical
-            // / anyRecommended ONLY when its checks[] is empty — when
-            // checks[] is non-empty, the per-check walk is
-            // authoritative AND lets dismissed flags silence the
-            // recommended tier (issue #237).
-            const sections = r.data.sections || [];
-            let anyCritical = false;
-            let anyRecommended = false;
-            let criticalCount = 0;
-            let recommendedCount = 0;
-            for (const section of sections) {
-                if (!(section.checks && section.checks.length)) {
-                    if (section.ok === false) {
-                        if (section.severity === 'critical') anyCritical = true;
-                        else if (section.severity === 'recommended') anyRecommended = true;
-                    }
-                }
-                for (const check of (section.checks || [])) {
-                    if (check.ok === false && check.severity === 'critical') {
-                        // Critical: dismiss flag is a no-op, mirrors
-                        // partition-layer safety enforcement.
-                        anyCritical = true;
-                        criticalCount += 1;
-                    } else if (check.ok === false && check.severity === 'recommended') {
-                        if (check.dismissed === true) continue;
-                        anyRecommended = true;
-                        recommendedCount += 1;
-                    }
-                }
-            }
-            if (anyCritical) {
-                const tooltip = criticalCount > 0
-                    ? `${criticalCount} setup issue${criticalCount === 1 ? '' : 's'} to fix. Click to fix.`
-                    : 'Setup issue to fix. Click to fix.';
-                updateServerReadinessGlyph(serverId, { state: 'critical', tooltip, count: criticalCount });
-            } else if (anyRecommended) {
-                const tooltip = recommendedCount > 0
-                    ? `${recommendedCount} recommended improvement${recommendedCount === 1 ? '' : 's'}. Click to review.`
-                    : 'Recommended improvement available. Click to review.';
-                updateServerReadinessGlyph(serverId, { state: 'recommended', tooltip, count: recommendedCount });
-            } else {
-                updateServerReadinessGlyph(serverId, {
-                    state: 'ok',
-                    tooltip: 'Setup is healthy. Click for details.',
-                    count: 0,
-                });
-            }
-        } catch (e) {
+        const { data, error } = await loadReadiness(serverId);
+        if (error) {
             updateServerReadinessGlyph(serverId, { unknown: true });
+            return;
+        }
+        const { tier, mustFix, recommended } = summarizeReadiness(data.sections);
+        if (tier === 'critical') {
+            const count = mustFix.length;
+            const tooltip = count > 0
+                ? `${count} setup issue${count === 1 ? '' : 's'} to fix. Click to fix.`
+                : 'Setup issue to fix. Click to fix.';
+            updateServerReadinessGlyph(serverId, { state: tier, tooltip, count });
+        } else if (tier === 'recommended') {
+            const count = recommended.length;
+            const tooltip = count > 0
+                ? `${count} recommended improvement${count === 1 ? '' : 's'}. Click to review.`
+                : 'Recommended improvement available. Click to review.';
+            updateServerReadinessGlyph(serverId, { state: tier, tooltip, count });
+        } else {
+            updateServerReadinessGlyph(serverId, {
+                state: tier,
+                tooltip: 'Setup is healthy. Click for details.',
+                count: 0,
+            });
         }
     }
 
@@ -344,7 +322,14 @@
             note.textContent = text;
             note.className = `srv-health-note${tone ? ` ${tone}` : ''}`;
         };
-        if (info === null || info.unknown) {
+        // The summary strip reads the card's health: absent while a check is pending.
+        const card = glyph.closest('.srv-card');
+        if (card) {
+            if (info === null || info.checking) delete card.dataset.health;
+            else if (info.unknown) card.dataset.health = 'unknown';
+            else card.dataset.health = info.state === 'ok' ? 'ok' : 'attention';
+        }
+        if (info === null || info.unknown || info.checking) {
             glyph.className = 'server-readiness-glyph d-none';
             glyph.removeAttribute('data-state');
             setNote(info === null ? 'Not checked while disabled' : '', '');
@@ -364,7 +349,7 @@
             glyph.className = 'server-readiness-glyph d-none';
         }
         if (info.state === 'ok') setNote('Setup is healthy', 'ok');
-        else setNote('Open to review and fix', '');
+        else setNote('Review and fix', '');
         glyph.title = info.tooltip || '';
         glyph.setAttribute('aria-label', info.tooltip || '');
         refreshServerSummary();
@@ -379,14 +364,14 @@
         const statusPillId = `server-status-${id}`;
         const enabledToggleId = `server-enabled-${id}`;
         const readinessGlyphId = `server-readiness-${id}`;
-        // Every card renders the same rows (header, host, issue slot, libraries, footer) so a row sits at the same
-        // height in every card; the issue slot is reserved even when empty.
+        // Every card renders the same parts, and each part is a row of the grid the cards share, so it sits at the same
+        // height in every card beside it.
         return `
             <article class="card srv-card${server.enabled ? '' : ' off'}" data-id="${id}">
                 <div class="srv-top">
                     <span class="srv-vlogo">${vendorLogo}</span>
                     <div class="srv-title">
-                        <span class="srv-dot" id="${statusPillId}" role="img" aria-label="Checking connection" title="Checking connection"></span>
+                        <span class="dot srv-dot" id="${statusPillId}" role="img" aria-label="Checking connection" title="Checking connection"></span>
                         <h2 class="srv-name" title="${name}">${name}</h2>
                     </div>
                     <div class="form-check form-switch mb-0" title="When off, jobs and webhooks skip this server.">
@@ -403,18 +388,21 @@
                           data-id="${id}"
                           role="button"
                           tabindex="0"></span>
-                    <span class="pill bad d-none" id="server-error-${id}"><i class="bi bi-x-circle-fill"></i><span></span></span>
+                    <span class="pill bad wrap d-none" id="server-error-${id}"><i class="bi bi-x-circle-fill"></i><span></span></span>
+                    <span class="srv-health-note" id="server-health-note-${id}"></span>
                 </div>
                 <div class="srv-lib">
-                    <span class="srv-lib-num${enabledLibs < libCount ? ' warn' : ''}">${enabledLibs}</span>
+                    <span class="srv-lib-num">${enabledLibs}</span>
                     <span class="srv-lib-sub">of ${libCount} ${libCount === 1 ? 'library' : 'libraries'} enabled</span>
+                    <div class="srv-chips">${libraryChipsHtml(server.libraries || [])}</div>
                 </div>
+                <div class="srv-sends">${sendsChipsHtml(server)}</div>
                 <div class="srv-foot">
-                    <span class="srv-hint" id="server-checked-${id}"></span>
-                    <button type="button" class="ibtn edit-server-btn" data-id="${id}"
-                            aria-label="Edit ${name}" title="Edit">
-                        <i class="bi bi-pencil"></i>
+                    <button type="button" class="btn btn-sm btn-outline-secondary edit-server-btn" data-id="${id}"
+                            aria-label="Edit ${name}">
+                        <i class="bi bi-pencil me-1" aria-hidden="true"></i>Edit
                     </button>
+                    <span class="srv-hint" id="server-checked-${id}"></span>
                     <button type="button" class="ibtn refresh-libraries-btn" data-id="${id}"
                             aria-label="Refresh libraries for ${name}" title="Refresh libraries">
                         <i class="bi bi-arrow-clockwise"></i>
@@ -430,11 +418,10 @@
 
     // Below this many servers the list shows roomy rows; from here up it is a grid of cards.
     const ROW_LAYOUT_MAX = 2;
-    const VENDOR_NAMES = { plex: 'Plex', emby: 'Emby', jellyfin: 'Jellyfin' };
 
     function vendorLogoHtml(server) {
         const vendor = (server.type || '').toLowerCase();
-        return VENDOR_NAMES[vendor]
+        return isServerType(vendor)
             ? `<img src="/static/images/vendors/${escapeHtml(vendor)}.svg" alt="${escapeHtml(server.type)}" width="22" height="22">`
             : '<i class="bi bi-hdd-network"></i>';
     }
@@ -443,13 +430,14 @@
     function sendsChipsHtml(server) {
         const vendor = (server.type || '').toLowerCase();
         const enabledLibs = (server.libraries || []).filter((l) => l.enabled).length;
-        const chip = (cls, icon, label, on) => `<span class="srv-fchip ${cls}${on ? '' : ' off'}"><i class="bi ${icon}"></i>${label} <span class="srv-fchip-st">${on ? 'on' : 'off'}</span></span>`;
-        let html = chip('pv', 'bi-images', 'Previews', enabledLibs > 0)
-            + chip('mk', 'bi-skip-forward-fill', 'Intro &amp; Credits', !!(server.markers && server.markers.enabled));
+        // The icons are the job types' own (JOB_KINDS in app.js).
+        const chip = (kind, icon, label, on) => `<span class="srv-fchip${on ? '' : ' off'}"${kind ? ` data-kind="${kind}"` : ''}><i class="bi ${icon}"></i>${label} <span class="srv-fchip-st">${on ? 'on' : 'off'}</span></span>`;
+        let html = chip('previews', JOB_KINDS.previews.icon, 'Previews', enabledLibs > 0)
+            + chip('intro_credits', JOB_KINDS.intro_credits.icon, 'Intro &amp; Credits', !!(server.markers && server.markers.enabled));
         if (vendor === 'plex') {
-            html += chip('ld', 'bi-volume-up', 'Loudness', !!(server.loudness && server.loudness.enabled))
-                + chip('vo', 'bi-chat-quote', 'Voice activity', !!(server.voice && server.voice.enabled))
-                + chip('ch', 'bi-card-image', 'Chapter thumbnails', !!(server.output && server.output.chapter_thumbnails));
+            html += chip('loudness', JOB_KINDS.loudness.icon, 'Loudness', !!(server.loudness && server.loudness.enabled))
+                + chip('voice', JOB_KINDS.voice.icon, 'Voice activity', !!(server.voice && server.voice.enabled))
+                + chip(null, 'bi-card-image', 'Chapter thumbnails', !!(server.output && server.output.chapter_thumbnails));
         }
         return `<span class="srv-k">Sends</span>${html}`;
     }
@@ -459,9 +447,9 @@
         return libraries.length > 6 ? `${shown}<span class="srv-chip more">+${libraries.length - 6} more</span>` : shown;
     }
 
-    function libraryBarHtml(libraries, enabledLibs) {
+    function libraryBarHtml(libraries) {
         const segs = libraries.map((l) => `<i class="${l.enabled ? '' : 'x'}"></i>`).join('');
-        return `<div class="srv-segbar${enabledLibs < libraries.length ? ' bad' : ''}" aria-hidden="true">${segs}</div>`;
+        return `<div class="srv-segbar" aria-hidden="true">${segs}</div>`;
     }
 
     // Roomy layout for one or two servers. Same ids, classes and data attributes as serverCard (it is still a
@@ -480,9 +468,9 @@
                     <div class="srv-r-meta">
                         <h2 class="srv-name" title="${name}">${name}</h2>
                         <div class="srv-r-status">
-                            <span class="srv-dot" id="server-status-${id}" role="img" aria-label="Checking connection" title="Checking connection"></span>
+                            <span class="dot srv-dot" id="server-status-${id}" role="img" aria-label="Checking connection" title="Checking connection"></span>
                             <span id="server-status-text-${id}">Checking…</span>
-                            <span class="srv-faint">· ${escapeHtml(VENDOR_NAMES[vendor] || server.type || '')} · <span id="server-checked-${id}"></span></span>
+                            <span class="srv-faint">· ${escapeHtml(serverTypeName(server.type))} · <span id="server-checked-${id}"></span></span>
                         </div>
                         <div class="srv-host" title="${escapeHtml(server.url)}">${escapeHtml(server.url)}</div>
                     </div>
@@ -490,10 +478,10 @@
                 <div class="srv-r-libs">
                     <span class="srv-k">Libraries</span>
                     <div class="srv-r-libhead">
-                        <span class="srv-lib-num${enabledLibs < libCount ? ' warn' : ''}">${enabledLibs}</span>
+                        <span class="srv-lib-num">${enabledLibs}</span>
                         <span class="srv-lib-sub">of ${libCount} ${libCount === 1 ? 'library' : 'libraries'} enabled</span>
                     </div>
-                    ${libraryBarHtml(libraries, enabledLibs)}
+                    ${libraryBarHtml(libraries)}
                     <div class="srv-chips">${libraryChipsHtml(libraries)}</div>
                 </div>
                 <div class="srv-r-health">
@@ -504,7 +492,7 @@
                               data-id="${id}"
                               role="button"
                               tabindex="0"></span>
-                        <span class="pill bad d-none" id="server-error-${id}"><i class="bi bi-x-circle-fill"></i><span></span></span>
+                        <span class="pill bad wrap d-none" id="server-error-${id}"><i class="bi bi-x-circle-fill"></i><span></span></span>
                     </div>
                     <span class="srv-health-note" id="server-health-note-${id}"></span>
                 </div>
@@ -516,9 +504,9 @@
                         <label class="form-check-label visually-hidden" for="server-enabled-${id}">${server.enabled ? 'Enabled' : 'Disabled'}</label>
                     </div>
                     <div class="srv-r-btns">
-                        <button type="button" class="ibtn edit-server-btn" data-id="${id}"
-                                aria-label="Edit ${name}" title="Edit">
-                            <i class="bi bi-pencil"></i>
+                        <button type="button" class="btn btn-sm btn-outline-secondary edit-server-btn" data-id="${id}"
+                                aria-label="Edit ${name}">
+                            <i class="bi bi-pencil me-1" aria-hidden="true"></i>Edit
                         </button>
                         <button type="button" class="ibtn refresh-libraries-btn" data-id="${id}"
                                 aria-label="Refresh libraries for ${name}" title="Refresh libraries">
@@ -533,29 +521,6 @@
                 <div class="srv-r-sends">${sendsChipsHtml(server)}</div>
             </article>
         `;
-    }
-
-    function addServerVendorLogos() {
-        return ['plex', 'emby', 'jellyfin'].map((v) => `<span class="srv-vlogo srv-vlogo-sm"><img src="/static/images/vendors/${v}.svg" alt="" width="16" height="16"></span>`).join('');
-    }
-
-    function addServerTile() {
-        return `
-            <button type="button" class="srv-addtile" data-bs-toggle="modal" data-bs-target="#addServerModal">
-                <span class="srv-plus"><i class="bi bi-plus-lg"></i></span>
-                <strong>Add server</strong>
-                <span>Connect another Plex, Emby or Jellyfin.</span>
-                <span class="srv-vs">${addServerVendorLogos()}</span>
-            </button>`;
-    }
-
-    function addServerRow() {
-        return `
-            <button type="button" class="srv-addrow" data-bs-toggle="modal" data-bs-target="#addServerModal">
-                <span class="srv-plus"><i class="bi bi-plus-lg"></i></span>
-                <span class="srv-addrow-text"><strong>Add another server</strong>Plex, Emby or Jellyfin. Frames are extracted once and reused across servers.</span>
-                <span class="srv-vs">${addServerVendorLogos()}</span>
-            </button>`;
     }
 
     // Summary strip above the list: counts come from the server list; the attention count follows the probes.
@@ -578,14 +543,11 @@
         const el = document.getElementById('serverSummaryStatus');
         if (!el) return;
         const cards = $$('#serverList .srv-card').filter((c) => !c.classList.contains('off'));
-        const pending = cards.filter((c) => !c.dataset.conn).length;
-        const attention = cards.filter((c) => {
-            if (c.dataset.conn === 'bad') return true;
-            const g = c.querySelector('.server-readiness-glyph');
-            return !!g && (g.dataset.state === 'critical' || g.dataset.state === 'recommended');
-        }).length;
-        if (attention > 0) el.innerHTML = `<b class="srv-warn">${attention}</b> need${attention === 1 ? 's' : ''} attention`;
-        else if (pending > 0) el.textContent = 'Checking servers…';
+        const attention = cards.filter((c) => c.dataset.conn === 'bad' || c.dataset.health === 'attention').length;
+        if (!cards.length) el.textContent = 'All servers disabled';
+        else if (attention > 0) el.innerHTML = `<b class="srv-warn">${attention}</b> need${attention === 1 ? 's' : ''} attention`;
+        else if (cards.some((c) => !c.dataset.conn || !c.dataset.health)) el.textContent = 'Checking servers…';
+        else if (cards.some((c) => c.dataset.health === 'unknown')) el.textContent = "Couldn't check setup health";
         else el.innerHTML = '<b class="srv-ok">All</b> healthy';
     }
 
@@ -611,9 +573,10 @@
         userId: null,
         apiKey: null,
         plexToken: null,
+        // The display name last filled in from a discovered server, so a typed name is left alone.
+        autoName: null,
         plexConfigFolder: null,
-        quickConnectSecret: null,
-        quickConnectPoll: null,
+        quickConnect: null,
     };
 
     function showStep(stepId) {
@@ -640,7 +603,7 @@
         tile.innerHTML = vendor
             ? `<img src="/static/images/vendors/${escapeHtml(vendor)}.svg" alt="" width="28" height="28">`
             : '<i class="bi bi-plus-lg"></i>';
-        const vendorName = VENDOR_NAMES[vendor] || '';
+        const vendorName = serverTypeName(vendor);
         const title = document.getElementById('serverModalTitle');
         if (title) title.textContent = vendorName ? `Add ${vendorName} server` : 'Add server';
         const sub = document.getElementById('serverModalSubtitle');
@@ -664,11 +627,8 @@
     }
 
     function resetQuickConnectCard() {
-        if (wizard.quickConnectPoll) {
-            clearInterval(wizard.quickConnectPoll);
-            wizard.quickConnectPoll = null;
-        }
-        wizard.quickConnectSecret = null;
+        if (wizard.quickConnect) wizard.quickConnect.cancel();
+        wizard.quickConnect = null;
         wizard.accessToken = null;
         wizard.userId = null;
         const code = document.getElementById('quickConnectCode');
@@ -682,6 +642,9 @@
     }
 
     function resetWizard() {
+        // Cancels a running Quick Connect before its handle is cleared below.
+        resetQuickConnectCard();
+        $('#step-result-save').disabled = false;
         Object.keys(wizard).forEach((k) => { wizard[k] = null; });
         wizard.url = '';
         wizard.name = '';
@@ -702,9 +665,10 @@
         $('#authApiKey').value = '';
         $('#plexToken').value = '';
         $('#plexConfigFolder').value = '';
-        resetQuickConnectCard();
+        clearFieldErrors();
         clearFormError();
-        $('#authApiKey').type = 'password';
+        clearFormError('#saveFormError');
+        setSecretShown(document.getElementById('authApiKeyShow'), false);
     }
 
     // Switch the connection form into "connect to <vendor>" mode and reveal
@@ -714,7 +678,7 @@
         wizard.type = vendor;
         const vendorLabel = document.getElementById('step-connect-vendor');
         if (vendorLabel) {
-            vendorLabel.textContent = vendor[0].toUpperCase() + vendor.slice(1);
+            vendorLabel.textContent = serverTypeName(vendor);
         }
         showStep('step-connect');
         configureAuthForType(vendor);
@@ -734,18 +698,13 @@
                 activateSection(`edit-tab-${link.dataset.section}`);
             });
         });
-        const editSectionSelect = document.getElementById('editServerSectionSelect');
-        if (editSectionSelect) {
-            editSectionSelect.addEventListener('change', () => activateSection(editSectionSelect.value));
-            document.querySelectorAll('#editServerModal [data-bs-toggle="tab"]').forEach((tab) => {
-                tab.addEventListener('shown.bs.tab', (event) => {
-                    editSectionSelect.value = (event.target.dataset.bsTarget || '').replace(/^#/, '');
-                    // A section opens at its top, whatever the one before it was scrolled to.
-                    const panes = document.querySelector('#editServerModal .sm-panes');
-                    if (panes) panes.scrollTop = 0;
-                });
+        document.querySelectorAll('#editServerModal [data-bs-toggle="tab"]').forEach((tab) => {
+            tab.addEventListener('shown.bs.tab', () => {
+                // A section opens at its top, whatever the one before it was scrolled to.
+                const panes = document.querySelector('#editServerModal .sm-panes');
+                if (panes) panes.scrollTop = 0;
             });
-        }
+        });
         // The Add Server modal is a shared partial included from both
         // /servers and /setup. The /servers-only setup (server list,
         // webhook URL, edit modal) only runs when those elements exist
@@ -779,7 +738,7 @@
             const btn = cancel || retry;
             if (!btn) return;
             if (btn.dataset.qcTarget === 'edit') {
-                if (_editReauthQcPoll) { clearInterval(_editReauthQcPoll); _editReauthQcPoll = null; }
+                cancelEditQuickConnect();
                 const status = document.getElementById('editReauthJfQcStatus');
                 if (cancel && status) { status.className = 'sm-status d-none'; status.innerHTML = ''; }
                 if (retry) _editReauthStartQuickConnect();
@@ -792,20 +751,6 @@
         $$('.server-type-btn').forEach((btn) => {
             btn.addEventListener('click', () => pickVendorAndAdvance(btn.dataset.type));
         });
-
-        // Legacy /servers?add=<vendor> entry point — pre-opens the modal at
-        // the connection step. Setup wizard no longer uses this path (it
-        // calls window.MPGShared.pickVendor directly via the inline panel),
-        // but kept for any deep links / bookmarks that survived the refactor.
-        const _addParam = new URLSearchParams(window.location.search).get('add');
-        if (_addParam && ['plex', 'emby', 'jellyfin'].includes(_addParam) && modalEl) {
-            const _modal = bootstrap.Modal.getOrCreateInstance(modalEl);
-            _modal.show();
-            setTimeout(() => {
-                document.querySelector('.server-type-btn[data-type="' + _addParam + '"]')?.click();
-            }, 50);
-            window.history.replaceState({}, '', window.location.pathname);
-        }
 
         // step-connect-back returns to step-type — that only exists in the
         // modal. /setup overrides this in its own DOMContentLoaded handler
@@ -821,47 +766,15 @@
             });
         });
 
-        const apiKeyShow = document.getElementById('authApiKeyShow');
-        if (apiKeyShow) {
-            apiKeyShow.addEventListener('click', () => {
-                const input = $('#authApiKey');
-                input.type = input.type === 'password' ? 'text' : 'password';
-                apiKeyShow.innerHTML = `<i class="bi ${input.type === 'password' ? 'bi-eye' : 'bi-eye-slash'}"></i>`;
-            });
-        }
         $('#serverUrl').addEventListener('input', syncVerifySslRow);
-        $('#step-connect-test').addEventListener('click', testConnection);
+        $('#step-connect-test').addEventListener('click', (ev) => whileBusy(ev.currentTarget, testConnection));
         $('#step-result-back').addEventListener('click', () => showStep('step-connect'));
         $('#step-result-save').addEventListener('click', saveServer);
         $('#quickConnectStart').addEventListener('click', startQuickConnect);
         $('#plexOAuthStart').addEventListener('click', startPlexOAuth);
-        // Batch-add was removed (silently mis-pinned config folder on the
-        // second server, and forced multi-Plex installs to re-edit every
-        // server anyway). One sign-in adds one server; the user signs in
-        // again from the next "Add Server" click.
-
-        // Browse button for the Add Server modal's Plex config folder
-        // field. The Edit modal already has its own wiring at the bottom
-        // of this file (editPlexConfigBrowseBtn → editPlexConfigFolder);
-        // this is the matching pair for the partial used in #step-connect
-        // and the setup wizard. The button lives inside the shared
-        // _server_connection_form partial so both surfaces inherit it,
-        // but only the modal needs the click handler bound — the setup
-        // wizard hides this partial under #auth-fields-token-plex on
-        // /setup (the wizard uses its own wizardPlexConfigFolder block
-        // at step 3 with its own browse wiring).
+        // Browse button of the connection form's Plex config folder. /setup has its own field and browse button.
         const plexCfgBrowseBtn = $('#plexConfigFolderBrowseBtn');
-        if (plexCfgBrowseBtn) {
-            plexCfgBrowseBtn.addEventListener('click', () => {
-                const cfgInput = $('#plexConfigFolder');
-                if (!cfgInput) return;
-                const start = (cfgInput.value || '').trim() || '/';
-                window.openFolderPicker(start, (picked) => {
-                    cfgInput.value = picked;
-                    _validateLocalPathInput(cfgInput);
-                });
-            });
-        }
+        if (plexCfgBrowseBtn) plexCfgBrowseBtn.addEventListener('click', () => browseInto($('#plexConfigFolder')));
     });
 
     // ---------- Plex OAuth + auto-discovery ------------------------------------
@@ -875,11 +788,10 @@
             onSuccess: async (token) => {
                 btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Looking for servers…';
                 wizard.plexToken = token;
-                const r = await fetch('/api/plex/servers', {
-                    headers: { 'X-Plex-Token': token },
-                });
-                let data = null;
-                try { data = await r.json(); } catch (_) { /* */ }
+                // The token entered last wins: this sign-in replaces one pasted earlier.
+                $('#plexToken').value = '';
+                const r = await api('GET', '/api/plex/servers', undefined, { headers: { 'X-Plex-Token': token }, signInOn401: false });
+                const data = r.data;
                 if (!r.ok || !data || !data.servers) {
                     showFormError("Couldn't list your Plex servers. Paste a Plex token below instead.");
                     btn.disabled = false;
@@ -902,48 +814,18 @@
             },
         });
 
-        try {
-            const pin = await auth.requestPin();
-            auth.openAuthWindow(pin.auth_url);
-            // pollForToken resolves with the actual auth_token (not just a
-            // boolean) so we can hand it to the wizard's per-server entry
-            // builder. The onSuccess callback wired into the constructor
-            // above expects the token as its parameter, so invoke it
-            // explicitly — pollForToken intentionally does NOT call
-            // onSuccess itself (PlexAuth.login() is the wrapper that does;
-            // we don't use login() here because we want the in-flight
-            // button-state changes around the discovery fetch).
-            const token = await auth.pollForToken(pin.id);
-            if (token) {
-                await auth.onSuccess(token);
-            }
-        } catch (err) {
-            console.error('Plex OAuth flow error', err);
-            showFormError("Couldn't sign in with Plex: " + (err.message || err));
-            btn.disabled = false;
-            btn.innerHTML = origLabel;
-        }
+        // login() rethrows what onError or onCancel has already shown.
+        await auth.login().catch(() => {});
     }
-
-    // Stash the discovered set so the batch-add path can look up
-    // each server's machine_id + uri without re-fetching.
-    let plexDiscoveredCache = [];
 
     function renderPlexDiscovered(servers) {
         const list = $('#plexDiscoveredServers');
-        plexDiscoveredCache = servers || [];
         if (servers.length === 0) {
             list.innerHTML = '<div class="text-muted small">No Plex servers found on your account. Paste a Plex token below instead.</div>';
             $('#plexDiscoveredList').classList.remove('d-none');
             return;
         }
-        // Radio (not checkbox) — adding more than one Plex server in a
-        // single sign-in always required post-add per-server config
-        // (config folder, path mappings) anyway, and the old multi-pick
-        // path silently cleared the URL field on the second tick which
-        // confused every user who saw it. One pick at a time matches
-        // the linear flow: pick → Test connection → Save → (sign in
-        // again to add another).
+        // Radio buttons: one sign-in adds one server.
         list.innerHTML = servers.map((s, idx) => {
             const ownedBadge = s.owned ? '<span class="pill ok">owned</span>' : '<span class="pill">shared</span>';
             const localBadge = s.local ? '<span class="pill run ms-1">local</span>' : '';
@@ -969,20 +851,18 @@
         $$('.plex-server-pick').forEach((el) => {
             el.addEventListener('change', () => {
                 if (!el.checked) return;  // radio "change" fires for the newly-selected one only
-                // Always auto-fill: the user picked this server, the
-                // form below is now the per-server config page (URL,
-                // name pre-filled; config folder + path mappings stay
-                // user-controlled). Force-overwrite serverUrl so a
-                // stale value from a previous pick doesn't linger.
+                // The URL is always the picked server's; a name the user typed is kept.
                 $('#serverUrl').value = el.dataset.uri || '';
                 syncVerifySslRow();
-                if (!$('#serverName').value) $('#serverName').value = el.dataset.name || '';
-                // Surface the test-connection CTA visually: scroll it
-                // into view so a user on a tall list doesn't have to
-                // hunt for "what's next?" after picking.
+                const nameInput = $('#serverName');
+                if (!nameInput.value || nameInput.value === wizard.autoName) {
+                    nameInput.value = el.dataset.name || '';
+                    wizard.autoName = nameInput.value;
+                }
+                // Test connection is the next step; a long server list pushes it off screen.
                 const testBtn = document.getElementById('step-connect-test');
                 if (testBtn && testBtn.scrollIntoView) {
-                    testBtn.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    testBtn.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
                 }
             });
         });
@@ -1014,12 +894,8 @@
             $$('input[name="authMethod"]').forEach((r) => {
                 r.checked = r.value === defaultMethod;
             });
-            // Quick Connect only makes sense on Jellyfin — hide just
-            // its radio + its label, NOT the parent .btn-group.
-            // Issue #247: the previous ``.parentElement`` toggle hid
-            // the WHOLE auth-method picker (Quick Connect + Password +
-            // API Key) for Emby, leaving the user stuck on the default
-            // Password method with no way to reach API Key.
+            // Quick Connect is Jellyfin only. Hide just its radio and label: the parent .btn-group holds the other
+            // methods too.
             const hideQuick = type !== 'jellyfin';
             $('#auth-quick').classList.toggle('d-none', hideQuick);
             $$('label[for=auth-quick]').forEach((l) => l.classList.toggle('d-none', hideQuick));
@@ -1044,67 +920,23 @@
         if (!https) $('#serverVerifySsl').checked = true;
     }
 
-    async function startQuickConnect() {
+    function startQuickConnect() {
         const url = $('#serverUrl').value.trim();
         if (!url) { markFieldInvalid($('#serverUrl'), 'Enter the server URL first.'); return; }
-        const card = $('#quickConnectCode');
-        const verifySsl = $('#serverVerifySsl').checked;
-        const r = await api('POST', '/api/servers/auth/jellyfin/quick-connect/initiate', { url, verify_ssl: verifySsl });
-        if (!r.ok || !r.data || !r.data.ok) {
-            card.className = 'sm-status bad';
-            card.textContent = (r.data && r.data.message) || "Couldn't start Quick Connect.";
-            return;
-        }
-        wizard.quickConnectSecret = r.data.secret;
-        // D22 — auto-open the Jellyfin Quick Connect entry page in a
-        // new tab so the user doesn't have to navigate manually. Best-
-        // effort: popup blockers may refuse, in which case the inline
-        // instruction below still tells them where to go. Strip any
-        // trailing slash on the base URL so we don't end up with
-        // /web//#/quickconnect.
-        const baseUrl = url.replace(/\/+$/, '');
-        const qcUrl = baseUrl + '/web/#/quickconnect';
-        try { window.open(qcUrl, '_blank', 'noopener,noreferrer'); } catch (_) { /* blocked */ }
-        const idle = document.getElementById('quickConnectIdle');
-        if (idle) idle.classList.add('d-none');
-        card.className = 'sm-qc';
-        renderQuickConnect(card, 'waiting', { code: r.data.code, url: qcUrl, target: 'add' });
-
-        // Poll every 2 seconds.
-        if (wizard.quickConnectPoll) clearInterval(wizard.quickConnectPoll);
-        const startedAt = Date.now();
-        let polling = false;
-        wizard.quickConnectPoll = setInterval(async () => {
-            if (polling) return;
-            polling = true;
-            try {
-                const p = await api('POST', '/api/servers/auth/jellyfin/quick-connect/poll',
-                    { url, secret: wizard.quickConnectSecret, verify_ssl: verifySsl });
-                if (p.ok && p.data && p.data.authenticated) {
-                    clearInterval(wizard.quickConnectPoll);
-                    wizard.quickConnectPoll = null;
-                    const e = await api('POST', '/api/servers/auth/jellyfin/quick-connect/exchange',
-                        { url, secret: wizard.quickConnectSecret, verify_ssl: verifySsl });
-                    if (e.ok && e.data && e.data.ok) {
-                        wizard.accessToken = e.data.access_token;
-                        wizard.userId = e.data.user_id;
-                        renderQuickConnect(card, 'approved', {
-                            code: r.data.code, url: qcUrl, target: 'add',
-                            who: e.data.server_name || 'Jellyfin user', after: 'Click Test connection.',
-                        });
-                    } else {
-                        card.className = 'sm-status bad';
-                        card.textContent = (e.data && e.data.message) || "Couldn't finish Quick Connect.";
-                    }
-                } else if (quickConnectExpired(p, startedAt)) {
-                    clearInterval(wizard.quickConnectPoll);
-                    wizard.quickConnectPoll = null;
-                    renderQuickConnect(card, 'expired', { code: r.data.code, url: qcUrl, target: 'add' });
-                }
-            } finally {
-                polling = false;
-            }
-        }, 2000);
+        if (wizard.quickConnect) wizard.quickConnect.cancel();
+        wizard.quickConnect = runQuickConnect({
+            url,
+            verifySsl: $('#serverVerifySsl').checked,
+            card: $('#quickConnectCode'),
+            target: 'add',
+            after: 'Click Test connection.',
+            onStarted: () => $('#quickConnectIdle').classList.add('d-none'),
+            onApproved: ({ access_token, user_id }) => {
+                wizard.accessToken = access_token;
+                wizard.userId = user_id;
+            },
+        });
+        whileBusy($('#quickConnectStart'), () => wizard.quickConnect.started);
     }
 
     async function testConnection() {
@@ -1135,7 +967,6 @@
             payload.output = {
                 adapter: 'plex_bundle',
                 plex_config_folder: $('#plexConfigFolder').value.trim(),
-                frame_interval: 10,
             };
         }
 
@@ -1145,19 +976,13 @@
         if (connected) {
             result.className = 'sm-res';
             result.innerHTML = connectResultSuccessHtml(payload, r.data);
-            // The wizard used to render an inline "Jellyfin trickplay
-            // disabled" warning + "Fix it for me" button here. The
-            // button's only side-effect was setting a `_pendingTrickplayFix`
-            // attribute that nothing read, so the user got an empty
-            // promise that the fix would land "after Save". The
-            // unified Server health-check panel on the Edit-Server
-            // modal (post-save) covers this case for every vendor and
-            // every flag — so we drop the misleading wizard surfacing.
         } else {
             result.className = 'sm-res';
-            result.innerHTML = connectResultFailureHtml(payload, (r.data && r.data.message) || 'Connection failed');
+            result.innerHTML = connectResultFailureHtml(payload, reasonOf(r) || 'Connection failed');
         }
         wizard._lastTestPayload = payload;
+        $('#step-result-save').disabled = false;
+        clearFormError('#saveFormError');
         showStep('step-result');
         updateAddHeader('step-result', { failed: !connected });
     }
@@ -1199,8 +1024,7 @@
 
     async function buildAuth() {
         if (wizard.type === 'plex') {
-            // Prefer the OAuth-derived token when present; fall back to manual.
-            const tok = wizard.plexToken || $('#plexToken').value.trim();
+            const tok = $('#plexToken').value.trim() || wizard.plexToken;
             if (!tok) {
                 markFieldInvalid($('#plexToken'), 'Sign in with Plex or paste a token.');
                 return null;
@@ -1216,26 +1040,14 @@
             const u = $('#authUsername').value.trim();
             const p = $('#authPassword').value;
             if (!u) { markFieldInvalid($('#authUsername')); return null; }
-            const endpoint = wizard.type === 'jellyfin'
-                ? '/api/servers/auth/jellyfin/password'
-                : '/api/servers/auth/emby/password';
-            const r = await api('POST', endpoint, {
-                url: wizard.url, username: u, password: p, verify_ssl: $('#serverVerifySsl').checked,
+            const signedIn = await signInWithPassword(wizard.type, {
+                url: wizard.url, username: u, password: p, verifySsl: $('#serverVerifySsl').checked,
             });
-            if (!r.ok || !r.data || !r.data.ok) {
-                // Common cause: wrong URL (or URL unreachable from this
-                // container — e.g. user typed `http://localhost:8096` but
-                // Jellyfin is on a docker bridge). The backend message is
-                // usually specific enough; pass it through verbatim.
-                const msg = (r.data && r.data.message) || SIGN_IN_FAILED;
-                showFormError(msg);
+            if (signedIn.error) {
+                showFormError(signedIn.error);
                 return null;
             }
-            return {
-                method: 'password',
-                access_token: r.data.access_token,
-                user_id: r.data.user_id,
-            };
+            return { method: 'password', ...signedIn };
         }
         if (wizard.authMethod === 'quick_connect') {
             if (!wizard.accessToken) {
@@ -1251,17 +1063,41 @@
         return null;
     }
 
+    // A URL as the request will use it: scheme and host in any case, a default port or a trailing slash or not.
+    function sameAddress(a, b) {
+        const address = (url) => {
+            try { return new URL(url).href.replace(/\/+$/, ''); } catch (_) { return url; }
+        };
+        return address(a) === address(b);
+    }
+
+    // /setup can't edit a server it has added, so saving one of the same type and URL again (after Back or a
+    // reload) updates that entry and doesn't add a second.
+    async function createOrUpdate(payload) {
+        const list = await api('GET', '/api/servers');
+        if (!list.ok) return list;
+        const saved = ((list.data && list.data.servers) || [])
+            .find((s) => s.type === payload.type && sameAddress(s.url, payload.url));
+        return saved
+            ? api('PUT', `/api/servers/${encodeURIComponent(saved.id)}`, payload)
+            : api('POST', '/api/servers', payload);
+    }
+
     async function saveServer() {
         const payload = wizard._lastTestPayload;
         if (!payload) {
             showToast('Test the connection first', 'Click Test connection before saving.', 'warning');
             return;
         }
+        clearFormError('#saveFormError');
         // Modal only exists on /servers; /setup inlines the form.
         const addModalEl = document.getElementById('addServerModal');
         const opening = modalOpening(addModalEl);
-        const r = await api('POST', '/api/servers', payload);
+        const saveBtn = $('#step-result-save');
+        const r = await whileBusy(saveBtn, () => (addModalEl ? api('POST', '/api/servers', payload) : createOrUpdate(payload)));
         if (r.ok) {
+            // Saved: stays disabled while the dialog fades out, until the next test or reset.
+            saveBtn.disabled = true;
             hideModalSafely(addModalEl, opening);
             // Notify any listening page (the setup wizard subscribes to this
             // so it can advance from step 1 → GPU/security after an
@@ -1269,12 +1105,12 @@
             document.dispatchEvent(new CustomEvent('mediaServerAdded', {
                 detail: { server: r.data, type: payload.type },
             }));
-            if (typeof loadServers === 'function' && document.getElementById('serverList')) {
+            if (document.getElementById('serverList')) {
                 loadServers();
             }
         } else {
             const msg = reasonOf(r) || `HTTP ${r.status}`;
-            showFormError(`Couldn't save the server: ${msg}`);
+            showFormError(`Couldn't save the server: ${msg}`, '#saveFormError');
         }
     }
 
@@ -1285,18 +1121,10 @@
     // other configured server (one click instead of N).
 
     let _editState = null;  // { server, allServers }
-    // D24 — Quick Connect poll handle for the Edit-modal flow. Distinct
-    // from the wizard's `wizard.quickConnectPoll` so opening Edit while
-    // the Add wizard is mid-flight doesn't stomp the wizard's poll.
-    let _editReauthQcPoll = null;
-    let _editReauthQcSecret = null;
+    // The Edit dialog's Quick Connect attempt, separate from the Add wizard's.
+    let _editQuickConnect = null;
 
-    // Render the Emby/Jellyfin webhook info card on the per-server Edit
-    // modal's "Webhook & Scanner" tab. Pre-fix the tab was Plex-only;
-    // Emby and Jellyfin users had no place to find the webhook URL their
-    // plugin should POST to. The backend at
-    // /api/settings/<vendor>_webhook/info returns the URL + plugin
-    // install instructions; this function paints them.
+    // The Emby/Jellyfin webhook card in the Edit dialog: the URL to send to and the plugin's setup steps.
     async function _renderVendorWebhookSection(server) {
         const card = document.getElementById('editVendorWebhookCard');
         if (!card) return;
@@ -1310,50 +1138,54 @@
 
         const headerEl = document.getElementById('editVendorWebhookHeader');
         const urlInput = document.getElementById('editVendorWebhookUrl');
-        const headerNameEl = document.getElementById('editVendorWebhookHeaderName');
         const hintEl = document.getElementById('editVendorWebhookPluginHint');
         const stepsEl = document.getElementById('editVendorWebhookSteps');
         const copyBtn = document.getElementById('editVendorWebhookCopyBtn');
+        const recheckBtn = document.getElementById('editVendorWebhookRecheckBtn');
 
-        if (headerEl) headerEl.textContent = (t === 'emby' ? 'Emby' : 'Jellyfin') + ' webhook';
+        if (headerEl) headerEl.textContent = serverTypeName(t) + ' webhook';
         if (urlInput) urlInput.value = 'Loading…';
         if (hintEl) hintEl.textContent = '';
         if (stepsEl) stepsEl.innerHTML = '';
+        _renderVendorWebhookStatus(t, null, { checking: true });
 
-        let info;
-        try {
-            const url = '/api/settings/' + t + '_webhook/info?server_id=' + encodeURIComponent(server.id);
-            info = await apiGet(url);
-        } catch (err) {
-            if (urlInput) urlInput.value = '';
-            if (hintEl) {
-                hintEl.className = 'sm-warnline bad';
-                hintEl.textContent = "Couldn't check the webhook: " + (err && err.message || err);
+        // Fetches and paints URL, status and steps.
+        const stillShown = dialogFor(server.id);
+        const load = async () => {
+            let info;
+            try {
+                info = await apiGet('/api/settings/' + t + '_webhook/info?server_id=' + encodeURIComponent(server.id));
+            } catch (err) {
+                if (!stillShown()) return;
+                if (urlInput && urlInput.value === 'Loading…') urlInput.value = '';
+                _renderVendorWebhookStatus(t, null, { failure: (err && err.message) || String(err) });
+                return;
             }
-            const statusText = document.getElementById('editVendorWebhookStatusText');
-            if (statusText) statusText.textContent = "Couldn't check the webhook.";
-            return;
-        }
+            if (!stillShown()) return;
+            _paintVendorWebhook(t, info);
+        };
 
-        if (urlInput) urlInput.value = info.webhook_url_per_server || info.webhook_url || '';
-        _renderVendorWebhookStatus(t, info.contact);
-        const recheckBtn = document.getElementById('editVendorWebhookRecheckBtn');
-        if (recheckBtn) {
-            recheckBtn.onclick = async () => {
-                recheckBtn.disabled = true;
-                try {
-                    const fresh = await apiGet('/api/settings/' + t + '_webhook/info?server_id=' + encodeURIComponent(server.id));
-                    _renderVendorWebhookStatus(t, fresh.contact);
-                } catch (err) {
-                    showFailure('check the webhook', err);
-                } finally {
-                    recheckBtn.disabled = false;
-                }
+        // Bound before the first answer, so both work (on this server) when it fails.
+        if (recheckBtn) recheckBtn.onclick = () => whileBusy(recheckBtn, load);
+        if (copyBtn && urlInput) {
+            copyBtn.onclick = async () => {
+                if (!await copyToClipboard(urlInput.value)) return;
+                copyBtn.innerHTML = '<i class="bi bi-check2"></i>';
+                setTimeout(() => { copyBtn.innerHTML = '<i class="bi bi-clipboard"></i>'; }, 1500);
             };
         }
-        // Header name is static prose (X-Auth-Token) — the API confirms
-        // it but never returns the value. We deliberately don't expose
-        // the webhook secret in this UI: the user copies it from
+        await load();
+    }
+
+    function _paintVendorWebhook(t, info) {
+        const urlInput = document.getElementById('editVendorWebhookUrl');
+        const headerNameEl = document.getElementById('editVendorWebhookHeaderName');
+        const hintEl = document.getElementById('editVendorWebhookPluginHint');
+        const stepsEl = document.getElementById('editVendorWebhookSteps');
+
+        if (urlInput) urlInput.value = info.webhook_url || '';
+        _renderVendorWebhookStatus(t, info.contact);
+        // The API names the auth header but never returns the webhook secret: the user copies that from
         // Automation → Triggers → Settings into their plugin.
         if (headerNameEl) headerNameEl.textContent = info.auth_header_name || 'X-Auth-Token';
         if (hintEl) {
@@ -1364,7 +1196,7 @@
                 : '';
             hintEl.innerHTML = '<i class="bi bi-info-circle me-1"></i>' +
                 'You need the ' + escapeHtml(plugin.plugin_name || 'webhook plugin') +
-                ' configured on your ' + escapeHtml(t === 'emby' ? 'Emby' : 'Jellyfin') +
+                ' configured on your ' + escapeHtml(serverTypeName(t)) +
                 ' server.' + installLink;
         }
         if (stepsEl) {
@@ -1373,14 +1205,6 @@
             const stepsSummary = document.getElementById('editVendorWebhookStepsSummary');
             if (stepsSummary) stepsSummary.textContent = steps.length ? `Setup steps (${steps.length})` : 'Setup steps';
         }
-
-        if (copyBtn && urlInput) {
-            copyBtn.onclick = async () => {
-                if (!await copyToClipboard(urlInput.value)) return;
-                copyBtn.innerHTML = '<i class="bi bi-check2"></i>';
-                setTimeout(() => { copyBtn.innerHTML = '<i class="bi bi-clipboard"></i>'; }, 1500);
-            };
-        }
     }
 
     // 'ok' | 'bad' | '' (nothing heard): the Emby/Jellyfin webhook's latest request, for the card and the rail dot.
@@ -1388,14 +1212,23 @@
 
     // A rejection only counts while it is newer than the last accepted request, so a fixed secret turns the card
     // back to Working on the next webhook.
-    function _renderVendorWebhookStatus(vendor, contact) {
+    function _renderVendorWebhookStatus(vendor, contact, { checking = false, failure = '' } = {}) {
         const accepted = (contact || {}).accepted;
         const rejected = (contact || {}).rejected;
         const rejectedIsLatest = rejected && (!accepted || Date.parse(rejected.at) > Date.parse(accepted.at));
         _vendorWebhookState = rejectedIsLatest ? 'bad' : accepted ? 'ok' : '';
+        const shown = checking ? 'checking' : failure ? 'failed' : _vendorWebhookState;
 
-        const vendorName = vendor === 'emby' ? 'Emby' : 'Jellyfin';
+        const vendorName = serverTypeName(vendor);
         const look = {
+            checking: {
+                line: 'neutral', icon: 'bi-hourglass-split', pill: 'pill', pillText: 'Checking…',
+                html: () => 'Checking…',
+            },
+            failed: {
+                line: 'bad', icon: 'bi-x-octagon-fill', pill: 'pill warn', pillText: 'Not checked',
+                html: () => `Couldn't check the webhook: ${escapeHtml(failure)}`,
+            },
             bad: {
                 line: 'bad', icon: 'bi-x-octagon-fill', pill: 'pill bad', pillText: 'Rejected',
                 html: () => `Rejected ${formatRelativeTime(rejected.at)}: ${escapeHtml(rejected.detail)}.`,
@@ -1410,7 +1243,7 @@
                     ? 'Press <strong>Test</strong> on the Emby webhook, then check again.'
                     : 'Add an item in Jellyfin, then check again.'),
             },
-        }[_vendorWebhookState];
+        }[shown];
 
         const line = document.getElementById('editVendorWebhookStatus');
         const icon = document.getElementById('editVendorWebhookStatusIcon');
@@ -1458,11 +1291,7 @@
                 el.className = 'sm-status d-none mt-2';
             }
         });
-        if (_editReauthQcPoll) {
-            clearInterval(_editReauthQcPoll);
-            _editReauthQcPoll = null;
-        }
-        _editReauthQcSecret = null;
+        cancelEditQuickConnect();
         // Reset method radios to defaults.
         const jfDefault = document.getElementById('editReauthJfQc');
         if (jfDefault) jfDefault.checked = true;
@@ -1530,27 +1359,24 @@
         const p = (document.getElementById(idPrefix + 'Password') || {}).value;
         const status = document.getElementById(idPrefix + 'PwStatus');
         if (!u) { showToast('Enter the username first', '', 'warning'); return; }
-        const endpoint = vendor === 'jellyfin'
-            ? '/api/servers/auth/jellyfin/password'
-            : '/api/servers/auth/emby/password';
         if (status) {
             status.className = 'sm-status mt-2';
             status.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Verifying…';
         }
-        const verifySsl = $('#editServerVerifySsl').checked;
-        const r = await api('POST', endpoint, { url, username: u, password: p, verify_ssl: verifySsl });
-        if (!r.ok || !r.data || !r.data.ok) {
+        const button = document.getElementById(idPrefix + 'PwSubmit');
+        const stillShown = dialogFor(($('#editServerId').value || '').trim());
+        const signedIn = await whileBusy(button, () => signInWithPassword(vendor, {
+            url, username: u, password: p, verifySsl: $('#editServerVerifySsl').checked,
+        }));
+        if (!stillShown()) return;
+        if (signedIn.error) {
             if (status) {
                 status.className = 'sm-status bad mt-2';
-                status.textContent = (r.data && r.data.message) || SIGN_IN_FAILED;
+                status.textContent = signedIn.error;
             }
             return;
         }
-        const payload = {
-            method: 'password',
-            access_token: r.data.access_token,
-            user_id: r.data.user_id,
-        };
+        const payload = { method: 'password', ...signedIn };
         document.getElementById('editReauthPending').value = JSON.stringify(payload);
         setEditDirty(true);
         if (status) {
@@ -1559,62 +1385,121 @@
         }
     }
 
-    async function _editReauthStartQuickConnect() {
+    function _editReauthStartQuickConnect() {
         const url = ($('#editServerUrl').value || '').trim();
         if (!url) { showToast('Enter the server URL first', '', 'warning'); return; }
-        const status = document.getElementById('editReauthJfQcStatus');
-        const verifySsl = $('#editServerVerifySsl').checked;
-        const r = await api('POST', '/api/servers/auth/jellyfin/quick-connect/initiate', { url, verify_ssl: verifySsl });
-        if (!r.ok || !r.data || !r.data.ok) {
-            status.className = 'sm-status bad';
-            status.textContent = (r.data && r.data.message) || "Couldn't start Quick Connect.";
-            return;
-        }
-        _editReauthQcSecret = r.data.secret;
-        const baseUrl = url.replace(/\/+$/, '');
-        const qcUrl = baseUrl + '/web/#/quickconnect';
-        try { window.open(qcUrl, '_blank', 'noopener,noreferrer'); } catch (_) { /* blocked */ }
-        status.className = 'sm-qc sm-qc-edit';
-        renderQuickConnect(status, 'waiting', { code: r.data.code, url: qcUrl, target: 'edit' });
+        cancelEditQuickConnect();
+        _editQuickConnect = runQuickConnect({
+            url,
+            verifySsl: $('#editServerVerifySsl').checked,
+            card: document.getElementById('editReauthJfQcStatus'),
+            target: 'edit',
+            after: 'Click Save changes to use it.',
+            onApproved: (tokens) => {
+                document.getElementById('editReauthPending').value = JSON.stringify({ method: 'quick_connect', ...tokens });
+                setEditDirty(true);
+            },
+        });
+        const start = document.getElementById('editReauthJfQcStart');
+        if (start) whileBusy(start, () => _editQuickConnect.started);
+    }
 
-        if (_editReauthQcPoll) clearInterval(_editReauthQcPoll);
-        const startedAt = Date.now();
-        let polling = false;
-        _editReauthQcPoll = setInterval(async () => {
-            if (polling) return;
-            polling = true;
-            try {
-                const p = await api('POST', '/api/servers/auth/jellyfin/quick-connect/poll',
-                    { url, secret: _editReauthQcSecret, verify_ssl: verifySsl });
-                if (p.ok && p.data && p.data.authenticated) {
-                    clearInterval(_editReauthQcPoll);
-                    _editReauthQcPoll = null;
-                    const e = await api('POST', '/api/servers/auth/jellyfin/quick-connect/exchange',
-                        { url, secret: _editReauthQcSecret, verify_ssl: verifySsl });
-                    if (e.ok && e.data && e.data.ok) {
-                        document.getElementById('editReauthPending').value = JSON.stringify({
-                            method: 'quick_connect',
-                            access_token: e.data.access_token,
-                            user_id: e.data.user_id,
-                        });
-                        setEditDirty(true);
-                        renderQuickConnect(status, 'approved', {
-                            code: r.data.code, url: qcUrl, target: 'edit',
-                            who: e.data.server_name || 'Jellyfin user', after: 'Click Save changes to use it.',
-                        });
-                    } else {
-                        status.className = 'sm-status bad';
-                        status.textContent = (e.data && e.data.message) || "Couldn't finish Quick Connect.";
-                    }
-                } else if (quickConnectExpired(p, startedAt)) {
-                    clearInterval(_editReauthQcPoll);
-                    _editReauthQcPoll = null;
-                    renderQuickConnect(status, 'expired', { code: r.data.code, url: qcUrl, target: 'edit' });
-                }
-            } finally {
-                polling = false;
+    function cancelEditQuickConnect() {
+        if (_editQuickConnect) _editQuickConnect.cancel();
+        _editQuickConnect = null;
+    }
+
+    // Says whether the Edit dialog still shows the opening, for this server, that a request is about to be made from.
+    // An answer that arrives afterwards must not be written into whatever the dialog shows now.
+    function dialogFor(serverId) {
+        const state = _editState;
+        return () => !!state && _editState === state && state.server.id === serverId;
+    }
+
+    // ---------- Sign-in (the Add flow and Edit → Re-authenticate share it) --------------------------------------
+
+    // {access_token, user_id} for a username and password, or {error} with the reason.
+    async function signInWithPassword(vendor, { url, username, password, verifySsl }) {
+        const r = await api('POST', `/api/servers/auth/${vendor}/password`, {
+            url, username, password, verify_ssl: verifySsl,
+        });
+        if (!r.ok || !r.data || !r.data.ok) return { error: reasonOf(r) || SIGN_IN_FAILED };
+        return { access_token: r.data.access_token, user_id: r.data.user_id };
+    }
+
+    // One Quick Connect attempt, drawn into `card`: get a code, poll until it is approved, exchange it.
+    // cancel() ends it: an answer that arrives afterwards changes nothing. `started` settles once the code shows.
+    function runQuickConnect({ url, verifySsl, card, target, after, onStarted, onApproved }) {
+        let cancelled = false;
+        let timer = null;
+        const cancel = () => {
+            cancelled = true;
+            clearInterval(timer);
+        };
+        const call = (step, body) => api('POST', `/api/servers/auth/jellyfin/quick-connect/${step}`,
+            { url, verify_ssl: verifySsl, ...body });
+        const fail = (message) => {
+            card.className = 'sm-status bad';
+            card.textContent = message;
+        };
+
+        const start = async () => {
+            const r = await call('initiate', {});
+            if (cancelled) return;
+            if (!r.ok || !r.data || !r.data.ok) {
+                fail(reasonOf(r) || "Couldn't start Quick Connect.");
+                return;
             }
-        }, 2000);
+            const { secret, code } = r.data;
+            // Open Jellyfin's Quick Connect page. A popup blocker may refuse; the card links to it too.
+            const qcUrl = url.replace(/\/+$/, '') + '/web/#/quickconnect';
+            try { window.open(qcUrl, '_blank', 'noopener,noreferrer'); } catch (_) { /* blocked */ }
+            if (onStarted) onStarted();
+            card.className = 'sm-qc';
+            const show = (state, extra) => renderQuickConnect(card, state, { code, url: qcUrl, target, ...extra });
+            show('waiting');
+
+            const startedAt = Date.now();
+            let polling = false;
+            timer = setInterval(async () => {
+                if (polling) return;
+                polling = true;
+                try {
+                    const p = await call('poll', { secret });
+                    if (cancelled) return;
+                    if (p.ok && p.data && p.data.authenticated) {
+                        clearInterval(timer);
+                        const e = await call('exchange', { secret });
+                        if (cancelled) return;
+                        if (!e.ok || !e.data || !e.data.ok) {
+                            fail(reasonOf(e) || "Couldn't finish Quick Connect.");
+                            return;
+                        }
+                        onApproved({ access_token: e.data.access_token, user_id: e.data.user_id });
+                        show('approved', { who: e.data.server_name || 'Jellyfin user', after });
+                    } else if (quickConnectExpired(p, startedAt)) {
+                        clearInterval(timer);
+                        show('expired');
+                    }
+                } finally {
+                    polling = false;
+                }
+            }, 2000);
+        };
+        return { cancel, started: start() };
+    }
+
+    // Disables `btn` behind a spinner while `work` runs, so a second click can't send the request again.
+    async function whileBusy(btn, work) {
+        const html = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>${html}`;
+        try {
+            return await work();
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = html;
+        }
     }
 
     // ---------- Quick Connect card (Add flow and Edit → Re-authenticate share it) ------------------------------
@@ -1680,7 +1565,6 @@
         el.innerHTML = html || '';
     }
 
-    // The same call backs the rail, the phone strip and the (hidden) section select.
     function activateSection(paneId) {
         const trigger = document.querySelector(`#editServerModal [data-bs-target="#${paneId}"]`);
         if (trigger && window.bootstrap) window.bootstrap.Tab.getOrCreateInstance(trigger).show();
@@ -1729,8 +1613,9 @@
         if (!dot) return;
         // The Plex badge only refreshes for Plex servers, so it can still hold an earlier Plex server's status.
         const isPlex = String((_editState && _editState.server && _editState.server.type) || '').toLowerCase() === 'plex';
-        const registered = isPlex && ((document.getElementById('plexWebhookStatusBadge') || {}).textContent || '').trim() === 'Registered';
-        const scanner = /active/i.test(((document.getElementById('recentlyAddedStatusBadge') || {}).textContent || ''));
+        const badgeState = (id) => ((document.getElementById(id) || {}).dataset || {}).state;
+        const registered = isPlex && badgeState('plexWebhookStatusBadge') === 'registered';
+        const scanner = badgeState('recentlyAddedStatusBadge') === 'active';
         const rejected = _vendorWebhookState === 'bad';
         const working = _vendorWebhookState === 'ok';
         dot.className = `sm-nb sm-nb-dot${rejected ? ' bad' : registered || working || scanner ? ' ok' : ''}`;
@@ -1777,7 +1662,7 @@
 
     function renderEditHeader(server) {
         $('#editServerName').textContent = server.name || '';
-        // Long server names used to wrap the title onto two lines; the CSS truncates, and the full name stays on hover.
+        // CSS truncates a long name to one line; hovering shows it whole.
         const nameWrap = $('#editServerNameWrap');
         if (nameWrap) nameWrap.title = `Edit ${server.name || ''}`.trim();
         const host = $('#editServerHostLine');
@@ -1788,7 +1673,7 @@
         const vendorLogo = $('#editServerVendorLogo');
         if (vendorLogo) {
             const t = (server.type || '').toLowerCase();
-            if (VENDOR_NAMES[t]) {
+            if (isServerType(t)) {
                 vendorLogo.src = `/static/images/vendors/${t}.svg`;
                 vendorLogo.alt = t;
                 vendorLogo.classList.remove('d-none');
@@ -1801,12 +1686,7 @@
     }
 
     async function openEditModal(serverId, { openTab = 'general' } = {}) {
-        // Fetch the target server + the full server list (needed for the
-        // "Apply to all" buttons so we know who to copy to).
-        //
-        // openTab — which tab to land on. Defaults to 'general' (the
-        // historical behaviour). The /servers card glyph passes 'health'
-        // so a user clicking a ⚠/❗ lands exactly on the fix-it UI.
+        // The full server list is for the "Apply to all" buttons. openTab is the section to open on.
         const [singleR, listR] = await Promise.all([
             api('GET', `/api/servers/${encodeURIComponent(serverId)}`),
             api('GET', '/api/servers'),
@@ -1837,19 +1717,15 @@
         renderEditCredentials(server);
         setEditDirty(false);
         _editDiscardOk = false;
-        // Unified "Previews readiness" card — one probe per modal open.
-        // Fire-and-forget so the modal opens instantly; the card renders
-        // itself when the probe returns. Disabled servers MUST NOT be
-        // probed (we'd wake a server the user explicitly paused); show a
-        // static "Disabled" state instead and let the user re-enable
-        // before running checks.
+        // One health check per opening, not awaited so the dialog opens at once. A disabled server is not checked:
+        // that would contact a server the user paused.
         if (server.enabled === false) {
             _renderReadinessDisabled(server.id);
         } else {
             runReadinessProbe(server.id, server.type || '');
         }
 
-        // D24 — vendor-aware re-auth UI: show ONE block matching the
+        // Vendor-aware re-auth UI: show ONE block matching the
         // server's type, hide the others, and reset all input state so
         // an old value from a previous Edit doesn't leak across.
         _resetEditReauthSection(server.type || '');
@@ -1899,43 +1775,20 @@
             if (configFolderInput.value && saveOffMedia) _validateLocalPathInput(configFolderInput);
         }
         if (configFolderGroup) configFolderGroup.classList.toggle('d-none', !(isJellyfin && saveOffMedia));
-        // The "Webhook & Scanner" tab now shows for ALL server types.
-        // Pre-fix it was hidden for non-Plex servers — closing the user's
-        // bug report "Plex has webhook register section but emby and jelly
-        // does not? Why?". Per-vendor content is rendered by
-        // _renderVendorWebhookSection() below.
-        const automationTabLi = document.getElementById('editTabAutomationLi');
-        if (automationTabLi) automationTabLi.classList.remove('d-none');
-        // Plex Direct Webhook card stays Plex-only (the registration
-        // API is Plex-specific). The Recently Added Scanner card
-        // applies to every vendor — it just polls the server's
-        // recently-added API and dispatches per-item jobs.
+        // Registering a webhook is a Plex API. The Recently added scan works for every server type.
         const plexWebhookCard = document.getElementById('editPlexWebhookCard');
         const recentlyAddedCard = document.getElementById('editRecentlyAddedCard');
         if (plexWebhookCard) plexWebhookCard.classList.toggle('d-none', !isPlex);
-        // The Recently Added Scanner card is universal — show it
-        // for every vendor.
         if (recentlyAddedCard) recentlyAddedCard.classList.remove('d-none');
         _renderVendorWebhookSection(server);
-        const editSectionSelect = document.getElementById('editServerSectionSelect');
-        if (editSectionSelect) {
-            Array.from(editSectionSelect.options).forEach((option) => {
-                const tab = document.querySelector(`#editServerModal [data-bs-target="#${option.value}"]`);
-                const unavailable = !tab || tab.closest('.nav-item').classList.contains('d-none');
-                option.disabled = unavailable;
-                option.hidden = unavailable;
-            });
-        }
         // Always force the General tab active on open. Without this, opening a
         // Plex server, clicking "Webhook & Scanner", closing, then opening a
         // non-Plex server leaves the now-hidden Plex pane visible because
-        // Bootstrap doesn't auto-reset on modal hide. (Fix-2 from H code review.)
+        // Bootstrap doesn't auto-reset on modal hide.
         try {
             document.querySelectorAll('#editServerModal .nav-link').forEach((el) => el.classList.remove('active'));
             document.querySelectorAll('#editServerModal .tab-pane').forEach((el) => el.classList.remove('show', 'active'));
-            // Map the openTab key to the DOM ids. Unknown values fall
-            // back to general rather than silently leaving every tab
-            // hidden (the pre-fix symptom would be a blank modal body).
+            // An unknown openTab falls back to General.
             const tabMap = {
                 general: 'edit-tab-general',
                 health: 'edit-tab-health',
@@ -1943,16 +1796,18 @@
                 markers: 'edit-tab-processing',
                 loudness: 'edit-tab-processing',
                 voice: 'edit-tab-processing',
+                webhook: 'edit-tab-automation',
             };
             const paneId = tabMap[openTab] || 'edit-tab-general';
             const activeTab = document.querySelector(`#editServerModal [data-bs-target="#${paneId}"]`);
             const activePane = document.getElementById(paneId);
             if (activeTab) activeTab.classList.add('active');
             if (activePane) activePane.classList.add('show', 'active');
-            if (editSectionSelect) editSectionSelect.value = paneId;
         } catch (_e) {
             // Best-effort — Bootstrap not available shouldn't break Edit.
         }
+        // The webhook and scanner panels act on whichever server they were last told, so tell them first.
+        if (typeof setPlexWebhookPanelServerId === 'function') setPlexWebhookPanelServerId(server.id);
         if (isPlex) {
             const out = server.output || {};
             $('#editPlexChapterThumbnails').checked = out.chapter_thumbnails === true;
@@ -1963,33 +1818,24 @@
             const cfgInput = $('#editPlexConfigFolder');
             cfgInput.value = out.plex_config_folder || '';
             cfgInput.classList.remove('is-valid', 'is-invalid');
-            // Bind once — _editPlexConfigBound is set after the first wire-up.
+            // Bound once: the dialog is reused for every server.
             if (!cfgInput.dataset.validatorBound) {
                 cfgInput.addEventListener('input', _debouncedValidatePath(cfgInput));
                 cfgInput.dataset.validatorBound = '1';
             }
             if (cfgInput.value) _validateLocalPathInput(cfgInput);
 
-            // Plex-only: load the Plex Direct webhook registration status.
-            try {
-                if (typeof loadPlexWebhookStatus === 'function') loadPlexWebhookStatus();
-                const caption = document.getElementById('editPlexWebhookServerCaption');
-                if (caption) caption.innerHTML = `This webhook will be registered with <strong>${escapeHtml(server.name || 'this Plex server')}</strong> using its own Plex token.`;
-            } catch (_e) { }
+            const caption = document.getElementById('editPlexWebhookServerCaption');
+            if (caption) caption.innerHTML = `This webhook will be registered with <strong>${escapeHtml(server.name || 'this Plex server')}</strong> using its own Plex token.`;
         }
 
-        // Recently Added Scanner panel applies to every vendor. Scope
-        // the panel's server-id state so list-filter + create-default
-        // target THIS server, then wire buttons + load the list. Pre-
-        // fix this lived inside the ``if (isPlex)`` block which is why
-        // Emby/Jellyfin users saw an empty "Loading scanners…" spinner.
+        // The Recently Added Scanner panel applies to every vendor.
         try {
-            if (typeof setPlexWebhookPanelServerId === 'function') setPlexWebhookPanelServerId(server.id);
             if (typeof _wirePlexWebhookPanel === 'function') _wirePlexWebhookPanel();
             if (typeof loadRecentlyAddedScanners === 'function') loadRecentlyAddedScanners();
         } catch (_e) { }
 
-        renderEditLibraries(server.libraries || []);
+        renderEditLibraries(server.libraries || [], server.library_notes);
         renderEditPathMappings(server.path_mappings || []);
         renderEditExcludePaths(server.exclude_paths || []);
         if (window.loadMarkersTab) window.loadMarkersTab(server);
@@ -1998,15 +1844,14 @@
         showEditResult('', '');
 
         const modalEl = document.getElementById('editServerModal');
-        const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
-        modal.show();
+        openModal(modalEl);
         updateEditBadges();
         updateAutomationDot();
     }
 
     // Each row's Intro & Credits cell is left empty and hidden: markers_server_tab.js fills it
     // (window.renderMarkersLibraryColumn) and shows the column while that tab's switch is on.
-    function renderEditLibraries(libraries) {
+    function renderEditLibraries(libraries, notes = {}, previewChoices = new Map()) {
         const list = $('#editLibraryList');
         if (!libraries.length) {
             list.innerHTML = '<tr><td colspan="4" class="text-muted">No libraries yet. Click Refresh libraries on the server card.</td></tr>';
@@ -2022,6 +1867,7 @@
                 <td class="text-break" data-l="Library">
                     ${escapeHtml(label)}
                     <span class="badge bg-secondary ms-1">${escapeHtml(lib.kind || 'unknown')}</span>
+                    ${notes[lib.id] ? `<div class="form-text text-warning-emphasis">${escapeHtml(notes[lib.id])}</div>` : ''}
                 </td>
                 <td class="text-center sm-lib-sw" data-l="Previews">
                     <div class="form-check form-switch edit-lib-switch">
@@ -2030,7 +1876,7 @@
                                data-id="${escapeHtml(lib.id || '')}"
                                data-name="${escapeHtml(lib.name || lib.id || '')}"
                                aria-label="Previews for ${escapeHtml(label)}"
-                               ${lib.enabled ? 'checked' : ''}>
+                               ${(previewChoices.has(String(lib.id)) ? previewChoices.get(String(lib.id)) : lib.enabled) ? 'checked' : ''}>
                     </div>
                 </td>
                 <td class="text-center markers-lib-col markers-lib-cell d-none" data-l="Intro &amp; Credits"></td>
@@ -2041,60 +1887,13 @@
         updateEditBadges();
     }
 
-    // The stacked (phone) layout hides the table header, so each cell carries its own label with the same ⓘ the
-    // header has. Hidden on desktop, where the header shows.
-    function cellLabel(text, tip, explain) {
-        const more = explain
-            ? ` data-explain-title="${escapeHtml(explain.title)}" data-explain-template="${escapeHtml(explain.template)}" aria-label="Explain ${escapeHtml(explain.title)}"`
-            : '';
-        return `<span class="sm-cell-lab">${escapeHtml(text)}<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${escapeHtml(tip)}"${more}><i class="bi bi-info-circle"></i></button></span>`;
+    // The row editors themselves are in path_rows.js, shared with the setup wizard.
+    function editRowOptions() {
+        return { stackedLabels: true, onRemove: () => { setEditDirty(true); updateEditBadges(); } };
     }
 
     function renderEditPathMappings(mappings) {
-        const tbody = $('#editPathMappingsTable tbody');
-        tbody.innerHTML = '';
-        mappings.forEach((row) => addPathMappingRow(row));
-        if (!mappings.length) addPathMappingRow();
-    }
-
-    function addPathMappingRow(row) {
-        row = row || {};
-        const tbody = $('#editPathMappingsTable tbody');
-        const tr = document.createElement('tr');
-        const remoteVal = row.remote_prefix || row.plex_prefix || '';
-        const localVal = row.local_prefix || '';
-        const webhookAliases = Array.isArray(row.webhook_prefixes)
-            ? row.webhook_prefixes.join('; ')
-            : (row.webhook_prefixes || '');
-        tr.innerHTML = `
-            <td data-l="Path on the server">${cellLabel('Path on the server', 'The path your server shows for the file.')}<input type="text" class="form-control form-control-sm pm-remote" value="${escapeHtml(remoteVal)}" placeholder="/data_16tb/movies"></td>
-            <td data-l="Path in this app">
-                ${cellLabel('Path in this app', "The path to the same file inside this app's container (your volume mount).")}
-                <div class="input-group input-group-sm has-validation sm-vf">
-                    <input type="text" class="form-control form-control-sm pm-local" value="${escapeHtml(localVal)}" placeholder="/mnt/plex/movies">
-                    <button type="button" class="btn btn-outline-secondary pm-browse" title="Browse folders" aria-label="Browse folders">
-                        <i class="bi bi-folder2-open"></i>
-                    </button>
-                    <div class="invalid-feedback small"></div>
-                    <div class="valid-feedback small">Path exists</div>
-                </div>
-            </td>
-            <td data-l="Path on Apps (Sonarr, Radarr, Webhooks)">${cellLabel('Path on Apps (Sonarr, Radarr, Webhooks)', 'For Sonarr, Radarr or Tdarr webhooks that send a different path than your server reports.', { title: 'Webhook path mapping', template: 'infoWebhookPathTpl' })}<input type="text" class="form-control form-control-sm pm-webhook" value="${escapeHtml(webhookAliases)}" placeholder="/data" title="Optional. Webhook source prefix that resolves to this disk. Add another row for additional sources."></td>
-            <td class="sm-cell-x"><button type="button" class="btn btn-sm btn-outline-danger pm-remove" aria-label="Remove mapping" title="Remove mapping"><i class="bi bi-x-lg"></i></button></td>
-        `;
-        tr.querySelector('.pm-remove').addEventListener('click', () => { tr.remove(); setEditDirty(true); updateEditBadges(); });
-        const localInput = tr.querySelector('.pm-local');
-        localInput.addEventListener('input', _debouncedValidatePath(localInput));
-        if (localVal) _validateLocalPathInput(localInput);
-        tr.querySelector('.pm-browse').addEventListener('click', () => {
-            const start = (localInput.value || '').trim() || '/';
-            window.openFolderPicker(start, (picked) => {
-                localInput.value = picked;
-                _validateLocalPathInput(localInput);
-            });
-        });
-        tbody.appendChild(tr);
-        if (typeof _initBootstrapTooltips === 'function') _initBootstrapTooltips(tr);
+        window.MPGShared.pathRows.renderMappings($('#editPathMappingsTable tbody'), mappings, editRowOptions());
     }
 
     // Debounced inline validation of local-path inputs (path mappings + Plex
@@ -2108,7 +1907,18 @@
         };
     }
 
+    // Fills `input` with a folder chosen in the picker. The input event marks the Edit dialog as changed, as typing does.
+    function browseInto(input) {
+        window.openFolderPicker((input.value || '').trim() || '/', (picked) => {
+            input.value = picked;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            _validateLocalPathInput(input);
+        });
+    }
+
     async function _validateLocalPathInput(input) {
+        // Checking now replaces a check still waiting for typing to stop.
+        clearTimeout(_validateTimers.get(input));
         const path = (input.value || '').trim();
         const feedback = input.parentElement.querySelector('.invalid-feedback');
         const success = input.parentElement.querySelector('.valid-feedback');
@@ -2139,89 +1949,44 @@
             : isJellyfinCfg
               ? '/api/settings/validate-jellyfin-config-folder'
               : '/api/settings/validate-local-path';
-        try {
-            const resp = await fetch(endpoint, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ path }),
-            });
-            const data = await resp.json();
-            if (input.value.trim() !== path) return;
-            if (data.error) {
-                input.classList.remove('is-valid');
-                input.classList.add('is-invalid');
-                if (feedback) feedback.textContent = data.error;
-            } else if (!data.exists) {
-                input.classList.remove('is-valid');
-                input.classList.add('is-invalid');
-                if (feedback) feedback.textContent = 'Folder not found in this container';
-            } else {
-                input.classList.remove('is-invalid');
-                input.classList.add('is-valid');
-                if (success && useStructuralCheck && data.detail) {
-                    success.textContent = `Looks like a ${data.detail}`;
-                } else if (success && isPlexCfg) {
-                    success.textContent = 'Valid Plex config folder';
-                } else if (success && isJellyfinCfg) {
-                    success.textContent = 'Valid Jellyfin config folder';
-                } else if (success) {
-                    success.textContent = 'Path exists';
-                }
-            }
-        } catch {
+        const { status, data } = await api('POST', endpoint, { path });
+        if (input.value.trim() !== path) return;
+        if (!status || !data) {
+            // Nothing was said about the path.
             input.classList.remove('is-valid', 'is-invalid');
+        } else if (data.error) {
+            input.classList.remove('is-valid');
+            input.classList.add('is-invalid');
+            if (feedback) feedback.textContent = data.error;
+        } else if (!data.exists) {
+            input.classList.remove('is-valid');
+            input.classList.add('is-invalid');
+            if (feedback) feedback.textContent = 'Folder not found in this container';
+        } else {
+            input.classList.remove('is-invalid');
+            input.classList.add('is-valid');
+            if (success && useStructuralCheck && data.detail) {
+                success.textContent = `Looks like a ${data.detail}`;
+            } else if (success && isPlexCfg) {
+                success.textContent = 'Valid Plex config folder';
+            } else if (success && isJellyfinCfg) {
+                success.textContent = 'Valid Jellyfin config folder';
+            } else if (success) {
+                success.textContent = 'Path exists';
+            }
         }
     }
 
     function readPathMappingsFromForm() {
-        return $$('#editPathMappingsTable tbody tr').map((tr) => {
-            const remote = tr.querySelector('.pm-remote').value.trim();
-            const local = tr.querySelector('.pm-local').value.trim();
-            const webhookRaw = (tr.querySelector('.pm-webhook')?.value || '').trim();
-            const webhook_prefixes = webhookRaw
-                ? webhookRaw.split(/[;,]/).map((s) => s.trim()).filter(Boolean)
-                : [];
-            if (!remote && !local && !webhook_prefixes.length) return null;
-            // Both keys: this build reads remote_prefix first; older builds' path resolvers read only plex_prefix.
-            return { remote_prefix: remote, plex_prefix: remote, local_prefix: local, webhook_prefixes };
-        }).filter(Boolean);
+        return window.MPGShared.pathRows.readMappings($('#editPathMappingsTable tbody'));
     }
 
     function renderEditExcludePaths(rules) {
-        const tbody = $('#editExcludePathsTable tbody');
-        tbody.innerHTML = '';
-        rules.forEach((row) => addExcludePathRow(row));
-        if (!rules.length) addExcludePathRow();
-    }
-
-    function addExcludePathRow(row) {
-        row = row || {};
-        const tbody = $('#editExcludePathsTable tbody');
-        const tr = document.createElement('tr');
-        const value = row.value || '';
-        const type = row.type || 'path';
-        tr.innerHTML = `
-            <td data-l="Value"><input type="text" class="form-control form-control-sm ep-value" value="${escapeHtml(value)}" placeholder="/data/Trailers/"></td>
-            <td data-l="Type">
-                ${cellLabel('Type', 'A path prefix skips everything under a folder. A regex matches the full file path.', { title: 'Exclude paths', template: 'infoExcludeTypeTpl' })}
-                <select class="form-select form-select-sm ep-type">
-                    <option value="path" ${type === 'path' ? 'selected' : ''}>path (prefix)</option>
-                    <option value="regex" ${type === 'regex' ? 'selected' : ''}>regex</option>
-                </select>
-            </td>
-            <td class="sm-cell-x"><button type="button" class="btn btn-sm btn-outline-danger ep-remove" aria-label="Remove rule" title="Remove rule"><i class="bi bi-x-lg"></i></button></td>
-        `;
-        tr.querySelector('.ep-remove').addEventListener('click', () => { tr.remove(); setEditDirty(true); updateEditBadges(); });
-        tbody.appendChild(tr);
+        window.MPGShared.pathRows.renderExcludes($('#editExcludePathsTable tbody'), rules, editRowOptions());
     }
 
     function readExcludePathsFromForm() {
-        return $$('#editExcludePathsTable tbody tr').map((tr) => {
-            const value = tr.querySelector('.ep-value').value.trim();
-            const type = tr.querySelector('.ep-type').value;
-            if (!value) return null;
-            return { value, type };
-        }).filter(Boolean);
+        return window.MPGShared.pathRows.readExcludes($('#editExcludePathsTable tbody'));
     }
 
     function readEnabledLibraryIds() {
@@ -2243,8 +2008,7 @@
         const orig = saveBtn.innerHTML;
         saveBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Saving…';
 
-        // Build PUT payload — only include fields the user actually changed
-        // shape-wise (match server_config_to_dict's expected keys).
+        // Fields left out of the payload keep their stored value.
         const payload = {
             name: $('#editServerDisplayName').value.trim() || server.name,
             url: $('#editServerUrl').value.trim(),
@@ -2254,24 +2018,14 @@
             exclude_paths: readExcludePathsFromForm(),
         };
 
-        // D24 — vendor-aware re-auth: build payload.auth from whichever
-        // section is visible AND has new content. Empty section means
-        // "leave existing auth alone" (matches api_servers.py PUT
-        // redaction rules — omitting auth preserves the on-disk value).
+        // payload.auth only when the visible credential form has new content: a PUT without it keeps the stored one.
         const newAuth = _readEditReauthPayload(server);
         if (newAuth) {
             payload.auth = newAuth;
         }
 
-        // Per-library enabled toggles (preserve other library fields).
-        // D23 — build the payload from the DOM toggle inputs as the
-        // source of truth (they're what the user actually clicked),
-        // then merge any non-toggle fields (paths, kind, etc.) from
-        // the cached server.libraries by id. The previous design
-        // built ONLY from cached server.libraries, which silently
-        // wrote libraries=[] when the user clicked Refresh-libraries
-        // mid-modal: the DOM had the freshly-fetched checkboxes but
-        // the cache still held the empty list captured at modal open.
+        // The switches on screen are the list of libraries (Refresh libraries repaints them while the dialog is open);
+        // the cached server only supplies each library's other fields.
         const toggles = readEnabledLibraryIds();
         const cachedById = new Map((server.libraries || []).map((lib) => [String(lib.id), lib]));
         payload.libraries = toggles.map((t) => {
@@ -2284,22 +2038,20 @@
             };
         });
 
-        // Plex config folder lives under output.
+        // Only the output keys this dialog edits: the app merges them over the stored block, so what changed there
+        // while the dialog was open (a webhook URL just registered) is kept.
         if ((server.type || '').toLowerCase() === 'plex') {
             payload.output = {
-                ...(server.output || {}),
                 adapter: 'plex_bundle',
                 plex_config_folder: $('#editPlexConfigFolder').value.trim(),
                 chapter_thumbnails: $('#editPlexChapterThumbnails').checked,
             };
         }
 
-        // Jellyfin off-media trickplay settings live under output too. Spread
-        // the existing output so width / frame_interval / webhook keys survive.
+        // Jellyfin's off-media trickplay settings live under output too.
         if ((server.type || '').toLowerCase() === 'jellyfin') {
             const offMedia = !!($('#editJellyfinSaveOffMedia') || {}).checked;
             payload.output = {
-                ...(server.output || {}),
                 save_with_media: !offMedia,
                 jellyfin_config_folder: ($('#editJellyfinConfigFolder').value || '').trim(),
             };
@@ -2341,11 +2093,7 @@
         }
     }
 
-    /**
-     * Copy the modal's current path_mappings / exclude_paths into every
-     * OTHER configured server via PUT. Lets users with shared mounts /
-     * shared exclusion rules avoid typing the same list N times.
-     */
+    // Replaces the path mappings or exclude rules of every other server with the list on screen, after asking.
     async function applyListToAllServers(field, valueProducer, btn) {
         if (!_editState) return;
         const { server, allServers } = _editState;
@@ -2356,6 +2104,13 @@
         }
         const value = valueProducer();
         const fieldLabel = field === 'path_mappings' ? 'path mappings' : 'exclude rules';
+        const count = `${others.length} other server${others.length === 1 ? '' : 's'}`;
+        const stillShown = dialogFor(server.id);
+        const confirmed = await appConfirm(value.length
+            ? `Replace the ${fieldLabel} on ${count} with the list shown here? Their current ${fieldLabel} will be lost.`
+            : `This list is empty, so the ${fieldLabel} on ${count} will be removed.`,
+        { title: 'Apply to all servers', confirmText: value.length ? 'Replace' : 'Remove' });
+        if (!confirmed) return;
         const okList = [];
         const failedList = [];
         const orig = btn.innerHTML;
@@ -2368,6 +2123,7 @@
         }
         btn.disabled = false;
         btn.innerHTML = orig;
+        if (!stillShown()) return;
         if (failedList.length === 0) {
             showEditResult('ok', `<i class="bi bi-check2-circle me-1"></i>Copied ${fieldLabel} to ${okList.length} other server${okList.length === 1 ? '' : 's'}.`);
         } else {
@@ -2380,13 +2136,19 @@
         if (!id) return;
         const btn = document.getElementById('editTestConnectionBtn');
         const result = document.getElementById('editTestConnectionResult');
+        // What is on screen is tested, saved or not.
+        const body = { url: $('#editServerUrl').value.trim(), verify_ssl: $('#editServerVerifySsl').checked };
+        const auth = _editState && _readEditReauthPayload(_editState.server);
+        if (auth) body.auth = auth;
+        const stillShown = dialogFor(id);
         const original = btn.innerHTML;
         btn.disabled = true;
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Testing…';
         result.className = 'sm-tres';
         result.textContent = '';
         try {
-            const r = await api('POST', `/api/servers/${encodeURIComponent(id)}/test-connection`);
+            const r = await api('POST', `/api/servers/${encodeURIComponent(id)}/test-connection`, body);
+            if (!stillShown()) return;
             const data = r.data || {};
             if (data.ok) {
                 result.className = 'sm-tres ok';
@@ -2394,45 +2156,30 @@
                 setEditStatusPill('ok', 'Connected');
             } else {
                 result.className = 'sm-tres warn';
-                result.innerHTML = `<i class="bi bi-exclamation-triangle-fill"></i>${escapeHtml(data.message || 'Connection failed')}`;
+                result.innerHTML = `<i class="bi bi-exclamation-triangle-fill"></i>${escapeHtml(reasonOf(r) || 'Connection failed')}`;
                 setEditStatusPill('bad', 'Unreachable');
                 // A refused credential is the one case the credentials card is for: open it.
                 if (/\b401\b|unauthori[sz]ed|forbidden|invalid (token|api key|credential)|credentials?\b/i.test(String(data.message || ''))) {
                     setCredFormsOpen(true);
                 }
             }
-        } catch (e) {
-            result.className = 'sm-tres bad';
-            result.textContent = `Couldn't test the connection: ${(e && e.message) || e}`;
         } finally {
             btn.disabled = false;
             btn.innerHTML = original;
         }
     }
 
-    // ─── Unified "Previews readiness" card ─────────────────────────────
-    // Section-based renderer — replaces the flat row list with three
-    // labelled sections and inline per-issue CTAs:
-    //
-    //   STATUS           ─ version + activation mode row + inline
-    //                      [Install plugin] button when plugin absent.
-    //   LIBRARY SETTINGS ─ per-issue [Fix this] buttons + a global
-    //                      [Fix all library settings] shortcut.
-    //   SERVER OPTIONS   ─ Jellyfin TrickplayOptions row + [Sync
-    //                      options] button when geometry mismatches.
-    //
-    // The "Fix and enable everything" button at the bottom is still
-    // there for users who want one-click triage.
+    // ─── Setup Health card ─────────────────────────────────────────────
 
-    // Cache of the most recent successful readiness probe payload, keyed
-    // by serverId so concurrent edit-modal opens for different servers
-    // can't bleed into each other. Used by the bulk Fix buttons to
-    // enumerate the change plan. Cleared on probe failure for the same
-    // serverId so we don't operate on stale data after that server goes
-    // offline. Declared above the function that mutates it so the
-    // binding is initialised before any caller can reach it (avoids the
-    // latent TDZ footgun a future top-level call would expose).
+    // The last health answer per server, which the Fix buttons plan their changes from. Keyed by server so one
+    // opening can't use another's answer; dropped when a check fails.
     const _readinessDataByServer = new Map();
+
+    // Tooltips on the rows being replaced would otherwise stay on screen.
+    function replaceReadinessBody(body, html) {
+        _disposeBootstrapTooltips(body);
+        body.innerHTML = html;
+    }
 
     // Render the readiness card's "Server is disabled" state WITHOUT
     // probing the network. Mirrors the backend's _disabled_response
@@ -2452,7 +2199,7 @@
         badge.className = 'pill';
         badge.textContent = 'Disabled';
         setNavBadge('editHealthTabMarker', '');
-        body.innerHTML = '<div class="sm-hint"><i class="bi bi-pause-circle me-1"></i>This server is off, so checks are paused. Turn it on with the switch above to run them.</div>';
+        replaceReadinessBody(body, '<div class="sm-hint"><i class="bi bi-pause-circle me-1"></i>This server is off, so checks are paused. Turn it on with the switch above to run them.</div>');
         _readinessDataByServer.delete(serverId);
     }
 
@@ -2463,118 +2210,55 @@
         const fixCtl = document.getElementById('editReadinessFixControls');
         const fixResult = document.getElementById('editReadinessFixResult');
         if (!group || !badge || !body || !fixCtl) return;
+        // A re-check asked for by an action on a server the dialog has since left is dropped.
+        const stillShown = dialogFor(serverId);
+        if (!stillShown()) return;
 
         // Reset state from any prior modal open.
         group.classList.remove('d-none');
-        body.innerHTML = '';
+        replaceReadinessBody(body, '');
         fixCtl.classList.add('d-none');
         if (fixResult) { fixResult.className = 'sm-hint'; fixResult.textContent = ''; }
         badge.className = 'pill';
         badge.textContent = 'Checking…';
 
-        const r = await api('GET', `/api/servers/${encodeURIComponent(serverId)}/previews-readiness`);
-        if (!r.ok || !r.data) {
+        const { data, error } = await loadReadiness(serverId);
+        if (!stillShown()) return;
+        if (error) {
             badge.className = 'pill warn';
             badge.textContent = 'Unavailable';
-            body.innerHTML = "<div class=\"sm-hint\">Couldn't reach the server. Check the connection and try again.</div>";
+            replaceReadinessBody(body, `<div class="sm-hint">${escapeHtml(`Couldn't check setup health: ${error}`)}</div>`);
             setNavBadge('editHealthTabMarker', '');
             _readinessDataByServer.delete(serverId);
             return;
         }
-
-        // Stash the latest probe payload so the Fix-all / Fix-critical
-        // buttons can build a preview plan from it without re-probing
-        // (the preview modal needs the data BEFORE making any change).
-        _readinessDataByServer.set(serverId, r.data);
-        renderReadiness(serverId, serverType, r.data);
+        renderReadiness(serverId, serverType, data);
     }
 
-    // Badge derivation — 5 possible labels driven by the unified envelope:
-    //   red   "Must fix"          — any critical section failing
-    //   amber "Recommended"       — non-critical issues only
-    //   green "Ready (instant)"   — Jellyfin + plugin installed
-    //   green "Ready (next scan)" — Jellyfin without plugin (Mode B is valid)
-    //   green "Ready"             — everything ok, no previews plugin (Plex/Emby;
-    //                               an Emby markers plugin doesn't change this)
-    //
-    // Walks sections[] and rolls up severity. Drives the sub-label
-    // off the plugin section's current state — no vendor branching
-    // needed in the call site.
+    // The card's badge: Must fix while anything critical fails, Recommended for other issues not dismissed,
+    // otherwise Ready. Jellyfin's plugin decides between "Ready (instant)" and "Ready (next scan)".
     function _deriveBadgeState(data) {
         const sections = data.sections || [];
-        let anyCritical = false;
-        let anyRecommended = false;
+        const { tier } = summarizeReadiness(sections);
         let pluginInstalled = null;
         for (const section of sections) {
-            // Section-level summary is the FALLBACK for sections that
-            // emit no checks[] — when checks[] is non-empty, the
-            // per-check walk below is authoritative. The section-level
-            // line is dismissed-blind on purpose: dismissed flags live
-            // on individual checks, not sections; a section with no
-            // checks at all has nothing to silence.
-            if (!(section.checks && section.checks.length)) {
-                if (section.ok === false && section.severity === 'critical') {
-                    anyCritical = true;
-                }
-                if (section.ok === false && section.severity === 'recommended') {
-                    anyRecommended = true;
-                }
-            }
             if (section.id === 'plugin' && section.checks && section.checks.length
                 && section.checks[0].id === 'plugin_installed') {
-                // Plugin section carries the installed bit in the first row's
-                // ``current`` value ("installed"/"not installed"/version).
-                //
-                // Keyed on the row id, not just the section id: the sub-label
-                // below says how PREVIEWS activate, which only Jellyfin's
-                // Bridge plugin decides. Emby's Intro & Credits plugin shares
-                // the section id (the install controls key on it) but has
-                // nothing to do with previews — reading it here would label a
-                // healthy Emby "ready (instant)".
+                // Keyed on the row id, not only the section id: Emby's Intro & Credits plugin shares the section id but
+                // has no say in how previews activate.
                 pluginInstalled = section.checks[0].current !== 'not installed';
             }
-            for (const check of section.checks || []) {
-                if (check.ok === false && check.severity === 'critical') {
-                    // Issue #237: critical failures ignore the
-                    // dismissed flag — the safety enforcement at the
-                    // partition layer forces them into mustFix
-                    // regardless, so the badge must escalate too. A
-                    // user can't silence a true blocker by POSTing its
-                    // id to the dismiss endpoint.
-                    anyCritical = true;
-                }
-                if (check.ok === false && check.severity === 'recommended') {
-                    // Issue #237: recommended dismissals DO silence
-                    // the yellow tier. If every recommended check is
-                    // dismissed, the badge falls through to "ready" —
-                    // the user has acknowledged each row and doesn't
-                    // need the modal header nagging anymore. They can
-                    // still see what's dismissed under
-                    // "All good → Dismissed (N)".
-                    if (check.dismissed === true) continue;
-                    anyRecommended = true;
-                }
-            }
         }
-        // `tier` is the stable string consumers key off (badge, tab marker, glyph) —
-        // using it avoids substring-matching the Bootstrap class list, which
-        // would break silently if someone ever added `bg-warning-subtle` etc.
-        if (anyCritical) return { tier: 'critical', cls: 'bad', text: 'Must fix' };
-        if (anyRecommended) return { tier: 'recommended', cls: 'warn', text: 'Recommended' };
+        // Callers key off `tier`, not the CSS class.
+        if (tier === 'critical') return { tier, cls: 'bad', text: 'Must fix' };
+        if (tier === 'recommended') return { tier, cls: 'warn', text: 'Recommended' };
         if (pluginInstalled === true) return { tier: 'ok', cls: 'ok', text: 'Ready (instant)' };
         if (pluginInstalled === false) return { tier: 'ok', cls: 'ok', text: 'Ready (next scan)' };
         return { tier: 'ok', cls: 'ok', text: 'Ready' };
     }
 
-    // Renders the unified previews-readiness card. Walks data.sections[]
-    // and groups the checks into three buckets (Must fix / Recommended /
-    // All good) so users immediately see what needs their attention vs.
-    // what's just informational. Within each bucket the source section
-    // appears as a small subheading so context like "Library settings"
-    // isn't lost.
-    //
-    // No vendor branching in this function — everything is driven by
-    // what the server emitted. Vendors control section set + copy.
+    // Draws the health card: the checks in Must fix / Recommended / All good, under their section's title.
+    // The server's answer decides which checks and words appear.
     function renderReadiness(serverId, serverType, data) {
         const badge = document.getElementById('editReadinessBadge');
         const body = document.getElementById('editReadinessBody');
@@ -2583,20 +2267,17 @@
         if (!badge || !body || !fixCtl) return;
 
         const sections = data.sections || [];
+        // The Fix buttons plan their changes from this answer.
+        _readinessDataByServer.set(serverId, data);
 
-        // Badge.
         const badgeState = _deriveBadgeState(data);
         badge.className = `pill ${badgeState.cls}`;
         badge.textContent = badgeState.text;
-        setEditStatusPill('ok', 'Connected');
+        const connection = sections.find((s) => s.id === 'connection');
+        if (connection && connection.ok === false) setEditStatusPill('bad', 'Unreachable');
+        else if (connection) setEditStatusPill('ok', 'Connected');
 
-        // Bucket the checks once so each bucket can render its own
-        // collapsible group with the right icon/colour/expanded state.
-        // Bucketing rules:
-        //   Must fix      = critical + !ok
-        //   Recommended   = !ok (anything not critical, including info)
-        //   All good      = ok (everything passing or info-pass)
-        const partition = _partitionChecks(sections);
+        const partition = health.splitChecks(sections);
 
         // Count badge on the rail: red while anything must be fixed, amber for recommendations only, none when healthy.
         if (partition.mustFix.length > 0) setNavBadge('editHealthTabMarker', String(partition.mustFix.length), 'bad');
@@ -2605,49 +2286,8 @@
         const tabMarker = document.getElementById('editHealthTabMarker');
         if (tabMarker) tabMarker.title = partition.mustFix.length ? 'Must fix' : partition.recommended.length ? 'Recommended' : '';
 
-        body.innerHTML = '';
-        if (partition.mustFix.length > 0) {
-            body.appendChild(_renderBucket({
-                serverId,
-                serverType,
-                tier: 'critical',
-                title: 'Must fix',
-                items: partition.mustFix,
-                expanded: true,
-                badgeCls: 'bg-danger',
-                iconHtml: '<i class="bi bi-x-octagon-fill text-danger me-2"></i>',
-                emptyHint: '',
-            }));
-        }
-        if (partition.recommended.length > 0) {
-            body.appendChild(_renderBucket({
-                serverId,
-                serverType,
-                tier: 'recommended',
-                title: 'Recommended',
-                items: partition.recommended,
-                expanded: partition.mustFix.length === 0,
-                badgeCls: 'bg-warning text-dark',
-                iconHtml: '<i class="bi bi-exclamation-triangle-fill text-warning me-2"></i>',
-                emptyHint: '',
-            }));
-        }
-        if (partition.allGood.length > 0) {
-            body.appendChild(_renderBucket({
-                serverId,
-                serverType,
-                tier: 'ok',
-                title: 'All good',
-                items: partition.allGood,
-                // Only auto-expand when there's nothing actionable, so a
-                // server that's fully healthy still shows its checks
-                // up-front instead of an empty card.
-                expanded: partition.mustFix.length === 0 && partition.recommended.length === 0,
-                badgeCls: 'bg-success',
-                iconHtml: '<i class="bi bi-check-circle-fill text-success me-2"></i>',
-                emptyHint: '',
-            }));
-        }
+        replaceReadinessBody(body, '');
+        health.appendBuckets(body, partition, (check) => _renderCheckRow(serverId, serverType, check));
 
         // One amber "Apply recommended" per bucket (the first); the rest read as secondary.
         body.querySelectorAll('.readiness-bucket').forEach((bucket) => {
@@ -2675,159 +2315,11 @@
             }
         }
 
-        // Re-init Bootstrap tooltips on any new ⓘ icons.
-        if (typeof _initBootstrapTooltips === 'function') {
-            _initBootstrapTooltips(body);
-        } else if (window.bootstrap && window.bootstrap.Tooltip) {
-            body.querySelectorAll('[data-bs-toggle="tooltip"]').forEach((el) => new window.bootstrap.Tooltip(el));
-        }
+        _initBootstrapTooltips(body);
     }
 
-    // Walk every section's checks and assign each to one of three
-    // buckets. The original section is preserved on each item so the
-    // bucket renderer can group rows by their source section without
-    // losing context (e.g. "Library settings → Movies — Trickplay
-    // enabled").
-    //
-    // Bucketing rules:
-    //   critical + !ok      → Must fix    (red, expanded)
-    //   recommended + !ok   → Recommended (amber, expanded if no critical)
-    //   info        + !ok   → All good    (probe-failure rows are not
-    //                         actionable improvements; surfacing them
-    //                         under "Recommended" would cry-wolf about
-    //                         a transient connectivity blip).
-    //   ok          + any   → All good
-    // Vendor display-name lookup for badge copy that references the
-    // user's media server admin UI (e.g. "Change in Plex UI"). Falls
-    // back to "server admin" when the type is missing/unknown so the
-    // badge still reads sensibly.
-    function _vendorDisplayName(serverType) {
-        switch ((serverType || '').toLowerCase()) {
-            case 'plex': return 'Plex';
-            case 'jellyfin': return 'Jellyfin';
-            case 'emby': return 'Emby';
-            default: return 'server admin';
-        }
-    }
-
-    function _partitionChecks(sections) {
-        const mustFix = [];
-        const recommended = [];
-        const allGood = [];
-        for (const section of sections || []) {
-            for (const check of (section.checks || [])) {
-                // Optional server controls are explicitly visible without implying a
-                // recommendation. Other informational diagnostics stay hidden.
-                if ((check.severity || 'info') === 'info' && check.informational !== true) continue;
-                const item = {
-                    check,
-                    sectionTitle: section.title || section.id || '',
-                    sectionAnchor: section.docs_anchor || '',
-                    sectionId: section.id || '',
-                };
-                // Issue #237: critical checks ALWAYS go to mustFix
-                // even if dismissed — the user can't silence a true
-                // blocker by POSTing its id to the dismiss endpoint.
-                // The backend doesn't validate the dismissed id
-                // against current severity; this partition step is
-                // the safety enforcement instead.
-                if (check.ok === false && check.severity === 'critical') {
-                    mustFix.push(item);
-                } else if (check.dismissed === true) {
-                    // Dismissed non-critical row → tucked under
-                    // "All good → Dismissed" so the user can see what
-                    // they've silenced and undismiss if they change
-                    // their mind. Raw audit state (ok / severity) is
-                    // preserved on the check; only the placement
-                    // changes.
-                    allGood.push(item);
-                } else if (check.ok === false && check.severity === 'recommended') {
-                    recommended.push(item);
-                } else {
-                    allGood.push(item);
-                }
-            }
-        }
-        return { mustFix, recommended, allGood };
-    }
-
-    // Render one bucket as a `<details>` block. Items are grouped by
-    // their source section — the section title appears as a small
-    // grey subheading so users can still tell whether a row is about
-    // the library scan settings or the plugin or path mappings.
-    //
-    // Issue #237: the "All good" bucket has a second sub-group for
-    // dismissed checks — rendered AFTER the passing rows, under a
-    // "Dismissed" subhead, so users can see what they've silenced
-    // without confusing them with passing-row checkmarks.
-    function _renderBucket({ serverId, serverType, tier, title, items, expanded, badgeCls, iconHtml }) {
-        const det = document.createElement('details');
-        det.className = 'readiness-bucket';
-        det.dataset.tier = tier;
-        if (expanded) det.open = true;
-
-        const sum = document.createElement('summary');
-        sum.className = 'd-flex align-items-center gap-2 user-select-none';
-        sum.innerHTML = `${iconHtml}<span class="fw-semibold">${escapeHtml(title)}</span>`
-            + `<span class="badge ${badgeCls} ms-1">${items.length}</span>`;
-        det.appendChild(sum);
-
-        const inner = document.createElement('div');
-        inner.className = 'readiness-bucket-body';
-
-        // Split dismissed items out so they render under a separate
-        // "Dismissed" subhead at the bottom of the bucket. Done only
-        // for the allGood tier (where dismissed items live); other
-        // tiers carry no dismissed items by partition.
-        const passing = [];
-        const dismissed = [];
-        for (const item of items) {
-            if (tier === 'allGood' && item.check && item.check.dismissed === true) {
-                dismissed.push(item);
-            } else {
-                passing.push(item);
-            }
-        }
-
-        // Group passing items by section — same stable order as before.
-        let lastSectionId = null;
-        for (const item of passing) {
-            if (item.sectionId !== lastSectionId) {
-                lastSectionId = item.sectionId;
-                inner.appendChild(_renderSectionSubhead(item.sectionTitle));
-            }
-            inner.appendChild(_renderCheckRow(serverId, serverType, item.check));
-        }
-
-        if (dismissed.length > 0) {
-            // Use a distinct subhead so the dismissed rows don't read
-            // as "passing under the same section as everything above".
-            inner.appendChild(_renderSectionSubhead(`Dismissed (${dismissed.length})`));
-            for (const item of dismissed) {
-                inner.appendChild(_renderCheckRow(serverId, serverType, item.check));
-            }
-        }
-
-        det.appendChild(inner);
-        return det;
-    }
-
-    function _renderSectionSubhead(title) {
-        // A plain label. Every row already carries its OWN ⓘ that opens the inline explanation modal; section-level
-        // docs links 404'd on private forks / unpublished branches, so they stay dropped.
-        const wrap = document.createElement('div');
-        wrap.className = 'rd-cat';
-        wrap.textContent = title;
-        return wrap;
-    }
-
-    // Render one check row. Emits: status icon + label + ⓘ tooltip
-    // (anchored to docs page) + severity badge + side-by-side
-    // current/recommended diff + Manual chip when read-only +
-    // inline [Enable] / [Disable] toggles built from check.actions.
+    // One check row: the shared row plus this page's badge, enable/disable actions, note and dismiss control.
     function _renderCheckRow(serverId, serverType, check) {
-        const row = document.createElement('div');
-
         const ok = check.ok !== false;
         const sev = check.severity || 'info';
         const informational = sev === 'info' && check.informational === true;
@@ -2835,17 +2327,15 @@
         // ("Change in <vendor>"): this app can't act on that row at all, so calling it a "fix" would mislead.
         const actionsObj = check.actions || {};
         const hasFixAction = !!(actionsObj.enable || actionsObj.disable);
-        const vendorLabel = _vendorDisplayName(serverType);
-        // check.fix_where is an explicit hint from the backend (readiness.py) for rows whose fix happens
-        // somewhere other than the vendor's own admin UI — today only the Plex database node's rows: 'agent' on
-        // the node's machine, 'app' in this app (the Nodes page or Edit → Connection). Reading this off the row id
-        // would drift the moment a new node-fixed row shipped without updating this list.
+        const vendorLabel = serverTypeName(serverType) || 'server admin';
+        // check.fix_where is the backend's hint for a row that is fixed somewhere other than the server's own settings:
+        // 'agent' on the Plex database node's machine, 'app' in this app.
         const manualBadgeText = check.fix_where === 'agent' ? 'Fix on the node'
             : check.fix_where === 'app' ? 'Fix in this app' : `Change in ${vendorLabel}`;
         const manualBadgeTitle = check.fix_where === 'agent'
             ? "This app can't change this. Fix it on the machine running the Plex database node."
             : check.fix_where === 'app'
-                ? 'Nothing is sent to the Plex database node until this is fixed here. Follow the instructions below.'
+                ? `This isn't changed in ${vendorLabel}. Follow the instructions below.`
                 : `This app can't change this. Open ${vendorLabel} and follow the instructions below.`;
         let tone = '';
         let tierBadge;
@@ -2867,58 +2357,15 @@
             tone = 'warn';
             tierBadge = '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" title="The server works without this.">Recommended</span>';
         }
-        row.className = `rd-row${tone ? ` ${tone}` : ''}`;
-
-        // No data-explain-docs — the row's rich explanation is shown
-        // inline via the global explain modal (set up by app.js's
-        // .info-icon click delegator), and we deliberately don't link
-        // out to an external docs page. Pre-fix every row carried a
-        // GitHub URL that 404'd on private forks / unpushed branches.
-        const tooltip = check.tooltip || '';
-        const reason = check.reason || '';
-        // The description is one line in the row; its full text also sits in the ⓘ so nothing is lost to the clamp.
-        const explanationHtml = (reason ? `<p>${escapeHtml(reason)}</p>` : '') + (check.explanation || '');
-        const infoIcon = (tooltip || explanationHtml)
-            ? `<button type="button" class="info-icon" `
-                + `data-bs-toggle="tooltip" data-bs-placement="top" `
-                + `title="${escapeHtml(tooltip || reason)}" `
-                + `data-explain-title="${escapeHtml(check.label || tooltip || 'About this check')}" `
-                + `aria-label="Explain ${escapeHtml(check.label || '')}">`
-                + `<i class="bi bi-info-circle"></i></button>`
-            : '';
-
-        const valuesHtml = _renderValueDiff(check.current, check.recommended, ok, check.label || '');
-
-        const reasonStr = reason
-            ? `<div class="rd-reason" title="${escapeHtml(reason)}">${escapeHtml(reason)}</div>`
-            : '';
-
-        const labelHtml = escapeHtml(check.label || check.id || '');
-        row.innerHTML = `<span class="rd-sev" aria-hidden="true"></span>`
-            + `<div class="rd-main"><div class="rd-title"><span>${labelHtml}</span>${tierBadge}${infoIcon}</div>${reasonStr}${valuesHtml}</div>`
-            + `<div class="rd-acts"></div>`;
+        const row = health.checkRow(check, { tone, badge: tierBadge });
         const main = row.querySelector('.rd-main');
         const acts = row.querySelector('.rd-acts');
-        if (check.help_url === '/settings#section-workers') {
+        if (typeof check.help_url === 'string' && check.help_url.startsWith('/')) {
             const help = document.createElement('a');
             help.href = check.help_url;
             help.className = 'd-inline-block mt-1';
-            help.textContent = check.help_label || 'Configure CPU workers';
+            help.textContent = check.help_label || 'Open';
             main.appendChild(help);
-        }
-
-        // Attach the rich explanation HTML to the info-icon button as
-        // a DOM property — can't round-trip multi-paragraph HTML through
-        // a data-attr string (quote/entity soup). The document-level
-        // .info-icon click delegator in app.js reads this back on open.
-        //
-        // Contract: renderReadiness() rebuilds every row on each probe
-        // (full innerHTML swap, not diff-based), so the fresh DOM node
-        // always carries the latest explanation — no stale-reference
-        // window after a re-probe. See renderReadiness above.
-        if (explanationHtml) {
-            const infoBtn = row.querySelector('.info-icon');
-            if (infoBtn) infoBtn._explanationHtml = explanationHtml;
         }
 
         // Per-check toggle buttons. Two semantic roles:
@@ -2927,33 +2374,13 @@
         // The fix is the filled button; the opposite is a low-emphasis outline; passing rows hide the fix (no-op)
         // and keep only the opt-out as a quiet outline.
         const actions = check.actions || {};
-        // ``check.fix_action`` is an explicit hint from the backend
-        // (string: "enable" or "disable") that names which action key
-        // is the recommended fix. Required for rows whose ``recommended``
-        // is a descriptive string (e.g. the scheduled-trickplay row's
-        // "disabled (Bridge plugin handles registration)") because the
-        // boolean fallback below treats any truthy ``recommended`` as
-        // "enable" and would pick the wrong action — silently doing the
-        // OPPOSITE of what the row recommends.
-        const fixDir = (typeof check.fix_action === 'string' && (check.fix_action === 'enable' || check.fix_action === 'disable'))
-            ? check.fix_action
-            : (check.recommended ? 'enable' : 'disable');
+        const fixDir = _fixDirection(check);
         const breakDir = fixDir === 'enable' ? 'disable' : 'enable';
         const fixAction = actions[fixDir];
         const breakAction = actions[breakDir];
 
-        // Button labels are decoupled from the on/off DIRECTION the
-        // action runs in — the same word "Enable" meant "apply
-        // the recommendation" on one row (recommended=On) and "override
-        // the recommendation" on another (recommended=Off). Now:
-        //   * Fix button   — always reads "Apply recommended" (intent-
-        //                    labelled), unless the backend names the fix.
-        //   * Break button — reads "Enable (override)" or "Disable
-        //                    (override)" — outcome verb + a "(override)"
-        //                    tag so the user reads it as "do the
-        //                    opposite of the recommendation, on
-        //                    purpose". Tooltip restates the target
-        //                    state in full.
+        // The fix button says "Apply recommended" (or the backend's fix_label) whichever way it switches; the
+        // opposite action says Enable or Disable with "(override)".
         if (!informational && !ok && fixAction) {
             const targetOn = fixDir === 'enable';
             const icon = targetOn ? 'bi-toggle-on' : 'bi-toggle-off';
@@ -2998,11 +2425,7 @@
             main.appendChild(_renderCheckNote(serverId, serverType, check));
         }
 
-        // Issue #237: per-check dismiss control. Only on recommended-
-        // severity rows — critical rows always belong in mustFix,
-        // forced by _partitionChecks regardless of dismissed state.
-        // Dismissed rows render under "All good → Dismissed" and get
-        // an Undismiss link instead.
+        // Only recommended rows can be dismissed: splitChecks keeps a critical one under Must fix regardless.
         if (sev === 'recommended') {
             if (check.dismissed === true) {
                 const undismissBtn = document.createElement('button');
@@ -3027,12 +2450,7 @@
         return row;
     }
 
-    // Issue #237: POST to /previews-readiness/(dis|un)dismiss and
-    // re-probe to redraw the card. The dismiss endpoint stores the
-    // check_id on the per-server health_dismissals list; the GET
-    // handler tags the check with ``dismissed: true`` on the next
-    // probe, which _partitionChecks moves to the "Dismissed"
-    // subsection.
+    // Stores or clears a dismissal, then checks again to redraw the card.
     async function _toggleCheckDismissal(serverId, serverType, check, dismiss, btn) {
         const checkId = check && check.id;
         if (!checkId) return;
@@ -3110,7 +2528,6 @@
         btn.type = 'button';
         btn.className = `btn btn-sm ${colorCls} mt-1`;
         btn.innerHTML = `<i class="bi ${iconCls} me-1" aria-hidden="true"></i>${text}`;
-        btn.title = `${text} ${check.label || check.id || ''}`;
         btn.dataset.direction = direction;
         return btn;
     }
@@ -3122,7 +2539,7 @@
     async function _runCheckAction(serverId, serverType, check, direction, btn) {
         const action = (check.actions || {})[direction];
         if (!action) return;
-        // Name the change made: a row's label describes the state before the fix ("Plex also analyzes loudness").
+        // Name the change made: a row's label describes the state before the fix ("Plex also analyses loudness").
         const done = direction === check.fix_action && check.fix_label ? `${check.fix_label}: done.` : `${check.label || 'Setting'} updated.`;
         await _runAction(serverId, serverType, check, action, btn, done);
     }
@@ -3135,6 +2552,18 @@
             btn.disabled = true;
             btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Applying…';
             try {
+                if (action.action === 'install_plugin' || action.action === 'update_plugin') {
+                    const answer = await _installPluginAndRecheck(serverId, serverType, check, action);
+                    if (!answer.ok) {
+                        showFailure('apply the change', answer.error);
+                        btn.disabled = false;
+                        btn.innerHTML = original;
+                        if (answer.manual) _offerManualInstall(btn);
+                        return;
+                    }
+                    showToast('Applied', successText, 'success');
+                    return;
+                }
                 const response = await _dispatchCheckAction(serverId, action);
                 if (!response.ok) {
                     showFailure('apply the change', response.error || `HTTP ${response.status}`);
@@ -3142,33 +2571,12 @@
                     btn.innerHTML = original;
                     return;
                 }
-                // Re-probe — use convergence polling if the action
-                // triggered a Jellyfin restart (install/uninstall).
-                if (action.action === 'install_plugin' || action.action === 'uninstall_plugin') {
-                    const expected = action.action === 'install_plugin';
+                // An uninstall restarts the server, so wait for the plugin to be gone before trusting the check.
+                if (action.action === 'uninstall_plugin') {
                     await reprobeUntilConverged(
                         serverId,
                         serverType,
-                        (d) => _pluginInstalledFromEnvelope(d) === expected,
-                        { deadlineMs: 90_000, intervalMs: 3_000 },
-                    );
-                } else if (action.action === 'update_plugin') {
-                    // An update can't wait on "the plugin appeared" — it was
-                    // already there, so that predicate is true on the first
-                    // poll and we'd report success while the server is still
-                    // restarting.
-                    //
-                    // Both halves are needed. "The row is gone" alone is also
-                    // true mid-restart (the server can't be read, so the row
-                    // can't be built) — and the probe returns a degraded 200,
-                    // not an error, so nothing else would keep us polling.
-                    // Requiring the plugin to read as installed as well means
-                    // we wait for the server to answer again before believing
-                    // the row cleared.
-                    await reprobeUntilConverged(
-                        serverId,
-                        serverType,
-                        (d) => _pluginInstalledFromEnvelope(d) === true && !_hasFailingCheck(d, check.id),
+                        (d) => _pluginInstalledFromEnvelope(d) === false,
                         { deadlineMs: 90_000, intervalMs: 3_000 },
                     );
                 } else {
@@ -3189,123 +2597,77 @@
         }
     }
 
-    // Map an action envelope to the endpoint it drives. Pure data →
-    // URL translation; every check's behaviour is determined by what
-    // the server emitted in check.actions.
+    // Installs or updates the plugin and waits for the server to restart with it, then redraws the card.
+    async function _installPluginAndRecheck(serverId, serverType, check, action) {
+        // An update's plugin is there before the restart too, so its row has to pass as well. The row is also gone
+        // while the server can't be read, which is why the plugin must read as installed.
+        const done = action.action === 'update_plugin'
+            ? (d) => _pluginInstalledFromEnvelope(d) === true && !_hasFailingCheck(d, check.id)
+            : (d) => _pluginInstalledFromEnvelope(d) === true;
+        const answer = await installPluginAndWait(serverId, {
+            probe: async () => (await loadReadiness(serverId)).data,
+            done,
+            stillWanted: dialogFor(serverId),
+        });
+        if (answer.ok) await runReadinessProbe(serverId, serverType);
+        return answer;
+    }
+
+    // The server's catalog doesn't list the plugin, so the only way in is the guide.
+    function _offerManualInstall(btn) {
+        if (btn.parentElement.querySelector('.rd-manual-install')) return;
+        const link = document.createElement('a');
+        link.className = 'rd-manual-install small';
+        link.href = EMBY_MANUAL_GUIDE_URL;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.textContent = 'Install by hand';
+        btn.insertAdjacentElement('afterend', link);
+    }
+
+    const listArg = (value) => (Array.isArray(value) ? value : []);
+
+    // The request each action sends, as [endpoint under /api/servers/<id>/, body].
+    const CHECK_ACTION_REQUESTS = {
+        apply_flag: (args, action) => {
+            const body = { set: [{ flag: args.flag, value: args.value, library_ids: args.library_ids || null }] };
+            // A destructive change (confirm.kind 'type') is refused without the typed phrase.
+            if (action.confirm && action.confirm.kind === 'type' && action.confirm.phrase) {
+                body.confirm = { [args.flag]: action.confirm.phrase };
+            }
+            return ['health-check/apply', body];
+        },
+        install_plugin: () => ['install-plugin', {}],
+        // Installing puts the newest build over the old one. Named apart so the caller waits for the right thing.
+        update_plugin: () => ['install-plugin', {}],
+        uninstall_plugin: () => ['uninstall-plugin', {}],
+        sync_trickplay_options: () => ['trickplay-options', {}],
+        // Without library_ids the change is server-wide.
+        set_vendor_extraction: (args) => ['vendor-extraction', {
+            scan_extraction: !!args.scan_extraction,
+            ...(listArg(args.library_ids).length ? { library_ids: args.library_ids } : {}),
+        }],
+        // While a library's own marker settings are off, Plex hides every skip marker in it.
+        turn_on_plex_library_markers: (args) => ['plex-library-markers', {
+            library_id: String(args.library_id || ''), prefs: listArg(args.prefs),
+        }],
+        set_plex_detection_never: (args) => ['plex-marker-detection', { types: listArg(args.types) }],
+        set_plex_loudness_never: () => ['plex-loudness-analysis', {}],
+        set_plex_loudness_library_off: (args) => ['plex-loudness-library-analysis', { library_ids: listArg(args.library_ids) }],
+        set_plex_voice_never: () => ['plex-voice-activity', {}],
+        set_plex_voice_library_off: (args) => ['plex-voice-library-activity', { library_ids: listArg(args.library_ids) }],
+        // So new previews show without waiting for Plex's maintenance window.
+        set_plex_jobs_for_previews: () => ['plex-scheduled-jobs', {}],
+        set_scheduled_trickplay: (args) => ['scheduled-trickplay', { enabled: !!args.enabled }],
+    };
+
     async function _dispatchCheckAction(serverId, action) {
-        const encoded = encodeURIComponent(serverId);
-        const args = action.args || {};
-        switch (action.action) {
-            case 'apply_flag': {
-                // New schema: {"set": [{flag, value, library_ids}]}.
-                const row = {
-                    flag: args.flag,
-                    value: args.value,
-                    library_ids: args.library_ids || null,
-                };
-                // Server-side destructive guardrail: if this flip is
-                // destructive (confirm.kind='type'), include the phrase
-                // in the body so the route's authoriser passes. Without
-                // this the route 400s with "requires typed confirmation".
-                const body = { set: [row] };
-                if (action.confirm && action.confirm.kind === 'type' && action.confirm.phrase) {
-                    body.confirm = { [args.flag]: action.confirm.phrase };
-                }
-                const r = await api('POST', `/api/servers/${encoded}/health-check/apply`, body);
-                return { ok: !!(r.data && r.data.ok !== false) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'install_plugin': {
-                const r = await api('POST', `/api/servers/${encoded}/install-plugin`, {});
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'uninstall_plugin': {
-                const r = await api('POST', `/api/servers/${encoded}/uninstall-plugin`, {});
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'update_plugin': {
-                // Same endpoint: it installs the newest build over the old
-                // one. Named apart only so the caller waits for the right
-                // thing (see _runCheckAction).
-                const r = await api('POST', `/api/servers/${encoded}/install-plugin`, {});
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'sync_trickplay_options': {
-                const r = await api('POST', `/api/servers/${encoded}/trickplay-fix-all`, { install_plugin: false });
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_vendor_extraction': {
-                // Per-library actions carry an optional library_ids
-                // array; legacy aggregate actions omit it and apply
-                // server-wide. Forward both shapes faithfully so the
-                // backend doesn't have to guess.
-                const body = { scan_extraction: !!args.scan_extraction };
-                if (Array.isArray(args.library_ids) && args.library_ids.length > 0) {
-                    body.library_ids = args.library_ids;
-                }
-                const r = await api('POST', `/api/servers/${encoded}/vendor-extraction`, body);
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'turn_on_plex_library_markers': {
-                // One library's own "Intro markers" / "Credits markers"
-                // settings back on: while off, Plex hides every skip
-                // marker in that library, ours included.
-                const r = await api('POST', `/api/servers/${encoded}/plex-library-markers`, {
-                    library_id: String(args.library_id || ''),
-                    prefs: Array.isArray(args.prefs) ? args.prefs : [],
-                });
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_plex_detection_never': {
-                // Plex's server-wide intro/credits detection to Never:
-                // stops its own detection and hides nothing.
-                const r = await api('POST', `/api/servers/${encoded}/plex-marker-detection`, {
-                    types: Array.isArray(args.types) ? args.types : [],
-                });
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_plex_loudness_never': {
-                // Plex's server-wide loudness analysis to Never.
-                const r = await api('POST', `/api/servers/${encoded}/plex-loudness-analysis`, {});
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_plex_loudness_library_off': {
-                // Plex's per-library loudness analysis off in this app's libraries only.
-                const r = await api('POST', `/api/servers/${encoded}/plex-loudness-library-analysis`, {
-                    library_ids: Array.isArray(args.library_ids) ? args.library_ids : [],
-                });
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_plex_voice_never': {
-                // Plex's server-wide voice activity detection to Never.
-                const r = await api('POST', `/api/servers/${encoded}/plex-voice-activity`, {});
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_plex_voice_library_off': {
-                // Plex's per-library voice activity off in this app's libraries only.
-                const r = await api('POST', `/api/servers/${encoded}/plex-voice-library-activity`, {
-                    library_ids: Array.isArray(args.library_ids) ? args.library_ids : [],
-                });
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_plex_jobs_for_previews': {
-                // Plex's scheduled jobs to the values that let new previews show without waiting for its window.
-                const r = await api('POST', `/api/servers/${encoded}/plex-scheduled-jobs`, {});
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            case 'set_scheduled_trickplay': {
-                // Toggle the Emby/Jellyfin daily Generate-Trickplay-Images
-                // scheduled task. Body shape mirrors the backend route:
-                // ``{enabled: bool}``. The readiness row builds the
-                // recommendation conditionally on plugin state — the
-                // dispatcher here just forwards the click.
-                const r = await api('POST', `/api/servers/${encoded}/scheduled-trickplay`, {
-                    enabled: !!args.enabled,
-                });
-                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
-            }
-            default:
-                return { ok: false, error: `Unknown action: ${action.action}`, status: 0 };
+        if (!Object.hasOwn(CHECK_ACTION_REQUESTS, action.action)) {
+            return { ok: false, error: `Unknown action: ${action.action}`, status: 0 };
         }
+        const [path, body] = CHECK_ACTION_REQUESTS[action.action](action.args || {}, action);
+        const r = await api('POST', `/api/servers/${encodeURIComponent(serverId)}/${path}`, body);
+        return { ok: r.ok && !!(r.data && r.data.ok), error: r.data && r.data.error, status: r.status };
     }
 
     // Open the destructive-toggle confirm modal. `confirm` is the
@@ -3315,12 +2677,7 @@
     // backend guardrails.
     function _openConfirmModal(confirm, onConfirm) {
         const modalEl = document.getElementById('readinessConfirmModal');
-        if (!modalEl || !window.bootstrap || !window.bootstrap.Modal) {
-            // No modal wiring — fall back to native confirm dialog so
-            // destructive actions still require explicit acknowledgement.
-            if (window.confirm(confirm.body || 'Are you sure?')) onConfirm();
-            return;
-        }
+        if (!modalEl) return;
         const titleEl = document.getElementById('readinessConfirmTitle');
         const bodyEl = document.getElementById('readinessConfirmBody');
         const typeWrap = document.getElementById('readinessConfirmTypeWrap');
@@ -3358,17 +2715,15 @@
         }
 
         newSubmit.addEventListener('click', () => {
-            window.bootstrap.Modal.getInstance(modalEl).hide();
+            hideModalSafely(modalEl);
             onConfirm();
         });
 
-        const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
-        modal.show();
+        openModal(modalEl);
     }
 
-    // Whether an envelope still carries this check, failing. Used by
-    // reprobeUntilConverged to wait out an action whose effect is "this row
-    // goes away" rather than a state flip (plugin update).
+    // Whether an envelope still carries this check, failing: how a plugin update is waited out, since the plugin
+    // reads as installed before and after.
     function _hasFailingCheck(data, checkId) {
         if (!checkId) return false;
         return ((data && data.sections) || []).some(
@@ -3376,8 +2731,7 @@
         );
     }
 
-    // Read plugin-installed bit from a unified envelope. Used by
-    // reprobeUntilConverged for install/uninstall actions.
+    // The plugin-installed bit of a unified envelope, or null when it can't be read.
     function _pluginInstalledFromEnvelope(data) {
         const sections = (data && data.sections) || [];
         const plugin = sections.find((s) => s.id === 'plugin');
@@ -3386,19 +2740,18 @@
     }
 
     // Poll /previews-readiness until ``predicate(data)`` holds, or we
-    // hit ``deadlineMs``. Used after install/fix actions to reflect the
-    // post-action state without racing Jellyfin's ~15-30s restart.
+    // hit ``deadlineMs``. Used after an uninstall to show the state once Jellyfin
+    // or Emby has restarted.
     async function reprobeUntilConverged(serverId, serverType, predicate, { deadlineMs = 60_000, intervalMs = 3_000 } = {}) {
+        const stillShown = dialogFor(serverId);
         const start = Date.now();
-        while (Date.now() - start < deadlineMs) {
-            try {
-                const r = await api('GET', `/api/servers/${encodeURIComponent(serverId)}/previews-readiness`);
-                if (r.ok && r.data && predicate(r.data)) {
-                    renderReadiness(serverId, serverType, r.data);
-                    return r.data;
-                }
-            } catch (_) {
-                // Jellyfin restarting — keep polling.
+        while (stillShown() && Date.now() - start < deadlineMs) {
+            // A restarting server answers with an error: keep polling.
+            const { data } = await loadReadiness(serverId);
+            if (!stillShown()) return null;
+            if (data && predicate(data)) {
+                renderReadiness(serverId, serverType, data);
+                return data;
             }
             await new Promise((res) => setTimeout(res, intervalMs));
         }
@@ -3409,198 +2762,27 @@
         return null;
     }
 
-    function formatHealthValue(v) {
-        if (v === true) return 'On';
-        if (v === false) return 'Off';
-        if (v === null || v === undefined) return '—';
-        // Objects (e.g. Jellyfin's TrickplayOptions geometry dict) don't
-        // fit a one-cell value; render a compact JSON-ish summary so the
-        // diff still surfaces *something* informative without breaking
-        // the layout. Falls through to escapeHtml(String(v)) for
-        // strings/numbers.
-        if (typeof v === 'object') {
-            try {
-                return escapeHtml(JSON.stringify(v));
-            } catch (_e) {
-                return escapeHtml(String(v));
-            }
-        }
-        return escapeHtml(String(v));
+    // 'enable' or 'disable': the action that puts a check right. `fix_action` names it where `recommended` is a
+    // description; otherwise a truthy `recommended` means enable. Getting it backwards would turn on the very thing
+    // the row asks to turn off.
+    function _fixDirection(check) {
+        if (check.fix_action === 'enable' || check.fix_action === 'disable') return check.fix_action;
+        return check.recommended ? 'enable' : 'disable';
     }
 
-    // Render the side-by-side current/recommended diff for a check row.
-    // Empty string when there's no value to show (info-only checks with
-    // current=null and recommended=null).
-    //
-    // - When recommended is null/undefined → only render the current value.
-    // - When current === recommended (passing) → single neutral pill.
-    // - When current !== recommended (failing) → two-column grid with the
-    //   current value tinted red and the recommended tinted green so the
-    //   mismatch jumps out at a glance. Replaces the prior `Currently <X>`
-    //   one-liner that left users guessing whether <X> was good or bad.
-    function _renderValueDiff(current, recommended, ok, label) {
-        const hasCurrent = !(current === null || current === undefined);
-        const hasRecommended = !(recommended === null || recommended === undefined);
-        if (!hasCurrent && !hasRecommended) return '';
-
-        // Avoid the "Plex 1.43.2.10687 / Currently 1.43.2.10687" double-up.
-        // For info-only rows where the label already names the current
-        // value, skip the Currently line — the label is the current value.
-        if (
-            !hasRecommended
-            && hasCurrent
-            && typeof current === 'string'
-            && typeof label === 'string'
-            && label.includes(current)
-        ) {
-            return '';
-        }
-
-        // Object-typed values (Jellyfin's TrickplayOptions geometry dict
-        // and similar) don't fit a one-line pill. Pre-redesign rendered
-        // them as a giant single-line JSON code-block that overflowed
-        // the row. Now: when passing, hide the dump entirely (the user
-        // already sees ✓ + "matches recommended"); when failing, show
-        // a compact "see details" hint pointing at the ⓘ explanation.
-        const currentIsObject = hasCurrent && typeof current === 'object';
-        const recommendedIsObject = hasRecommended && typeof recommended === 'object';
-        const isObjectRow = currentIsObject || recommendedIsObject;
-
-        if (!hasRecommended) {
-            if (isObjectRow) {
-                return `<div class="readiness-currently text-muted mt-1">`
-                    + `<span class="text-body-tertiary">Current state. Details in ⓘ.</span></div>`;
-            }
-            return `<div class="readiness-currently text-muted mt-1">`
-                + `Currently <code>${formatHealthValue(current)}</code></div>`;
-        }
-        if (!hasCurrent) {
-            if (isObjectRow) {
-                return `<div class="readiness-currently text-muted mt-1">`
-                    + `<span class="text-body-tertiary">Recommended state. Details in ⓘ.</span></div>`;
-            }
-            return `<div class="readiness-currently text-muted mt-1">`
-                + `Recommended <code>${formatHealthValue(recommended)}</code></div>`;
-        }
-
-        // Both present.
-        const matched = ok || _valuesEqual(current, recommended);
-        if (matched) {
-            if (isObjectRow) {
-                return `<div class="readiness-currently text-muted mt-1">`
-                    + `<i class="bi bi-check2 me-1"></i>Matches recommended. Details in ⓘ.</div>`;
-            }
-            // Tautology guard: on a passing row where current and
-            // recommended display IDENTICALLY as non-toggle values
-            // (e.g. "Currently reachable — recommended reachable",
-            // "Currently installed — recommended installed"), drop
-            // the redundant "— recommended X" tail. The recommended
-            // value is information only when there's a meaningful
-            // OTHER state — true for bool toggles ("we recommend On"
-            // tells you the direction), useless for unary status
-            // strings where the only valid value IS the recommended
-            // one. Bools keep the tail so the user can still see
-            // which way the recommendation points.
-            const sameDisplay = formatHealthValue(current) === formatHealthValue(recommended);
-            const isBoolToggle = typeof current === 'boolean' && typeof recommended === 'boolean';
-            if (sameDisplay && !isBoolToggle) {
-                return `<div class="readiness-currently text-muted mt-1">`
-                    + `<i class="bi bi-check2 me-1"></i>Currently <code>${formatHealthValue(current)}</code></div>`;
-            }
-            return `<div class="readiness-currently text-muted mt-1">`
-                + `<i class="bi bi-check2 me-1"></i>Currently <code>${formatHealthValue(current)}</code> `
-                + `<span class="text-body-tertiary">(recommended <code>${formatHealthValue(recommended)}</code>)</span></div>`;
-        }
-
-        if (isObjectRow) {
-            // Mismatch on a structured value — pointing at ⓘ keeps the row
-            // scannable, and the rich explanation modal already carries
-            // the field-by-field breakdown.
-            return `<div class="readiness-currently text-muted mt-1">`
-                + `<span class="text-danger-emphasis">Doesn't match recommended.</span> `
-                + `Details in ⓘ.</div>`;
-        }
-
-        return `<div class="readiness-values d-flex flex-wrap gap-2 mt-1">`
-            + `<div class="readiness-current px-2 py-1 rounded">`
-            +   `<span class="readiness-label">Currently</span> `
-            +   `<code>${formatHealthValue(current)}</code></div>`
-            + `<div class="readiness-arrow text-body-tertiary align-self-center">→</div>`
-            + `<div class="readiness-recommended px-2 py-1 rounded">`
-            +   `<span class="readiness-label">Recommended</span> `
-            +   `<code>${formatHealthValue(recommended)}</code></div></div>`;
-    }
-
-    // Loose equality for the value-diff renderer — treats true/false
-    // distinctly from "true"/"false" strings, but treats `1 == "1"` as
-    // equal because the underlying probes sometimes return numeric
-    // strings while the recommended value is a number.
-    function _valuesEqual(a, b) {
-        if (a === b) return true;
-        if (a === null || b === null) return false;
-        if (typeof a === 'object' || typeof b === 'object') {
-            try { return JSON.stringify(a) === JSON.stringify(b); } catch (_e) { return false; }
-        }
-        // eslint-disable-next-line eqeqeq
-        return a == b;
-    }
-
-    // Pick which of (enable | disable) is the "fix" for this check —
-    // i.e. the action whose post-condition matches check.recommended.
-    // Falls back to whichever single action exists when there's no
-    // boolean target (install_plugin / sync_trickplay_options).
-    //
-    // The fix-direction matters: getting it backwards on Plex's BIF
-    // generation rows would TURN ON Plex's own preview generation
-    // (the opposite of what the user clicked "Fix" for) and silently
-    // burn duplicate CPU on every library scan.
-    function _pickFixAction(check) {
-        const a = check.actions || {};
-        // Explicit backend hint wins. Required for rows where
-        // ``recommended`` is a descriptive string (e.g. the
-        // scheduled-trickplay row) and the boolean fallback would
-        // pick the wrong direction. Same hint that ``_renderCheckRow``
-        // reads so the per-row "Apply recommended" button and the
-        // bulk "Apply all" button always agree.
-        if (typeof check.fix_action === 'string' && a[check.fix_action]) {
-            return a[check.fix_action];
-        }
-        // Boolean-recommended fallback for legacy rows (apply_flag,
-        // set_vendor_extraction). args.value covers apply_flag;
-        // args.scan_extraction covers set_vendor_extraction.
-        const direction = check.recommended ? 'enable' : 'disable';
-        const matched = a[direction];
-        if (matched) {
-            const args = matched.args || {};
-            if (args.value !== undefined && args.value === check.recommended) return matched;
-            if (args.scan_extraction !== undefined && args.scan_extraction === check.recommended) return matched;
-            // No discriminating arg — assume convention holds (enable
-            // moves toward "more on / installed", disable the opposite).
-            return matched;
-        }
-        // Single-direction actions (install_plugin etc.) have no opposite.
-        return a.enable || a.disable || null;
-    }
-
-    // Walk every section's checks and assemble a fix plan ordered for
-    // execution. Items are scoped to:
-    //   'critical' — only severity=critical failing checks
-    //   'all'      — every failing check that has an automatic fix
-    //
-    // Manual rows (no enable/disable action — version upgrades,
-    // skipped custom-agent libraries) are excluded — they need user
-    // intervention outside this app.
+    // The changes the bulk buttons make, in section order: what Must fix and Recommended list ('all') or Must fix only
+    // ('critical'). Rows without a fix need the user to act outside this app.
     function _buildFixPlan(sections, scope) {
+        const { mustFix, recommended } = health.splitChecks(sections);
+        const listed = scope === 'critical' ? mustFix : [...mustFix, ...recommended];
+        const wanted = new Set(listed.map((item) => item.check));
         const plan = [];
         for (const section of sections || []) {
             for (const check of (section.checks || [])) {
-                if (check.ok !== false) continue;
-                if (scope === 'critical' && check.severity !== 'critical') continue;
-                // ``bulk: false``: a fix whose reach goes beyond its row
-                // (Plex's server-wide Never) is only applied from its own
-                // button, after its own confirmation.
-                if (check.bulk === false) continue;
-                const fixAction = _pickFixAction(check);
+                // ``bulk: false``: a fix whose reach goes beyond its row (Plex's server-wide Never) is only applied
+                // from its own button, after its own confirmation.
+                if (!wanted.has(check) || check.bulk === false) continue;
+                const fixAction = (check.actions || {})[_fixDirection(check)];
                 if (!fixAction) continue;
                 plan.push({
                     check,
@@ -3636,8 +2818,8 @@
         for (const item of plan) {
             const li = document.createElement('li');
             li.className = 'list-group-item d-flex justify-content-between align-items-start gap-2';
-            const cur = formatHealthValue(item.check.current);
-            const rec = formatHealthValue(item.check.recommended);
+            const cur = health.formatValue(item.check.current);
+            const rec = health.formatValue(item.check.recommended);
             li.innerHTML = `<div class="flex-grow-1">`
                 + `<div class="fw-semibold">${escapeHtml(item.check.label || item.check.id || '')}</div>`
                 + `<div class="text-body-secondary small">${escapeHtml(item.sectionTitle)}</div>`
@@ -3655,11 +2837,10 @@
         }
         applyBtn.disabled = false;
         applyBtn.innerHTML = `<i class="bi bi-magic me-1"></i>Apply ${plan.length}`;
-
-        const modal = window.bootstrap && window.bootstrap.Modal
-            ? window.bootstrap.Modal.getOrCreateInstance(modalEl)
-            : null;
-        if (!modal) return;
+        if (cancelBtn) {
+            cancelBtn.disabled = false;
+            cancelBtn.textContent = 'Cancel';
+        }
 
         // Wire one-shot Apply handler. Replace the button element to
         // detach any previous listeners — calling .show() with stale
@@ -3715,12 +2896,13 @@
             }
         });
 
-        modal.show();
+        openModal(modalEl);
     }
 
     async function refreshLibrariesFromModal(btn) {
         const id = ($('#editServerId').value || '').trim();
         if (!id) return;
+        const stillShown = dialogFor(id);
         const original = btn.innerHTML;
         btn.disabled = true;
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Refreshing…';
@@ -3730,26 +2912,20 @@
                 showFailure('refresh libraries', reasonOf(r) || `HTTP ${r.status}`);
                 return;
             }
-            // Re-fetch the server payload so the Libraries tab repaints with
-            // fresh names without forcing the user to close and re-open.
-            // /api/servers/<id> returns the server dict directly (matches
-            // openEditModal's `const server = singleR.data;` earlier in this
-            // file) — not wrapped under `.server`.
+            // Repaint the Libraries tab while the dialog stays open.
             const fresh = await api('GET', `/api/servers/${encodeURIComponent(id)}`);
-            if (fresh.ok && fresh.data) {
-                renderEditLibraries(fresh.data.libraries || []);
+            if (fresh.ok && fresh.data && stillShown()) {
+                // Previews switches flipped but not saved yet stay as they are on screen.
+                const saved = new Map((_editState.server.libraries || []).map((lib) => [String(lib.id), !!lib.enabled]));
+                const unsaved = readEnabledLibraryIds().filter((t) => saved.has(t.id) && saved.get(t.id) !== t.enabled);
+                renderEditLibraries(fresh.data.libraries || [], fresh.data.library_notes, new Map(unsaved.map((t) => [t.id, t.enabled])));
                 if (window.renderMarkersLibraryColumn) window.renderMarkersLibraryColumn();
                 if (window.renderLoudnessLibraryColumn) window.renderLoudnessLibraryColumn();
                 if (window.renderVoiceLibraryColumn) window.renderVoiceLibraryColumn();
-                // D23 — sync the cached server payload so saveEditedServer
-                // sees the freshly-fetched libraries, not the stale [] it
-                // captured at modal open. Without this, ticking checkboxes
-                // and clicking Save would write libraries=[] to the
-                // server (because (server.libraries || []).map(...) is []).
-                if (_editState && _editState.server) {
-                    _editState.server.libraries = fresh.data.libraries || [];
-                }
+                // saveEditedServer takes each library's other fields from the cached server.
+                _editState.server.libraries = fresh.data.libraries || [];
             }
+            announceNewLibrariesOff(r.data);
             // Also refresh the cards on the page (counts changed).
             loadServers();
         } finally {
@@ -3762,9 +2938,9 @@
     function wireEditModalChrome() {
         const modalEl = document.getElementById('editServerModal');
         if (!modalEl) return;
-        // Controls whose changes are never part of the PUT: the section select, the readiness card (it acts on the
-        // vendor directly), the webhook URL (used only by Register) and the re-auth method pickers.
-        const NOT_SAVED = '#editServerSectionSelect, #editReadinessGroup, #plexWebhookPublicUrl, '
+        // Controls whose changes are never part of the PUT: the readiness card (it acts on the vendor directly), the
+        // webhook URL (used only by Register) and the re-auth method pickers.
+        const NOT_SAVED = '#editReadinessGroup, #plexWebhookPublicUrl, '
             + 'input[name="editReauthJfMethod"], input[name="editReauthEmbyMethod"]';
         const onEdit = (event) => {
             const t = event.target;
@@ -3794,7 +2970,7 @@
             if (event.target !== modalEl) return;
             _editDirty = false;
             _editDiscardOk = false;
-            if (_editReauthQcPoll) { clearInterval(_editReauthQcPoll); _editReauthQcPoll = null; }
+            cancelEditQuickConnect();
         });
         const keepBtn = document.getElementById('editServerKeepEditing');
         if (keepBtn) keepBtn.addEventListener('click', () => document.getElementById('editServerDiscardBar').classList.add('d-none'));
@@ -3802,7 +2978,7 @@
         if (discardBtn) {
             discardBtn.addEventListener('click', () => {
                 _editDiscardOk = true;
-                window.bootstrap.Modal.getOrCreateInstance(modalEl).hide();
+                hideModalSafely(modalEl);
             });
         }
 
@@ -3827,7 +3003,7 @@
                 if (await deleteServerWithConfirm(server.id, server.name || server.id)) {
                     _editDiscardOk = true;
                     setEditDirty(false);
-                    window.bootstrap.Modal.getOrCreateInstance(modalEl).hide();
+                    hideModalSafely(modalEl);
                 }
             });
         }
@@ -3837,7 +3013,7 @@
             const observer = new MutationObserver(updateAutomationDot);
             ['plexWebhookStatusBadge', 'recentlyAddedStatusBadge'].forEach((id) => {
                 const el = document.getElementById(id);
-                if (el) observer.observe(el, { childList: true, characterData: true, subtree: true });
+                if (el) observer.observe(el, { attributes: true, attributeFilter: ['data-state'] });
             });
         }
     }
@@ -3851,8 +3027,10 @@
         // including the wizard's vendor-button click bindings.
         const editServerSaveBtn = document.getElementById('editServerSave');
         if (!editServerSaveBtn) return;
-        $('#editAddPathMapping').addEventListener('click', () => addPathMappingRow());
-        $('#editAddExcludePath').addEventListener('click', () => addExcludePathRow());
+        $('#editAddPathMapping').addEventListener('click', () =>
+            window.MPGShared.pathRows.addMapping($('#editPathMappingsTable tbody'), {}, editRowOptions()));
+        $('#editAddExcludePath').addEventListener('click', () =>
+            window.MPGShared.pathRows.addExclude($('#editExcludePathsTable tbody'), {}, editRowOptions()));
         editServerSaveBtn.addEventListener('click', saveEditedServer);
         $('#editApplyPathMappingsAll').addEventListener('click', (ev) =>
             applyListToAllServers('path_mappings', readPathMappingsFromForm, ev.currentTarget)
@@ -3864,9 +3042,7 @@
         if (refreshBtn) refreshBtn.addEventListener('click', (ev) => refreshLibrariesFromModal(ev.currentTarget));
         const testConnBtn = document.getElementById('editTestConnectionBtn');
         if (testConnBtn) testConnBtn.addEventListener('click', testEditConnection);
-        // Unified "Previews readiness" card (v3). Both Fix buttons go
-        // through the preview modal so the user sees exactly what's
-        // about to change before committing — no more silent flips.
+        // Both Fix buttons show the planned changes before making them.
         const readinessFixBtn = document.getElementById('editReadinessFixAllBtn');
         if (readinessFixBtn) readinessFixBtn.addEventListener('click', async () => {
             const id = (_editState && _editState.server && _editState.server.id) || '';
@@ -3897,7 +3073,7 @@
             const type = (_editState && _editState.server && _editState.server.type) || '';
             if (id) runReadinessProbe(id, type);
         });
-        // D24 — vendor-aware re-auth wiring inside the Edit modal.
+        // Vendor-aware re-auth wiring inside the Edit modal.
         document.querySelectorAll('input[name="editReauthJfMethod"]').forEach((r) =>
             r.addEventListener('change', _onEditReauthMethodChange));
         document.querySelectorAll('input[name="editReauthEmbyMethod"]').forEach((r) =>
@@ -3910,16 +3086,7 @@
         if (embyPwBtn) embyPwBtn.addEventListener('click', () => _editReauthVerifyPassword('emby'));
 
         const plexBrowseBtn = document.getElementById('editPlexConfigBrowseBtn');
-        if (plexBrowseBtn) {
-            plexBrowseBtn.addEventListener('click', () => {
-                const cfgInput = document.getElementById('editPlexConfigFolder');
-                const start = ((cfgInput && cfgInput.value) || '').trim() || '/';
-                window.openFolderPicker(start, (picked) => {
-                    cfgInput.value = picked;
-                    _validateLocalPathInput(cfgInput);
-                });
-            });
-        }
+        if (plexBrowseBtn) plexBrowseBtn.addEventListener('click', () => browseInto($('#editPlexConfigFolder')));
 
         // Jellyfin off-media: reveal the config-folder field when the toggle
         // is on, and wire its folder-browse button (mirrors the Plex one).
@@ -3931,27 +3098,16 @@
             });
         }
         const jfBrowseBtn = document.getElementById('editJellyfinConfigBrowseBtn');
-        if (jfBrowseBtn) {
-            jfBrowseBtn.addEventListener('click', () => {
-                const cfgInput = document.getElementById('editJellyfinConfigFolder');
-                const start = ((cfgInput && cfgInput.value) || '').trim() || '/';
-                window.openFolderPicker(start, (picked) => {
-                    cfgInput.value = picked;
-                    _validateLocalPathInput(cfgInput);
-                });
-            });
-        }
+        if (jfBrowseBtn) jfBrowseBtn.addEventListener('click', () => browseInto($('#editJellyfinConfigFolder')));
 
         wireEditModalChrome();
     });
 
-    // Public surface for /setup wizard (and any other page) that needs the
-    // same path-mapping row + path-validation behaviour without duplicating
-    // the IIFE-private helpers.
+    // Public surface for the setup wizard and path_rows.js, so neither duplicates the IIFE-private helpers.
     window.MPGShared = window.MPGShared || {};
     window.MPGShared.validateLocalPathInput = _validateLocalPathInput;
+    window.MPGShared.browseInto = browseInto;
     window.MPGShared.debouncedValidatePath = _debouncedValidatePath;
-    window.MPGShared.addPathMappingRow = addPathMappingRow;
     // Used by the /setup wizard's vendor picker to enter the inlined
     // connection form at "step-connect" without going through #step-type
     // (which only exists in the modal).

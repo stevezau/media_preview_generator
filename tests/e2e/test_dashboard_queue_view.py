@@ -8,16 +8,10 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from ._helpers import _SOCKET_STUB, _job
 from ._mocks import _fulfill_json, mock_dashboard_defaults
-from .test_inspector_behaviours import _SOCKET_STUB
-from .test_intro_credits_jobs_ui import _job
 
 pytestmark = pytest.mark.e2e
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
 
 
 def _mixed_jobs() -> list[dict]:
@@ -57,13 +51,7 @@ def _mixed_jobs() -> list[dict]:
                 "current_item": "Waiting to retry 1 file",
             },
         ),
-        _job(
-            "queued-preview",
-            status="pending",
-            completed_at=None,
-            library_name="Sports",
-            progress={"percent": 0, "processed_items": 0, "total_items": 100},
-        ),
+        # Newest first, as the API lists them: the follow-up comes before the job it follows.
         _job(
             "queued-loudness",
             kind="loudness",
@@ -71,6 +59,13 @@ def _mixed_jobs() -> list[dict]:
             completed_at=None,
             library_name="Sports loudness",
             config={"follows_job_id": "queued-preview"},
+            progress={"percent": 0, "processed_items": 0, "total_items": 100},
+        ),
+        _job(
+            "queued-preview",
+            status="pending",
+            completed_at=None,
+            library_name="Sports",
             progress={"percent": 0, "processed_items": 0, "total_items": 100},
         ),
         _job("finished-preview", library_name="Finished programme"),
@@ -115,15 +110,11 @@ def queue_view(authed_page: Page, app_url: str):
 
 
 @pytest.mark.parametrize("width", [1440, 390], ids=["desktop", "mobile"])
-def test_unfinished_default_keeps_paused_and_retries_with_accessible_history(queue_view, width: int, tmp_path) -> None:
+def test_unfinished_default_keeps_paused_and_retries_with_accessible_history(queue_view, width: int) -> None:
     page, app_url, queries = queue_view
     page.set_viewport_size({"width": width, "height": 1000})
     page.goto(f"{app_url}/")
     expect(page.locator("#job-row-running-preview")).to_be_visible()
-    page.locator(".card").filter(has=page.locator("#jobQueue")).screenshot(
-        path=str(tmp_path / f"queue-initial-{width}.png"),
-        style=".navbar, .skip-link { visibility: hidden !important; }",
-    )
     expect(page.locator("#jobStatusFilter")).to_have_value("active")
     expect(page.locator("#jobQueue [id^='job-row-']")).to_have_count(5)
     assert queries[0].get("status") == ["active"]

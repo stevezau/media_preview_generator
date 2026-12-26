@@ -9,19 +9,17 @@ from __future__ import annotations
 import json
 import os
 import re
-import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import Any
 
 from ..processing.types import ProcessableItem
+from ..utils import atomic_write_bytes
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
-
-
-def _old_drop_count(value: object) -> bool:
-    """A ``node_drops`` entry as builds before the node names wrote it: how many times the file was dropped."""
-    return type(value) is int and value >= 0
+# A checkpoint is on disk for a moment before the job's reference to it is saved: a younger file is left alone.
+_UNREFERENCED_AFTER_S = 600
 
 
 def _drop_names(value: object) -> bool:
@@ -54,7 +52,7 @@ def _validate_accounting(snapshot: dict) -> None:
         raise ValueError("Invalid checkpoint node failures")
     drops = state.get("node_drops", {})
     if not isinstance(drops, dict) or any(
-        not isinstance(path, str) or not (_old_drop_count(names) or _drop_names(names)) for path, names in drops.items()
+        not isinstance(path, str) or not _drop_names(names) for path, names in drops.items()
     ):
         raise ValueError("Invalid checkpoint node tries")
     starts = state.get("node_start_failures", {})
@@ -143,23 +141,8 @@ def write_checkpoint(config_dir: str | Path, job_id: str, snapshot: dict, *, boo
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     reference = f"{job_id}.{uuid.uuid4().hex}.json"
     payload = {**snapshot, "version": 1, "job_id": job_id, "bookkeeping": bookkeeping or {}}
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as output:
-            temporary = output.name
-            json.dump(payload, output, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, directory / reference)
-        temporary = None
-        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-    finally:
-        if temporary is not None:
-            Path(temporary).unlink(missing_ok=True)
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    atomic_write_bytes(str(directory / reference), encoded)
     return reference
 
 
@@ -173,17 +156,42 @@ def read_checkpoint(config_dir: str | Path, job_id: str, reference: str) -> dict
         raise ValueError("Checkpoint belongs to another job or format")
     checkpoint_items(payload)
     _validate_accounting(payload)
-    if not isinstance(payload.get("state"), dict) or not isinstance(payload.get("bookkeeping", {}), dict):
-        raise ValueError("Invalid checkpoint accounting")
-    drops = payload["state"].get("node_drops")
-    if isinstance(drops, dict):
-        # An earlier build counted drops without naming the node: each counted drop keeps its place, unnamed.
-        payload["state"]["node_drops"] = {
-            path: [""] * names if _old_drop_count(names) else names for path, names in drops.items()
-        }
+    if not isinstance(payload.get("bookkeeping", {}), dict):
+        raise ValueError("Invalid checkpoint bookkeeping")
     return payload
 
 
 def delete_checkpoint(config_dir: str | Path, job_id: str, reference: str) -> None:
     """Remove a continuation only after its job no longer needs it."""
     _path(config_dir, job_id, reference).unlink(missing_ok=True)
+
+
+def delete_unreferenced_checkpoints(
+    config_dir: str | Path, referenced: set[str | None], *, keep_job_ids: set[str]
+) -> int:
+    """Remove continuations no job refers to, as a stop between writing one and saving its reference leaves.
+
+    Args:
+        config_dir: The app's config folder.
+        referenced: Every checkpoint reference a job holds.
+        keep_job_ids: Jobs whose references can't be read; their files stay.
+
+    Returns:
+        The number of files removed.
+    """
+    cutoff = time.time() - _UNREFERENCED_AFTER_S
+    removed = 0
+    try:
+        files = list((Path(config_dir) / "job_checkpoints").iterdir())
+    except OSError:
+        return 0
+    for path in files:
+        if path.name in referenced or path.name.split(".", 1)[0] in keep_job_ids:
+            continue
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed

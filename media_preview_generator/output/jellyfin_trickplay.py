@@ -44,33 +44,45 @@ References:
       https://github.com/jellyfin/jellyfin/blob/release-10.11.z/Emby.Server.Implementations/Library/PathManager.cs
     * Jellyfin ``TrickplayManager.RefreshTrickplayDataAsync`` (release-10.11.z) —
       https://github.com/jellyfin/jellyfin/blob/release-10.11.z/Jellyfin.Server.Implementations/Trickplay/TrickplayManager.cs
-    * Pre-D38 layout was ``<dir>/trickplay/<basename>-<width>/<i>.jpg`` plus
+    * The earlier layout was ``<dir>/trickplay/<basename>-<width>/<i>.jpg`` plus
       a ``<basename>-<width>.json`` manifest. Jellyfin 10.10+ never looked
       there — the output existed but rendered nowhere.
 """
 
 from __future__ import annotations
 
-import errno
+import contextlib
 import math
 import os
+import re
 import shutil
 import uuid
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from loguru import logger
 from PIL import Image
 
+from ..config import PREVIEW_WIDTH
 from ..servers.base import MediaServer
-from .base import BifBundle, OutputAdapter
+from .base import BifBundle, OutputAdapter, log_write_denied
+from .journal import meta_path_for
+from .temp_files import remove_stale_temps
 
 # Jellyfin's native format groups thumbnails into 10x10 sheets. The
 # server reads this geometry from the sheet sub-directory name; changing
 # either dimension WITHOUT also changing the sub-directory name would
 # silently desync Jellyfin's tile-picker math from our layout.
-_TILE_W = 10
-_TILE_H = 10
-_TILES_PER_SHEET = _TILE_W * _TILE_H
+TILE_W = 10
+TILE_H = 10
+_TILES_PER_SHEET = TILE_W * TILE_H
+
+# Ends the name of a sheet being copied into the live folder. Not ``.jpg``: Jellyfin counts every ``.jpg`` there.
+_SHEET_COPY_SUFFIX = ".new"
+
+# The hidden folders a publish works through, ``.<trickplay folder>.staging`` and ``.old``: beside the video, where the
+# trickplay folder is ``<basename>.trickplay``, and in Jellyfin's data folder, where it is the item's GUID.
+_MEDIA_WRITE_FOLDER = re.compile(r"\..+\.trickplay\.(?:staging|old)", re.DOTALL)
+_OFFMEDIA_WRITE_FOLDER = re.compile(r"\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:staging|old)")
 
 # Jellyfin's off-media (``SaveTrickplayWithMedia=false``) trickplay folder,
 # relative to the config/program-data root. ``ApplicationPaths.TrickplayPath``
@@ -87,11 +99,44 @@ _DEFAULT_TRICKPLAY_ROOT = "data/trickplay"
 _JELLYFIN_CONFIG_MARKERS = ("plugins", "config", ".jellyfin-data", "system.xml")
 
 
+def normalize_trickplay_root(reported: str | None) -> str:
+    """Turn the trickplay root a Jellyfin server reports into a path relative to its config folder.
+
+    The server is another machine and this path is written to, so it is checked before it is used. A Jellyfin on
+    Windows reports ``data\\trickplay``; Windows path rules split on both separators.
+
+    Args:
+        reported: The root as the plugin sent it; empty or ``None`` when it sent none.
+
+    Returns:
+        The root with forward slashes, or ``data/trickplay`` when nothing was reported.
+
+    Raises:
+        ValueError: The root is absolute, has a drive letter, contains ``..`` or names no folder at all, so it
+            isn't a folder inside the config folder.
+    """
+    root = (reported or "").strip()
+    if not root:
+        return _DEFAULT_TRICKPLAY_ROOT
+    path = PureWindowsPath(root)
+    if path.anchor or not path.parts or ".." in path.parts:
+        raise ValueError(
+            f"Jellyfin reports {reported!r} as its trickplay folder, which isn't a folder inside its config folder"
+        )
+    return path.as_posix()
+
+
 def jellyfin_config_data_marker(trickplay_root: str = _DEFAULT_TRICKPLAY_ROOT) -> str:
     """First path segment of the off-media trickplay root — the ``data`` dir
     off-media trickplay is written into (``<config>/<data_marker>/trickplay``).
+
+    For a root the publisher refuses, the default's: the marker only names the folder to look for in a message.
     """
-    return (trickplay_root or _DEFAULT_TRICKPLAY_ROOT).replace("\\", "/").split("/", 1)[0] or "data"
+    try:
+        root = normalize_trickplay_root(trickplay_root)
+    except ValueError:
+        root = _DEFAULT_TRICKPLAY_ROOT
+    return root.split("/", 1)[0]
 
 
 def looks_like_jellyfin_config_dir(folder: str, trickplay_root: str = _DEFAULT_TRICKPLAY_ROOT) -> bool:
@@ -103,14 +148,19 @@ def looks_like_jellyfin_config_dir(folder: str, trickplay_root: str = _DEFAULT_T
     enough — the goal is to reject a media folder or unrelated path, not to be
     exhaustive. Shared by the Setup Health probe and the inline field validator
     so they can never disagree. Mirrors Plex's Media/localhost structural check.
+    False as well for a root the publisher refuses to write to.
     """
     if not folder or not os.path.isdir(folder):
+        return False
+    try:
+        normalize_trickplay_root(trickplay_root)
+    except ValueError:
         return False
     markers = (jellyfin_config_data_marker(trickplay_root), *_JELLYFIN_CONFIG_MARKERS)
     return any(os.path.exists(os.path.join(folder, marker)) for marker in markers)
 
 
-def _normalize_item_guid(item_id: str) -> str:
+def normalize_item_guid(item_id: str) -> str:
     """Normalise a Jellyfin item id to its dashed-lowercase ``"D"`` form.
 
     Jellyfin's REST API returns dashless 32-hex ids while the on-disk
@@ -126,14 +176,6 @@ class JellyfinTrickplayAdapter(OutputAdapter):
     """Publish Jellyfin's native saved-with-media tile layout next to the media file.
 
     Args:
-        width: Pixel width of each thumbnail. Encoded in the sheet
-            sub-directory name (Jellyfin's tile-picker reads it from
-            there). Must match the width the FFmpeg frame-extraction
-            stage produced.
-        frame_interval: Seconds between successive frames. Not encoded
-            into the layout at all (Jellyfin tracks interval per-item
-            in its DB and recomputes from the file count + duration if
-            unset). Kept on the adapter for symmetry with EmbyBifAdapter.
         jpeg_quality: Output JPEG quality for the assembled sheets
             (Jellyfin's own default is 90; we mirror it).
         save_with_media: ``True`` (default) writes the media-adjacent
@@ -154,15 +196,11 @@ class JellyfinTrickplayAdapter(OutputAdapter):
     def __init__(
         self,
         *,
-        width: int = 320,
-        frame_interval: int = 10,
         jpeg_quality: int = 90,
         save_with_media: bool = True,
         jellyfin_config_folder: str | None = None,
         trickplay_root: str = _DEFAULT_TRICKPLAY_ROOT,
     ) -> None:
-        self._width = int(width)
-        self._frame_interval = int(frame_interval)
         self._jpeg_quality = int(jpeg_quality)
         self._save_with_media = bool(save_with_media)
         self._jellyfin_config_folder = jellyfin_config_folder or None
@@ -181,6 +219,23 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         # live lookup + slow-backoff retry until the item is indexed).
         return not self._save_with_media
 
+    def destination_problem(self, server: MediaServer | None) -> str:
+        """Off-media, the config folder must be Jellyfin's; beside the video there is nothing to check."""
+        folder = self._jellyfin_config_folder
+        if self._save_with_media or not folder:
+            return ""  # without a folder, compute_output_paths says so
+        root = self._resolve_trickplay_root(server)
+        try:
+            normalize_trickplay_root(root)
+        except ValueError:
+            return ""  # as above: the path itself is refused, with the reason
+        if looks_like_jellyfin_config_dir(folder, root):
+            return ""
+        return (
+            f"{folder} isn't Jellyfin's config folder, or it isn't mounted. Check the folder on the server's "
+            "Connection tab and its Docker volume."
+        )
+
     def compute_output_paths(
         self,
         bundle: BifBundle,
@@ -197,13 +252,28 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         ``item_id`` is ignored. Off-media: derived from the item GUID +
         the configured Jellyfin config folder; raises :class:`ValueError`
         when the GUID or config folder is missing (the dispatcher routes
-        the former into the not-in-library retry queue).
+        the former into the not-in-library retry queue), or when the server
+        reports a trickplay root outside its config folder.
+        """
+        return [self.current_sheet_dir(bundle.canonical_path, server, item_id) / "0.jpg"]
+
+    def current_sheet_dir(self, canonical_path: str, server: MediaServer | None, item_id: str | None) -> Path:
+        """The sheet folder this adapter publishes to for one file, on this server.
+
+        Whatever looks for or removes a preview asks here, so it uses the same folder as the publish.
+
+        Args:
+            canonical_path: The video's local path (media-adjacent layout).
+            server: The live server; off-media, its plugin says which trickplay folder it uses.
+            item_id: The item's GUID (off-media layout).
+
+        Raises:
+            ValueError: As :meth:`offmedia_sheet_dir`.
         """
         if self._save_with_media:
-            del server, item_id  # media-adjacent layout derives from canonical_path
-            return [self.sheet_dir(bundle.canonical_path, width=self._width) / "0.jpg"]
+            return self.sheet_dir(canonical_path, width=PREVIEW_WIDTH)
         trickplay_root = self._resolve_trickplay_root(server)
-        return [self.offmedia_sheet_dir(item_id, trickplay_root=trickplay_root, width=self._width) / "0.jpg"]
+        return self.offmedia_sheet_dir(item_id, trickplay_root=trickplay_root, width=PREVIEW_WIDTH)
 
     def _resolve_trickplay_root(self, server: MediaServer | None) -> str:
         """Prefer the server's plugin-reported trickplay root over the default.
@@ -222,8 +292,8 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         *,
         trickplay_root: str | None = None,
         width: int,
-        tile_w: int = _TILE_W,
-        tile_h: int = _TILE_H,
+        tile_w: int = TILE_W,
+        tile_h: int = TILE_H,
     ) -> Path:
         """Compute the off-media per-resolution sheet directory.
 
@@ -232,16 +302,18 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         ``"{width} - {tileW}x{tileH}"`` sub-dir — i.e.
         ``<config>/<trickplay_root>/<id[:2]>/<id>/<width> - <tileW>x<tileH>``.
         Verified against release-10.11.z PathManager.cs#L79 + TrickplayManager.cs#L669.
+
+        Raises:
+            ValueError: No config folder or item GUID, or a root outside the config folder.
         """
         if not self._jellyfin_config_folder:
             raise ValueError("off-media Jellyfin trickplay requires a configured jellyfin_config_folder")
         if not item_id:
             raise ValueError("off-media Jellyfin trickplay requires the item GUID")
-        guid = _normalize_item_guid(item_id)
-        rel_root = str(trickplay_root or self._trickplay_root or _DEFAULT_TRICKPLAY_ROOT).strip("/\\")
+        guid = normalize_item_guid(item_id)
         return (
             Path(self._jellyfin_config_folder)
-            / rel_root
+            / normalize_trickplay_root(trickplay_root or self._trickplay_root)
             / guid[:2]
             / guid
             / f"{int(width)} - {int(tile_w)}x{int(tile_h)}"
@@ -262,8 +334,8 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         canonical_path: str,
         *,
         width: int,
-        tile_w: int = _TILE_W,
-        tile_h: int = _TILE_H,
+        tile_w: int = TILE_W,
+        tile_h: int = TILE_H,
     ) -> Path:
         """Compute the per-resolution sheet directory.
 
@@ -274,14 +346,26 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         """
         return JellyfinTrickplayAdapter.trickplay_dir(canonical_path) / f"{int(width)} - {int(tile_w)}x{int(tile_h)}"
 
+    def source_stem(self, artifact: Path) -> str:
+        """Return ``<basename>`` of a ``<basename>.trickplay`` folder, ``""`` for any other name."""
+        return artifact.stem if artifact.suffix == ".trickplay" else ""
+
+    def made_here(self, artifact: Path) -> list[Path]:
+        """The sheet folders of a ``.trickplay`` folder whose ``0.jpg.meta`` note says this app packed them."""
+        try:
+            with os.scandir(artifact) as entries:
+                folders = [Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False)]
+        except OSError:
+            return []
+        return [folder for folder in folders if meta_path_for(folder / "0.jpg").is_file()]
+
     def list_orphans_in_folder(self, folder: Path, live_basenames: set[str]) -> list[Path]:
         """Enumerate ``<stem>.trickplay/`` directories whose source video is gone.
 
         Returns trickplay directories matching the pattern Jellyfin reads
         — ``<media_dir>/<basename>.trickplay/`` — where ``<basename>`` is
-        not in ``live_basenames``. Skips the atomic-swap debris dirs
-        (``.<basename>.trickplay.staging/``, ``.<basename>.trickplay.old/``)
-        which are owned by an in-flight publish.
+        not in ``live_basenames``. Hidden ``.x.trickplay`` folders are left
+        alone.
 
         Typical case: Radarr upgrades a movie file from
         ``Movie-1080p-TheMrG.mkv`` to ``Movie-2160p-HDSWEB.mkv``. The
@@ -297,22 +381,31 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         for path in entries:
             if not path.is_dir():
                 continue
-            # Skip atomic-swap debris (POSIX glob("*.trickplay") usually
-            # excludes hidden names already, but be paranoid for fs's
-            # like SMB / FAT that don't honour the ``.`` convention).
+            # The glob returns dot names too. This app makes no hidden ``.x.trickplay`` folder, so one isn't
+            # ours to delete.
             if path.name.startswith("."):
                 continue
-            if path.stem in live_basenames:
+            if self.source_stem(path) in live_basenames:
                 continue
             orphans.append(path)
         return orphans
 
+    def sweep_stale_write_temps(self, folder: Path) -> list[Path]:
+        """Remove the staging and set-aside folders killed publishes left in ``folder``; return the ones removed.
+
+        A set-aside ``.old`` folder is removed, not put back: its name doesn't say which width it held, and while the
+        sheet folder is missing the preview counts as missing and is made again.
+
+        Args:
+            folder: A folder of media files this adapter writes trickplay folders into.
+        """
+        return remove_stale_temps(folder, folders=_MEDIA_WRITE_FOLDER.fullmatch)
+
     def _log_write_denied(self, folder: Path, exc: OSError) -> None:
-        """Log how to fix a read-only or permission-denied trickplay folder.
+        """Log how to fix a trickplay folder this app isn't allowed to write to.
 
         The advice depends on the layout: the default layout writes beside
-        the video, off-media writes into Jellyfin's config folder. Other
-        OSErrors (disk full, etc.) are left to the caller's generic log.
+        the video, off-media writes into Jellyfin's config folder.
         """
         if self._save_with_media:
             target = "media folder"
@@ -321,35 +414,27 @@ class JellyfinTrickplayAdapter(OutputAdapter):
                 "folder read-write (remove :ro from the Docker volume). Or turn on 'Store trickplay "
                 "off the media drive' for this server to write into Jellyfin's data folder instead."
             )
-            denied_fix = "write access to the folder containing this media file"
+            needed = "write access to the folder containing this media file"
         else:
             target = "Jellyfin config folder"
             read_only_fix = (
                 "Off-media trickplay is written into Jellyfin's data folder, so mount the Jellyfin "
                 "config folder read-write (remove :ro from the Docker volume)."
             )
-            denied_fix = "write access to the Jellyfin config folder (off-media trickplay is written there)"
+            needed = "write access to the Jellyfin config folder (off-media trickplay is written there)"
 
-        if exc.errno == errno.EROFS:
-            logger.error(
-                "Can't create the Jellyfin trickplay folder at {}: the {} is mounted read-only. {} Error: {}",
-                folder,
-                target,
-                read_only_fix,
-                exc,
-            )
-        elif exc.errno in (errno.EACCES, errno.EPERM):
-            logger.error(
-                "Can't create the Jellyfin trickplay folder at {}: permission denied. "
-                "This app needs {}. In Docker, mount that volume read-write (not :ro) "
-                "and check that PUID and PGID match the folder's owner. "
-                "Error: {}",
-                folder,
-                denied_fix,
-                exc,
-            )
+        log_write_denied(
+            exc,
+            failed=f"Can't save the Jellyfin preview in {folder}",
+            mount=target,
+            read_only_fix=read_only_fix,
+            denied_fix=(
+                f"This app needs {needed}. In Docker, mount that volume read-write (not :ro) "
+                "and check that PUID and PGID match the folder's owner."
+            ),
+        )
 
-    def publish(self, bundle: BifBundle, output_paths: list[Path], item_id: str | None = None) -> None:
+    def publish(self, bundle: BifBundle, output_paths: list[Path]) -> None:
         """Pack ``bundle.frame_dir`` JPG frames into Jellyfin tile sheets.
 
         The write is atomic: tiles go into a sibling ``.<basename>.trickplay.staging/``
@@ -371,124 +456,116 @@ class JellyfinTrickplayAdapter(OutputAdapter):
         our follow-up ``trigger_refresh`` seconds later lands on the
         complete new dir.
 
-        Falls back to the legacy in-place write on filesystems where
-        directory rename isn't atomic (FUSE / SMB / some overlays).
+        Where the filesystem refuses to rename a folder, the finished sheets are
+        copied into place instead (:func:`_copy_sheets_into_place`).
 
         ``output_paths[0]`` is the sheet-0 path (computed by
         :meth:`compute_output_paths`). All sibling sheets are written
-        into the same parent directory. ``item_id`` is accepted for
-        interface symmetry with :class:`PlexBundleAdapter` but is not
-        used — tiles are written regardless.
+        into the same parent directory.
+
+        Raises:
+            OSError: The sheets couldn't be written. The previous set is kept, or reads as missing when the write
+                failed half-way through replacing it, and the staging folder is gone.
+            SourceFileChangedError: The video was replaced while the sheets were packed; the previous set is kept.
         """
         if not output_paths:
             raise ValueError("JellyfinTrickplayAdapter.publish requires the sheet-0 path")
-        del item_id  # not used for tile writes; kept in signature for interface symmetry
 
+        if problem := self.destination_problem(None):
+            raise FileNotFoundError(problem)
         sheets_dir = output_paths[0].parent  # <basename>.trickplay/<W> - 10x10
         final_dir = sheets_dir.parent  # <basename>.trickplay
         staging_dir = final_dir.parent / f".{final_dir.name}.staging"
         old_dir = final_dir.parent / f".{final_dir.name}.old"
 
-        staging_sheets_dir = staging_dir / sheets_dir.name  # mirror width-x-height
-
         frames = sorted(p for p in os.listdir(bundle.frame_dir) if p.lower().endswith(".jpg"))
         if not frames:
             raise RuntimeError(f"No JPG frames found under {bundle.frame_dir}; cannot pack Jellyfin trickplay")
 
-        # Clean up any debris from a prior aborted run, then make the
-        # staging dir fresh. Failure to rmtree is tolerable — mkdir will
-        # surface the real problem if one exists.
+        # An earlier run that was killed may have left its staging folder. Failure to remove it is tolerable: mkdir
+        # surfaces the real problem if there is one.
         shutil.rmtree(staging_dir, ignore_errors=True)
-        shutil.rmtree(old_dir, ignore_errors=True)
         try:
-            staging_sheets_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            self._log_write_denied(staging_sheets_dir, exc)
-            raise
-
-        try:
-            thumb_w, thumb_h = _measure_first_frame(Path(bundle.frame_dir) / frames[0])
-            sheets_written = _pack_sheets_into_dir(
-                frames=frames,
-                frame_dir=Path(bundle.frame_dir),
-                sheets_dir=staging_sheets_dir,
-                thumb_w=thumb_w,
-                thumb_h=thumb_h,
-                jpeg_quality=self._jpeg_quality,
-            )
-
-            # fsync each sheet + the sheets dir + the staging root so a crash
-            # after the rename leaves durable files on disk.
-            _fsync_tree(staging_dir)
-        except BaseException:
-            # The orphan sweep skips dot-dirs, so partial staging would stay beside the media forever.
+            sheets_written = self._stage_sheets(Path(bundle.frame_dir), frames, staging_dir / sheets_dir.name)
+            self._validate_source(bundle)
+            self._put_in_place(staging_dir, sheets_dir, old_dir)
+        finally:
             shutil.rmtree(staging_dir, ignore_errors=True)
-            raise
+        shutil.rmtree(old_dir, ignore_errors=True)
+        if not self._save_with_media:
+            # The media folder clean-up never visits Jellyfin's data folder, so sweep the one just written into.
+            for leftover in remove_stale_temps(final_dir.parent, folders=_OFFMEDIA_WRITE_FOLDER.fullmatch):
+                logger.info("Removed {}, left by an interrupted preview write", leftover)
 
-        # Atomic-ish directory swap. ``os.rename`` is atomic per-step on
-        # POSIX; the gap between steps 1 and 2 is microseconds.
+        logger.debug("Jellyfin trickplay published: {} sheet(s) at {}", sheets_written, sheets_dir)
+
+    def _stage_sheets(self, frame_dir: Path, frames: list[str], staged_sheets_dir: Path) -> int:
+        """Pack ``frames`` into finished, synced sheets under ``staged_sheets_dir``; return how many."""
+        try:
+            staged_sheets_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            self._log_write_denied(staged_sheets_dir, exc)
+            raise
+        thumb_w, thumb_h = _tile_size(frame_dir / frames[0], PREVIEW_WIDTH)
+        sheets_written = _pack_sheets_into_dir(
+            frames=frames,
+            frame_dir=frame_dir,
+            sheets_dir=staged_sheets_dir,
+            thumb_w=thumb_w,
+            thumb_h=thumb_h,
+            jpeg_quality=self._jpeg_quality,
+        )
+        # A crash after the rename must leave durable files on disk.
+        _fsync_tree(staged_sheets_dir.parent)
+        return sheets_written
+
+    def _put_in_place(self, staging_dir: Path, sheets_dir: Path, old_dir: Path) -> None:
+        """Move the finished sheets from ``staging_dir`` to ``sheets_dir``, by folder rename where that works."""
+        final_dir = sheets_dir.parent
+        staged_sheets_dir = staging_dir / sheets_dir.name
+        set_aside = False
+        # ``os.rename`` is atomic per step on POSIX; the gap between the two is microseconds.
         try:
             if final_dir.exists():
                 if sheets_dir.exists():
+                    # A set an earlier run couldn't put back. Until here it may have been the only copy.
+                    shutil.rmtree(old_dir, ignore_errors=True)
                     os.rename(sheets_dir, old_dir)
-                os.rename(staging_sheets_dir, sheets_dir)
+                    set_aside = True
+                os.rename(staged_sheets_dir, sheets_dir)
             else:
                 os.rename(staging_dir, final_dir)
+            return
         except OSError as exc:
             logger.warning(
                 "Couldn't swap in the new Jellyfin trickplay folder in one step at {} ({}: {}). "
-                "Writing it in place instead. Jellyfin may briefly see a partial set.",
+                "Copying the images in one by one instead. Jellyfin may briefly find no preview there.",
                 final_dir,
                 type(exc).__name__,
                 exc,
             )
-            # If step-1 succeeded but step-2 failed (rare: disk pressure
-            # between the two renames), old_dir holds the *prior*
-            # complete tile set. Restore it so we never lose a valid
-            # publish to a mid-swap failure. Otherwise old_dir is absent
-            # (never created) and this is skipped.
-            if old_dir.exists() and not sheets_dir.exists():
-                try:
-                    os.rename(old_dir, sheets_dir)
-                except OSError as restore_exc:
-                    logger.warning(
-                        "Could not restore prior trickplay from {} → {}: {}",
-                        old_dir,
-                        sheets_dir,
-                        restore_exc,
-                    )
-            _inplace_fallback_write(
-                frames=frames,
-                frame_dir=Path(bundle.frame_dir),
-                sheets_dir=sheets_dir,
-                thumb_w=thumb_w,
-                thumb_h=thumb_h,
-                jpeg_quality=self._jpeg_quality,
-            )
-            shutil.rmtree(staging_dir, ignore_errors=True)
-            shutil.rmtree(old_dir, ignore_errors=True)
-            logger.debug(
-                "Jellyfin trickplay published (fallback in-place): {} sheet(s) at {}",
-                sheets_written,
-                sheets_dir,
-            )
-            return
-
-        # Step 3: cleanup (not atomic; doesn't matter).
-        shutil.rmtree(old_dir, ignore_errors=True)
-        shutil.rmtree(staging_dir, ignore_errors=True)
-
-        logger.debug(
-            "Jellyfin trickplay published (atomic): {} sheet(s) at {}",
-            sheets_written,
-            sheets_dir,
-        )
+        if set_aside:
+            try:
+                os.rename(old_dir, sheets_dir)
+            except OSError as exc:
+                logger.warning("Couldn't move the previous trickplay from {} back to {}: {}", old_dir, sheets_dir, exc)
+        try:
+            _copy_sheets_into_place(staged_sheets_dir, sheets_dir)
+        except OSError as exc:
+            self._log_write_denied(sheets_dir, exc)
+            raise
 
 
-def _measure_first_frame(frame_path: Path) -> tuple[int, int]:
-    """Read the first frame's dimensions to size each tile in the sheet."""
-    with Image.open(frame_path) as img:
-        return img.size
+def _tile_size(first_frame: Path, width: int) -> tuple[int, int]:
+    """The size of every tile in a sheet: exactly ``width`` wide, at the first frame's aspect ratio.
+
+    Jellyfin's player steps ``width`` pixels per column. A frame scaled to fit inside a box comes out narrower than
+    that for any picture taller than the box (a 720x576 DVD gives 300x240), and packing it as it is would shift every
+    thumbnail after the first.
+    """
+    with Image.open(first_frame) as img:
+        frame_w, frame_h = img.size
+    return width, max(1, round(frame_h * width / frame_w))
 
 
 def _pack_sheets_into_dir(
@@ -502,8 +579,7 @@ def _pack_sheets_into_dir(
 ) -> int:
     """Pack ``frames`` into 10x10 JPG sheets under ``sheets_dir``.
 
-    Returns the number of sheets written. Extracted so the atomic path
-    and the fallback-in-place path share one implementation.
+    Returns the number of sheets written.
     """
     sheets_written = 0
     for sheet_index in range(math.ceil(len(frames) / _TILES_PER_SHEET)):
@@ -511,7 +587,7 @@ def _pack_sheets_into_dir(
         end = min(start + _TILES_PER_SHEET, len(frames))
         sheet_frames = frames[start:end]
 
-        sheet_image = Image.new("RGB", (thumb_w * _TILE_W, thumb_h * _TILE_H), (0, 0, 0))
+        sheet_image = Image.new("RGB", (thumb_w * TILE_W, thumb_h * TILE_H), (0, 0, 0))
         for i, frame_name in enumerate(sheet_frames):
             with Image.open(frame_dir / frame_name) as src:
                 # PIL.Image.resize() returns a NEW Image whose lifetime
@@ -520,14 +596,14 @@ def _pack_sheets_into_dir(
                 if src.size != (thumb_w, thumb_h):
                     tile = src.resize((thumb_w, thumb_h))
                     try:
-                        col = i % _TILE_W
-                        row = i // _TILE_W
+                        col = i % TILE_W
+                        row = i // TILE_W
                         sheet_image.paste(tile, (col * thumb_w, row * thumb_h))
                     finally:
                         tile.close()
                 else:
-                    col = i % _TILE_W
-                    row = i // _TILE_W
+                    col = i % TILE_W
+                    row = i // TILE_W
                     sheet_image.paste(src, (col * thumb_w, row * thumb_h))
 
         sheet_path = sheets_dir / f"{sheet_index}.jpg"
@@ -536,35 +612,49 @@ def _pack_sheets_into_dir(
     return sheets_written
 
 
-def _inplace_fallback_write(
-    *,
-    frames: list[str],
-    frame_dir: Path,
-    sheets_dir: Path,
-    thumb_w: int,
-    thumb_h: int,
-    jpeg_quality: int,
-) -> None:
-    """Legacy in-place write for filesystems where directory rename fails.
+def _copy_sheets_into_place(staged_sheets_dir: Path, sheets_dir: Path) -> None:
+    """Replace the sheets in ``sheets_dir`` file by file, for filesystems that refuse to rename a folder.
 
-    Purges stale sheets and re-packs into ``sheets_dir`` directly. Not
-    atomic — Jellyfin can briefly see a partial tile set during the
-    write. Only reached when the staging-rename path raised ``OSError``.
+    Every new sheet is first copied in under a temporary name, so a full disk or a lost share fails while the old set
+    is still untouched. Then the old ``0.jpg`` goes first and the new one arrives last: a set without sheet 0 counts
+    as missing, so a swap cut short, even by a kill, is made again and never taken for a finished preview.
+
+    Copied, not moved: what refuses to rename a folder out of staging (a pooled disk with the two on different
+    drives) can refuse a file too.
+
+    Args:
+        staged_sheets_dir: The complete new set.
+        sheets_dir: Where the server reads them; created when missing.
+
+    Raises:
+        OSError: A sheet couldn't be copied or replaced. No temporary copy is left behind.
     """
-    sheets_dir.mkdir(parents=True, exist_ok=True)
-    for stale in sheets_dir.glob("*.jpg"):
-        try:
-            stale.unlink()
-        except OSError as exc:
-            logger.debug("Could not remove stale tile {}: {}", stale, exc)
-    _pack_sheets_into_dir(
-        frames=frames,
-        frame_dir=frame_dir,
-        sheets_dir=sheets_dir,
-        thumb_w=thumb_w,
-        thumb_h=thumb_h,
-        jpeg_quality=jpeg_quality,
-    )
+    sheet0_last = sorted(staged_sheets_dir.glob("*.jpg"), key=lambda sheet: int(sheet.stem), reverse=True)
+    copies = {sheet.name: sheets_dir / f".{sheet.name}{_SHEET_COPY_SUFFIX}" for sheet in sheet0_last}
+    try:
+        sheets_dir.mkdir(parents=True, exist_ok=True)
+        _remove_sheet_copies(sheets_dir)  # from a copy that was killed
+        for sheet in sheet0_last:
+            shutil.copyfile(sheet, copies[sheet.name])
+        _fsync_tree(sheets_dir)
+        (sheets_dir / "0.jpg").unlink(missing_ok=True)
+        for old_sheet in sheets_dir.glob("*.jpg"):
+            if old_sheet.name not in copies:
+                old_sheet.unlink()
+        for name, copy in copies.items():
+            os.replace(copy, sheets_dir / name)
+    except BaseException:
+        _remove_sheet_copies(sheets_dir)
+        for folder in (sheets_dir, sheets_dir.parent):
+            with contextlib.suppress(OSError):
+                folder.rmdir()  # goes only when empty: a first publish leaves the media folder as it was
+        raise
+
+
+def _remove_sheet_copies(sheets_dir: Path) -> None:
+    for copy in sheets_dir.glob(f".*.jpg{_SHEET_COPY_SUFFIX}"):
+        with contextlib.suppress(OSError):
+            copy.unlink()
 
 
 def _fsync_tree(root: Path) -> None:
@@ -572,7 +662,7 @@ def _fsync_tree(root: Path) -> None:
 
     Ensures a crash after the rename leaves durable files on disk.
     Non-fatal on filesystems without fsync support (e.g. Windows, some
-    FUSE mounts) — a warning gets logged and publish proceeds.
+    FUSE mounts): the failure is logged at debug and publish proceeds.
     """
     try:
         for dirpath, _dirnames, filenames in os.walk(root):

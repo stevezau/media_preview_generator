@@ -2,7 +2,7 @@
 
 All retry-eligible outcomes (PENDING_REGISTRATION, NOT_INDEXED, NOT_IN_LIBRARY,
 unresolved, not-found-on-disk) go through the per-Job retry pattern in
-``web/routes/job_runner.py`` (``_spawn_retry_job``): one retry Job per attempt,
+``jobs/preview_retry.py`` (``_spawn_retry_job``): one retry Job per attempt,
 scoped to the still-pending paths only, with gate admission, log isolation, and
 parent chain-state mutation via ``upsert_retry_chain_job``.
 
@@ -21,6 +21,9 @@ This module holds:
 from __future__ import annotations
 
 from typing import Any
+
+from ..config.limits import SETTING_INT_RANGES
+from ..setting_values import int_setting
 
 #: Backoff schedule in seconds for each attempt (1-indexed:
 #: ``BACKOFF_SCHEDULE[0]`` is the delay before attempt #2). Five entries;
@@ -66,10 +69,10 @@ def scaled_backoff_delay(attempt: int, retry_delay_sec: int) -> int:
 #:
 #: The shared eligibility helpers apply this legacy policy to:
 #:
-#: * ``web/routes/job_runner.py`` — the retry-decision scan that walks
+#: * ``jobs/preview_retry.py`` — the retry-decision scan that walks
 #:   the per-file JSONL after each dispatch to decide whether to spawn
 #:   another retry Job.
-#: * ``web/routes/api_jobs.py`` — the ``_pending_servers`` helper that
+#: * ``web/job_details.py`` — the ``_pending_servers`` helper that
 #:   computes the ``pending_servers`` field on each ``/attempts`` entry
 #:   so the modal can render per-pill vendor chips.
 #:
@@ -85,6 +88,9 @@ PENDING_PUBLISHER_STATUSES: frozenset[str] = frozenset(
 
 
 CHAPTER_PUBLISHER_STATUSES = frozenset({"published_pending_chapters", "published_chapters_failed"})
+
+#: A server with one of these has the file's preview saved, so a retry never makes it again.
+SAVED_PREVIEW_STATUSES = CHAPTER_PUBLISHER_STATUSES | {"published_pending_registration"}
 
 
 def publisher_needs_retry(row: dict) -> bool:
@@ -117,12 +123,8 @@ def publisher_retry_count(publisher: dict) -> int:
     return total
 
 
-def _clamped_int(settings: Any, key: str, default: int, low: int, high: int) -> int:
-    try:
-        value = int(settings.get(key, default))
-    except (TypeError, ValueError):
-        return default
-    return max(low, min(high, value))
+def _clamped_int(settings: Any, key: str, default: int) -> int:
+    return int_setting(settings.get(key, default), default, *SETTING_INT_RANGES[key])
 
 
 def retry_policy(settings: Any) -> tuple[int, int]:
@@ -136,11 +138,10 @@ def retry_policy(settings: Any) -> tuple[int, int]:
         settings: The settings manager (anything with ``get(key, default)``).
 
     Returns:
-        ``(webhook_retry_count, webhook_retry_delay)``: count clamped to 0-10 (default
-        :data:`DEFAULT_RETRY_COUNT`), delay to 10-300 seconds (default 30); a value that isn't a number falls back
-        to its default.
+        ``(webhook_retry_count, webhook_retry_delay)``, each held to its range in ``SETTING_INT_RANGES``; a value
+        that isn't a number falls back to its default (:data:`DEFAULT_RETRY_COUNT`, 30 seconds).
     """
     return (
-        _clamped_int(settings, "webhook_retry_count", DEFAULT_RETRY_COUNT, 0, 10),
-        _clamped_int(settings, "webhook_retry_delay", 30, 10, 300),
+        _clamped_int(settings, "webhook_retry_count", DEFAULT_RETRY_COUNT),
+        _clamped_int(settings, "webhook_retry_delay", 30),
     )

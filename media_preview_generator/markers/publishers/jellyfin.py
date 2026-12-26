@@ -9,23 +9,24 @@ off for the library, provider error, stale size), so every POST is confirmed aga
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Any, TypeGuard
 
 import requests
 from loguru import logger
 
-from ..models import Marker, MarkerType
-from .base import Capability, CapabilityReport, ItemNotFoundError, MarkerPublisher, PublishError, Shown, compare_shown
+from ...marker_types import Marker, MarkerType
+from ...plex_db.errors import Capability, ItemNotFoundError, PublishError
+from ...plex_db.plan import Shown, compare_shown
+from .base import PublishResult
+from .bridge import MARKERS_FEATURE as MARKERS_FEATURE
+from .bridge import TICKS_PER_MS, BridgeMarkerPublisher, answer_body, file_size, marker_times
 
 if TYPE_CHECKING:
+    from ...marker_types import FileLimits
     from ...servers.base import ServerConfig
     from ...servers.jellyfin import JellyfinServer
-    from ..decide import FileLimits
     from ..settings import ServerMarkersSettings
 
-TICKS_PER_MS = 10_000
-MARKERS_FEATURE = "markers"
 SEGMENT_TYPES: dict[MarkerType, str] = {
     MarkerType.INTRO: "Intro",
     MarkerType.CREDITS: "Outro",
@@ -66,24 +67,14 @@ def core_key(row: dict[str, Any]) -> tuple[object, object, object]:
     return row.get("Type"), row.get("StartTicks"), row.get("EndTicks")
 
 
-def _times(markers: list[Marker]) -> list[tuple[MarkerType, int, int]]:
-    return [(m.type, m.start_ms, m.end_ms) for m in markers]
-
-
-def _file_size(path: str) -> int | None:
-    try:
-        return os.stat(path).st_size
-    except OSError:
-        return None
-
-
-class JellyfinMarkerPublisher(MarkerPublisher):
+class JellyfinMarkerPublisher(BridgeMarkerPublisher):
     """Pushes markers to the Bridge plugin, which serves them as media segments."""
 
     supported_types = frozenset(SEGMENT_TYPES)
     name = "jellyfin_bridge"
-    # The plugin stores before Jellyfin serves, so a PublishError can follow a POST that already changed its store.
-    atomic_writes = False
+    vendor = "Jellyfin"
+    plugin_name = "Media Preview Bridge"
+    _server: JellyfinServer
 
     def __init__(self, server: JellyfinServer, config: ServerConfig, settings: ServerMarkersSettings) -> None:
         """Create the publisher.
@@ -97,43 +88,11 @@ class JellyfinMarkerPublisher(MarkerPublisher):
         self._config = config
         self._settings = settings
 
-    def capability(self) -> CapabilityReport:
-        """Check the switch, the plugin (with the markers feature) and administrator access."""
-        if not self._settings.enabled:
-            return CapabilityReport(Capability.DISABLED, "Intro & Credits is off for this server")
-        info = self._server.get_bridge_info()
-        if info is None:
-            return CapabilityReport(Capability.UNREACHABLE, "Can't reach this Jellyfin server")
-        if not info.get("installed"):
-            return CapabilityReport(Capability.NEEDS_PLUGIN, "Install the Media Preview Bridge plugin")
-        version = info.get("version")
-        if MARKERS_FEATURE not in (info.get("features") or []):
-            return CapabilityReport(
-                Capability.PLUGIN_OUTDATED,
-                f"Update Media Preview Bridge (installed {version or 'unknown'}) to get markers support",
-                {"plugin_version": version},
-            )
-        # No version check: lab P3 showed a 10.11 build on 12.0 doesn't load (Ping 404 -> NEEDS_PLUGIN above).
-        access = self._server.get_bridge_markers_access()
-        if access == "unauthorized":
-            return CapabilityReport(
-                Capability.MISCONFIGURED, "Jellyfin rejected this server's credentials; reconnect it"
-            )
-        if access == "forbidden":
-            return CapabilityReport(
-                Capability.MISCONFIGURED,
-                "Jellyfin refused the Media Preview Bridge markers endpoint; this server's API key or user needs "
-                "administrator rights",
-            )
-        if access != "ok":
-            return CapabilityReport(
-                Capability.UNREACHABLE, "Can't reach the Media Preview Bridge markers endpoint on this Jellyfin server"
-            )
-        return CapabilityReport(
-            Capability.READY,
-            "Media Preview Bridge plugin",
-            {"plugin_version": version, "can_show": ["intro", "credits", "recap", "preview"]},
-        )
+    def _ready_details(self, info: dict[str, Any]) -> dict[str, Any]:
+        return {"can_show": ["intro", "credits", "recap", "preview"]}
+
+    def _delete_markers(self, item_id: str) -> requests.Response:
+        return self._server.delete_bridge_markers(item_id)
 
     def _shown(self, item_id: str, segments: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
         """The given Bridge-shaped segments that Jellyfin serves right now; None when that can't be read."""
@@ -154,7 +113,7 @@ class JellyfinMarkerPublisher(MarkerPublisher):
         own_previous: list[Marker] | None = None,
         kept_types: frozenset[MarkerType] = frozenset(),
         limits: FileLimits | None = None,
-    ) -> list[Marker]:
+    ) -> PublishResult:
         """Replace the plugin's markers for the item and confirm Jellyfin serves them.
 
         An empty set deletes them instead, when something was published before or that is unknown (``previous`` None).
@@ -170,28 +129,27 @@ class JellyfinMarkerPublisher(MarkerPublisher):
         is kept instead.
 
         Returns:
-            The markers that are ours on this item now: ``project(markers)``, or ``[]`` after a delete or when there
-            was nothing to send.
+            What the write did: ours are ``project(markers)``, or none after a delete or when there was nothing to
+            send.
 
         Raises:
             ItemNotFoundError: Jellyfin doesn't know the item yet.
             PublishError: Not written, or stored but not shown and removed again. ``state`` is set only for problems
                 of the whole server (unreachable, plugin missing); problems of this item or library leave it None.
         """
-        self.last_write_changed = False
         wanted = self.project(markers)
-        if wanted and previous is not None and _times(self.project(previous)) == _times(wanted):
+        if wanted and previous is not None and marker_times(self.project(previous)) == marker_times(wanted):
             # A forced run, a restore check or a replaced file with the same markers. /MediaSegments is Jellyfin's
             # copy of the provider's last answer and still lists ours for a replaced file, while the plugin, holding
             # the old file's size, serves nothing once Jellyfin refreshes it: a POST stores the new size.
             if self._plugin_holds_this_file(item_id, canonical_path) and self.shows(item_id, wanted) is Shown.OURS:
-                return wanted
+                return PublishResult(ours=wanted)
         try:
             if not wanted:
-                if previous is None or previous:
+                deletes = previous is None or bool(previous)
+                if deletes:
                     self._check(self._server.delete_bridge_markers(item_id), item_id)
-                    self.last_write_changed = True
-                return []
+                return PublishResult(changed=deletes)
             segments = [
                 {
                     "type": SEGMENT_TYPES[m.type],
@@ -200,34 +158,20 @@ class JellyfinMarkerPublisher(MarkerPublisher):
                 }
                 for m in wanted
             ]
-            resp = self._server.put_bridge_markers(item_id, segments, file_size=_file_size(canonical_path))
+            resp = self._server.put_bridge_markers(item_id, segments, file_size=file_size(canonical_path))
             self._check(resp, item_id)
         except requests.RequestException as exc:
-            raise PublishError(
-                f"Can't reach Jellyfin ({type(exc).__name__}); markers not written", state=Capability.UNREACHABLE
-            ) from exc
-        self.last_write_changed = True
+            raise self._cant_reach(exc) from exc
         self._confirm_shown(item_id, segments)
         # The file's "Sent to" job log line says so.
         logger.debug("Jellyfin {}: stored {} marker(s) for item {}", self._config.name, len(wanted), item_id)
-        return wanted
+        return PublishResult(ours=wanted, changed=True)
 
     def _plugin_holds_this_file(self, item_id: str, canonical_path: str) -> bool:
         """Whether the plugin's markers for the item were stored for the file on disk now (same size, not stale)."""
-        size = _file_size(canonical_path)
+        size = file_size(canonical_path)
         state = self._server.get_bridge_marker_state(item_id)
         return size is not None and state is not None and not state["stale"] and state["fileSize"] == size
-
-    def item_missing(self, item_id: str) -> bool | None:
-        """Whether the server answers that it has no such item (``MediaServer.item_missing``: 404 or no match).
-
-        Args:
-            item_id: The server's item id.
-
-        Returns:
-            True when it doesn't exist, False when it does, None when the server couldn't be asked.
-        """
-        return self._server.item_missing(item_id)
 
     def shows(
         self,
@@ -283,7 +227,7 @@ class JellyfinMarkerPublisher(MarkerPublisher):
             state = self._server.get_bridge_marker_state(item_id)
             if state is not None and state.get("stale"):
                 return PublishError(
-                    "Jellyfin sees a different file size for this item than the analyzed file; markers stored but "
+                    "Jellyfin sees a different file size for this item than the analysed file; markers stored but "
                     "not shown"
                 )
             if state is not None:
@@ -295,49 +239,16 @@ class JellyfinMarkerPublisher(MarkerPublisher):
             f"Jellyfin stored {stored} markers but serves only {len(shown or [])}; check the Jellyfin log"
         )
 
-    def _remove_unconfirmed(self, item_id: str) -> None:
-        try:
-            resp = self._server.delete_bridge_markers(item_id)
-        except requests.RequestException as exc:
-            logger.warning(
-                "Jellyfin {}: couldn't remove unconfirmed markers for item {} ({})",
-                self._config.name,
-                item_id,
-                type(exc).__name__,
-            )
-            return
-        if resp.status_code not in (200, 204):
-            logger.warning(
-                "Jellyfin {}: couldn't remove unconfirmed markers for item {} (HTTP {})",
-                self._config.name,
-                item_id,
-                resp.status_code,
-            )
-
-    @staticmethod
-    def _check(resp: requests.Response, item_id: str) -> None:
+    @classmethod
+    def _check(cls, resp: requests.Response, item_id: str) -> None:
         if resp.status_code in (200, 204):
             return
-        try:
-            body: Any = resp.json()
-        except ValueError:
-            body = None
-        error = body.get("error") if isinstance(body, dict) else None
+        body = answer_body(resp)
+        error = body.get("error") if body is not None else None
         if resp.status_code == 404:
             if error == "item not found":
                 raise ItemNotFoundError(f"Jellyfin doesn't know item {item_id} (yet)")
             raise PublishError(
-                "Media Preview Bridge has no markers endpoint; update the plugin", state=Capability.NEEDS_PLUGIN
+                "Media Preview Bridge has no markers endpoint; update the plugin", state=Capability.PLUGIN_OUTDATED
             )
-        if resp.status_code == 401:
-            raise PublishError("Jellyfin rejected this server's credentials (HTTP 401); reconnect it")
-        if resp.status_code == 403:
-            raise PublishError(
-                "Jellyfin refused the markers write (HTTP 403); the server's API key or user needs administrator rights"
-            )
-        if resp.status_code in (502, 503, 504):
-            raise PublishError(
-                f"Jellyfin is unavailable (HTTP {resp.status_code}); markers not written", state=Capability.UNREACHABLE
-            )
-        detail = f": {error}" if error else ""
-        raise PublishError(f"Media Preview Bridge returned HTTP {resp.status_code}{detail}")
+        raise cls._status_error(resp.status_code, error)

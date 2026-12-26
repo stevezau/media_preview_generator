@@ -19,25 +19,31 @@ import functools
 import os
 import threading
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, NamedTuple
 
 from loguru import logger
 
-from ..job_kinds import JOB_KIND_INTRO_CREDITS
+from ..filesystem import disk_identity
+from ..job_kinds import JOB_KIND_INTRO_CREDITS, PRIORITY_LOW
+from ..marker_types import MarkerType
+from ..plex_db.errors import CapabilityReport
+from ..plex_db.plan import Shown
 from ..processing.types import ProcessableItem
 from ..servers.base import ServerConfig
-from ..web.jobs import PRIORITY_LOW, Job, get_job_manager, is_live_retry_chain
-from .models import MarkerType
-from .models import utcnow as _utcnow
+from ..utils import log_swallowed
+from ..utils import utcnow as _utcnow
+from ..web.job_models import Job, is_live_retry_chain
+from ..web.jobs import get_job_manager
 from .outcomes import NOT_IN_LIBRARY, ServerStatus
 from .ownership import marker_matches
-from .pipeline import RECHECK_AFTER, item_record_for, markers_for_path
-from .publishers.base import UNREADABLE_IN_A_ROW, CapabilityReport, MarkerPublisher, Shown, stopped_unreadable
+from .pipeline_facts import RECHECK_AFTER, item_record_for
+from .publishers.base import UNREADABLE_IN_A_ROW, MarkerPublisher, stopped_unreadable
 from .publishers.factory import publisher_for
 from .settings import load_server
 from .store import MarkerStore
+from .store_rows import ItemPublishStateRow
 
 RECONCILE_SOURCE = "reconcile"
 RECONCILE_JOB_NAME = "Intro & Credits · Check servers"
@@ -46,11 +52,12 @@ RECONCILE_JOB_NAME = "Intro & Credits · Check servers"
 LISTING_CONFIG_KEY = "check_servers_listing"
 # Items per read-back call, so the job's progress moves and a cancel stops between calls.
 READ_BACK_BATCH = 500
-# Files of a run kept for decided files to ask servers again about while more drifted files wait than a run takes.
+# Places of a run kept for each list beside the drifted files, so that no long list leaves another without a turn:
+# decided files to ask servers again about, files of a user's locked edit, files of failed items. Places a list doesn't
+# need go to the others (``_share_out``).
 RECHECK_SHARE = 100
-# Files of a run that a user's locked edit may take. A hand-made edit is rare; the cap keeps a server that stays
-# not ready (plugin missing) from crowding out the drift retries and rechecks with files no run can fix.
-UNDELIVERED_LOCKS_MAX = 100
+UNDELIVERED_LOCKS_SHARE = 100
+FAILED_ITEMS_SHARE = 100
 # Drift whose item still exists: its current files run along with the files this app published there.
 _RUN_LIVE_FILES = frozenset({Shown.VERSIONS_CHANGED, Shown.REPLACED, Shown.MISSING})
 
@@ -78,6 +85,28 @@ class Drift:
     files: tuple[str, ...]
 
 
+def _checked_servers(registry: Any) -> dict[str, ServerConfig]:
+    """The servers Check servers reads and writes (enabled, with Intro & Credits on), by id."""
+    return {
+        cfg.id: cfg for cfg in registry.configs() if cfg.enabled and load_server(cfg.markers, cfg.type.value).enabled
+    }
+
+
+def _items_to_read_back(store: MarkerStore, server_id: str) -> list[ItemPublishStateRow]:
+    """The server's published items that still have something to read back, with their ``own_types``.
+
+    A file gone or replaced since its run says nothing about the item now: a deleted version's kept status would list
+    the item as missing on every run.
+    """
+    rows = []
+    for row in store.published_items(server_id):
+        own = frozenset(k.type for k in row.kept_own if disk_identity(k.path) == (k.size, k.mtime_ns))
+        own -= {m.type for m in row.markers} | row.kept_types
+        if row.markers or row.kept_types or own:
+            rows.append(replace(row, own_types=own))
+    return rows
+
+
 def find_drift(
     *,
     registry: Any,
@@ -94,7 +123,7 @@ def find_drift(
     Args:
         registry: The job's ``ServerRegistry``.
         store: The markers store.
-        capability: The job's cached capability check (``pipeline.cached_capability``); None asks the publisher.
+        capability: The job's cached capability check (``pipeline_facts.cached_capability``); None asks the publisher.
         cancel_check: True once the job is cancelled; items not read by then are left out.
         progress_callback: ``(items read, items on this server, message)`` after each batch.
 
@@ -104,35 +133,28 @@ def find_drift(
     """
     drifts: list[Drift] = []
     warnings: list[str] = []
-    for cfg in registry.configs():
+    for cfg in _checked_servers(registry).values():
         if cancel_check and cancel_check():
             break
         settings = load_server(cfg.markers, cfg.type.value)
-        if not cfg.enabled or not settings.enabled:
-            continue
-        rows = store.published_items(cfg.id)
+        rows = _items_to_read_back(store, cfg.id)
         if not rows:
             continue
         name = cfg.name or cfg.id
         server = registry.get(cfg.id)
-        publisher = (
-            publisher_for(
-                server,
-                cfg,
-                sibling_markers=lambda path: markers_for_path(store, path),
-                item_record=functools.partial(item_record_for, store, cfg.id),
-                ui_details=False,
-            )
-            if server is not None
-            else None
-        )
-        if publisher is None:
+        if server is None:
             warnings.append(f"Couldn't check {name}: no connection to it")
             continue
+        publisher = publisher_for(
+            server,
+            cfg,
+            item_record=functools.partial(item_record_for, store, cfg.id),
+            ui_details=False,
+        )
         answers: dict[str, Shown | None] = {}
         live: dict[str, tuple[str, ...]] = {}
         sibling_kept: dict[str, frozenset[MarkerType]] = {}
-        stopped = False
+        stopped = failed = False
         try:
             report = capability(cfg, publisher) if capability is not None else publisher.capability()
             if not report.ready:
@@ -164,16 +186,15 @@ def find_drift(
                 if progress_callback is not None:
                     progress_callback(first + len(batch), len(rows), f"Checking {name}…")
         except Exception as exc:
-            # Only the exception's type: a message can carry the server's URL or credentials.
-            logger.warning("Check servers couldn't check {}: {}", name, type(exc).__name__)
-            warnings.append(f"Couldn't check {name}")
-            continue
+            log_swallowed("WARNING", "Check servers couldn't check {}: {!r}", name, exc, exc=exc)
+            failed = True  # what was read before this batch is still looked at
         found, unreadable = _drifted(
             store, cfg, rows, answers, live, sibling_kept, release_kept=not settings.keeps_server_markers
         )
         drifts.extend(found)
         if stopped:
             logger.warning("Check servers stopped reading {}: {} reads in a row failed", name, UNREADABLE_IN_A_ROW)
+        if stopped or failed:
             warnings.append(f"Couldn't check {name}")
         elif unreadable:
             warnings.append(f"Couldn't read what {unreadable} item(s) show on {name}")
@@ -291,9 +312,7 @@ def files_of_failed_items(
     """
     if limit <= 0:
         return {}
-    configs = {
-        cfg.id: cfg for cfg in registry.configs() if cfg.enabled and load_server(cfg.markers, cfg.type.value).enabled
-    }
+    configs = _checked_servers(registry)
     items_by_path: dict[str, set[tuple[str, str]]] = {}
     no_file_runs: list[tuple[str, str]] = []
     for server_id, item_id in store.failed_items_due(list(configs), now=now or _utcnow(), after=RECHECK_AFTER):
@@ -311,12 +330,12 @@ def files_of_failed_items(
 def files_of_undelivered_locks(*, registry: Any, store: MarkerStore, limit: int) -> list[str]:
     """Files whose locked marker a server that Intro & Credits goes to never received.
 
-    The editor saves and locks first and publishes inside the request (ruling P-R1); a server that was down or not
+    The editor saves and locks first and publishes inside the request; a server that was down or not
     ready then is left for "the next Check servers run", as the editor tells the user. Nothing else lists such a file:
     the server shows what this app last left there, so it hasn't drifted, and a skipped publish isn't a failed item, so
     the retry backoff never reaches it. A user's own edit isn't left waiting a day, so each run lists the file again
     until a server has it. A server that stays not ready (plugin missing) keeps its files listed: each costs a cached
-    capability check and no write, and ``UNDELIVERED_LOCKS_MAX`` bounds how many a run takes.
+    capability check and no write, and takes its turn behind the files tried longer ago.
 
     Args:
         registry: The job's ``ServerRegistry``.
@@ -324,13 +343,11 @@ def files_of_undelivered_locks(*, registry: Any, store: MarkerStore, limit: int)
         limit: Most files to list.
 
     Returns:
-        The files, sorted, that the pipeline can run for a server they were missed on.
+        The files that the pipeline can run for a server they were missed on, the longest untried first.
     """
     if limit <= 0:
         return []
-    configs = {
-        cfg.id: cfg for cfg in registry.configs() if cfg.enabled and load_server(cfg.markers, cfg.type.value).enabled
-    }
+    configs = _checked_servers(registry)
     runnable = (
         path
         for path, server_id in store.files_with_undelivered_locks(list(configs))
@@ -437,16 +454,20 @@ class CheckServersListing:
             try:
                 count()
             except Exception as exc:
-                logger.warning(
-                    "Check servers couldn't count the checks of {}: {}", os.path.basename(path), type(exc).__name__
+                log_swallowed(
+                    "WARNING",
+                    "Check servers couldn't count the checks of {}: {!r}",
+                    os.path.basename(path),
+                    exc,
+                    exc=exc,
                 )
 
     def confirmed_gone_items(self, registry: Any, path: str, rows: Iterable[object]) -> set[tuple[str, str]]:
         """After a listed file ran: the drifted items it was listed for that the server confirms no longer exist, where
         the file's row for that server says "not in this server's library". Nothing is written here: the job marks them
         gone (``MarkerStore.mark_item_gone``) only once it has queued the file's retry, so a run that ends before that
-        leaves them to be read back and confirmed again next run. That row can come from a lookup that failed, so an
-        item the server doesn't confirm gone stays and is read back on the next run.
+        leaves them to be read back and confirmed again next run. An item the server doesn't confirm gone stays and is
+        read back on the next run.
 
         Args:
             registry: The job's ``ServerRegistry``.
@@ -465,13 +486,12 @@ class CheckServersListing:
             for server_id, item_id in self.drifted.get(path, ()):
                 if server_id != row.get("server_id"):
                     continue
+                name = _server_name(registry, server_id)
                 if _confirmed_missing(registry, server_id, item_id):
-                    logger.info("{} no longer has item {}", server_id, item_id)
+                    logger.info("{} no longer has item {}", name, item_id)
                     gone.add((server_id, item_id))
                 else:
-                    logger.info(
-                        "{} didn't confirm item {} is gone; Check servers reads it back again", server_id, item_id
-                    )
+                    logger.info("{} didn't confirm item {} is gone; Check servers reads it back again", name, item_id)
         return gone
 
 
@@ -493,16 +513,23 @@ def _pairs_from_config(stored: object) -> dict[str, frozenset[tuple[str, str]]] 
     return pairs
 
 
+def _server_name(registry: Any, server_id: str) -> str:
+    """The server's name for a log line; its id when the server is gone or has no name."""
+    cfg = registry.get_config(server_id)
+    return (cfg.name if cfg is not None else "") or server_id
+
+
 def _confirmed_missing(registry: Any, server_id: str, item_id: str) -> bool:
     """Whether the server itself says the item doesn't exist (a failed lookup isn't that)."""
     cfg, server = registry.get_config(server_id), registry.get(server_id)
     if cfg is None or server is None:
         return False
     try:
-        publisher = publisher_for(server, cfg, ui_details=False)
-        return publisher is not None and publisher.item_missing(item_id) is True
+        return publisher_for(server, cfg, ui_details=False).item_missing(item_id) is True
     except Exception as exc:
-        logger.debug("Couldn't ask {} whether item {} exists: {}", server_id, item_id, type(exc).__name__)
+        log_swallowed(
+            "DEBUG", "Couldn't ask {} whether item {} exists: {!r}", cfg.name or server_id, item_id, exc, exc=exc
+        )
         return False
 
 
@@ -515,13 +542,13 @@ def check_servers_listing(
     cancel_check: Callable[[], bool] | None = None,
     progress_callback: Callable[[int, int, str], None] | None = None,
 ) -> CheckServersListing:
-    """Check servers' files: those of drifted published items, of items whose last publish failed (on their backoff),
-    then decided files to ask servers again about.
+    """Check servers' files: those of drifted published items, of locked edits a server never received, of items whose
+    last publish failed (on their backoff), then decided files to ask servers again about.
 
-    At most ``max_files``. Drifted items take turns across runs (never listed first, then the least recently listed);
-    while more drifted files wait than a run takes, ``RECHECK_SHARE`` of them are kept for the files to ask servers
-    again about, which take turns too (``MarkerStore.server_rechecks_due``). A recheck or a failed item's retry is used
-    once a file listed for it ran (``CheckServersListing.count_checked``), not here.
+    At most ``max_files``. Each list but the drifted one has places kept for it, and the places left are handed on in
+    the order above (``_share_out``). Every list takes turns across runs: drifted items never listed first, then the
+    least recently listed; locked edits the longest untried first; the others on their backoff. A recheck or a failed
+    item's retry is used once a file listed for it ran (``CheckServersListing.count_checked``), not here.
 
     Args:
         registry: The job's ``ServerRegistry``.
@@ -539,26 +566,33 @@ def check_servers_listing(
     drifts, warnings = find_drift(
         registry=registry, store=store, capability=capability, cancel_check=check, progress_callback=progress_callback
     )
-    chosen, left = _take_drifts(store, drifts, max_files)
+    now = _utcnow()
+    in_turn = _drifts_in_turn(store, drifts)
+    locked: list[str] = []
+    failed: dict[str, frozenset[tuple[str, str]]] = {}
+    recheck: dict[str, frozenset[str]] = {}
+    if not check():
+        # Each list could fill the run by itself; ``_share_out`` decides what each gets.
+        locked = files_of_undelivered_locks(registry=registry, store=store, limit=max_files)
+        failed = files_of_failed_items(registry=registry, store=store, limit=max_files, now=now)
+        recheck = files_to_ask_servers_again(registry=registry, store=store, limit=max_files, now=now)
+    took_drifts, took_locked, took_failed, took_recheck = _share_out(
+        [[d.files for d in in_turn], [(p,) for p in locked], [(p,) for p in failed], [(p,) for p in recheck]],
+        (0, UNDELIVERED_LOCKS_SHARE, FAILED_ITEMS_SHARE, RECHECK_SHARE),
+        max_files,
+    )
+    chosen = [drift for index, drift in enumerate(in_turn) if index in took_drifts]
+    undelivered = [path for index, path in enumerate(locked) if index in took_locked]
+    retried = {path: items for index, (path, items) in enumerate(failed.items()) if index in took_failed}
+    asked_again = {path: ids for index, (path, ids) in enumerate(recheck.items()) if index in took_recheck}
     drifted: dict[str, set[tuple[str, str]]] = {}
     for drift in chosen:
         for path in drift.files:
             drifted.setdefault(path, set()).add((drift.server_id, drift.item_id))
+    left = len({path for drift in drifts for path in drift.files} - set(drifted))
     if left:
         warnings.append(f"{left} more changed file(s) are checked on a later run")
     store.record_drift_listed((drift.server_id, drift.item_id) for drift in chosen)
-    now = _utcnow()
-    undelivered: list[str] = []
-    retried: dict[str, frozenset[tuple[str, str]]] = {}
-    asked_again: dict[str, frozenset[str]] = {}
-    if not check():
-        undelivered = files_of_undelivered_locks(
-            registry=registry, store=store, limit=min(max_files - len(drifted), UNDELIVERED_LOCKS_MAX)
-        )
-        held = set(drifted) | set(undelivered)
-        retried = files_of_failed_items(registry=registry, store=store, limit=max_files - len(held), now=now)
-        listed = held | set(retried)
-        asked_again = files_to_ask_servers_again(registry=registry, store=store, limit=max_files - len(listed), now=now)
     logger.info(
         "Check servers: {} published item(s) changed on servers ({} file(s) this job); {} file(s) with a locked marker "
         "a server never received; {} file(s) of items whose last publish failed; {} decided file(s) to ask servers "
@@ -589,27 +623,51 @@ def _listed_items(paths: Iterable[str]) -> list[ProcessableItem]:
     ]
 
 
-def _take_drifts(store: MarkerStore, drifts: list[Drift], max_files: int) -> tuple[list[Drift], int]:
-    """The drifted items this run lists, in turn, and how many of their files wait for a later run."""
-    all_files = {path for drift in drifts for path in drift.files}
-    if len(all_files) <= max_files:
-        return list(drifts), 0
+def _drifts_in_turn(store: MarkerStore, drifts: list[Drift]) -> list[Drift]:
+    """The drifted items in the order they take their turn: never listed first, then the least recently listed."""
     listed: dict[tuple[str, str], str] = {}
     for server_id in {drift.server_id for drift in drifts}:
         ids = [drift.item_id for drift in drifts if drift.server_id == server_id]
         listed.update({(server_id, item): at for item, at in store.drift_listed_at(server_id, ids).items()})
-    ordered = sorted(
+    return sorted(
         drifts, key=lambda d: ((d.server_id, d.item_id) in listed, listed.get((d.server_id, d.item_id), ""), d.files)
     )
-    budget = max(1, max_files - RECHECK_SHARE)
-    chosen: list[Drift] = []
-    files: set[str] = set()
-    for drift in ordered:
-        if chosen and len(files | set(drift.files)) > budget:
-            continue
-        chosen.append(drift)
-        files |= set(drift.files)
-    return chosen, len(all_files - files)
+
+
+def _share_out(lists: list[list[tuple[str, ...]]], shares: tuple[int, ...], max_files: int) -> list[set[int]]:
+    """Which entries of each list a run takes, at most ``max_files`` files in all.
+
+    First every list takes entries up to its share, then the places left are handed on list by list in the order given.
+    A file on several lists takes one place. The first list's first entry is always taken, so an item with more files
+    than a run takes still gets its turn.
+
+    Args:
+        lists: The lists in the order they are handed places, each entry's files in the order they take their turn.
+        shares: The places kept for each list. A share is at most an equal part of the run, so a small run has one for
+            every list too.
+        max_files: Most files in the run.
+
+    Returns:
+        Per list, the indexes of the entries taken.
+    """
+    held: set[str] = set()
+    taken: list[set[int]] = [set() for _ in lists]
+    for index, share in enumerate(shares):
+        places = min(share, max_files // len(lists))
+        for position, files in enumerate(lists[index]):
+            new = set(files) - held
+            if len(new) <= places:
+                places -= len(new)
+                held |= new
+                taken[index].add(position)
+    for index, entries in enumerate(lists):
+        for position, files in enumerate(entries):
+            if position in taken[index]:
+                continue
+            if (index == 0 and not taken[0]) or len(held.union(files)) <= max_files:
+                held.update(files)
+                taken[index].add(position)
+    return taken
 
 
 def unfinished_reconcile_job() -> Job | None:

@@ -1,9 +1,7 @@
 """Claims on the site, the READMEs and llms.txt must be checkable.
 
-Rule: a speed number is published only from
-docs/benchmark/summary.json, which a test recomputes from the raw results. A "5x faster" typed into a
-card or a README has no source and goes stale the day the benchmark is re-run. The landing page's
-claim about which senders share one webhook URL is checked against the code here too.
+Rule: no speed numbers. A "5x faster" typed into a card or a README has no source and goes stale.
+The landing page's claim about which senders share one webhook URL is checked against the code here too.
 """
 
 from __future__ import annotations
@@ -19,12 +17,11 @@ from flask import Flask, request
 from media_preview_generator.web.webhook_router import _classify_payload
 from scripts.generate_llms_full import excluded_folders
 
-pytestmark = pytest.mark.tooling
+pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS = REPO_ROOT / "docs"
 TOUR = DOCS / "_data" / "tour.yml"
-BENCHMARK_PAGE = DOCS / "benchmark.md"
 # Any multiplier ("15–60×", "~17×", "3x") or frame rate, not only a number followed by "faster": the
 # figures a review had to remove by hand were bare multipliers, and the old pattern missed them all.
 CLAIM = re.compile(
@@ -34,8 +31,8 @@ CLAIM = re.compile(
     r"|\b\d+\s*fps\b"
 )
 # Multipliers that aren't about speed, as they appear in the sources.
-NOT_SPEED = ("2x capture", "4× safety buffer")
-# docs/faq.md at 5f0960c7: unbenchmarked figures that shipped while the old pattern passed.
+NOT_SPEED = ("2x capture",)
+# Unmeasured figures docs/faq.md once shipped, which a narrower pattern let through.
 OLD_FAQ_SPEEDS = """
 - **SDR / HDR10 / HDR10+ / HLG / Dolby Vision Profile 7/8** — 15–60× across all GPU vendors.
   - **Intel** (iGPU, Arc): ~17× — fastest path. Just needs the GPU passed to the container.
@@ -59,11 +56,7 @@ OTHER_SENDERS = ["Sportarr"]
 
 
 def _sources() -> list[Path]:
-    pages = [
-        p
-        for p in DOCS.rglob("*.md")
-        if not excluded_folders(DOCS) & set(p.relative_to(DOCS).parts) and p != BENCHMARK_PAGE
-    ]
+    pages = [p for p in DOCS.rglob("*.md") if not excluded_folders(DOCS) & set(p.relative_to(DOCS).parts)]
     return sorted(
         [
             REPO_ROOT / "README.md",
@@ -97,11 +90,15 @@ def _speed_claims(text: str) -> list[str]:
 
 
 @pytest.mark.parametrize("source", _sources(), ids=lambda p: p.relative_to(REPO_ROOT).as_posix())
-def test_no_speed_claim_outside_the_benchmark(source: Path) -> None:
+def test_no_speed_claims(source: Path) -> None:
     claims = _speed_claims(source.read_text(encoding="utf-8"))
-    assert not claims, (
-        f"{source.relative_to(REPO_ROOT)} states a speed number: {claims}. Use a stat with source: benchmark."
-    )
+    assert not claims, f"{source.relative_to(REPO_ROOT)} states a speed number: {claims}."
+
+
+@pytest.mark.parametrize("exempt", NOT_SPEED)
+def test_every_exempt_phrase_is_still_in_a_source(exempt: str) -> None:
+    # A leftover exemption would let that wording back in unchecked.
+    assert any(exempt in source.read_text(encoding="utf-8") for source in _sources())
 
 
 def test_speed_pattern_catches_bare_multipliers() -> None:

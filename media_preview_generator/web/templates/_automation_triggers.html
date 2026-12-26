@@ -1,4 +1,5 @@
-<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/automation_triggers.css') }}">
+
+        {% include "_settings_load_error.html" %}
 
         <!-- Section 1: Overview -->
         <div class="card section-card" id="section-webhooks-overview">
@@ -29,36 +30,28 @@
                         <a href="#section-webhooks-custom" class="btn btn-sm btn-outline-secondary">Use the Custom webhook <i class="bi bi-arrow-right ms-1"></i></a>
                     </div>
                     <div class="decision-row" id="trigger-plex">
-                        <span class="tile" aria-hidden="true"><i class="bi bi-play-circle-fill" style="color:#e5a00d"></i></span>
+                        <span class="tile" aria-hidden="true"><img src="/static/images/vendors/plex.svg" alt="" width="20" height="20"></span>
                         <div class="decision-scenario">
                             <div class="decision-title">You add media manually to <strong>Plex</strong> (drag &amp; drop, Plex import, etc.)</div>
                             <div class="decision-desc">Plex only. Register the Plex Direct webhook from this app.</div>
                         </div>
-                        <a href="/servers" class="btn btn-sm btn-outline-secondary">Servers &rarr; Edit Plex &rarr; Webhook &amp; Scanner <i class="bi bi-arrow-right ms-1"></i></a>
+                        <a href="/servers#webhook-plex" class="btn btn-sm btn-outline-secondary">Set up Plex webhook <i class="bi bi-arrow-right ms-1"></i></a>
                     </div>
                     <div class="decision-row" id="trigger-emby">
-                        <span class="tile" aria-hidden="true"><i class="bi bi-hdd-network-fill" style="color:#52b54b"></i></span>
+                        <span class="tile" aria-hidden="true"><img src="/static/images/vendors/emby.svg" alt="" width="20" height="20"></span>
                         <div class="decision-scenario">
                             <div class="decision-title">You add media manually to <strong>Emby</strong></div>
-                            <div class="decision-desc">Emby Premiere has built-in webhooks. They post to the same <code>/incoming</code> URL as Plex and Jellyfin.</div>
-                            <details class="mini-d">
-                                <summary>Setup steps</summary>
-                                <div>Emby Dashboard &rarr; Webhooks &rarr; Add Webhook, point it at <code>https://&lt;your-host&gt;/api/webhooks/incoming?token=&lt;webhook secret&gt;</code> and tick the <strong>Library &rarr; New Media Added</strong> event.</div>
-                            </details>
+                            <div class="decision-desc">Emby Premiere has built-in webhooks.</div>
                         </div>
-                        <a href="/servers" class="btn btn-sm btn-outline-secondary">Open Emby setup <i class="bi bi-arrow-right ms-1"></i></a>
+                        <a href="/servers#webhook-emby" class="btn btn-sm btn-outline-secondary">Set up Emby webhook <i class="bi bi-arrow-right ms-1"></i></a>
                     </div>
                     <div class="decision-row" id="trigger-jellyfin">
-                        <span class="tile" aria-hidden="true"><i class="bi bi-collection-play-fill" style="color:#aa5cc3"></i></span>
+                        <span class="tile" aria-hidden="true"><img src="/static/images/vendors/jellyfin.svg" alt="" width="20" height="20"></span>
                         <div class="decision-scenario">
                             <div class="decision-title">You add media manually to <strong>Jellyfin</strong></div>
-                            <div class="decision-desc">Install the official <strong>Webhook</strong> plugin. It posts to the same <code>/incoming</code> URL as Plex and Emby.</div>
-                            <details class="mini-d">
-                                <summary>Setup steps</summary>
-                                <div>Jellyfin Dashboard &rarr; Plugins &rarr; Catalog &rarr; Webhook. Add a <em>Generic</em> destination &rarr; URL <code>https://&lt;your-host&gt;/api/webhooks/incoming?token=&lt;webhook secret&gt;</code>, subscribe to the <strong>Item Added</strong> notification.</div>
-                            </details>
+                            <div class="decision-desc">Install the official <strong>Webhook</strong> plugin.</div>
                         </div>
-                        <a href="/servers" class="btn btn-sm btn-outline-secondary">Open Jellyfin setup <i class="bi bi-arrow-right ms-1"></i></a>
+                        <a href="/servers#webhook-jellyfin" class="btn btn-sm btn-outline-secondary">Set up Jellyfin webhook <i class="bi bi-arrow-right ms-1"></i></a>
                     </div>
                 </div>
 
@@ -97,7 +90,7 @@
                         <strong>Publish to which server?</strong>
                         <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About publishing to one server" data-explain-title="Publish to which server?" data-explain-template="infoWebhookServerScopeTpl"><i class="bi bi-info-circle"></i></button>
                     </label>
-                    <select class="form-select form-select-sm" id="webhookServerScope">
+                    <select class="form-select form-select-sm" id="webhookServerScope" data-no-autosave>
                         <option value="">All servers that have the file</option>
                     </select>
                     <template id="infoWebhookServerScopeTpl">
@@ -135,7 +128,7 @@
                     <div class="tab-pane fade{% if loop.first %} show active{% endif %}" id="tab-{{ app[0] }}" role="tabpanel">
                         <label class="form-label" for="{{ app[0] }}Url">{{ app[1] }} Webhook URL</label>
                         <div class="input-group mb-1">
-                            <input type="text" class="form-control webhook-url" id="{{ app[0] }}Url" readonly>
+                            <input type="text" class="form-control webhook-url" id="{{ app[0] }}Url" readonly data-no-autosave>
                             <button class="btn btn-outline-secondary" type="button" onclick="copyUrl('{{ app[0] }}Url')" aria-label="Copy {{ app[1] }} webhook URL" title="Copy {{ app[1] }} webhook URL">
                                 <i class="bi bi-clipboard"></i>
                             </button>
@@ -165,7 +158,7 @@
 
                 <div class="info mt-3">
                     <i class="bi bi-shield-lock"></i>
-                    <span>Authentication uses the webhook secret (or access token) configured in the
+                    <span>Authentication uses the webhook secret (or access token; Plex always uses the webhook secret). See the
                     <a href="#section-webhooks-settings">Settings section</a> below.</span>
                 </div>
             </div>
@@ -182,7 +175,7 @@
 
                 <label class="form-label" for="customUrl">Custom webhook URL</label>
                 <div class="input-group mb-2">
-                    <input type="text" class="form-control webhook-url" id="customUrl" readonly>
+                    <input type="text" class="form-control webhook-url" id="customUrl" readonly data-no-autosave>
                     <button class="btn btn-outline-secondary" type="button" onclick="copyUrl('customUrl')" aria-label="Copy custom webhook URL" title="Copy custom webhook URL">
                         <i class="bi bi-clipboard"></i>
                     </button>
@@ -280,12 +273,11 @@
                 <div class="set">
                     <div class="l">
                         <label class="lbl" for="webhookEnabled">Enable webhook processing</label>
-                        <p class="help">Turn off to pause every incoming webhook without losing their settings.</p>
+                        <p class="help">Turn off to ignore incoming webhooks. Files imported meanwhile need a schedule or a manual job.</p>
                     </div>
                     <div class="r">
-                        <span class="pill ok" id="webhookStatePill"><i class="bi bi-check-circle-fill"></i> On</span>
                         <div class="form-check form-switch m-0 p-0">
-                            <input class="form-check-input m-0" type="checkbox" id="webhookEnabled" checked>
+                            <input class="form-check-input m-0" type="checkbox" id="webhookEnabled" checked disabled>
                         </div>
                     </div>
                 </div>
@@ -305,21 +297,21 @@
                         <p class="help">Default wait for every webhook URL before it is processed.</p>
                     </div>
                     <div class="r">
-                        <input type="range" class="form-range" id="webhookDelay" min="10" max="300" step="10" value="60">
+                        <input type="range" class="form-range" id="webhookDelay" min="10" max="300" step="10" value="60" disabled>
                         <strong class="val"><span id="delayValue">60</span>s</strong>
                     </div>
                 </div>
 
                 <template id="infoBatchDelayTpl">
-                    <p>The default wait before new files are processed. A URL's <code>delay</code> parameter overrides it, from 1 to 3600 seconds.
+                    <p>A URL's <code>delay</code> parameter overrides it, from 1 to 3600 seconds.
                     Append <code>?delay=30</code> to a bare URL, or <code>&amp;delay=30</code> to a URL that already has a <code>?</code>, such as one with a token or <code>server_id</code>.</p>
 
-                    <p>The wait gives the server time to index the file. Without it, the first attempt often fails with "file not yet in library" and has to be retried.</p>
+                    <p>The wait gives the server time to index the file. Without it, the first attempt often fails because the server hasn't added the file yet, and has to be retried.</p>
 
-                    <p>The Radarr, Sonarr, Sportarr, Custom and Plex URLs batch imports from the same app and server selection.
+                    <p>The Radarr, Sonarr, Sportarr, Custom and older <code>/api/webhooks/plex</code> URLs batch imports from the same app and server selection.
                     Each new file restarts the timer, so a season import is processed together. A batch is ready at most ten minutes after its first file.
                     A longer delay extends that limit to the longest delay in the batch, up to one hour, so files that join near the limit can wait less than their full delay.
-                    The universal and per-server URLs keep a separate timer for each file version.</p>
+                    The <code>/incoming</code> URL and a server's own webhook URL (Servers, Edit, Webhook &amp; Scanner, which Register with Plex uses) keep a separate timer for each file version.</p>
 
                     <ul>
                         <li><strong>10 to 30 s</strong>: fast, but processing can start before the server has indexed the file.</li>
@@ -327,7 +319,7 @@
                         <li><strong>120 to 300 s</strong>: for very large libraries, slow disks or network-mounted media. Previews appear several minutes after a Sonarr or Radarr import.</li>
                     </ul>
 
-                    <p>Processing still honors pause and worker availability. The delay does not change the wait between retries.</p>
+                    <p>Processing still honours pause and worker availability. The delay does not change the wait between retries.</p>
                 </template>
 
                 <div class="set col">
@@ -339,28 +331,31 @@
                         <template id="infoWebhookSecretTpl">
     <p>Used by Sonarr/Radarr/Emby/Jellyfin/Custom webhooks and embedded in the Plex Direct webhook URL
         (Servers &rarr; your Plex card &rarr; Webhook &amp; Scanner).</p>
-    <p>Leave empty to use the access token instead.</p>
-    <p>Rotating this value automatically re-registers any Plex Direct webhook the next time you save it from the Servers page.</p>
+    <p>Without a secret, senders use the access token. <strong>Remove secret</strong> goes back to that. A registered Plex webhook gets a new secret, because its URL never holds the access token.</p>
+    <p>Saving a new secret updates registered Plex webhooks by itself. Click <strong>Re-register with Plex</strong> on the Plex server's card if that failed. Update the other senders yourself.</p>
 </template>
                     </div>
-                    <div class="r">
+                    <div class="r" data-no-autosave>
                         <div class="input-group">
-                            <input type="password" class="form-control" id="webhookSecret" placeholder="Optional">
-                            <button class="btn btn-outline-secondary" type="button" onclick="toggleSecretVisibility()" aria-label="Show or hide secret" title="Show or hide secret">
-                                <i class="bi bi-eye" id="secretToggleIcon"></i>
+                            <input type="password" class="form-control" id="webhookSecret" placeholder="Optional" disabled>
+                            <button class="btn btn-outline-secondary" type="button" id="webhookSecretToggle" data-toggle-secret aria-pressed="false" aria-label="Show or hide secret" title="Show or hide secret">
+                                <i class="bi bi-eye"></i>
                             </button>
                         </div>
-                        <button class="btn btn-sm btn-outline-secondary" type="button" onclick="generateSecret()">
+                        <button class="btn btn-sm btn-outline-secondary" type="button" id="webhookSecretSave" onclick="saveWebhookSecret()" disabled>
+                            <i class="bi bi-check me-1"></i>Save secret
+                        </button>
+                        <button class="btn btn-sm btn-outline-secondary" type="button" id="webhookSecretGenerate" onclick="generateSecret()" disabled>
                             <i class="bi bi-magic me-1"></i>Generate
+                        </button>
+                        <button class="btn btn-sm btn-outline-danger" type="button" id="webhookSecretRemove" onclick="removeWebhookSecret()" disabled>
+                            <i class="bi bi-trash me-1"></i>Remove secret
                         </button>
                     </div>
                 </div>
 
                 <p class="help mb-0 pt-3">
-                    Retry and queue settings are in <a href="{{ url_for('main.settings') }}#section-processing">Settings &rarr; Processing</a>.
-                </p>
-</template>
-
+                    Retry and queue settings are in <a href="{{ url_for('main.settings') }}#section-processing">Settings &rarr; Processing options</a>.
                 </p>
             </div>
         </div>
@@ -375,163 +370,4 @@
             </div>
         </div>
 
-<script>
-// Per-server webhook scoping: when set, the user is publishing to one
-// configured server only. We append ?server_id=<id> to the visible URLs
-// so the inbound webhook handler routes the resulting job to that server.
-window._webhookServerId = '';
-
-function _refreshWebhookUrls() {
-    var qs = window._webhookServerId
-        ? '?server_id=' + encodeURIComponent(window._webhookServerId)
-        : '';
-    var origin = window.location.origin;
-    var inputs = {
-        radarrUrl:   '/api/webhooks/radarr',
-        sonarrUrl:   '/api/webhooks/sonarr',
-        sportarrUrl: '/api/webhooks/sportarr',
-        customUrl:   '/api/webhooks/custom',
-    };
-    Object.keys(inputs).forEach(function(id) {
-        var el = document.getElementById(id);
-        if (el) el.value = origin + inputs[id] + qs;
-    });
-}
-
-async function _populateWebhookServerPicker() {
-    var sel = document.getElementById('webhookServerScope');
-    if (!sel) return;
-    try {
-        var resp = await fetch('/api/servers');
-        var data = await resp.json();
-        var servers = (data.servers || []).filter(function(s) { return s.enabled !== false; });
-        sel.innerHTML = '<option value="">All servers that have the file</option>';
-        servers.forEach(function(s) {
-            var opt = document.createElement('option');
-            opt.value = s.id;
-            opt.textContent = s.name + ' (' + ((s.type || '') + '').toUpperCase() + ')';
-            sel.appendChild(opt);
-        });
-        sel.addEventListener('change', function() {
-            window._webhookServerId = sel.value;
-            _refreshWebhookUrls();
-        });
-    } catch (e) {
-        // The picker is optional; a failure must not block the trigger UI.
-    }
-}
-
-document.addEventListener('DOMContentLoaded', function() {
-    // Set webhook URLs from current origin
-    _refreshWebhookUrls();
-    _populateWebhookServerPicker();
-
-    loadWebhookSettings();
-
-    document.getElementById('webhookDelay').addEventListener('input', function() {
-        document.getElementById('delayValue').textContent = this.value;
-    });
-    document.getElementById('webhookEnabled').addEventListener('change', _syncWebhookStatePills);
-
-    // Auto-save: any stateful control inside #pane-triggers that isn't
-    // explicitly skipped kicks a debounced save through saveWebhookSettings.
-    if (typeof window.bindAutoSave === 'function') {
-        window.bindAutoSave({
-            containerSelector: '#pane-triggers',
-            saveFn: saveWebhookSettings,
-            indicatorId: 'saveStatusIndicator',
-            skipSelectors: [
-                '#sonarrUrl',
-                '#radarrUrl',
-                '#sportarrUrl',
-                '#customUrl',
-            ],
-        });
-    }
-});
-
-// The header chip and the settings pill both mirror the master switch so the state is visible without scrolling.
-function _syncWebhookStatePills() {
-    var on = document.getElementById('webhookEnabled').checked;
-    var cls = 'pill ' + (on ? 'ok' : 'warn');
-    var html = on
-        ? '<i class="bi bi-check-circle-fill"></i> '
-        : '<i class="bi bi-pause-circle-fill"></i> ';
-    ['webhookStatePill', 'automationWebhookPill'].forEach(function(id) {
-        var el = document.getElementById(id);
-        if (!el) return;
-        el.className = cls + (id === 'automationWebhookPill' ? ' header-pill' : '');
-        el.innerHTML = html + (id === 'automationWebhookPill' ? (on ? 'Webhooks on' : 'Webhooks paused') : (on ? 'On' : 'Paused'));
-    });
-}
-
-async function loadWebhookSettings() {
-    try {
-        const data = await apiGet('/api/settings');
-        document.getElementById('webhookEnabled').checked = data.webhook_enabled !== false;
-        _syncWebhookStatePills();
-        document.getElementById('webhookDelay').value = data.webhook_delay || 60;
-        document.getElementById('delayValue').textContent = data.webhook_delay || 60;
-        if (data.webhook_secret && data.webhook_secret !== '****') {
-            document.getElementById('webhookSecret').value = data.webhook_secret;
-        } else if (data.webhook_secret === '****') {
-            document.getElementById('webhookSecret').placeholder = 'Secret configured (hidden)';
-        }
-
-        try {
-            if (window._triggersScrollSpy) window._triggersScrollSpy.refresh();
-        } catch (_e) { }
-    } catch (e) {
-        console.error('Failed to load webhook settings:', e);
-    }
-}
-
-async function saveWebhookSettings() {
-    const payload = {
-        webhook_enabled: document.getElementById('webhookEnabled').checked,
-        webhook_delay: parseInt(document.getElementById('webhookDelay').value, 10),
-    };
-
-    const secretVal = document.getElementById('webhookSecret').value;
-    if (secretVal && secretVal !== '****') {
-        payload.webhook_secret = secretVal;
-    }
-
-    const result = await apiPost('/api/settings', payload);
-    const reregistered = (result && result.plex_webhooks_reregistered) || [];
-    if (reregistered.length) {
-        showToast('Plex webhook updated', 'Re-registered on plex.tv with the new secret: ' + reregistered.join(', ') + '.', 'info');
-    }
-}
-
-function copyUrl(elementId) {
-    const input = document.getElementById(elementId);
-    copyToClipboard(input.value, 'URL copied to clipboard.', 'Select the URL and copy it yourself.');
-    const button = input.nextElementSibling;
-    if (!button) return;
-    button.classList.add('copied');
-    setTimeout(function() { button.classList.remove('copied'); }, 1200);
-}
-
-function generateSecret() {
-    const bytes = crypto.getRandomValues(new Uint8Array(16));
-    const hex = Array.from(bytes, function(b) { return b.toString(16).padStart(2, '0'); }).join('');
-    const input = document.getElementById('webhookSecret');
-    input.value = hex;
-    input.type = 'text';
-    document.getElementById('secretToggleIcon').classList.replace('bi-eye', 'bi-eye-slash');
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-}
-
-function toggleSecretVisibility() {
-    const input = document.getElementById('webhookSecret');
-    const icon = document.getElementById('secretToggleIcon');
-    if (input.type === 'password') {
-        input.type = 'text';
-        icon.classList.replace('bi-eye', 'bi-eye-slash');
-    } else {
-        input.type = 'password';
-        icon.classList.replace('bi-eye-slash', 'bi-eye');
-    }
-}
-</script>
+<script src="{{ url_for('static', filename='js/automation_triggers.js') }}"></script>

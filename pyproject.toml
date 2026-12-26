@@ -34,8 +34,7 @@ dependencies = [
     "python-dotenv>=1.2.2,<2",
     "plexapi==4.18.3",
     "loguru==0.8.0",
-    "rich>=13.9,<16",
-    "pymediainfo==7.0.1",
+    "pymediainfo==8.0.0",
     "flask>=3.0.0,<4",
     "markupsafe>=2.1",  # imported directly by web/notifications.py
     "werkzeug>=3.1.9,<3.2",  # 3.1.7 rejected underscores in Host (#196); 3.1.9 accepts them and patches the safe_join CVE
@@ -58,9 +57,9 @@ dependencies = [
     "numpy>=2.0,<3",
     # Credit text detection (markers/credits/textdet.py). Imported only by its helper process, never by the web app.
     "onnxruntime==1.32.0",
-    # x86_64 only: the WebGPU plugin publishes no Linux aarch64 wheel, so the arm64 image (and any arm64 install)
+    # Not on arm64 Linux: the app reads no credits on the GPUs found there, so the arm64 image (and any such install)
     # detects text on the CPU.
-    "onnxruntime-ep-webgpu==0.6.0; platform_machine == 'x86_64'",
+    "onnxruntime-ep-webgpu==0.6.0; platform_machine == 'x86_64' or sys_platform == 'darwin'",
     "opencv-python-headless==5.1.0.95",
     "pyclipper==1.4.0",
 ]
@@ -73,8 +72,8 @@ test = [
     "pytest-xdist>=3.0.0",
     "pytest-timeout>=2.3.0",
     "pytest-playwright>=0.4.0",
-    # Splits the unit and e2e suites across GH Actions jobs by stored test durations
-    # (.test_durations, .test_durations_e2e). Each e2e shard also gets a fresh runner =
+    # Splits the unit suite (by count) and the e2e suite (by the durations in .test_durations_e2e) across
+    # GH Actions jobs. Each e2e shard also gets a fresh runner =
     # fresh Chromium, so no cross-test state accumulates toward the known
     # Playwright-on-small-CI Chromium crash pattern (playwright#34075).
     "pytest-split>=0.10.0",
@@ -96,8 +95,11 @@ test = [
 ]
 dev = [
     "media-preview-generator[test]",
-    "ruff>=0.6.0",
-    "mypy==2.4.1",
+    # The one ruff pin: CI installs this line, and .pre-commit-config.yaml names the same version.
+    "ruff==0.17.8",
+    # uv.lock: CI, the image and the macOS worker installer read this line for the uv they run.
+    "uv==0.14.0",
+    "mypy==2.5.0",
     "pre-commit>=3.6.0",
 ]
 
@@ -140,18 +142,15 @@ python_functions = ["test_*"]
 tmp_path_retention_count = 1
 markers = [
     "integration: marks tests as integration tests",
+    "docs: reads docs/ or a top-level Markdown file; docs-check.yml runs these (-m docs) on the pushes ci.yml skips",
     "real_plex_server: tests that require a live Plex server (opt out of the global Plex mock)",
     "real_gpu_detection: tests that require real GPU detection (opt out of the global GPU mock)",
     "gpu: marks tests that require GPU hardware",
-    "plex: marks tests that require Plex server connection",
-    "slow: marks tests as slow running",
-    "ci: marks tests that work in CI environments",
     "e2e: marks tests as end-to-end browser tests",
     "tooling: repo tooling and docs checks (CI workflows, .claude hooks, docs site, dev scripts); not run in the unit shards, run by the CI `typecheck + tooling` job with -m tooling",
-    "real_job_async: opt out of the autouse _start_job_async no-op in conftest",
+    "real_job_async: opt out of the autouse start_job_async no-op in conftest",
     "journey: cross-module integration journey tests (light unit-of-the-seam style)",
     "vcr: vendor-API contract tests that replay recorded HTTP cassettes (no live server needed)",
-    "vcr_record: tests that re-record cassettes against a live server when run with --record-mode=once (skipped by default in CI)",
 ]
 
 [tool.coverage.run]
@@ -162,7 +161,6 @@ omit = [
     "tests/*",
     "*/__pycache__/*",
     "*/venv/*",
-    "*/test_env/*",
     # Written by setuptools_scm at install time, so CI's coverage-combine job (no install) has no source for it.
     "*/_version.py",
     # Test-only routes, registered only when MPG_TEST_RESET is set (the e2e harness); unit runs never load them.
@@ -187,9 +185,17 @@ git_describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--mat
 [tool.mypy]
 python_version = "3.11"
 files = ["media_preview_generator"]
+# `mypy .` checks the same as plain `mypy`: only the package is mypy-clean. Without this it stops at once, because it
+# finds each file in scripts/ under two module names.
+exclude = ["^(?!media_preview_generator/)"]
 ignore_missing_imports = true
-warn_unused_ignores = false
+warn_unused_ignores = true
 show_error_codes = true
+
+[[tool.mypy.overrides]]
+# Fully annotated, so held there: mypy skips the body of a function with no annotations.
+module = "media_preview_generator.jobs.*"
+disallow_untyped_defs = true
 
 [tool.ruff]
 line-length = 120
@@ -199,7 +205,6 @@ extend-exclude = [
     ".venv",
     ".venv-test",
     "htmlcov",
-    "tmp_migration_test",
 ]
 
 [tool.ruff.lint]
@@ -210,18 +215,25 @@ select = [
     "I",   # isort
     "B",   # flake8-bugbear
     "UP",  # pyupgrade (modernizes typing, f-strings, etc.)
+    "RUF100",  # a noqa that silences nothing: it claims a checked exception where no check runs
 ]
 ignore = [
-    "E501",  # line-too-long handled by formatter
+    "E501",  # W505 checks comments and docstrings; the formatter leaves long strings: keep those to 120 by hand
     "B008",  # function calls in argument defaults (Flask/Depends idiom)
-    # UP042 wants the 13 `str, Enum` classes on StrEnum, which changes what str()/f-string give:
+    # UP042 wants the `str, Enum` classes on StrEnum, which changes what str()/f-string give:
     # "ServerType.PLEX" today, "plex" after. Those strings reach logs, settings.json and the API, so the
     # migration is its own change with its own tests, not a side effect of moving the floor to 3.11.
     "UP042",
 ]
 
+[tool.ruff.lint.pycodestyle]
+# Comments and docstrings (W505): the formatter wraps code but not prose.
+max-doc-length = 120
+
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["B011"]  # assert False is fine in tests
+# A verbatim copy whose UP007 noqa the pinned ruff needs and newer ones call unused.
+"tests/markers/credits/rapidocr_reference.py" = ["RUF100"]
 "media_preview_generator/gpu/__init__.py" = ["F401"]  # public-API re-export
 "media_preview_generator/processing/__init__.py" = ["F401"]  # public-API re-export
 

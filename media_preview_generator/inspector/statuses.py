@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 
-from ..markers.audio.season import folder_videos
-from ..markers.decide import DecisionStatus
-from ..markers.external_ids import ids_from_path, is_season_folder, season_folder_number
-from ..markers.models import MarkerType
+from ..marker_types import MarkerType
+from ..markers.audio.season_files import folder_videos
+from ..markers.decide_model import DecisionStatus
+from ..markers.external_ids import ids_from_path, is_season_folder, season_folder_number, season_label
+from ..markers.job_log import display_name, show_name
 from ..markers.store import MarkerStore
 
 NOT_CHECKED = "Not checked yet"
@@ -19,6 +21,8 @@ CREDITS_ONLY = "Credits only"
 INTRO_ONLY = "Intro only"
 NOTHING_FOUND = "Nothing found"
 
+# A release year in a folder's name ("Heat (1995)").
+_YEAR_RE = re.compile(r"\((?:19|20)\d\d\)")
 # Release names carry the quality between brackets or dots ("[Bluray-2160p][DV HDR10]", ".1080p.WEB-DL."); a token
 # only counts between non-alphanumerics, so "DVD" or "HDRip" aren't read as Dolby Vision or HDR.
 _TOKEN = r"(?<![a-z0-9]){}(?![a-z0-9])"
@@ -87,37 +91,39 @@ def file_kind(canonical_path: str) -> str:
     return "episode" if ids_from_path(canonical_path).is_episode else "movie"
 
 
-def _clean(name: str) -> str:
-    # "The Matrix (1999) {tmdb-603}" and "Show (2024) [imdb-tt1]" read as their title and year.
-    text = re.sub(r"\{[^}]*\}|\[[^\]]*\]", "", name)
-    return re.sub(r"\s+", " ", text).strip(" -._")
+def _words(name: str) -> list[str]:
+    """A name's words, whatever separates them and however its accents are stored."""
+    letters = "".join(c for c in unicodedata.normalize("NFKD", name.casefold()) if not unicodedata.combining(c))
+    return re.findall(r"[^\W_]+", letters)
+
+
+def _names_the_film(folder: str, own_name: str) -> bool:
+    """Whether a folder is one film's: it carries a year ("Heat (1995)"), or the file's name starts with its words.
+
+    A library's own folder ("Movies", "A", "2023") does neither.
+    """
+    words = _words(folder)
+    return bool(_YEAR_RE.search(folder)) or (bool(words) and _words(own_name)[: len(words)] == words)
 
 
 def file_title(canonical_path: str) -> str:
-    """A film's or episode's title from its folders: "The Matrix (1999)", "Blood Legacy (2024) · S01E01".
+    """A film's or episode's title from its path: "The Matrix (1999)", "Blood Legacy (2024) · S01E01".
 
     Args:
         canonical_path: The file's local path.
 
     Returns:
-        The title; the file's own name (tags removed) when no folder names it.
+        An episode's show and number; for anything else its folder's name when that names the film, else the file's
+        own. Ids and tags are removed.
     """
-    folder = os.path.dirname(canonical_path)
     ids = ids_from_path(canonical_path)
-    stem = _clean(os.path.splitext(os.path.basename(canonical_path))[0])
-    if ids.is_episode:
-        show_folder = os.path.dirname(folder) if is_season_folder(os.path.basename(folder)) else folder
-        show = _clean(os.path.basename(show_folder)) or stem
-        if ids.season is not None and ids.episode is not None:
-            return f"{show} · S{ids.season:02d}E{ids.episode:02d}"
-        return show
-    return _clean(os.path.basename(folder)) or stem
-
-
-def _season_label(season: int | None) -> str:
-    if season is None:
-        return "Episodes"
-    return "Specials" if season == 0 else f"Season {season}"
+    folder = show_name(canonical_path)  # for a film: the name of the folder it is in
+    if ids.is_episode and ids.season is not None and ids.episode is not None:
+        code = f"S{ids.season:02d}E{ids.episode:02d}"
+        return f"{folder} · {code}" if folder else code
+    own_name = display_name(canonical_path)
+    in_season_folder = is_season_folder(os.path.basename(os.path.dirname(canonical_path)))
+    return folder if not in_season_folder and _names_the_film(folder, own_name) else own_name
 
 
 def show_seasons(folders: list[str], store: MarkerStore) -> list[dict]:
@@ -173,5 +179,7 @@ def show_seasons(folders: list[str], store: MarkerStore) -> list[dict]:
             seasons[season].values(),
             key=lambda e: (e["episode"] is None, e["episode"] or 0, e["path"]),
         )
-        out.append({"season": season, "label": _season_label(season), "episodes": episodes})
+        out.append(
+            {"season": season, "label": "Episodes" if season is None else season_label(season), "episodes": episodes}
+        )
     return out

@@ -14,17 +14,77 @@ on:
       - "!nodes/macos/lock-worker-env.sh"
       - "media_preview_generator/nodes/**"
       - "media_preview_generator/markers/publishers/plex_*.py"
-      - "media_preview_generator/markers/fs.py"
+      - "media_preview_generator/plex_db/**"
       - "media_preview_generator/loudness/**"
+      # Every other module the node loads (tests/test_workflow_triggers.py asks scripts/node_release_check.py).
+      - "media_preview_generator/__init__.py"
+      - "media_preview_generator/audio_jobs/__init__.py"
+      - "media_preview_generator/audio_jobs/db_factory.py"
+      - "media_preview_generator/audio_jobs/file_fault.py"
+      - "media_preview_generator/audio_jobs/fingerprint.py"
+      - "media_preview_generator/media/**"
+      - "media_preview_generator/subprocesses/**"
+      - "media_preview_generator/job_kinds.py"
+      - "media_preview_generator/rating_key.py"
+      - "media_preview_generator/setting_values.py"
+      - "media_preview_generator/time_of_day.py"
+      - "media_preview_generator/plex_versions.py"
+      - "media_preview_generator/utils.py"
+      - "media_preview_generator/worker_groups.py"
+      - "media_preview_generator/library_health/__init__.py"
       - "media_preview_generator/library_health/plex_rows.py"
+      - "media_preview_generator/markers/__init__.py"
+      - "media_preview_generator/markers/decide_model.py"
+      - "media_preview_generator/markers/decision_rules.py"
+      - "media_preview_generator/markers/external_ids.py"
+      - "media_preview_generator/filesystem.py"
+      - "media_preview_generator/marker_types.py"
+      - "media_preview_generator/markers/progress.py"
+      - "media_preview_generator/markers/settings.py"
+      - "media_preview_generator/markers/speed.py"
+      - "media_preview_generator/markers/publishers/__init__.py"
+      - "media_preview_generator/markers/publishers/base.py"
+      - "media_preview_generator/markers/sources/__init__.py"
+      - "media_preview_generator/markers/sources/online.py"
+      - "media_preview_generator/markers/sources/ratelimit.py"
+      - "media_preview_generator/markers/sources/theintrodb.py"
+      - "media_preview_generator/voice/**"
       - "tests/nodes/**"
+      - "tests/helpers/**"
+      # Loaded by every run, or by the runs of the folder's tests.
+      - "tests/conftest.py"
+      - "tests/module_app.py"
+      - "tests/docs_toolchain.py"
+      - "tests/journeys/conftest.py"
+      - "tests/helpers/retry_slot_fakes.py"
       # Every test file the tests job runs (tests/test_workflow_triggers.py checks this list).
       - "media_preview_generator/processing/chapters.py"
-      - "tests/test_plex_chapters.py"
+      - "tests/markers/test_plex_chapters.py"
       - "tests/markers/test_plex_db_publisher.py"
+      - "tests/markers/test_plex_db_extra_data.py"
+      - "tests/markers/test_plex_db_capability.py"
+      - "tests/markers/test_plex_db_waits.py"
+      - "tests/markers/test_plex_db_versions.py"
+      - "tests/markers/test_plex_db_multi_episode.py"
+      - "tests/markers/test_plex_db_redetect.py"
+      - "tests/markers/test_plex_db_read_back.py"
+      - "tests/markers/test_plex_db_removal.py"
       - "tests/markers/test_plex_db_lock.py"
       - "tests/markers/test_plex_remote.py"
-      - "tests/markers/test_fs.py"
+      - "tests/voice/conftest.py"
+      - "tests/library_health/plex_fixture.py"
+      - "tests/loudness/plex_fixture.py"
+      - "tests/markers/conftest.py"
+      - "tests/markers/audio/helpers.py"
+      - "tests/markers/audio/season_helpers.py"
+      - "tests/markers/audio/store_helpers.py"
+      - "tests/markers/pipeline_helpers.py"
+      - "tests/markers/publisher_contract_helpers.py"
+      - "tests/markers/store_seeds.py"
+      - "tests/markers/fakes.py"
+      - "tests/markers/plex_db_fixture.py"
+      - "tests/markers/plex_db_publisher_helpers.py"
+      - "tests/test_filesystem.py"
       - ".github/workflows/macos-node.yml"
   workflow_dispatch:
 
@@ -36,45 +96,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  tests:
-    name: Plex database tests on macOS
+  # One job: GitHub cancels a macOS job that waits 15 minutes for a machine, so each extra job is another chance to
+  # test nothing.
+  node:
+    name: Test, build and run the macOS node against a real Plex
     runs-on: macos-15
     timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-          cache: pip
-      - name: Install the app with dev extras
-        run: pip install -e ".[dev]"
-      - name: Run the Plex database tests
-        run: |
-          set -euo pipefail
-          files=()
-          # Files that a later change removes drop out instead of failing the run.
-          for f in \
-            tests/nodes/test_plex_db_macos.py \
-            tests/nodes/test_macos_common.py \
-            tests/markers/test_plex_db_publisher.py \
-            tests/markers/test_plex_db_lock.py \
-            tests/markers/test_fs.py \
-            tests/nodes/test_plex_db_role.py \
-            tests/test_plex_chapters.py \
-            tests/nodes/test_plex_db_loudness.py \
-            tests/nodes/test_plex_db_library_health.py \
-            tests/nodes/test_node_identity.py \
-            tests/markers/test_plex_remote.py; do
-            [[ -f "$f" ]] && files+=("$f")
-          done
-          python -m pytest --no-cov -n 2 -q -rfEs -p no:cacheprovider "${files[@]}"
-
-  build:
-    name: Build, smoke-test and install the macOS node
-    runs-on: macos-15
-    timeout-minutes: 30
+    env:
+      PORT: "9497"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,6 +113,38 @@ jobs:
         id: python
         with:
           python-version: "3.12"
+          cache: pip
+      - name: Install the app with dev extras
+        uses: ./.github/actions/install-app
+        with:
+          extra: dev
+      # First, on a clean machine. A failure doesn't stop the build and real-Plex steps; the last step fails the job.
+      - name: Run the Plex database tests
+        id: tests
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python -m pytest --no-cov -n 2 -q -rfEs -p no:cacheprovider \
+            tests/nodes/test_plex_db_macos.py \
+            tests/nodes/test_macos_common.py \
+            tests/markers/test_plex_db_publisher.py \
+            tests/markers/test_plex_db_extra_data.py \
+            tests/markers/test_plex_db_capability.py \
+            tests/markers/test_plex_db_waits.py \
+            tests/markers/test_plex_db_versions.py \
+            tests/markers/test_plex_db_multi_episode.py \
+            tests/markers/test_plex_db_redetect.py \
+            tests/markers/test_plex_db_read_back.py \
+            tests/markers/test_plex_db_removal.py \
+            tests/markers/test_plex_db_lock.py \
+            tests/test_filesystem.py \
+            tests/nodes/test_plex_db_role.py \
+            tests/markers/test_plex_chapters.py \
+            tests/nodes/test_plex_db_loudness.py \
+            tests/nodes/test_plex_db_voice.py \
+            tests/nodes/test_plex_db_library_health.py \
+            tests/nodes/test_node_identity.py \
+            tests/markers/test_plex_remote.py
       - name: Build
         env:
           PYTHON: ${{ steps.python.outputs.python-path }}
@@ -141,7 +202,8 @@ jobs:
           tar -C "$work" -xzf dist/PlexDbNode-macos.tar.gz
           xattr -r -w com.apple.quarantine "0083;00000000;Safari;" "$work/PlexDbNode-macos"
 
-          NODE_KEY="$key" "$work/PlexDbNode-macos/install.sh" --port 9495 | tee install.out
+          firewall=/usr/libexec/ApplicationFirewall/socketfilterfw
+          NODE_KEY="$key" "$work/PlexDbNode-macos/install.sh" --port 9495 --allow-firewall | tee install.out
           grep -q "Key:     $key" install.out || { echo "::error::install.sh didn't print the NODE_KEY it kept"; exit 1; }
           [[ -f "$agent" ]] || { echo "::error::install.sh left no launchd agent"; exit 1; }
           launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.plexdbnode" >/dev/null
@@ -150,6 +212,9 @@ jobs:
             echo "::error::install.sh left the quarantine flag on the program"; exit 1
           fi
           echo "ok   the quarantine flag is gone"
+          "$firewall" --listapps | grep -F "$install_dir/PlexDbNode" >/dev/null \
+            || { echo "::error::--allow-firewall added no entry"; exit 1; }
+          echo "ok   --allow-firewall added the node"
           info="$(curl -fsS http://127.0.0.1:9495/v1/info -H "Authorization: Bearer $key" -H "X-MPG-Node-Protocol: 1")"
           [[ "$(jq -r .plex_db.config_dir <<<"$info")" == "$plex" ]] || { echo "::error::serves $(jq -r .plex_db.config_dir <<<"$info")"; exit 1; }
           [[ "$(jq -r .plex_db.machine_identifier <<<"$info")" == "ci-mac-machine" ]] || { echo "::error::Plex's id: $(jq -r .plex_db.machine_identifier <<<"$info")"; exit 1; }
@@ -176,6 +241,9 @@ jobs:
           "$install_dir/uninstall.sh" --remove-data
           [[ ! -e "$agent" ]] || { echo "::error::uninstall.sh left the agent"; exit 1; }
           [[ ! -e "$install_dir" ]] || { echo "::error::uninstall.sh left the program"; exit 1; }
+          if "$firewall" --listapps | grep -F "$install_dir/PlexDbNode" >/dev/null; then
+            echo "::error::uninstall.sh left the firewall entry"; exit 1
+          fi
           if curl -fsS --max-time 2 http://127.0.0.1:9495/v1/health >/dev/null 2>&1; then
             echo "::error::uninstall.sh left the node running"; exit 1
           fi
@@ -185,39 +253,16 @@ jobs:
           "$work/PlexDbNode-macos/uninstall.sh" --remove-undo-record
           [[ ! -e "$node_dir/loudness-writes.jsonl" ]] || { echo "::error::--remove-undo-record left it"; exit 1; }
           echo "ok   --remove-undo-record deleted the undo record"
+          rm -rf "$plex"
+          defaults delete com.plexapp.plexmediaserver
       - name: Upload the build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: PlexDbNode-macos
           path: dist/PlexDbNode-macos.tar.gz
           retention-days: 7
-
-  real-plex:
-    # The node against Plex Media Server for macOS itself: Plex's own SQLite holding its database open (the lock proof
-    # with the SQLite Plex ships, not Python's), Plex's server id from its own preferences, a marker written while Plex
-    # runs and read back with Plex's SQLite, then all of it again with Plex's data moved to another disk.
-    name: The macOS node against a real Plex
-    needs: build
-    runs-on: macos-15
-    timeout-minutes: 30
-    env:
-      PORT: "9497"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-          cache: pip
-      - name: Install the app (the proof drives the node with the app's own client)
-        run: pip install -e .
-      - name: Download the node
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: PlexDbNode-macos
-          path: dist
       - name: Download Plex Media Server for macOS
+        id: plex
         run: |
           set -euo pipefail
           url="$(curl -fsSL https://plex.tv/api/downloads/5.json | jq -r '.computer.MacOS.releases[0].url')"
@@ -234,6 +279,9 @@ jobs:
           key="$(openssl rand -hex 24)"
           echo "::add-mask::$key"
           echo "NODE_KEY=$key" >> "$GITHUB_ENV"
+      # The node against Plex Media Server for macOS itself: Plex's own SQLite holding its database open (the lock proof
+      # with the SQLite Plex ships, not Python's), Plex's server id from its own preferences, a marker written while Plex
+      # runs and read back with Plex's SQLite, then all of it again with Plex's data moved to another disk.
       - name: Plex's default folder, with the node installed beside it
         run: |
           set -euo pipefail
@@ -268,7 +316,7 @@ jobs:
           python nodes/standalone/real_plex_proof.py --node "http://127.0.0.1:$PORT" --media-dir /Volumes/PlexData/tv \
             --plex-sqlite "$PLEX_SQLITE" --plex-db "$data/$DB_RELATIVE" --plex-token-file "$data/.LocalAdminToken"
       - name: What Plex for macOS left (preferences and data folder)
-        if: always()
+        if: always() && steps.plex.outcome != 'skipped'
         run: |
           defaults read com.plexapp.plexmediaserver 2>&1 | sed -E 's/(Token|token)[^;]*/\1 = ****/' | head -40 || true
           ls -la "$HOME/Library/Application Support/Plex Media Server" /Volumes/PlexData/"Plex Media Server" 2>&1 || true
@@ -279,7 +327,12 @@ jobs:
           done
           tail -50 "$HOME/Library/Application Support/MediaPreviewGenerator/node/logs/node.log" 2>/dev/null || true
       - name: Uninstall the node
-        if: always()
+        if: always() && steps.plex.outcome != 'skipped'
         run: |
           "$HOME/Library/Application Support/MediaPreviewGenerator/PlexDbNode/uninstall.sh" --remove-data \
             --remove-undo-record || true
+      - name: The Plex database tests passed
+        if: steps.tests.outcome == 'failure'
+        run: |
+          echo "::error::The Plex database tests failed; see their step."
+          exit 1

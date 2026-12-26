@@ -7,16 +7,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers.audio import fingerprint
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
-from media_preview_generator.markers.store import (
-    SEASON_PAIR_WINDOW,
-    CachedShare,
-    EndPictureKey,
-    MarkerStore,
-    StoredFingerprint,
-)
+from media_preview_generator.markers.importers import imported_detail
+from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.markers.store_audio import SEASON_PAIR_WINDOW
+from media_preview_generator.markers.store_rows import CachedShare, EndPictureKey, StoredFingerprint
+from tests.markers.store_seeds import count_rows, set_detector_run
 
 
 def _file(store, name="/m/S01E01.mkv", size=100, mtime=1):
@@ -75,7 +72,7 @@ class TestFingerprints:
         a, b = _file(store, "/m/S01E01.mkv"), _file(store, "/m/S01E02.mkv")
         _fp(store, a), _fp(store, b)
         assert _pair(store, a, b, [(1.0, 2.0, 3.0, 4.0)]) is True
-        store.set_detector_run(b.id, Source.SEASON_AUDIO, "sig")
+        set_detector_run(store, b.id, Source.SEASON_AUDIO, "sig")
         _file(store, "/m/S01E01.mkv", size=999, mtime=9)
         assert store.get_fingerprint(a.id, "intro") is None
         assert store.get_season_pair(a.id, b.id, 3) is None
@@ -181,6 +178,32 @@ def _share(store, a, b, share, *, start_ms=0, end_ms=30_000, offset_ms=500, vers
     )
 
 
+@pytest.mark.parametrize("shows_name", [True, False, None])
+def test_whether_an_opening_shows_the_shows_name_is_kept_with_it(store, shows_name):
+    rec = _file(store, "/m/a.mkv")
+    opening = Candidate(MarkerType.INTRO, 0, 14_000, Source.SEASON_AUDIO, origin="3/3", shows_name=shows_name)
+    store.replace_evidence(rec.id, Source.SEASON_AUDIO, [opening])
+    assert store.get_evidence(rec.id) == [opening]
+
+
+def test_a_seasons_answers_are_the_ones_each_file_is_decided_with(store):
+    """One stored row reads as one candidate, whichever way it is read."""
+    rec = _file(store, "/m/a.mkv")
+    audio = Candidate(MarkerType.INTRO, 0, 14_000, Source.SEASON_AUDIO, 0.4, "2/5", shows_name=True)
+    stale = Candidate(MarkerType.INTRO, 5_000, 20_000, Source.SERVER_MARKERS, 1.0, "plex-1", stale=True)
+    imported = Candidate(MarkerType.INTRO, 6_000, 21_000, Source.SERVER_MARKERS_IMPORTED, 1.0, "jf-1", "introdb")
+    credits = Candidate(MarkerType.CREDITS, 1_200_000, None, Source.CREDITS_TEXT, 0.9, "roll", credit_roll=True)
+    store.replace_evidence(rec.id, Source.SEASON_AUDIO, [audio])
+    store.replace_evidence(rec.id, Source.SERVER_MARKERS, [stale], origin="plex-1")
+    store.replace_evidence(
+        rec.id, Source.SERVER_MARKERS_IMPORTED, [imported], origin="jf-1", detail=imported_detail("IntroDB")
+    )
+    store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits])
+
+    assert store.get_evidence(rec.id) == [audio, stale, imported, credits]
+    assert store.season_intro_answers("/m") == [("/m/a.mkv", 1_300_000, [audio, stale, imported])]
+
+
 class TestEndPictures:
     """Season audio's end-picture shares, cached per file pair and stretch."""
 
@@ -192,6 +215,15 @@ class TestEndPictures:
         assert store.get_end_picture(key, 2) is None  # another way of comparing is measured again
         for other in (key._replace(file_a=b.id, file_b=a.id), key._replace(end_ms=30_001), key._replace(offset_ms=0)):
             assert store.get_end_picture(other, 1) is None
+
+    @pytest.mark.parametrize("card_ends_ms", [None, (), (20_500, 21_000)])
+    def test_the_cards_looked_for_are_kept_apart_from_none_looked_for(self, store, card_ends_ms):
+        a, b = _file(store, "/m/a.mkv"), _file(store, "/m/b.mkv")
+        key = EndPictureKey(a.id, b.id, 0, 30_000, 500)
+        assert store.set_end_picture(
+            key, 1, 0.5, card_ends_ms=card_ends_ms, identity_a=(a.size, a.mtime_ns), identity_b=(b.size, b.mtime_ns)
+        )
+        assert store.get_end_picture(key, 1) == CachedShare(0.5, card_ends_ms)
 
     def test_no_frames_to_compare_is_a_stored_answer(self, store):
         a, b = _file(store, "/m/a.mkv"), _file(store, "/m/b.mkv")
@@ -257,104 +289,6 @@ class TestEndPictureFailures:
         (check,) = store.fingerprint_checks(10)
         store.finish_fingerprint_checks(check.file_id, [check])
         assert store.end_picture_failed_at(identity) is None
-
-
-class TestFilesDecidedByOnlineAndServerMarkers:
-    """The files the decide-again job lists: an unlocked intro or credits decided by an IntroDB or
-    TheIntroDB answer with a server's own marker and no source that reads the file (such a pair can be a marker made
-    for an earlier file and online times from a release at the other speed)."""
-
-    @pytest.mark.parametrize(
-        ("decided_by", "mtype", "locked", "listed"),
-        [
-            (("introdb", "server_markers"), MarkerType.INTRO, False, True),
-            (("theintrodb", "server_markers"), MarkerType.CREDITS, False, True),
-            (("introdb", "theintrodb", "server_markers"), MarkerType.INTRO, False, True),
-            (("introdb", "server_markers"), MarkerType.RECAP, False, False),
-            (("introdb", "server_markers"), MarkerType.INTRO, True, False),
-            (("introdb",), MarkerType.INTRO, False, False),
-            (("skipdb", "server_markers"), MarkerType.INTRO, False, False),
-            (("introdb", "server_markers_imported"), MarkerType.INTRO, False, False),
-            (("chapters", "introdb", "server_markers"), MarkerType.INTRO, False, False),
-            (("introdb", "season_audio", "server_markers"), MarkerType.INTRO, False, False),
-            (("introdb", "credits_text", "server_markers"), MarkerType.CREDITS, False, False),
-        ],
-        ids=[
-            "introdb-intro",
-            "theintrodb-credits",
-            "both-databases",
-            "recap",
-            "locked",
-            "no-server-marker",
-            "skipdb",
-            "importer-copy",
-            "with-chapters",
-            "with-season-audio",
-            "with-credit-text",
-        ],
-    )
-    def test_listed_only_for_an_unlocked_intro_or_credits_resting_on_online_and_server_markers(
-        self, store, decided_by, mtype, locked, listed
-    ):
-        rec = _file(store, "/m/S01E01.mkv")
-        marker = Marker(mtype, 10_000, 40_000, decided_by)
-        if locked:
-            store.lock_marker(rec.id, (marker,))
-        else:
-            decision = TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, "x")
-            store.save_decisions(rec.id, {mtype: decision}, settings_fingerprint="f")
-        assert store.files_decided_by_online_and_server_markers() == (["/m/S01E01.mkv"] if listed else [])
-
-    def test_a_file_missing_from_disk_is_not_listed_and_each_file_is_listed_once(self, store):
-        both, gone = _file(store, "/m/S01E01.mkv"), _file(store, "/m/S01E02.mkv")
-        for rec in (both, gone):
-            decisions = {
-                mtype: TypeDecision(
-                    mtype,
-                    DecisionStatus.DECIDED,
-                    (Marker(mtype, s, s + 30_000, ("introdb", "server_markers")),),
-                    None,
-                    "x",
-                )
-                for mtype, s in ((MarkerType.INTRO, 10_000), (MarkerType.CREDITS, 1_200_000))
-            }
-            store.save_decisions(rec.id, decisions, settings_fingerprint="f")
-        store.mark_missing(gone)
-        assert store.files_decided_by_online_and_server_markers() == ["/m/S01E01.mkv"]
-
-
-class TestFilesWithSeasonAudioIntro:
-    """The files the decide-again job lists: an unlocked intro decided with season audio."""
-
-    @pytest.mark.parametrize(
-        ("decided_by", "locked", "listed"),
-        [
-            (("season_audio",), False, True),
-            (("introdb", "season_audio"), False, True),
-            (("season_audio_previous", "theintrodb"), False, True),
-            (("chapters",), False, False),
-            (("season_audio",), True, False),
-        ],
-        ids=["alone", "with-an-online-source", "previous-season-hint", "other-sources", "locked"],
-    )
-    def test_listed_only_for_an_unlocked_intro_resting_on_season_audio(self, store, decided_by, locked, listed):
-        rec = _file(store, "/m/S01E01.mkv")
-        marker = Marker(MarkerType.INTRO, 10_000, 40_000, decided_by)
-        if locked:
-            store.lock_marker(rec.id, (marker,))
-        else:
-            decision = TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, (marker,), None, "x")
-            store.save_decisions(rec.id, {MarkerType.INTRO: decision}, settings_fingerprint="f")
-        assert store.files_with_season_audio_intro() == (["/m/S01E01.mkv"] if listed else [])
-
-    def test_credits_decided_with_it_and_files_missing_from_disk_are_not_listed(self, store):
-        credits_rec, gone = _file(store, "/m/S01E01.mkv"), _file(store, "/m/S01E02.mkv")
-        for rec, mtype in ((credits_rec, MarkerType.CREDITS), (gone, MarkerType.INTRO)):
-            marker = Marker(mtype, 10_000, 40_000, ("season_audio",))
-            decision = TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, "x")
-            store.save_decisions(rec.id, {mtype: decision}, settings_fingerprint="f")
-        store.mark_missing(gone)
-        assert store.files_with_season_audio_intro() == []
 
 
 class TestRecordMember:
@@ -449,7 +383,7 @@ def test_recording_a_failure_forgets_entries_that_stopped_counting_for_any_path(
 
     assert getattr(store, read)(gone) is None
     assert getattr(store, read)(recent) == FAILED_AT + timedelta(hours=12)
-    assert store._count(table) == 2
+    assert count_rows(store, table) == 2
 
 
 class TestFingerprintChecks:
@@ -605,8 +539,8 @@ class TestDetectorRuns:
     def test_round_trip_and_replace(self, store):
         rec = _file(store)
         assert store.get_detector_run(rec.id, Source.SEASON_AUDIO) is None
-        store.set_detector_run(rec.id, Source.SEASON_AUDIO, "one")
-        store.set_detector_run(rec.id, Source.SEASON_AUDIO, "two")
+        set_detector_run(store, rec.id, Source.SEASON_AUDIO, "one")
+        set_detector_run(store, rec.id, Source.SEASON_AUDIO, "two")
         assert store.get_detector_run(rec.id, Source.SEASON_AUDIO) == "two"
         assert store.get_detector_run(rec.id, Source.CREDITS_TEXT) is None
 
@@ -621,7 +555,7 @@ def test_a_newer_timeout_replaces_the_paths_entry(store):
     )
     assert store.credits_text_timed_out_at(FileIdentity("/m/Movie.mkv", 100, 1)) is None
     assert store.credits_text_timed_out_at(FileIdentity("/m/Movie.mkv", 300, 3)) == later
-    assert store._count("credits_text_timeouts") == 1
+    assert count_rows(store, "credits_text_timeouts") == 1
 
 
 @pytest.mark.parametrize(
@@ -657,7 +591,7 @@ def test_a_stored_credit_text_answer_forgets_the_files_timeout(store, answers, f
 )
 def test_a_stored_credit_text_answer_forgets_the_files_recorded_failure(store, answers, forgotten):
     # A file recorded cut short that a forced re-detect then read: kept, the record would make every later run give up
-    # on it (``detector._gives_up``) and rule 3 stop waiting for an answer it has. Season audio's own record stays.
+    # on it (``detector_due.gives_up``) and rule 3 stop waiting for an answer it has. Season audio's own record stays.
     rec = store.upsert_file(FileIdentity("/m/Movie.mkv", 100, 1), duration_ms=6_000_000, season_key=None, is_movie=True)
     cut_short = "the file ends before its stated length (27:10 of 1:40:00 readable)"
     store.set_detector_failure(rec.id, Source.CREDITS_TEXT, cut_short)

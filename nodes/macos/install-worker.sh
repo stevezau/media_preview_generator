@@ -87,7 +87,8 @@ readonly ffmpeg_dir="$ffmpeg_root/$ffmpeg_version"
 # The oldest app this installer can set up: its fetch scripts and node identity match what the installer expects, and
 # it has the VideoToolbox Dolby Vision Profile 5 path. This installer replaces the conda FFmpeg, libplacebo and
 # MoltenVK that 5.5.0 and older use for Profile 5, so those apps would lose it.
-readonly min_version="5.5.1"
+readonly min_version="5.6.0"
+readonly prebuilt_macos=15
 
 # version_at_least <X.Y.Z> <minimum X.Y.Z>
 version_at_least() {
@@ -119,6 +120,10 @@ require_mac "This installs the macOS worker node. For Linux, use the Docker imag
     "Run this as the macOS user who will run the node, without sudo."
 [[ -n "$HOME" && "$HOME" != "/" ]] || fail "HOME isn't set to your home folder."
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "--version must be the app's version, like X.Y.Z."
+# opencv-python-headless in uv.lock has no ready-made build for older macOS, so pip compiles it from source.
+macos="$(sw_vers -productVersion)"
+(( ${macos%%.*} >= prebuilt_macos )) || echo "This Mac has macOS $macos. Before macOS $prebuilt_macos the install has to" \
+    "compile OpenCV: it takes much longer and needs Xcode's command line tools (xcode-select --install)."
 version_at_least "$version" "$min_version" \
     || fail "This installer supports app version $min_version and later. For an older app, update the app first."
 require_port "$port"
@@ -205,16 +210,6 @@ tag_commit() {
     rm -f "$_file"
     [[ "$_object" =~ ^commit\ ([0-9a-f]{40})$ ]] || return 1
     echo "${BASH_REMATCH[1]}"
-}
-
-# The variables version 5.4.0 reads for the models its fetch script writes into $models_dir: that release's script has
-# no --print-env. Delete this table when the first release with --print-env is the minimum version.
-# models_env_5_4_0 <script name>: fails for a script 5.4.0 didn't have.
-models_env_5_4_0() {
-    [[ "$1" == fetch_textdet_model.py ]] || return 1
-    echo "MEDIA_PREVIEW_TEXTDET_MODEL=$models_dir/ch_PP-OCRv4_det_infer.onnx"
-    echo "MEDIA_PREVIEW_TEXTREC_MODEL=$models_dir/latin_PP-OCRv5_rec_mobile.onnx"
-    echo "MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR=$models_dir"
 }
 
 mkdir -p "$install_dir"
@@ -340,6 +335,24 @@ install_wheels() {
             "${_app[0]}"
 }
 
+# build_wheels <release source> <wheel folder>: the app's wheel and its dependencies', at the versions and hashes in the
+# release's uv.lock, so every install of a release gets what its Docker image has. A release from before uv.lock has
+# them resolved from its pyproject.toml.
+build_wheels() {
+    local pin requirements="$src_dir/requirements.txt" no_deps=()
+    if [[ -f "$1/uv.lock" ]]; then
+        pin="$(sed -nE 's/^ *"(uv==[0-9.]+)".*/\1/p' "$1/pyproject.toml")"
+        "$py" -I -m pip install --isolated -q --no-input --target "$src_dir/uv" "$pin" || return 1
+        "$src_dir/uv/bin/uv" export --no-config --frozen --no-emit-project -q --project "$1" -o "$requirements" \
+            || return 1
+        "$py" -I -m pip wheel --isolated -q --no-input --wheel-dir "$2" --require-hashes -r "$requirements" || return 1
+        no_deps=(--no-deps)
+    fi
+    # The release archive has no .git, so setuptools-scm is told the version.
+    SETUPTOOLS_SCM_PRETEND_VERSION="$version" "$py" -I -m pip wheel --isolated -q --no-input --wheel-dir "$2" \
+        ${no_deps[@]+"${no_deps[@]}"} "$1"
+}
+
 src_dir="$(mktemp -d)"
 build_env="$src_dir/env"
 wheels="$src_dir/wheels"
@@ -426,11 +439,8 @@ download_file "$source_url" "$src_dir/source.tar.gz" "version $version" \
 tar -xzf "$src_dir/source.tar.gz" -C "$src_dir/source" --strip-components=1 \
     || fail "Couldn't unpack version $version's download. Run the installer again."
 rm -f "$src_dir/source.tar.gz"
-# The release archive has no .git, so setuptools-scm is told the version. The app has no lock file for its Python
-# dependencies (the Docker image installs them unpinned too), so pip resolves them as the image does, here into wheels
-# that the real environment installs from without the network.
-SETUPTOOLS_SCM_PRETEND_VERSION="$version" "$py" -I -m pip wheel --isolated -q --no-input --wheel-dir "$wheels" \
-    "$src_dir/source" || fail "Couldn't build version $version."
+# Built here into wheels that the real environment installs from without the network.
+build_wheels "$src_dir/source" "$wheels" || fail "Couldn't build version $version."
 app_wheel=("$wheels"/media_preview_generator-*.whl)
 [[ -f "${app_wheel[0]}" ]] || fail "Couldn't build version $version: pip made no wheel of the app."
 # The wheels must install without the network: a trial install proves it (a dry run in a kept environment).
@@ -444,14 +454,9 @@ echo "Checking the Intro & Credits and voice activity models."
 model_env=()
 for name in fetch_textdet_model.py fetch_voice_model.py; do
     script="$src_dir/source/scripts/$name"
-    if [[ ! -f "$script" ]]; then
-        echo "Skipped $name: version $version doesn't have it."
-        continue
-    fi
     # The scripts keep a model already there with the pinned size and sha256, and download the rest.
     "$py" -I "$script" --out "$models_dir" >/dev/null || fail "Couldn't download the models with $name."
-    lines="$("$py" -I "$script" --out "$models_dir" --print-env 2>/dev/null)" \
-        || lines="$(models_env_5_4_0 "$name")" \
+    lines="$("$py" -I "$script" --out "$models_dir" --print-env)" \
         || fail "Couldn't work out where version $version looks for the models of $name."
     while IFS= read -r line; do
         [[ -z "$line" ]] || model_env+=("$line")

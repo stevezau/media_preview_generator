@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from media_preview_generator.markers.publishers.base import Capability, PublishError
-from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
+from media_preview_generator.plex_db.codec import decode_extra_data, encode_extra_data
+from media_preview_generator.plex_db.errors import Capability, PublishError
 
 
 def native_title(control="\x16"):
@@ -66,10 +66,12 @@ def test_ambiguous_or_other_malformed_json_is_not_repaired(damage):
         raw = raw.replace("{", '{"ma:\\u0074itle":"other",', 1)
     elif damage == "nontext":
         raw = raw.replace('"ma:samplingRate":"48000"', '"ma:samplingRate":48000')
-    elif damage == "empty_key":
-        raw = raw.replace('"unknown:preserve"', '""')
-    elif damage == "control_key":
-        raw = raw.replace('"unknown:preserve"', '"unknown:\\u0016preserve"')
+    elif damage in ("empty_key", "control_key"):
+        # The url mirror holds the bad key too, so only the key check can refuse it. The control character differs
+        # from the title's, which is turned back into its raw form.
+        fields = {name: value for name, value in expected.items() if name != "url"}
+        fields["" if damage == "empty_key" else "unknown:\x01preserve"] = fields.pop("unknown:preserve")
+        raw = encode_extra_data(fields).replace("\\u0016", "\x16")
     elif damage == "surrogate_key":
         raw = raw.replace('"unknown:preserve"', '"unknown:\\ud800preserve"')
     elif damage == "mirror_mismatch":
@@ -119,3 +121,19 @@ def test_control_character_cannot_repair_an_invalid_backslash_escape():
     raw = raw.replace("\x16", "\\\x16")
     with pytest.raises(PublishError):
         decode_extra_data(raw)
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ('{"ma:samplingRate":48000}', "Plex extra_data holds a non-text value"),
+        ('{"ma:title":"a \x16"}', "Plex extra_data title cannot be read losslessly"),
+        ("b=1&a=2", "Plex extra_data is in a form this app doesn't know"),
+    ],
+    ids=["non-text", "title-without-its-mirror", "unknown-form"],
+)
+def test_a_refusal_names_no_feature(raw, message):
+    """Loudness and voice activity read the same data and pass the refusal on as it is."""
+    with pytest.raises(PublishError) as caught:
+        decode_extra_data(raw)
+    assert str(caught.value) == message

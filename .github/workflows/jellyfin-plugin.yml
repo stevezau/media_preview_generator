@@ -43,6 +43,7 @@ jobs:
       github.actor == github.repository_owner
       && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     strategy:
@@ -84,7 +85,7 @@ jobs:
           elif [[ "$REF_TAG" == plugin-v* ]]; then
             VERSION="${REF_TAG#plugin-v}"
           else
-            VERSION=$(grep -oP '<Version>\K10\.11\.[^<]+' jellyfin-plugin/Jellyfin.Plugin.MediaPreviewBridge.csproj)
+            VERSION=$(grep -oP '<Version>\K10\.11\.[^<]+' plugins/jellyfin/Jellyfin.Plugin.MediaPreviewBridge.csproj)
           fi
           # The tag names the 10.11 build; the 12.0 build is derived from it.
           if [[ ! "$VERSION" =~ ^10\.11\.[0-9]+\.[0-9]+$ ]]; then
@@ -101,7 +102,7 @@ jobs:
           echo "Release $VERSION → Jellyfin $ABI build $ROW_VERSION"
 
       - name: Build
-        working-directory: jellyfin-plugin
+        working-directory: plugins/jellyfin
         env:
           ABI: ${{ matrix.abi }}
           ROW_VERSION: ${{ steps.ver.outputs.row_version }}
@@ -116,7 +117,7 @@ jobs:
 
       - name: Pack zip
         id: pack
-        working-directory: jellyfin-plugin
+        working-directory: plugins/jellyfin
         env:
           TFM: ${{ matrix.tfm }}
           ROW_VERSION: ${{ steps.ver.outputs.row_version }}
@@ -134,7 +135,7 @@ jobs:
           echo "$ZIP → MD5 $CHECKSUM"
 
       - name: Create / update GitHub release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: plugin-v${{ steps.ver.outputs.release_version }}
           # A manual run creates the tag; without this GitHub puts it on the default branch's head, not on the
@@ -152,7 +153,7 @@ jobs:
 
             Once the repo is added, **Media Preview Bridge** appears in
             the catalogue and updates automatically.
-          files: jellyfin-plugin/${{ steps.pack.outputs.zip }}
+          files: plugins/jellyfin/${{ steps.pack.outputs.zip }}
           fail_on_unmatched_files: true
 
       - name: Summary

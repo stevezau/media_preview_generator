@@ -164,12 +164,15 @@ def make_fixtures(ffmpeg: str, work: Path, long_seconds: int) -> list[Case]:
     return cases
 
 
-def report(binary: str, case: Case) -> dict[str, Any]:
-    command = [binary, "-hide_banner", "-nostats"]
+def analyze_command(binary: str, case: Case) -> list[str]:
+    args = [binary, "-hide_banner", "-nostats"]
     if case.codec.lower() == "eac3":
-        command += ["-drc_scale", "0"]
-    command += ["-i", str(case.path), "-map", f"0:{case.stream}", "-af", FILTER, "-f", "null", "-"]
-    stderr = run(command).stderr or ""
+        args += ["-drc_scale", "0"]
+    return args + ["-i", str(case.path), "-map", f"0:{case.stream}", "-af", FILTER, "-f", "null", "-"]
+
+
+def report(binary: str, case: Case) -> dict[str, Any]:
+    stderr = run(analyze_command(binary, case)).stderr or ""
     starts = list(JSON_START.finditer(stderr))
     if not starts:
         raise RuntimeError(f"{binary} printed no loudnorm JSON for {case.name}:\n{stderr[-3000:]}")
@@ -182,13 +185,6 @@ def report(binary: str, case: Case) -> dict[str, Any]:
     if missing:
         raise RuntimeError(f"{binary} report for {case.name} lacks Plex loudness fields: {sorted(missing)}")
     return parsed
-
-
-def analyze_command(binary: str, case: Case) -> list[str]:
-    args = [binary, "-hide_banner", "-nostats"]
-    if case.codec.lower() == "eac3":
-        args += ["-drc_scale", "0"]
-    return args + ["-i", str(case.path), "-map", f"0:{case.stream}", "-af", FILTER, "-f", "null", "-"]
 
 
 def compare(reference: str, candidate: str, cases: list[Case]) -> bool:

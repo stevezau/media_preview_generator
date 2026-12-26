@@ -3,7 +3,7 @@
 Plex's Auto-Sync Subtitles reads a part's speech map from ``blobs.db`` (``blob_type`` 8, linked to the part) and trusts
 the part's ``pv:voiceActivityDetectionVersion`` mark. Plex caches the shift it computed for each subtitle in
 ``media_stream_settings``, so a written map also clears those cached shifts. This is the only module that writes any
-of the three. It reuses the Intro & Credits Plex database plumbing (``markers.publishers.plex_db``): this process's
+of the three. It uses the shared Plex database code (``media_preview_generator.plex_db``): this process's
 lock on each file, ``BEGIN IMMEDIATE`` with busy waits, and Plex's own extra_data encoding.
 
 A write takes the library's write lock first and holds it while the blob is swapped and committed in ``blobs.db``,
@@ -23,24 +23,24 @@ from typing import Any, NamedTuple
 
 from loguru import logger
 
-from ..loudness.plex_db import AUDIO, UPDATE_OF, SourceChangedError, SourceFingerprint
-from ..markers.publishers.base import Capability, DatabaseBusyError, PublishError
-from ..markers.publishers.plex_db import (
+from ..audio_jobs.fingerprint import SourceFingerprint
+from ..plex_db.codec import decode_extra_data, encode_extra_data
+from ..plex_db.database import LocalPlexDb
+from ..plex_db.errors import (
     NEWER_PLEX_HINT,
-    WORKER_BUSY_TIMEOUT_S,
-    LocalPlexDb,
-    _db_lock,
-    _same_extra_data,
-    _thread_state,
-    decode_extra_data,
-    encode_extra_data,
+    Capability,
+    DatabaseBusyError,
+    PublishError,
+    SourceChangedError,
+    WrittenUnconfirmed,
     publish_error_from_sqlite,
 )
+from ..plex_db.locks import WORKER_BUSY_TIMEOUT_S
+from ..plex_db.plan import same_extra_data
+from ..plex_db.schema import AUDIO, NOT_OPTIMIZED_COPY, UPDATE_OF
 from . import blob as voice_blob
 from .tracks import AudioTrack
 
-# What a Plex database node advertises when it can run the reads and writes below on Plex's machine.
-VOICE_CAPABILITY = "voice_v1"
 MARK_FIELD = "pv:voiceActivityDetectionVersion"
 MARK_VERSION = "2"
 ERROR_FIELD = "pv:vadErrorCount"
@@ -71,12 +71,48 @@ class LocalVoiceDb(LocalPlexDb):
     """A Plex library database file with the blobs database beside it (``blobs``), both opened by this process."""
 
     blobs: LocalPlexDb
+    WAL_REFUSAL = "Voice activity writes require Plex's live WAL database"
+
+    def _require_wal(self, conn: sqlite3.Connection) -> None:
+        if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+            raise PublishError(self.WAL_REFUSAL, state=Capability.NEEDS_LOCAL_DB)
+
+    def read_parts(self, plex_paths: list[str], *, deadline: float) -> list[VoicePart]:
+        """``plex_db.read_parts`` on this database."""
+        return read_parts(self, plex_paths, deadline=deadline)
+
+    def blob_part_ids(self, *, deadline: float) -> frozenset[int]:
+        """``plex_db.blob_part_ids`` on this database."""
+        return blob_part_ids(self, deadline=deadline)
+
+    def write_part(
+        self,
+        part_id: int,
+        blob: bytes,
+        *,
+        deadline: float,
+        expected: VoicePart,
+        source: SourceFingerprint | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+        replace_own: str | None = None,
+    ) -> bool:
+        """``plex_db.write_part`` on this database."""
+        return write_part(
+            self,
+            part_id,
+            blob,
+            deadline=deadline,
+            expected=expected,
+            source=source,
+            cancel_check=cancel_check,
+            replace_own=replace_own,
+        )
 
     def _prove_identity(self) -> None:
         """Prove the files are the connected Plex's before a write (a guarded database overrides this)."""
 
     @contextmanager
-    def _write_connections(self, *, deadline: float) -> Iterator[tuple[sqlite3.Connection, sqlite3.Connection]]:
+    def write_connections(self, *, deadline: float) -> Iterator[tuple[sqlite3.Connection, sqlite3.Connection]]:
         """Write connections to the library database and ``blobs.db`` at once, both files proven ready first.
 
         The file checks run before either opens: their lock probe would drop the POSIX locks of a connection already
@@ -91,33 +127,22 @@ class LocalVoiceDb(LocalPlexDb):
             failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
             raise failure(report.message, state=report.state)
         with (
-            LocalPlexDb._database(self, read_only=False, deadline=deadline) as library,
-            self.blobs._database(read_only=False, deadline=deadline) as blobs,
+            LocalPlexDb.database(self, read_only=False, deadline=deadline) as library,
+            self.blobs.database(read_only=False, deadline=deadline) as blobs,
         ):
             for conn in (library, blobs):
-                if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
-                    raise PublishError(
-                        "Voice activity writes require Plex's live WAL database", state=Capability.NEEDS_LOCAL_DB
-                    )
+                self._require_wal(conn)
             yield library, blobs
 
     @contextmanager
-    def _blobs_database(self, *, read_only: bool, deadline: float) -> Iterator[sqlite3.Connection]:
-        """A connection to ``blobs.db``, which a write opens only while both files pass ``file_checks``.
+    def blobs_database(self, *, deadline: float) -> Iterator[sqlite3.Connection]:
+        """A read-only connection to ``blobs.db``; writes go through ``write_connections``.
 
         Raises:
-            PublishError: A file isn't ready, or ``blobs.db`` isn't in WAL mode.
+            PublishError: ``blobs.db`` isn't in WAL mode.
         """
-        if not read_only:
-            report = self.file_checks(deadline=deadline)
-            if not report.ready:
-                failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
-                raise failure(report.message, state=report.state)
-        with self.blobs._database(read_only=read_only, deadline=deadline) as conn:
-            if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
-                raise PublishError(
-                    "Voice activity writes require Plex's live WAL database", state=Capability.NEEDS_LOCAL_DB
-                )
+        with self.blobs.database(read_only=True, deadline=deadline) as conn:
+            self._require_wal(conn)
             yield conn
 
 
@@ -138,9 +163,9 @@ class VoicePart(NamedTuple):
     selected_stream_id: int | None
     default_language: str | None
 
-    def identity(self) -> tuple:
+    def identity(self) -> VoicePart:
         """Everything that ties a result to this file and this track choice: all but the mark."""
-        return self[:9] + self[10:]
+        return self._replace(mark=None)
 
 
 def _optional(value: Any, kind: type, name: str) -> Any:
@@ -229,7 +254,7 @@ def _refusal(what: str) -> PublishError:
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608 - fixed table names
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}  # fixed table names
 
 
 def check_schema(conn: sqlite3.Connection) -> None:
@@ -273,11 +298,8 @@ _PART_SELECT = (
     "mp.extra_data FROM media_parts mp JOIN media_items mi ON mi.id = mp.media_item_id "
     "JOIN metadata_items md ON md.id = mi.metadata_item_id "
 )
-# Plex's optimized copies ("Plex Versions") are never analysed, as for loudness.
-_LIVE = (
-    "mp.deleted_at IS NULL AND mi.deleted_at IS NULL "
-    "AND NOT (COALESCE(mi.proxy_type, 0) != 0 AND REPLACE(mp.file, char(92), '/') LIKE '%/Plex Versions/%')"
-)
+# Plex's optimized copies are never analysed, as for loudness.
+_LIVE = "mp.deleted_at IS NULL AND mi.deleted_at IS NULL AND " + NOT_OPTIMIZED_COPY
 
 
 def mark_of(extra_data: str | None) -> str | None:
@@ -288,7 +310,7 @@ def mark_of(extra_data: str | None) -> str | None:
 
 
 def _parts(conn: sqlite3.Connection, where: str, params: Sequence[object]) -> list[VoicePart]:
-    rows = conn.execute(f"{_PART_SELECT}WHERE {where} AND {_LIVE} ORDER BY mp.id", params).fetchall()  # noqa: S608
+    rows = conn.execute(f"{_PART_SELECT}WHERE {where} AND {_LIVE} ORDER BY mp.id", params).fetchall()
     if not rows:
         return []
     language = conn.execute("SELECT default_audio_language FROM accounts WHERE id = ?", (OWNER_ACCOUNT,)).fetchone()
@@ -342,32 +364,32 @@ def _check_schema_for_read(db: LocalVoiceDb, conn: sqlite3.Connection) -> None:
     getattr(db, "check_schema_for_read", check_schema)(conn)
 
 
-def read_parts(db: LocalVoiceDb, plex_paths: list[str], *, deadline: float) -> tuple[list[VoicePart], bool]:
+def read_parts(db: LocalVoiceDb, plex_paths: list[str], *, deadline: float) -> list[VoicePart]:
     """The live parts at these paths (as Plex names them), with their audio tracks and voice activity mark.
 
     Returns:
-        The parts, and whether Plex has a live part there at all. A part of another type than movie or episode comes
-        back with its ``metadata_type`` set; the job skips it.
+        The parts; empty when Plex has no live part there. A part of another type than movie or episode comes back
+        with its ``metadata_type`` set; the job skips it.
 
     Raises:
         PublishError: The database couldn't be read or isn't the tested schema.
     """
     if not plex_paths:
-        return [], False
+        return []
     marks = ",".join("?" * len(plex_paths))
     try:
-        with db._database(read_only=True, deadline=deadline) as conn:
+        with db.database(read_only=True, deadline=deadline) as conn:
             _check_schema_for_read(db, conn)
             parts = _parts(conn, f"mp.file IN ({marks})", plex_paths)
     except sqlite3.Error as exc:
         raise publish_error_from_sqlite(exc) from exc
-    return parts, bool(parts)
+    return parts
 
 
 def blob_part_ids(db: LocalVoiceDb, *, deadline: float) -> frozenset[int]:
     """The ids of the parts that have a voice activity blob, in one query."""
     try:
-        with db._blobs_database(read_only=True, deadline=deadline) as conn:
+        with db.blobs_database(deadline=deadline) as conn:
             check_blobs_schema(conn)
             rows = conn.execute(
                 "SELECT linked_id FROM blobs WHERE linked_type = ? AND blob_type = ?",
@@ -378,6 +400,24 @@ def blob_part_ids(db: LocalVoiceDb, *, deadline: float) -> frozenset[int]:
     return frozenset(row[0] for row in rows if isinstance(row[0], int))
 
 
+def _offset_rows(conn: sqlite3.Connection, part_id: int) -> Iterator[tuple[int, dict[str, str], bool]]:
+    """The subtitle stream settings rows of a part that hold a cached shift: row id, fields and whether the row is
+    URL-encoded. They are decoded to be matched, since a URL-encoded row spells the key ``at%3AautoOffset``.
+
+    Raises:
+        PublishError: A row isn't in a form this app knows.
+    """
+    rows = conn.execute(
+        "SELECT mss.id, mss.extra_data FROM media_stream_settings mss "
+        "JOIN media_streams ms ON ms.id = mss.media_stream_id WHERE ms.media_part_id = ? AND ms.stream_type_id = ?",
+        (part_id, SUBTITLE),
+    ).fetchall()
+    for row_id, extra_data in rows:
+        fields, url_form = decode_extra_data(extra_data)
+        if any(key.startswith(OFFSET_PREFIX) for key in fields):
+            yield row_id, fields, url_form
+
+
 def clear_offsets(conn: sqlite3.Connection, part_id: int) -> int:
     """Remove Plex's cached ``at:autoOffset*`` shifts from every account's subtitle streams of a part.
 
@@ -386,16 +426,8 @@ def clear_offsets(conn: sqlite3.Connection, part_id: int) -> int:
     Returns:
         How many rows changed.
     """
-    rows = conn.execute(
-        "SELECT mss.id, mss.extra_data FROM media_stream_settings mss "
-        "JOIN media_streams ms ON ms.id = mss.media_stream_id WHERE ms.media_part_id = ? AND ms.stream_type_id = ?",
-        (part_id, SUBTITLE),
-    ).fetchall()
     changed = 0
-    for row_id, extra_data in rows:
-        fields, url_form = decode_extra_data(extra_data)
-        if not any(key.startswith(OFFSET_PREFIX) for key in fields):
-            continue
+    for row_id, fields, url_form in _offset_rows(conn, part_id):
         kept = {k: v for k, v in fields.items() if k != "url" and not k.startswith(OFFSET_PREFIX)}
         if kept:
             conn.execute(
@@ -424,7 +456,7 @@ def _check_blob(blob: bytes, expected: VoicePart) -> None:
 
 def _blob_row(conn: sqlite3.Connection, part_id: int) -> tuple | None:
     return conn.execute(
-        f"SELECT {_BLOB_COLUMNS} FROM blobs WHERE linked_type = ? AND linked_id = ? AND blob_type = ?",  # noqa: S608
+        f"SELECT {_BLOB_COLUMNS} FROM blobs WHERE linked_type = ? AND linked_id = ? AND blob_type = ?",
         (voice_blob.LINKED_TYPE, part_id, voice_blob.BLOB_TYPE),
     ).fetchone()
 
@@ -439,7 +471,7 @@ def _swap_blob(blobs: sqlite3.Connection, db: LocalVoiceDb, part_id: int, blob: 
     Raises:
         DatabaseBusyError: Plex kept ``blobs.db``'s write lock past ``deadline``; nothing was changed.
     """
-    db._begin_write(blobs, deadline)
+    db.blobs.locked_begin_write(blobs, deadline)
     try:
         previous = _blob_row(blobs, part_id)
         blobs.execute(
@@ -465,13 +497,13 @@ def _restore_blob(
     """Put the replaced blob row back, or delete ours when there was none. Runs on the open ``blobs.db`` connection
     with no new checks. A failure is logged, not raised: the error that made the write fail is the one to report."""
     try:
-        db._begin_write(blobs, time.monotonic() + WORKER_BUSY_TIMEOUT_S)
+        db.blobs.locked_begin_write(blobs, time.monotonic() + WORKER_BUSY_TIMEOUT_S)
         try:
             now = _blob_row(blobs, part_id)
             if now is not None and now[1] == ours:
                 blobs.execute("DELETE FROM blobs WHERE id = ?", (now[0],))
                 if previous is not None:
-                    blobs.execute(f"INSERT INTO blobs ({_BLOB_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)", previous)  # noqa: S608
+                    blobs.execute(f"INSERT INTO blobs ({_BLOB_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)", previous)
             blobs.execute("COMMIT")
         except BaseException:
             if blobs.in_transaction:
@@ -504,18 +536,7 @@ def _merged_extra_data(conn: sqlite3.Connection, part_id: int) -> str | None:
     if ERROR_FIELD in fields:
         fields[ERROR_FIELD] = "0"
     after = encode_extra_data(fields, url_form=url_form)
-    return None if _same_extra_data(before, after) else after
-
-
-def _begin_library_write(db: LocalVoiceDb, library: sqlite3.Connection, deadline: float) -> None:
-    """``BEGIN IMMEDIATE`` on the library, with the library's process lock (not ``blobs.db``'s, opened after it) as the
-    one marked waiting for Plex, so another task's busy message names Plex."""
-    held_before = getattr(_thread_state, "holding", None)
-    _thread_state.holding = _db_lock(db._path() or "")  # the library is open, so its path is known
-    try:
-        db._begin_write(library, deadline)
-    finally:
-        _thread_state.holding = held_before
+    return None if same_extra_data(before, after) else after
 
 
 def _write_both(
@@ -535,7 +556,7 @@ def _write_both(
     out to be done already."""
     check_schema(library)
     check_blobs_schema(blobs)
-    _begin_library_write(db, library, deadline)
+    db.locked_begin_write(library, deadline)
     try:
         if source is not None:
             source.verify()
@@ -565,23 +586,17 @@ def _write_both(
     return True
 
 
-class WrittenUnconfirmed(PublishError):
-    """The blob and the mark are committed, but reading them back didn't show all of it."""
-
-
 def _read_back(db: LocalVoiceDb, part_id: int, blob: bytes, deadline: float) -> str | None:
     """What Plex's database doesn't show of the write, or None when it shows all of it."""
-    with db._blobs_database(read_only=True, deadline=deadline) as conn:
+    with db.blobs_database(deadline=deadline) as conn:
         row = _blob_row(conn, part_id)
     if row is None or row[1] != blob:
         return "Plex's database doesn't hold the voice activity blob just written"
-    with db._database(read_only=True, deadline=deadline) as conn:
+    with db.database(read_only=True, deadline=deadline) as conn:
         mark = conn.execute("SELECT extra_data FROM media_parts WHERE id = ?", (part_id,)).fetchone()
         if mark is None or not mark_done(mark_of(mark[0])):
             return "Plex's database doesn't show the voice activity mark just written"
-        if conn.execute("SELECT 1 FROM media_stream_settings mss JOIN media_streams ms ON ms.id = mss.media_stream_id "
-                        "WHERE ms.media_part_id = ? AND ms.stream_type_id = ? AND mss.extra_data LIKE ?",
-                        (part_id, SUBTITLE, f"%{OFFSET_PREFIX}%")).fetchone():  # fmt: skip
+        if next(_offset_rows(conn, part_id), None) is not None:
             return "Plex's database still holds the cached subtitle shift it should have dropped"
     return None
 
@@ -626,17 +641,17 @@ def write_part(
     """
     _check_blob(blob, expected)
     try:
-        with db._database(read_only=True, deadline=deadline) as conn:
+        with db.database(read_only=True, deadline=deadline) as conn:
             _check_schema_for_read(db, conn)
             current = _same_part(_read_part(conn, part_id), expected)
-        with db._blobs_database(read_only=True, deadline=deadline) as conn:
+        with db.blobs_database(deadline=deadline) as conn:
             check_blobs_schema(conn)
             existing = _blob_row(conn, part_id)
         if _already_done(current, existing, replace_own):
             return False
         if cancel_check and cancel_check():
             raise PublishError(CANCELLED)
-        with db._write_connections(deadline=deadline) as (library, blobs):
+        with db.write_connections(deadline=deadline) as (library, blobs):
             written = _write_both(
                 db,
                 library,

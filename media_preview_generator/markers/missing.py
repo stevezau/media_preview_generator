@@ -4,18 +4,18 @@ A series deleted whole (Sonarr removing a show) takes its season folders with it
 sweep uses can't tell it from a disk that isn't mounted. Here a file counts as missing only when nothing is at its path,
 not even a symlink (a library of links into a remote mount that dropped keeps them, dangling), every disk root it lies
 under (its library's folder, its path mapping's local folder) is there and holds entries, and the nearest folder above
-it that still exists holds entries too (``fs.gone_from_disk`` with ``trust_roots``). A root that is missing, empty or
-unreadable (a stale handle) keeps the file unmarked, and so does a file under no library.
+it that still exists holds entries too (``filesystem.gone_from_disk`` with ``trust_roots``). A root that is missing,
+empty or unreadable (a stale handle) keeps the file unmarked, and so does a file under no library.
 
 Even then the file is only marked: a mergerfs pool with a branch down, or a bind mount showing a stale underlay, looks
 exactly like a deletion from here. Nothing stored about the file goes (decisions, locked and edited markers, publish
 records), and the mark comes off as soon as the file is seen again: any job that finds it on disk, a new file stored at
-its path, or the sweep below. Marked files are left out of what lists files to work on (the decide-again job, Check
-servers' re-reads of servers' own markers and undelivered locks).
+its path, or the sweep below. Marked files are left out of what lists files to work on (Check servers' re-reads of
+servers' own markers and undelivered locks).
 
-Three places mark: a job's run of a file it finds missing (holding that file's run lock), the decide-again job before
-it lists its files, and a sweep on the fingerprint sweep's thread and schedule, which also clears the marks of files
-that are back. The last two skip a file a job is running (``locks.FILE_RUN_LOCKS``).
+Two places mark: a job's run of a file it finds missing (holding that file's run lock), and a sweep on the fingerprint
+sweep's thread and schedule, which also clears the marks of files that are back and skips a file a job is running
+(``locks.FILE_RUN_LOCKS``).
 """
 
 from __future__ import annotations
@@ -28,21 +28,21 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from ..servers.ownership import path_mapping_candidates
-from .fs import gone_from_disk
+from ..filesystem import gone_from_disk
+from ..path_mapping import library_local_folders, path_mapping_candidates
+from ..utils import log_swallowed
 from .locks import FILE_RUN_LOCKS
 
 if TYPE_CHECKING:
     from ..servers.base import ServerConfig
-    from .store import FileRecord, MarkerStore
+    from .store import MarkerStore
+    from .store_rows import FileRecord
 
 # The INFO line each pass that marks files logs (``logger.info(MISSING_LINE, count)``).
 MISSING_LINE = "{} files are missing from disk; they're left out of Intro & Credits jobs until they come back"
 # How long one file's check may take on a job's thread. A stalled network share blocks a stat instead of failing, so a
 # check that doesn't answer in time leaves the file unmarked.
 CHECK_TIMEOUT_S = 5.0
-# How long the decide-again job checks its listed files before listing the rest as they are.
-LIST_BUDGET_S = 60.0
 # Files one sweep checks, from where the last one stopped, and the time after which it checks no further file.
 MAX_SWEEP_CHECKS = 2_000
 SWEEP_BUDGET_S = 60.0
@@ -64,12 +64,16 @@ def library_folders(configs: Iterable[ServerConfig]) -> Iterator[list[tuple[str,
             continue
         mappings = list(cfg.path_mappings or [])
         for library in cfg.libraries:
-            yield [
-                (local.rstrip("/"), mapping_root)
-                for remote in library.remote_paths
-                if (remote or "").strip()
-                for local, mapping_root in path_mapping_candidates(remote, mappings)
-            ]
+            folders: list[tuple[str, str | None]] = []
+            for remote in library.remote_paths:
+                if not (remote or "").strip():
+                    continue
+                mapped = path_mapping_candidates(remote, mappings)
+                # A mapping naming a folder inside the library folder (one library over several disks) follows those,
+                # and is its own mapping folder.
+                mapped += [(inner, inner) for inner in library_local_folders(remote, mappings)[len(mapped) :]]
+                folders.extend((local.rstrip("/"), mapping_root) for local, mapping_root in mapped)
+            yield folders
 
 
 def disk_roots(canonical_path: str, configs: Iterable[ServerConfig]) -> tuple[str, ...]:
@@ -131,21 +135,26 @@ def _log_marked(marked: int) -> None:
         logger.info(MISSING_LINE, marked)
 
 
-def _within(work: Callable[[threading.Event], None], timeout_s: float) -> None:
-    """Run ``work`` on a helper thread for at most ``timeout_s`` (a stalled share blocks a stat rather than fail); it is
-    told to stop (the event) when the time is up, and checks it between files. A failure is logged at DEBUG."""
-    stop = threading.Event()
+def _within(work: Callable[[], None], timeout_s: float) -> None:
+    """Run ``work`` on a helper thread, waiting at most ``timeout_s`` for it (a stalled share blocks a stat rather than
+    fail). A failure is logged as a warning: the disk checks handle their own errors, so one that gets here is a fault
+    to see."""
 
     def run() -> None:
         try:
-            work(stop)
+            work()
         except Exception as exc:
-            logger.debug("Couldn't tell whether files are missing from disk: {}", type(exc).__name__)
+            log_swallowed(
+                "WARNING", "Couldn't tell whether files are missing from disk: {}: {}", type(exc).__name__, exc, exc=exc
+            )
 
     worker = threading.Thread(target=run, name="markers-missing-check", daemon=True)
-    worker.start()
+    try:
+        worker.start()
+    except RuntimeError as exc:  # no thread to be had (a process limit): the files stay unmarked
+        logger.warning("Couldn't tell whether files are missing from disk: {}", exc)
+        return
     worker.join(timeout_s)
-    stop.set()
 
 
 def mark_if_missing(store: MarkerStore, rec: FileRecord | None, configs: Sequence[ServerConfig]) -> bool:
@@ -165,11 +174,11 @@ def mark_if_missing(store: MarkerStore, rec: FileRecord | None, configs: Sequenc
     if rec is None or rec.missing_since is not None:
         return False
     answer: list[bool] = []
-    _within(lambda _stop: answer.append(_missing(rec.canonical_path, configs, {})), CHECK_TIMEOUT_S)
+    _within(lambda: answer.append(_missing(rec.canonical_path, configs, {})), CHECK_TIMEOUT_S)
     try:
         return bool(answer and answer[0]) and store.mark_missing(rec)
     except Exception as exc:
-        logger.warning("Couldn't mark a file missing from disk in markers.db: {}", exc)
+        log_swallowed("WARNING", "Couldn't mark a file missing from disk in markers.db: {}", exc, exc=exc)
         return False
 
 
@@ -188,7 +197,7 @@ def gone_now(rec: FileRecord, configs: Sequence[ServerConfig]) -> bool | None:
     """
     answer: list[bool | None] = []
 
-    def check(_stop: threading.Event) -> None:
+    def check() -> None:
         if _on_disk(rec.canonical_path):
             answer.append(False)
         elif rec.missing_since is not None or _missing(rec.canonical_path, configs, {}):
@@ -228,7 +237,7 @@ def adopt_moved(store: MarkerStore, path: str, size: int, mtime_ns: int) -> File
         if candidates:
             found: list[FileRecord | None] = []
             _within(
-                lambda _stop: found.append(next((rec for rec in candidates if not _on_disk(rec.canonical_path)), None)),
+                lambda: found.append(next((rec for rec in candidates if not _on_disk(rec.canonical_path)), None)),
                 CHECK_TIMEOUT_S,
             )
             old = found[0] if found else None
@@ -243,36 +252,8 @@ def adopt_moved(store: MarkerStore, path: str, size: int, mtime_ns: int) -> File
         # Another run (a sibling's season step) may have given it its row meanwhile.
         return store.get_file(path)
     except Exception as exc:
-        logger.warning("Couldn't look for where {} was moved from in markers.db: {}", path, exc)
+        log_swallowed("WARNING", "Couldn't look for where {} was moved from in markers.db: {}", path, exc, exc=exc)
         return None
-
-
-def mark_missing_files(store: MarkerStore, paths: Iterable[str], configs: Sequence[ServerConfig]) -> int:
-    """Mark the files among ``paths`` that are missing from disk, checking for at most ``LIST_BUDGET_S``, and log how
-    many. A file a job is running is skipped. Never raises.
-
-    Args:
-        store: The markers store.
-        paths: Local paths of files markers.db knows.
-        configs: The servers' configs (for their disk roots).
-
-    Returns:
-        How many files were marked.
-    """
-    marked: list[str] = []
-
-    def work(stop: threading.Event) -> None:
-        folders: dict[str, bool] = {}
-        for path in sorted(set(paths)):
-            if stop.is_set():
-                return
-            rec = store.get_file(path)
-            if rec is not None and _check(store, rec, configs, folders) == "marked":
-                marked.append(path)
-
-    _within(work, LIST_BUDGET_S)
-    _log_marked(len(marked))
-    return len(marked)
 
 
 def sweep_missing_files(

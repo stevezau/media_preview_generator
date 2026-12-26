@@ -3,20 +3,17 @@ from unittest.mock import MagicMock, create_autospec
 import pytest
 import requests
 
-from media_preview_generator.markers.models import Candidate, MarkerType, MediaIds, Source
+from media_preview_generator.marker_types import Candidate, FileIdentity, MarkerType, MediaIds, Source
 from media_preview_generator.markers.sources import online
-from media_preview_generator.markers.sources import theintrodb as theintrodb_mod
 from media_preview_generator.markers.sources.introdb import IntroDbClient
 from media_preview_generator.markers.sources.ratelimit import Acquire, SourceLimiter
 from media_preview_generator.markers.sources.skipdb import SkipDbClient
 from media_preview_generator.markers.sources.theintrodb import (
-    API_ROOT,
-    BASE_URL,
     TheIntroDbClient,
     id_param,
-    is_forbidden,
     series_key,
 )
+from media_preview_generator.markers.store_rows import SHARE_SENT
 
 T = MarkerType
 RM_S01E01 = MediaIds("episode", tmdb="60625", imdb="tt2861424", tvdb="275274", season=1, episode=1)
@@ -46,6 +43,27 @@ def _session(*responses, error=None):
     else:
         session.get.side_effect = list(responses)
     return session
+
+
+def _sent_share(store):
+    """Record an intro (1000 to 30000 ms) of tvdb episode 9001 as sent: queued under DVD order S03E09, stored under
+    the default order's S01E01."""
+    rec = store.upsert_file(FileIdentity("/m/a.mkv", 1, 1), duration_ms=2_400_000, season_key="s", is_movie=False)
+    store.queue_share(
+        rec.id,
+        T.INTRO,
+        ids=MediaIds("episode", tvdb="275274", season=3, episode=9),
+        episode_tvdb="9001",
+        mapping="dvd",
+        log_title="t",
+        start_ms=1000,
+        end_ms=30_000,
+        duration_ms=2_400_000,
+        locked=True,
+        ready_at="2026-01-01T00:00:00+00:00",
+    )
+    sent = store.share_rows(rec.id)[T.INTRO]
+    store.record_share_result(rec.id, T.INTRO, SHARE_SENT, row=sent, tidb=("275274", 1, 1))
 
 
 class TestTheIntroDb:
@@ -116,7 +134,9 @@ class TestTheIntroDb:
         result = TheIntroDbClient(key, limiter=lim, session=session).lookup(
             RM_S01E01, duration_ms=1_321_000, priority=2
         )
-        assert result == online.LookupResult("unavailable", detail="TheIntroDB API key contains invalid characters")
+        assert result == online.LookupResult(
+            "unavailable", detail="TheIntroDB API key contains invalid characters", reason=online.Refusal.KEY_REFUSED
+        )
         session.get.assert_not_called()
         lim.acquire.assert_not_called()
 
@@ -128,23 +148,16 @@ class TestTheIntroDb:
     @pytest.mark.parametrize(
         ("ids", "param"),
         [
-            (MediaIds("episode", tvdb="275274", season=1, episode=1), {"tvdb_id": "275274"}),
-            (MediaIds("episode", imdb="tt2861424", season=1, episode=1), {"imdb_id": "tt2861424"}),
-            (MediaIds("episode", imdb="tt2861424", tvdb="275274", season=1, episode=1), {"tvdb_id": "275274"}),
-            (MediaIds("episode", tmdb="60625", imdb="tt2861424", season=1, episode=1), {"tmdb_id": "60625"}),
+            (RM_S01E01, {"tvdb_id": "275274", "season": 1, "episode": 1}),
             (TOY_STORY, {"tmdb_id": "862"}),
-            (MediaIds("movie", imdb="tt0114709"), {"imdb_id": "tt0114709"}),
         ],
+        ids=["episode", "movie"],
     )
-    def test_id_preference(self, ids, param):
+    def test_the_request_names_the_item_and_its_length(self, ids, param):
         session = MagicMock()
         session.get.return_value = _resp(404, {"error": "not found"})
         result = TheIntroDbClient(limiter=_limiter(), session=session).lookup(ids, duration_ms=1000, priority=2)
-        params = session.get.call_args.kwargs["params"]
-        assert {k: v for k, v in params.items() if k.endswith("_id")} == param
-        assert ("season" in params) is ids.is_episode
-        assert ("episode" in params) is ids.is_episode
-        assert params["duration_ms"] == 1000
+        assert session.get.call_args.kwargs["params"] == {**param, "duration_ms": 1000}
         assert result.status == "no_data"
 
     @pytest.mark.parametrize(
@@ -181,10 +194,8 @@ class TestTheIntroDb:
         session.get.assert_not_called()
         lim.acquire.assert_not_called()
 
-    @pytest.mark.parametrize(
-        ("status", "detail"), [(401, "API key"), (403, "API key"), (500, "HTTP 500"), (429, "HTTP 429")]
-    )
-    def test_error_statuses_are_unavailable(self, status, detail):
+    @pytest.mark.parametrize(("status", "detail"), [(401, "API key"), (403, "API key")])
+    def test_a_refused_key_is_unavailable_and_never_echoed(self, status, detail):
         session = MagicMock()
         session.get.return_value = _resp(status, {})
         result = TheIntroDbClient(SECRET, limiter=_limiter(), session=session).lookup(
@@ -229,6 +240,8 @@ class TestTheIntroDb:
         import threading
         import time
 
+        reads: list[bool] = []
+
         class SlowFlag:
             """Widens the check-then-set gap so threads interleave there; only the lock keeps the warning single."""
 
@@ -236,6 +249,7 @@ class TestTheIntroDb:
                 if obj is None:
                     return self
                 value = obj.__dict__.get("_slow_flag", False)
+                reads.append(value)
                 time.sleep(0.005)  # other threads read the same value before this one acts on it
                 return value
 
@@ -255,6 +269,8 @@ class TestTheIntroDb:
         for t in threads:
             t.join()
         assert session.get.call_count == 16
+        # One read per refused lookup: the patched flag is the one the client checks.
+        assert len(reads) == 16
         assert len([r for r in loguru_caplog.records if r.levelname == "WARNING"]) == 1
 
     def test_each_job_s_client_warns_again(self, loguru_caplog):
@@ -372,14 +388,6 @@ class TestTheIntroDb:
         )
         assert result.status == "ok"
 
-    def test_matching_tvdb_echo_is_accepted_when_queried_by_tvdb(self):
-        body = {**TIDB_EP, "intro": [{"start_ms": 0, "end_ms": 30000}]}
-        ids = MediaIds("episode", tvdb="275274", season=1, episode=1)
-        result = TheIntroDbClient(limiter=_limiter(), session=_session(_resp(200, body))).lookup(
-            ids, duration_ms=1_321_000, priority=2
-        )
-        assert result.status == "ok"
-
     @pytest.mark.parametrize(
         ("ids", "body"),
         [
@@ -398,18 +406,6 @@ class TestTheIntroDb:
             ids, duration_ms=1_321_000, priority=2
         )
         assert result == online.LookupResult("unavailable", detail="TheIntroDB returned an unexpected response")
-
-    def test_an_episode_asks_by_tvdb_before_tmdb(self):
-        session = MagicMock()
-        session.get.return_value = _resp(404, {"error": "x"})
-        TheIntroDbClient(limiter=_limiter(), session=session).lookup(RM_S01E01, duration_ms=1000, priority=2)
-        params = session.get.call_args.kwargs["params"]
-        assert (params["tvdb_id"], "tmdb_id" in params, "imdb_id" in params) == ("275274", False, False)
-
-    def test_a_movie_asks_by_tmdb_then_imdb_never_tvdb(self):
-        assert id_param(MediaIds("movie", tmdb="862", imdb="tt0114709", tvdb="9")) == ("tmdb_id", "862")
-        assert id_param(MediaIds("movie", imdb="tt0114709", tvdb="9")) == ("imdb_id", "tt0114709")
-        assert id_param(MediaIds("movie", tvdb="9")) is None
 
     def test_series_key_prefers_tvdb(self):
         assert series_key(RM_S01E01) == "tvdb:275274"
@@ -539,48 +535,25 @@ class TestTheIntroDb:
         result, _, _ = self._run(body, [(T.CREDITS, 900_000, 1_300_000)])
         assert len(result.candidates) == 1
 
-    def test_another_episodes_sent_span_is_not_dropped(self):
+    def test_a_dvd_order_submission_is_dropped_by_the_default_order_numbers_it_was_stored_under(self, store):
+        _sent_share(store)
+        body = {**TIDB_EP, "intro": [{"start_ms": 1200, "end_ms": 30_200}]}
+        client = TheIntroDbClient(
+            "k", limiter=_limiter(), session=_session(_resp(200, body)), own_sent=store.sent_share_spans
+        )
+        result = client.lookup(RM_S01E01, duration_ms=1_321_000, priority=2)
+        assert result.candidates == ()
+
+    def test_a_tmdb_addressed_episode_is_matched_by_the_series_the_answer_names(self):
         body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000}]}
-        result, calls, _ = self._run(body, [])
-        assert len(result.candidates) == 1
-        assert calls == [self.EP_CALL]
+        result, calls, _ = self._run(
+            body, [(T.INTRO, 1000, 30_000)], ids=MediaIds("episode", tmdb="60625", season=1, episode=1)
+        )
+        assert result.candidates == ()
+        assert calls == [{"tvdb": str(TIDB_EP["tvdb_id"]), "season": TIDB_EP["season"], "episode": TIDB_EP["episode"]}]
 
-    def test_a_dvd_order_submission_is_dropped_by_the_default_order_numbers_it_was_stored_under(self, tmp_path):
-        from media_preview_generator.markers.models import FileIdentity
-        from media_preview_generator.markers.store import SHARE_SENT, MarkerStore
-
-        store = MarkerStore(str(tmp_path / "m.db"))
-        try:
-            rec = store.upsert_file(
-                FileIdentity("/m/a.mkv", 1, 1), duration_ms=2_400_000, season_key="s", is_movie=False
-            )
-            ids = MediaIds("episode", tvdb="275274", season=3, episode=9)
-            store.queue_share(
-                rec.id,
-                T.INTRO,
-                ids=ids,
-                episode_tvdb="9001",
-                mapping="dvd",
-                log_title="t",
-                start_ms=1000,
-                end_ms=30_000,
-                duration_ms=2_400_000,
-                locked=True,
-                ready_at="2026-01-01T00:00:00+00:00",
-            )
-            sent = store.share_rows(rec.id)[T.INTRO]
-            store.record_share_result(rec.id, T.INTRO, SHARE_SENT, row=sent, tidb=("275274", 1, 1))
-            body = {**TIDB_EP, "intro": [{"start_ms": 1200, "end_ms": 30_200}]}
-            client = TheIntroDbClient(
-                "k", limiter=_limiter(), session=_session(_resp(200, body)), own_sent=store.sent_share_spans
-            )
-            result = client.lookup(RM_S01E01, duration_ms=1_321_000, priority=2)
-            assert result.candidates == ()
-        finally:
-            store.close()
-
-    def test_a_tmdb_addressed_episode_drops_nothing(self):
-        body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000}]}
+    def test_an_episode_answer_without_a_series_id_keeps_its_rows(self):
+        body = {**TIDB_EP, "tvdb_id": None, "intro": [{"start_ms": 1000, "end_ms": 30_000}]}
         result, calls, _ = self._run(
             body, [(T.INTRO, 1000, 30_000)], ids=MediaIds("episode", tmdb="60625", season=1, episode=1)
         )
@@ -600,26 +573,20 @@ class TestTheIntroDb:
         assert result.candidates == ()
         assert calls == [call]
 
-    def test_without_own_sent_details_is_not_forced(self):
-        session = MagicMock()
-        session.get.return_value = _resp(200, TIDB_EP)
-        TheIntroDbClient("k", limiter=_limiter(), session=session).lookup(RM_S01E01, duration_ms=1000, priority=2)
-        assert "details" not in session.get.call_args.kwargs["params"]
-
-    def test_the_parser_version_moved_on(self):
-        assert theintrodb_mod.PARSER_VERSION == 2
-
     @pytest.mark.parametrize(
-        ("detail", "expected"),
+        ("key", "status", "reason"),
         [
-            ("TheIntroDB rejected the API key (HTTP 403)", True),
-            ("TheIntroDB rejected the API key (HTTP 401)", False),
-            ("TheIntroDB requires an API key (HTTP 403)", True),
-            ("TheIntroDB HTTP 403", False),
+            (SECRET, 401, online.Refusal.KEY_REFUSED),
+            (SECRET, 403, online.Refusal.ACCOUNT_LOCKED),
+            ("", 401, online.Refusal.KEY_REFUSED),
+            ("", 403, online.Refusal.ACCOUNT_LOCKED),
+            (SECRET, 429, online.Refusal.RATE_LIMITED),
+            (SECRET, 503, None),
         ],
     )
-    def test_is_forbidden(self, detail, expected):
-        assert is_forbidden(detail) is expected
+    def test_the_status_says_why_the_lookup_was_refused(self, key, status, reason):
+        client = TheIntroDbClient(key, limiter=_limiter(), session=_session(_resp(status, {})))
+        assert client.lookup(RM_S01E01, duration_ms=1, priority=2).reason is reason
 
     def test_secret_key_never_reaches_logs_details_or_params(self, loguru_caplog):
         outcomes = [
@@ -947,7 +914,12 @@ class TestSharedBehaviour:
         result = client_cls(limiter=lim, session=session).lookup(
             RM_S01E01, duration_ms=1_321_472, priority=3, cancel_check=cancel
         )
-        assert result == online.LookupResult("unavailable", detail=f"{label} {acq.value}")
+        reasons = {
+            Acquire.BLOCKED: online.Refusal.BLOCKED,
+            Acquire.BUDGET_EXHAUSTED: online.Refusal.BUDGET,
+            Acquire.CANCELLED: online.Refusal.CANCELLED,
+        }
+        assert result == online.LookupResult("unavailable", detail=f"{label} {acq.value}", reason=reasons[acq])
         assert lim.acquire.call_args.kwargs == {"priority": 3, "cancel_check": cancel}
         session.get.assert_not_called()
         lim.record.assert_not_called()
@@ -1036,8 +1008,10 @@ class TestSharedBehaviour:
         session.get.return_value = _resp(429, {}, {"Retry-After": "300"})
         first = _lookup(client_cls, lim, session)
         second = _lookup(client_cls, lim, session)
-        assert first == online.LookupResult("unavailable", detail=f"{label} HTTP 429")
-        assert second == online.LookupResult("unavailable", detail=f"{label} blocked")
+        assert first == online.LookupResult(
+            "unavailable", detail=f"{label} HTTP 429", reason=online.Refusal.RATE_LIMITED
+        )
+        assert second == online.LookupResult("unavailable", detail=f"{label} blocked", reason=online.Refusal.BLOCKED)
         session.get.assert_called_once()
         assert lim.usage()["blocked_until_s"] == pytest.approx(300.0)
 
@@ -1054,7 +1028,8 @@ class TestSharedBehaviour:
     def test_other_statuses_are_unavailable_and_recorded(self, client_cls, label, status):
         lim = _limiter()
         result = _lookup(client_cls, lim, _session(_resp(status, {})))
-        assert result == online.LookupResult("unavailable", detail=f"{label} HTTP {status}")
+        reason = online.Refusal.RATE_LIMITED if status == 429 else None
+        assert result == online.LookupResult("unavailable", detail=f"{label} HTTP {status}", reason=reason)
         lim.record.assert_called_once_with(status, {})
 
     @ALL_CLIENTS
@@ -1096,26 +1071,34 @@ class TestHttpSession:
         assert "Authorization" not in session.headers
 
 
-class TestIsBudgetExhausted:
-    """``is_budget_exhausted`` picks the daily-budget refusal out of every other ``unavailable`` detail."""
+class TestDailyLimit429:
+    """A 429 that says the daily lookups are used up is a budget refusal, and the limiter is told."""
 
-    def test_true_for_a_limiter_budget_refusal(self):
-        assert online.is_budget_exhausted(f"TheIntroDB {Acquire.BUDGET_EXHAUSTED.value}") is True
+    @ALL_CLIENTS
+    def test_a_lookup_answers_budget_and_marks_the_limiter_used_up(self, client_cls, label):
+        lim = _limiter()
+        resp = _resp(429, {"code": "usage_limit_exceeded"}, {"Retry-After": "300"})
+        result = _lookup(client_cls, lim, _session(resp))
+        assert (result.status, result.reason) == ("unavailable", online.Refusal.BUDGET)
+        lim.record.assert_called_once_with(429, {"Retry-After": "300"})
+        lim.mark_exhausted.assert_called_once_with(retry_after_s=300.0)
 
-    @pytest.mark.parametrize(
-        "detail",
-        [
-            f"TheIntroDB {Acquire.BLOCKED.value}",
-            f"TheIntroDB {Acquire.CANCELLED.value}",
-            "TheIntroDB HTTP 503",
-            "TheIntroDB network error: ConnectionError",
-            "TheIntroDB returned an unexpected response",
-            "",
-        ],
-        ids=["blocked", "cancelled", "http-error", "network-error", "bad-response", "empty"],
-    )
-    def test_false_for_every_other_unavailable_detail(self, detail):
-        assert online.is_budget_exhausted(detail) is False
+    def test_a_post_answers_the_limiters_budget_refusal(self):
+        lim = _limiter()
+        session = MagicMock()
+        session.post.return_value = _resp(429, {"code": "usage_limit_exceeded"}, {"Retry-After": "soon"})
+        sent = online.paced_post_json(
+            "TheIntroDB", "https://x/v4/submit", limiter=lim, session=session, body={}, priority=1, cancel_check=None
+        )
+        assert isinstance(sent, online.PacedFailure) and sent.acquired is Acquire.BUDGET_EXHAUSTED
+        lim.mark_exhausted.assert_called_once_with(retry_after_s=None)
+
+    @pytest.mark.parametrize("body", [{"code": "specific_media_usage_limit_exceeded"}, {}, None])
+    def test_another_429_leaves_the_day_alone(self, body):
+        lim = _limiter()
+        result = _lookup(TheIntroDbClient, lim, _session(_resp(429, body)))
+        assert result.reason is online.Refusal.RATE_LIMITED
+        lim.mark_exhausted.assert_not_called()
 
 
 class TestShareLookupSupport:
@@ -1128,19 +1111,19 @@ class TestShareLookupSupport:
         client.lookup(RM_S01E01, duration_ms=1_000_000, priority=3, details=True)
         assert session.get.call_args.kwargs["params"]["details"] == "true"
 
-    def test_api_root_and_media_url(self):
-        assert API_ROOT == "https://api.theintrodb.org/v4"
-        assert BASE_URL == f"{API_ROOT}/media"
-
     @pytest.mark.parametrize(
         ("ids", "expected"),
         [
-            (TOY_STORY, ("tmdb_id", "862")),
+            # An episode asks by tvdb first, then tmdb, then imdb.
             (RM_S01E01, ("tvdb_id", "275274")),
-            (MediaIds("movie", imdb="tt0114709"), ("imdb_id", "tt0114709")),
-            (MediaIds("movie", tvdb="123"), None),
             (MediaIds("episode", tvdb="275274", season=1, episode=1), ("tvdb_id", "275274")),
+            (MediaIds("episode", tmdb="60625", imdb="tt2861424", season=1, episode=1), ("tmdb_id", "60625")),
+            (MediaIds("episode", imdb="tt2861424", season=1, episode=1), ("imdb_id", "tt2861424")),
             (MediaIds("episode", season=1, episode=1), None),
+            # A film asks by tmdb, then imdb, and never by tvdb.
+            (MediaIds("movie", tmdb="862", imdb="tt0114709", tvdb="9"), ("tmdb_id", "862")),
+            (MediaIds("movie", imdb="tt0114709", tvdb="9"), ("imdb_id", "tt0114709")),
+            (MediaIds("movie", tvdb="9"), None),
         ],
     )
     def test_id_param_matrix(self, ids, expected):
@@ -1148,58 +1131,63 @@ class TestShareLookupSupport:
 
 
 class TestPacedPostJson:
-    @staticmethod
-    def _post(session, limiter, **kw):
+    URL = "https://example.test/v4/submit"
+
+    @classmethod
+    def _post(cls, session, limiter, *, cancel_check=None):
         return online.paced_post_json(
             "theintrodb",
-            "https://example.test/v4/submit",
+            cls.URL,
             limiter=limiter,
             session=session,
             body={"a": 1},
             priority=3,
-            cancel_check=None,
+            cancel_check=cancel_check,
             headers={"Authorization": "Bearer k"},
-            **kw,
         )
 
     def test_returns_status_and_body_and_records_the_response(self):
-        limiter = MagicMock()
-        limiter.acquire.return_value = Acquire.ALLOWED
+        limiter = _limiter()
         session = MagicMock()
-        session.post.return_value = MagicMock(status_code=409, headers={"x": "y"}, json=lambda: {"message": "dup"})
-        assert self._post(session, limiter) == online.PostResponse(409, {"message": "dup"})
-        kw = session.post.call_args.kwargs
-        assert kw["json"] == {"a": 1}
-        assert kw["headers"] == {"Accept": "application/json", "Authorization": "Bearer k"}
+        session.post.return_value = _resp(409, {"message": "dup"}, {"x": "y"})
+        cancel = MagicMock(return_value=False)
+        assert self._post(session, limiter, cancel_check=cancel) == online.PostResponse(409, {"message": "dup"})
+        assert session.post.call_args.args == (self.URL,)
+        assert session.post.call_args.kwargs == {
+            "json": {"a": 1},
+            "headers": {"Accept": "application/json", "Authorization": "Bearer k"},
+            "timeout": online.REQUEST_TIMEOUT_S,
+        }
+        assert limiter.acquire.call_args.kwargs == {"priority": 3, "cancel_check": cancel}
         limiter.record.assert_called_once_with(409, {"x": "y"})
 
     def test_a_non_object_body_is_empty(self):
-        limiter = MagicMock()
-        limiter.acquire.return_value = Acquire.ALLOWED
         session = MagicMock()
-        session.post.return_value = MagicMock(status_code=200, headers={}, json=lambda: [1])
-        assert self._post(session, limiter) == online.PostResponse(200, {})
+        session.post.return_value = _resp(200, [1])
+        assert self._post(session, _limiter()) == online.PostResponse(200, {})
 
-    @pytest.mark.parametrize("acquired", [Acquire.BUDGET_EXHAUSTED, Acquire.CANCELLED])
-    def test_a_refused_slot_sends_nothing(self, acquired):
-        limiter = MagicMock()
-        limiter.acquire.return_value = acquired
+    def test_an_answer_that_is_not_json_keeps_its_status(self):
         session = MagicMock()
-        result = self._post(session, limiter)
+        session.post.return_value = _resp(502)
+        session.post.return_value.json.side_effect = requests.JSONDecodeError("bad", "<html>", 0)
+        assert self._post(session, _limiter()) == online.PostResponse(502, {})
+
+    @pytest.mark.parametrize("acquired", [Acquire.BLOCKED, Acquire.BUDGET_EXHAUSTED, Acquire.CANCELLED])
+    def test_a_refused_slot_sends_nothing(self, acquired):
+        session = MagicMock()
+        result = self._post(session, _limiter(acquired))
         assert result == online.PacedFailure(f"theintrodb {acquired.value}", acquired)
         session.post.assert_not_called()
 
     def test_a_network_error_is_recorded_as_a_failure(self):
-        limiter = MagicMock()
-        limiter.acquire.return_value = Acquire.ALLOWED
+        limiter = _limiter()
         session = MagicMock()
         session.post.side_effect = requests.ConnectionError("x")
         assert self._post(session, limiter).detail == "theintrodb network error: ConnectionError"
         limiter.record.assert_called_once_with(None, None)
 
     def test_an_unsendable_request_gives_the_slot_back(self):
-        limiter = MagicMock()
-        limiter.acquire.return_value = Acquire.ALLOWED
+        limiter = _limiter()
         session = MagicMock()
         session.post.side_effect = ValueError("bad header")
         assert self._post(session, limiter).detail == "theintrodb request could not be sent: ValueError"
@@ -1207,7 +1195,7 @@ class TestPacedPostJson:
         limiter.record.assert_not_called()
 
 
-class TestRound2Reads:
+class TestPinnedEpisodeAndMarkedNone:
     @staticmethod
     def _lookup(body, **kw):
         session = _session(_resp(200, body))
@@ -1262,35 +1250,11 @@ class TestRound2Reads:
         result = TheIntroDbClient("k", limiter=_limiter(), session=_session()).lookup(ids, duration_ms=1000, priority=2)
         assert result.status == "not_applicable"
 
-    def test_a_pinned_read_drops_a_span_sent_under_other_numbers_by_episode_id(self, tmp_path):
-        from media_preview_generator.markers.models import FileIdentity
-        from media_preview_generator.markers.store import SHARE_SENT, MarkerStore
-
-        store = MarkerStore(str(tmp_path / "m.db"))
-        try:
-            rec = store.upsert_file(
-                FileIdentity("/m/a.mkv", 1, 1), duration_ms=2_400_000, season_key="s", is_movie=False
-            )
-            store.queue_share(
-                rec.id,
-                T.INTRO,
-                ids=MediaIds("episode", tvdb="275274", season=3, episode=9),
-                episode_tvdb="9001",
-                mapping="dvd",
-                log_title="t",
-                start_ms=1000,
-                end_ms=30_000,
-                duration_ms=2_400_000,
-                locked=True,
-                ready_at="2026-01-01T00:00:00+00:00",
-            )
-            sent = store.share_rows(rec.id)[T.INTRO]
-            store.record_share_result(rec.id, T.INTRO, SHARE_SENT, row=sent, tidb=("275274", 1, 1))
-            body = {**TIDB_EP, "tvdb_episode_id": 9001, "intro": [{"start_ms": 1200, "end_ms": 30_200}]}
-            client = TheIntroDbClient(
-                "k", limiter=_limiter(), session=_session(_resp(200, body)), own_sent=store.sent_share_spans
-            )
-            result = client.lookup(RM_S01E01, duration_ms=1_321_000, priority=2, tvdb_episode_id="9001")
-            assert result.candidates == ()
-        finally:
-            store.close()
+    def test_a_pinned_read_drops_a_span_sent_under_other_numbers_by_episode_id(self, store):
+        _sent_share(store)
+        body = {**TIDB_EP, "tvdb_episode_id": 9001, "intro": [{"start_ms": 1200, "end_ms": 30_200}]}
+        client = TheIntroDbClient(
+            "k", limiter=_limiter(), session=_session(_resp(200, body)), own_sent=store.sent_share_spans
+        )
+        result = client.lookup(RM_S01E01, duration_ms=1_321_000, priority=2, tvdb_episode_id="9001")
+        assert result.candidates == ()

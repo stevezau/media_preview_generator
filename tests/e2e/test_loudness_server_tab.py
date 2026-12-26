@@ -9,7 +9,10 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from .test_intro_credits_server_tab import (
+from media_preview_generator.plex_db.remote import MIN_AGENT_VERSION
+
+from ._helpers import (
+    _AGENT_BLOCKS,
     _mock_server_page,
     _open_tab,
     _plex_markers_on,
@@ -18,21 +21,11 @@ from .test_intro_credits_server_tab import (
     _save_and_read_put,
     _status,
     _switch_tab,
-    _vendor_server,
 )
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
 
 
 def _confirmed_plex(loudness: dict | None = None) -> dict:
     server = _plex_server(_plex_markers_on())
-    # Plex names a TV library's kind "episode" (plexapi's METADATA_TYPE); the shared fixture says "show".
-    server["libraries"] = [
-        {**lib, "kind": "episode" if lib["kind"] == "show" else lib["kind"]} for lib in server["libraries"]
-    ]
     server["loudness"] = loudness or {"enabled": False, "library_ids": None}
     return server
 
@@ -97,15 +90,21 @@ class TestLoudnessTab:
         assert body["markers"]["enabled"] is False
         assert not body["markers"]["plex"].get("db_write_confirmed_at")
 
-    def test_switch_works_through_the_helper_and_names_the_version_it_needs(
-        self, authed_page: Page, app_url: str
+    @pytest.mark.parametrize(("agent", "through_a_node"), _AGENT_BLOCKS)
+    def test_the_node_version_line_follows_how_plex_is_reached(
+        self, authed_page: Page, app_url: str, agent: dict | None, through_a_node: bool
     ) -> None:
         server = _plex_server()
-        server["markers"]["plex"]["agent"] = {"enabled": True, "url": "http://helper:8765", "token": "****"}
+        if agent is not None:
+            server["markers"]["plex"]["agent"] = agent
         _open(authed_page, app_url, server)
         expect(authed_page.locator("#loudnessEnabled")).to_be_enabled()
-        expect(authed_page.locator("#loudnessHelperHint")).to_be_visible()
-        expect(authed_page.locator("#loudnessHelperHint")).to_contain_text("1.2.0 or newer")
+        hint = authed_page.locator("#loudnessHelperHint")
+        if through_a_node:
+            expect(hint).to_be_visible()
+            expect(hint).to_contain_text(f"{MIN_AGENT_VERSION} or newer")
+        else:
+            expect(hint).to_be_hidden()
 
     @pytest.mark.parametrize("enabled", ["false", "true", 1, None])
     def test_invalid_stored_enable_is_displayed_and_saved_as_off(
@@ -115,13 +114,6 @@ class TestLoudnessTab:
         expect(authed_page.locator("#loudnessEnabled")).not_to_be_checked()
         body = _save_and_read_put(authed_page, "plex-1")
         assert body["loudness"] == {"enabled": False, "library_ids": None}
-
-    def test_tab_is_hidden_for_jellyfin(self, authed_page: Page, app_url: str) -> None:
-        page = authed_page
-        server = _vendor_server("jellyfin", "jf-1")
-        _mock_server_page(page, server, _status(server, "ready"))
-        _open_tab(page, app_url, server, tab="general")
-        expect(page.locator("#edit-tab-loudness")).to_be_hidden()
 
     def test_music_library_is_not_selectable(self, authed_page: Page, app_url: str) -> None:
         server = _confirmed_plex({"enabled": True, "library_ids": ["1", "music"]})

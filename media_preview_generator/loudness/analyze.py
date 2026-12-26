@@ -8,15 +8,21 @@ import os
 import re
 import subprocess
 import threading
-import time
 from collections.abc import Callable
 
 from loguru import logger
 
-from ..markers.freeze import Freeze
-from ..markers.probe import _count_stuck, kill_and_collect
+from ..audio_jobs.file_fault import ffmpeg_failed_on_file
 from ..markers.progress import read_progress
-from ..utils import dies_with_caller, niced
+from ..media.ffmpeg_text import extract_ffmpeg_error_summary
+from ..media.ffprobe import NO_DECODER_HINTS, StalledMountError
+from ..subprocesses import supervise
+from ..subprocesses.freeze import Freeze
+from ..subprocesses.supervise import KILL_WAIT_S
+from ..subprocesses.supervise import MAX_TIMEOUT_S as MAX_TIMEOUT_S
+from ..subprocesses.supervise import MIN_TIMEOUT_S as MIN_TIMEOUT_S
+from ..subprocesses.supervise import POLL_S as _POLL_S
+from ..subprocesses.supervise import timeout_for as timeout_for
 
 # The filter Plex Media Server 1.43 runs for each audio stream (``Plex Transcoder -i FILE -map 0:N -af ... -f null -``).
 LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1:LRA=9:print_format=json"
@@ -33,12 +39,6 @@ _FIELDS = {
     "input_thresh": "ln:threshold",
     "target_offset": "ln:gainOffset",
 }
-# A stalled mount must not hold a worker for ever; a long file still gets well past real time. The cap is per track:
-# a batch gets the sum of its tracks' limits, the same worst case as analysing them one after another.
-MIN_TIMEOUT_S = 600.0
-MAX_TIMEOUT_S = 4 * 3600.0
-_POLL_S = 0.5
-KILL_WAIT_S = 5.0
 REAPER = "loudness-reaper"
 # Built with the CPU loudness patch; video previews keep the GPU-capable FFmpeg.
 _BUNDLED_FFMPEG = "/opt/ffmpeg-loudness/bin/ffmpeg"
@@ -55,8 +55,6 @@ def resolve_ffmpeg(fallback: str) -> str:
     return fallback
 
 
-# ffmpeg's wording when it has no decoder for the audio stream it read (ffmpeg 7+, then older builds).
-_NO_DECODER_HINTS = ("no decoder found for", "not found for input stream")
 # Under -reinit_filter 0, ffmpeg's wording when the decoded audio format changes mid-stream.
 _FORMAT_CHANGED_HINT = "Changing audio frame properties on the fly is not supported"
 _DROPPED_FRAMES = re.compile(r"Total changed input frames dropped : (\d+)")
@@ -70,7 +68,11 @@ class LoudnessError(Exception):
     """ffmpeg failed, timed out, was cancelled, or printed no loudnorm report."""
 
 
-class LoudnessCantMeasure(LoudnessError):
+class LoudnessUnmeasurable(LoudnessError):
+    """ffmpeg failed on the file, or gave no usable measurement of it: the next run fails the same way."""
+
+
+class LoudnessCantMeasure(LoudnessUnmeasurable):
     """This ffmpeg can never measure the stream whole; the job remembers it until the file or the ffmpeg changes."""
 
 
@@ -91,7 +93,24 @@ class LoudnessCancelled(LoudnessError):
 
 
 class LoudnessTimeout(LoudnessError):
-    """ffmpeg exceeded its unpaused analysis time limit."""
+    """ffmpeg exceeded its unpaused analysis time limit, or wasn't started (``LoudnessStalled``)."""
+
+
+class LoudnessStalled(LoudnessTimeout, StalledMountError):
+    """No ffmpeg was started: earlier ones are still stuck reading their files."""
+
+
+_ANALYSIS = supervise.Analysis(
+    label="Loudness analysis",
+    process="ffmpeg analysing loudness of",
+    plural="ffmpegs",
+    start_failure="Could not start ffmpeg analysing",
+    reaper=REAPER,
+    failed=LoudnessError,
+    cancelled=LoudnessCancelled,
+    timed_out=LoudnessTimeout,
+    stalled=LoudnessStalled,
+)
 
 
 def command(ffmpeg: str, path: str, index: int, codec: str = "", *, drop_changed: bool = False) -> list[str]:
@@ -163,11 +182,6 @@ def command_many(ffmpeg: str, path: str, tracks: list[tuple[int, str, int | None
     return args
 
 
-def timeout_for(duration_ms: int | None) -> float:
-    """Three times the file's length, kept between ``MIN_TIMEOUT_S`` and ``MAX_TIMEOUT_S``."""
-    return min(MAX_TIMEOUT_S, max(MIN_TIMEOUT_S, 3 * (duration_ms or 0) / 1000))
-
-
 def parse(stderr: str) -> dict[str, str]:
     """The loudnorm report: the last JSON object ffmpeg printed.
 
@@ -177,11 +191,11 @@ def parse(stderr: str) -> dict[str, str]:
     start = stderr.rfind("{")
     end = stderr.rfind("}")
     if start < 0 or end < start:
-        raise LoudnessError("ffmpeg printed no loudnorm report")
+        raise LoudnessUnmeasurable("ffmpeg printed no loudnorm report")
     try:
         report = json.loads(stderr[start : end + 1])
     except ValueError as exc:
-        raise LoudnessError("ffmpeg printed an unreadable loudnorm report") from exc
+        raise LoudnessUnmeasurable("ffmpeg printed an unreadable loudnorm report") from exc
     return report
 
 
@@ -216,16 +230,16 @@ def parse_many(stderr: str, indices: list[int]) -> dict[int, dict[str, str] | Lo
                 raise ValueError("the named report is missing its JSON object")
             report, _end = json.JSONDecoder().raw_decode(report_text)
         except ValueError as exc:
-            error = LoudnessError(f"ffmpeg printed an unreadable loudnorm report for stream {index}")
+            error = LoudnessUnmeasurable(f"ffmpeg printed an unreadable loudnorm report for stream {index}")
             error.__cause__ = exc
             reports[index] = error
             continue
         if not isinstance(report, dict):
-            reports[index] = LoudnessError(f"ffmpeg printed an invalid loudnorm report for stream {index}")
+            reports[index] = LoudnessUnmeasurable(f"ffmpeg printed an invalid loudnorm report for stream {index}")
             continue
         reports[index] = report
     for index in sorted(expected - reports.keys()):
-        reports[index] = LoudnessError(f"ffmpeg omitted the loudnorm report for stream {index}")
+        reports[index] = LoudnessUnmeasurable(f"ffmpeg omitted the loudnorm report for stream {index}")
     return reports
 
 
@@ -240,16 +254,16 @@ def ln_fields(report: dict[str, str]) -> dict[str, str]:
         try:
             value = float(report[key])
         except (KeyError, TypeError, ValueError) as exc:
-            raise LoudnessError(f"loudnorm report lacks a usable {key}") from exc
+            raise LoudnessUnmeasurable(f"loudnorm report lacks a usable {key}") from exc
         if math.isnan(value):
-            raise LoudnessError(f"loudnorm measured no usable {key}")
+            raise LoudnessUnmeasurable(f"loudnorm measured no usable {key}")
         fields[name] = str(report[key])
     if fields["ln:loudness"] == "-inf":
         # A near-silent track (a mute commentary, say) has no integrated loudness, but loudnorm still prints a finite
         # target_offset from its own normalised output. Plex stores +inf beside -inf loudness every time, so do too.
         fields["ln:gainOffset"] = "inf"
     if not valid_measurements(fields):
-        raise LoudnessError("loudnorm reported unsupported loudness measurements")
+        raise LoudnessUnmeasurable("loudnorm reported unsupported loudness measurements")
     return fields
 
 
@@ -277,33 +291,6 @@ def valid_measurements(fields: dict[str, str]) -> bool:
 
 def _read_all(stream, sink: list[bytes]) -> None:
     sink.append(stream.read())
-
-
-def _join_readers(readers: list[threading.Thread]) -> bool:
-    """Join the started readers within one shared ``KILL_WAIT_S``; True when none is still running."""
-    stop = time.monotonic() + KILL_WAIT_S
-    for reader in readers:
-        if reader.is_alive():
-            reader.join(timeout=max(0.0, stop - time.monotonic()))
-    return not any(reader.is_alive() for reader in readers)
-
-
-def _reap_without_reading(proc: subprocess.Popen, what: str) -> None:
-    """Collect a killed process in the background with ``wait()``: the readers already own its pipes."""
-    logger.warning("{} still holds its output after being stopped; leaving it to finish on its own", what)
-    _count_stuck(REAPER, 1)
-
-    def reap() -> None:
-        try:
-            proc.wait()
-        finally:
-            _count_stuck(REAPER, -1)
-
-    try:
-        threading.Thread(target=reap, daemon=True, name=REAPER).start()
-    except RuntimeError as exc:
-        _count_stuck(REAPER, -1)
-        logger.warning("Couldn't start a thread to collect {}: {}", what, exc)
 
 
 def _run_command(
@@ -335,81 +322,48 @@ def _run_command(
     Raises:
         LoudnessCancelled: The job was cancelled.
         LoudnessTimeout: ffmpeg exceeded ``timeout_s``.
+        LoudnessStalled: Earlier ffmpegs are still stuck reading their files.
         LoudnessNoDecoder: ffmpeg has no decoder for the stream.
         LoudnessFormatChanged: the audio format changed mid-stream, which ``-reinit_filter 0`` refuses.
-        LoudnessError: ffmpeg could not start, kept its output open, or exited non-zero (behind ``nice``, a missing
-            ffmpeg is ``nice``'s exit 127).
+        LoudnessUnmeasurable: ffmpeg exited non-zero on the file (``file_fault.ffmpeg_failed_on_file``).
+        LoudnessError: ffmpeg could not start, kept its output open, or was stopped by something other than the file.
     """
     name = os.path.basename(path)
-    freeze = Freeze.of(pause_check)
-    if cancel_check and cancel_check():
-        raise LoudnessCancelled(f"Loudness analysis of {name} cancelled")
-    freeze.hold(cancel_check=cancel_check, name=name)
-    if cancel_check and cancel_check():
-        raise LoudnessCancelled(f"Loudness analysis of {name} cancelled")
-    # Its own session, so a pause stops ffmpeg's whole group and never the app's. Niced at the saved level (none at
-    # 0); it dies with this process.
-    run_args, preexec = dies_with_caller(niced(args, nice_level))
-    try:
-        proc = subprocess.Popen(
-            run_args,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-            preexec_fn=preexec,
-        )
-    except OSError as exc:
-        raise LoudnessError(f"Could not start ffmpeg analyzing {name}: {exc.strerror or type(exc).__name__}") from exc
     stderr_chunks: list[bytes] = []
-    readers = [
-        threading.Thread(target=read_progress, args=(proc.stdout, on_progress), daemon=True, name="loudness-progress"),
-        threading.Thread(target=_read_all, args=(proc.stderr, stderr_chunks), daemon=True, name="loudness-stderr"),
-    ]
-    deadline = freeze.clock() + timeout_s
-    try:
-        for reader in readers:
-            reader.start()
-        while True:
-            try:
-                proc.wait(timeout=_POLL_S)
-                break
-            except subprocess.TimeoutExpired:
-                freeze.hold(proc, cancel_check=cancel_check, name=name)
-                cancelled = bool(cancel_check and cancel_check())
-                if cancelled or freeze.clock() > deadline:
-                    if cancelled:
-                        raise LoudnessCancelled(f"Loudness analysis of {name} cancelled") from None
-                    raise LoudnessTimeout(f"Loudness analysis of {name} timed out after {timeout_s:.0f} s") from None
-    except BaseException:
-        proc.kill()
-        what = f"ffmpeg analyzing loudness of {name}"
-        if _join_readers(readers):
-            kill_and_collect(proc, what=what, reaper_name=REAPER, wait_s=KILL_WAIT_S)
-        else:
-            # A reader still owns each pipe, so communicate() would read the same pipe from two threads.
-            _reap_without_reading(proc, what)
-        raise
-    if not _join_readers(readers):
+
+    def readers(proc: subprocess.Popen) -> list[threading.Thread]:
+        return [
+            threading.Thread(
+                target=read_progress, args=(proc.stdout, on_progress), daemon=True, name="loudness-progress"
+            ),
+            threading.Thread(target=_read_all, args=(proc.stderr, stderr_chunks), daemon=True, name="loudness-stderr"),
+        ]
+
+    returncode, drained = supervise.run(
+        args,
+        analysis=_ANALYSIS,
+        name=name,
+        stdout=subprocess.PIPE,
+        readers=readers,
+        timeout_s=timeout_s,
+        cancel_check=cancel_check,
+        pause_check=pause_check,
+        nice_level=nice_level,
+        poll_s=_POLL_S,
+        kill_wait_s=KILL_WAIT_S,
+    )
+    if not drained:
         # Only a process the kill never reached (ffmpeg's own children) can hold the pipe after ffmpeg exited.
         raise LoudnessError(f"Loudness analysis of {name} could not read ffmpeg's report: its output stayed open")
-    assert proc.stdout is not None and proc.stderr is not None  # both are PIPE
-    for stream in (proc.stdout, proc.stderr):
-        stream.close()
-    if cancel_check and cancel_check():
-        raise LoudnessCancelled(f"Loudness analysis of {name} cancelled")
     text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
-    if proc.returncode != 0:
-        from ..processing.generator import (
-            _extract_ffmpeg_error_summary,  # lazy, as markers/credits/frames.py does: keeps the heavy module off this import path
-        )
-
-        error = _extract_ffmpeg_error_summary(text.splitlines()) or text.strip()[-200:]
-        message = f"ffmpeg exited {proc.returncode} analyzing {name} {description}: {error}"
-        if any(hint in text for hint in _NO_DECODER_HINTS):
+    if returncode != 0:
+        error = extract_ffmpeg_error_summary(text.splitlines()) or text.strip()[-200:]
+        message = f"ffmpeg exited {returncode} analysing {name} {description}: {error}"
+        if any(hint in text for hint in NO_DECODER_HINTS):
             raise LoudnessNoDecoder(message)
         if _FORMAT_CHANGED_HINT in text:
             raise LoudnessFormatChanged(message)
-        raise LoudnessError(message)
+        raise (LoudnessUnmeasurable if ffmpeg_failed_on_file(returncode) else LoudnessError)(message)
     return text
 
 
@@ -446,7 +400,8 @@ def run(
         LoudnessTimeout: ffmpeg exceeded its time limit.
         LoudnessNoDecoder: ffmpeg has no decoder for the stream.
         LoudnessTooManyDropped: the audio format changes for too many frames to measure the track without them.
-        LoudnessError: ffmpeg failed, printed no usable report, or didn't say how many frames it dropped.
+        LoudnessUnmeasurable: ffmpeg failed on the file, or printed no usable report.
+        LoudnessError: ffmpeg failed otherwise, or didn't say how many frames it dropped.
     """
 
     def measure(drop_changed: bool) -> str:
@@ -527,6 +482,7 @@ def run_many(
     text = _run_command(
         args,
         path,
+        # The sum of the tracks' limits: the same worst case as analysing them one after another.
         timeout_s=sum(timeout_for(duration_ms) for _index, _codec, duration_ms in tracks),
         description=f"streams {indices}",
         cancel_check=cancel_check,

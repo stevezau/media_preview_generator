@@ -1,9 +1,9 @@
 #!/bin/bash
-# Generate the synthetic HDR10 test clip for the media-processing test suite.
+# Generate the synthetic test clips for the media-processing test suite.
 #
 # Produces a short 640x360 HEVC Main10 clip tagged HDR10 (BT.2020 + SMPTE
-# ST 2084). Dolby Vision clips are not generated: a real RPU needs a DV
-# encoder, so tests mock pymediainfo's hdr_format string for DV profiles.
+# ST 2084), and two tiny clips that carry a Dolby Vision Profile 5 record. A
+# real RPU needs a DV encoder, so those two are for reading, not for decoding.
 #
 # Run once and commit the output (< 1 MB). Not run in CI.
 set -euo pipefail
@@ -40,6 +40,25 @@ echo "==> Generating hdr10_tiny.mkv"
 echo "==> Generating black_120s.mkv"
 "$FFMPEG" -v error -y -f lavfi -i color=black:s=64x36:r=1 -t 120 -c:v libx264 -preset veryslow -crf 51 \
     -pix_fmt yuv420p "$FIXTURES_DIR/black_120s.mkv"
+
+# Dolby Vision Profile 5 records (about 1 KB each), for what MediaInfo says about them: a video that declares no
+# colours, as true Profile 5 files do; one that declares its real ones, IPTPQc2 (matrix 15, which x265 can't write);
+# and one that declares plain PQ, as some mislabelled web releases do. FFmpeg can't write the record without a DV
+# encoder, so it is added to the MP4 and FFmpeg copies it into the MKV.
+dv_profile5() { # <output> <x265 colour options> [<bitstream filter>]
+    local mp4
+    mp4="$(mktemp --suffix=.mp4)"
+    "$FFMPEG" -v error -y -f lavfi -i color=gray:s=64x64:r=1 -t 2 -c:v libx265 -pix_fmt yuv420p10le \
+        -x265-params "log-level=error:info=0$2" -tag:v hvc1 "$mp4"
+    python3 "$FIXTURES_DIR/add_dv_profile5_record.py" "$mp4"
+    "$FFMPEG" -v error -y -i "$mp4" -c copy -bsf:v "${3:-null}" -bitexact "$1"
+    rm -f "$mp4"
+}
+readonly PQ=":colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"
+echo "==> Generating dv_profile5_undeclared.mkv, dv_profile5_declares_ipt.mkv and dv_profile5_declares_pq.mkv"
+dv_profile5 "$FIXTURES_DIR/dv_profile5_undeclared.mkv" ""
+dv_profile5 "$FIXTURES_DIR/dv_profile5_declares_ipt.mkv" "$PQ" hevc_metadata=matrix_coefficients=15
+dv_profile5 "$FIXTURES_DIR/dv_profile5_declares_pq.mkv" "$PQ"
 
 echo "==> Done"
 ls -lh "$FIXTURES_DIR"/*.mkv

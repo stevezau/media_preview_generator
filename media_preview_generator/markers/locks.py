@@ -30,6 +30,23 @@ class KeyedLocks:
         self._locks: dict[Hashable, list] = {}  # key → [lock, callers holding or waiting]
 
     @contextmanager
+    def _counted_lock(self, key: Hashable) -> Iterator[Any]:
+        """``key``'s lock, with the caller counted for the block (it holds or waits for it); the last one out drops
+        it."""
+        with self._guard:
+            entry = self._locks.get(key)
+            if entry is None:
+                entry = self._locks[key] = [self._lock_factory(), 0]
+            entry[1] += 1
+        try:
+            yield entry[0]
+        finally:
+            with self._guard:
+                entry[1] -= 1
+                if entry[1] == 0:
+                    del self._locks[key]
+
+    @contextmanager
     def hold(
         self, key: Hashable, *, while_waiting: Callable[[], None] | None = None, poll_s: float = WAIT_POLL_S
     ) -> Iterator[None]:
@@ -46,27 +63,17 @@ class KeyedLocks:
         Raises:
             Whatever ``while_waiting`` raises; nothing is held then.
         """
-        with self._guard:
-            entry = self._locks.get(key)
-            if entry is None:
-                entry = self._locks[key] = [self._lock_factory(), 0]
-            entry[1] += 1
-        try:
+        with self._counted_lock(key) as lock:
             if while_waiting is None:
-                with entry[0]:
+                with lock:
                     yield
             else:
-                while not entry[0].acquire(timeout=poll_s):
+                while not lock.acquire(timeout=poll_s):
                     while_waiting()
                 try:
                     yield
                 finally:
-                    entry[0].release()
-        finally:
-            with self._guard:
-                entry[1] -= 1
-                if entry[1] == 0:
-                    del self._locks[key]
+                    lock.release()
 
     @contextmanager
     def try_hold(self, key: Hashable, timeout: float) -> Iterator[bool]:
@@ -82,22 +89,13 @@ class KeyedLocks:
         Yields:
             True while holding the lock, False when it couldn't be taken in time (nothing is held then).
         """
-        with self._guard:
-            entry = self._locks.get(key)
-            if entry is None:
-                entry = self._locks[key] = [self._lock_factory(), 0]
-            entry[1] += 1
-        acquired = False
-        try:
-            acquired = bool(entry[0].acquire(timeout=timeout))
-            yield acquired
-        finally:
-            if acquired:
-                entry[0].release()
-            with self._guard:
-                entry[1] -= 1
-                if entry[1] == 0:
-                    del self._locks[key]
+        with self._counted_lock(key) as lock:
+            acquired = bool(lock.acquire(timeout=timeout))
+            try:
+                yield acquired
+            finally:
+                if acquired:
+                    lock.release()
 
 
 # One lock per file path, held for a job's whole run of the file (``pipeline``). Two jobs on the same file (a backfill

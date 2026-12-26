@@ -10,16 +10,16 @@ import tempfile
 import threading
 from collections.abc import Callable
 
-from loguru import logger
+from ..audio_jobs.file_fault import HELPER_EXIT_FILE_FAULT
+from ..media.ffprobe import NO_DECODER_HINTS, StalledMountError
+from ..subprocesses import supervise
+from ..subprocesses.freeze import Freeze
+from ..subprocesses.supervise import KILL_WAIT_S
+from ..subprocesses.supervise import MAX_TIMEOUT_S as MAX_TIMEOUT_S
+from ..subprocesses.supervise import MIN_TIMEOUT_S as MIN_TIMEOUT_S
+from ..subprocesses.supervise import POLL_S as _POLL_S
+from ..subprocesses.supervise import timeout_for as timeout_for
 
-from ..markers.freeze import Freeze
-from ..markers.probe import NO_DECODER_HINTS, kill_and_collect
-from ..utils import dies_with_caller, niced
-
-MIN_TIMEOUT_S = 600.0
-MAX_TIMEOUT_S = 4 * 3600.0
-_POLL_S = 0.5
-KILL_WAIT_S = 5.0
 REAPER = "voice-reaper"
 _ERROR_TAIL = 300
 # What ffmpeg says when no decoder opens the chosen track. The filter graph binds the track before any audio decodes,
@@ -31,7 +31,11 @@ class VoiceError(Exception):
     """The audio couldn't be analysed."""
 
 
-class VoiceNoDecoder(VoiceError):
+class VoiceUnanalysable(VoiceError):
+    """ffmpeg failed on the file, or its audio stops far short of it: the next run fails the same way."""
+
+
+class VoiceNoDecoder(VoiceUnanalysable):
     """ffmpeg has no decoder for the track; another track of the file may have one."""
 
 
@@ -40,16 +44,28 @@ class VoiceCancelled(VoiceError):
 
 
 class VoiceTimeout(VoiceError):
-    """The helper ran past its time limit."""
+    """The helper ran past its time limit, or wasn't started (``VoiceStalled``)."""
 
 
-def timeout_for(duration_ms: int | None) -> float:
-    """Three times the file's length, kept between ``MIN_TIMEOUT_S`` and ``MAX_TIMEOUT_S``."""
-    return min(MAX_TIMEOUT_S, max(MIN_TIMEOUT_S, 3 * (duration_ms or 0) / 1000))
+class VoiceStalled(VoiceTimeout, StalledMountError):
+    """No helper was started: earlier ones are still stuck reading their files."""
 
 
-def _helper_command(ffmpeg: str, path: str, stream_index: int, n_seconds: int) -> list[str]:
-    return [
+_ANALYSIS = supervise.Analysis(
+    label="Voice activity analysis",
+    process="voice activity helper for",
+    plural="helpers",
+    start_failure="Couldn't start the voice activity helper for",
+    reaper=REAPER,
+    failed=VoiceError,
+    cancelled=VoiceCancelled,
+    timed_out=VoiceTimeout,
+    stalled=VoiceStalled,
+)
+
+
+def _helper_command(ffmpeg: str, path: str, stream_index: int, n_seconds: int, start_s: float) -> list[str]:
+    command = [
         sys.executable,
         "-m",
         "media_preview_generator.voice.helper",
@@ -62,6 +78,7 @@ def _helper_command(ffmpeg: str, path: str, stream_index: int, n_seconds: int) -
         "--seconds",
         str(n_seconds),
     ]
+    return [*command, "--start", f"{start_s:.3f}"] if start_s > 0 else command
 
 
 def _read_progress(stream, on_progress: Callable[[float], None] | None, tail: list[str]) -> None:
@@ -86,6 +103,7 @@ def run(
     stream_index: int,
     n_seconds: int,
     *,
+    start_s: float = 0.0,
     cancel_check: Callable[[], bool] | None = None,
     pause_check: Callable[[], bool] | Freeze | None = None,
     on_progress: Callable[[float], None] | None = None,
@@ -99,6 +117,7 @@ def run(
         path: The media file.
         stream_index: The track's absolute stream index in the file.
         n_seconds: How many seconds the result has (the file's duration in whole seconds).
+        start_s: Where in the file the first of them is; only those seconds are read.
         cancel_check: Returns True when the job was cancelled.
         pause_check: Holds the helper where it is while paused; the paused time doesn't count toward ``timeout_s``.
         on_progress: Called with the seconds of audio read so far.
@@ -111,89 +130,46 @@ def run(
     Raises:
         VoiceCancelled: The job was cancelled.
         VoiceTimeout: The helper exceeded ``timeout_s``.
-        VoiceError: The helper couldn't start, ffmpeg failed, the model is unusable, or the output was unreadable.
+        VoiceStalled: Earlier helpers are still stuck reading their files.
+        VoiceUnanalysable: ffmpeg failed on the file, or its audio stops far short of it.
+        VoiceError: The helper or ffmpeg couldn't run, the model is unusable, or the output was unreadable.
     """
     name = os.path.basename(path)
-    if cancel_check and cancel_check():
-        raise VoiceCancelled(f"Voice activity analysis of {name} cancelled")
-    command = _helper_command(ffmpeg, path, stream_index, n_seconds)
-    return _run_helper(command, name, cancel_check, pause_check, on_progress, nice_level, timeout_s)
-
-
-def _run_helper(
-    command: list[str],
-    name: str,
-    cancel_check: Callable[[], bool] | None,
-    pause_check: Callable[[], bool] | Freeze | None,
-    on_progress: Callable[[float], None] | None,
-    nice_level: int,
-    timeout_s: float,
-) -> list[bool]:
-    freeze = Freeze.of(pause_check)
-    # No new helper starts during a pause; a cancel that arrives meanwhile ends the file before it starts.
-    freeze.hold(cancel_check=cancel_check, name=name)
-    if cancel_check and cancel_check():
-        raise VoiceCancelled(f"Voice activity analysis of {name} cancelled")
-    run_args, preexec = dies_with_caller(niced(command, nice_level))
-    # The result goes to a file, so only stderr needs a reader thread.
-    out = tempfile.TemporaryFile()
-    try:
-        # Its own session, so one kill takes the helper's ffmpeg too.
-        proc = subprocess.Popen(
-            run_args, stdout=out, stderr=subprocess.PIPE, start_new_session=True, preexec_fn=preexec
-        )
-    except OSError as exc:
-        out.close()
-        raise VoiceError(f"Couldn't start the voice activity helper for {name}: {exc.strerror or exc}") from exc
+    command = _helper_command(ffmpeg, path, stream_index, n_seconds, start_s)
     tail: list[str] = []
-    assert proc.stderr is not None
-    reader = threading.Thread(
-        target=_read_progress, args=(proc.stderr, on_progress, tail), daemon=True, name="voice-stderr"
-    )
-    reader.start()
-    deadline = freeze.clock() + timeout_s
-    try:
-        while True:
-            try:
-                proc.wait(timeout=_POLL_S)
-                break
-            except subprocess.TimeoutExpired:
-                freeze.hold(proc, cancel_check=cancel_check, name=name)
-                if cancel_check and cancel_check():
-                    raise VoiceCancelled(f"Voice activity analysis of {name} cancelled") from None
-                if freeze.clock() > deadline:
-                    raise VoiceTimeout(f"Voice activity analysis of {name} timed out after {timeout_s:.0f} s") from None
-    except BaseException:
-        _kill_group(proc)
-        kill_and_collect(proc, what=f"voice activity helper for {name}", reaper_name=REAPER, wait_s=KILL_WAIT_S)
-        reader.join(1)
-        out.close()
-        raise
-    if proc.returncode != 0:
-        # A helper that died (the OOM killer, or a kill while paused) can leave its ffmpeg behind, maybe stopped.
-        _kill_group(proc)
-    reader.join(5)
-    proc.stderr.close()
-    try:
-        if cancel_check and cancel_check():
-            raise VoiceCancelled(f"Voice activity analysis of {name} cancelled")
-        if proc.returncode != 0:
-            detail = tail[-1] if tail else f"exit {proc.returncode}"
+
+    def readers(proc: subprocess.Popen) -> list[threading.Thread]:
+        return [
+            threading.Thread(
+                target=_read_progress, args=(proc.stderr, on_progress, tail), daemon=True, name="voice-stderr"
+            )
+        ]
+
+    # The result goes to a file, so only stderr needs a reader thread.
+    with tempfile.TemporaryFile() as out:
+        returncode, _ = supervise.run(
+            command,
+            analysis=_ANALYSIS,
+            name=name,
+            stdout=out,
+            readers=readers,
+            timeout_s=timeout_s,
+            cancel_check=cancel_check,
+            pause_check=pause_check,
+            nice_level=nice_level,
+            poll_s=_POLL_S,
+            kill_wait_s=KILL_WAIT_S,
+            # A helper that died (the OOM killer, or a kill while paused) can leave its ffmpeg behind, maybe stopped.
+            kill_group_on_failure=True,
+        )
+        if returncode != 0:
+            detail = tail[-1] if tail else f"exit {returncode}"
             if any(hint in "\n".join(tail) for hint in _UNDECODABLE_HINTS):
                 raise VoiceNoDecoder(f"Voice activity analysis of {name} failed: {detail[-_ERROR_TAIL:]}")
-            raise VoiceError(f"Voice activity analysis of {name} failed: {detail[-_ERROR_TAIL:]}")
+            error = VoiceUnanalysable if returncode == HELPER_EXIT_FILE_FAULT else VoiceError
+            raise error(f"Voice activity analysis of {name} failed: {detail[-_ERROR_TAIL:]}")
         out.seek(0)
         try:
             return [c == "1" for c in json.loads(out.read().decode("utf-8"))["bits"]]
         except (ValueError, KeyError, TypeError) as exc:
             raise VoiceError(f"Voice activity analysis of {name} gave an unreadable result") from exc
-    finally:
-        out.close()
-
-
-def _kill_group(proc: subprocess.Popen) -> None:
-    """Kill the helper's whole session, so its ffmpeg dies with it."""
-    try:
-        os.killpg(proc.pid, 9)
-    except (OSError, AttributeError) as exc:
-        logger.debug("Couldn't kill the voice helper's process group: {}", exc)

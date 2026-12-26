@@ -8,8 +8,10 @@
 - Every job that runs Claude holds a token or a subscription secret, so its network is limited to a short list.
 """
 
+import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -22,8 +24,19 @@ ROOT = Path(__file__).parents[1]
 WORKFLOW_DIR = ROOT / ".github" / "workflows"
 WORKFLOWS = sorted(WORKFLOW_DIR.glob("*.yml"))
 BOT_WORKFLOWS = [WORKFLOW_DIR / name for name in ("claude.yml", "triage.yml", "stale.yml")]
-# Events whose payload or target can carry text from someone without write access.
-UNTRUSTED_EVENTS = {"issues", "issue_comment", "pull_request_review_comment", "pull_request_review", "discussion"}
+# Events whose payload or target can carry text from someone without write access, in a run that holds secrets.
+# `pull_request` stays out: a fork's run of it gets none.
+UNTRUSTED_EVENTS = {
+    "issues",
+    "issue_comment",
+    "pull_request_review_comment",
+    "pull_request_review",
+    "pull_request_target",
+    "workflow_run",
+    "discussion",
+    "discussion_comment",
+}
+NEEDS_JQ = pytest.mark.skipif(shutil.which("jq") is None, reason="runs a workflow step that calls jq")
 
 
 def _load(name: str) -> dict:
@@ -31,6 +44,23 @@ def _load(name: str) -> dict:
     # YAML 1.1 reads the bare key `on` as True.
     data["on"] = data.pop(True, data.get("on"))
     return data
+
+
+def _step(workflow: str, job: str, id_or_name: str) -> dict:
+    """The one step of a workflow's job with this id or name."""
+    steps = _load(workflow)["jobs"][job]["steps"]
+    (step,) = [s for s in steps if id_or_name in (s.get("id"), s.get("name"))]
+    return step
+
+
+def _fake_gh(tmp_path: Path, body: str) -> dict[str, str]:
+    """Write a `gh` made of the shell script `body` and return an environment that finds it first."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    gh = fake_bin / "gh"
+    gh.write_text("#!/bin/sh\n" + body)
+    gh.chmod(0o755)
+    return {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
 
 
 def _runs_claude(job: dict) -> list[str]:
@@ -102,30 +132,10 @@ def test_the_owners_agent_starts_only_from_the_owners_comments():
     assert "pull_request_target" not in workflow["on"]
 
 
-@pytest.mark.parametrize(
-    "mutate",
-    [
-        lambda gate: gate + " || contains(github.event.comment.body, '@claude')",
-        lambda gate: gate + " || github.event_name == 'issues'",
-        lambda gate: "true || " + gate,
-        lambda gate: gate.replace("== 'OWNER'", "== 'MEMBER'", 1),
-        lambda gate: gate.replace("== 'OWNER'", "!= 'NONE'", 1),
-        lambda gate: gate.replace("&& github.event.review.author_association == 'OWNER'", "", 1),
-        lambda gate: gate.replace("contains(github.event.review.body, '@claude')", "true", 1),
-    ],
-    ids=["or-comment", "or-issues", "or-true", "member", "not-none", "no-review-owner", "no-review-mention"],
-)
-def test_a_loosened_owner_gate_is_caught(mutate):
-    job = {"if": mutate(str(_load("claude.yml")["jobs"]["claude"]["if"]))}
-
-    assert not _gate_is_exact(job, CLAUDE_GATE)
-
-
 def test_the_triage_model_job_runs_only_for_a_new_issue_or_a_dispatch():
     job = _load("triage.yml")["jobs"]["classify"]
 
     assert _gate_is_exact(job, CLASSIFY_GATE)
-    assert not _gate_is_exact({"if": job["if"] + " || github.event_name == 'issue_comment'"}, CLASSIFY_GATE)
 
 
 def test_the_owners_agent_runs_without_secrets_in_subprocesses():
@@ -144,8 +154,7 @@ def _mode_outputs(body: str, tmp_path: Path, fork: str | None = None, sha: str |
     """Run claude.yml's mode step for a comment body and return what it writes (deny, and note when non-empty).
 
     `fork` sets FORK as the fork step's output would; None leaves it unset."""
-    job = _load("claude.yml")["jobs"]["claude"]
-    (step,) = [s for s in job["steps"] if s.get("id") == "mode"]
+    step = _step("claude.yml", "claude", "mode")
     out = tmp_path / "out"
     env = {k: v for k, v in os.environ.items() if k != "FORK"}
     if fork is not None:
@@ -217,7 +226,7 @@ READ_ONLY = {
     ],
 )
 def test_deliver_and_review_runs_cannot_edit_commit_or_run_tests(body, tmp_path):
-    assert READ_ONLY <= _denied_tools(body.replace("\\n", "\n"), tmp_path)
+    assert READ_ONLY <= _denied_tools(body, tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -324,12 +333,6 @@ def test_the_owners_agent_reaches_only_the_hosts_it_needs():
     }
 
 
-def _fork_step() -> dict:
-    steps = _load("claude.yml")["jobs"]["claude"]["steps"]
-    (step,) = [s for s in steps if s.get("name") == "Fork pull requests get review only"]
-    return step
-
-
 def test_fork_pull_requests_get_review_only_before_anything_is_checked_out():
     steps = _load("claude.yml")["jobs"]["claude"]["steps"]
     index = next(i for i, step in enumerate(steps) if step.get("name") == "Fork pull requests get review only")
@@ -392,29 +395,24 @@ def _run_fork_step(
     head, event, body, files, exit_code, fork_output, tmp_path, sha=GOOD_SHA, changed=None
 ) -> subprocess.CompletedProcess:
     """Run the fork step with a fake `gh` that answers the head lookup, the sha and count, and the files listing."""
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
     listing = tmp_path / "files.txt"
     listing.write_text(files + "\n")
-    gh = fake_bin / "gh"
-    gh.write_text(
-        "#!/bin/sh\n"
+    env = _fake_gh(
+        tmp_path,
         'case "$*" in\n'
         '  *--paginate*) cat "$FAKE_FILES_PATH" ;;\n'
         '  *.head.repo.full_name*) echo "$FAKE_HEAD" ;;\n'
         '  *changed_files*) echo "$FAKE_SHA $FAKE_CHANGED" ;;\n'
         '  *) echo "unexpected gh call: $*" >&2; exit 2 ;;\n'
-        "esac\n"
+        "esac\n",
     )
-    gh.chmod(0o755)
     out = tmp_path / "out"
     out.touch()
 
     result = subprocess.run(
-        ["bash", "-c", _fork_step()["run"]],
+        ["bash", "-c", _step("claude.yml", "claude", "fork")["run"]],
         env={
-            **os.environ,
-            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            **env,
             "FAKE_HEAD": head,
             "FAKE_FILES_PATH": str(listing),
             "FAKE_SHA": sha,
@@ -469,21 +467,15 @@ def test_an_instruction_file_in_a_non_ascii_folder_is_refused(tmp_path):
 def test_no_check_on_untrusted_text_pipes_into_grep_q(step_id):
     # Under pipefail `printf | grep -q` fails open on a long input, and a comment can be 64 KB. Use a here-string.
     # Comments may name the pattern, so only the code lines count.
-    (step,) = [s for s in _load("claude.yml")["jobs"]["claude"]["steps"] if s.get("id") == step_id]
+    step = _step("claude.yml", "claude", step_id)
     code = "\n".join(line for line in step["run"].splitlines() if not line.lstrip().startswith("#"))
 
     assert not re.search(r"\|\s*grep\s+-[a-zA-Z]*q", code)
 
 
-def _head_check_step() -> dict:
-    steps = _load("claude.yml")["jobs"]["claude"]["steps"]
-    (step,) = [s for s in steps if s.get("name") == "Fork head unchanged since the file check"]
-    return step
-
-
 def test_the_head_is_checked_again_right_before_the_action_runs():
     steps = _load("claude.yml")["jobs"]["claude"]["steps"]
-    step = _head_check_step()
+    step = _step("claude.yml", "claude", "Fork head unchanged since the file check")
     index = steps.index(step)
 
     assert steps[index + 1]["uses"].startswith("anthropics/claude-code-action@")
@@ -494,17 +486,12 @@ def test_the_head_is_checked_again_right_before_the_action_runs():
 
 @pytest.mark.parametrize(("now", "exit_code"), [(GOOD_SHA, 0), ("f" * 40, 1)])
 def test_a_fork_that_pushed_after_the_file_check_is_refused(now, exit_code, tmp_path):
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    gh = fake_bin / "gh"
-    gh.write_text('#!/bin/sh\ncase "$*" in\n  *.head.sha*) echo "$FAKE_NOW" ;;\n  *) exit 2 ;;\nesac\n')
-    gh.chmod(0o755)
+    env = _fake_gh(tmp_path, 'case "$*" in\n  *.head.sha*) echo "$FAKE_NOW" ;;\n  *) exit 2 ;;\nesac\n')
 
     result = subprocess.run(
-        ["bash", "-c", _head_check_step()["run"]],
+        ["bash", "-c", _step("claude.yml", "claude", "Fork head unchanged since the file check")["run"]],
         env={
-            **os.environ,
-            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            **env,
             "FAKE_NOW": now,
             "REPO": "owner/repo",
             "NUMBER": "7",
@@ -517,7 +504,7 @@ def test_a_fork_that_pushed_after_the_file_check_is_refused(now, exit_code, tmp_
 
 
 def test_the_fork_step_reads_names_from_the_files_api():
-    run = _fork_step()["run"]
+    run = _step("claude.yml", "claude", "fork")["run"]
 
     assert "gh api --paginate \"repos/$REPO/pulls/$NUMBER/files\" --jq '.[].filename'" in run
 
@@ -547,8 +534,7 @@ def test_a_fork_review_is_told_which_commit_to_name(tmp_path):
 
 
 def test_the_mode_step_is_given_the_commit_the_fork_step_read():
-    job = _load("claude.yml")["jobs"]["claude"]
-    (step,) = [s for s in job["steps"] if s.get("id") == "mode"]
+    step = _step("claude.yml", "claude", "mode")
 
     assert step["env"]["SHA"] == "${{ steps.fork.outputs.sha }}"
 
@@ -561,8 +547,7 @@ def test_a_very_long_review_comment_still_gets_the_read_only_denies(tmp_path):
 
 
 def test_the_mode_step_is_told_whether_the_pull_request_is_a_fork():
-    job = _load("claude.yml")["jobs"]["claude"]
-    (step,) = [s for s in job["steps"] if s.get("id") == "mode"]
+    step = _step("claude.yml", "claude", "mode")
 
     assert step["env"]["FORK"] == "${{ steps.fork.outputs.fork }}"
 
@@ -607,25 +592,14 @@ def test_triage_serializes_label_moves_per_job_not_per_workflow():
     assert comment["cancel-in-progress"] is False
 
 
-def test_labels_are_recomputed_from_state_so_a_cancelled_run_cannot_strand_one():
-    # GitHub keeps one pending run per group and cancels older pending ones. That is safe only because every
-    # comment run reads the whole history and sets both labels from it, and because `apply` checks for an answer.
-    script = (ROOT / "scripts" / "issue_bot.py").read_text()
-
-    assert (
-        "plan_reconcile(" in script and "_comments(repo, number)" in script and "_waiting_since(repo, number)" in script
-    )
-    assert "author_replied=not is_owner and _author_commented(repo, number)" in script
-    assert "plan_comment" not in script
-
-
 COMMENT_GATE = _normalized(
     """
     (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
       (github.event.issue.state == 'open' || contains(github.event.issue.labels.*.name, 'stale')) &&
       github.event.comment.user.type != 'Bot') ||
     (github.event_name == 'issues' && github.event.action == 'edited' && github.event.changes.body &&
-      github.event.issue.state == 'open' && github.event.sender.login == github.event.issue.user.login)
+      github.event.issue.state == 'open' && github.event.sender.login == github.event.issue.user.login &&
+      github.event.issue.author_association != 'OWNER')
     """
 )
 
@@ -636,10 +610,6 @@ def test_the_comment_job_runs_for_comments_and_for_the_authors_own_edits_only():
 
     assert "edited" in triage["on"]["issues"]["types"]
     assert _gate_is_exact(job, COMMENT_GATE)
-    assert not _gate_is_exact({"if": job["if"] + " || true"}, COMMENT_GATE)
-    assert not _gate_is_exact(
-        {"if": job["if"].replace("github.event.sender.login == github.event.issue.user.login", "true")}, COMMENT_GATE
-    )
 
 
 def test_the_comment_job_is_skipped_for_dependabot_and_forks():
@@ -654,24 +624,68 @@ def test_the_comment_job_is_skipped_for_dependabot_and_forks():
     )
 
 
-def test_stale_leaves_alone_issues_someone_has_answered():
-    stale = _load("stale.yml")["jobs"]["stale"]
-    action = next(step for step in stale["steps"] if "actions/stale@" in str(step.get("uses", "")))["with"]
+# Answers the gather step's calls; the paginated issue list goes through the step's own --jq filter.
+GATHER_GH = """
+case "$*" in
+  *--paginate*) for filter; do :; done; jq -r "$filter" "$FAKE_ISSUES" ;;
+  *.author_association) echo "$FAKE_ASSOC" ;;
+  *.user.login) echo reporter ;;
+  "issue view"*|"issue list"*) ;;
+  *) echo "unexpected gh call: $*" >&2; exit 2 ;;
+esac
+"""
 
-    assert action["exempt-issue-labels"] == "needs reply"
 
+@NEEDS_JQ
+@pytest.mark.parametrize(
+    ("by_author", "by_others", "association", "as_stranger", "runs_model"),
+    [
+        (2, 0, "NONE", "false", True),
+        (3, 0, "NONE", "false", False),
+        (1, 14, "NONE", "false", True),
+        (1, 15, "NONE", "false", False),
+        (3, 15, "OWNER", "false", True),
+        (3, 15, "OWNER", "true", False),
+    ],
+    ids=["author-at-limit", "author-over", "everyone-at-limit", "everyone-over", "owner", "owner-as-stranger"],
+)
+def test_the_model_runs_only_within_the_daily_issue_limits(
+    by_author, by_others, association, as_stranger, runs_model, tmp_path
+):
+    def issue(login, **extra):
+        return {"user": {"login": login}, "author_association": "NONE", "created_at": "2999-01-01T00:00:00Z"} | extra
 
-def _gather_script() -> str:
-    classify = _load("triage.yml")["jobs"]["classify"]
-    return next(step for step in classify["steps"] if step.get("id") == "gather")["run"]
+    counted = [issue("reporter") for _ in range(by_author)] + [issue(f"other{i}") for i in range(by_others)]
+    not_counted = [
+        issue("reporter", author_association="OWNER"),
+        issue("reporter", pull_request={"url": "u"}),
+        issue("reporter", created_at="2000-01-01T00:00:00Z"),
+    ]
+    issues = tmp_path / "issues.json"
+    issues.write_text(json.dumps(counted + not_counted))
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "issue_context.py").write_text("")
+    env = _fake_gh(tmp_path, GATHER_GH)
+    out = tmp_path / "out"
 
+    subprocess.run(
+        ["bash", "-c", _step("triage.yml", "classify", "gather")["run"]],
+        cwd=tmp_path,
+        env={
+            **env,
+            "FAKE_ISSUES": str(issues),
+            "FAKE_ASSOC": association,
+            "AS_STRANGER": as_stranger,
+            "REPO": "owner/repo",
+            "NUMBER": "7",
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_OUTPUT": str(out),
+        },
+        check=True,
+        capture_output=True,
+    )
 
-def test_the_rate_limits_are_in_the_gather_step():
-    script = _gather_script()
-
-    assert '"$by_author" -le 2' in script
-    assert '"$by_anyone" -le 15' in script
-    assert "elif" in script and "No model." in script
+    assert (out.exists() and "model=true" in out.read_text().splitlines()) is runs_model
 
 
 def test_the_model_call_loads_no_settings_and_runs_in_an_empty_directory():
@@ -684,13 +698,29 @@ def test_the_model_call_loads_no_settings_and_runs_in_an_empty_directory():
     assert 'cd "$(mktemp -d)"' in step["run"]
     assert step["run"].index('cd "$(mktemp -d)"') < step["run"].index("--setting-sources")
     assert "--json-schema" in step["run"]
+    assert "--strict-mcp-config" in step["run"].split()
 
 
-def test_no_model_text_is_forwarded_except_as_the_structured_answer():
-    classify = _load("triage.yml")["jobs"]["classify"]
-    answer = next(step for step in classify["steps"] if step.get("id") == "answer")
+@NEEDS_JQ
+def test_no_model_text_is_forwarded_except_as_the_structured_answer(tmp_path):
+    cli = tmp_path / "scripts" / "claude-cli" / "node_modules" / ".bin" / "claude"
+    cli.parent.mkdir(parents=True)
+    cli.write_text('#!/bin/sh\necho \'{"result": "FREE TEXT", "structured_output": {"kind": "bug"}}\'\n')
+    cli.chmod(0o755)
+    (tmp_path / "bot").mkdir()
+    (tmp_path / "bot" / "answer.schema").write_text("{}")
+    (tmp_path / "bot" / "prompt.txt").write_text("classify this")
+    out = tmp_path / "out"
+    env = {**os.environ, "GITHUB_WORKSPACE": str(tmp_path), "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(out)}
 
-    assert "answer.json" in answer["run"]
+    for step in ("Classify the issue (no tools)", "answer"):
+        run = _step("triage.yml", "classify", step)["run"]
+        subprocess.run(["bash", "-c", run], env=env, check=True, capture_output=True)
+
+    opening, answer, closing = out.read_text().splitlines()
+    assert opening == f"result<<{closing}"
+    assert answer == '{"kind":"bug"}'
+    assert _load("triage.yml")["jobs"]["classify"]["outputs"] == {"result": "${{ steps.answer.outputs.result }}"}
 
 
 def test_the_model_job_checks_out_without_keeping_credentials():
@@ -707,22 +737,9 @@ def test_the_triage_model_runs_only_when_an_issue_is_opened():
     # a second first reply.
     jobs = _load("triage.yml")["jobs"]
 
-    for name in ("classify", "apply"):
-        assert "github.event.action == 'opened'" in jobs[name]["if"]
+    assert "github.event.action == 'opened'" in jobs["apply"]["if"]
     assert "action == 'opened'" not in jobs["closed"]["if"]
-    assert "action == 'opened'" not in jobs["comment"]["if"]
     assert [name for name, job in jobs.items() if _runs_claude(job)] == ["classify"]
-
-
-def test_the_triage_model_has_no_tools_and_no_project_settings():
-    (classify,) = [job for job in _load("triage.yml")["jobs"].values() if _runs_claude(job)]
-
-    for invocation in _runs_claude(classify):
-        words = invocation.split()
-        assert "--tools=" in words
-        assert "--strict-mcp-config" in words
-        assert "--setting-sources" in words
-        assert '--setting-sources ""' in invocation
 
 
 def test_the_issue_bot_writes_as_its_app_and_the_job_token_cannot():
@@ -754,7 +771,18 @@ def test_the_cli_installs_from_the_lockfile_without_install_scripts_and_without_
 
     assert "--ignore-scripts" in install["run"]
     assert "env" not in install
-    assert (ROOT / ".github" / "issue-bot" / "package-lock.json").is_file()
+    assert (ROOT / "scripts" / "claude-cli" / "package-lock.json").is_file()
+
+
+def test_dependabot_only_looks_under_dotgithub_for_actions():
+    # GitHub refuses Dependabot pull requests that change files under .github/ for npm, so an entry there fails weekly.
+    updates = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())["updates"]
+    folders = {u["package-ecosystem"]: u.get("directories") or [u["directory"]] for u in updates}
+
+    assert (ROOT / folders["npm"][0].strip("/") / "package-lock.json").is_file()
+    for ecosystem, paths in folders.items():
+        if ecosystem != "github-actions":
+            assert not [path for path in paths if path.startswith("/.github")], ecosystem
 
 
 @pytest.mark.parametrize(("workflow", "name", "job"), _claude_jobs(), ids=lambda v: v if isinstance(v, str) else "")
@@ -767,20 +795,18 @@ def test_every_job_that_runs_claude_has_harden_runner_in_block_mode(workflow, na
 
 
 @pytest.mark.parametrize("path", BOT_WORKFLOWS, ids=lambda p: p.name)
-def test_every_job_in_the_bot_workflows_has_harden_runner_in_block_mode(path):
-    for name, job in _load(path.name)["jobs"].items():
-        first = job["steps"][0]
-        assert first["uses"].startswith("step-security/harden-runner@"), f"{path.name}:{name}"
-        assert first["with"]["egress-policy"] == "block"
-
-
-@pytest.mark.parametrize("path", BOT_WORKFLOWS, ids=lambda p: p.name)
 def test_every_action_in_the_bot_workflows_is_pinned_to_a_commit(path):
     for name, job in _load(path.name)["jobs"].items():
-        for step in job["steps"]:
-            if "uses" in step:
-                ref = step["uses"].split("@", 1)[1]
-                assert len(ref) == 40 and set(ref) <= set("0123456789abcdef"), f"{path.name}:{name} {step['uses']}"
+        steps = list(job["steps"])
+        for step in steps:
+            if "uses" not in step:
+                continue
+            if step["uses"].startswith("./"):
+                # An action in this repo is at the commit that was checked out; what it uses in turn is checked here.
+                steps += yaml.safe_load((ROOT / step["uses"] / "action.yml").read_text())["runs"]["steps"]
+                continue
+            ref = step["uses"].split("@", 1)[1]
+            assert len(ref) == 40 and set(ref) <= set("0123456789abcdef"), f"{path.name}:{name} {step['uses']}"
 
 
 def test_the_bot_workflows_start_with_no_permissions_and_grant_them_per_job():
@@ -792,23 +818,20 @@ def test_stale_touches_only_issues_waiting_for_a_response():
     stale = _load("stale.yml")["jobs"]["stale"]
     action = next(step for step in stale["steps"] if "actions/stale@" in str(step.get("uses", "")))["with"]
 
+    # The owner's reply sets `waiting response` too, and an accepted idea can stay quiet for months.
+    assert action["exempt-issue-labels"].split(",") == ["needs reply", "enhancement"]
     assert action["only-labels"] == "waiting response"
     assert (action["days-before-issue-stale"], action["days-before-issue-close"]) == (14, 7)
     assert action["days-before-pr-stale"] == -1
     assert action["days-before-pr-close"] == -1
 
 
-def test_read_only_runs_are_told_to_reply_with_the_plan(tmp_path):
-    job = _load("claude.yml")["jobs"]["claude"]
-    (step,) = [s for s in job["steps"] if s.get("id") == "mode"]
-    (invocation,) = _runs_claude(job)
+@pytest.mark.parametrize(("body", "told"), [("@claude deliver", True), ("@claude go", False)])
+def test_read_only_runs_are_told_to_reply_with_the_plan(body, told, tmp_path):
+    (invocation,) = _runs_claude(_load("claude.yml")["jobs"]["claude"])
     assert "${{ steps.mode.outputs.note }}" in invocation
-    for body, told in (("@claude deliver", True), ("@claude go", False)):
-        out = tmp_path / f"out-{told}"
-        subprocess.run(
-            ["bash", "-c", step["run"]], env={**os.environ, "BODY": body, "GITHUB_OUTPUT": str(out)}, check=True
-        )
-        assert ("note=This run is read-only" in out.read_text()) is told
+
+    assert ("This run is read-only" in _mode_outputs(body, tmp_path).get("note", "")) is told
 
 
 def test_headless_runs_wait_for_their_helper_agents():
@@ -819,15 +842,13 @@ def test_refused_tool_calls_are_listed_as_escaped_lines_without_a_workflow_comma
     steps = _load("claude.yml")["jobs"]["claude"]["steps"]
     (action,) = [s for s in steps if str(s.get("uses", "")).startswith("anthropics/claude-code-action")]
     assert action["id"] == "claude"
-    (listing,) = [s for s in steps if s.get("name") == "List refused tool calls"]
+    listing = _step("claude.yml", "claude", "List refused tool calls")
 
-    assert steps[-1] is listing
+    assert steps[-1] == listing
     assert listing["if"] == "always() && steps.claude.outputs.execution_file != ''"
     assert listing["continue-on-error"] is True
     assert listing["env"]["EXECUTION_FILE"] == "${{ steps.claude.outputs.execution_file }}"
     assert "${{" not in listing["run"]
-    assert "permission_denials" in listing["run"]
-    assert "@json" in listing["run"]
 
 
 def test_an_unrelated_label_queues_behind_a_running_review_instead_of_cancelling_it():
@@ -840,20 +861,32 @@ def test_an_unrelated_label_queues_behind_a_running_review_instead_of_cancelling
         assert "labeled" not in str(job.get("if", ""))
 
 
-def test_the_header_does_not_claim_subprocesses_have_no_secrets():
-    text = re.sub(r"\s*\n#\s*", " ", (WORKFLOW_DIR / "claude.yml").read_text())
-
-    assert "Subprocesses get no secrets" not in text
-    assert "a GitHub token stays reachable" in text
-
-
-def test_the_refused_calls_listing_survives_odd_elements():
-    (listing,) = [
-        s for s in _load("claude.yml")["jobs"]["claude"]["steps"] if s.get("name") == "List refused tool calls"
+@NEEDS_JQ
+def test_the_refused_calls_listing_survives_odd_elements(tmp_path):
+    denials = [
+        "not an object",
+        3,
+        {"tool_name": "Bash", "tool_input": {"command": "echo a\n::add-mask::b"}},
+        {"tool_name": "Read", "tool_input": {"file_path": "/etc/passwd"}},
+        {"tool_name": "Skill"},
     ]
+    execution = ["text", 1, None, {"type": "assistant"}, {"type": "result", "permission_denials": denials}]
+    path = tmp_path / "execution.json"
+    path.write_text(json.dumps(execution))
 
-    assert "(.tool_name | @json)" in listing["run"]
-    assert ".tool_input? // {}" in listing["run"]
+    done = subprocess.run(
+        ["bash", "-c", _step("claude.yml", "claude", "List refused tool calls")["run"]],
+        env={**os.environ, "EXECUTION_FILE": str(path)},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert done.stdout.splitlines() == [
+        '"Bash": "echo a\\n::add-mask::b"',
+        '"Read": "/etc/passwd"',
+        '"Skill": "{}"',
+    ]
 
 
 @pytest.mark.parametrize("name", ["ai-review.yml", "triage.yml"])

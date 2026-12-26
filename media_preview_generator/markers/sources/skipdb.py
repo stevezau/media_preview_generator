@@ -9,16 +9,15 @@ agnostic (no duration sent) or out-of-range. ``start_ms == end_ms == 0`` is the 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import requests
 
-from ..models import Candidate, MarkerType, MediaIds, Source
-from .online import LookupResult, confidence_value, http_session, ms_value, paced_get_json, result_from, valid_imdb
+from ...marker_types import SOURCE_LABELS, MarkerType, MediaIds, Source
+from .online import LookupResult, http_session, paced_get_json, result_from, spans_from, valid_imdb
 from .ratelimit import SourceLimiter, get_limiter
 
 BASE_URL = "https://api.skipdb.tv/api/segments"
-_LABEL = "SkipDB"
+_LABEL = SOURCE_LABELS[Source.SKIPDB]
 # Bump when parsing changes what a stored answer would hold, so files are asked again.
 PARSER_VERSION = 1
 _SEGMENT_KEYS = (
@@ -91,18 +90,7 @@ class SkipDbClient:
         segments = body.get("segments")
         if not isinstance(segments, dict):
             return LookupResult("unavailable", detail=f"{_LABEL} returned an unexpected response")
-        return result_from(_candidates(segments))
-
-
-def _candidates(segments: dict[str, Any]) -> list[Candidate]:
-    candidates = []
-    for key, mtype in _SEGMENT_KEYS:
-        seg = segments.get(key)
-        if not isinstance(seg, dict) or seg.get("match") not in _ACCEPTED_MATCHES:
-            continue
-        start, end = ms_value(seg.get("start_ms")), ms_value(seg.get("end_ms"))
-        # end <= start also drops the 0/0 "confirmed none" sentinel.
-        if start is None or end is None or end <= start:
-            continue
-        candidates.append(Candidate(mtype, start, end, Source.SKIPDB, confidence_value(seg.get("confidence"))))
-    return candidates
+        # A 0/0 "confirmed none" answer is dropped with every other span that doesn't end after it starts.
+        return result_from(
+            spans_from(segments, _SEGMENT_KEYS, Source.SKIPDB, accept=lambda seg: seg.get("match") in _ACCEPTED_MATCHES)
+        )

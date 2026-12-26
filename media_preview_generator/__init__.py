@@ -1,7 +1,7 @@
 """Media Preview Generator
 
 A tool for generating video preview thumbnails for Plex, Emby and Jellyfin.
-Supports GPU acceleration (NVIDIA, AMD, Intel, Windows) and CPU processing.
+Supports GPU acceleration (NVIDIA, AMD, Intel, Apple) and CPU processing.
 """
 
 import os
@@ -14,6 +14,10 @@ os.environ.setdefault(
     uuid.uuid3(uuid.NAMESPACE_DNS, "PlexGeneratePreviews").hex,
 )
 os.environ.setdefault("PLEXAPI_HEADER_DEVICE_NAME", "PlexGeneratePreviews")
+
+# ONNX Runtime (credits text, voice activity) reports its use to Microsoft unless this is set before it loads. On a Mac
+# it also keeps the class that ONNX Runtime and its WebGPU plugin both define, their uploader's, from being used.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
 
 def _get_version() -> str:
@@ -45,6 +49,3 @@ def _get_version() -> str:
 
 
 __version__ = _get_version()
-
-__author__ = "stevezau"
-__description__ = "Generate video preview thumbnails for Plex, Emby and Jellyfin"

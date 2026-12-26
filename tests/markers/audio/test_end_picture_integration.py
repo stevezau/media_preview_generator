@@ -4,8 +4,8 @@ decode gives the CPU's frames byte for byte.
 
 Each synthetic episode shows a different picture every second over random-note audio; the partners carry the same
 content 5 s later, some with the audio shifted late in the container. The check must find every picture alike at the
-aligned offset and none a second either way, so a change to the fingerprint command (``-copyts``, ``apad``, a seek) or
-to how the audio start is read can't silently move the offsets.
+aligned offset and none two seconds either way, so a change to the fingerprint command (``-copyts``, ``apad``, a seek)
+or to how the audio start is read can't silently move the offsets.
 """
 
 from __future__ import annotations
@@ -19,9 +19,9 @@ import pytest
 
 from media_preview_generator.markers.audio import end_picture as ep
 from media_preview_generator.markers.audio.fingerprint import chromaprint_ffmpeg, compute_fingerprint
-from media_preview_generator.markers.audio.season import season_pair_runs
+from media_preview_generator.markers.audio.season_matching import season_pair_runs
 from media_preview_generator.markers.credits import frames
-from media_preview_generator.markers.probe import ffprobe_path_for, stream_starts
+from media_preview_generator.media.ffprobe import ffprobe_path_for, stream_starts
 from tests.markers.credits.helpers import vaapi_node
 
 # The module's clips are encoded on the CPU (libx264 and libx265 at 1280x720) in fixture setup, which pytest-timeout
@@ -32,6 +32,9 @@ SECONDS = 45
 PREFIX_S = 5
 # Passed as the duration so the fingerprint window (35 %) covers the shared stretch.
 DURATION_MS = 120_000
+# Far enough from the aligned offset that no alignment the check tries (end_picture.ALIGNMENTS_S) reaches back to the
+# same one-second picture, whatever the fingerprints' own error.
+MISALIGNED_S = 2.0
 
 
 def _pictures(rng: np.random.Generator, count: int) -> list[np.ndarray]:
@@ -99,7 +102,7 @@ def _decoders():
     [("B.mkv", False), ("C.mkv", True), ("D.ts", False), ("E.ts", True)],
     ids=["mkv", "mkv-late-audio", "mpegts", "mpegts-late-audio"],
 )
-def test_the_aligned_pictures_match_and_a_second_either_way_do_not(season_files, partner, audio_late, gpu, device):
+def test_the_aligned_pictures_match_and_two_seconds_either_way_do_not(season_files, partner, audio_late, gpu, device):
     ffmpeg, paths = season_files
     points = {name: compute_fingerprint(paths[name], DURATION_MS, ffmpeg=ffmpeg) for name in ("A.mkv", partner)}
     run = max(season_pair_runs(points["A.mkv"], points[partner]), key=lambda r: r.a_end_s - r.a_start_s)
@@ -110,7 +113,8 @@ def test_the_aligned_pictures_match_and_a_second_either_way_do_not(season_files,
     assert abs(offset_s + starts.audio_offset_s - PREFIX_S) < 0.2
     reader = ep.Reader(ffmpeg=ffmpeg, gpu=gpu, gpu_device_path=device)
     end_s = min(run.a_end_s, 30.0)
-    shares = [reader.share(paths["A.mkv"], paths[partner], run.a_start_s, end_s, offset_s + d) for d in (0, -1, 1)]
+    shares = [reader.share(paths["A.mkv"], paths[partner], run.a_start_s, end_s, offset_s + d)
+              for d in (0, -MISALIGNED_S, MISALIGNED_S)]  # fmt: skip
     assert shares == [1.0, 0.0, 0.0]
 
 
@@ -146,13 +150,14 @@ def _end_picture_frames(monkeypatch, ffmpeg, path, gpu, device):
         runs.append(hw_active)
         return run_decode(command, hw_active=hw_active, **kwargs)
 
-    monkeypatch.setattr(ep, "_shrink", keep_planes)
-    monkeypatch.setattr(frames, "run_decode", note_run)
-    starts = stream_starts(path, ffprobe=ffprobe_path_for(ffmpeg))
-    got = ep.decode_frames(path, 8.2, 3.5, ffmpeg=ffmpeg, gpu=gpu, gpu_device_path=device,
-                           container_start_s=starts.container_s,
-                           download_format=frames.DOWNLOAD_FORMATS.get(starts.pix_fmt or ""))  # fmt: skip
-    monkeypatch.undo()
+    # Its own context: undoing the test's monkeypatch would also remove the suite's safety stubs.
+    with monkeypatch.context() as patch:
+        patch.setattr(ep, "_shrink", keep_planes)
+        patch.setattr(frames, "run_decode", note_run)
+        starts = stream_starts(path, ffprobe=ffprobe_path_for(ffmpeg))
+        got = ep.decode_frames(path, 8.2, 3.5, ffmpeg=ffmpeg, gpu=gpu, gpu_device_path=device,
+                               container_start_s=starts.container_s,
+                               download_format=frames.DOWNLOAD_FORMATS.get(starts.pix_fmt or ""))  # fmt: skip
     return [t for t, _ in got], planes, runs
 
 
@@ -166,7 +171,7 @@ def _same_frames_as_the_cpu(monkeypatch, detailed_clips, clip_name, gpu, device)
     cpu_times, cpu_planes, cpu_runs = _end_picture_frames(monkeypatch, ffmpeg, paths[clip_name], None, None)
     gpu_times, gpu_planes, gpu_runs = _end_picture_frames(monkeypatch, ffmpeg, paths[clip_name], gpu, device)
     assert (cpu_runs, gpu_runs) == ([False], [True])  # one ffmpeg each: the GPU decode didn't fall back to the CPU
-    assert len(cpu_planes) == 7 and cpu_times == gpu_times
+    assert len(cpu_planes) == int(3.5 * ep.DECODE_FPS) and cpu_times == gpu_times
     assert gpu_planes == cpu_planes
 
 

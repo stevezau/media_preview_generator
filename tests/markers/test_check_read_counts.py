@@ -14,22 +14,21 @@ from collections import Counter
 
 import pytest
 
-from media_preview_generator.markers.pipeline import SEASON_CACHE_TTL_S
+from media_preview_generator.markers.outcomes import FileOutcome
+from media_preview_generator.markers.pipeline_setup import SEASON_CACHE_TTL_S
 from media_preview_generator.markers.season_cache import SeasonCache
-from tests.markers.audio import test_season
 from tests.markers.audio.helpers import INTRO, N_POINTS, Audio, noise
+from tests.markers.audio.season_helpers import season_context
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _run
-from tests.markers.test_season_followups import _season_ctx
 
-show = test_season.show
 EPISODES = 10
 
 # Per checked file, on a steady season of EPISODES episodes, with the season already read by an earlier episode (warm)
-# and with the first episode reading it (cold: its reads are shared by the EPISODES files). Before the season was
-# shared they were 156 statements, 24 stats and 3 listings for every file, and grew with the season's size.
-MAX_QUERIES_PER_FILE = {"warm": 42, "cold": 46}  # warm: +1 use-ours choice, +1 the length re-measure stamp, per file
-MAX_STATS_PER_FILE = {"warm": 4, "cold": 7}  # one of them is the season folder's mtime check
+# and with the first episode reading it (cold: its reads are shared by the EPISODES files). The season is shared between
+# its files, so these don't grow with its size.
+MAX_QUERIES_PER_FILE = {"warm": 35, "cold": 40}
+MAX_STATS_PER_FILE = {"warm": 3, "cold": 6}  # one of them is the season folder's mtime check
 MAX_LISTINGS_PER_FILE = {"warm": 0, "cold": 0.5}
 
 
@@ -85,34 +84,42 @@ def _points(path: str):
     return body
 
 
+def _check(ctx, path, publishers, **kwargs):
+    # Each episode is its own item: on one shared item, every episode would find the last one's markers and write again.
+    return _run(ctx, path, publishers, hints={"plex-1": os.path.basename(path)}, **kwargs)
+
+
 @pytest.fixture
 def steady_season(store, show):
     paths = show(1, EPISODES)
-    ctx = _season_ctx(store, paths[0])
+    ctx = season_context(store, paths[0])
     ctx.seasons = SeasonCache(ttl_s=SEASON_CACHE_TTL_S)
     publishers = {"plex-1": ready_publisher()}
     with Audio(points=_points):
         for path in paths:  # the first pass fingerprints, matches and publishes
-            if _run(ctx, path, publishers)[0] is None:
-                _run(ctx, path, publishers, stage="process")
+            if _check(ctx, path, publishers)[0] is None:
+                _check(ctx, path, publishers, stage="process")
         # The second pass settles anything the first left for the season's later episodes.
-        settled = [_run(ctx, path, publishers)[0].outcome_key for path in paths]
-        yield ctx, paths, publishers, settled
+        settled = [_check(ctx, path, publishers)[0].outcome_key for path in paths]
+        # A file that failed, waits or was skipped would be read less, and the budgets would pass measuring nothing.
+        assert settled == [FileOutcome.UP_TO_DATE.value] * EPISODES
+        yield ctx, paths, publishers
 
 
 @pytest.mark.parametrize("season", ["warm", "cold"])
 def test_a_decided_file_costs_a_bounded_number_of_reads(season, steady_season, store, tmp_path, monkeypatch):
-    ctx, paths, publishers, settled = steady_season
+    ctx, paths, publishers = steady_season
     if season == "cold":
         ctx.seasons = SeasonCache(ttl_s=SEASON_CACHE_TTL_S)
+    publishers["plex-1"].write.reset_mock()
     reads = _Reads(store, str(tmp_path), monkeypatch)
     outcomes = []
     for path in paths:
-        out, _ = _run(ctx, path, publishers)
+        out, _ = _check(ctx, path, publishers)
         outcomes.append(out.outcome_key)
     per_file = {name: count / len(paths) for name, count in reads.counts.items()}
-    print(f"\nreads per decided file: {per_file}")
-    assert outcomes == settled
-    assert per_file["queries"] <= MAX_QUERIES_PER_FILE[season]
+    assert outcomes == [FileOutcome.UP_TO_DATE.value] * EPISODES
+    publishers["plex-1"].write.assert_not_called()
+    assert per_file["queries"] <= MAX_QUERIES_PER_FILE[season], reads.statements.most_common(15)
     assert per_file["stats"] <= MAX_STATS_PER_FILE[season]
     assert per_file.get("listings", 0) <= MAX_LISTINGS_PER_FILE[season]

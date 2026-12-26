@@ -18,15 +18,15 @@ surfaces as warnings rather than aborting load.
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from loguru import logger
 
+from ..config.limits import DEFAULT_SERVER_TIMEOUT
+from ..setting_values import list_setting
+from ..utils import parse_bool
 from .base import Library, MediaServer, ServerConfig, ServerType
 from .ownership import OwnershipMatch, find_owning_servers
-
-if TYPE_CHECKING:
-    from ..config import Config
 
 
 class UnsupportedServerTypeError(RuntimeError):
@@ -38,15 +38,25 @@ class UnsupportedServerTypeError(RuntimeError):
     """
 
 
+def _dict_value(value: object) -> dict:
+    """A stored object; a hand-edited value of any other type reads as empty."""
+    return dict(value) if isinstance(value, dict) else {}
+
+
 def server_config_from_dict(data: dict[str, Any]) -> ServerConfig:
     """Hydrate a :class:`ServerConfig` from its persisted JSON shape.
 
     Tolerates missing keys (legacy/incomplete entries) by falling back to
-    the dataclass defaults. ``libraries`` entries are normalised into
-    :class:`Library` instances; unknown library shapes are skipped.
+    the dataclass defaults, and reads a hand-edited value of the wrong shape
+    (``output`` saved as text, ``path_mappings`` as a number) as empty.
+    ``libraries`` entries are normalised into :class:`Library` instances;
+    unknown library shapes are skipped.
+
+    Raises:
+        UnsupportedServerTypeError: The entry's ``type`` isn't a server type this app knows.
     """
     libs: list[Library] = []
-    for raw in data.get("libraries", []) or []:
+    for raw in list_setting(data.get("libraries")):
         if not isinstance(raw, dict):
             continue
         try:
@@ -76,23 +86,19 @@ def server_config_from_dict(data: dict[str, Any]) -> ServerConfig:
 
     identity_raw = data.get("server_identity")
     server_identity = str(identity_raw) if identity_raw else None
-    # A hand-edited non-object markers value reads as "Intro & Credits off" rather than failing the whole registry.
-    markers_raw = data.get("markers")
-    markers = dict(markers_raw) if isinstance(markers_raw, dict) else {}
-    loudness_raw = data.get("loudness")
-    loudness = dict(loudness_raw) if isinstance(loudness_raw, dict) else {}
-    voice_raw = data.get("voice")
-    voice = dict(voice_raw) if isinstance(voice_raw, dict) else {}
-
-    auth_raw = data.get("auth")
-    auth = dict(auth_raw) if isinstance(auth_raw, dict) else {}
     try:
-        timeout = int(data.get("timeout") or 30)
+        timeout = int(data.get("timeout") or DEFAULT_SERVER_TIMEOUT)
+        if timeout < 1:
+            # requests refuses a timeout of zero or less, so every request to the server would fail.
+            raise ValueError(timeout)
     except (TypeError, ValueError):
         logger.warning(
-            "Media server {!r} has an invalid timeout {!r}; using 30s.", data.get("name"), data.get("timeout")
+            "Media server {!r} has an invalid timeout {!r}; using {}s.",
+            data.get("name"),
+            data.get("timeout"),
+            DEFAULT_SERVER_TIMEOUT,
         )
-        timeout = 30
+        timeout = DEFAULT_SERVER_TIMEOUT
 
     return ServerConfig(
         id=str(data.get("id") or ""),
@@ -100,18 +106,40 @@ def server_config_from_dict(data: dict[str, Any]) -> ServerConfig:
         name=str(data.get("name") or ""),
         enabled=bool(data.get("enabled", True)),
         url=str(data.get("url") or ""),
-        auth=auth,
-        verify_ssl=bool(data.get("verify_ssl", True)),
+        auth=_dict_value(data.get("auth")),
+        verify_ssl=parse_bool(data.get("verify_ssl", True), True),
         timeout=timeout,
         libraries=libs,
-        path_mappings=list(data.get("path_mappings") or []),
-        exclude_paths=list(data.get("exclude_paths") or []),
-        output=dict(data.get("output") or {}),
+        path_mappings=list_setting(data.get("path_mappings")),
+        exclude_paths=list_setting(data.get("exclude_paths")),
+        output=_dict_value(data.get("output")),
         server_identity=server_identity,
-        markers=markers,
-        loudness=loudness,
-        voice=voice,
+        markers=_dict_value(data.get("markers")),
+        loudness=_dict_value(data.get("loudness")),
+        voice=_dict_value(data.get("voice")),
     )
+
+
+def saved_server_configs(entries: object) -> list[ServerConfig]:
+    """The server configs in the ``media_servers`` setting, skipping an entry that can't be read, as a job does
+    (``ServerRegistry.from_settings``): one bad entry must not cost the other servers anything.
+
+    Args:
+        entries: The setting's value.
+
+    Returns:
+        The configs, in settings order, disabled servers included.
+    """
+    configs: list[ServerConfig] = []
+    for entry in list_setting(entries):
+        if not isinstance(entry, dict):
+            continue
+        try:
+            configs.append(server_config_from_dict(entry))
+        except Exception as exc:
+            # Pages call this on every refresh; the warning is the registry's, once per job.
+            logger.debug("Skipping media server {!r}: {}: {}", entry.get("name"), type(exc).__name__, exc)
+    return configs
 
 
 def server_config_to_dict(config: ServerConfig) -> dict[str, Any]:
@@ -132,13 +160,7 @@ def server_config_to_dict(config: ServerConfig) -> dict[str, Any]:
 
 
 class ServerRegistry:
-    """In-memory map of ``server_id`` → live :class:`MediaServer`.
-
-    Constructed from the ``media_servers`` array in settings, or synthesised
-    from a legacy single-Plex :class:`Config` via :meth:`from_legacy_config`
-    for the few remaining call sites that haven't been routed through
-    ``media_servers`` yet.
-    """
+    """In-memory map of ``server_id`` → live :class:`MediaServer`, built from the ``media_servers`` setting."""
 
     def __init__(self) -> None:
         self._configs: dict[str, ServerConfig] = {}
@@ -148,15 +170,15 @@ class ServerRegistry:
     @classmethod
     def from_settings(
         cls,
-        media_servers: list[dict[str, Any]],
+        media_servers: object,
     ) -> ServerRegistry:
         """Build a registry from the persisted ``media_servers`` array.
 
         Args:
-            media_servers: Raw ``settings.json`` ``media_servers`` list.
+            media_servers: The ``media_servers`` setting's value; anything but a list reads as no servers.
         """
         registry = cls()
-        for raw in media_servers or []:
+        for raw in list_setting(media_servers):
             try:
                 cfg = server_config_from_dict(raw)
             except Exception as exc:
@@ -169,7 +191,7 @@ class ServerRegistry:
 
             registry._configs[cfg.id] = cfg
             try:
-                server = registry._build_server(cfg)
+                server = registry.build_server(cfg)
             except Exception as exc:
                 logger.warning(
                     "Skipping media server {!r} (id={}): could not initialize: {}. "
@@ -182,39 +204,10 @@ class ServerRegistry:
             registry._servers[cfg.id] = server
         return registry
 
-    @classmethod
-    def from_legacy_config(cls, config: Config) -> ServerRegistry:
-        """Synthesize a single-Plex registry from a legacy :class:`Config`.
-
-        Used by the few remaining code paths that haven't been routed through
-        the persisted ``media_servers`` array yet.
-        """
-        from ..upgrade import _legacy_plex_to_media_server
-
-        # Reuse the migration helper by adapting the Config to a SettingsManager
-        # protocol — only ``.get(key, default)`` is needed.
-        #
-        # ``id_override="plex-default"`` keeps this fallback's id stable
-        # across calls. The migration helper would otherwise generate a
-        # fresh uuid every invocation, which would break dispatch lookups
-        # (a job pinned to <uuid_A> would not be findable in a later
-        # registry rebuilt with <uuid_B>). Persisted installs go through
-        # the v7+v12 path and get UUIDs in settings.json; this runtime
-        # stub is in-memory only and never reaches the UI.
-        snapshot = _ConfigGetterShim(config)
-        entry = _legacy_plex_to_media_server(snapshot, id_override="plex-default")
-        if entry is None:
-            return cls()
-        return cls.from_settings([entry])
-
     # ----------------------------------------------------------- accessors
     def configs(self) -> list[ServerConfig]:
         """Return all server configs (including disabled) in registration order."""
         return list(self._configs.values())
-
-    def servers(self) -> list[MediaServer]:
-        """Return all live :class:`MediaServer` clients (excludes unsupported types)."""
-        return list(self._servers.values())
 
     def get(self, server_id: str) -> MediaServer | None:
         """Return the live client for ``server_id`` or ``None`` if absent."""
@@ -233,8 +226,12 @@ class ServerRegistry:
 
     # ----------------------------------------------------------- helpers
     @staticmethod
-    def _build_server(config: ServerConfig) -> MediaServer:
-        """Construct the right :class:`MediaServer` subclass for ``config.type``."""
+    def build_server(config: ServerConfig) -> MediaServer:
+        """Construct the live client for ``config.type``: the one place a server type becomes a class.
+
+        Raises:
+            UnsupportedServerTypeError: No client is written for this type.
+        """
         if config.type is ServerType.PLEX:
             from .plex import PlexServer
 
@@ -251,20 +248,3 @@ class ServerRegistry:
             return JellyfinServer(config)
 
         raise UnsupportedServerTypeError(f"Server type {config.type.value!r} is not yet supported")
-
-
-class _ConfigGetterShim:
-    """Adapt a :class:`Config` instance to the SettingsManager ``.get(key)`` API.
-
-    The migration helper :func:`_legacy_plex_to_media_server` reads its input
-    via ``sm.get(key, default)``; legacy callers that already hold a
-    :class:`Config` shouldn't have to re-instantiate a ``SettingsManager`` to
-    reuse that helper. This shim provides just enough surface for that one
-    call.
-    """
-
-    def __init__(self, config: Config) -> None:
-        self._config = config
-
-    def get(self, key: str, default: Any = None) -> Any:
-        return getattr(self._config, key, default)

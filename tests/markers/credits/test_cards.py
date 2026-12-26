@@ -210,7 +210,7 @@ def test_an_epilogue_naming_a_few_people_stays_prose() -> None:
 
 
 def test_a_crowded_crew_card_of_names_between_bullets_is_a_credit() -> None:
-    # F9: visual effects crews set six names to a line between dots and bullets, with no role on the card.
+    # Visual effects crews set six names to a line between dots and bullets, with no role on the card.
     lines = ["MONALI CHOWDHURI • RAVI SHARMA · VISHRAM MONDKAR • ABHIJEET MISQUITTA · VIKRAMSHIL NARWADE",
              "AMRESH AMAR · SANTOSH MISHRA • VIJAYATA LOHALEKAR • CHETAN JAIN • HEMANT SAWANT"]  # fmt: skip
     assert cards.card_kind(lines) is cards.CardKind.CREDIT
@@ -219,3 +219,19 @@ def test_a_crowded_crew_card_of_names_between_bullets_is_a_credit() -> None:
 def test_a_news_ticker_between_bullets_is_no_credit() -> None:
     lines = ["BREAKING NEWS • MARKETS DOWN • WEATHER TODAY • TRAFFIC REPORT"]
     assert cards.card_kind(lines) is cards.CardKind.OTHER
+
+
+SENTENCE_ROLL = ["RAVI SHARMA", "Harry J. Smith Esq.", "VISHRAM MONDKAR", "ANOOP SURI", "ANNA KOVACS", "PETER HOLLOW",
+                 "JOHN CARTER", "MARY JANE WATSON", "TOMAS WOLF", "SOFIA LARA"]  # fmt: skip
+
+
+def test_a_roll_of_names_is_no_sentence_and_no_prose_to_pass() -> None:
+    assert cards.is_roll(SENTENCE_ROLL) and cards.is_prose(SENTENCE_ROLL)
+    assert not cards.is_sentence(SENTENCE_ROLL)
+    card = cards.Card(100.0, 105.0, 102.0, True)
+    assert cards.past_prose(card, lambda: [cards.Card(110.0, 115.0, 112.0, True)], lambda c: SENTENCE_ROLL) is None
+
+
+def test_a_crowded_crew_card_of_names_on_each_line_is_still_a_roll() -> None:
+    line = "RAVI SHARMA \u2022 VISHRAM MONDKAR \u2022 ANOOP SURI"
+    assert cards.is_roll([line] * 4)

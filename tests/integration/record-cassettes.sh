@@ -3,8 +3,8 @@
 #
 # Reads credentials from ./servers.env (produced by ./up.sh) and runs
 # the cassette test modules with --record-mode=once. Existing cassettes
-# are preserved unless explicitly deleted; pass --clean to drop them
-# all and re-record from scratch.
+# are preserved unless explicitly deleted; pass --clean to drop the ones
+# this script records and record them again.
 #
 # Why use the test stack instead of the user's live servers:
 # - No risk of leaking real library data into a committed cassette.
@@ -14,19 +14,18 @@
 # Usage:
 #   ./tests/integration/up.sh                       # stand the stack up
 #   ./tests/integration/record-cassettes.sh         # record only missing
-#   ./tests/integration/record-cassettes.sh --clean # drop + re-record all
+#   ./tests/integration/record-cassettes.sh --clean # drop + re-record
 
 set -euo pipefail
 
 readonly HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly REPO="$(cd "${HERE}/../.." && pwd)"
 readonly SERVERS_ENV="${HERE}/servers.env"
-readonly CASSETTE_DIR="${REPO}/tests/cassettes"
-readonly TEST_FILES=(
-    "${REPO}/tests/test_servers_plex_vcr.py"
-    "${REPO}/tests/test_servers_emby_vcr.py"
-    "${REPO}/tests/test_servers_jellyfin_vcr.py"
-)
+readonly CASSETTE_DIR="${REPO}/tests/servers/cassettes"
+# The other *_vcr modules, and these classes of the Jellyfin one, are recorded against servers of your own
+# (tests/servers/cassettes/README.md): this stack can't answer them, so their cassettes are neither dropped nor recorded.
+readonly MODULES=(test_plex_vcr test_emby_vcr test_jellyfin_vcr)
+readonly OWN_SERVER_CLASSES=(TestJellyfinItemMissingContract TestJellyfinTrickplayRegistrationContract)
 
 if [[ ! -f "${SERVERS_ENV}" ]]; then
     echo "ERROR: ${SERVERS_ENV} not found — run ./up.sh first" >&2
@@ -36,29 +35,51 @@ fi
 # shellcheck disable=SC1090
 set -a; source "${SERVERS_ENV}"; set +a
 
-# pytest-recording reads PLEX_URL / PLEX_TOKEN / EMBY_URL / EMBY_TOKEN /
-# EMBY_USER_ID / JELLYFIN_URL / JELLYFIN_TOKEN. servers.env uses
-# *_ACCESS_TOKEN naming; rebind here so the test fixtures see the
-# variables they expect.
-export PLEX_URL="${PLEX_URL:-}"
-export PLEX_TOKEN="${PLEX_ACCESS_TOKEN:-}"
-export EMBY_URL="${EMBY_URL:-}"
-export EMBY_TOKEN="${EMBY_ACCESS_TOKEN:-}"
-export EMBY_USER_ID="${EMBY_USER_ID:-}"
-export JELLYFIN_URL="${JELLYFIN_URL:-}"
-export JELLYFIN_TOKEN="${JELLYFIN_ACCESS_TOKEN:-}"
+# Before --clean drops anything: a server that wasn't set up can't record its cassettes again.
+for name in PLEX_URL PLEX_ACCESS_TOKEN EMBY_URL EMBY_ACCESS_TOKEN EMBY_USER_ID JELLYFIN_URL JELLYFIN_ACCESS_TOKEN; do
+    if [[ -z "${!name:-}" ]]; then
+        echo "ERROR: ${name} is missing from ${SERVERS_ENV} — run ./up.sh again" >&2
+        exit 1
+    fi
+done
+
+# The names the cassette tests read. Plex has its own: tests/conftest.py clears PLEX_URL and PLEX_TOKEN, so a
+# developer's .env can never point the suite at a real server.
+export VCR_PLEX_URL="${PLEX_URL}"
+export VCR_PLEX_TOKEN="${PLEX_ACCESS_TOKEN}"
+export EMBY_TOKEN="${EMBY_ACCESS_TOKEN}"
+export JELLYFIN_TOKEN="${JELLYFIN_ACCESS_TOKEN}"
 
 if [[ "${1:-}" == "--clean" ]]; then
-    echo "==> dropping existing cassettes under ${CASSETTE_DIR}/test_servers_*_vcr/"
-    find "${CASSETTE_DIR}" -mindepth 2 -maxdepth 2 -name '*.yaml' -path '*/test_servers_*_vcr/*' -print -delete || true
+    recorded_here=(-name '*.yaml')
+    for class in "${OWN_SERVER_CLASSES[@]}"; do
+        recorded_here+=(! -name "${class}.*")
+    done
+    for module in "${MODULES[@]}"; do
+        [[ -d "${CASSETTE_DIR}/${module}" ]] || continue
+        echo "==> dropping the cassettes of ${module}"
+        find "${CASSETTE_DIR}/${module}" -type f "${recorded_here[@]}" -print -delete
+    done
 fi
 
 PYTHON="${PYTHON:-$(command -v python3 || command -v python)}"
+cd "${REPO}"
+
+selection=()
+for module in "${MODULES[@]}"; do
+    selection+=("tests/servers/${module}.py")
+done
+for class in "${OWN_SERVER_CLASSES[@]}"; do
+    selection+=(--deselect "tests/servers/test_jellyfin_vcr.py::${class}")
+done
 
 echo
 echo "==> recording cassettes (PLEX=${PLEX_URL}  EMBY=${EMBY_URL}  JELLYFIN=${JELLYFIN_URL})"
-"${PYTHON}" -m pytest "${TEST_FILES[@]}" --record-mode=once --no-cov -v
+"${PYTHON}" -m pytest "${selection[@]}" --record-mode=once --no-cov -v
 
 echo
-echo "==> done. inspect ${CASSETTE_DIR}/test_servers_*_vcr/ before committing"
-echo "   verify scrub:    grep -rE '(X-Plex-Token|X-Emby-Token):' ${CASSETTE_DIR} | grep -v FAKE_ || echo OK"
+echo "==> checking that no credential or server address reached a cassette"
+"${PYTHON}" -m pytest -m tooling --no-cov tests/test_cassettes_are_clean.py
+
+echo
+echo "==> done. inspect the changes under ${CASSETTE_DIR} before committing"

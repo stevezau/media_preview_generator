@@ -5,7 +5,7 @@ webhook burst does not hammer Plex/Emby/Jellyfin with dozens of simultaneous enu
 until its files are submitted to the dispatcher; from then on the dispatcher's priority order and the worker pool
 decide how much runs at once.
 
-The gate sits between ``job_runner._start_job_async``'s daemon-thread spawn and the work that enumerates files.
+The gate sits between ``jobs.start.start_job_async``'s daemon-thread spawn and the work that enumerates files.
 Jobs that can't acquire stay in ``JobStatus.PENDING`` with a visible
 ``current_item="Queued: waiting to start (X of 3 jobs starting up)"`` until a peer has submitted its files.
 
@@ -31,6 +31,9 @@ from dataclasses import dataclass
 
 from loguru import logger
 
+# This module's clock, so a test can move it without moving every thread's.
+_monotonic = time.monotonic
+
 #: How many jobs may be starting up at once. Fixed, not a setting: it only protects the media servers from a burst
 #: of simultaneous enumerations, and a job gives its slot back as soon as its files are submitted.
 STARTUP_SLOTS = 3
@@ -48,6 +51,7 @@ class _Request:
     ready: bool = False
     preflight_complete: bool = False
     preflight_waiting: bool = False
+    policy_error_logged: bool = False
 
 
 def format_wait_message(active: int) -> str:
@@ -199,7 +203,7 @@ class JobGate:
     def _refresh_requests_once(self) -> None:
         with self._cond:
             epoch = self._policy_epoch
-            if time.monotonic() < self._refresh_at and self._refreshed_epoch == epoch:
+            if _monotonic() < self._refresh_at and self._refreshed_epoch == epoch:
                 return
             queued = {entry[2] for entry in self._heap}
             snapshots = [(request, request.revision) for request in self._requests.values() if request.token in queued]
@@ -209,7 +213,17 @@ class JobGate:
             try:
                 policy = request.policy(request.preflight_complete)
                 priority, ready = policy if policy is not None else (request.priority, False)
-            except Exception:
+                request.policy_error_logged = False
+            except Exception as exc:
+                # Every waiter refreshes about once a second, so warn once until the policy works again.
+                if not request.policy_error_logged:
+                    request.policy_error_logged = True
+                    logger.opt(exception=exc).warning(
+                        "Couldn't check whether job {} can start, so it stays Pending: {}: {}",
+                        request.order[1],
+                        type(exc).__name__,
+                        exc,
+                    )
                 policy = (request.priority, False)
                 priority, ready = request.priority, False
             updates.append((request, revision, priority, ready, policy is None))
@@ -237,7 +251,7 @@ class JobGate:
             }
             heapq.heapify(self._heap)
             self._refreshed_epoch = epoch
-            self._refresh_at = time.monotonic() + 0.1
+            self._refresh_at = _monotonic() + 0.1
 
     def _kind_limit(self, kind: str | None) -> int | None:
         """Read live policy outside the gate lock; unavailable policy admits no work."""
@@ -319,13 +333,18 @@ class JobGate:
                 with self._cond:
                     if kind is not None and request is None:
                         self._kind_limits[kind] = limit
-                    if self._next_eligible() is token:
+                    # A refresh skips a job that changed while it ran, leaving it "not ready"; admitting on that
+                    # reading could pass over a job with a better place in line, so read the queue again first.
+                    settled = self._refreshed_epoch == self._policy_epoch
+                    if settled and self._next_eligible() is token:
                         self._heap = [entry for entry in self._heap if entry[2] is not token]
                         heapq.heapify(self._heap)
                         self._active += 1
                         break
                     if cancel_check():
                         return False
+                    if not settled:
+                        continue
                     resource_blocked = not self._kind_can_admit(kind)
                     active = self._active
                 if resource_blocked and on_resource_wait is not None:

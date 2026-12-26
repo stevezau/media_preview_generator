@@ -1,43 +1,34 @@
 name: Build PR Docker Image
 
 on:
-  # zizmor: ignore[dangerous-triggers] needs a write token to push the PR image; the build job removes the build-docker label before it checks anything out, so every build needs a maintainer to label the exact head they reviewed
+  # zizmor: ignore[dangerous-triggers] needs a write token to push the PR image; only adding the build-docker label starts a build, so every build needs a maintainer to label the exact head they reviewed
   pull_request_target:
-    types: [labeled, synchronize, reopened]
+    # `labeled` only: a push or reopen can still carry a label added for an earlier head. No paths-ignore: a label is
+    # an explicit request.
+    types: [labeled]
     branches: [main, dev]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
-      - 'LICENSE'
-      - 'unraid-templates/**'
-      - 'docker-compose.example.yml'
 
 env:
   REGISTRY: ghcr.io
 
-concurrency:
-  group: docker-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 jobs:
   build:
-    # Gate: only run when the `build-docker` label is present.
-    # - For `labeled` events, check the label that was just added.
-    # - For `synchronize`/`reopened` events, check the PR's current label set.
-    # This is the standard mitigation for `pull_request_target` running fork code:
-    # a maintainer must review the diff and apply the label before any build runs.
-    if: >-
-      (github.event.action == 'labeled' && github.event.label.name == 'build-docker') ||
-      ((github.event.action == 'synchronize' || github.event.action == 'reopened') &&
-       contains(github.event.pull_request.labels.*.name, 'build-docker'))
+    # The standard mitigation for `pull_request_target` running fork code: a maintainer reviews the diff and adds the
+    # label, and only the adding of that label builds.
+    if: github.event.label.name == 'build-docker'
+    # On the job, not the workflow: a run started by another label skips this job, so it cancels no build.
+    concurrency:
+      group: docker-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
       pull-requests: write
     steps:
-      # First, before any PR code is fetched: a later push to the PR finds no label and builds nothing until a
-      # maintainer labels the new head. The label's own event carries the head SHA that was reviewed.
+      # First, before any PR code is fetched, so the label can be added again for a later head. The label's own event
+      # carries the head SHA that was reviewed.
       - name: Consume the build-docker label
         env:
           GH_TOKEN: ${{ github.token }}
@@ -61,7 +52,7 @@ jobs:
           fetch-depth: 0  # Full history for setuptools-scm versioning
           # checkout v7 refuses fork code under pull_request_target without this; the build-docker label gate above is
           # the maintainer review that makes it safe.
-          # zizmor: ignore[unsafe-checkout] the head SHA is the one the maintainer labelled: the label is removed before this checkout, so a later push is not built until it is labelled again
+          # zizmor: ignore[unsafe-checkout] the head SHA is the one the maintainer labelled: a later push is not built until it is labelled again
           allow-unsafe-pr-checkout: true
           persist-credentials: false
 
@@ -108,28 +99,22 @@ jobs:
           # branch get a read-only cache token ("refs/heads/dev: read"), so cache-to fails the whole build with
           # "failed to reserve cache" and nothing could ever be written for cache-from to read.
 
-      - name: The patched loudness analyser runs and carries its source
+      # The check script of this workflow's own commit, never the pull request's copy: this job holds packages: write
+      # and a registry login, and the PR's code only ever runs inside the image.
+      - name: Check the loudness analyser in the image
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
           CHECK_IMAGE: ${{ env.REGISTRY }}/${{ steps.img.outputs.name }}:pr-${{ github.event.pull_request.number }}
         run: |
-          docker run --rm -i --entrypoint python3 "$CHECK_IMAGE" - <<'PY'
-          from pathlib import Path
-          import subprocess
-          from media_preview_generator.loudness.analyze import resolve_ffmpeg
-
-          root = Path("/opt/ffmpeg-loudness")
-          binary = root / "bin/ffmpeg"
-          for name in ("ffmpeg-8.1.2.tar.xz", "ebur128.patch", "README.md", "configure-args.txt"):
-              assert (root / "share/source" / name).is_file(), name
-              assert (root / "share/source" / name).stat().st_size > 0, name
-          assert resolve_ffmpeg("/usr/lib/jellyfin-ffmpeg/ffmpeg") == str(binary)
-          subprocess.run([str(binary), "-version"], check=True, stdout=subprocess.DEVNULL)
-          filters = subprocess.run([str(binary), "-filters"], check=True, capture_output=True, text=True)
-          assert " loudnorm " in filters.stdout
-          PY
+          set -euo pipefail
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/$REPO/contents/scripts/check_image.py?ref=$WORKFLOW_SHA" > "$RUNNER_TEMP/check_image.py"
+          python3 -I "$RUNNER_TEMP/check_image.py" --platform linux/amd64 --loudness-only "$CHECK_IMAGE"
 
       - name: Post/update sticky PR comment
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
           header: pr-docker-image
           message: |
@@ -139,7 +124,7 @@ jobs:
             docker pull ${{ env.REGISTRY }}/${{ steps.img.outputs.name }}:pr-${{ github.event.pull_request.number }}
             ```
 
-            - Tag: `pr-${{ github.event.pull_request.number }}` — **overwritten in place** on every commit to this PR, so always pulling this tag gets the latest head.
+            - Tag: `pr-${{ github.event.pull_request.number }}`, which holds the commit below. A newer commit is built only when a maintainer adds `build-docker` again.
             - Built from commit: `${{ github.event.pull_request.head.sha }}`
             - Platform: `linux/amd64`
             - Image is automatically deleted when this PR is closed.

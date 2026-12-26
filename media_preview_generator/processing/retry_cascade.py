@@ -18,12 +18,13 @@ The tiers (from first to last):
                        hardware Vulkan device exists.
 3. ``DV_SAFE_FILTER`` — swap the zscale/tonemap/libplacebo chain for a
                         plain fps+scale chain on HDR/DV-specific errors.
-4. ``CPU_FALLBACK``   — raise :class:`CodecNotSupportedError` so the GPU
-                        worker can retry the whole item on CPU in-place.
+4. ``CPU_FALLBACK``   — raise :class:`CodecNotSupportedError`; the worker
+                        gives the file to another GPU or reruns it on the CPU.
 """
 
 from __future__ import annotations
 
+from .exit_signals import signal_name
 from .hdr_detection import (
     detect_dolby_vision_rpu_error,
     detect_zscale_colorspace_error,
@@ -123,8 +124,7 @@ def classify_cpu_fallback_reason(
     if detect_hwaccel_runtime_error(stderr_lines_all):
         return True, "hardware accelerator runtime error"
     if is_signal_killed(returncode):
-        signal_num = returncode - 128 if returncode > 128 else returncode
-        return True, f"signal kill (signal {signal_num})"
+        return True, f"signal kill ({signal_name(returncode)})"
     return False, None
 
 

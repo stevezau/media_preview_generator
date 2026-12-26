@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 
 from loguru import logger
 
+from ..utils import get_config_dir, parse_utc
 from . import registry, state
 from .registry import FEATURES
 
@@ -47,15 +47,9 @@ def _server_entries() -> list[dict]:
 
 
 def _server_configs() -> list:
-    from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
+    from ..servers.registry import saved_server_configs
 
-    configs = []
-    for entry in _server_entries():
-        try:
-            configs.append(server_config_from_dict(entry))
-        except (UnsupportedServerTypeError, ValueError, TypeError, KeyError):
-            continue
-    return configs
+    return saved_server_configs(_server_entries())
 
 
 def _is_enabled(key: str) -> bool:
@@ -63,9 +57,10 @@ def _is_enabled(key: str) -> bool:
         if key == "previews":
             return any(entry.get("enabled", True) for entry in _server_entries())
         if key == "chapter_thumbnails":
+            from ..servers.base import chapter_thumbnails_on
+
             return any(
-                cfg.enabled and cfg.type.value == "plex" and cfg.output.get("chapter_thumbnails") is True
-                for cfg in _server_configs()
+                cfg.enabled and cfg.type.value == "plex" and chapter_thumbnails_on(cfg) for cfg in _server_configs()
             )
         if key == "intro_credits":
             from ..markers.triggers import markers_enabled_anywhere
@@ -87,10 +82,12 @@ def _is_enabled(key: str) -> bool:
 def _count_older(key: str) -> int | None:
     try:
         if key == "intro_credits":
-            from ..markers.versions import count_files_with_older_answers
-            from ..web.auth import get_config_dir
+            from ..markers.settings import get_global_settings
+            from ..markers.store import markers_db_file
+            from ..markers.versions import count_files_to_redo
 
-            return count_files_with_older_answers(os.path.join(get_config_dir(), "markers.db"))
+            db_path = markers_db_file(get_config_dir())
+            return count_files_to_redo(db_path, get_global_settings(), _server_configs())
         if key in registry.RECORD_STORE_KEYS:
             return registry.record_store(key).count_older(registry.current_version(key)[0])
     except Exception as exc:
@@ -98,17 +95,9 @@ def _count_older(key: str) -> int | None:
     return None
 
 
-def _parse_time(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
-
-
 def _date(moment: datetime) -> str:
+    """The day ``moment`` falls on in this machine's time zone."""
+    moment = moment.astimezone()
     return f"{moment.day} {moment:%b} {moment.year}"
 
 
@@ -151,14 +140,15 @@ def build_report(key: str) -> FeatureReport:
     feature = FEATURES[key]
     entry = state.read_state().get(key)
     enabled = _is_enabled(key)
-    counted = key in ("intro_credits", "loudness", "voice")
+    counted = key == "intro_credits" or key in registry.RECORD_STORE_KEYS
     count = _count_older(key) if counted and enabled and entry is not None else None
-    since = _parse_time(entry.since) if entry else None
+    since = parse_utc(entry.since) if entry else None
     line = _line(key, feature.label, count, since) if entry else ""
     offer = entry.offer if entry else None
     show = enabled and offer is not None and bool(line)
-    if show and not counted and entry is not None:
-        redone = _parse_time(entry.redone)
+    if show and entry is not None:
+        # A clean redo reached every result it could: what still counts as older belongs to files it leaves out.
+        redone = parse_utc(entry.redone)
         show = redone is None or since is None or redone < since
     return FeatureReport(
         key=key,

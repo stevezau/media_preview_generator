@@ -3,21 +3,20 @@
 from __future__ import annotations
 
 import math
-import os
-import time
-import unicodedata
-from concurrent.futures import TimeoutError as FutureTimeoutError
-from typing import Any, cast
-
-from loguru import logger
+from typing import Any
 
 from ..loudness.analyze import ANALYSIS_VERSION, valid_measurements
 from ..loudness.settings import loudness_matches
 from ..output.plex_hash import get_source_fingerprint, same_source
 from ..servers.base import ServerConfig, ServerType
-from ..servers.ownership import OwnershipMatch, apply_path_mappings
-from . import previews
+from ..servers.ownership import OwnershipMatch
+from .lookups import LOOKUP_TIMEOUT_S, NoAnswer, Owner, PlexFileError, ask_each, part_file_name, plex_file
 
+_NO_ANSWER_NOTES = {
+    NoAnswer.RESTING: "Couldn't reach Plex to read loudness measurements.",
+    NoAnswer.TIMED_OUT: "Plex took too long to return loudness measurements.",
+    NoAnswer.FAILED: "Couldn't read loudness measurements from Plex.",
+}
 _FIELDS = {
     "loudness": "integrated_lufs",
     "peak": "true_peak_dbtp",
@@ -39,10 +38,6 @@ def _row(cfg: ServerConfig, state: str, note: str | None = None) -> dict:
         "note": note,
         "streams": [],
     }
-
-
-def _path(path: str) -> str:
-    return unicodedata.normalize("NFC", os.path.normpath(path.replace("\\", "/")))
 
 
 def _number(raw: Any, *, allow_infinity: bool) -> float | str | None:
@@ -91,7 +86,7 @@ def _stream(audio: Any, part: Any, item_id: str) -> dict:
     row = {
         "item_id": item_id,
         "part_id": part.get("id"),
-        "part_file": (part.get("file") or "").replace("\\", "/").rsplit("/", 1)[-1],
+        "part_file": part_file_name(part),
         "stream_id": audio.get("id"),
         "index": _integer(audio.get("index")),
         "codec": audio.get("codec"),
@@ -115,24 +110,11 @@ def _server_loudness(
         before = get_source_fingerprint(path)
     except OSError:
         return _row(cfg, "unavailable", "This file can't be read from disk.")
-    if not item_id:
-        item_id = server.resolve_remote_path_to_item_id(path, library_ids=[m.library_id for m in matches])
-    # Only a Plex rating key can form the metadata URL, including when resolution returned its API path.
-    item_id = str(item_id or "").rstrip("/").rsplit("/", 1)[-1]
-    if not item_id.isascii() or not item_id.isdigit():
-        return _row(cfg, "unavailable", "Plex does not list this file yet.")
-    metadata = server._connect().query(f"/library/metadata/{item_id}")
-    items = [item for item in metadata.findall("Video") if item.get("ratingKey") == item_id]
-    if len(items) != 1:
-        return _row(cfg, "unavailable", "Plex did not return the requested item.")
-    parts = [
-        part
-        for part in items[0].findall("Media/Part")
-        if part.get("file")
-        and any(_path(local) == _path(path) for local in apply_path_mappings(part.get("file"), cfg.path_mappings or []))
-    ]
-    if not parts:
-        return _row(cfg, "unavailable", "Plex did not return an exact matching file part.")
+    try:
+        found = plex_file(cfg, server, path, matches, item_id)
+    except PlexFileError as exc:
+        return _row(cfg, "unavailable", str(exc))
+    parts = [part for _media, part in found.parts]
     if any(part.get("size") is not None and _integer(part.get("size")) != before[2] for part in parts):
         return _row(cfg, "unavailable", "Plex's indexed file size differs from this file. Rescan it in Plex.")
     streams = []
@@ -151,7 +133,7 @@ def _server_loudness(
                 return _row(cfg, "unavailable", "Plex returned missing or ambiguous audio stream identities.")
             stream_ids.add(identity[1])
             part_indexes.add((identity[0], identity[2]))
-            streams.append(_stream(audio, part, item_id))
+            streams.append(_stream(audio, part, found.item_id))
     if not streams:
         return _row(cfg, "unavailable", "Plex has not exposed audio streams for this file.")
     try:
@@ -169,51 +151,38 @@ def _server_loudness(
 
 def file_loudness(
     canonical_path: str,
-    owners: list[tuple[ServerConfig, Any, list[OwnershipMatch]]],
+    owners: list[Owner],
     preview_rows: list[dict],
     *,
-    timeout_s: float = previews.LOOKUP_TIMEOUT_S,
+    timeout_s: float = LOOKUP_TIMEOUT_S,
 ) -> list[dict]:
-    """Read each owning server with one shared deadline and the Inspector's existing bounded lookup pool.
+    """Read each owning server's loudness measurements of one file.
 
     Args:
         canonical_path: Validated local file path.
         owners: Live clients and matching libraries already resolved by the Inspector.
-        preview_rows: Existing preview lookups, reused for their item IDs and connection failures.
+        preview_rows: Existing preview lookups, reused for their item IDs.
         timeout_s: Total wait budget for all servers together.
 
     Returns:
         Server rows with exact audio stream identities, native values and explicit verification states.
         Infinity uses JSON strings only for Plex's recognized silent/short audio representation.
     """
-    by_server = {row["server_id"]: row for row in preview_rows}
-    pending: list[tuple[ServerConfig, Any, dict | None]] = []
-    for cfg, server, matches in owners:
-        preview = by_server.get(cfg.id, {})
+    item_ids = {row["server_id"]: row.get("item_id") for row in preview_rows}
+
+    def loudness(cfg: ServerConfig, server: Any, matches: list[OwnershipMatch]) -> dict:
         if cfg.type is not ServerType.PLEX:
-            pending.append((cfg, None, _row(cfg, "unsupported", "Loudness measurements are available for Plex only.")))
-        elif previews.is_resting(cfg.id):
-            pending.append((cfg, None, _row(cfg, "unavailable", "Could not reach Plex to read loudness measurements.")))
-        else:
-            future = previews.submit_lookup(
-                _server_loudness, cfg, server, canonical_path, matches, preview.get("item_id")
-            )
-            pending.append((cfg, future, None))
-    deadline = time.monotonic() + timeout_s
-    rows: list[dict] = []
-    for cfg, future, ready in pending:
-        if future is None:
-            rows.append(cast(dict, ready))
-            continue
-        try:
-            rows.append(future.result(timeout=max(0.0, deadline - time.monotonic())))
-        except FutureTimeoutError:
-            future.cancel()
-            previews.mark_resting(cfg.id)
-            rows.append(_row(cfg, "unavailable", "Plex took too long to return loudness measurements."))
-        except Exception as exc:
-            logger.debug("Inspector loudness lookup on {} failed: {}", cfg.name, type(exc).__name__)
-            rows.append(_row(cfg, "unavailable", "Could not read loudness measurements from Plex."))
+            return _row(cfg, "unsupported", "Loudness measurements are available for Plex only.")
+        return _server_loudness(cfg, server, canonical_path, matches, item_ids.get(cfg.id))
+
+    rows = ask_each(
+        owners,
+        loudness,
+        no_answer=lambda cfg, why: _row(cfg, "unavailable", _NO_ANSWER_NOTES[why]),
+        what="loudness",
+        needs_server=lambda cfg: cfg.type is ServerType.PLEX,
+        timeout_s=timeout_s,
+    )
     for row, (cfg, _server, _matches) in zip(rows, owners, strict=True):
         row["enabled"] = bool(loudness_matches(canonical_path, [cfg]))
     return rows

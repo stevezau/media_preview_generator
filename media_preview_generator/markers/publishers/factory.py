@@ -10,10 +10,10 @@ from ..settings import load_server
 from .base import MarkerPublisher
 
 if TYPE_CHECKING:
+    from ...marker_types import Marker, MarkerType
+    from ...plex_db.plan import ItemRecord
     from ...servers.base import ServerConfig
-    from ..models import Marker, MarkerType
     from ..settings import ServerMarkersSettings
-    from .plex_db import ItemRecord
 
 
 def publisher_for(
@@ -26,7 +26,7 @@ def publisher_for(
     settings_provider: Callable[[], ServerMarkersSettings] | None = None,
     ui_details: bool = True,
     db_timeout_s: float | None = None,
-) -> MarkerPublisher | None:
+) -> MarkerPublisher:
     """Build the publisher for ``config.type`` with that server's markers settings.
 
     Args:
@@ -38,26 +38,29 @@ def publisher_for(
         settings: Use these settings instead of the stored block (the Edit tab checks a server as if it were on).
         settings_provider: The saved settings right now; Plex checks them before every database write, so a job
             started earlier can't write after Intro & Credits was turned off, nor through a Plex database node the
-            server no longer uses (``plex_remote.node_refusal``), and Emby reads "When Emby has its own
+            server no longer uses (``plex_db.remote.node_refusal``), and Emby reads "When Emby has its own
             markers" from them before each write. Jellyfin needs no such guard: its writes go through the server's
             own API and the pipeline checks the saved settings first.
         ui_details: Include details only the Edit dialog shows in ``capability()`` (Plex's own detection settings, one
             more Plex request).
         db_timeout_s: The longest Plex's publisher waits for the database locks in one check or write; None leaves it
-            at ``plex_db.BUSY_TIMEOUT_S``. Other server types don't take a database lock and ignore it.
+            at ``plex_db.locks.BUSY_TIMEOUT_S``. Other server types don't take a database lock and ignore it.
 
     Returns:
-        The publisher, or None for a server type without one.
+        The publisher.
+
+    Raises:
+        ValueError: A server type without a publisher.
     """
     if settings is None:
         settings = load_server(config.markers, config.type.value)
     if config.type is ServerType.PLEX:
+        from ...plex_db.remote import node_in_use, plex_database
         from .plex_db import PlexMarkerPublisher
-        from .plex_remote import node_in_use, plex_database
 
-        # Where the database work runs: in this process, or on the Plex marker agent beside a Plex on another
+        # Where the database work runs: in this process, or on the Plex database node beside a Plex on another
         # machine. Read from the settings this publisher is built with, so the Edit tab's "check it as if it were
-        # on" sees the agent too; a job's saved settings then stop it once the server is re-pointed.
+        # on" sees the node too; a job's saved settings then stop it once the server is re-pointed.
         database = plex_database(
             settings,
             path_provider=lambda: PlexMarkerPublisher.db_path_for(config),
@@ -83,7 +86,11 @@ def publisher_for(
         from .emby import EmbyMarkerPublisher
 
         return EmbyMarkerPublisher(server, config, settings, settings_provider=settings_provider)
-    return None
+    raise _no_publisher(config.type)
+
+
+def _no_publisher(server_type: object) -> ValueError:
+    return ValueError(f"No marker publisher for server type {server_type!r}")
 
 
 def supported_types_for(server_type: ServerType) -> frozenset[MarkerType]:
@@ -95,7 +102,10 @@ def supported_types_for(server_type: ServerType) -> frozenset[MarkerType]:
         server_type: The server's type.
 
     Returns:
-        Those types; empty for a server type without a publisher.
+        Those types.
+
+    Raises:
+        ValueError: A server type without a publisher.
     """
     if server_type is ServerType.PLEX:
         from .plex_db import PlexMarkerPublisher
@@ -109,4 +119,4 @@ def supported_types_for(server_type: ServerType) -> frozenset[MarkerType]:
         from .emby import EmbyMarkerPublisher
 
         return EmbyMarkerPublisher.supported_types
-    return frozenset()
+    raise _no_publisher(server_type)

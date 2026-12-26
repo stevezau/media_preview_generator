@@ -9,17 +9,19 @@ import threading
 import time
 import tomllib
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 
-from media_preview_generator.markers.credits import decode_check, detector, frames
+from media_preview_generator.markers.credits import decode_check, frames
 from tests.markers.fakes import infos_in, warnings_in
 
 ROOT = Path(__file__).resolve().parents[3]
 H264, HEVC = "h264-8bit.mkv", "hevc-10bit.mkv"
 NVIDIA, INTEL = ("NVIDIA", "cuda:0"), ("INTEL", "/dev/dri/renderD128")
-EVERY_DECODE = [(clip, scale) for clip in (H264, HEVC) for scale in (1, 2)]
+EVERY_DECODE = [(clip, scale) for clip in (H264, HEVC) for scale in (1, 2, 4)]
+SIZES = {1: "320x180", 2: "640x360", 4: "1280x720"}
 
 
 def reference(clip: str, scale: int) -> tuple[tuple[float, str], ...]:
@@ -42,10 +44,10 @@ class FakeDecode:
         self.calls: list[dict] = []
         self._lock = threading.Lock()
 
-    def __call__(self, ffmpeg, clip, *, scale, gpu, gpu_device_path, cancel_check, timeout_s):
+    def __call__(self, ffmpeg, clip, *, scale, gpu, gpu_device_path, timeout_s):
         with self._lock:
             self.calls.append({"ffmpeg": ffmpeg, "clip": clip.name, "scale": scale, "gpu": gpu,
-                               "device": gpu_device_path, "cancel_check": cancel_check, "timeout_s": timeout_s})  # fmt: skip
+                               "device": gpu_device_path, "timeout_s": timeout_s})  # fmt: skip
         if self.delay_s:
             time.sleep(self.delay_s)
         cell = (None if gpu is None else gpu_device_path or gpu, clip.name, scale)
@@ -63,24 +65,24 @@ class FakeDecode:
         return [(c["clip"], c["scale"]) for c in self.calls if c["gpu"] is None]
 
 
-MISMATCH = "Credits decoding on {device} doesn't match the reference decode: {where}: {reason}. Credits detection keeps decoding on this GPU."  # noqa: E501
+MISMATCH = "Credits decoding on {device} doesn't match the reference decode: {where}: {reason}. Credits detection keeps decoding on this GPU."
+NOT_COMPARED = "Couldn't compare credits decoding on {device} with the CPU: {where}: {reason}. Credits detection keeps decoding on this GPU."
 
 
 class TestVerdict:
     def test_a_gpu_that_decodes_every_clip_like_the_cpu_logs_that_it_matches(self, loguru_caplog):
         decode = FakeDecode()
-        cancel = lambda: False  # noqa: E731 — identity is asserted: the check must forward this exact callable
         checks = decode_check.DecodeChecks(decode=decode)
-        assert checks.check_device(*NVIDIA, ffmpeg="/usr/bin/ffmpeg", cancel_check=cancel) is True
-        # Both clips at both sizes, each on the GPU and on the CPU, through the worker's own device and ffmpeg.
+        assert checks.check_device(*NVIDIA, ffmpeg="/usr/bin/ffmpeg") is True
+        # Both clips at every size credits are read at, each on the GPU and on the CPU, through the GPU's own device
+        # and the job's ffmpeg.
         assert sorted(decode.gpu_calls()) == sorted(decode.cpu_calls()) == sorted(EVERY_DECODE)
         assert {(c["gpu"], c["device"]) for c in decode.calls if c["gpu"]} == {NVIDIA}
         assert {c["ffmpeg"] for c in decode.calls} == {"/usr/bin/ffmpeg"}
-        assert all(c["cancel_check"] is cancel for c in decode.calls)
         (line,) = [m for m in infos_in(loguru_caplog) if m.startswith("Credits decoding on")]
         assert re.fullmatch(
             r"Credits decoding on cuda:0 matches the reference decode \(h264-8bit\.mkv and hevc-10bit\.mkv at "
-            r"320x180 and 640x360; checked in \d+ ms\)",
+            r"320x180, 640x360, 1280x720; checked in \d+ ms\)",
             line,
         )
         assert warnings_in(loguru_caplog) == []
@@ -92,7 +94,7 @@ class TestVerdict:
             ({(H264, 2)}, "h264-8bit.mkv at 640x360"),
             ({(HEVC, 1), (HEVC, 2)}, "hevc-10bit.mkv at 320x180"),
             # The last decode the check makes: a check that stopped early would miss it.
-            ({(HEVC, 2)}, "hevc-10bit.mkv at 640x360"),
+            ({(HEVC, 4)}, "hevc-10bit.mkv at 1280x720"),
         ],
         ids=["320x180-only", "640x360-only", "10-bit-only", "last-decode-only"],
     )
@@ -130,34 +132,41 @@ class TestVerdict:
             (("cuda:0", H264, 2), frames.FrameDecodeError("could not run ffmpeg for h264-8bit.mkv: gone"),
              "the GPU couldn't decode it: could not run ffmpeg for h264-8bit.mkv: gone"),
             (("cuda:0", H264, 1), RuntimeError("anything else"), "the GPU couldn't decode it: anything else"),
-            ((None, HEVC, 2), frames.FrameDecodeError("ffmpeg exited 1 decoding hevc-10bit.mkv on the CPU: no"),
-             "the CPU couldn't decode it to compare: ffmpeg exited 1 decoding hevc-10bit.mkv on the CPU: no"),
         ],
-        ids=["gpu-decode-error", "ffmpeg-wont-start", "unexpected-error", "cpu-reference-error"],
+        ids=["gpu-decode-error", "ffmpeg-wont-start", "unexpected-error"],
     )  # fmt: skip
-    def test_a_decode_error_is_one_warning(self, loguru_caplog, cell, error, reason):
+    def test_a_gpu_decode_error_is_one_warning(self, loguru_caplog, cell, error, reason):
         decode = FakeDecode(fail={cell: error})
         assert decode_check.DecodeChecks(decode=decode).check_device(*NVIDIA, ffmpeg="ffmpeg") is False
-        size = "320x180" if cell[2] == 1 else "640x360"
         assert warnings_in(loguru_caplog) == [
-            MISMATCH.format(device="cuda:0", where=f"{cell[1]} at {size}", reason=reason)
+            MISMATCH.format(device="cuda:0", where=f"{cell[1]} at {SIZES[cell[2]]}", reason=reason)
         ]
 
-    @pytest.mark.parametrize("device", ["cuda:0", None], ids=["gpu-decode", "cpu-reference"])
-    def test_a_decode_that_times_out_is_one_warning_for_the_process(self, loguru_caplog, device):
-        decode = FakeDecode(fail={(device, H264, 1): frames.DecodeTimeoutError("decoding h264-8bit.mkv timed out")})
+    @pytest.mark.parametrize(
+        ("cell", "error", "reason"),
+        [
+            ((None, HEVC, 2), frames.FrameDecodeError("ffmpeg exited 1 decoding hevc-10bit.mkv on the CPU: no"),
+             "the CPU couldn't decode it: ffmpeg exited 1 decoding hevc-10bit.mkv on the CPU: no"),
+            ((None, H264, 1), frames.DecodeTimeoutError("decoding h264-8bit.mkv timed out"),
+             "the check timed out: decoding h264-8bit.mkv timed out"),
+            (("cuda:0", H264, 1), frames.DecodeTimeoutError("decoding h264-8bit.mkv timed out"),
+             "the check timed out: decoding h264-8bit.mkv timed out"),
+        ],
+        ids=["cpu-decode-error", "cpu-timeout", "gpu-timeout"],
+    )  # fmt: skip
+    def test_a_check_that_couldnt_compare_blames_no_gpu_and_warns_once_for_the_process(
+        self, loguru_caplog, cell, error, reason
+    ):
+        decode = FakeDecode(fail={cell: error})
         checks = decode_check.DecodeChecks(decode=decode)
-        assert checks.check_device(*NVIDIA, ffmpeg="ffmpeg") is False
+        assert checks.check_device(*NVIDIA, ffmpeg="ffmpeg") is None
         assert warnings_in(loguru_caplog) == [
-            MISMATCH.format(
-                device="cuda:0",
-                where="h264-8bit.mkv at 320x180",
-                reason="the check timed out: decoding h264-8bit.mkv timed out",
-            )
+            NOT_COMPARED.format(device="cuda:0", where=f"{cell[1]} at {SIZES[cell[2]]}", reason=reason)
         ]
-        # Kept for the rest of the process: the next file doesn't run the check again or warn again.
+        # Kept for the rest of the process: the next job neither runs the check again nor warns again.
         before = len(decode.calls)
-        assert checks.check_device(*NVIDIA, ffmpeg="ffmpeg") is False
+        assert checks.check_device(*NVIDIA, ffmpeg="ffmpeg") is None
+        assert checks.start(*NVIDIA, ffmpeg="ffmpeg") is None
         assert len(decode.calls) == before
         assert len(warnings_in(loguru_caplog)) == 1
 
@@ -171,25 +180,25 @@ class TestVerdict:
 
         limits: list[float] = []
         checks = decode_check.DecodeChecks(decode=decode, timeout_s=20.0, clock=lambda: now[0])
-        assert checks.check_device(*NVIDIA, ffmpeg="ffmpeg") is False
+        assert checks.check_device(*NVIDIA, ffmpeg="ffmpeg") is None
         # CPU then GPU for the first clip at 320x180, then the CPU reference at 640x360; the GPU decode after that
         # would start past the limit.
         assert limits == [20.0, 13.0, 6.0]
         assert warnings_in(loguru_caplog) == [
-            MISMATCH.format(
+            NOT_COMPARED.format(
                 device="cuda:0", where="h264-8bit.mkv at 640x360", reason="the check timed out: it ran past 20 s"
             )
         ]
 
     @pytest.mark.parametrize(("gpu", "device"), [(None, None), ("INTEL", None), ("AMD", "")])
-    def test_a_worker_whose_decodes_never_reach_a_gpu_runs_no_check(self, loguru_caplog, gpu, device):
-        # A CPU worker, and a GPU worker without a usable device: frames.decode_command gives either the CPU command.
+    def test_a_device_whose_decodes_never_reach_a_gpu_gets_no_check(self, loguru_caplog, gpu, device):
+        # The CPU, and a GPU without a usable device: frames.decode_command gives either the CPU command.
         decode = FakeDecode()
         assert decode_check.DecodeChecks(decode=decode).check_device(gpu, device, ffmpeg="ffmpeg") is None
         assert decode.calls == []
         assert not [m for m in loguru_caplog.messages if m.startswith("Credits decoding")]
 
-    @pytest.mark.parametrize("gpu", ["APPLE", "WINDOWS_GPU"])
+    @pytest.mark.parametrize("gpu", ["APPLE"])
     @pytest.mark.parametrize("matches", [True, False])
     def test_a_gpu_whose_frames_ffmpeg_downloads_itself_is_checked_too(self, gpu, matches):
         # Their frames never stay surfaces (frames._SURFACE_VENDORS), but they are still decoded on the GPU.
@@ -198,7 +207,7 @@ class TestVerdict:
         assert decode.gpu_calls()[0] == (H264, 1)
 
     def test_two_devices_are_checked_independently(self, loguru_caplog):
-        decode = FakeDecode(differ={("/dev/dri/renderD128", HEVC, 2)})
+        decode = FakeDecode(differ={("/dev/dri/renderD128", HEVC, 4)})
         checks = decode_check.DecodeChecks(decode=decode)
         for _ in range(2):
             assert checks.check_device(*INTEL, ffmpeg="ffmpeg") is False
@@ -220,8 +229,7 @@ class TestVerdict:
 
 
 class TestConcurrency:
-    def test_workers_arriving_while_a_device_is_checked_decode_without_waiting_for_it(self, loguru_caplog):
-        # A diagnostic holds nobody up: only the first worker on a device runs the check.
+    def test_a_device_being_checked_is_not_checked_a_second_time_meanwhile(self, loguru_caplog):
         running, release = threading.Event(), threading.Event()
 
         def decode(ffmpeg, clip, *, scale, **kwargs):
@@ -261,52 +269,6 @@ class TestConcurrency:
         assert answers == {NVIDIA: True, INTEL: True}
         assert sorted(decode.cpu_calls()) == sorted(EVERY_DECODE)
 
-    @pytest.mark.parametrize("cell", [("cuda:0", HEVC, 2), (None, H264, 1)], ids=["gpu-decode", "cpu-reference"])
-    def test_a_cancelled_check_is_not_kept_and_the_next_file_checks_again(self, loguru_caplog, cell):
-        decode = FakeDecode(fail={cell: frames.DecodeCancelledError("cancelled while decoding")})
-        checks = decode_check.DecodeChecks(decode=decode)
-        with pytest.raises(frames.DecodeCancelledError):
-            checks.check_device(*NVIDIA, ffmpeg="ffmpeg")
-        assert not [m for m in loguru_caplog.messages if m.startswith("Credits decoding")]
-        decode.fail.clear()
-        assert checks.check_device(*NVIDIA, ffmpeg="ffmpeg") is True
-        # Checked again from the start, after the cancel.
-        assert decode.gpu_calls()[-len(EVERY_DECODE) :] == EVERY_DECODE
-
-    def test_a_worker_whose_job_is_cancelled_while_another_device_decodes_the_cpu_side_leaves_at_once(self):
-        running, release, cancelled = threading.Event(), threading.Event(), threading.Event()
-
-        def decode(ffmpeg, clip, *, scale, gpu, **kwargs):
-            if gpu is None and not running.is_set():
-                running.set()
-                release.wait(5)
-            return reference(clip.name, scale)
-
-        checks = decode_check.DecodeChecks(decode=decode)
-        answers: dict = {}
-
-        def check(device, cancel_check=None):
-            try:
-                answers[device] = checks.check_device(*device, ffmpeg="ffmpeg", cancel_check=cancel_check)
-            except frames.DecodeCancelledError as exc:
-                answers[device] = str(exc)
-
-        first = threading.Thread(target=check, args=(NVIDIA,))
-        first.start()
-        assert running.wait(5)
-        second = threading.Thread(target=check, args=(INTEL, cancelled.is_set))
-        second.start()
-        time.sleep(0.05)
-        cancelled.set()
-        second.join(2)
-        assert not second.is_alive() and first.is_alive()
-        assert answers == {INTEL: "cancelled while waiting for the CPU's decode of h264-8bit.mkv"}
-        release.set()
-        first.join(5)
-        assert answers[NVIDIA] is True
-        # Nothing was kept for the cancelled device: its next file checks it, and it passes.
-        assert checks.check_device(*INTEL, ffmpeg="ffmpeg") is True
-
 
 class TestInTheBackground:
     """Each GPU's check runs once, in the background, when a job builds the worker pool: never on a worker, and
@@ -332,7 +294,6 @@ class TestInTheBackground:
             t.join(10)
         assert sorted(decode.gpu_calls("cuda:0")) == sorted(decode.gpu_calls(INTEL[1])) == sorted(EVERY_DECODE)
         assert {c["ffmpeg"] for c in decode.calls} == {"/ff"}
-        assert all(c["cancel_check"] is None for c in decode.calls)  # no job's cancel: no job waits for it
         assert len([m for m in infos_in(loguru_caplog) if m.startswith("Credits decoding on")]) == 2
         # And once it has answered, never again for the process.
         assert decode_check.start_checks([NVIDIA, INTEL], ffmpeg="/ff") == []
@@ -353,16 +314,35 @@ class TestInTheBackground:
             MISMATCH.format(device="cuda:0", where="h264-8bit.mkv at 320x180", reason="the GPU couldn't decode it: driver gone")
         ]  # fmt: skip
 
-
-class TestTheProcessWideChecks:
-    def test_the_module_function_answers_from_the_processs_one_set_of_checks(self, monkeypatch):
+    def test_a_check_whose_thread_cant_start_is_tried_again_by_the_next_job(self, monkeypatch, loguru_caplog):
         decode = FakeDecode()
         monkeypatch.setattr(decode_check, "_checks", decode_check.DecodeChecks(decode=decode))
-        cancel = lambda: False  # noqa: E731
-        for _ in range(2):
-            assert decode_check.check_device(*NVIDIA, ffmpeg="/ff", cancel_check=cancel) is True
-        assert sorted(decode.gpu_calls()) == sorted(EVERY_DECODE)  # once for the process, not per file
-        assert all(c["cancel_check"] is cancel and c["ffmpeg"] == "/ff" for c in decode.calls)
+        with monkeypatch.context() as no_threads:
+
+            def start(thread):
+                raise RuntimeError("can't start new thread")
+
+            no_threads.setattr(decode_check.threading.Thread, "start", start)
+            # The first GPU's failure doesn't keep the second from being tried.
+            assert decode_check.start_checks([NVIDIA, INTEL], ffmpeg="ffmpeg") == []
+        assert warnings_in(loguru_caplog) == [
+            f"Couldn't start the credits decoding check on {device}: can't start new thread"
+            for _, device in (NVIDIA, INTEL)
+        ]
+        (thread,) = decode_check.start_checks([NVIDIA], ffmpeg="ffmpeg")
+        thread.join(10)
+        assert sorted(decode.gpu_calls()) == sorted(EVERY_DECODE)
+
+    def test_a_check_that_raises_is_only_logged_and_runs_again_for_the_next_job(self, monkeypatch, loguru_caplog):
+        checks = decode_check.DecodeChecks(decode=FakeDecode())
+        failing = MagicMock(side_effect=RuntimeError("unexpected"))
+        monkeypatch.setattr(checks, "check_device", failing)
+        for started in (1, 2):
+            thread = checks.start(*NVIDIA, ffmpeg="ffmpeg")
+            assert thread is not None
+            thread.join(10)
+            assert failing.call_count == started
+        assert warnings_in(loguru_caplog) == ["Couldn't check credits decoding on cuda:0: unexpected"] * 2
 
 
 class TestProductionDecode:
@@ -410,9 +390,7 @@ class TestProductionDecode:
         self, commands, gpu, device, clip, scale, hwaccel, video_filter
     ):
         ref = decode_check.REFERENCE_CLIPS[clip]
-        cancel = lambda: False  # noqa: E731
-        decode_check.decode_clip("/usr/bin/ffmpeg", ref, scale=scale, gpu=gpu, gpu_device_path=device,
-                                 cancel_check=cancel, timeout_s=12.5)  # fmt: skip
+        decode_check.decode_clip("/usr/bin/ffmpeg", ref, scale=scale, gpu=gpu, gpu_device_path=device, timeout_s=12.5)
         (call,) = commands
         assert call["command"] == [
             "/usr/bin/ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", *hwaccel,
@@ -425,13 +403,23 @@ class TestProductionDecode:
             12.5,
             0.0,
         )
-        assert call["cancel_check"] is cancel
 
     def test_each_frame_is_its_timestamp_and_its_y_planes_sha256(self, commands):
         found = decode_check.decode_clip("ffmpeg", decode_check.REFERENCE_CLIPS[0], scale=1, gpu=None,
-                                         gpu_device_path=None, cancel_check=None, timeout_s=5.0)  # fmt: skip
+                                         gpu_device_path=None, timeout_s=5.0)  # fmt: skip
         digest = [hashlib.sha256(np.full((180, 320), value, np.uint8).tobytes()).hexdigest() for value in (16, 235)]
         assert found == ((0.0, digest[0]), (1.0, digest[1]))
+
+    def test_a_frame_without_a_timestamp_is_a_decode_error(self, monkeypatch):
+        # A digest can't be paired with its frame's time then, and the comparison goes by both.
+        def one_row_short(path, *, detect_boxes, **kwargs):
+            detect_boxes(np.zeros((3, 180, 320), np.uint8))
+            return [(0.0, 0, 16.0, ()), (1.0, 0, 16.0, ())]
+
+        monkeypatch.setattr(frames, "decode_rows", one_row_short)
+        with pytest.raises(frames.FrameDecodeError, match="^1 frames of h264-8bit.mkv had no timestamp$"):
+            decode_check.decode_clip("ffmpeg", decode_check.REFERENCE_CLIPS[0], scale=1, gpu=None,
+                                     gpu_device_path=None, timeout_s=5.0)  # fmt: skip
 
 
 class TestReferenceClips:
@@ -452,19 +440,3 @@ class TestReferenceClips:
         assert "COPY media_preview_generator/ ./media_preview_generator/" in final_stage
         ignored = [line.strip() for line in (ROOT / ".dockerignore").read_text().splitlines()]
         assert not any(line.endswith((".mkv", "reference_clips/", "reference_clips")) for line in ignored)
-
-    def test_the_sizes_are_the_ones_credits_are_read_at(self):
-        assert decode_check.SCALES == (1, detector.RETRY_SCALE)
-
-
-def test_a_decode_error_shows_ffmpegs_error_not_its_stats_line():
-    stderr = [
-        "Error opening input files: Invalid data found when processing input",
-        "[out#0/rawvideo @ 0x1] video:0KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB "
-        "muxing overhead: unknown",
-        "Conversion failed!",
-    ]
-    assert (
-        frames._with_ffmpegs_error("ffmpeg exited 183", stderr)
-        == "ffmpeg exited 183: Error opening input files: Invalid data found when processing input"
-    )

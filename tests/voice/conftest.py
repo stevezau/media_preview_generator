@@ -2,21 +2,20 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NoReturn
 
 import pytest
 
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
-from media_preview_generator.markers.publishers.plex_db import (
-    LocalPlexDb,
-    plex_blobs_db_path,
-    plex_db_path,
-)
+from media_preview_generator.plex_db.database import LocalPlexDb
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport
+from media_preview_generator.plex_db.locks import plex_blobs_db_path, plex_db_path
 from media_preview_generator.voice import blob as voice_blob
 from media_preview_generator.voice.plex_db import LocalVoiceDb
-from tests.markers.conftest import app, client  # noqa: F401 - fixtures
+from tests.markers.conftest import app, client, configured_servers, seed_servers  # noqa: F401 - fixtures
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 FILE = "/data/movies/Film (2020)/Film (2020).mkv"
@@ -35,6 +34,14 @@ class ReadyVoiceDb(LocalVoiceDb):
         return CapabilityReport(Capability.READY, "")
 
 
+def skip_without_prerequisite(reason: str) -> NoReturn:
+    """Skip a test that needs the real model or FFmpeg; fail it where CI provides both
+    (``MPG_REQUIRE_VOICE_MODEL=1``)."""
+    if os.environ.get("MPG_REQUIRE_VOICE_MODEL") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
 def make_blob(*, seconds: int = SECONDS, speech: tuple[int, ...] = (2, 3, 4)) -> bytes:
     return voice_blob.encode([s in speech for s in range(seconds)])
 
@@ -49,10 +56,17 @@ def _build(path: Path, *scripts: Path) -> None:
     conn.close()
 
 
-@pytest.fixture
-def plex(tmp_path):
-    """One movie part (id 1) with Japanese then English audio and two subtitle streams, in a library and blobs db."""
-    folder = tmp_path / "Plex Media Server"
+def build_plex_folder(folder: Path, *, machine_identifier: str = "plex-a") -> Path:
+    """Build a Plex config folder holding one movie part (id 1): Japanese then English audio and two subtitle
+    streams, in a library and blobs database, with ``Preferences.xml`` naming the server.
+
+    Args:
+        folder: The "Plex Media Server" folder to create.
+        machine_identifier: The server ``Preferences.xml`` names.
+
+    Returns:
+        ``folder``.
+    """
     lib, blobs = Path(plex_db_path(str(folder))), Path(plex_blobs_db_path(str(folder)))
     _build(lib, FIXTURES / "markers/plex_schema_1_43.sql", FIXTURES / "voice/plex_voice_schema_1_43_6.sql")
     _build(blobs, FIXTURES / "voice/plex_blobs_schema_1_43_6.sql")
@@ -75,6 +89,15 @@ def plex(tmp_path):
     conn.execute("INSERT INTO accounts (id, name, default_audio_language) VALUES (1, 'owner', 'en')")
     conn.commit()
     conn.close()
+    (folder / "Preferences.xml").write_text(f'<Preferences ProcessedMachineIdentifier="{machine_identifier}"/>')
+    return folder
+
+
+@pytest.fixture
+def plex(tmp_path):
+    """:func:`build_plex_folder` with a database object on it."""
+    folder = build_plex_folder(tmp_path / "Plex Media Server")
+    lib, blobs = Path(plex_db_path(str(folder))), Path(plex_blobs_db_path(str(folder)))
     db = ReadyVoiceDb(lambda: str(lib), label="Plex")
     db.blobs = LocalPlexDb(lambda: str(blobs), label="Plex")
     return SimpleNamespace(db=db, lib=lib, blobs=blobs, folder=folder)

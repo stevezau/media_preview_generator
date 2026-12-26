@@ -2,36 +2,23 @@
 bar, the jump chips, the big frame, and Adjust inline under the strip.
 
 The API is mocked by ``_inspector_fixtures.install``; preview frames are small JPEGs drawn per request, and the fixture
-records every frame index the page asks for, so the windowing is checked on a three-hour film.
-``INSPECTOR_SCREENSHOT_DIR`` saves a screenshot of each screen for checking against the design.
+records the preview and frame index of every image the page asks for, so the windowing is checked on a three-hour film.
+``MPG_UX_EVIDENCE_DIR`` saves a screenshot of each screen for checking against the design.
 """
 
 from __future__ import annotations
 
 import re
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from . import _inspector_fixtures as fx
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
-def _api_with(*boards: tuple[dict, dict]) -> fx.InspectorApi:
-    api = fx.InspectorApi()
-    for file, item in boards:
-        api.add(file, item, fx.default_kinds(file["canonical_path"]))
-    return api
-
-
 def _open(page: Page, app_url: str, path: str) -> None:
-    page.goto(f"{app_url}/inspector?path={quote(path)}")
-    expect(page.locator("#inspLoading")).to_have_count(0, timeout=10_000)
+    fx.open_file(page, app_url, path)
     expect(page.locator("#inspNow")).not_to_have_text("", timeout=5_000)
 
 
@@ -57,6 +44,11 @@ def _wait_now_near(page: Page, seconds: float, tolerance: int = 10) -> None:
     assert abs(_seconds(page.locator("#inspNow").inner_text()) - seconds) <= tolerance
 
 
+def _wait_loaded(image: Locator) -> None:
+    """Wait until an image has loaded; ``decode()`` rejects, and fails the test, when its request got a 404."""
+    image.evaluate("(img) => img.decode()")
+
+
 def _tile(page: Page, key: str):
     return page.locator(f"#inspTiles [data-tile='{key}']")
 
@@ -67,10 +59,22 @@ def _lane(page: Page, key: str):
 
 @pytest.mark.e2e
 class TestCheckedFilm:
+    def test_arrow_keys_on_the_strip_move_one_frame(self, authed_page: Page, app_url: str) -> None:
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
+        _open(authed_page, app_url, fx.FILM)
+        # The Plex preview has a frame every 2 s.
+        start = _seconds(authed_page.locator("#inspNow").inner_text())
+        authed_page.locator("#inspStrip").focus()
+
+        authed_page.keyboard.press("ArrowRight")
+        _wait_now_near(authed_page, start + 2, tolerance=0)
+        authed_page.keyboard.press("ArrowLeft")
+        _wait_now_near(authed_page, start, tolerance=0)
+
     def test_tiles_strip_rows_and_readout(self, authed_page: Page, app_url: str) -> None:
         errors: list[str] = []
         authed_page.on("pageerror", lambda e: errors.append(str(e)))
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        api = fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
 
         expect(authed_page.locator("#inspTitle")).to_have_text("The Matrix")
@@ -82,7 +86,7 @@ class TestCheckedFilm:
         )
         expect(_tile(authed_page, "found").locator(".insp-stat-title")).to_have_text("Credits 2:09:25 → end")
         expect(_tile(authed_page, "found").locator(".insp-stat-sub")).to_have_text("From SkipDB")
-        expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("4,089 frames · every 2 s")
+        expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("4,089 thumbnails · every 2 s")
         expect(_tile(authed_page, "preview").locator(".insp-stat-sub")).to_contain_text("16.6 MB · covers 2:16:18")
         expect(_tile(authed_page, "checked").locator(".insp-stat-sub")).to_have_text(
             "Video not read · used Chapters, SkipDB and Server markers"
@@ -133,22 +137,45 @@ class TestCheckedFilm:
             ]
         )
         expect(authed_page.locator("#inspStrip .insp-tl-frame.is-now .insp-tl-time")).to_have_text("2:09:26")
-        # Each tile is a real preview frame, from the chosen preview, at its own index.
+        # Each tile is a real preview frame, from the chosen preview (Plex's, not Jellyfin's or Emby's), at its own
+        # index.
         now_img = authed_page.locator("#inspStrip .insp-tl-frame.is-now img")
-        expect(now_img).to_have_attribute("src", re.compile(r"/api/bif/frame\?path=.*&index=3883$"))
+        expect(now_img).to_have_attribute("src", f"/api/bif/frame?path={quote(fx.FILM_BIF, safe='')}&index=3883")
+        _wait_loaded(now_img)
+        assert (fx.FILM_BIF, 3883) in api.image_requests
+        assert api.image_sources() == {fx.FILM_BIF}
         fx.screenshot(authed_page, "01-checked-film")
         assert errors == []
 
     def test_the_copy_button_puts_the_file_path_on_the_clipboard(self, authed_page: Page, app_url: str) -> None:
         authed_page.context.grant_permissions(["clipboard-read", "clipboard-write"])
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         authed_page.get_by_role("button", name="Copy file path").click()
         expect(authed_page.locator("#toastBody")).to_have_text("Copied to the clipboard.")
         assert authed_page.evaluate("navigator.clipboard.readText()") == fx.FILM
 
+    def test_bands_stay_inside_their_own_row_on_a_phone(self, authed_page: Page, app_url: str) -> None:
+        authed_page.set_viewport_size({"width": 390, "height": 844})
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
+        _open(authed_page, app_url, fx.FILM)
+
+        rows = authed_page.evaluate(
+            """() => [...document.querySelectorAll('#inspStrip .insp-lane')].map(lane => {
+                const l = lane.getBoundingClientRect();
+                return [...lane.querySelectorAll('.insp-band')].map(b => {
+                    const r = b.getBoundingClientRect();
+                    return [r.top - l.top, r.height, l.height];
+                });
+            }).flat()"""
+        )
+
+        assert rows, "no marker band was drawn"
+        for top, height, lane in rows:
+            assert (top, height) == (0, lane)
+
     def test_jump_chips_and_bands_move_the_strip(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
 
         chip = authed_page.locator("#inspJumps button", has_text="Plex2:08:00")
@@ -166,18 +193,52 @@ class TestCheckedFilm:
             re.compile(r"\bis-active\b")
         )
 
-    def test_step_buttons_move_ten_frames(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+    def test_a_second_credits_section_lights_itself(self, authed_page: Page, app_url: str) -> None:
+        file, item = fx.checked_episode()
+        sections = [(1_499_000, 1_540_000), (1_560_000, fx.EPISODE_MS)]
+        item["decisions"]["credits"]["markers"] = [
+            fx.marker("credits", start, end, ["chapters"]) for start, end in sections
+        ]
+        item["servers"][0]["current"] = [
+            {"type": "credits", "start_ms": start, "end_ms": end, "ours": True, "stale": False}
+            for start, end in sections
+        ]
+        fx.install(authed_page, fx.api_with((file, item)))
+        _open(authed_page, app_url, fx.EPISODE)
+        chips = authed_page.locator("#inspJumps button", has_text="Credits")
+        expect(chips).to_have_count(2)
+        found = _lane(authed_page, "found").locator(".insp-band.is-credits")
+
+        _lane(authed_page, "plex-1").locator(".insp-band", has_text="Credits").nth(1).click()
+
+        expect(authed_page.locator("#inspNow")).to_have_text("26:00")
+        expect(chips.nth(1)).to_have_class(re.compile(r"\bis-active\b"))
+        expect(chips.nth(0)).not_to_have_class(re.compile(r"\bis-active\b"))
+        expect(found.nth(1)).to_have_class(re.compile(r"\bis-active\b"))
+        expect(found.nth(0)).not_to_have_class(re.compile(r"\bis-active\b"))
+
+    def test_the_overview_bar_never_takes_the_focus(self, authed_page: Page, app_url: str) -> None:
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
-        authed_page.get_by_role("button", name="Forward 10 frames").click()
+        bar = authed_page.locator("#inspOverview")
+        expect(bar).to_have_attribute("tabindex", "-1")
+
+        bar.click()
+
+        assert not bar.evaluate("bar => bar === document.activeElement")
+
+    def test_step_buttons_move_ten_thumbnails(self, authed_page: Page, app_url: str) -> None:
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
+        _open(authed_page, app_url, fx.FILM)
+        authed_page.get_by_role("button", name="Forward 10 thumbnails").click()
         expect(authed_page.locator("#inspNow")).to_have_text("2:09:46")
-        authed_page.get_by_role("button", name="Back 10 frames").click()
-        authed_page.get_by_role("button", name="Back 10 frames").click()
+        authed_page.get_by_role("button", name="Back 10 thumbnails").click()
+        authed_page.get_by_role("button", name="Back 10 thumbnails").click()
         expect(authed_page.locator("#inspNow")).to_have_text("2:09:06")
         expect(authed_page.locator("#inspNowTag")).to_have_text("Story")
 
     def test_the_overview_bar_jumps_where_it_is_clicked(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         bar = authed_page.locator("#inspOverview")
         bar.scroll_into_view_if_needed()
@@ -205,7 +266,7 @@ class TestCheckedFilm:
     def test_dragging_along_the_overview_bar_scrubs_the_strip_and_is_not_a_click(
         self, authed_page: Page, app_url: str
     ) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         self._record_bar_clicks(authed_page)
         bar = authed_page.locator("#inspOverview")
@@ -238,7 +299,7 @@ class TestCheckedFilm:
         assert authed_page.evaluate("window.__barClicks") == [False, True]
 
     def test_a_touch_drag_along_the_overview_bar_scrubs_too(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         bar = authed_page.locator("#inspOverview")
         bar.scroll_into_view_if_needed()
@@ -262,7 +323,7 @@ class TestCheckedFilm:
         expect(bar).not_to_have_class(re.compile(r"\bis-scrubbing\b"))
 
     def test_the_timeline_info_says_the_bar_can_be_dragged(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         icon = authed_page.locator("#inspTimeline .insp-tl-title .info-icon")
         expect(icon).to_have_attribute(
@@ -277,7 +338,7 @@ class TestCheckedFilm:
         )
 
     def test_dragging_moves_the_strip_and_is_not_a_click(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         tile = authed_page.locator("#inspStrip .insp-tl-frame.is-now .insp-tl-img")
         tile.scroll_into_view_if_needed()
@@ -294,7 +355,7 @@ class TestCheckedFilm:
         expect(authed_page.locator("#inspFrameDialog")).not_to_be_visible()
 
     def test_the_wheel_moves_the_strip_sideways(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         strip = authed_page.locator("#inspStrip")
         strip.scroll_into_view_if_needed()
@@ -306,7 +367,7 @@ class TestCheckedFilm:
         expect(authed_page.locator("#inspNow")).to_have_text("2:09:34")
 
     def test_a_frame_opens_large_and_steps_with_the_keys(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         authed_page.locator("#inspStrip .insp-tl-frame.is-now .insp-tl-img").click()
 
@@ -315,15 +376,14 @@ class TestCheckedFilm:
         expect(authed_page.locator("#inspBigTime")).to_have_text("2:09:26")
         expect(authed_page.locator("#inspBigText")).to_have_text("thumbnail 3,884 of 4,089")
         expect(authed_page.locator("#inspBigTag")).to_have_text("Credits · Plex starts at 2:09:28")
-        expect(authed_page.locator("#inspBigImg")).to_have_attribute("src", re.compile(r"&index=3883$"))
-        authed_page.wait_for_function(
-            "() => { const i = document.getElementById('inspBigImg'); return i.complete && i.naturalWidth > 0; }"
-        )
+        big = authed_page.locator("#inspBigImg")
+        expect(big).to_have_attribute("src", f"/api/bif/frame?path={quote(fx.FILM_BIF, safe='')}&index=3883")
+        _wait_loaded(big)
         fx.screenshot(authed_page, "03-frame-dialog")
 
         authed_page.keyboard.press("ArrowRight")
         expect(authed_page.locator("#inspBigTime")).to_have_text("2:09:28")
-        expect(authed_page.locator("#inspBigImg")).to_have_attribute("src", re.compile(r"&index=3884$"))
+        expect(big).to_have_attribute("src", re.compile(r"&index=3884$"))
         dialog.get_by_role("button", name="Previous").click()
         dialog.get_by_role("button", name="Previous").click()
         expect(authed_page.locator("#inspBigTime")).to_have_text("2:09:24")
@@ -334,7 +394,7 @@ class TestCheckedFilm:
         expect(dialog).not_to_be_visible()
 
     def test_the_last_frame_has_no_next(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         bar = authed_page.locator("#inspOverview")
         bar.scroll_into_view_if_needed()
@@ -342,7 +402,7 @@ class TestCheckedFilm:
         assert box
         authed_page.mouse.click(box["x"] + box["width"] - 1, box["y"] + 10)
         # The bar's last pixel is a few seconds short of the end; the step button goes the rest of the way.
-        authed_page.get_by_role("button", name="Forward 10 frames").click()
+        authed_page.get_by_role("button", name="Forward 10 thumbnails").click()
         expect(authed_page.locator("#inspNow")).to_have_text("2:16:16")
         authed_page.locator("#inspStrip .insp-tl-frame.is-now .insp-tl-img").click()
         expect(authed_page.locator("#inspBigText")).to_have_text("thumbnail 4,089 of 4,089")
@@ -353,14 +413,14 @@ class TestCheckedFilm:
 @pytest.mark.e2e
 class TestLongFilm:
     def test_a_three_hour_film_keeps_only_the_frames_near_the_view(self, authed_page: Page, app_url: str) -> None:
-        api = fx.install(authed_page, _api_with(fx.long_film()))
+        api = fx.install(authed_page, fx.api_with(fx.long_film()))
         _open(authed_page, app_url, fx.LONG_FILM)
         expect(authed_page.locator("#inspFrameText")).to_have_text("thumbnail 5,251 of 5,400 · one every 2 s")
         tiles = authed_page.locator("#inspStrip .insp-tl-frame")
         expect(tiles.first).to_be_visible()
         assert tiles.count() <= 40
         # Beside the overview's thumbnails, every image asked for is a tile near 2:55:00 (frame 5,250).
-        near = [i for i in api.image_requests if abs(i - 5250) <= 40]
+        near = [index for _source, index in api.image_requests if abs(index - 5250) <= 40]
         assert len(near) >= 8
         assert len(api.image_requests) - len(near) <= 24
 
@@ -373,6 +433,7 @@ class TestLongFilm:
         expect(tiles.first).to_be_visible()
         assert tiles.count() <= 40
         assert len(api.image_requests) - before <= 40
+        assert api.image_sources() == {fx.LONG_FILM_BIF}
         # The scroll width holds every frame, but the page holds only a window of them.
         width = authed_page.locator("#inspStrip").evaluate("s => s.scrollWidth")
         assert width >= 5400 * 152
@@ -405,7 +466,7 @@ class TestNotChecked:
         expect(card.locator(".insp-card-heading")).to_have_text("Not checked yet")
         expect(card.locator(".insp-notchecked-text")).to_have_text(
             "Plex shows 2 credits markers of its own today, drawn in grey on the timeline. Checking the film decides "
-            "this app's markers. With “Keep Plex's markers” on, Plex keeps its own either way."
+            "this app's markers. With “Keep Plex's” on, Plex keeps its own either way."
         )
         expect(authed_page.locator("#inspEvidence")).to_have_count(0)
         expect(authed_page.locator("#inspServersPill")).to_have_text("Not checked yet")
@@ -423,7 +484,7 @@ class TestPreviewGaps:
         file["preview"] = None
         for row in file["previews"]:
             row.update(exists=False, frame_count=None)
-        api = fx.install(authed_page, _api_with((file, item)))
+        api = fx.install(authed_page, fx.api_with((file, item)))
         _open(authed_page, app_url, fx.FILM)
 
         expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("No preview yet")
@@ -446,7 +507,7 @@ class TestPreviewGaps:
         file, item = fx.checked_film()
         file["preview"]["frame_count"] = 3960
         file["previews"][0]["frame_count"] = 3960
-        fx.install(authed_page, _api_with((file, item)))
+        fx.install(authed_page, fx.api_with((file, item)))
         _open(authed_page, app_url, fx.FILM)
 
         expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("Stops at 2:12:00")
@@ -466,7 +527,7 @@ class TestPreviewGaps:
 @pytest.mark.e2e
 class TestServersMixed:
     def test_a_server_that_cant_be_read_and_one_waiting_for_the_next_job(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.mixed_film()))
+        fx.install(authed_page, fx.api_with(fx.mixed_film()))
         _open(authed_page, app_url, fx.FILM)
 
         servers = _tile(authed_page, "servers")
@@ -497,7 +558,7 @@ class TestServersMixed:
 @pytest.mark.e2e
 class TestAdjustInline:
     def test_adjust_opens_under_the_strip_with_frames_from_the_video(self, authed_page: Page, app_url: str) -> None:
-        api = fx.install(authed_page, _api_with(fx.checked_film()))
+        api = fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         authed_page.locator("#inspAdjust").click()
 
@@ -528,19 +589,17 @@ class TestAdjustInline:
         start = panel.locator("[data-edge='credits-start']")
         start.get_by_role("button", name="Frame at 2:09:24: set the credits start here").click()
         expect(panel.locator("[data-adjust='credits'] .insp-adjust-range")).to_have_text("2:09:24 → end of file")
-        with authed_page.expect_response(
-            lambda r: r.url.endswith("/api/markers/item/markers") and r.request.method == "POST"
-        ):
+        with authed_page.expect_response(fx.is_save):
             authed_page.locator("#inspAdjustSave").click()
         assert api.saves == [{"path": fx.FILM, "markers": [{"type": "credits", "start_ms": 7_764_000, "end_ms": None}]}]
         expect(authed_page.locator("#inspAdjustPanel")).to_have_count(0)
 
     def test_the_strip_keeps_its_place_while_editing(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(fx.checked_film()))
+        fx.install(authed_page, fx.api_with(fx.checked_film()))
         _open(authed_page, app_url, fx.FILM)
         authed_page.locator("#inspAdjust").click()
         expect(authed_page.locator("#inspNow")).to_have_text("2:09:26")
-        authed_page.get_by_role("button", name="Back 10 frames").click()
+        authed_page.get_by_role("button", name="Back 10 thumbnails").click()
         expect(authed_page.locator("#inspNow")).to_have_text("2:09:06")
         # An edit draws the panel again; the strip, its images and its place stay as they were.
         img = authed_page.locator("#inspStrip .insp-tl-frame.is-now img")
@@ -574,17 +633,19 @@ class TestEpisodeTimeline:
         fx.screenshot(authed_page, "02-strip-at-credits")
 
 
+TRICKPLAY_FOLDER = f"{fx.FILM.rsplit('/', 1)[0]}/trickplay/The Matrix (1999)/320 - 10x10"
+
+
 def _length_unknown() -> tuple[dict, dict]:
     """An unchecked film whose only preview is Jellyfin trickplay with no stated interval, and no server gives its
     length: there are frames, but no times to put them at."""
     file, item = fx.unchecked_film()
-    folder = f"{fx.FILM.rsplit('/', 1)[0]}/trickplay/The Matrix (1999)/320 - 10x10"
     trickplay = fx.preview_row(
         "jf-1",
         "Jellyfin",
         "jellyfin",
-        path=folder,
-        sheets_dir=folder,
+        path=TRICKPLAY_FOLDER,
+        sheets_dir=TRICKPLAY_FOLDER,
         exists=True,
         frame_count=818,
         interval_ms=None,
@@ -596,30 +657,45 @@ def _length_unknown() -> tuple[dict, dict]:
     return file, item
 
 
+def _trickplay_query(image: Locator) -> dict[str, list[str]]:
+    src = urlparse(image.get_attribute("src") or "")
+    assert src.path == "/api/bif/trickplay/frame"
+    return parse_qs(src.query)
+
+
 @pytest.mark.e2e
 class TestLengthUnknown:
     def test_frames_are_shown_by_number_and_open_large(self, authed_page: Page, app_url: str) -> None:
-        fx.install(authed_page, _api_with(_length_unknown()))
+        api = fx.install(authed_page, fx.api_with(_length_unknown()))
         _open(authed_page, app_url, fx.FILM)
 
         timeline = authed_page.locator("#inspTimeline")
         expect(timeline.locator("#inspLengthNote")).to_have_text(
-            "This file's length isn't known yet, so frames are shown by number."
+            "This file's length isn't known yet, so thumbnails are shown by number."
         )
-        expect(timeline.locator(".insp-tl-range")).to_have_text("818 frames")
+        expect(timeline.locator(".insp-tl-range")).to_have_text("818 thumbnails")
         expect(timeline.locator(".insp-tl-title .info-icon")).to_have_attribute(
             "aria-label", re.compile(r"^Every thumbnail in the preview, in order, by number\.")
         )
-        expect(authed_page.locator("#inspNow")).to_have_text("Frame 1")
-        expect(authed_page.locator("#inspOvNow")).to_have_text("Frame 1")
+        expect(authed_page.locator("#inspNow")).to_have_text("Thumbnail 1")
+        expect(authed_page.locator("#inspOvNow")).to_have_text("Thumbnail 1")
         expect(authed_page.locator("#inspFrameText")).to_have_text("thumbnail 1 of 818")
         expect(authed_page.locator("#inspNowTag")).to_have_text("")
         times = authed_page.locator("#inspStrip .insp-tl-frame .insp-tl-time")
-        expect(times.nth(0)).to_have_text("Frame 1")
-        expect(times.nth(1)).to_have_text("Frame 2")
+        expect(times.nth(0)).to_have_text("Thumbnail 1")
+        expect(times.nth(1)).to_have_text("Thumbnail 2")
         first = authed_page.locator("#inspStrip .insp-tl-frame[data-index='0']")
         expect(first.get_by_role("button", name="Enlarge thumbnail 1")).to_be_visible()
-        expect(first.locator("img")).to_have_attribute("src", re.compile(r"^/api/bif/trickplay/frame\?.*&index=0&"))
+        first_image = {
+            "server_id": ["jf-1"],
+            "sheets_dir": [TRICKPLAY_FOLDER],
+            "index": ["0"],
+            "tile_width": ["10"],
+            "tile_height": ["10"],
+        }
+        expect(first.locator("img")).to_have_attribute("src", re.compile(r"&index=0&"))
+        assert _trickplay_query(first.locator("img")) == first_image
+        _wait_loaded(first.locator("img"))
         # No times, so nothing that needs one: no rows, edge lines, jump chips or time axis, and no Adjust.
         expect(authed_page.locator("#inspStrip .insp-lane")).to_have_count(0)
         expect(authed_page.locator("#inspStrip .insp-edge")).to_have_count(0)
@@ -627,30 +703,34 @@ class TestLengthUnknown:
         expect(authed_page.locator("#inspJumps button")).to_have_count(0)
         expect(timeline.locator(".insp-ov-axis")).to_have_count(0)
         expect(authed_page.locator("#inspAdjust")).to_have_count(0)
-        expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("818 frames")
+        expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("818 thumbnails")
         expect(authed_page.locator("#inspNotChecked .insp-notchecked-text")).to_have_text(
-            "Plex shows 2 credits markers of its own today. Checking the film decides this app's markers. With “Keep Plex's "
-            "markers” on, Plex keeps its own either way."
+            "Plex shows 2 credits markers of its own today. Checking the film decides this app's markers. With “Keep "
+            "Plex's” on, Plex keeps its own either way."
         )
 
-        authed_page.get_by_role("button", name="Forward 10 frames").click()
-        expect(authed_page.locator("#inspNow")).to_have_text("Frame 11")
+        authed_page.get_by_role("button", name="Forward 10 thumbnails").click()
+        expect(authed_page.locator("#inspNow")).to_have_text("Thumbnail 11")
         expect(authed_page.locator("#inspFrameText")).to_have_text("thumbnail 11 of 818")
         fx.screenshot(authed_page, "23-length-unknown")
 
         authed_page.locator("#inspStrip .insp-tl-frame.is-now .insp-tl-img").click()
         dialog = authed_page.locator("#inspFrameDialog")
         expect(dialog).to_be_visible()
-        expect(authed_page.locator("#inspBigTime")).to_have_text("Frame 11")
+        expect(authed_page.locator("#inspBigTime")).to_have_text("Thumbnail 11")
         expect(authed_page.locator("#inspBigText")).to_have_text("thumbnail 11 of 818")
         expect(authed_page.locator("#inspBigTag")).to_have_text("")
-        expect(authed_page.locator("#inspBigImg")).to_have_attribute("src", re.compile(r"&index=10&"))
+        big = authed_page.locator("#inspBigImg")
+        expect(big).to_have_attribute("src", re.compile(r"&index=10&"))
+        assert _trickplay_query(big) == {**first_image, "index": ["10"]}
+        _wait_loaded(big)
         authed_page.keyboard.press("ArrowRight")
-        expect(authed_page.locator("#inspBigTime")).to_have_text("Frame 12")
-        expect(authed_page.locator("#inspBigImg")).to_have_attribute("src", re.compile(r"&index=11&"))
+        expect(authed_page.locator("#inspBigTime")).to_have_text("Thumbnail 12")
+        expect(big).to_have_attribute("src", re.compile(r"&index=11&"))
         dialog.get_by_role("button", name="Previous").click()
-        expect(authed_page.locator("#inspBigTime")).to_have_text("Frame 11")
+        expect(authed_page.locator("#inspBigTime")).to_have_text("Thumbnail 11")
         authed_page.keyboard.press("Escape")
         expect(dialog).not_to_be_visible()
         # The strip followed the big frame.
-        expect(authed_page.locator("#inspNow")).to_have_text("Frame 11")
+        expect(authed_page.locator("#inspNow")).to_have_text("Thumbnail 11")
+        assert api.image_sources() == {TRICKPLAY_FOLDER}

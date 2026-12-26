@@ -1,5 +1,5 @@
-"""Real ffmpeg: a generated 60 s stereo tone file fingerprints to ~window/POINT_S points, also past an audio stream ffmpeg
-has no decoder for."""
+"""Real ffmpeg: a generated 60 s stereo tone file fingerprints to ~window/POINT_S points, also past an audio stream
+ffmpeg has no decoder for."""
 
 import shutil
 import subprocess
@@ -56,3 +56,20 @@ def test_real_ffmpeg_fingerprints_past_an_audio_stream_it_has_no_decoder_for(tmp
     points = compute_fingerprint(str(av3a), 60_000, ffmpeg=ffmpeg)
     expected = window_s(60_000) / POINT_S
     assert expected - 30 < len(points) <= expected
+
+
+def test_real_ffmpeg_fingerprint_of_a_stretch_matches_the_same_part_of_a_longer_one(tmp_path):
+    ffmpeg = chromaprint_ffmpeg(shutil.which("ffmpeg"))
+    if ffmpeg is None:
+        pytest.skip("no ffmpeg with chromaprint")
+    media = tmp_path / "noise.mka"
+    subprocess.run(
+        [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "anoisesrc=color=pink:seed=7:d=240", "-ac", "2", str(media)],
+        check=True,
+    )
+    whole = compute_fingerprint(str(media), 1_000_000, ffmpeg=ffmpeg)
+    stretch = compute_fingerprint(str(media), 1_000_000, ffmpeg=ffmpeg, span_s=(60.0, 90.0))
+    at = round(60.0 / POINT_S)
+    bits = [bin(int(a) ^ int(b)).count("1") for a, b in zip(stretch, whole[at : at + len(stretch)], strict=True)]
+    assert len(stretch) > 650
+    assert sum(bits) / len(bits) < 4  # of 32 bits: the same sound, a fraction of a point off at most

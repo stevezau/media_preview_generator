@@ -8,19 +8,21 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
-from media_preview_generator.jobs import group_runtime
+from media_preview_generator.jobs import group_runtime, lifecycle
 from media_preview_generator.jobs.dispatcher import JobDispatcher
-from media_preview_generator.jobs.worker import WorkerPool
+from media_preview_generator.marker_types import MarkerType
 from media_preview_generator.markers import job_runner
-from media_preview_generator.markers.models import MarkerType
 from media_preview_generator.markers.outcomes import VERIFY_LATER, FileOutcome
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web import jobs
 from media_preview_generator.web.job_gate import JobGate
-from media_preview_generator.web.jobs import JobManager, JobStatus
-from tests.markers.fakes import FakeRegistry, poll_until, server_config
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
+from tests.helpers.pools import counted_pool
+from tests.helpers.waiting import wait_for
+from tests.markers.fakes import FakeRegistry, server_config
 from tests.markers.pipeline_helpers import _ctx
 
 
@@ -42,10 +44,10 @@ def test_forced_marker_job_parks_then_keeps_counts_and_verify_obligations(tmp_pa
     monkeypatch.setattr(
         group_runtime, "runtime_capacity", lambda kind: group_runtime.capacity_for_groups(groups, [], kind)
     )
-    monkeypatch.setattr(job_runner, "runtime_capacity", group_runtime.runtime_capacity)
+    monkeypatch.setattr(lifecycle, "runtime_capacity", group_runtime.runtime_capacity)
     manager = JobManager(str(tmp_path))
     gate = JobGate()
-    dispatcher = JobDispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
+    dispatcher = JobDispatcher(counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
     dispatcher.worker_pool.reconcile_groups(groups, [])
     registry = FakeRegistry({"jf": server_config("jf", ServerType.JELLYFIN, root=str(tmp_path))})
     store = MarkerStore(str(tmp_path / "markers.db"))
@@ -80,21 +82,21 @@ def test_forced_marker_job_parks_then_keeps_counts_and_verify_obligations(tmp_pa
 
         return KindHandlers(lambda *args, **kwargs: None, process, (FileOutcome.PUBLISHED.value, "failed"))
 
-    for name, value in {
-        "get_job_manager": lambda: manager,
-        "get_job_gate": lambda: gate,
-        "get_settings_manager": lambda: settings,
-        "load_config": lambda: config,
-        "_build_multi_server_registry": lambda: registry,
-        "build_context": context,
-        "kind_handlers": handlers,
-        "run_detector_checks": lambda value: None,
-        "_build_selected_gpus": lambda *args, **kw: [],
-        "get_or_create_dispatcher": lambda *args: dispatcher,
-        "build_items": lambda *args, **kw: ([ProcessableItem(path, "jf") for path in paths], [], {}),
-        "_start_fingerprint_sweep": lambda *args: None,
-    }.items():
-        monkeypatch.setattr(job_runner, name, value)
+    for module in (job_runner, lifecycle):
+        monkeypatch.setattr(module, "get_job_manager", lambda: manager)
+        monkeypatch.setattr(module, "get_job_gate", lambda: gate)
+        monkeypatch.setattr(module, "get_settings_manager", lambda: settings)
+    monkeypatch.setattr(job_runner, "load_config", lambda: config)
+    monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
+    monkeypatch.setattr(job_runner, "build_context", context)
+    monkeypatch.setattr(job_runner, "kind_handlers", handlers)
+    monkeypatch.setattr(job_runner, "run_detector_checks", lambda value: None)
+    monkeypatch.setattr(job_runner, "build_selected_gpus", lambda *args, **kw: [])
+    monkeypatch.setattr(job_runner, "get_or_create_dispatcher", lambda *args: dispatcher)
+    monkeypatch.setattr(
+        job_runner, "build_items", lambda *args, **kw: ([ProcessableItem(path, "jf") for path in paths], [], {})
+    )
+    monkeypatch.setattr(job_runner, "_start_fingerprint_sweep", lambda *args: None)
     monkeypatch.setattr(jobs, "get_job_manager", lambda: manager)
     verify = MagicMock()
     monkeypatch.setattr(job_runner, "_queue_verify", verify)
@@ -112,7 +114,7 @@ def test_forced_marker_job_parks_then_keeps_counts_and_verify_obligations(tmp_pa
     try:
         # park_job commits the checkpoint first and only then releases the tracker and gate slot.
         assert slot_released.wait(8)
-        assert poll_until(lambda: parent.id not in dispatcher._trackers, within_s=2)
+        wait_for(lambda: parent.id not in dispatcher._trackers, timeout=2)
         assert parent.status is JobStatus.PENDING and parent.config.get("parked_checkpoint"), parent.error
         assert gate.snapshot()[0] == 0 and parent.id not in dispatcher._trackers
         assert parent.progress.processed_items == 1

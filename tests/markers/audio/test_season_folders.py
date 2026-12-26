@@ -1,30 +1,26 @@
 """A season kept on several disks of one library: the season group is the same show's season folders under
 every folder of each enabled server's library that holds the file. The same show is told by the ids its folder name
-carries ({tvdb-…}), or, with none in common, by its name. A TV library spanning several disks splits many seasons across them; an episode alone on one disk matched
-nothing until the folders were merged."""
+carries ({tvdb-…}), or, with none in common, by its name. A TV library spanning several disks splits many seasons across
+them: an episode alone on one disk needs the other disks' episodes to match against."""
 
 from __future__ import annotations
 
 import errno
 import os
-import re
-import zlib
 
-import numpy as np
 import pytest
 
-from media_preview_generator.markers.audio import POINT_S, season
-from media_preview_generator.markers.models import FileIdentity, Source
-from media_preview_generator.markers.pipeline import DetectorUnavailableError
+from media_preview_generator.marker_types import Source
+from media_preview_generator.markers.audio import season, season_files, season_members
+from media_preview_generator.markers.pipeline_context import DetectorUnavailableError
 from media_preview_generator.markers.season_cache import SeasonCache
 from media_preview_generator.servers.base import Library, ServerType
-from tests.markers.audio.helpers import DUR, INTRO, N_POINTS, SEASON_RAW, Audio, season_spec
+from tests.markers.audio.helpers import SEASON_RAW, Audio, fake_points, planted_ms, season_spec
+from tests.markers.audio.store_helpers import record
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config
-from tests.markers.pipeline_helpers import _ctx, _run
-from tests.markers.test_season_cache import _settled
+from tests.markers.pipeline_helpers import _ctx, _run, settle_folder
 
 SHOW = "Lioness (2023) {tvdb-1}"
-OFFSETS = {e: at for e, at in zip(range(1, 9), (510, 300, 720, 95, 610, 410, 880, 160), strict=True)}
 
 
 def _library(*folders: str, sid: str = "plex-1", stype: ServerType = ServerType.PLEX, **kwargs):
@@ -51,17 +47,32 @@ def disks(tmp_path):
     return roots
 
 
+def _unreadable(monkeypatch, folder, code: int = errno.ESTALE) -> None:
+    """Make listing ``folder``, or anything under it, fail with ``code``, as a disk that can't be read does."""
+
+    def failing(real):
+        def call(path):
+            if str(path) == str(folder) or str(path).startswith(f"{folder}{os.sep}"):
+                raise OSError(code, os.strerror(code))
+            return real(path)
+
+        return call
+
+    monkeypatch.setattr(season.os, "listdir", failing(season.os.listdir))
+    monkeypatch.setattr(season.os, "scandir", failing(season.os.scandir))
+
+
 class TestSeasonFolders:
     def test_the_same_season_folder_on_another_disk_of_the_library_is_listed_after_the_files_own(self, disks):
         (e8,) = _episodes(disks[0], 2, 8)
         others = _episodes(disks[1], 2, 1, 2)
-        folders = season.season_folders(e8, [_library(str(disks[0]), str(disks[1]))])
+        folders = season_files.season_folders(e8, [_library(str(disks[0]), str(disks[1]))])
         assert folders == (os.path.dirname(e8), os.path.dirname(others[0]))
 
     @pytest.mark.parametrize("asked", [0, 1], ids=["from-disk1", "from-disk2"])
     def test_either_disk_lists_both(self, disks, asked):
         paths = [_episodes(disks[0], 1, 1)[0], _episodes(disks[1], 1, 2)[0]]
-        folders = season.season_folders(paths[asked], [_library(str(disks[0]), str(disks[1]))])
+        folders = season_files.season_folders(paths[asked], [_library(str(disks[0]), str(disks[1]))])
         assert folders == (os.path.dirname(paths[asked]), os.path.dirname(paths[1 - asked]))
 
     @pytest.mark.parametrize(
@@ -82,49 +93,49 @@ class TestSeasonFolders:
         (e2,) = _episodes(disks[1], 1, 2, show=other_show)
         configs = [_library(str(disks[0]), str(disks[1]))]
         both = (os.path.dirname(e1), os.path.dirname(e2))
-        assert season.season_folders(e1, configs) == (both if same else both[:1])
-        assert season.season_folders(e2, configs) == (both[::-1] if same else both[1:])
+        assert season_files.season_folders(e1, configs) == (both if same else both[:1])
+        assert season_files.season_folders(e2, configs) == (both[::-1] if same else both[1:])
 
     @pytest.mark.parametrize("name", ["Season 2", "S02", "Season 002", "Staffel 2"])
     def test_a_season_folder_named_another_way_is_the_same_season(self, disks, name):
         (e1,) = _episodes(disks[0], 2, 1)
         (e2,) = _episodes(disks[1], 2, 2, season_folder=name)
         _episodes(disks[1], 3, 1)  # another season of the show on that disk
-        folders = season.season_folders(e1, [_library(str(disks[0]), str(disks[1]))])
+        folders = season_files.season_folders(e1, [_library(str(disks[0]), str(disks[1]))])
         assert folders == (os.path.dirname(e1), os.path.dirname(e2))
 
     def test_a_second_folder_of_the_season_on_the_files_own_disk_counts_too(self, disks):
         (e1,) = _episodes(disks[0], 1, 1)
         (e2,) = _episodes(disks[0], 1, 2, season_folder="Season 1")
-        assert season.season_folders(e1, [_library(str(disks[0]))]) == (os.path.dirname(e1), os.path.dirname(e2))
+        assert season_files.season_folders(e1, [_library(str(disks[0]))]) == (os.path.dirname(e1), os.path.dirname(e2))
 
     def test_a_show_kept_without_season_folders_takes_the_same_show_folder_elsewhere(self, disks):
         e1, e2 = str(disks[0] / SHOW / "Lioness - S01E01.mkv"), str(disks[1] / SHOW / "Lioness - S01E02.mkv")
         for path in (e1, e2):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             open(path, "wb").close()
-        folders = season.season_folders(e1, [_library(str(disks[0]), str(disks[1]))])
+        folders = season_files.season_folders(e1, [_library(str(disks[0]), str(disks[1]))])
         assert folders == (os.path.dirname(e1), os.path.dirname(e2))
 
     def test_shows_below_a_category_folder_are_looked_for_at_the_same_place(self, disks):
         (e1,) = _episodes(disks[0] / "Drama", 1, 1)
         (e2,) = _episodes(disks[1] / "Drama", 1, 2)
         _episodes(disks[1], 1, 3)  # the same show directly in the library folder is another place
-        folders = season.season_folders(e1, [_library(str(disks[0]), str(disks[1]))])
+        folders = season_files.season_folders(e1, [_library(str(disks[0]), str(disks[1]))])
         assert folders == (os.path.dirname(e1), os.path.dirname(e2))
 
     def test_another_season_or_no_folder_there_adds_nothing(self, disks):
         (e1,) = _episodes(disks[0], 2, 1)
         _episodes(disks[1], 1, 1)  # the show is on disk 2, but only its first season
-        assert season.season_folders(e1, [_library(str(disks[0]), str(disks[1]))]) == (os.path.dirname(e1),)
+        assert season_files.season_folders(e1, [_library(str(disks[0]), str(disks[1]))]) == (os.path.dirname(e1),)
 
     def test_a_file_under_no_library_or_a_disabled_server_keeps_its_own_folder(self, disks, tmp_path):
         (e1,) = _episodes(disks[0], 1, 1)
         _episodes(disks[1], 1, 2)
         own = (os.path.dirname(e1),)
-        assert season.season_folders(e1, []) == own
-        assert season.season_folders(e1, [_library(str(tmp_path / "elsewhere"), str(disks[1]))]) == own
-        assert season.season_folders(e1, [_library(str(disks[0]), str(disks[1]), enabled=False)]) == own
+        assert season_files.season_folders(e1, []) == own
+        assert season_files.season_folders(e1, [_library(str(tmp_path / "elsewhere"), str(disks[1]))]) == own
+        assert season_files.season_folders(e1, [_library(str(disks[0]), str(disks[1]), enabled=False)]) == own
 
     def test_only_the_libraries_holding_the_file_count_and_theirs_add_up(self, disks, tmp_path):
         third = tmp_path / "media" / "disk3" / "TV Shows"
@@ -136,7 +147,7 @@ class TestSeasonFolders:
             _library(str(disks[0]), str(third), sid="jf-1", stype=ServerType.JELLYFIN),
             _library(str(disks[1]), str(third), sid="emby-1", stype=ServerType.EMBY),  # doesn't hold e1
         ]
-        assert season.season_folders(e1, configs) == tuple(os.path.dirname(p) for p in (e1, e2, e3))
+        assert season_files.season_folders(e1, configs) == tuple(os.path.dirname(p) for p in (e1, e2, e3))
 
     def test_every_disk_finds_the_same_folders_when_libraries_hold_different_disks(self, disks, tmp_path):
         # Plex holds disks 1 and 2, Jellyfin disks 1 and 3: asked from disk 2 or 3 alone, the other would be missed, and
@@ -149,7 +160,7 @@ class TestSeasonFolders:
         ]
         wanted = {os.path.dirname(p) for p in paths}
         for path in paths:
-            folders = season.season_folders(path, configs)
+            folders = season_files.season_folders(path, configs)
             assert folders[0] == os.path.dirname(path) and set(folders) == wanted
 
     @pytest.mark.parametrize(
@@ -169,18 +180,11 @@ class TestSeasonFolders:
     ):
         (e1,) = _episodes(disks[0], 1, 1)
         _episodes(disks[1], 1, 2)
-        real_listdir = os.listdir
-
-        def failing(folder):
-            if str(folder) == str(disks[1]):
-                raise OSError(code, os.strerror(code))
-            return real_listdir(folder)
-
-        monkeypatch.setattr(season.os, "listdir", failing)
+        _unreadable(monkeypatch, disks[1], code)
         unreadable: set[str] = set()
         configs = [_library(str(disks[0]), str(disks[1]))]
         for _ in range(2):
-            assert season.season_folders(e1, configs, unreadable) == (os.path.dirname(e1),)
+            assert season_files.season_folders(e1, configs, unreadable) == (os.path.dirname(e1),)
         assert unreadable == ({str(disks[1])} if passing else set())
         warned = [r for r in loguru_caplog.records if "can't list" in r.getMessage()]
         assert len(warned) == (1 if code == errno.EACCES else 0)  # once, however often it is asked
@@ -188,7 +192,7 @@ class TestSeasonFolders:
     def test_a_missing_library_folder_is_not_unreadable(self, disks, tmp_path):
         (e1,) = _episodes(disks[0], 1, 1)
         unreadable: set[str] = set()
-        folders = season.season_folders(e1, [_library(str(disks[0]), str(tmp_path / "gone"))], unreadable)
+        folders = season_files.season_folders(e1, [_library(str(disks[0]), str(tmp_path / "gone"))], unreadable)
         assert folders == (os.path.dirname(e1),) and unreadable == set()
 
     def test_path_mappings_give_the_library_folders_on_this_side(self, disks):
@@ -200,7 +204,7 @@ class TestSeasonFolders:
         ]
         cfg = server_config("plex-1", ServerType.PLEX, libraries=[Library("1", "TV Shows", ("/tv",))])
         cfg.path_mappings = mappings
-        assert season.season_folders(e1, [cfg]) == (os.path.dirname(e1), os.path.dirname(e2))
+        assert season_files.season_folders(e1, [cfg]) == (os.path.dirname(e1), os.path.dirname(e2))
 
     def test_a_library_folder_inside_or_around_the_one_holding_the_file_is_not_another_disk(self, tmp_path):
         tv = tmp_path / "media" / "tv"
@@ -208,7 +212,7 @@ class TestSeasonFolders:
         (e1,) = _episodes(anime, 1, 1, show="Show {tvdb-1}")
         (_same_name,) = _episodes(tv, 1, 2, show="Show {tvdb-1}")  # tv/Show {tvdb-1}/Season 01: another place
         (_nested,) = _episodes(anime / "Anime", 1, 3, show="Show {tvdb-1}")
-        folders = season.season_folders(e1, [_library(str(tv), str(anime))])
+        folders = season_files.season_folders(e1, [_library(str(tv), str(anime))])
         assert folders == (os.path.dirname(e1),)
 
     def test_a_path_that_isnt_normal_keeps_its_own_folder(self, disks):
@@ -216,28 +220,28 @@ class TestSeasonFolders:
         _episodes(disks[1], 1, 2)
         odd = e1.replace(f"{os.sep}{SHOW}{os.sep}", f"{os.sep}{SHOW}{os.sep}..{os.sep}{SHOW}{os.sep}")
         assert ".." in odd.split(os.sep)
-        assert season.season_folders(odd, [_library(str(disks[0]), str(disks[1]))]) == (os.path.dirname(odd),)
+        assert season_files.season_folders(odd, [_library(str(disks[0]), str(disks[1]))]) == (os.path.dirname(odd),)
 
     def test_a_file_directly_in_a_library_folder_keeps_its_own(self, disks):
         e1 = str(disks[0] / "Loose - S01E01.mkv")
         open(e1, "wb").close()
         open(disks[1] / "Other - S01E01.mkv", "wb").close()
-        assert season.season_folders(e1, [_library(str(disks[0]), str(disks[1]))]) == (str(disks[0]),)
+        assert season_files.season_folders(e1, [_library(str(disks[0]), str(disks[1]))]) == (str(disks[0]),)
 
     def test_a_disk_that_links_to_one_already_listed_is_not_listed_twice(self, disks, tmp_path):
         (e1,) = _episodes(disks[0], 1, 1)
         link = tmp_path / "media" / "disk1-link"
         link.symlink_to(disks[0])
-        assert season.season_folders(e1, [_library(str(disks[0]), str(link))]) == (os.path.dirname(e1),)
+        assert season_files.season_folders(e1, [_library(str(disks[0]), str(link))]) == (os.path.dirname(e1),)
 
     def test_the_root_folder_is_never_a_disk(self, disks):
         (e1,) = _episodes(disks[0], 1, 1)
-        assert season.season_folders(e1, [_library("/", str(disks[0]))]) == (os.path.dirname(e1),)
+        assert season_files.season_folders(e1, [_library("/", str(disks[0]))]) == (os.path.dirname(e1),)
 
     def test_a_same_named_file_in_place_of_a_folder_is_left_out(self, disks):
         (e1,) = _episodes(disks[0], 1, 1)
         (disks[1] / SHOW).write_bytes(b"not a folder")
-        assert season.season_folders(e1, [_library(str(disks[0]), str(disks[1]))]) == (os.path.dirname(e1),)
+        assert season_files.season_folders(e1, [_library(str(disks[0]), str(disks[1]))]) == (os.path.dirname(e1),)
 
     @pytest.mark.parametrize("flat", [False, True])
     def test_a_file_carrying_the_shows_id_beside_its_folder_is_not_a_folder_of_it(self, disks, flat):
@@ -248,7 +252,7 @@ class TestSeasonFolders:
         (disks[1] / "Lioness {tvdb-1}.nfo").write_bytes(b"<tvshow/>")
         (disks[1] / "Lioness (2023) [tvdbid=1].jpg").write_bytes(b"\xff\xd8")
         unreadable: set[str] = set()
-        folders = season.season_folders(e1, [_library(str(disks[0]), str(disks[1]))], unreadable)
+        folders = season_files.season_folders(e1, [_library(str(disks[0]), str(disks[1]))], unreadable)
         assert folders == (os.path.dirname(e1),) and unreadable == set()
 
 
@@ -271,13 +275,18 @@ class TestListedThroughTheJobsCache:
         paths = [_episodes(disks[0], n, 1)[0] for n in (1, 2, 3)] + [_episodes(disks[1], n, 2)[0] for n in (1, 2, 3)]
         paths.append(_episodes(disks[1], 1, 1, show="Other (2020) {tvdb-2}")[0])
         configs = [_library(str(disks[0]), str(disks[1]))]
-        expected = [(season.season_folders(p, configs), season.previous_season_files(p, configs)) for p in paths]
+        expected = [
+            (season_files.season_folders(p, configs), season_files.previous_season_files(p, configs)) for p in paths
+        ]
         for disk in disks:
-            _settled(disk)
+            settle_folder(disk)
         listed = self._counting(monkeypatch, {str(d) for d in disks})
         cache = SeasonCache(ttl_s=60.0)
         got = [
-            (season.season_folders(p, configs, None, cache), season.previous_season_files(p, configs, None, cache))
+            (
+                season_files.season_folders(p, configs, None, cache),
+                season_files.previous_season_files(p, configs, None, cache),
+            )
             for p in paths
         ]
         assert got == expected
@@ -288,34 +297,26 @@ class TestListedThroughTheJobsCache:
         configs = [_library(str(disks[0]), str(disks[1]))]
         cache = SeasonCache(ttl_s=60.0, clock=lambda: 0.0)
         for disk in disks:
-            _settled(disk)
-        assert season.season_folders(e1, configs, None, cache) == (os.path.dirname(e1),)
+            settle_folder(disk)
+        assert season_files.season_folders(e1, configs, None, cache) == (os.path.dirname(e1),)
         (e2,) = _episodes(disks[1], 1, 2)
-        assert season.season_folders(e1, configs, None, cache) == (os.path.dirname(e1), os.path.dirname(e2))
+        assert season_files.season_folders(e1, configs, None, cache) == (os.path.dirname(e1), os.path.dirname(e2))
 
     def test_a_folder_that_cant_be_read_for_now_is_reported_every_time(self, disks, monkeypatch):
         (e1,) = _episodes(disks[0], 1, 1)
         (e2,) = _episodes(disks[1], 1, 2)
-        real_listdir = os.listdir
-        stale = [True]
-
-        def failing(folder):
-            if str(folder) == str(disks[1]) and stale[0]:
-                raise OSError(errno.ESTALE, os.strerror(errno.ESTALE))
-            return real_listdir(folder)
-
-        monkeypatch.setattr(season.os, "listdir", failing)
         configs = [_library(str(disks[0]), str(disks[1]))]
         cache = SeasonCache(ttl_s=60.0, clock=lambda: 0.0)
         for disk in disks:
-            _settled(disk)
-        for _ in range(2):
-            unreadable: set[str] = set()
-            assert season.season_folders(e1, configs, unreadable, cache) == (os.path.dirname(e1),)
-            assert unreadable == {str(disks[1])}
-        stale[0] = False
+            settle_folder(disk)
+        with monkeypatch.context() as broken:
+            _unreadable(broken, disks[1])
+            for _ in range(2):
+                unreadable: set[str] = set()
+                assert season_files.season_folders(e1, configs, unreadable, cache) == (os.path.dirname(e1),)
+                assert unreadable == {str(disks[1])}
         unreadable = set()
-        assert season.season_folders(e1, configs, unreadable, cache) == (os.path.dirname(e1), os.path.dirname(e2))
+        assert season_files.season_folders(e1, configs, unreadable, cache) == (os.path.dirname(e1), os.path.dirname(e2))
         assert unreadable == set()
 
     def test_a_disk_that_goes_stale_after_its_listing_keeps_that_listing_for_the_jobs_time(self, disks, monkeypatch):
@@ -325,22 +326,47 @@ class TestListedThroughTheJobsCache:
         now = [0.0]
         cache = SeasonCache(ttl_s=60.0, clock=lambda: now[0])
         for disk in disks:
-            _settled(disk)
-        assert season.season_folders(e1, configs, set(), cache) == (os.path.dirname(e1),)
-        real_listdir = os.listdir
-
-        def failing(folder):
-            if str(folder) == str(disks[1]):
-                raise OSError(errno.ESTALE, os.strerror(errno.ESTALE))
-            return real_listdir(folder)
-
-        monkeypatch.setattr(season.os, "listdir", failing)
+            settle_folder(disk)
+        assert season_files.season_folders(e1, configs, set(), cache) == (os.path.dirname(e1),)
+        _unreadable(monkeypatch, disks[1])
         unreadable: set[str] = set()
-        assert season.season_folders(e1, configs, unreadable, cache) == (os.path.dirname(e1),)
+        assert season_files.season_folders(e1, configs, unreadable, cache) == (os.path.dirname(e1),)
         assert unreadable == set()
         now[0] = 60.0
-        assert season.season_folders(e1, configs, unreadable, cache) == (os.path.dirname(e1),)
+        assert season_files.season_folders(e1, configs, unreadable, cache) == (os.path.dirname(e1),)
         assert unreadable == {str(disks[1])}
+
+
+class TestNameThatIsntUtf8:
+    """A name in another encoding (an old Latin-1 one) can't be bound to a markers.db query."""
+
+    def _season(self, disks) -> tuple[list[str], str]:
+        episodes = _episodes(disks[0], 1, 1, 2)
+        latin1 = os.path.join(os.path.dirname(episodes[0]), os.fsdecode(b"Lioness - S01E03 - Caf\xe9.mkv"))
+        with open(latin1, "wb") as fh:
+            fh.write(b"x" * 103)
+        return episodes, latin1
+
+    def test_the_other_episodes_of_its_season_are_still_decided(self, disks, store):
+        (e1, e2), _latin1 = self._season(disks)
+        registry = FakeRegistry({"plex-1": _library(str(disks[0]))})
+        ctx = _ctx(store, registry, detectors=(season_spec(),), settings_raw=SEASON_RAW)
+        with Audio(points=fake_points) as audio:
+            _run(ctx, e1, {"plex-1": ready_publisher()}, stage="process")
+        assert sorted(audio.computed) == [e1, e2]
+        (cand,) = [c for c in store.get_evidence(store.get_file(e1).id) if c.source is Source.SEASON_AUDIO]
+        assert cand.origin == "1/1"
+
+    def test_its_own_run_fails_with_the_reason(self, disks, store):
+        _others, latin1 = self._season(disks)
+        registry = FakeRegistry({"plex-1": _library(str(disks[0]))})
+        ctx = _ctx(store, registry, detectors=(season_spec(),), settings_raw=SEASON_RAW)
+        out, probe = _run(ctx, latin1, {"plex-1": ready_publisher()})
+        assert (out.outcome_key, out.message) == (
+            "failed",
+            "Couldn't read the file: its name isn't valid UTF-8. Rename the file, then run the job again",
+        )
+        probe.assert_not_called()
 
 
 class TestSeasonGroupAcrossDisks:
@@ -349,23 +375,10 @@ class TestSeasonGroupAcrossDisks:
         near = _episodes(disks[0], 1, 3, 6)
         far = _episodes(disks[1], 1, 1, 2, 4, 5)
         configs = [_library(str(disks[0]), str(disks[1]))]
-        assert season.previous_season_files(s2e1, configs) == (far[0], far[1], near[0], far[2])
-        assert season.previous_season_files(s2e1) == tuple(near)  # without the library: its own show folder only
+        assert season_files.previous_season_files(s2e1, configs) == (far[0], far[1], near[0], far[2])
+        assert season_files.previous_season_files(s2e1) == tuple(near)  # without the library: its own show folder only
         odd = s2e1.replace(f"{os.sep}{SHOW}{os.sep}", f"{os.sep}{SHOW}{os.sep}..{os.sep}{SHOW}{os.sep}")
-        assert season.previous_season_files(odd, configs) == ()  # a path not in normal form reads nothing else
-
-
-def _points(path: str) -> np.ndarray:
-    episode = int(re.search(r"S\d\dE(\d\d)", path).group(1))
-    body = np.random.default_rng(zlib.crc32(path.encode())).integers(0, 2**32, size=N_POINTS, dtype=np.uint64)
-    body = body.astype("<u4")
-    body[OFFSETS[episode] : OFFSETS[episode] + 240] = INTRO
-    return body
-
-
-def _planted_ms(path: str) -> tuple[int, int]:
-    at = OFFSETS[int(re.search(r"S\d\dE(\d\d)", path).group(1))]
-    return round(at * POINT_S * 1000), round((at + 239) * POINT_S * 1000)
+        assert season_files.previous_season_files(odd, configs) == ()  # a path not in normal form reads nothing else
 
 
 class TestSeasonAudioAcrossDisks:
@@ -381,11 +394,11 @@ class TestSeasonAudioAcrossDisks:
 
     def test_the_episode_alone_on_its_disk_matches_the_other_disks_episodes(self, lioness, store):
         e8, others, ctx = lioness
-        with Audio(points=_points) as audio:
+        with Audio(points=fake_points) as audio:
             _run(ctx, e8, {"plex-1": ready_publisher()}, stage="process")
         assert sorted(audio.computed) == sorted([e8, *others])
         (cand,) = [c for c in store.get_evidence(store.get_file(e8).id) if c.source is Source.SEASON_AUDIO]
-        start, end = _planted_ms(e8)
+        start, end = planted_ms(e8)
         assert abs(cand.start_ms - start) <= 500 and abs(cand.end_ms - end) <= 500
         assert (cand.origin, cand.confidence) == ("7/7", 1.0)
         # The previous season is asked only for an episode alone in its group.
@@ -393,7 +406,7 @@ class TestSeasonAudioAcrossDisks:
 
     def test_an_episode_on_the_other_disk_counts_the_lone_one_too(self, lioness, store):
         e8, others, ctx = lioness
-        with Audio(points=_points):
+        with Audio(points=fake_points):
             _run(ctx, others[0], {"plex-1": ready_publisher()}, stage="process")
         (cand,) = [c for c in store.get_evidence(store.get_file(others[0]).id) if c.source is Source.SEASON_AUDIO]
         assert cand.origin == "7/7"
@@ -401,22 +414,10 @@ class TestSeasonAudioAcrossDisks:
 
     def test_compared_counts_a_fingerprinted_episode_on_the_other_disk(self, lioness, store):
         e8, others, ctx = lioness
-        with Audio(points=_points):
+        with Audio(points=fake_points):
             _run(ctx, others[0], {"plex-1": ready_publisher()}, stage="process")
-        rec = store.upsert_file(
-            FileIdentity(e8, *(lambda st: (st.st_size, st.st_mtime_ns))(os.stat(e8))),
-            duration_ms=DUR,
-            season_key=None,
-            is_movie=False,
-        )
+        rec = record(store, e8)
         assert season.season_audio_compared(rec, ctx) is True
-
-
-def _record(store, path: str):
-    st = os.stat(path)
-    return store.upsert_file(
-        FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
-    )
 
 
 class TestUnreadableDisk:
@@ -425,25 +426,14 @@ class TestUnreadableDisk:
         _episodes(disks[1], 2, *range(1, 8))
         registry = FakeRegistry({"plex-1": _library(str(disks[0]), str(disks[1]))})
         ctx = _ctx(store, registry, detectors=(season_spec(),), settings_raw=SEASON_RAW)
-        with Audio(points=_points):
+        with Audio(points=fake_points):
             _run(ctx, e8, {"plex-1": ready_publisher()}, stage="process")
             rec = store.get_file(e8)
             answer = store.get_detector_run(rec.id, Source.SEASON_AUDIO)
             (e9,) = _episodes(disks[0], 2, 9)  # the season changed: e8's answer is out of date
             assert season.season_audio_due(rec, ctx) is True
-            real_listdir, real_scandir = os.listdir, os.scandir
-
-            def stale(real):
-                def call(folder):
-                    if str(folder).startswith(str(disks[1])):
-                        raise OSError(116, "Stale file handle")
-                    return real(folder)
-
-                return call
-
             with monkeypatch.context() as broken:
-                broken.setattr(season.os, "listdir", stale(real_listdir))
-                broken.setattr(season.os, "scandir", stale(real_scandir))
+                _unreadable(broken, disks[1])
                 assert season.season_audio_due(rec, ctx) is False
                 assert season.season_audio_needs_worker(rec, ctx) is False
                 assert season.season_audio_compared(rec, ctx) is False
@@ -452,7 +442,7 @@ class TestUnreadableDisk:
                 assert unreadable.value.this_file is False  # the siblings' disk, not this file: not a failed read
                 assert store.get_detector_run(rec.id, Source.SEASON_AUDIO) == answer
             assert season.season_audio_due(rec, ctx) is True
-            assert e9 in season.season_group(e8, season.season_videos(e8, ctx.registry.configs())).episodes
+            assert e9 in season_files.season_group(e8, season_files.season_videos(e8, ctx.registry.configs())).episodes
 
     @pytest.mark.parametrize("stored", [None, 41_000])
     def test_a_season_disk_that_cant_be_read_keeps_the_episodes_chapter_limit(self, disks, store, monkeypatch, stored):
@@ -460,33 +450,19 @@ class TestUnreadableDisk:
         _episodes(disks[1], 2, *range(1, 8))
         registry = FakeRegistry({"plex-1": _library(str(disks[0]), str(disks[1]))})
         ctx = _ctx(store, registry, detectors=(season_spec(),), settings_raw=SEASON_RAW)
-        rec = _record(store, e8)
+        rec = record(store, e8)
         if stored is not None:
             store.set_intro_chapter_limit(rec.id, stored)
-        real_listdir = os.listdir
-
-        def stale(folder):
-            if str(folder).startswith(str(disks[1])):
-                raise OSError(errno.ESTALE, "Stale file handle")
-            return real_listdir(folder)
-
-        monkeypatch.setattr(season.os, "listdir", stale)
-        assert season.season_intro_chapter_limit(ctx, e8) == stored
+        _unreadable(monkeypatch, disks[1])
+        assert season_members.season_intro_chapter_limit(ctx, e8) == stored
 
     def test_the_wait_is_logged_once_however_often_it_is_asked(self, disks, store, monkeypatch, loguru_caplog):
         (e8,) = _episodes(disks[0], 2, 8)
         _episodes(disks[1], 2, *range(1, 8))
         registry = FakeRegistry({"plex-1": _library(str(disks[0]), str(disks[1]))})
         ctx = _ctx(store, registry, detectors=(season_spec(),), settings_raw=SEASON_RAW)
-        rec = _record(store, e8)
-        real_listdir = os.listdir
-
-        def stale(folder):
-            if str(folder).startswith(str(disks[1])):
-                raise OSError(errno.ESTALE, "Stale file handle")
-            return real_listdir(folder)
-
-        monkeypatch.setattr(season.os, "listdir", stale)
+        rec = record(store, e8)
+        _unreadable(monkeypatch, disks[1])
         for _ in range(3):
             assert season.season_audio_due(rec, ctx) is False
         assert sum("waits for" in r.getMessage() for r in loguru_caplog.records) == 1

@@ -1,14 +1,14 @@
 # Pre- and post-processing below are adapted from rapidocr_onnxruntime 1.4.4 (ch_ppocr_det/text_detect.py and
 # ch_ppocr_det/utils.py): Copyright (c) 2020 PaddlePaddle Authors, Licensed under the Apache License, Version 2.0
 # (http://www.apache.org/licenses/LICENSE-2.0). See PP-OCRv4-det-NOTICE.txt.
-"""Text boxes on credit frames: PP-OCRv4's detection model on ONNX Runtime .
+"""Text boxes on credit frames: PP-OCRv4's detection model on ONNX Runtime.
 
 Vendored because rapidocr_onnxruntime 1.4.4 caps Python below 3.13 and is no longer maintained. It must give the same
-boxes: ``tests/markers/credits/test_textdet.py`` compares it with a verbatim copy on generated inputs and
-``tools/markers_eval/textdet_bench.py`` on the 289-frame bench set. Left out: recognition, angle classification, the
-"slow" box score. Shapely's polygon area and length are computed directly (a box is a four-point polygon).
+boxes: ``tests/markers/credits/test_textdet.py`` compares it with a verbatim copy on generated inputs. Left out:
+recognition, angle classification, the "slow" box score. Shapely's polygon area and length are computed directly (a box
+is a four-point polygon).
 
-Imported only by the text detection helper process, the harness, the bench and tests: never by the web app.
+Imported only by the text detection helper process and tests: never by the web app.
 """
 
 from __future__ import annotations
@@ -25,13 +25,11 @@ import numpy as np
 import onnxruntime as ort
 import pyclipper
 
-from .rule_j import Box
+from .roll_rule import FRAME_H, FRAME_W, Box
 
 MODEL_FILE = "ch_PP-OCRv4_det_infer.onnx"
 MODEL_SHA256 = "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9"
 MODEL_SIZE = 4_745_517
-FRAME_HEIGHT = 180
-FRAME_WIDTH = 320
 INTRA_OP_THREADS = 2
 MEAN = (0.5, 0.5, 0.5)
 STD = (0.5, 0.5, 0.5)
@@ -150,8 +148,8 @@ def _box_score_fast(bitmap: np.ndarray, points: np.ndarray) -> float:
 
 def _area_and_length(points: np.ndarray) -> tuple[float, float]:
     """A simple polygon's area and perimeter with the same float operations as shapely 2.1 (GEOS): shoelace relative to
-    the first x, and summed ``sqrt(dx² + dy²)``. Other orderings (``np.hypot``, the textbook shoelace) differ in the last
-    bit on 9–347 of 20,000 boxes, which moves pyclipper's offset."""
+    the first x, and summed ``sqrt(dx² + dy²)``. Other orderings (``np.hypot``, the textbook shoelace) differ in the
+    last bit on 9–347 of 20,000 boxes, which moves pyclipper's offset."""
     ring = [(float(p[0]), float(p[1])) for p in points]
     ring.append(ring[0])
     x0 = ring[0][0]
@@ -267,7 +265,7 @@ def cpu_session(
 
 
 def webgpu_devices() -> list:
-    """The WebGPU plugin EP's devices (``OrtEpDevice``), or [] when the plugin isn't installed (arm64)."""
+    """The WebGPU plugin EP's devices (``OrtEpDevice``), or [] when the plugin isn't installed (arm64 Linux)."""
     global _webgpu_registered
     try:
         import onnxruntime_ep_webgpu as webgpu_ep
@@ -292,7 +290,8 @@ def webgpu_session(
     """A session of a model on one WebGPU EP device.
 
     ``device`` selects the execution provider, not the GPU: Dawn runs on the adapter the process's Vulkan environment
-    leaves it (``MESA_VK_DEVICE_SELECT`` and the ICD overrides), which the caller sets before this process starts.
+    leaves it (``MESA_VK_DEVICE_SELECT`` and the ICD overrides), which the caller sets before this process starts. On a
+    Mac it runs on Metal, on the one GPU there is.
 
     Args:
         model_path: The model file.
@@ -354,23 +353,16 @@ class TextDetector:
         return postprocess(self._session.run(None, {self._input: tensor})[0], image.shape[:2])
 
     def detect(self, planes: np.ndarray) -> list[tuple[Box, ...]]:
-        """Each frame's text boxes for (n, H, W) uint8 luma planes, fed as three equal channels (as rule J was
-        measured). The same model run as :meth:`count`, keeping where the boxes are as well as how many."""
+        """Each frame's text boxes for (n, H, W) uint8 luma planes, fed as three equal channels (as the roll rule was
+        measured)."""
         return [bounds(self.boxes(np.stack([plane] * 3, axis=-1))) for plane in planes]
-
-    def count(self, planes: np.ndarray) -> list[int]:
-        """How many text boxes each of (n, H, W) uint8 luma planes holds.
-
-        The GPU self-test compares the boxes themselves, not this (``textdet_helper.self_test``).
-        """
-        return [len(found) for found in self.detect(planes)]
 
 
 def synthetic_frames(count: int = 20, scale: int = 1) -> np.ndarray:
     """Deterministic luma frames for the GPU self-test, ``scale`` times 320×180: dark cards with white names, bright
     gradients with and without a caption, the same picture drawn larger at a larger scale. No real footage."""
-    width = FRAME_WIDTH * scale
-    frames = np.zeros((count, FRAME_HEIGHT * scale, width), dtype=np.uint8)
+    width = FRAME_W * scale
+    frames = np.zeros((count, FRAME_H * scale, width), dtype=np.uint8)
     for i in range(count):
         frame = frames[i]
         if i % 2 == 0:

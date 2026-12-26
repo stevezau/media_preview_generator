@@ -11,10 +11,11 @@ import numpy as np
 import pytest
 
 from media_preview_generator.markers.audio import end_picture as ep
+from media_preview_generator.markers.audio import gpu_decode
 from media_preview_generator.markers.audio.matcher import Hit
 from media_preview_generator.markers.credits import frames
-from media_preview_generator.markers.probe import ProbeError, ProbeStalledError, ProbeTimeoutError, StreamStarts
-from tests.markers.credits.test_frames import VENDORS, cant_decode_lines, fake_ffmpeg
+from media_preview_generator.media.ffprobe import ProbeError, ProbeStalledError, ProbeTimeoutError, StreamStarts
+from tests.markers.credits.helpers import VENDORS, cant_decode_lines, fake_ffmpeg
 
 
 def _textured(seed: int) -> np.ndarray:
@@ -106,6 +107,10 @@ class TestVerdict:
         assert ep.partners(members[2:]) == [members[2], members[3], members[4]]
 
 
+def _decoded_times(start_s, end_s):
+    return [float(t) for t in np.arange(start_s, end_s, 1.0 / ep.DECODE_FPS)]
+
+
 def _frames_at(times, picture_at):
     return [(t, picture_at(t)) for t in times]
 
@@ -113,11 +118,31 @@ def _frames_at(times, picture_at):
 class TestShareAlike:
     def test_each_instant_pairs_the_nearest_frames_at_both_files_shifts(self):
         times = [10.0, 10.5, 11.0]
-        target = _frames_at([10.5, 11.0, 11.5], lambda t: _textured(int(t * 10)))
+        target = _frames_at(_decoded_times(10.0, 12.0), lambda t: _textured(int(t * 8)))
         # The partner shows the same pictures 20.0 s later: aligned only with the shifts applied.
-        partner = _frames_at([30.5, 31.0, 31.5], lambda t: _textured(int((t - 20.0) * 10)))
+        partner = _frames_at(_decoded_times(29.5, 32.5), lambda t: _textured(int((t - 20.0) * 8)))
         assert ep.share_alike(times, target, 0.5, partner, 20.5) == 1.0
         assert ep.share_alike(times, target, 0.5, partner, 21.0) == 0.0
+
+    @pytest.mark.parametrize(
+        ("late_s", "share"), [(0.125, 1.0), (-0.25, 1.0), (0.31, 1.0), (-0.375, 1.0), (0.5, 0.0), (-0.5, 0.0)]
+    )
+    def test_the_sound_can_line_two_files_up_a_few_frames_off(self, late_s, share):
+        """Mayday S03E01: the same fast title in every episode, 0.14-0.31 s from where the sound put it."""
+        times = [10.0, 10.5, 11.0, 11.5]
+        target = _frames_at(_decoded_times(9.5, 12.0), lambda t: _textured(int(t * 8)))
+        partner = _frames_at(_decoded_times(9.5, 12.0), lambda t: _textured(round((t - late_s) * 8)))
+        assert ep.share_alike(times, target, 0.0, partner, 0.0) == share
+
+    def test_every_instant_is_moved_alike(self):
+        """Pictures that match early here and late there are no title both files end on."""
+        times = [10.0, 10.5, 11.0, 11.5]
+        target = _frames_at(_decoded_times(9.5, 12.0), lambda t: _textured(int(t * 8)))
+        early = _frames_at(_decoded_times(9.5, 10.4), lambda t: _textured(int((t + 0.25) * 8)))
+        late = _frames_at(_decoded_times(11.125, 12.0), lambda t: _textured(int((t - 0.25) * 8)))
+        between = _frames_at(_decoded_times(10.5, 11.1), lambda t: _textured(900 + int(t * 8)))
+        partner = [*early, *between, *late]
+        assert ep.share_alike(times, target, 0.0, partner, 0.0) == 0.5
 
     def test_the_same_end_card_after_a_re_cut_lead_in_is_the_same_end_picture(self):
         # Tomb Raider King S01E12: the opening's last 1.5 s before its end card are re-cut (and ~0.4 s out of sync)
@@ -158,6 +183,7 @@ class TestShareAlike:
         card = _textured(52)
         target = _frames_at(times, lambda t: card if t >= 87.5 else _textured(int(t * 10)))
         partner = [(t, card if t >= 87.5 else _textured(int(t * 10) + 1)) for t in times if t != 88.0]
+        partner[-1] = (88.8, card)  # 88.0 has no frame near it, however the partner is moved
         assert ep.share_alike(times, target, 0.0, partner, 0.0) == pytest.approx(2 / 5)
 
     def test_an_instant_with_no_frame_within_a_quarter_second_is_left_out(self):
@@ -169,6 +195,56 @@ class TestShareAlike:
         assert ep.share_alike([10.5], target, 0.0, partner, 0.0) is None
 
 
+class TestCardEnds:
+    """Where a card two files share ends, when the music they share runs on past it into the show."""
+
+    @staticmethod
+    def _files(card_from: float, card_to: float, card: np.ndarray):
+        times = ep.card_times(0.0, 24.0)
+        return times, *(
+            _frames_at(times, lambda t, n=n: card if card_from <= t < card_to else _textured(int(t * 10) + n))
+            for n in (0, 1)
+        )
+
+    def test_the_last_8_s_are_looked_at_every_half_second_with_the_3_s_before_them(self):
+        times = ep.card_times(0.0, 24.0)
+        assert (times[0], times[1], times[-1]) == (13.0, 13.5, 23.5)
+        assert ep.card_times(18.0, 24.0)[0] == 18.0  # never before the stretch
+
+    @pytest.mark.parametrize(("held_s", "ends"), [(1.0, ()), (1.5, (21.0,)), (2.0, (21.0, 21.5))])
+    def test_a_card_held_for_1_5_s_ends_where_its_last_instant_does(self, held_s, ends):
+        times, target, partner = self._files(19.5, 19.5 + held_s, _textured(60))
+        assert ep.card_ends(times, target, 0.0, partner, 0.0) == ends
+
+    def test_black_both_files_fade_to_is_no_card(self):
+        times, target, partner = self._files(18.0, 21.0, np.full((ep.FRAME_H, ep.FRAME_W), 8.0, dtype=np.float32))
+        assert ep.card_ends(times, target, 0.0, partner, 0.0) == ()
+
+    def test_the_sound_can_line_the_card_up_a_few_frames_off(self):
+        times = ep.card_times(0.0, 24.0)
+        shown = _decoded_times(12.0, 25.0)
+        card = [_textured(70 + n) for n in range(4)]  # it moves: each half second is another picture
+        target = _frames_at(shown, lambda t: card[int((t - 19) * 2)] if 19 <= t < 21 else _textured(int(t * 8)))
+        partner = _frames_at(
+            shown, lambda t: card[int((t - 19.25) * 2)] if 19.25 <= t < 21.25 else _textured(int(t * 8) + 1_000)
+        )
+        assert ep.card_ends(times, target, 0.0, partner, 0.0)[-1] == 21.0
+        assert ep.card_ends(times, target, 0.0, partner, 1.5) == ()  # further off it is another picture
+
+    @pytest.mark.parametrize(
+        ("ends", "last"),
+        [
+            ([(20.0, 20.5), (20.0, 20.5, 21.0), (20.0,)], 20.5),  # two of three show it until then
+            ([(20.0,), (21.0,)], None),  # each its own card
+            ([(20.0,), (20.0,), (), ()], None),  # half the partners aren't most of them
+            ([(20.0,)], 20.0),
+            ([], None),
+        ],
+    )
+    def test_most_partners_must_show_the_card_until_there(self, ends, last):
+        assert ep.last_shared_card(ends) == last
+
+
 class _Decoder:
     """Stands in for the decode: every file shows picture ``seed(t)`` at file time t."""
 
@@ -176,16 +252,15 @@ class _Decoder:
         self.seed_of = seed_of
         self.calls: list[tuple] = []
         self.download_formats: dict[str, str | None] = {}
-        self.progress_callbacks: list = []
+        self.workers: list[dict] = []
 
     def __call__(self, path, start_s, length_s, *, ffmpeg, gpu, gpu_device_path, container_start_s, cancel_check,
                  download_format, pause_check=None, ffmpeg_threads=None, fallback_callback=None,
                  progress_callback=None):  # fmt: skip
         self.calls.append((path, round(start_s, 3), round(length_s, 3), gpu, gpu_device_path, container_start_s))
         self.download_formats[path] = download_format
-        self.progress_callbacks.append(progress_callback)
-        self.worker = {"pause_check": pause_check, "ffmpeg_threads": ffmpeg_threads,
-                       "fallback_callback": fallback_callback, "progress_callback": progress_callback}  # fmt: skip
+        self.workers.append({"pause_check": pause_check, "ffmpeg_threads": ffmpeg_threads,
+                             "fallback_callback": fallback_callback, "progress_callback": progress_callback})  # fmt: skip
         times = np.arange(np.ceil(start_s * 2) / 2, start_s + length_s, 0.5)
         return [(float(t), _textured(self.seed_of(path, float(t)))) for t in times]
 
@@ -252,6 +327,24 @@ class TestReader:
             ("b", 52.5, 3.5, "NVIDIA", "cuda:0", 0.0),
         ]
 
+    def test_the_cards_two_files_share_are_looked_for_in_the_same_way(self):
+        offsets = {"a": 0.976, "b": 0.0}
+
+        def seed_of(path: str, t: float) -> int:
+            at = t - offsets[path] - (20.0 if path == "b" else 0.0)
+            return 500 if 29.0 <= at < 31.0 else int(at * 10) + (path == "b") * 1_000
+
+        reader, patched = self._reader(lambda path, **_: StreamStarts(0.0, offsets[path]), decoder := _Decoder(seed_of))
+        with patched:
+            assert reader.card_ends("a", "b", 0.0, 36.0, 20.0)[-1] == 31.0
+        # The last 11 s: 25.0-35.5 at each file's offset, padded by half a second.
+        assert [call[:3] for call in decoder.calls] == [("a", 25.476, 11.5), ("b", 44.5, 11.5)]
+
+    def test_files_without_video_share_no_card(self):
+        reader, patched = self._reader(lambda *_a, **_k: StreamStarts(0.0, 0.0, False), _Decoder())
+        with patched:
+            assert reader.card_ends("a", "b", 0.0, 36.0, 0.0) == ()
+
     def test_without_the_offsets_the_same_files_would_not_line_up(self):
         offsets = {"a": 0.976, "b": 0.0}
         decoder = _Decoder(lambda path, t: int(round((t - offsets[path] + (20.0 if path == "a" else 0.0)) * 2)))
@@ -284,8 +377,8 @@ class TestReader:
             reader.share("a", "b", 0.0, 30.0, 0.0)
         assert decoder.download_formats == {"a": "nv12", "b": None}
 
-    def test_the_workers_pause_threads_and_fallback_flag_reach_every_decode(self):
-        decoder = _Decoder()
+    def test_the_workers_pause_threads_fallback_flag_and_progress_reach_every_decode(self):
+        decoder, progress = _Decoder(), MagicMock()
 
         def paused():
             return False
@@ -294,19 +387,11 @@ class TestReader:
             return None
 
         reader, patched = self._reader(lambda path, **_kw: StreamStarts(0.0, None), decoder, pause_check=paused,
-                                       ffmpeg_threads=3, fallback_callback=flag)  # fmt: skip
+                                       ffmpeg_threads=3, fallback_callback=flag, progress_callback=progress)  # fmt: skip
         with patched:
             reader.share("a", "b", 0.0, 30.0, 0.0)
-        assert decoder.worker == {
-            "pause_check": paused, "ffmpeg_threads": 3, "fallback_callback": flag, "progress_callback": None,
-        }  # fmt: skip
-
-    def test_the_workers_progress_callback_reaches_every_decode(self):
-        decoder, sentinel = _Decoder(), MagicMock()
-        reader, patched = self._reader(lambda path, **_kw: StreamStarts(0.0, None), decoder, progress_callback=sentinel)
-        with patched:
-            reader.share("a", "b", 0.0, 30.0, 0.0)
-        assert decoder.progress_callbacks == [sentinel, sentinel]
+        worker = {"pause_check": paused, "ffmpeg_threads": 3, "fallback_callback": flag, "progress_callback": progress}
+        assert decoder.workers == [worker, worker]
 
     def test_each_file_is_probed_once_and_each_window_decoded_once(self):
         decoder = _Decoder()
@@ -479,14 +564,14 @@ class TestDecodeFrames:
     @pytest.mark.parametrize(
         ("gpu", "device", "download_format", "hw_args", "video_filter"),
         [
-            ("NVIDIA", "cuda:0", "nv12", CUDA, f"fps=2,hwdownload,format=nv12,{NEIGHBOR}"),
-            ("NVIDIA", "cuda:0", "p010le", CUDA, f"fps=2,hwdownload,format=p010le,{NEIGHBOR}"),
+            ("NVIDIA", "cuda:0", "nv12", CUDA, f"fps=8,hwdownload,format=nv12,{NEIGHBOR}"),
+            ("NVIDIA", "cuda:0", "p010le", CUDA, f"fps=8,hwdownload,format=p010le,{NEIGHBOR}"),
             # On VAAPI the frames fps picked are copied on the GPU before the download (frames.decode_command).
-            ("INTEL", "/dev/dri/renderD128", "nv12", VAAPI, f"fps=2,{VAAPI_COPY},hwdownload,format=nv12,{NEIGHBOR}"),
-            ("AMD", "/dev/dri/renderD128", "p010le", VAAPI, f"fps=2,{VAAPI_COPY},hwdownload,format=p010le,{NEIGHBOR}"),
+            ("INTEL", "/dev/dri/renderD128", "nv12", VAAPI, f"fps=8,{VAAPI_COPY},hwdownload,format=nv12,{NEIGHBOR}"),
+            ("AMD", "/dev/dri/renderD128", "p010le", VAAPI, f"fps=8,{VAAPI_COPY},hwdownload,format=p010le,{NEIGHBOR}"),
             # A pixel format the surfaces aren't known in: ffmpeg downloads each frame itself, the same scaler follows.
-            ("NVIDIA", "cuda:0", None, ["-hwaccel", "cuda", "-hwaccel_device", "0"], f"fps=2,{NEIGHBOR}"),
-            (None, None, "nv12", [], f"fps=2,{NEIGHBOR}"),
+            ("NVIDIA", "cuda:0", None, ["-hwaccel", "cuda", "-hwaccel_device", "0"], f"fps=8,{NEIGHBOR}"),
+            (None, None, "nv12", [], f"fps=8,{NEIGHBOR}"),
         ],
         ids=["cuda", "cuda-10-bit", "vaapi-intel", "vaapi-amd-10-bit", "cuda-unknown-format", "cpu"],
     )  # fmt: skip
@@ -513,7 +598,7 @@ class TestDecodeFrames:
         assert [call["hw_active"] for call in calls] == [True, False]
         assert "-hwaccel" not in calls[1]["command"] and len(got) == 1
         cpu = calls[1]["command"]
-        assert cpu[cpu.index("-vf") + 1] == f"fps=2,{self.NEIGHBOR},showinfo"
+        assert cpu[cpu.index("-vf") + 1] == f"fps=8,{self.NEIGHBOR},showinfo"
 
     @staticmethod
     def _fake_commands(monkeypatch, gpu_argv, cpu_argv):
@@ -534,7 +619,7 @@ class TestDecodeFrames:
     ):
         # Seen in production (AV1): the GPU decode failed on every packet to the end of the file, hit
         # the 120 s limit, and the CPU never tried. Stopped at the verdict it is a GPU failure, decoded again here.
-        monkeypatch.setattr(ep, "_WARNED_DEVICES", set())
+        monkeypatch.setattr(gpu_decode, "_WARNED", set())
         pid_file = tmp_path / "gpu-ffmpeg.pid"
         runs = self._fake_commands(
             monkeypatch,
@@ -608,7 +693,7 @@ class TestDecodeFrames:
         ids=["cpu-after-the-gpu-failed", "cpu-worker"],
     )
     def test_a_cpu_decode_that_times_out_is_the_files_failure(self, monkeypatch, gpu, calls_made):
-        monkeypatch.setattr(ep, "_WARNED_DEVICES", set())
+        monkeypatch.setattr(gpu_decode, "_WARNED", set())
         calls, run_decode = self._failing(frames.GpuDecodeError("ffmpeg exited 69"), self.TIMEOUT)
         with (
             patch.object(frames, "run_decode", side_effect=run_decode),
@@ -638,7 +723,7 @@ class TestDecodeFrames:
         # Previews and the credits decode show a CPU fallback on the worker's row; the end-picture check does too. One
         # warning per GPU for the process: this check decodes a few seconds of many files, so a GPU that can't decode a
         # format would otherwise warn for every episode.
-        monkeypatch.setattr(ep, "_WARNED_DEVICES", set())
+        monkeypatch.setattr(gpu_decode, "_WARNED", set())
         flagged: list[str] = []
         for device in ("cuda:0", "cuda:0", "cuda:1"):
             _calls, run_decode = self._run_decode(_planes(1), [34.0], fail_on_gpu=True)
@@ -655,7 +740,7 @@ class TestDecodeFrames:
         assert all("a.mkv" in w and "on the CPU" in w for w in warnings)
 
     def test_a_cpu_worker_has_no_fallback_to_flag(self, monkeypatch):
-        monkeypatch.setattr(ep, "_WARNED_DEVICES", set())
+        monkeypatch.setattr(gpu_decode, "_WARNED", set())
         flagged: list[str] = []
         _calls, run_decode = self._run_decode(_planes(1), [34.0], fail_on_gpu=True)
         with patch.object(frames, "run_decode", side_effect=run_decode):

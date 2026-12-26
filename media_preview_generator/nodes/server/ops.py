@@ -1,4 +1,4 @@
-"""The heavy steps a worker node runs: the app's own functions, unchanged, called with the node's path (spec §3 Ops).
+"""The heavy steps a worker node runs: the app's own functions, unchanged, called with the node's path.
 
 Each op is ``(ctx, node_path, params) -> dict``. ``params`` carry only plain values the app decided (intervals,
 quality, tonemap, threads, durations, tracks, windows); the node picks its own FFmpeg the way the app picks its own,
@@ -23,6 +23,8 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, is_dataclass
 from typing import Any, Literal, overload
 
+from ...audio_jobs.file_fault import FILE_FAULT
+from ...gpu.ffmpeg_capabilities import ffmpeg_binary
 from .. import protocol
 from ..protocol import OpError, OpFn, TaskContext
 
@@ -42,13 +44,6 @@ def _jsonable(value: object) -> object:
     if isinstance(value, np.ndarray):
         return value.tolist()
     return value
-
-
-def _node_ffmpeg() -> str:
-    """This node's FFmpeg, chosen by the app's own rule (jellyfin-ffmpeg when installed, else ``ffmpeg`` on PATH)."""
-    from ...config import _resolve_ffmpeg_path
-
-    return _resolve_ffmpeg_path() or "ffmpeg"
 
 
 class _Reporter:
@@ -114,22 +109,37 @@ def _optional_float(params: dict, name: str) -> float | None:
     return None if value is None else float(value)
 
 
-def _op_error(ctx: TaskContext, exc: BaseException, *, gpu_failed: bool = False, **extra: object) -> OpError:
-    """The OpError for an exception the app raises again by name: cancelled once the job is, else a GPU or plain failure."""
+def _optional_int(params: dict, name: str) -> int | None:
+    value = params.get(name)
+    return None if value is None else int(value)
+
+
+def _wire_error(exc: BaseException, fault: type[Exception], base: type[Exception]) -> tuple[str, dict]:
+    """The error's name and extra fields on the wire. ``fault`` (ffmpeg failed on the file) travels as ``base`` with
+    ``FILE_FAULT``: an app that doesn't know ``fault`` must still read the step's own error."""
+    if type(exc) is fault:
+        return base.__name__, {FILE_FAULT: True}
+    return type(exc).__name__, {}
+
+
+def _op_error(
+    ctx: TaskContext, exc: BaseException, *, gpu_failed: bool = False, error_type: str = "", **extra: object
+) -> OpError:
+    """The OpError for an exception the app raises again by name: cancelled with the job, else GPU or plain failure."""
     if ctx.cancel_check():
         kind = protocol.KIND_CANCELLED
     elif gpu_failed and ctx.gpu is not None:
         kind = protocol.KIND_GPU_FAILED
     else:
         kind = protocol.KIND_FAILED
-    return OpError(kind, str(exc), error_type=type(exc).__name__, **extra)
+    return OpError(kind, str(exc), error_type=error_type or type(exc).__name__, **extra)
 
 
 @dataclass(frozen=True)
 class PreviewConfig:
     """Every config value ``generate_images`` (and ``ffmpeg_runner``) reads; the FFmpeg is the node's own."""
 
-    plex_bif_frame_interval: int
+    thumbnail_interval: int
     tonemap_algorithm: str
     thumbnail_quality: int
     ffmpeg_threads: int
@@ -141,31 +151,23 @@ class PreviewConfig:
 def preview_frames(ctx: TaskContext, node_path: str, params: dict) -> dict:
     """``generate_images`` into the task's temp dir; the JPEGs (sorted) become the task's artifact tar."""
     from ...config.validation import VALID_TONEMAP_ALGORITHMS
-    from ...processing.generator import (
-        FALLBACK_HWACCEL,
-        FALLBACK_SIGNAL,
-        CancellationError,
-        CodecNotSupportedError,
-        clear_failures,
-        failure_scope,
-        generate_images,
-        get_failures,
-    )
+    from ...processing.failures import clear_failures, failure_scope, get_failures
+    from ...processing.ffmpeg_exits import FALLBACK_HWACCEL, FALLBACK_SIGNAL, CancellationError, CodecNotSupportedError
+    from ...processing.generator import generate_images
 
     config = PreviewConfig(
-        plex_bif_frame_interval=int(params["frame_interval"]),
+        thumbnail_interval=int(params["frame_interval"]),
         tonemap_algorithm=_choice(params, "tonemap_algorithm", VALID_TONEMAP_ALGORITHMS),
         thumbnail_quality=int(params["thumbnail_quality"]),
         ffmpeg_threads=int(params["ffmpeg_threads"]),
         log_level=str(params.get("log_level") or "INFO"),
         server_display_name=params.get("server_display_name"),
-        ffmpeg_path=_node_ffmpeg(),
+        ffmpeg_path=ffmpeg_binary(),
     )
     out = os.path.join(ctx.temp_dir, "frames")
     os.makedirs(out, exist_ok=True)
     gpu, device = ctx.gpu or (None, None)
     reporter = _Reporter(ctx)
-    threads = params.get("ffmpeg_threads_override")
     slow_path = False
 
     def note_slow_path() -> None:
@@ -182,7 +184,7 @@ def preview_frames(ctx: TaskContext, node_path: str, params: dict) -> dict:
                 device,
                 config,  # type: ignore[arg-type]
                 reporter.worker_progress,
-                ffmpeg_threads_override=None if threads is None else int(threads),
+                ffmpeg_threads_override=_optional_int(params, "ffmpeg_threads_override"),
                 cancel_check=ctx.cancel_check,
                 pause_check=ctx.pause_check,
                 slow_path_callback=note_slow_path,
@@ -220,7 +222,7 @@ def loudness_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
     from ...loudness import analyze
 
     tracks = [(int(index), str(codec), None if ms is None else int(ms)) for index, codec, ms in params["tracks"]]
-    ffmpeg = analyze.resolve_ffmpeg(_node_ffmpeg())
+    ffmpeg = analyze.resolve_ffmpeg(ffmpeg_binary())
     nice_level = int(params.get("nice_level", 10))
     reporter = _Reporter(ctx)
     longest_s = max(((ms or 0) / 1000 for _i, _c, ms in tracks), default=0.0)
@@ -240,14 +242,14 @@ def loudness_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
                 on_progress=on_progress,
                 nice_level=nice_level,
             )
-            return {
-                "results": [
-                    {"index": index, "fields": value}
-                    if isinstance(value, dict)
-                    else {"index": index, "error_type": type(value).__name__, "message": str(value)}
-                    for index, value in results.items()
-                ]
-            }
+            rows = []
+            for index, value in results.items():
+                if isinstance(value, dict):
+                    rows.append({"index": index, "fields": value})
+                    continue
+                error_type, extra = _wire_error(value, analyze.LoudnessUnmeasurable, analyze.LoudnessError)
+                rows.append({"index": index, "error_type": error_type, "message": str(value), **extra})
+            return {"results": rows}
         index, codec, duration_ms = tracks[0]
         fields = analyze.run(
             ffmpeg,
@@ -261,7 +263,8 @@ def loudness_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
             nice_level=nice_level,
         )
     except analyze.LoudnessError as exc:
-        raise _op_error(ctx, exc) from exc
+        error_type, extra = _wire_error(exc, analyze.LoudnessUnmeasurable, analyze.LoudnessError)
+        raise _op_error(ctx, exc, error_type=error_type, **extra) from exc
     return {"fields": fields}
 
 
@@ -281,7 +284,7 @@ def voice_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
 
     try:
         bits = analyze.run(
-            _node_ffmpeg(),
+            ffmpeg_binary(),
             node_path,
             int(params["stream_index"]),
             n_seconds,
@@ -292,7 +295,8 @@ def voice_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
             timeout_s=float(params.get("timeout_s", analyze.MIN_TIMEOUT_S)),
         )
     except analyze.VoiceError as exc:
-        raise _op_error(ctx, exc) from exc
+        error_type, extra = _wire_error(exc, analyze.VoiceUnanalysable, analyze.VoiceError)
+        raise _op_error(ctx, exc, error_type=error_type, **extra) from exc
     return {"bits": "".join("1" if bit else "0" for bit in bits)}
 
 
@@ -301,10 +305,11 @@ def intro_fingerprint(ctx: TaskContext, node_path: str, params: dict) -> dict:
     from ...markers.audio import fingerprint
     from ...markers.progress import StepProgress
 
-    ffmpeg = fingerprint.chromaprint_ffmpeg(_node_ffmpeg())
+    ffmpeg = fingerprint.chromaprint_ffmpeg(ffmpeg_binary())
     if ffmpeg is None:
         raise OpError(protocol.KIND_FAILED, "This node has no ffmpeg with chromaprint", error_type="FingerprintError")
     reporter = _Reporter(ctx)
+    span_s = tuple(params["span_s"]) if params.get("span_s") else None
     try:
         points = fingerprint.compute_fingerprint(
             node_path,
@@ -318,6 +323,7 @@ def intro_fingerprint(ctx: TaskContext, node_path: str, params: dict) -> dict:
                 if params.get("progress")
                 else None
             ),
+            span_s=span_s,
         )
     except fingerprint.FingerprintError as exc:
         raise _op_error(ctx, exc) from exc
@@ -331,27 +337,24 @@ def intro_end_picture(ctx: TaskContext, node_path: str, params: dict) -> dict:
 
     gpu, device = ctx.gpu or (None, None)
     reporter = _Reporter(ctx)
-    threads = params.get("ffmpeg_threads")
     try:
         decoded = end_picture.decode_frames(
             node_path,
             float(params["start_s"]),
             float(params["length_s"]),
-            ffmpeg=_node_ffmpeg(),
+            ffmpeg=ffmpeg_binary(),
             gpu=gpu,
             gpu_device_path=device,
             container_start_s=float(params["container_start_s"]),
             cancel_check=ctx.cancel_check,
             download_format=_choice(params, "download_format", set(frames.DOWNLOAD_FORMATS.values()), optional=True),
             pause_check=ctx.pause_check,
-            ffmpeg_threads=None if threads is None else int(threads),
+            ffmpeg_threads=_optional_int(params, "ffmpeg_threads"),
             fallback_callback=reporter.fallback,
             progress_callback=reporter.worker_progress if params.get("progress") else None,
         )
     except end_picture.GpuAttemptFailedError as exc:
         raise _op_error(ctx, exc, gpu_failed=True) from exc
-    except frames.GpuDecodeError as exc:
-        raise _op_error(ctx, exc, stderr_tail=list(exc.stderr_tail)) from exc
     except (frames.FrameDecodeError, frames.DecodeCancelledError) as exc:
         raise _op_error(ctx, exc) from exc
     return {"frames": [{"t": float(t), "frame": protocol.encode_array(a, "float32")} for t, a in decoded]}
@@ -387,6 +390,47 @@ def _counted_credits_task(*, on_cpu_worker: bool) -> Iterator[None]:
             _cpu_credits_running -= 1
 
 
+def intro_title_text(ctx: TaskContext, node_path: str, params: dict) -> dict:
+    """``read_opening`` on the task's device with this node's own text-detection pool: the words on each frame, and
+    each frame's time."""
+    from ...markers.audio import title_text
+    from ...markers.credits import frames
+    from ...markers.credits.textdet_helper import (
+        TextDetCancelledError,
+        TextDetUnavailableError,
+        set_cpu_limit_source,
+    )
+
+    gpu, device = ctx.gpu or (None, None)
+    set_cpu_limit_source(_cpu_credits_cap)
+    reporter = _Reporter(ctx)
+    gpu_worker = bool(params.get("gpu_worker"))
+    with _counted_credits_task(on_cpu_worker=not gpu_worker):
+        try:
+            read = title_text.read_opening(
+                node_path,
+                float(params["end_s"]),
+                ffmpeg=ffmpeg_binary(),
+                start_s=float(params["start_s"]),
+                gpu=gpu,
+                gpu_device_path=device,
+                gpu_worker=gpu_worker,
+                cancel_check=ctx.cancel_check,
+                pause_check=ctx.pause_check,
+                ffmpeg_threads=_optional_int(params, "ffmpeg_threads"),
+                fallback_callback=reporter.fallback,
+                progress_callback=reporter.worker_progress if params.get("progress") else None,
+            )
+        except (
+            frames.FrameDecodeError,
+            frames.DecodeCancelledError,
+            TextDetCancelledError,
+            TextDetUnavailableError,
+        ) as exc:
+            raise _op_error(ctx, exc) from exc
+    return {"words": read.words, "times": read.times}
+
+
 def credits_find(ctx: TaskContext, node_path: str, params: dict) -> dict:
     """``find_credits`` with this node's own text-detection pool; its CPU notes go out as progress ``fallbacks``."""
     from ...markers.credits import frames
@@ -397,7 +441,7 @@ def credits_find(ctx: TaskContext, node_path: str, params: dict) -> dict:
         get_textdet_pool,
         set_cpu_limit_source,
     )
-    from ...processing.generator import FALLBACK_HWACCEL, FALLBACK_SIGNAL
+    from ...processing.ffmpeg_exits import FALLBACK_HWACCEL, FALLBACK_SIGNAL
 
     gpu, device = ctx.gpu or (None, None)
     set_cpu_limit_source(_cpu_credits_cap)
@@ -410,7 +454,6 @@ def credits_find(ctx: TaskContext, node_path: str, params: dict) -> dict:
         "on_cpu": reporter.fallback,
         "cancel_check": ctx.cancel_check,
     }
-    threads = params.get("ffmpeg_threads")
     with _counted_credits_task(on_cpu_worker=not detect["gpu_worker"]):
         try:
             result = find_credits(
@@ -418,7 +461,7 @@ def credits_find(ctx: TaskContext, node_path: str, params: dict) -> dict:
                 duration_ms=int(params["duration_ms"]),
                 is_episode=bool(params["is_episode"]),
                 tail_s=_optional_float(params, "tail_s"),
-                ffmpeg=_node_ffmpeg(),
+                ffmpeg=ffmpeg_binary(),
                 detect_boxes=lambda planes: pool.detect_boxes(planes, **detect),
                 read_text=(lambda planes: pool.read_text(planes, **detect)) if params.get("read_text", True) else None,
                 gpu=gpu,
@@ -433,7 +476,7 @@ def credits_find(ctx: TaskContext, node_path: str, params: dict) -> dict:
                 ],
                 original_title=str(params.get("original_title") or "") or None,
                 pause_check=ctx.pause_check,
-                ffmpeg_threads=None if threads is None else int(threads),
+                ffmpeg_threads=_optional_int(params, "ffmpeg_threads"),
                 progress_callback=reporter.worker_progress if params.get("progress") else None,
             )
         except frames.GpuReadNothingError as exc:
@@ -468,7 +511,7 @@ def load_op_code() -> None:
     from ...config import validation  # noqa: F401
     from ...loudness import analyze  # noqa: F401
     from ...markers import progress  # noqa: F401
-    from ...markers.audio import end_picture, fingerprint  # noqa: F401
+    from ...markers.audio import end_picture, fingerprint, title_text  # noqa: F401
     from ...markers.credits import detector, frames, textdet_helper  # noqa: F401
     from ...processing import generator  # noqa: F401
     from ...voice import analyze as voice_analyze  # noqa: F401
@@ -480,5 +523,6 @@ OPS: dict[str, OpFn] = {
     protocol.OP_VOICE_ANALYZE: voice_analyze,
     protocol.OP_INTRO_FINGERPRINT: intro_fingerprint,
     protocol.OP_INTRO_END_PICTURE: intro_end_picture,
+    protocol.OP_INTRO_TITLE_TEXT: intro_title_text,
     protocol.OP_CREDITS_FIND: credits_find,
 }

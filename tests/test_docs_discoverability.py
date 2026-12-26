@@ -8,22 +8,20 @@ from pathlib import Path
 import pytest
 
 from tests.docs_toolchain import DOCS_DIR, run_bundle
-from tests.test_docs_site import site  # noqa: F401
 
-pytestmark = pytest.mark.tooling
+pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 
-def _check_pages(root: Path, *, analytics_on: bool) -> None:
+def _analytics_state(root: Path) -> dict[str, bool]:
     html = (root / "index.html").read_text()
-    assert ("data-endpoint=" in html) == analytics_on
-    assert ('id="docs-analytics-toggle"' in html) == analytics_on
-    assert "data-endpoint=" not in (root / "404.html").read_text()
-    assert '<meta property="og:image:width" content="1280"' in html
-    assert '<meta property="og:image:height" content="640"' in html
-    assert '<meta property="og:image:alt"' in html
+    return {
+        "endpoint": "data-endpoint=" in html,
+        "toggle": 'id="docs-analytics-toggle"' in html,
+        "endpoint_on_404": "data-endpoint=" in (root / "404.html").read_text(),
+    }
 
 
-def test_jekyll_analytics_gates_and_social_image_metadata(tmp_path: Path, site: Path) -> None:  # noqa: F811
+def test_jekyll_analytics_gates(tmp_path: Path, site: Path) -> None:
     # The session build (production, the site's own endpoint and URL) is the "analytics on" case; the builds here
     # each switch one gate off.
     code = """require 'jekyll'; require 'json'
@@ -49,9 +47,16 @@ def test_jekyll_analytics_gates_and_social_image_metadata(tmp_path: Path, site: 
         case["out"] = str(tmp_path / case["name"])
     result = run_bundle(["ruby", "-e", code, json.dumps(cases)], out_dir=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
-    _check_pages(site, analytics_on=True)
-    for case in cases:
-        _check_pages(Path(case["out"]), analytics_on=False)
-    # No analytics script can accidentally be imported into the private Flask app.
+    states = {case["name"]: _analytics_state(Path(case["out"])) for case in cases}
+    states["session"] = _analytics_state(site)
+
+    off = {"endpoint": False, "toggle": False, "endpoint_on_404": False}
+    on = {"endpoint": True, "toggle": True, "endpoint_on_404": False}
+    assert states == {"disabled": off, "development": off, "preview": off, "session": on}
+
+
+def test_the_app_templates_carry_no_analytics() -> None:
     templates = DOCS_DIR.parent / "media_preview_generator/web/templates"
-    assert not any("goatcounter" in p.read_text() or "analytics.js" in p.read_text() for p in templates.rglob("*.html"))
+    sources = {path.name: path.read_text() for path in templates.rglob("*.html")}
+    assert sources
+    assert [name for name, text in sources.items() if "goatcounter" in text or "analytics.js" in text] == []

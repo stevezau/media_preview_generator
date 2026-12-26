@@ -13,8 +13,7 @@
                     </li>
                     <li>
                         <strong>Recently added</strong>: only files added in the last few minutes or hours. Good for frequent intervals such as every 15 minutes. A webhook on the
-                        <a href="#section-webhooks-sonarr-radarr"
-                           onclick="showAutomationTab('triggers'); setTimeout(function(){ var el=document.getElementById('section-webhooks-sonarr-radarr'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); }, 100); return false;">Triggers tab</a> starts a job the moment new media lands.
+                        <a href="#section-webhooks-sonarr-radarr">Triggers tab</a> starts a job the moment new media lands.
                     </li>
                 </ul>
                 <div class="small text-muted">
@@ -113,9 +112,7 @@
                 </section>
                 <section class="ov-sec">
                     <div class="ov-fld">
-                        <label for="builtinJobTime" class="ov-lbl">Time
-
-                        </label>
+                        <label for="builtinJobTime" class="ov-lbl">Time</label>
                         <input type="time" class="form-control ov-narrow" id="builtinJobTime" required>
                         <div class="ov-hint">Runs every day. Pick a time when the host is otherwise idle.</div>
                         <div class="ov-err" id="builtinJobError" role="alert" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span></span></div>
@@ -123,13 +120,10 @@
                 </section>
                 <section class="ov-sec" id="builtinJobCatchUpSection" hidden>
                     <div class="ov-fld">
-                        <div class="d-flex align-items-center gap-1">
-                            <label class="ov-switch" for="builtinJobCatchUp">
-                                <input type="checkbox" id="builtinJobCatchUp"><span class="ov-track" aria-hidden="true"></span>Start catch-up jobs after the check
-                            </label>
-                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About catch-up jobs" aria-label="About catch-up jobs"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
-                        </div>
-                        <div class="ov-hint">Starts a low-priority Previews job for each Plex library with 500 files or fewer still to do. A library with more is left for your own schedules.</div>
+                        <label class="ov-switch" for="builtinJobCatchUp">
+                            <input type="checkbox" id="builtinJobCatchUp"><span class="ov-track" aria-hidden="true"></span>Start catch-up jobs after the check
+                        </label>
+                        <div class="ov-hint">Starts a low-priority Previews job for each Plex library with <span id="builtinJobCatchUpMax"></span> files or fewer still to do. A library with more is left for your own schedules.</div>
                     </div>
                 </section>
                 <div class="ov-hint ov-warn" id="builtinJobOffHint" hidden></div>
@@ -170,10 +164,8 @@
                     <section class="ov-sec" id="scheduleOptionsGroup">
                         <div class="ov-sec-h"><span class="ov-n" aria-hidden="true"></span>Options</div>
                         <div class="ov-fld" id="scheduleFilesGroup">
-                            <div class="ov-lbl" id="scheduleFilesLabel">Files
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About Whole library and Recently added" data-explain-title="Files" data-explain-template="infoScheduleFilesTpl" aria-label="About Whole library and Recently added"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
-                            </div>
-                            <div class="ov-seg" role="radiogroup" aria-labelledby="scheduleFilesLabel">
+                            <div class="ov-lbl" id="scheduleFilesLabel">Files</div>
+                            <div class="seg ov-seg" role="radiogroup" aria-labelledby="scheduleFilesLabel">
                                 <span class="ov-seg-opt"><input type="radio" name="scheduleFiles" id="scheduleFilesAll" value="full_library" checked onchange="onScheduleFilesChange()"><label for="scheduleFilesAll"><i class="bi bi-collection" aria-hidden="true"></i>Whole library</label></span>
                                 <span class="ov-seg-opt"><input type="radio" name="scheduleFiles" id="scheduleFilesRecent" value="recently_added" onchange="onScheduleFilesChange()"><label for="scheduleFilesRecent"><i class="bi bi-lightning-charge" aria-hidden="true"></i>Recently added</label></span>
                             </div>
@@ -198,7 +190,7 @@
                     </section>
                     <section class="ov-sec">
                         <div class="ov-sec-h"><span class="ov-n" aria-hidden="true"></span>When</div>
-                        <div class="ov-seg ov-seg-full" role="radiogroup" aria-label="Schedule type">
+                        <div class="seg ov-seg ov-seg-full" role="radiogroup" aria-label="Schedule type">
                             <span class="ov-seg-opt"><input type="radio" name="scheduleType" id="scheduleTypeTime" value="specific-time" checked onchange="onScheduleTypeChange()"><label for="scheduleTypeTime"><i class="bi bi-clock" aria-hidden="true"></i>Specific time</label></span>
                             <span class="ov-seg-opt"><input type="radio" name="scheduleType" id="scheduleTypeInterval" value="interval" onchange="onScheduleTypeChange()"><label for="scheduleTypeInterval"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>Interval</label></span>
                             <span class="ov-seg-opt"><input type="radio" name="scheduleType" id="scheduleTypeCron" value="cron" onchange="onScheduleTypeChange()"><label for="scheduleTypeCron"><i class="bi bi-terminal" aria-hidden="true"></i>Cron expression</label></span>
@@ -246,15 +238,12 @@
                             </div>
                         </div>
                         <div class="ov-fld ov-narrow" id="scheduleStopTimeGroup">
-                            <label for="scheduleStopTime" class="ov-lbl">Stop time (optional)
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About stop time" data-explain-title="Stop time" data-explain-template="infoScheduleStopTimeTpl" aria-label="About stop time"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
-                            </label>
+                            <label for="scheduleStopTime" class="ov-lbl">Stop time (optional)</label>
                             <input type="time" class="form-control" id="scheduleStopTime" value="">
-                            <div class="ov-hint">Pauses the running job at this time of day.</div>
+                            <div class="ov-hint">Pauses the running job at this time of day, in the app timezone. The next start resumes it.</div>
                         </div>
                         <div class="ov-when-sum" id="scheduleWhenSummary" aria-live="polite"><i class="bi bi-calendar-check" aria-hidden="true"></i><span></span></div>
                     </section>
-                    <input type="hidden" id="scheduleCron" value="">
                     <input type="hidden" id="scheduleEditId" value="">
                 </form>
             </div>
@@ -281,10 +270,6 @@ document.addEventListener('DOMContentLoaded', function() {
 </script>
 
 <!-- ⓘ details: each opens in #globalInfoModal from the ⓘ whose data-explain-template names it. -->
-<template id="infoScheduleFilesTpl">
-    <p><strong>Whole library</strong> checks every file in the chosen libraries each time the schedule runs. Files that are already done are skipped.</p>
-    <p><strong>Recently added</strong> only looks at files each server added within the look back time, so it is quick enough to run every few minutes. It runs the ticked jobs on just those files. If Previews is not ticked, no previews are made.</p>
-</template>
 <template id="infoScheduleLookbackTpl">
     <p>How far back to look for newly added items. Items that are already done are skipped, so a long look back is safe.</p>
 </template>
@@ -292,7 +277,4 @@ document.addEventListener('DOMContentLoaded', function() {
     <p>Format: <code>minute hour day-of-month month day-of-week</code></p>
     <p>Examples: <code>0 */2 * * *</code> (every 2 hours), <code>0,30 * * * *</code> (every 30 min), <code>0 3 * * sun</code> (Sunday at 03:00)</p>
     <p>Use day names (<code>mon</code>, <code>sun</code>, <code>mon-fri</code>) for the day of week. Numbers are not standard cron here: <code>0</code> is Monday and <code>6</code> is Sunday.</p>
-</template>
-<template id="infoScheduleStopTimeTpl">
-    <p>Pauses any running job from this schedule at this time of day. The next start resumes from where it stopped. Uses the app timezone. Leave blank for no stop time.</p>
 </template>

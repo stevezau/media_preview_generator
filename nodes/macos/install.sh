@@ -69,13 +69,17 @@ old_port=""
 if [[ "$old_port" != "$port" ]] && port_busy "$port"; then
     fail_port_busy "$port"
 fi
+# For a failure after the stop below: the node would otherwise stay down until the next login.
+start_the_old_node_again() {
+    [[ ! -f "$agent" ]] || launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null || true
+}
+
 # launchd would start the old program again while it is replaced, so it goes first.
 bootout_agent "$label" || fail "launchd didn't stop the node ($label). Run this again in a minute."
 # bootout stops the job's whole process group, so an orphaned PlexDbNode child dies with it; a node started by hand
 # isn't launchd's and is caught here.
 if port_busy "$port"; then
-    # The old node is already stopped: start it again, or it stays down until the next login.
-    [[ ! -f "$agent" ]] || launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null || true
+    start_the_old_node_again
     fail_port_busy "$port"
 fi
 
@@ -94,7 +98,10 @@ xattr -dr com.apple.quarantine "$install_dir" 2>/dev/null || true
 exe="$install_dir/PlexDbNode"
 
 if [[ -n "${NODE_KEY:-}" ]]; then
-    "$exe" --config-dir "$node_dir" --store-key || fail "Couldn't keep NODE_KEY as the node's key (see above)."
+    if ! "$exe" --config-dir "$node_dir" --store-key; then
+        start_the_old_node_again
+        fail "Couldn't keep NODE_KEY as the node's key (see above)."
+    fi
 fi
 
 arguments=("$exe" --port "$port" --config-dir "$node_dir")

@@ -2,17 +2,16 @@
 
 Emby has no marker write API. The plugin stores what we POST and writes it into the item's chapter rows as IntroStart /
 IntroEnd / CreditsStart, next to the file's own chapters and any marker rows it didn't write, and writes it back after a
-refresh deletes it. Native CreditsEnd is sent when the Bridge advertises support; legacy servers skip to EOF. Every POST is
-confirmed by reading the item's chapters back.
+refresh deletes it. Native CreditsEnd is sent when the Bridge advertises support; legacy servers skip to EOF. Every
+POST is confirmed by reading the item's chapters back.
 
 Emby keeps each version of a video as its own item with its own chapters, and its player shows the chapters of the
-version playing. Each version is published on its own, like a Jellyfin item, once the item the job
-found is confirmed to be this file's version.
+version playing. Each version is published on its own, like a Jellyfin item, once the item the job found is confirmed to
+be this file's version.
 """
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Iterable, Sequence
 from enum import Enum
 from typing import TYPE_CHECKING, Any, cast
@@ -20,31 +19,33 @@ from typing import TYPE_CHECKING, Any, cast
 import requests
 from loguru import logger
 
-from ...servers.ownership import apply_path_mappings
-from ..decide import EOF_CLAMP_MS
-from ..models import Marker, MarkerType
-from .base import (
-    Capability,
-    CapabilityReport,
-    ItemNotFoundError,
-    MarkerPublisher,
-    PublishError,
-    Shown,
-    compare_shown,
+from ...marker_types import EOF_CLAMP_MS, Marker, MarkerType
+from ...path_mapping import apply_path_mappings
+from ...plex_db.errors import Capability, ItemNotFoundError, PublishError
+from ...plex_db.plan import Shown, compare_shown
+from .base import PublishResult
+from .bridge import MARKERS_FEATURE as MARKERS_FEATURE
+from .bridge import (
+    TICKS_PER_MS,
+    BridgeMarkerPublisher,
+    answer_body,
+    credentials_rejected,
+    file_size,
+    marker_times,
 )
 
 if TYPE_CHECKING:
+    from ...marker_types import FileLimits
     from ...servers.base import ServerConfig
     from ...servers.emby import EmbyServer
-    from ..decide import FileLimits
     from ..settings import ServerMarkersSettings
 
-TICKS_PER_MS = 10_000
-MARKERS_FEATURE = "markers"
 CREDITS_BEFORE_END_NOTE = "Emby skips to the end of the file"
 ONE_CREDITS_START_NOTE = "Emby shows one credits start: the first."
 ONE_CREDITS_SPAN_NOTE = "Emby shows one credits span: the first."
-CREDENTIALS_REJECTED = "Emby rejected this server's credentials; reconnect it"
+# The plugin ping's feature of a Bridge that keeps a credits end.
+CREDITS_END_FEATURE = "credits_end"
+CREDENTIALS_REJECTED = credentials_rejected("Emby")
 # Emby's chapter MarkerType values for each type we write (intro start and end come as a pair).
 _ROW_TYPES: dict[MarkerType, tuple[str, ...]] = {
     MarkerType.INTRO: ("IntroStart", "IntroEnd"),
@@ -64,10 +65,13 @@ def _as_shown(markers: Iterable[Marker]) -> list[Marker]:
     return [m for m in markers if m.type is not MarkerType.CREDITS or m is first]
 
 
+def _keeps_credits_end(info: object) -> bool:
+    return isinstance(info, dict) and CREDITS_END_FEATURE in (info.get("features") or [])
+
+
 def native_credits_supported(server: Any) -> bool:
-    getter = getattr(server, "get_bridge_info_cached", None)
-    info = getter() if callable(getter) else None
-    return isinstance(info, dict) and "credits_end" in (info.get("features") or [])
+    """Whether the server's last Bridge ping says it keeps a credits end; False when that isn't known."""
+    return _keeps_credits_end(server.get_bridge_info_cached())
 
 
 def credits_note(markers: Iterable[Marker], duration_ms: int | None, *, native: bool = False) -> str:
@@ -91,17 +95,6 @@ def credits_note(markers: Iterable[Marker], duration_ms: int | None, *, native: 
         return ""
     early = any(m.type is MarkerType.CREDITS and m.end_ms < duration_ms - EOF_CLAMP_MS for m in markers)
     return CREDITS_BEFORE_END_NOTE if early else ""
-
-
-def _times(markers: Iterable[Marker]) -> list[tuple[MarkerType, int, int]]:
-    return [(m.type, m.start_ms, m.end_ms) for m in markers]
-
-
-def _file_size(path: str) -> int | None:
-    try:
-        return os.stat(path).st_size
-    except OSError:
-        return None
 
 
 def _has_rows(rows: list[dict[str, Any]], mtype: MarkerType) -> bool:
@@ -164,9 +157,9 @@ def _kept_types(
 ) -> frozenset[MarkerType] | None:
     """The wanted types Emby shows its own rows of instead of ours, as the plugin leaves them without ``ReplaceOwn``.
 
-    Rows that are what this app left before (``prior``) are ours, never Emby's. A type the user locked is never kept:
-    a marker the user adjusted or locked wins over "Keep Emby's", so a locked type that still shows
-    neither ours nor what we left is a write that didn't land.
+    Rows that are what this app left before (``prior``) are ours, never Emby's. A type the user locked is never kept: a
+    marker the user adjusted or locked wins over "Keep Emby's", so a locked type that still shows neither ours nor what
+    we left is a write that didn't land.
 
     Returns:
         Those types (empty when every type shows ours); None when a type shows neither ours nor, under "Keep Emby's",
@@ -188,9 +181,9 @@ def _embys_own_types(
 ) -> frozenset[MarkerType]:
     """The wanted types whose rows on the item are Emby's own, which "Keep Emby's" would leave there.
 
-    Rows that are what a write would show, or what this app left before (``prior``), are ours and take nothing off
-    Emby. Intersected with the locked types this is what a lock overrides; the rest is what stays
-    Emby's, and a ``ReplaceOwn`` POST must leave exactly those out.
+    Rows that are what a write would show, or what this app left before (``prior``), are ours and take nothing off Emby.
+    Intersected with the locked types this is what a lock overrides; the rest is what stays Emby's, and a ``ReplaceOwn``
+    POST must leave exactly those out.
     """
     return frozenset(
         m.type
@@ -311,13 +304,14 @@ def own_version(
     return OwnVersion.YES, None
 
 
-class EmbyMarkerPublisher(MarkerPublisher):
+class EmbyMarkerPublisher(BridgeMarkerPublisher):
     """Pushes markers to the Emby Bridge plugin, which keeps them in Emby's chapter rows."""
 
     supported_types = frozenset(_ROW_TYPES)
     name = "emby_bridge"
-    # The plugin stores before its chapters are read back, so a PublishError can follow a POST that changed its store.
-    atomic_writes = False
+    vendor = "Emby"
+    plugin_name = "Media Preview Bridge for Emby"
+    _server: EmbyServer
 
     def __init__(
         self,
@@ -348,55 +342,26 @@ class EmbyMarkerPublisher(MarkerPublisher):
     def _native_credits(self, *, require_answer: bool = False) -> bool:
         info = self._server.get_bridge_info_cached()
         if require_answer and info is None:
-            raise PublishError("Could not confirm the Emby Bridge marker format", state=Capability.UNREACHABLE)
-        return isinstance(info, dict) and "credits_end" in (info.get("features") or [])
+            # The kept answer can be a ping that failed seconds ago: a write asks again before giving up.
+            info = self._server.get_bridge_info()
+            if info is None:
+                raise PublishError(
+                    "Couldn't reach the Media Preview Bridge plugin on Emby", state=Capability.UNREACHABLE
+                )
+        return _keeps_credits_end(info)
 
     def projection_note(self, markers: Iterable[Marker], *, duration_ms: int | None) -> str:
         """Say when Emby's credits skip goes past the end of our credits (see ``credits_note``)."""
         return credits_note(markers, duration_ms, native=self._native_credits())
 
-    def capability(self) -> CapabilityReport:
-        """Check the switch, the plugin (with the markers feature) and administrator access."""
-        if not self._settings.enabled:
-            return CapabilityReport(Capability.DISABLED, "Intro & Credits is off for this server")
-        info = self._server.get_bridge_info()
-        if info is None:
-            return CapabilityReport(Capability.UNREACHABLE, "Can't reach this Emby server")
-        if not info.get("installed"):
-            return CapabilityReport(
-                Capability.NEEDS_PLUGIN,
-                "Install the Media Preview Bridge for Emby plugin",
-                {"catalog_listed": self._server.bridge_catalog_listed()},
-            )
-        version = info.get("version")
-        if MARKERS_FEATURE not in (info.get("features") or []):
-            return CapabilityReport(
-                Capability.PLUGIN_OUTDATED,
-                f"Update Media Preview Bridge for Emby (installed {version or 'unknown'}) to get markers support",
-                {"plugin_version": version},
-            )
-        access = self._server.get_bridge_markers_access()
-        if access == "unauthorized":
-            return CapabilityReport(Capability.MISCONFIGURED, CREDENTIALS_REJECTED)
-        if access == "forbidden":
-            return CapabilityReport(
-                Capability.MISCONFIGURED,
-                "Emby refused the Media Preview Bridge markers endpoint; this server's API key or user needs "
-                "administrator rights",
-            )
-        if access != "ok":
-            return CapabilityReport(
-                Capability.UNREACHABLE, "Can't reach the Media Preview Bridge markers endpoint on this Emby server"
-            )
-        return CapabilityReport(
-            Capability.READY,
-            "Media Preview Bridge for Emby plugin",
-            {
-                "plugin_version": version,
-                "can_show": ["intro", "credits"],
-                "credits_end": "credits_end" in (info.get("features") or []),
-            },
-        )
+    def _not_installed_details(self) -> dict[str, Any]:
+        return {"catalog_listed": self._server.bridge_catalog_listed()}
+
+    def _ready_details(self, info: dict[str, Any]) -> dict[str, Any]:
+        return {"can_show": ["intro", "credits"], "credits_end": _keeps_credits_end(info)}
+
+    def _delete_markers(self, item_id: str) -> requests.Response:
+        return self._server.delete_emby_markers(item_id)
 
     def write(
         self,
@@ -409,23 +374,24 @@ class EmbyMarkerPublisher(MarkerPublisher):
         own_previous: list[Marker] | None = None,
         kept_types: frozenset[MarkerType] = frozenset(),
         limits: FileLimits | None = None,
-    ) -> list[Marker]:
+    ) -> PublishResult:
         """Replace the plugin's markers for the item and confirm Emby's chapters show them.
 
-        The item must be this file's own version: Emby lists an item's other versions with it, each as its own item.
-        The POST carries this file's size, which the plugin compares with the item's file. "Use ours" sends
-        ``ReplaceOwn``, so ours replace Emby's own rows of a type. "Keep Emby's" doesn't: the plugin leaves a type that
-        has Emby's rows alone (it still stores ours and shows them once Emby's rows are gone), and that type is reported
-        in ``last_kept_types``. A type the user **locked** is sent with ``ReplaceOwn`` even under "Keep Emby's" and reported in ``last_replaced_own_types``. An empty set deletes the plugin's markers when
-        something of ours may be there
-        (``previous`` None or not empty, or a kept type). Nothing is sent when ``previous`` already is this set, the
-        plugin holds exactly it for this very file, and Emby's chapters already show what a POST would leave there.
+        The item must be this file's own version: Emby lists an item's other versions with it, each as its own item. The
+        POST carries this file's size, which the plugin compares with the item's file. "Use ours" sends ``ReplaceOwn``,
+        so ours replace Emby's own rows of a type. "Keep Emby's" doesn't: the plugin leaves a type that has Emby's rows
+        alone (it still stores ours and shows them once Emby's rows are gone), and that type is reported in
+        ``PublishResult.kept_types``. A type the user **locked** is sent with ``ReplaceOwn`` even under "Keep Emby's"
+        and reported in ``PublishResult.replaced_own``. An empty set deletes the plugin's markers when something of ours
+        may be there (``previous`` None or not empty, or a kept type). Nothing is sent when ``previous`` already is this
+        set, the plugin holds exactly it for this very file, and Emby's chapters already show what a POST would leave
+        there.
 
         ``own_previous`` is ignored: every Emby version is an item with its own chapters.
         ``limits`` is ignored: the plugin decides which of Emby's own rows stay ("Keep Emby's").
 
         Returns:
-            The markers that are ours on the item now: ``project(markers)`` without kept types, or ``[]``.
+            What the write did: ours are ``project(markers)`` without kept types, or none.
 
         Raises:
             ItemNotFoundError: Emby doesn't know the item (yet), or it has several versions and none of them is this
@@ -433,8 +399,6 @@ class EmbyMarkerPublisher(MarkerPublisher):
             PublishError: The item is another version than this file, not written, or stored but not shown (then
                 removed again, best effort).
         """
-        self.last_write_changed = False
-        self.last_replaced_own_types = frozenset()
         keep = self._keeps_emby()
         native = self._native_credits(require_answer=True)
         wanted = self.project(markers)
@@ -442,38 +406,33 @@ class EmbyMarkerPublisher(MarkerPublisher):
         # type is never kept — not even one kept by an earlier run.
         locked = frozenset(m.type for m in wanted if m.locked)
         kept_before = (frozenset(kept_types) - locked) if keep else frozenset()
-        self.last_kept_types = kept_before
         prior = self.project(previous) if previous is not None else []
         try:
             if not wanted:
-                self.last_kept_types = frozenset()
-                if previous is None or previous or kept_types:
+                deletes = previous is None or bool(previous) or bool(kept_types)
+                if deletes:
                     self._check(self._server.delete_emby_markers(item_id), item_id)
-                    self.last_write_changed = True
-                return []
+                return PublishResult(changed=deletes)
             item = self._server.get_chapters_and_versions(item_id)
             if item is None:
-                raise PublishError("Couldn't read this Emby item; markers not written")
+                raise self._unreadable_item()
             rows, versions = item
             self._confirm_version(item_id, versions, canonical_path)
             replaced_own = (_embys_own_types(rows, wanted, prior, native=native) & locked) if keep else frozenset()
-            body = _post_body(wanted, _file_size(canonical_path), native=native)
+            body = _post_body(wanted, file_size(canonical_path), native=native)
             ours_before = [m for m in wanted if m.type not in kept_before]
-            if previous is not None and _times(prior) == _times(ours_before):
+            if previous is not None and marker_times(prior) == marker_times(ours_before):
                 kept = self._kept_if_nothing_to_send(item_id, rows, wanted, body, keep)
                 if kept is not None:
-                    self.last_kept_types = kept
-                    return [m for m in wanted if m.type not in kept]
+                    return PublishResult(ours=[m for m in wanted if m.type not in kept], kept_types=kept)
         except requests.RequestException as exc:
-            raise PublishError(
-                f"Can't reach Emby ({type(exc).__name__}); markers not written", state=Capability.UNREACHABLE
-            ) from exc
+            raise self._cant_reach(exc) from exc
         # ReplaceOwn is per POST, not per type, so the whole set carries it only when every type in it is the user's
         # own; otherwise the locked types are replaced by the second POST below and the kept ones stay Emby's.
         replace_all = not keep or locked == {m.type for m in wanted}
         answer = self._post(item_id, body, replace_own=replace_all)
         # Only a POST that put rows of ours on the item, or took earlier ones off, changed what Emby shows.
-        self.last_write_changed = (answer.get("Stored") or 0) > 0 or bool(previous)
+        changed = (answer.get("Stored") or 0) > 0 or bool(previous)
         rows = self._chapters_after_post(item_id)
         stale = _stale_ours(rows, wanted, prior, native=native) if keep else frozenset()
         if stale:
@@ -495,7 +454,7 @@ class EmbyMarkerPublisher(MarkerPublisher):
                 replace_own=True,
             )
             self._post(item_id, body, replace_own=False)
-            self.last_write_changed = True
+            changed = True
             rows = self._chapters_after_post(item_id)
         if replaced_own:
             logger.info(
@@ -505,7 +464,6 @@ class EmbyMarkerPublisher(MarkerPublisher):
                 item_id,
                 " and ".join(t.value for t in MarkerType if t in replaced_own),
             )
-        self.last_replaced_own_types = replaced_own
         kept = _kept_types(rows, wanted, keep, prior, native=native)
         if kept is None:
             self._remove_unconfirmed(item_id)
@@ -519,22 +477,10 @@ class EmbyMarkerPublisher(MarkerPublisher):
                 item_id,
                 " and ".join(t.value for t in MarkerType if t in newly_kept),
             )
-        self.last_kept_types = kept
         ours = [m for m in wanted if m.type not in kept]
         # The file's "Sent to" job log line says so.
         logger.debug("Emby {}: item {} now shows {} marker(s) of ours", self._config.name, item_id, len(ours))
-        return ours
-
-    def item_missing(self, item_id: str) -> bool | None:
-        """Whether the server answers that it has no such item (``MediaServer.item_missing``: 404 or no match).
-
-        Args:
-            item_id: The server's item id.
-
-        Returns:
-            True when it doesn't exist, False when it does, None when the server couldn't be asked.
-        """
-        return self._server.item_missing(item_id)
+        return PublishResult(ours=ours, changed=changed, kept_types=kept, replaced_own=replaced_own)
 
     def shows(
         self,
@@ -554,8 +500,8 @@ class EmbyMarkerPublisher(MarkerPublisher):
             item_files: Ignored: each version is published on its own (see ``write``).
 
         Returns:
-            How Emby's markers compare with ``ours`` (both boundaries when supported); GONE when Emby has no such item; None
-            when they couldn't be read.
+            How Emby's markers compare with ``ours`` (both boundaries when supported); GONE when Emby has no such item;
+            None when they couldn't be read.
         """
         try:
             rows = self._server.get_chapter_markers(item_id, raise_no_answer=True)
@@ -580,18 +526,28 @@ class EmbyMarkerPublisher(MarkerPublisher):
             _as_shown(self.project(ours)), _served(rows, ours, native=self._native_credits()), others_alongside=False
         )
 
+    def _unreadable_item(self) -> PublishError:
+        """Why the item couldn't be read: refused credentials are a problem of the whole server, not of this item."""
+        access = self._server.get_bridge_markers_access()
+        if access == "unauthorized":
+            return PublishError(CREDENTIALS_REJECTED, state=Capability.MISCONFIGURED)
+        if access == "forbidden":
+            return PublishError(
+                "Emby refused this server's API key or user; it needs administrator rights",
+                state=Capability.MISCONFIGURED,
+            )
+        return PublishError("Couldn't read this Emby item; markers not written")
+
     def _post(self, item_id: str, body: dict[str, int | None], *, replace_own: bool) -> dict[str, Any]:
         """POST ``body``; raises on an error answer, and (after removing it again) on a Stale one."""
         try:
             answer = self._check(self._server.put_emby_markers(item_id, **body, replace_own=replace_own), item_id)
         except requests.RequestException as exc:
-            raise PublishError(
-                f"Can't reach Emby ({type(exc).__name__}); markers not written", state=Capability.UNREACHABLE
-            ) from exc
+            raise self._cant_reach(exc) from exc
         if answer.get("Stale"):
             self._remove_unconfirmed(item_id)
             raise PublishError(
-                "Emby sees a different file size for this item than the analyzed file; markers not shown"
+                "Emby sees a different file size for this item than the analysed file; markers not shown"
             )
         return answer
 
@@ -635,33 +591,10 @@ class EmbyMarkerPublisher(MarkerPublisher):
                 "library, check this server's path mappings"
             )
 
-    def _remove_unconfirmed(self, item_id: str) -> None:
-        try:
-            resp = self._server.delete_emby_markers(item_id)
-        except requests.RequestException as exc:
-            logger.warning(
-                "Emby {}: couldn't remove unconfirmed markers for item {} ({})",
-                self._config.name,
-                item_id,
-                type(exc).__name__,
-            )
-            return
-        if resp.status_code != 200:
-            logger.warning(
-                "Emby {}: couldn't remove unconfirmed markers for item {} (HTTP {})",
-                self._config.name,
-                item_id,
-                resp.status_code,
-            )
-
-    @staticmethod
-    def _check(resp: requests.Response, item_id: str) -> dict[str, Any]:
+    @classmethod
+    def _check(cls, resp: requests.Response, item_id: str) -> dict[str, Any]:
         """The plugin's ``MarkersResponse``; raises for anything but a 200 that stored or removed the markers."""
-        try:
-            body: Any = resp.json()
-        except ValueError:
-            body = None
-        body = body if isinstance(body, dict) else None
+        body = answer_body(resp)
         error = body.get("Error") if body is not None else None
         if resp.status_code == 200:
             if body is None:
@@ -676,15 +609,4 @@ class EmbyMarkerPublisher(MarkerPublisher):
                 "Media Preview Bridge for Emby isn't installed or has no markers endpoint",
                 state=Capability.NEEDS_PLUGIN,
             )
-        if resp.status_code == 401:
-            raise PublishError("Emby rejected this server's credentials (HTTP 401); reconnect it")
-        if resp.status_code == 403:
-            raise PublishError(
-                "Emby refused the markers write (HTTP 403); the server's API key or user needs administrator rights"
-            )
-        if resp.status_code in (502, 503, 504):
-            raise PublishError(
-                f"Emby is unavailable (HTTP {resp.status_code}); markers not written", state=Capability.UNREACHABLE
-            )
-        detail = f": {error}" if isinstance(error, str) and error else ""
-        raise PublishError(f"Media Preview Bridge for Emby returned HTTP {resp.status_code}{detail}")
+        raise cls._status_error(resp.status_code, error)

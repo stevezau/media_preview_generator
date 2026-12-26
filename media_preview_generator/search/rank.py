@@ -30,6 +30,9 @@ from .query import SearchQuery
 _T = TypeVar("_T")
 
 _RANK_FLOOR = 0.3
+# A query's release year is scored both ways. Matching without it counts just under matching with it, so
+# "Blade.Runner.2049.1080p" still lists "Blade Runner 2049" above "Blade Runner".
+_YEARLESS_WEIGHT = 0.99
 
 
 def rank_score(query: SearchQuery, candidate_name: str, candidate_type: str = "") -> float:
@@ -39,31 +42,16 @@ def rank_score(query: SearchQuery, candidate_name: str, candidate_type: str = ""
         query: Parsed :class:`SearchQuery`.
         candidate_name: The candidate item's display title.
         candidate_type: Lowercase vendor type string ("series", "movie",
-            "episode", or empty if unknown). Used for the
-            episode-context bonus.
+            "episode", or empty if unknown). With ``S##E##`` in
+            the query, a movie is penalised.
     """
     if query.is_empty or not candidate_name:
         return 0.0
 
     name_lower = candidate_name.lower().strip()
-    qtitle = query.title.strip()
-
-    # Tier 1 — exact title match.
-    if name_lower == qtitle:
-        score = 1.0
-    elif name_lower.startswith(qtitle):
-        # Tier 2 — prefix match. Realistic top hit for "the boys" →
-        # "The Boys" (1.0) vs "The Boys' Life" (0.8, trailing chars).
-        score = 0.8
-    else:
-        # Tier 3/4 — token overlap.
-        tokens_present = sum(1 for t in query.tokens if t in name_lower)
-        if tokens_present == 0:
-            return 0.0
-        if tokens_present == len(query.tokens):
-            score = 0.5
-        else:
-            score = 0.2
+    score = _name_score(name_lower, query.title)
+    if query.title_with_year:
+        score = max(_name_score(name_lower, query.title_with_year), score * _YEARLESS_WEIGHT)
 
     # Episode-context handling: if the user typed S##E##, prefer
     # Series/Episode candidates over Movies. Movies that share a name
@@ -77,6 +65,22 @@ def rank_score(query: SearchQuery, candidate_name: str, candidate_type: str = ""
         score *= 0.5
 
     return score
+
+
+def _name_score(name_lower: str, title: str) -> float:
+    """How well a lowercased candidate name matches ``title``, before the candidate's type is considered."""
+    # Tier 1 — exact title match.
+    if name_lower == title:
+        return 1.0
+    # Tier 2 — prefix match. Realistic top hit for "the boys" → "The Boys" (1.0) vs "The Boys' Life" (0.8).
+    if name_lower.startswith(title):
+        return 0.8
+    # Tier 3/4 — token overlap.
+    tokens = title.split()
+    tokens_present = sum(1 for t in tokens if t in name_lower)
+    if tokens_present == 0:
+        return 0.0
+    return 0.5 if tokens_present == len(tokens) else 0.2
 
 
 def filter_and_rank(

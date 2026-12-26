@@ -1,4 +1,5 @@
-"""README.md, DOCKERHUB_README.md and docs/llms.txt: the shape spec §6-§7 asks for.
+"""README.md, DOCKERHUB_README.md, pyproject.toml's one-line description and docs/llms.txt: the shape they must keep,
+and the links of every other Markdown file outside docs/ (``test_docs_links.py`` has those).
 
 Each fails on a regression someone would actually ship: a relative link on Docker Hub (which has no
 repo to resolve it against), a README section that drifted back, a badge in the wrong colour, or an
@@ -8,13 +9,15 @@ llms.txt that stopped listing a docs page.
 from __future__ import annotations
 
 import re
+import subprocess
+import tomllib
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
 
-pytestmark = pytest.mark.tooling
+pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 README = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
@@ -42,6 +45,23 @@ def _shared_section(text: str, heading: str) -> str:
     section = re.sub(r"\]\([^)\s]+\)", "]()", section)
     section = re.sub(r"</?sub>|^_|_$", "", section, flags=re.MULTILINE)
     return " ".join(section.split())
+
+
+def test_every_relative_link_outside_docs_lands_on_a_file() -> None:
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "*.md"], cwd=REPO_ROOT, check=True, capture_output=True, text=True
+    )
+    files = [REPO_ROOT / name for name in listed.stdout.split("\0") if name and not name.startswith("docs/")]
+    assert REPO_ROOT / "plugins" / "jellyfin" / "README.md" in files
+
+    broken = [
+        f"{path.relative_to(REPO_ROOT)}: {target}"
+        for path in files
+        for target in _targets(re.sub(r"```.*?```", "", path.read_text(encoding="utf-8"), flags=re.DOTALL))
+        if not re.match(r"[a-z][a-z0-9+.-]*:|#|\{|<", target) and not (path.parent / target.split("#")[0]).exists()
+    ]
+
+    assert broken == []
 
 
 class TestReadme:
@@ -85,6 +105,13 @@ class TestDockerHubReadme:
     def test_section_matches_the_readme(self, heading: str) -> None:
         # Both files carry the same copy by hand; an edit that reached only one of them fails here.
         assert _shared_section(DOCKERHUB, heading) == _shared_section(README, heading)
+
+    def test_the_one_line_description_fits(self) -> None:
+        # The release workflow copies this line to Docker Hub, which rejects more than 100 characters.
+        description = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+            "description"
+        ]
+        assert len(description) <= 100, f"{len(description)} characters"
 
 
 class TestLlmsTxt:

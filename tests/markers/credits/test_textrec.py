@@ -4,12 +4,12 @@ and the reader over a detector's boxes."""
 from __future__ import annotations
 
 import hashlib
-import os
 
 import numpy as np
 import pytest
 
 from media_preview_generator.markers.credits import textdet, textdet_helper, textrec
+from tests.markers.credits.helpers import FakeOptions, ep_device
 
 REC_BYTES = b"rec-model"
 
@@ -42,12 +42,37 @@ class TestModel:
     def test_the_helper_looks_for_the_pinned_file_where_the_image_puts_it(self):
         assert textdet_helper.DEFAULT_REC_MODEL_PATH == f"/app/models/{textrec.MODEL_FILE}"
 
-    def test_both_sessions_run_the_same_basic_graph(self):
+    @pytest.mark.parametrize(
+        ("builder", "check", "webgpu"),
+        [
+            ("cpu_session", "verify_model", False),
+            ("webgpu_session", "verify_model", True),
+            ("script_cpu_session", "verify_script_model", False),
+            ("script_webgpu_session", "verify_script_model", True),
+        ],
+    )
+    def test_every_session_checks_its_own_model_and_runs_the_same_basic_graph(
+        self, fake_ort, monkeypatch, builder, check, webgpu
+    ):
         # The extended level fuses each Conv with its activation, which ONNX Runtime's WebGPU provider can't build:
         # the GPU and the CPU must run the same graph for the self-test to compare like with like.
-        opts = textrec._options(2)
-        assert opts.graph_optimization_level == textrec.ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
-        assert opts.intra_op_num_threads == 2
+        checked: dict[str, list[str]] = {"verify_model": [], "verify_script_model": []}
+        for name, paths in checked.items():
+            monkeypatch.setattr(textrec, name, paths.append)
+        gpu = ep_device("WebGpuExecutionProvider")
+        if webgpu:
+            monkeypatch.setattr(textdet.ort, "SessionOptions", FakeOptions)
+            fake_ort.providers = ["WebGpuExecutionProvider", "CPUExecutionProvider"]
+
+        getattr(textrec, builder)("/models/rec.onnx", *([gpu] if webgpu else []), 3)
+
+        assert checked == {"verify_model": [], "verify_script_model": [], check: ["/models/rec.onnx"]}
+        assert fake_ort.verified == []  # never the detection model's size and hash
+        [session] = fake_ort.sessions
+        assert session.options.graph_optimization_level == textrec.ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+        assert session.options.intra_op_num_threads == 3
+        if webgpu:
+            assert session.options.devices == [([gpu], {})]
 
 
 class TestPreprocess:
@@ -64,6 +89,33 @@ class TestPreprocess:
 
     def test_a_crop_with_no_area_is_not_read(self):
         assert textrec.preprocess(np.zeros((1, 50, 3), np.uint8)) is None
+
+
+class TestReadingOrderLines:
+    @staticmethod
+    def _quad(left: float, centre: float, height: float = 16.0) -> np.ndarray:
+        top, bottom = centre - height / 2, centre + height / 2
+        return np.array([[left, top], [left + 80, top], [left + 80, bottom], [left, bottom]], np.float32)
+
+    def test_boxes_of_one_line_either_side_of_a_band_edge_read_left_to_right(self):
+        quads = np.stack([self._quad(10, 124.4), self._quad(200, 123.6)])
+        assert textrec.reading_order(quads) == [0, 1]
+
+    def test_a_role_and_a_larger_name_on_one_line_read_left_to_right(self):
+        quads = np.stack([self._quad(10, 100, 12), self._quad(200, 104, 30)])
+        assert textrec.reading_order(quads) == [0, 1]
+
+    def test_two_close_lines_stay_apart(self):
+        quads = np.stack([self._quad(200, 100), self._quad(10, 117)])
+        assert textrec.reading_order(quads) == [0, 1]
+
+    def test_a_line_right_under_another_is_read_after_it_however_close(self):
+        quads = np.stack([self._quad(14, 100), self._quad(10, 107)])
+        assert textrec.reading_order(quads) == [0, 1]
+
+    def test_a_small_line_under_a_tall_title_is_read_after_it(self):
+        quads = np.stack([self._quad(60, 100, 60), self._quad(40, 120, 16)])
+        assert textrec.reading_order(quads) == [0, 1]
 
 
 class TestCtcDecode:
@@ -100,6 +152,24 @@ def quad(left, top, right, bottom):
 def test_boxes_are_read_top_to_bottom_then_left_to_right():
     quads = np.array([quad(200, 100, 300, 120), quad(10, 10, 100, 30), quad(10, 102, 150, 121)])
     assert textrec.reading_order(quads) == [1, 2, 0]
+
+
+@pytest.mark.parametrize(
+    ("box", "expected"),
+    [
+        # A wide line is cut out as it is.
+        ((2, 1, 8, 3), lambda image: image[1:3, 2:8]),
+        # A box 1.5 times as tall as wide or more is turned on its side, counter-clockwise: its right column becomes the
+        # top row, so its top edge ends up on the left.
+        ((2, 1, 4, 7), lambda image: np.rot90(image[1:7, 2:4])),
+    ],
+    ids=["wide", "tall"],
+)
+def test_a_box_is_cut_out_and_a_tall_one_turned_on_its_side(box, expected):
+    image = np.random.default_rng(7).integers(0, 256, (10, 10, 3), dtype=np.uint8)
+    out = textrec.crop(image, quad(*box))
+    assert out.shape == expected(image).shape
+    assert np.abs(out.astype(int) - expected(image).astype(int)).max() <= 1
 
 
 class FakeDetector:
@@ -153,10 +223,11 @@ def test_the_reader_reads_each_box_of_each_plane_and_leaves_out_unsure_ones():
 def test_a_frame_full_of_lines_reads_only_its_first_lines(monkeypatch):
     # A wall of 550 names took the CPU helper past its request timeout; the first lines judge the card as well.
     monkeypatch.setattr(textrec, "MAX_LINES", 3)
-    quads = np.array([quad(10, 10 + 20 * row, 200, 25 + 20 * row) for row in range(8)])
+    # A width per row, so each line reads apart, listed bottom up: the first lines are the top ones.
+    quads = np.array([quad(10, 10 + 20 * row, 120 + 20 * row, 25 + 20 * row) for row in reversed(range(8))])
     reader = textrec.TextReader(FakeDetector(quads), FakeRecSession())
 
-    assert len(reader.read(np.zeros((1, 180, 320), np.uint8))[0]) == 3
+    assert reader.read(np.zeros((1, 180, 320), np.uint8)) == [["W.", "A.", "E."]]
 
 
 class FakeScriptSession(FakeRecSession):
@@ -252,19 +323,3 @@ class TestScripts:
         spec = textdet_helper.HelperSpec(key="cpu", backend="cpu", pci_bus_id=None, selftest=False, env=None)
         command = textdet_helper.helper_command(spec)
         assert command[command.index("--script-dir") + 1] == "/models/scripts"
-
-
-@pytest.mark.integration
-def test_the_real_model_reads_a_rendered_sentence():
-    det = os.environ.get(textdet_helper.MODEL_ENV, textdet_helper.DEFAULT_MODEL_PATH)
-    rec = os.environ.get(textdet_helper.REC_MODEL_ENV, textdet_helper.DEFAULT_REC_MODEL_PATH)
-    if not (os.path.isfile(det) and os.path.isfile(rec)):
-        pytest.skip("no text models (set MEDIA_PREVIEW_TEXTDET_MODEL and MEDIA_PREVIEW_TEXTREC_MODEL)")
-    cv2 = pytest.importorskip("cv2")
-    plane = np.full((720, 1280), 16, np.uint8)
-    cv2.putText(plane, "The investigation is now closed.", (160, 360), cv2.FONT_HERSHEY_SIMPLEX, 1.6, 235, 3,
-                cv2.LINE_AA)  # fmt: skip
-    detector = textdet.TextDetector(textdet.cpu_session(det), backend="cpu")
-    reader = textrec.TextReader(detector, textrec.cpu_session(rec, 2))
-    [lines] = reader.read(plane[None])
-    assert lines == ["The investigation is now closed."]

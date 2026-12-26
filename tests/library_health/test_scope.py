@@ -1,6 +1,8 @@
 """Tests for library_health.scope."""
 
-from media_preview_generator.library_health.models import CellState, Feature
+import pytest
+
+from media_preview_generator.library_health.models import Cell, CellState, Feature
 from media_preview_generator.library_health.scope import excluded, library_scopes
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
@@ -96,11 +98,50 @@ def test_tvshows_kind_is_not_a_movie_library():
     assert scope.is_movie_library is False
 
 
-def test_intro_and_credits_off_cells_are_separate_objects():
+def test_intro_and_credits_are_both_off_with_a_reason():
     cfg = _cfg(libraries=[_lib(kind="show")], markers={"enabled": False})
     scope = library_scopes(cfg)[0]
-    assert scope.features[Feature.INTRO].state == CellState.OFF
-    assert scope.features[Feature.INTRO] is not scope.features[Feature.CREDITS]
+    for feature in (Feature.INTRO, Feature.CREDITS):
+        cell = scope.features[feature]
+        assert (cell.state, cell.reason) == (CellState.OFF, "Intro & Credits is off for this library")
+
+
+def test_cells_are_copies_the_counters_can_change():
+    scope = library_scopes(_cfg(libraries=[_lib(kind="show")], markers=_MARKERS_ON))[0]
+    counted = Cell(CellState.COUNTED)
+
+    first, second = scope.cells(counted), scope.cells(counted)
+    first[Feature.PREVIEWS].total = 5
+    first[Feature.LOUDNESS].reason = "changed"
+
+    assert scope.to_count == {Feature.PREVIEWS, Feature.INTRO, Feature.CREDITS}
+    assert (first[Feature.INTRO].total, second[Feature.PREVIEWS].total, counted.total) == (0, 0, 0)
+    assert second[Feature.LOUDNESS] == scope.features[Feature.LOUDNESS]
+    assert second[Feature.LOUDNESS].reason == "Loudness is off for this library"
+
+
+def test_a_library_that_cannot_be_counted_keeps_its_fixed_cells():
+    scope = library_scopes(_cfg(libraries=[_lib("7", "Films")], markers=_MARKERS_ON))[0]
+
+    result = scope.uncounted(CellState.ERROR, "x" * 500)
+
+    assert (result.library_id, result.name, result.kind, result.total) == ("7", "Films", "movie", 0)
+    for feature in (Feature.PREVIEWS, Feature.CREDITS):
+        assert (result.cells[feature].state, result.cells[feature].reason) == (CellState.ERROR, "x" * 200)
+    assert result.cells[Feature.INTRO].state == CellState.NOT_APPLICABLE
+    assert result.cells[Feature.LOUDNESS].state == CellState.OFF
+
+
+def test_a_markers_error_only_touches_the_cells_that_would_be_counted():
+    libraries = [_lib("1", "Films"), _lib("2", "TV Shows", "show"), _lib("3", "Sports", "show")]
+
+    films, tv, sports = library_scopes(_cfg(libraries=libraries, markers=_MARKERS_ON), markers_error="no answer")
+
+    for cell in (films.features[Feature.CREDITS], tv.features[Feature.INTRO], tv.features[Feature.CREDITS]):
+        assert (cell.state, cell.reason) == (CellState.ERROR, "no answer")
+    assert films.features[Feature.INTRO].state == CellState.NOT_APPLICABLE
+    assert sports.features[Feature.INTRO].state == CellState.OFF
+    assert tv.features[Feature.PREVIEWS] is None
 
 
 def test_chapters_cell_per_server_type_and_switches():
@@ -128,3 +169,24 @@ def test_voice_cells_plex_emby_jellyfin_off():
     for server_type in (ServerType.EMBY, ServerType.JELLYFIN):
         cell = library_scopes(_cfg(server_type, [_lib()], voice=on))[0].features[Feature.VOICE]
         assert (cell.state, cell.reason) == (CellState.NOT_APPLICABLE, "Plex only")
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_photo_library_counts_previews_and_marks_the_rest_movies_and_tv_only(enabled):
+    cfg = _cfg(
+        libraries=[_lib("5", "Phone", "photo", enabled=enabled)],
+        markers={**_MARKERS_ON, "library_ids": ["5"]},
+        loudness={"enabled": True, "library_ids": ["5"]},
+        voice={"enabled": True, "library_ids": ["5"]},
+        output={"chapter_thumbnails": True},
+    )
+
+    features = library_scopes(cfg)[0].features
+
+    if enabled:
+        assert features[Feature.PREVIEWS] is None
+    else:
+        assert features[Feature.PREVIEWS].state == CellState.OFF
+    for feature in (Feature.CHAPTERS, Feature.INTRO, Feature.CREDITS, Feature.LOUDNESS, Feature.VOICE):
+        assert features[feature].state == CellState.NOT_APPLICABLE, feature
+        assert features[feature].reason == "Movies and TV only"

@@ -9,9 +9,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.loudness.plex_db import SourceChangedError
-from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
-from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
+from media_preview_generator.plex_db.codec import decode_extra_data, encode_extra_data
+from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError, PublishError, SourceChangedError
 from media_preview_generator.voice import plex_db
 from media_preview_generator.voice.plex_db import MARK_FIELD
 from media_preview_generator.voice.tracks import AudioTrack
@@ -20,9 +19,9 @@ from tests.voice.conftest import FILE, OFFSETS_ONLY, execute, make_blob, query
 DEADLINE = 1e12
 
 
-def _read(plex, **_):
-    parts, in_plex = plex_db.read_parts(plex.db, [FILE], deadline=DEADLINE)
-    assert in_plex
+def _read(plex):
+    parts = plex_db.read_parts(plex.db, [FILE], deadline=DEADLINE)
+    assert parts
     return parts[0]
 
 
@@ -67,7 +66,14 @@ def test_read_parts_fields(plex):
     assert part.tracks == (AudioTrack(11, 1, "aac", "ja"), AudioTrack(12, 2, "ac3", "en-US"))
     assert part.selected_stream_id == 12
     assert part.default_language == "en"
-    assert part.identity() == part[:9] + part[10:]
+
+
+@pytest.mark.parametrize("field", plex_db.VoicePart._fields)
+def test_identity_is_every_field_but_the_mark(plex, field):
+    part = _read(plex)
+    changed = part._replace(**{field: "something else"})
+
+    assert (changed.identity() == part.identity()) is (field == "mark")
 
 
 def test_read_parts_without_settings_or_mark(plex):
@@ -84,8 +90,8 @@ def test_read_parts_other_account_selection_ignored(plex):
 
 
 def test_read_parts_unknown_path(plex):
-    assert plex_db.read_parts(plex.db, ["/nowhere.mkv"], deadline=DEADLINE) == ([], False)
-    assert plex_db.read_parts(plex.db, [], deadline=DEADLINE) == ([], False)
+    assert plex_db.read_parts(plex.db, ["/nowhere.mkv"], deadline=DEADLINE) == []
+    assert plex_db.read_parts(plex.db, [], deadline=DEADLINE) == []
 
 
 def test_read_parts_excludes_optimized_and_deleted(plex):
@@ -93,9 +99,9 @@ def test_read_parts_excludes_optimized_and_deleted(plex):
     execute(plex.lib, "INSERT INTO media_items (id, metadata_item_id, duration, proxy_type) VALUES (2, 1, 5000, 42)")
     execute(plex.lib, "INSERT INTO media_parts (id, media_item_id, file) VALUES (2, 2, ?)", (copy,))
     execute(plex.lib, "INSERT INTO media_parts (id, media_item_id, file, deleted_at) VALUES (3, 1, '/gone.mkv', 5)")
-    assert plex_db.read_parts(plex.db, [copy, "/gone.mkv"], deadline=DEADLINE) == ([], False)
+    assert plex_db.read_parts(plex.db, [copy, "/gone.mkv"], deadline=DEADLINE) == []
     execute(plex.lib, "UPDATE media_parts SET deleted_at = 5 WHERE id = 1")
-    assert plex_db.read_parts(plex.db, [FILE], deadline=DEADLINE) == ([], False)
+    assert plex_db.read_parts(plex.db, [FILE], deadline=DEADLINE) == []
 
 
 def test_extras_and_music_flagged(plex):
@@ -180,8 +186,7 @@ def test_write_replaces_own_blob_for_redo(plex):
 
 
 def test_an_empty_replace_own_never_replaces_a_blob(plex):
-    """ "" is the sentinel of a record that names no blob: it matches nothing, whatever Plex holds. A sha256 is never
-    "", so the compare alone already holds; this pins the explicit guard for callers that pass ""."""
+    """ "" is the sentinel of a record that names no blob: it matches nothing, whatever Plex holds."""
     old = make_blob(speech=(0,))
     _add_blob(plex, old)
     _set_part_extra(plex, {MARK_FIELD: "2"})
@@ -282,7 +287,7 @@ def test_identity_change_leaves_previous_blob(plex, had_blob, monkeypatch):
         _add_blob(plex, make_blob(speech=(0,)))
     original_rows = _blob_rows(plex)
     expected = _read(plex)
-    begin = plex.db._begin_write
+    begin = plex.db.begin_write
     begun = []
 
     def begin_after_a_rescan(conn, deadline):
@@ -292,7 +297,7 @@ def test_identity_change_leaves_previous_blob(plex, had_blob, monkeypatch):
             execute(plex.lib, "UPDATE media_parts SET size = 1 WHERE id = 1")
         begin(conn, deadline)
 
-    monkeypatch.setattr(plex.db, "_begin_write", begin_after_a_rescan)
+    monkeypatch.setattr(plex.db, "begin_write", begin_after_a_rescan)
     with pytest.raises(SourceChangedError):
         _write(plex, make_blob(speech=(7,)), expected=expected)
     assert _blob_rows(plex) == original_rows
@@ -359,6 +364,51 @@ def test_read_back_mismatch_raises_after_the_write_stands(plex, monkeypatch):
     assert decode_extra_data(_part_extra(plex))[0][MARK_FIELD] == "2"
 
 
+@pytest.mark.parametrize("url_form", [False, True], ids=["json", "url-encoded"])
+def test_a_shift_left_behind_is_not_confirmed(plex, monkeypatch, url_form):
+    _settings(plex, 21, encode_extra_data({"at:autoOffset": "-500"}, url_form=url_form))
+    monkeypatch.setattr(plex_db, "clear_offsets", lambda conn, part_id: 0)
+
+    with pytest.raises(plex_db.WrittenUnconfirmed, match="subtitle shift"):
+        _write(plex)
+
+
+@pytest.mark.parametrize(
+    ("duration_ms", "data", "message"),
+    [(None, make_blob(), "no duration"), (10500, b"not gzip", "isn't Plex's format")],
+    ids=["no duration", "not a blob"],
+)
+def test_a_blob_that_cannot_be_checked_is_refused(plex, duration_ms, data, message):
+    expected = _read(plex)._replace(duration_ms=duration_ms)
+    with pytest.raises(PublishError, match=message):
+        _write(plex, data, expected=expected)
+    assert _blob_rows(plex) == [] and _part_extra(plex) is None
+
+
+@pytest.mark.parametrize(
+    ("undo", "message"),
+    [
+        (lambda plex: execute(plex.blobs, "DELETE FROM blobs"), "doesn't hold the voice activity blob"),
+        (lambda plex: execute(plex.lib, "UPDATE media_parts SET extra_data = NULL"), "doesn't show the voice activity"),
+        (
+            lambda plex: _settings(plex, 21, encode_extra_data({"at:autoOffset": "-500"})),
+            "still holds the cached subtitle shift",
+        ),
+    ],
+    ids=["blob", "mark", "shift"],
+)
+def test_read_back_sees_what_another_program_undid(plex, monkeypatch, undo, message):
+    real = plex_db._read_back
+
+    def undo_then_read_back(*args):
+        undo(plex)
+        return real(*args)
+
+    monkeypatch.setattr(plex_db, "_read_back", undo_then_read_back)
+    with pytest.raises(plex_db.WrittenUnconfirmed, match=message):
+        _write(plex)
+
+
 def _hold_write_lock(path):
     holder = sqlite3.connect(path, isolation_level=None)
     holder.execute("BEGIN IMMEDIATE")
@@ -406,6 +456,24 @@ def test_library_commit_failure_puts_the_blob_back_without_new_checks(plex, monk
         _write(plex, make_blob(speech=(7,)), expected=expected)
     assert _blob_rows(plex) == original and _part_extra(plex) is None
     assert checks.call_count == 1
+
+
+@pytest.mark.parametrize("had_blob", [True, False])
+def test_a_failed_commit_leaves_a_blob_plex_wrote_meanwhile(plex, monkeypatch, had_blob):
+    if had_blob:
+        _add_blob(plex, make_blob(speech=(0,)))
+    expected = _read(plex)
+    plexs = make_blob(speech=(8,))
+
+    def plex_replaces_the_blob_then_commit_fails(conn):
+        execute(plex.blobs, "UPDATE blobs SET blob = ?", (plexs,))
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(plex_db, "_commit", plex_replaces_the_blob_then_commit_fails)
+    with pytest.raises(PublishError):
+        _write(plex, make_blob(speech=(7,)), expected=expected)
+    assert [r[1] for r in _blob_rows(plex)] == [plexs]
+    assert _part_extra(plex) is None
 
 
 def _drop_column(path, table, column):
@@ -467,34 +535,43 @@ def test_schema_refusal_blobs_missing_column(plex):
         plex_db.blob_part_ids(plex.db, deadline=DEADLINE)
 
 
-def test_a_busy_library_is_worded_as_plex_busy_to_another_task(plex):
+def test_a_busy_library_is_worded_as_plex_busy_to_another_task(plex, monkeypatch):
     """While the writer waits for Plex's library lock, the library lock (not blobs.db's) is the one marked waiting."""
     import threading
 
-    from media_preview_generator.markers.publishers.plex_db import PLEX_BUSY_PREFIX, _holding_db_lock
+    from media_preview_generator.plex_db.errors import PLEX_BUSY_PREFIX
+    from media_preview_generator.plex_db.locks import _DatabaseLock, holding_db_lock
 
+    waiting = threading.Event()
+    start_waiting = _DatabaseLock.start_waiting_for_plex
+
+    def announce_the_wait(lock):
+        since = start_waiting(lock)
+        waiting.set()
+        return since
+
+    monkeypatch.setattr(_DatabaseLock, "start_waiting_for_plex", announce_the_wait)
     holder = _hold_write_lock(plex.lib)
     outcome: dict = {}
 
     def writer():
-        try:
-            plex_db.write_part(plex.db, 1, make_blob(), deadline=time.monotonic() + 1.5, expected=expected)
-        except DatabaseBusyError as exc:
-            outcome["writer"] = exc
+        outcome["written"] = plex_db.write_part(
+            plex.db, 1, make_blob(), deadline=time.monotonic() + 60, expected=expected
+        )
 
     expected = _read(plex)
     thread = threading.Thread(target=writer)
     thread.start()
     try:
-        time.sleep(0.5)
+        assert waiting.wait(30)
         with pytest.raises(DatabaseBusyError) as caught:
-            with _holding_db_lock(str(plex.lib), time.monotonic() + 0.3):
+            with holding_db_lock(str(plex.lib), time.monotonic() + 0.3):
                 pass
     finally:
-        thread.join(10)
         holder.close()
+        thread.join(30)
     assert str(caught.value).startswith(PLEX_BUSY_PREFIX)
-    assert "writer" in outcome
+    assert outcome == {"written": True}
 
 
 def test_library_commit_failure_releases_the_library_before_restoring(plex, monkeypatch):

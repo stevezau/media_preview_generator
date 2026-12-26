@@ -32,6 +32,23 @@ class TestPlaybackSpeed:
         assert speed.playback_speed(frame_rate) is None
 
 
+class TestPlayAlike:
+    @pytest.mark.parametrize(
+        ("one", "other", "alike"),
+        [
+            (FILM_FPS, FILM_FPS, True),
+            (PAL_FPS, PAL_FPS, True),
+            (FILM_FPS, PAL_FPS, False),
+            (PAL_FPS, FILM_FPS, False),
+            (None, FILM_FPS, True),
+            (PAL_FPS, None, True),
+            (None, None, True),
+        ],
+    )
+    def test_only_film_and_pal_cant(self, one, other, alike):
+        assert speed.play_alike(one, other) is alike
+
+
 class TestMatchSpeed:
     def test_a_group_at_one_speed_is_matched_as_it_is(self):
         assert speed.match_speed([FILM_FPS, FILM_FPS, FILM_FPS]) is None

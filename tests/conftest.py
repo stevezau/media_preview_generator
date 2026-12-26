@@ -6,8 +6,11 @@ temporary directories, and helper functions for mocking FFmpeg and Plex.
 """
 
 import atexit
+import functools
+import io
 import os
 import shutil
+import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -16,22 +19,25 @@ from unittest.mock import MagicMock
 import pytest
 
 from tests import module_app
+from tests.docs_toolchain import DOCS_BUILD_TIMEOUT_S, build_site
+from tests.helpers.app_state import reset_app_state
+from tests.helpers.ram_temp import ram_temp_root
+from tests.helpers.sign_in import sign_in
 from tests.helpers.vcr_scrub import _scrub_request_uri, _scrub_response_body
 from tests.module_app import module_flask_app, shared_flask_app  # noqa: F401
 
+# Their bare asserts keep pytest's value output. The fixtures below import them inside their bodies: the Windows job
+# loads this file, and the FFmpeg harness names signals Windows doesn't have.
+pytest.register_assert_rewrite("tests.helpers.chapters", "tests.helpers.ffmpeg_runs")
+
 # ---------------------------------------------------------------------------
-# tmp_path and pytest's own base temp dir default to /tmp. On this host /tmp is
-# ext4 on a loop device (~11.7ms per fsync), and the suite's sqlite-heavy
-# fixtures fsync a few thousand times, so /tmp adds minutes of pure disk-sync
-# wait. /dev/shm is tmpfs (RAM, no fsync cost). Redirect pytest's temp root
-# there when it looks safe: a run writes ~1.3GB, so require some headroom, and
-# never override an explicit PYTEST_DEBUG_TEMPROOT (e.g. CI or low-/dev/shm
-# hosts opting out). This must run before any tmp_path fixture is created.
+# tmp_path and pytest's own base temp dir default to /tmp. The suite's
+# sqlite-heavy fixtures fsync a few thousand times, so a /tmp on a slow disk
+# adds minutes of pure disk-sync wait; tmpfs has no fsync cost. An explicit
+# PYTEST_DEBUG_TEMPROOT wins. This must run before any tmp_path is created.
 # ---------------------------------------------------------------------------
-if "PYTEST_DEBUG_TEMPROOT" not in os.environ and os.path.isdir("/dev/shm"):
-    _shm_usage = shutil.disk_usage("/dev/shm")
-    if _shm_usage.free >= 4 * 1024**3:
-        os.environ["PYTEST_DEBUG_TEMPROOT"] = "/dev/shm"
+if "PYTEST_DEBUG_TEMPROOT" not in os.environ and (_ram_root := ram_temp_root()):
+    os.environ["PYTEST_DEBUG_TEMPROOT"] = _ram_root
 
 # ---------------------------------------------------------------------------
 # Every default config location (webhook history, jobs.db, markers.db, ffmpeg
@@ -44,6 +50,13 @@ if "PYTEST_DEBUG_TEMPROOT" not in os.environ and os.path.isdir("/dev/shm"):
 _TEST_CONFIG_DIR = tempfile.mkdtemp(prefix="mpg-test-config-")
 os.environ["CONFIG_DIR"] = _TEST_CONFIG_DIR
 atexit.register(shutil.rmtree, _TEST_CONFIG_DIR, ignore_errors=True)
+
+
+def _container_markers() -> tuple[str, ...]:
+    """The app's container marker files, read before ``_outside_docker`` blanks them for a test."""
+    from media_preview_generator import utils
+
+    return utils._CONTAINER_MARKERS
 
 
 def _share_werkzeug_url_builders() -> None:
@@ -62,7 +75,7 @@ def _share_werkzeug_url_builders() -> None:
         return
     builders: dict[tuple, object] = {}
 
-    def shared_compile_builder(self: Rule, append_unknown: bool = True):  # noqa: ANN202 - Werkzeug's private signature
+    def shared_compile_builder(self: Rule, append_unknown: bool = True):  # Werkzeug's private signature
         trace = getattr(self, "_trace", None)
         defaults = self.defaults or {}
         if trace is None or any(is_dynamic and part in defaults for is_dynamic, part in trace):
@@ -77,6 +90,7 @@ def _share_werkzeug_url_builders() -> None:
 
 
 _share_werkzeug_url_builders()
+_CONTAINER_MARKERS = _container_markers()
 
 
 if sys.platform == "darwin":
@@ -85,11 +99,12 @@ if sys.platform == "darwin":
     @pytest.fixture(autouse=True)
     def _plex_folders_are_linux_plex(monkeypatch):
         """The fixtures build Linux Plex folders, Preferences.xml beside the database. On a Mac, read them as that
-        rather than as a Linux Plex shared into macOS, which the publisher refuses (``plex_db._linux_plex_on_a_mac``).
+        rather than as a Linux Plex shared into macOS, which the publisher refuses
+        (``plex_db.locks.linux_plex_on_a_mac``).
         tests/nodes/test_plex_db_macos.py switches it back on where it tests the Mac's own Plex."""
-        from media_preview_generator.markers.publishers import plex_db
+        from media_preview_generator.plex_db import locks
 
-        monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_PLIST", False)
+        monkeypatch.setattr(locks, "_PLEX_PREFS_IN_PLIST", False)
 
     @pytest.fixture(autouse=True)
     def _profile_5_off_a_mac(monkeypatch):
@@ -101,6 +116,48 @@ if sys.platform == "darwin":
 
 
 @pytest.fixture(autouse=True)
+def _outside_docker(monkeypatch):
+    """Every test starts outside Docker, whatever the host is, so the suite takes the same branches on a developer
+    machine, in CI and inside the app image. ``in_docker`` turns Docker on."""
+    from media_preview_generator import utils
+
+    monkeypatch.setattr(utils, "_CONTAINER_MARKERS", ())
+    monkeypatch.delenv("container", raising=False)
+    monkeypatch.delenv("DOCKER_CONTAINER", raising=False)
+    # The answer to "can this setpriv set a parent death signal" is kept per process; a test may have faked it.
+    utils._setpriv_checked.cache_clear()
+    yield
+    utils._setpriv_checked.cache_clear()
+
+
+@pytest.fixture
+def in_docker(monkeypatch):
+    """Run as the app does in Docker, where FFmpeg and the analysis helpers start behind ``setpriv``."""
+    monkeypatch.setenv("DOCKER_CONTAINER", "true")
+
+
+@pytest.fixture
+def real_container_markers(monkeypatch):
+    """The marker files ``is_docker_environment`` looks for, for the tests of that detection itself."""
+    monkeypatch.setattr("media_preview_generator.utils._CONTAINER_MARKERS", _CONTAINER_MARKERS)
+
+
+@pytest.fixture(autouse=True)
+def _reset_app_state(request):
+    """Start and end every test without the web app's singletons (``reset_app_state``).
+
+    A module with ``SHARED_FLASK_APP`` keeps its app, and those with it, for the whole module; ``tests/module_app.py``
+    puts it back between tests.
+    """
+    if getattr(request.module, "SHARED_FLASK_APP", False):
+        yield
+        return
+    reset_app_state()
+    yield
+    reset_app_state()
+
+
+@pytest.fixture(autouse=True)
 def _reset_process_state():
     """Forget the process-wide state a test can leave behind, before and after every test.
 
@@ -109,28 +166,43 @@ def _reset_process_state():
     - The shutdown flag, the frame-cache singleton (its ``base_dir`` lock trips the "already initialised with a
       different base_dir" guard), the Plex and Jellyfin refresh throttles (tests reuse the same folders and URL) and
       the trusted Plex database file and schema checks.
+    - What was learned about a server at the tests' shared addresses: that it is unreachable, that its certificate
+      went unchecked (both logged once) and its scheduled-jobs settings; and the Inspector's servers resting after a
+      timeout.
+    - The Vulkan probe's answer, so one test's fake device isn't the next one's.
+    - Which job each thread logs for: a test that runs a dispatcher check itself registers its own thread.
+    - A ``settings.json`` saved in the per-process config folder by a test that set no folder of its own: the next
+      test's first settings read would load it, and log that it did.
     - The text-detection pool's CPU limit source: a node's credits op sizes the pool by its own tasks, the app's tests
       by the settings. Looked up, not imported: most tests never load text detection.
     """
-    from media_preview_generator import plex_client, shutdown
+    from media_preview_generator import shutdown
+    from media_preview_generator.gpu import vulkan_probe
+    from media_preview_generator.inspector import lookups
+    from media_preview_generator.jobs import worker
     from media_preview_generator.jobs.gpu_fallback import get_gpu_fallback_tracker
     from media_preview_generator.markers.publishers import plex_db
-    from media_preview_generator.servers import jellyfin
-
-    try:
-        from media_preview_generator.processing.frame_cache import reset_frame_cache
-    except Exception:  # noqa: BLE001 - a broken import must not stop every test
-        reset_frame_cache = None
+    from media_preview_generator.plex_db import database
+    from media_preview_generator.processing.frame_cache import reset_frame_cache
+    from media_preview_generator.servers import jellyfin_connection, plex_client, plex_scheduled_jobs
 
     def reset() -> None:
         get_gpu_fallback_tracker().reset()
         shutdown._shutting_down = False
-        if reset_frame_cache is not None:
-            reset_frame_cache()
+        reset_frame_cache()
         plex_client._partial_scan_sent_at.clear()
-        jellyfin._full_refresh_sent_at.clear()
+        plex_client._plex_outages.clear()
+        plex_client._unchecked_certificate_warned.clear()
+        plex_scheduled_jobs._cache.clear()
+        lookups._silent.clear()
+        worker._job_thread_to_job_id.clear()
+        vulkan_probe._reset_vulkan_device_cache()
+        jellyfin_connection._full_refresh_sent_at.clear()
+        jellyfin_connection._timeouts.clear()
         plex_db._ready_file_checks.clear()
-        plex_db._schema_read_ok_at.clear()
+        database._schema_read_ok_at.clear()
+        # Unlinked by name, without looking first: a test's stand-in for os.stat can still be in place here.
+        Path(_TEST_CONFIG_DIR, "settings.json").unlink(missing_ok=True)
 
     reset()
     yield
@@ -146,8 +218,8 @@ def _grouped_by_folder(args: list[str], invocation_dir: Path) -> list[str]:
     """The command line's test paths with each folder's paths together, folders and paths in first-seen order.
 
     pytest 9 binds a conftest's fixtures to the first collector of its folder. A folder named twice with another
-    folder's path between (``tests/markers/a.py tests/test_jobs.py tests/markers/b.py``) gets a second collector, and
-    the second group's tests lose that conftest's fixtures (``client``) and autouse fixtures.
+    folder's path between (``tests/markers/a.py tests/web/test_jobs.py tests/markers/b.py``) gets a second collector,
+    and the second group's tests lose that conftest's fixtures (``client``) and autouse fixtures.
 
     Args:
         args: Paths or node ids (``path::Class::test``), relative to ``invocation_dir`` or absolute.
@@ -166,37 +238,43 @@ def _grouped_by_folder(args: list[str], invocation_dir: Path) -> list[str]:
     return [args[i] for i in order]
 
 
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Give every test that needs the built docs site the time a Jekyll build may take.
+
+    The build runs inside whichever test asks first (the ``site`` fixture), and a Docker build installs
+    the gems first; under the 30 s default a slow one ends the whole run.
+    """
+    for item in items:
+        if "site" in getattr(item, "fixturenames", ()) and item.get_closest_marker("timeout") is None:
+            item.add_marker(pytest.mark.timeout(DOCS_BUILD_TIMEOUT_S))
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """Collect each folder of the command line's test paths once (see ``_grouped_by_folder``)."""
     config.args[:] = _grouped_by_folder(list(config.args), config.invocation_params.dir)
 
 
-# ---------------------------------------------------------------------------
-# Session-wide: swap APScheduler's SQLAlchemyJobStore for MemoryJobStore.
-#
-# ScheduleManager.__init__ instantiates SQLAlchemyJobStore(url=...) which
-# creates a sqlite DB per test (hot path in the Flask-app suites that
-# re-create the app per test). MemoryJobStore is a drop-in for our tests
-# because no test exercises cross-restart jobstore persistence — schedule
-# metadata is persisted via schedules.json, not the APScheduler jobstore.
-#
-# We replace the class reference at import time (before any test runs) so
-# the swap is in effect for every subsequent import of web.scheduler.
-# A small wrapper absorbs the ``url=...`` kwarg that MemoryJobStore
-# doesn't accept.
-# ---------------------------------------------------------------------------
-try:
-    from apscheduler.jobstores.memory import MemoryJobStore as _MemoryJobStore
+def _keep_scheduler_jobs_in_memory() -> None:
+    """Swap the scheduler's SQLite job store for APScheduler's in-memory one, for the whole run.
 
-    import media_preview_generator.web.scheduler as _sched_mod
+    Every ``ScheduleManager`` would otherwise create a SQLite database, in each of the tests that build the Flask app.
+    No test restarts a scheduler on a saved job store: schedules persist in ``schedules.json``.
+    """
+    from apscheduler.jobstores.memory import MemoryJobStore
 
-    class _TestMemoryJobStore(_MemoryJobStore):
-        def __init__(self, *args, **kwargs):  # noqa: D401
+    from media_preview_generator.web import scheduler
+
+    class UrlIgnoringMemoryJobStore(MemoryJobStore):
+        def __init__(self, url: str) -> None:
             super().__init__()
 
-    _sched_mod.SQLAlchemyJobStore = _TestMemoryJobStore
-except ImportError:  # pragma: no cover
-    pass
+    scheduler.SQLAlchemyJobStore = UrlIgnoringMemoryJobStore
+
+
+_keep_scheduler_jobs_in_memory()
+
+
+_real_getaddrinfo = socket.getaddrinfo
 
 
 def _fail_unmocked_network_fast() -> None:
@@ -208,16 +286,14 @@ def _fail_unmocked_network_fast() -> None:
 
     Resolving anything but loopback raises at once, so the same code takes the same branch at the same speed every
     time. Installed once at import, so no test pays for it; a test that patches ``socket.getaddrinfo`` itself gets
-    its patch undone back to this guard. Tests that WANT a network call must mock it.
+    its patch undone back to this guard. Tests that WANT a network call must mock it; only a test whose cassette is
+    being recorded gets through (``_reach_the_server_being_recorded``).
     """
-    import socket
-
-    real_getaddrinfo = socket.getaddrinfo
     loopback = {"localhost", "localhost.localdomain", "127.0.0.1", "0.0.0.0", "::1", "", None}
 
     def guarded_getaddrinfo(host, port, *args, **kwargs):
         if host in loopback:
-            return real_getaddrinfo(host, port, *args, **kwargs)
+            return _real_getaddrinfo(host, port, *args, **kwargs)
         raise socket.gaierror(socket.EAI_NONAME, f"[test sandbox] refusing to resolve {host!r}")
 
     socket.getaddrinfo = guarded_getaddrinfo
@@ -226,11 +302,21 @@ def _fail_unmocked_network_fast() -> None:
 _fail_unmocked_network_fast()
 
 
+@pytest.fixture
+def set_frame_interval(monkeypatch):
+    """Give the whole app this thumbnail interval for one test, as saving it in Settings would."""
+
+    def _set(seconds: int) -> None:
+        monkeypatch.setattr("media_preview_generator.config.global_frame_interval", lambda read: seconds)
+
+    return _set
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _isolate_dotenv_from_tests():
     """Prevent the developer's local ``.env`` from leaking into the test suite.
 
-    Production ``load_config()`` calls ``dotenv.load_dotenv()`` unconditionally,
+    Production ``upgrade._migrate_env_vars()`` calls ``dotenv.load_dotenv()``,
     which reads the repo-root ``.env`` into ``os.environ``. On a dev machine
     that file holds real ``PLEX_URL`` / ``PLEX_TOKEN`` values; once they land in
     ``os.environ`` they survive ``reset_settings_manager()`` and every
@@ -243,22 +329,29 @@ def _isolate_dotenv_from_tests():
     (b) pre-clean ``os.environ`` of every migration key (plus the deprecated
     ones, in case a developer shell still sets them).
     """
-    import media_preview_generator.config as _config_mod
-    from media_preview_generator.upgrade import _DEPRECATED_ENV_VARS, _ENV_MIGRATION_MAP
+    import media_preview_generator.upgrade as _upgrade_mod
+    from media_preview_generator.upgrade import _ENV_MIGRATION_MAP, _IGNORED_ENV_VARS, _SEEDED_GPU_ENV_VARS
 
-    original_load_dotenv = _config_mod.load_dotenv
-    _config_mod.load_dotenv = lambda *a, **kw: None
+    original_load_dotenv = _upgrade_mod.load_dotenv
+    _upgrade_mod.load_dotenv = lambda *a, **kw: None
 
-    keys_to_clean = [env_name for env_name, *_ in _ENV_MIGRATION_MAP] + list(_DEPRECATED_ENV_VARS)
-    saved = {k: os.environ.pop(k, None) for k in keys_to_clean}
+    keys_to_clean = [env_name for env_name, *_ in _ENV_MIGRATION_MAP]
+    keys_to_clean += [*_SEEDED_GPU_ENV_VARS, "PLEX_LIBRARIES", *_IGNORED_ENV_VARS]
+    saved = {k: os.environ.pop(k) for k in keys_to_clean if k in os.environ}
 
     try:
         yield
     finally:
-        _config_mod.load_dotenv = original_load_dotenv
-        for k, v in saved.items():
-            if v is not None:
-                os.environ[k] = v
+        _upgrade_mod.load_dotenv = original_load_dotenv
+        os.environ.update(saved)
+
+
+@pytest.fixture(autouse=True)
+def _reach_the_server_being_recorded(request, monkeypatch):
+    """With ``--record-mode``, give a ``vcr`` test the real resolver back."""
+    if request.node.get_closest_marker("vcr") is None or request.getfixturevalue("record_mode") == "none":
+        return
+    monkeypatch.setattr(socket, "getaddrinfo", _real_getaddrinfo)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -266,14 +359,13 @@ def _no_real_vulkan_check():
     """The per-GPU Vulkan check runs the Vulkan probe (FFmpeg) and reads /dev/dri; no test wants the host's answer.
     Tests of the check itself call ``check_gpus`` or import ``get_vulkan_checks`` before this patch applies."""
     from media_preview_generator.gpu import vulkan_check
-    from media_preview_generator.web.routes import api_vulkan
 
-    def no_checks(gpus, nvidia_diag=None):
+    def no_checks(gpus):
         return [None] * len(gpus)
 
     with pytest.MonkeyPatch.context() as session_patch:
         session_patch.setattr(vulkan_check, "get_vulkan_checks", no_checks)
-        session_patch.setattr(api_vulkan, "get_vulkan_checks", no_checks)
+        session_patch.setattr(vulkan_check, "get_vulkan_checks", no_checks)
         yield
 
 
@@ -284,26 +376,33 @@ def fixtures_dir():
 
 
 def write_bif(
-    path, *, frames: int | None = None, multiplier_ms: int = 10_000, timestamps: list[int] | None = None
+    path,
+    *,
+    frames: int | None = None,
+    multiplier_ms: int = 10_000,
+    timestamps: list[int] | None = None,
+    jpegs: list[bytes] | None = None,
 ) -> str:
-    """Write a minimal BIF with one tiny JPEG per index entry.
+    """Write a minimal BIF with one JPEG per index entry.
 
     Args:
         path: Destination file; parent directories are created.
-        frames: Frame count (default: ``len(timestamps)``).
+        frames: Frame count (default: ``len(timestamps)`` or ``len(jpegs)``).
         multiplier_ms: Header interval multiplier in milliseconds.
         timestamps: Index timestamps (default: ``0, 1, 2, ...``).
+        jpegs: The frames' bytes, for a test that reads the pictures back (default: tiny stand-ins).
 
     Returns:
         The path as a string.
     """
     import struct
 
-    from media_preview_generator.bif_reader import BIF_MAGIC
+    from media_preview_generator.output.bif_reader import BIF_MAGIC
 
     if timestamps is None:
-        timestamps = list(range(frames or 0))
-    jpegs = [b"\xff\xd8\xff" + bytes([i % 256]) * 10 for i in range(len(timestamps))]
+        timestamps = list(range(len(jpegs) if jpegs is not None else frames or 0))
+    if jpegs is None:
+        jpegs = [b"\xff\xd8\xff" + bytes([i % 256]) * 10 for i in range(len(timestamps))]
     header = BIF_MAGIC + struct.pack("<III", 0, len(jpegs), multiplier_ms) + b"\x00" * 44
     offset = len(header) + 8 * (len(jpegs) + 1)
     index = b""
@@ -315,6 +414,16 @@ def write_bif(
     with open(path, "wb") as f:
         f.write(header + index + b"".join(jpegs))
     return str(path)
+
+
+def page_token(client, path: str = "/logs", headers: dict | None = None) -> str:
+    """The CSRF token a page of the app hands its scripts (base.html's meta tag)."""
+    import re
+
+    html = client.get(path, headers=headers).get_data(as_text=True)
+    match = re.search(r'<meta name="csrf-token" content="([^"]+)"', html)
+    assert match, f"{path} has no csrf-token meta tag"
+    return match.group(1)
 
 
 # Metadata-only changes: an *arr re-import that re-hardlinks the file, a chmod, a touch that keeps its times.
@@ -381,11 +490,18 @@ def change_source(path, how: str) -> None:
 
 
 @pytest.fixture
+def previews_on_for_every_path(monkeypatch):
+    """For tests of webhook batching and delays: every path gets a preview job. Which files get one is covered in
+    tests/journeys/test_journey_webhook_jobs_per_feature.py."""
+    monkeypatch.setattr("media_preview_generator.web.webhook_batching.previews_wanted", lambda path, pin: True)
+
+
+@pytest.fixture
 def mock_auth_config(tmp_path, monkeypatch):
     """Point the auth module and settings singleton at ``tmp_path``."""
     monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", str(tmp_path / "auth.json"))
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(tmp_path))
-    from media_preview_generator.web.routes import clear_gpu_cache
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+    from media_preview_generator.gpu.cache import clear_gpu_cache
     from media_preview_generator.web.settings_manager import reset_settings_manager
 
     reset_settings_manager()
@@ -417,11 +533,72 @@ def client(flask_app):
 
 
 @pytest.fixture
+def job_runner_app(tmp_path, monkeypatch):
+    """A set-up app with one Plex server, for tests that drive real preview jobs through ``start_job_async``."""
+    from tests.journeys.conftest import build_journey_app, make_plex_config_folder
+
+    return build_journey_app(
+        tmp_path,
+        monkeypatch,
+        {
+            "setup_complete": True,
+            "webhook_enabled": True,
+            "media_servers": [
+                {
+                    "id": "plex-1",
+                    "type": "plex",
+                    "name": "Plex Main",
+                    "enabled": True,
+                    "url": "http://plex:32400",
+                    "auth": {"token": "tok"},
+                    "libraries": [{"id": "1", "name": "Movies", "enabled": True}],
+                    "output": {"adapter": "plex_bundle", "plex_config_folder": make_plex_config_folder(tmp_path)},
+                }
+            ],
+        },
+    )
+
+
+@pytest.fixture
+def authenticated_client(flask_app, client):
+    """``client`` on a set-up app, signed in, with CSRF off."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().complete_setup()
+    flask_app.config["WTF_CSRF_ENABLED"] = False
+    sign_in(client)
+    return client
+
+
+@pytest.fixture
+def authed_client(client):
+    """``client`` with a signed-in session."""
+    from tests.helpers.sign_in import sign_in
+
+    sign_in(client)
+    return client
+
+
+@pytest.fixture
 def auth_headers():
     """Valid ``X-Auth-Token`` header for the app built on ``mock_auth_config``."""
     from media_preview_generator.web.auth import get_auth_token
 
     return {"X-Auth-Token": get_auth_token()}
+
+
+@pytest.fixture
+def two_cpu_worker_app(request):
+    """The module's app (``SHARED_FLASK_APP``), with one disabled GPU and two CPU workers and nothing paused."""
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    app = request.getfixturevalue("shared_flask_app")
+    disabled_gpu = {"device": "cuda:0", "name": "GPU", "enabled": False, "workers": 0, "ffmpeg_threads": 2}
+    with app.app_context():
+        settings = get_settings_manager()
+        settings.update({"gpu_config": [disabled_gpu], "cpu_threads": 2})
+        settings.processing_paused = False
+    return app
 
 
 @pytest.fixture
@@ -444,34 +621,84 @@ def loguru_caplog(caplog):
 
 
 @pytest.fixture
-def mock_config():
-    """Create a mock Config object with sensible defaults."""
-    config = MagicMock()
-    config.plex_url = "http://localhost:32400"
-    config.plex_token = "test_token_12345"
-    config.plex_timeout = 60
-    config.plex_libraries = []
-    config.plex_config_folder = "/config/plex"
-    config.plex_local_videos_path_mapping = ""
-    config.plex_videos_path_mapping = ""
-    config.path_mappings = []
-    config.plex_bif_frame_interval = 5
-    config.thumbnail_quality = 4
-    config.regenerate_thumbnails = False
-    config.gpu_threads = 1
-    config.cpu_threads = 1
-    config.gpu_config = []
-    config.tmp_folder = "/tmp/media_preview_generator"
-    config.tmp_folder_created_by_us = False
-    config.ffmpeg_path = "/usr/bin/ffmpeg"
-    config.ffmpeg_threads = 2
-    config.tonemap_algorithm = "hable"
-    config.routing_rules = {"dolby_vision": False, "hdr": False}  # tests that route files switch rules on
-    config.log_level = "INFO"
-    config.worker_pool_timeout = 30
-    # None so libraries are filtered by plex_libraries (titles), not by ID
-    config.plex_library_ids = None
-    return config
+def mock_config(tmp_path):
+    """A real ``Config`` with test values and temp folders under ``tmp_path``; assign to a field to override it.
+
+    Not a mock: every field nobody sets has the default a real run would see, and a name ``Config`` doesn't have fails.
+    The temp folders aren't created, so ``tmp_path`` starts empty.
+    """
+    from media_preview_generator.config import Config
+
+    return Config(
+        plex_url="http://localhost:32400",
+        plex_token="test_token_12345",
+        plex_timeout=60,
+        plex_verify_ssl=True,
+        plex_config_folder="/config/plex",
+        thumbnail_interval=5,
+        thumbnail_quality=4,
+        regenerate_thumbnails=False,
+        sort_by=None,
+        gpu_threads=1,
+        cpu_threads=1,
+        ffmpeg_threads=2,
+        tmp_folder=str(tmp_path / "tmp"),
+        ffmpeg_path="/usr/bin/ffmpeg",
+        log_level="INFO",
+        routing_rules={"dolby_vision": False, "hdr": False},  # tests that route files switch rules on
+        working_tmp_folder=str(tmp_path / "tmp"),
+    )
+
+
+@pytest.fixture
+def ffmpeg_run(mock_config, tmp_path):
+    """Preview one file with FFmpeg replaced by a script of attempts; see ``tests/helpers/ffmpeg_runs.py``."""
+    from tests.helpers.ffmpeg_runs import make_ffmpeg_run
+
+    return make_ffmpeg_run(mock_config, tmp_path)
+
+
+@pytest.fixture
+def chapter_config():
+    """The settings a chapter run reads."""
+    from tests.helpers.chapters import make_chapter_config
+
+    return make_chapter_config()
+
+
+@pytest.fixture
+def chapter_plan(tmp_path):
+    """A prepared two-chapter plan for a stable file."""
+    from tests.helpers.chapters import make_chapter_plan
+
+    return make_chapter_plan(tmp_path)
+
+
+@pytest.fixture
+def chapter_extraction(monkeypatch):
+    """``(extract, register)``: the mocks standing in for the frame grab and the Plex registration."""
+    from tests.helpers.chapters import make_chapter_extraction
+
+    return make_chapter_extraction(monkeypatch)
+
+
+def plex_server_config(config):
+    """The saved Plex server the Plex settings of ``config`` (the ``mock_config`` fixture) describe."""
+    from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+
+    return ServerConfig(
+        id="plex-test",
+        type=ServerType.PLEX,
+        name="Test Plex",
+        enabled=True,
+        url=config.plex_url,
+        auth={"token": config.plex_token},
+        verify_ssl=config.plex_verify_ssl,
+        timeout=config.plex_timeout,
+        libraries=[Library(id=key, name=key, remote_paths=(), enabled=True) for key in config.plex_library_ids or []],
+        path_mappings=[],
+        output={"plex_config_folder": config.plex_config_folder},
+    )
 
 
 @pytest.fixture(scope="session")
@@ -530,13 +757,6 @@ def hdr10_video_mediainfo_cant_read(tmp_path_factory) -> str:
 
 
 @pytest.fixture
-def temp_dir():
-    """Create a temporary directory for tests that is cleaned up afterwards."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        yield tmpdir
-
-
-@pytest.fixture
 def mock_plex_server():
     """Create a mock Plex server with common methods."""
     plex = MagicMock()
@@ -585,17 +805,16 @@ def _neutralize_create_app(monkeypatch):
       app per test piled up ~800 add/removes whose flushes raced pytest's stdout capture.
     - ``_start_node_registry`` starts the nodes' health loop, a daemon thread that would read whichever settings
       manager the next test builds. Tests of the registry build their own ``NodeRegistry`` and start it themselves.
+    - ``_start_plex_webhook_secret_move`` would ask plex.tv about any Plex webhook a test's settings hold.
     """
-    try:
-        import media_preview_generator.logging_config as lc_mod
-        import media_preview_generator.web.app as app_mod
-        from media_preview_generator.nodes import registry as registry_mod
-    except ImportError:
-        yield
-        return
+    import media_preview_generator.logging_config as lc_mod
+    import media_preview_generator.web.app as app_mod
+    from media_preview_generator.nodes import registry as registry_mod
+
     noop = lambda *a, **kw: None  # noqa: E731
     monkeypatch.setattr(app_mod, "_prewarm_caches", noop)
     monkeypatch.setattr(app_mod, "_start_node_registry", noop)
+    monkeypatch.setattr(app_mod, "_start_plex_webhook_secret_move", noop)
     monkeypatch.setattr(lc_mod, "setup_logging", noop)
     monkeypatch.setattr(app_mod, "setup_logging", noop, raising=False)
     registry_mod.set_registry(None)
@@ -621,17 +840,41 @@ def _reset_shared_dispatcher():
     its singleton after dispatch has stopped so mocked startup runners cannot
     leave reservations referring to another test's jobs.
     """
-    try:
-        from media_preview_generator.jobs.dispatcher import reset_dispatcher
-        from media_preview_generator.web.job_gate import reset_job_gate
-    except ImportError:
-        yield
-        return
+    from media_preview_generator.jobs.dispatcher import reset_dispatcher
+    from media_preview_generator.web.job_gate import reset_job_gate
+
     reset_dispatcher()
     reset_job_gate()
     yield
     reset_dispatcher()
     reset_job_gate()
+
+
+@pytest.fixture(autouse=True)
+def _shut_down_dispatchers(monkeypatch):
+    """Stop the dispatch loop of every ``JobDispatcher`` a test builds and leaves running, pass or fail.
+
+    ``_reset_shared_dispatcher`` only knows the singleton; a test that builds its own and fails before
+    ``shutdown()`` would leave the loop thread running for the rest of the xdist worker.
+    """
+    import threading
+
+    from media_preview_generator.jobs import dispatcher as dispatcher_mod
+
+    created = []
+    real_init = dispatcher_mod.JobDispatcher.__init__
+
+    def recording_init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        created.append(self)
+
+    monkeypatch.setattr(dispatcher_mod.JobDispatcher, "__init__", recording_init)
+    yield
+    for dispatcher in created:
+        # A test of the start-up itself leaves a stand-in thread here, which there is nothing to stop.
+        thread = dispatcher._dispatch_thread
+        if isinstance(thread, threading.Thread) and thread.is_alive():
+            dispatcher.shutdown()
 
 
 @pytest.fixture(autouse=True)
@@ -642,11 +885,8 @@ def _close_job_managers(monkeypatch):
     whose thread holds the manager, so a test that just drops one leaks both for the rest of the xdist worker's
     run. A few hundred of those pushed a worker past fd 1024, where ``select.select`` raises ValueError.
     """
-    try:
-        from media_preview_generator.web import jobs as jobs_mod
-    except ImportError:
-        yield
-        return
+    from media_preview_generator.web import jobs as jobs_mod
+
     created = []
     real_init = jobs_mod.JobManager.__init__
 
@@ -659,9 +899,9 @@ def _close_job_managers(monkeypatch):
     yield
     for manager in created:
         manager.close()
-    with jobs_mod._job_lock:
-        if any(jobs_mod._job_manager is manager for manager in created):
-            jobs_mod._job_manager = None
+    with jobs_mod.job_lock:
+        if any(jobs_mod.job_manager is manager for manager in created):
+            jobs_mod.job_manager = None
 
 
 @pytest.fixture(autouse=True)
@@ -670,8 +910,8 @@ def _neutralize_real_world_calls(request, monkeypatch):
     otherwise make on a developer's laptop or on an unsandboxed CI runner.
 
     With the sync shim below, ``POST /api/jobs`` route handlers run
-    ``run_job`` inline. That path calls ``plex_server(config)`` and
-    ``_ensure_gpu_cache()`` *before* the mocked ``run_processing``. On a
+    ``run_job`` inline. That path calls ``plex_server(url, token, ...)`` and
+    ``ensure_gpu_cache()`` *before* the mocked ``run_processing``. On a
     developer box with ``PLEX_URL`` set this would connect to the user's
     real Plex library (we observed ``Retrieved 9949 media files from
     library 'Movies'`` in a 34 s test run). On CI it would hang on the
@@ -680,52 +920,45 @@ def _neutralize_real_world_calls(request, monkeypatch):
 
     Tests that want the real call (the vendor-API cassette tests and the
     integration suite) opt out by marking themselves ``real_plex_server`` or
-    ``real_gpu_detection``.
+    ``real_gpu_detection``. Asking for ``plex_credentials`` (the live test
+    server) keeps the real ``plex_server`` too, so a forgotten marker can't
+    let a live-server test pass against the stand-in.
     """
-    from media_preview_generator.gpu import ffmpeg_capabilities
+    from media_preview_generator.gpu import detect, ffmpeg_capabilities
+    from media_preview_generator.servers import plex_client
 
     # The ``tonemap_cuda`` and ``tonemap_videotoolbox`` probes run FFmpeg; no test wants the host's answer. Every test
     # starts with both "not available", so NVIDIA Dolby Vision Profile 5 takes the libplacebo path unless the test
-    # patches ``ffmpeg_has_tonemap_cuda_dovi``, Apple's fails unless it patches ``ffmpeg_has_tonemap_videotoolbox_dovi``,
-    # and the once-only INFO line about the NVIDIA path counts as logged. Tests of the probe itself call
-    # ``_reset_tonemap_cuda_dovi_cache`` first.
+    # patches ``ffmpeg_has_tonemap_cuda_dovi``, Apple's fails unless it patches
+    # ``ffmpeg_has_tonemap_videotoolbox_dovi``, and the once-only INFO line about the NVIDIA path counts as logged.
+    # Tests of the probe itself call ``_reset_tonemap_cuda_dovi_cache`` first.
     monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", False)
     monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_VIDEOTOOLBOX_DOVI", False)
     monkeypatch.setattr(ffmpeg_capabilities, "_NVIDIA_DV5_PATH_LOGGED", True)
 
-    if request.node.get_closest_marker("real_plex_server") is None:
-        try:
-            import media_preview_generator.plex_client as pc_mod
-
-            mock_server = MagicMock()
-            mock_server.library.sections.return_value = []
-            monkeypatch.setattr(pc_mod, "plex_server", lambda *a, **kw: mock_server, raising=True)
-        except ImportError:
-            pass
+    if request.node.get_closest_marker("real_plex_server") is None and "plex_credentials" not in request.fixturenames:
+        mock_server = MagicMock()
+        mock_server.library.sections.return_value = []
+        monkeypatch.setattr(plex_client, "plex_server", lambda *a, **kw: mock_server)
 
     if request.node.get_closest_marker("real_gpu_detection") is None:
         # Replace ``detect_all_gpus`` at its source so every lazy import
-        # site (``_ensure_gpu_cache``, ``gpu_detection_extended`` tests)
+        # site (``ensure_gpu_cache``, ``gpu_detection_extended`` tests)
         # picks up the stub. Patching the cache isn't enough: module-
-        # scoped reset fixtures (e.g. ``test_routes.py::_reset_singletons``
-        # → ``clear_gpu_cache``) wipe the cache before our value can be
-        # read, which sends ``_ensure_gpu_cache`` back to the real ffmpeg
+        # scoped reset fixtures (``_reset_app_state`` → ``clear_gpu_cache``) wipe the cache before our value can be
+        # read, which sends ``ensure_gpu_cache`` back to the real ffmpeg
         # subprocess probes.
-        try:
-            import media_preview_generator.gpu.detect as gd_mod
-
-            monkeypatch.setattr(gd_mod, "detect_all_gpus", lambda *a, **kw: [], raising=True)
-        except ImportError:
-            pass
+        monkeypatch.setattr(detect, "detect_all_gpus", lambda *a, **kw: [])
 
 
 @pytest.fixture(autouse=True)
 def _sync_start_job_async(request, monkeypatch):
-    """Run ``_start_job_async`` synchronously (no daemon thread) by default.
+    """Run ``start_job_async`` synchronously (no daemon thread) by default.
 
     Route handlers (``POST /api/jobs``, webhook endpoints, settings resume, …)
-    normally spawn a daemon ``run_job`` thread via
-    ``media_preview_generator.web.routes.job_runner._start_job_async``. That
+    normally spawn a daemon ``run_job`` thread: previews in
+    ``jobs/preview_job``, Intro & Credits in ``markers/job_runner``,
+    loudness and voice activity in ``audio_jobs/runner``. That
     thread escapes the test's ``with patch(...)`` scope and keeps running
     after teardown — enumerating the real Plex library (if ``PLEX_URL`` is
     set), probing real GPUs, and flooding stderr with ``I/O operation on
@@ -733,27 +966,23 @@ def _sync_start_job_async(request, monkeypatch):
     surviving threads pile up in a single xdist worker and stall progress
     for ~10 minutes before the last batch drains.
 
-    Replacing ``threading.Thread`` (only inside the ``job_runner`` module)
+    Replacing ``threading.Thread`` (only inside ``jobs.admission``, which starts every runner)
     with a synchronous shim means ``run_job`` runs to completion *before*
     the route handler returns. Patches on ``run_processing`` /
     ``load_config`` / etc. are still in effect, coverage of ``run_job`` /
     ``worker.py`` is preserved, and no daemon thread survives teardown.
 
-    Tests that genuinely need asynchronous dispatch (e.g.
-    ``test_routes.py::TestJobConfigPathMappings`` which asserts that
-    ``run_processing`` is invoked on a separate thread within 2 s, or
-    ``test_job_dispatcher.py::TestInflightJobGuard`` which spies on
-    ``threading.Thread`` directly) opt out with
-    ``@pytest.mark.real_job_async``.
+    Tests that need the real thread (one that looks it up by name and waits
+    for it, or one that needs the request to return while the job still runs)
+    opt out with ``@pytest.mark.real_job_async``.
     """
     if request.node.get_closest_marker("real_job_async"):
         return
-    try:
-        import media_preview_generator.web.routes.job_runner as jr_mod
-    except ImportError:
-        return
 
     import threading as _real_threading
+
+    from media_preview_generator.job_kinds import JOB_KINDS
+    from media_preview_generator.jobs import admission
 
     class _SyncThread:
         """Drop-in for ``threading.Thread`` that runs ``target`` inline."""
@@ -775,57 +1004,45 @@ def _sync_start_job_async(request, monkeypatch):
         def join(self, timeout=None):
             return
 
-    # Shim: only the ``Thread`` attribute is overridden; everything else
-    # (Lock, Event, current_thread, …) delegates to the real threading
-    # module so worker-pool code keeps working.
-    class _ThreadingShim:
-        Thread = _SyncThread
+    # ``start_job_thread`` starts every kind's runner. Only those threads run inline; the module's locks are real.
+    def _start_runner(*args, name="", **kwargs):
+        inline = name.startswith(tuple(f"run_job_{kind}_" for kind in JOB_KINDS))
+        return (_SyncThread if inline else _real_threading.Thread)(*args, name=name, **kwargs)
+
+    class _AdmissionThreading:
+        Thread = staticmethod(_start_runner)
 
         def __getattr__(self, name):
             return getattr(_real_threading, name)
 
-    monkeypatch.setattr(jr_mod, "threading", _ThreadingShim(), raising=True)
-    try:
-        import media_preview_generator.markers.job_runner as markers_jr
-    except ImportError:
-        markers_jr = None
-    if markers_jr is not None:
-        monkeypatch.setattr(markers_jr, "threading", _ThreadingShim(), raising=True)
+    monkeypatch.setattr(admission, "threading", _AdmissionThreading())
 
 
 # ---------------------------------------------------------------------------
 # Shared helpers for the unified ProcessableItem dispatch path.
 #
-# Six test modules historically duplicated the same _pi/_pi_list/
-# _pi_list_or_passthrough/_ms helper trio. They now live here and are
-# imported by name from this conftest. Keep the signatures stable —
-# changing them ripples across the whole worker test surface.
+# Imported by name from this conftest.
 # ---------------------------------------------------------------------------
 
 
-def _pi(key="test_key", title="Test", media_type=None, canonical_path=None, server_id="plex-1"):
+def _pi(key="test_key", title="Test", canonical_path=None, server_id="plex-1"):
     """Build a ``ProcessableItem`` matching what the tests used to assemble as a tuple.
 
-    ``media_type`` is accepted for backward compat with the legacy 3-tuple
-    callsites but is intentionally ignored — :class:`ProcessableItem` has
-    no media-type field; vendor processors derive that from the path.
-
-    D31 guardrail: refuse a Plex item key in the ``/library/metadata/<id>``
+    Guardrail: refuse a Plex item key in the ``/library/metadata/<id>``
     URL form. The bug we shipped silently for days came from production
     code accidentally storing the URL form here, then downstream code
     building ``f"/library/metadata/{item_id}/tree"`` and doubling the
     prefix. Tests that need to exercise the legacy URL-form input path
     (e.g. defensive normalisation tests) must pass it directly to the
     target API, not through this builder. Without this guardrail, the
-    ``conftest._pi`` helper made it cheap to author new D31-shape tests
+    ``conftest._pi`` helper made it cheap to author new tests with the wrong shape
     that pass while production silently fails.
     """
     from media_preview_generator.processing.types import ProcessableItem
 
-    del media_type  # see docstring — accepted but unused
     if isinstance(key, str) and key.startswith("/library/metadata/"):
         raise ValueError(
-            f"D31 guardrail: _pi(key={key!r}) is the URL form. Production stores "
+            f"_pi(key={key!r}) is the URL form. Production stores "
             "the bare ratingKey here (e.g. '54321'). If you intentionally need "
             "the URL form to test defensive normalisation, build the ProcessableItem "
             "directly with item_id_by_server=... rather than via this helper."
@@ -839,33 +1056,9 @@ def _pi(key="test_key", title="Test", media_type=None, canonical_path=None, serv
     )
 
 
-def _pi_list(triples, *, server_id="plex-1"):
-    """Bulk version: convert ``[(key, title, media_type?)]`` tuples to ``ProcessableItem`` instances."""
-    out = []
-    for entry in triples:
-        if not entry:
-            continue
-        key = entry[0]
-        title = entry[1] if len(entry) > 1 else "Test"
-        # tuple's optional third slot (media_type) is dropped; see _pi docstring.
-        out.append(_pi(key, title=title, server_id=server_id))
-    return out
-
-
-def _pi_list_or_passthrough(items):
-    """Pass through a list of ``ProcessableItem`` instances untouched, or convert tuples on the fly."""
-    from media_preview_generator.processing.types import ProcessableItem
-
-    if not items:
-        return []
-    if isinstance(items[0], ProcessableItem):
-        return items
-    return _pi_list(items)
-
-
 def _ms(status="generated", canonical_path="/data/test.mkv", message=""):
     """Build a ``MultiServerResult`` whose status maps back to a specific ``ProcessingResult``."""
-    from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
+    from media_preview_generator.processing.publish_results import MultiServerResult, MultiServerStatus
 
     status_map = {
         "generated": MultiServerStatus.PUBLISHED,
@@ -890,27 +1083,14 @@ def _ms(status="generated", canonical_path="/data/test.mkv", message=""):
 __all__ = [
     "_ms",
     "_pi",
-    "_pi_list",
-    "_pi_list_or_passthrough",
 ]
 
 
 # ---------------------------------------------------------------------------
 # VCR / pytest-recording fixtures for vendor-API contract tests.
 #
-# Cassettes live under ``tests/cassettes/<test_module>/<test_name>.yaml`` and
-# are committed to the repo so CI replays them without needing live
-# Plex/Emby/Jellyfin servers. Re-record by deleting a cassette and running
-# the test with ``--record-mode=once`` against a live server; environment
-# variables ``PLEX_URL`` / ``PLEX_TOKEN`` / ``EMBY_URL`` / ``EMBY_TOKEN`` /
-# ``EMBY_USER_ID`` / ``JELLYFIN_URL`` / ``JELLYFIN_TOKEN`` are consumed by
-# the contract-test fixtures only when recording.
-#
-# Why this exists: the production "Plex 500s when ``type=`` is omitted" bug
-# shipped because the unit test mocked ``plex.fetchItems`` and asserted on
-# a substring of the URL. Cassettes capture the exact API contract — Plex's
-# real response shape, status codes, and parameter requirements — so any
-# future change that strays from the recorded shape fails fast.
+# CI replays the cassettes in ``tests/servers/cassettes/``. Its README.md says why
+# they exist, how to record one and which variables each class needs.
 # ---------------------------------------------------------------------------
 
 
@@ -928,16 +1108,12 @@ def vcr_config():
     return {
         # Scrub vendor auth headers — these MUST never land in committed
         # cassettes. Each vendor uses one of these; we strip them all.
-        # ``Private-Network-Access-*`` are added by Emby's CORS handling
-        # and embed the server's identifier + container hostname.
+        # Only requests: ``_scrub_response_body`` does an answer's headers.
         "filter_headers": [
             ("X-Plex-Token", "FAKE_PLEX_TOKEN"),
             ("X-Emby-Token", "FAKE_EMBY_TOKEN"),
             ("Authorization", "FAKE_AUTH"),
             ("Cookie", "FAKE_COOKIE"),
-            ("Set-Cookie", "FAKE_SET_COOKIE"),
-            ("Private-Network-Access-Id", "FAKE_PNA_ID"),
-            ("Private-Network-Access-Name", "FAKE_PNA_NAME"),
         ],
         # Plex passes the token in a query string too. Scrub it.
         "filter_query_parameters": [
@@ -952,14 +1128,11 @@ def vcr_config():
         # library names, item titles all become FAKE_* before hitting
         # disk.
         "before_record_response": _scrub_response_body,
-        # Match on URL shape only (method + path + query) — NOT host or
-        # port. Cassettes must be portable across recording environment
-        # (Steve's LAN Plex at 172.16.10.240) and CI (no live server),
-        # which means matching on the host the request was originally
-        # sent to would always fail. The cassette's role is to pin the
-        # API contract (path / query / method / response shape), not to
-        # tie the test to a specific server instance.
-        "match_on": ["method", "path", "query"],
+        # The whole request except host and port: those are the recording
+        # server's. The body counts too (vcrpy compares JSON as JSON):
+        # Emby and Jellyfin answer 204 to a refresh whose fields they
+        # don't know, so only the match shows a renamed field.
+        "match_on": ["method", "path", "query", "body"],
         # Don't barf on the unknown 'urllib3' transport plexapi uses.
         "decode_compressed_response": True,
         # NOTE: ``record_mode`` is intentionally NOT set here so the
@@ -979,10 +1152,11 @@ def queued_plex_refresh(monkeypatch):
     """
     from unittest.mock import Mock
 
-    from media_preview_generator.processing import multi_server
+    from media_preview_generator.processing import publish_server
+    from media_preview_generator.processing.plex_refresh import enqueue_plex_refresh
 
-    enqueue = Mock(spec=multi_server.enqueue_plex_refresh, return_value=True)
-    monkeypatch.setattr(multi_server, "enqueue_plex_refresh", enqueue)
+    enqueue = Mock(spec=enqueue_plex_refresh, return_value=True)
+    monkeypatch.setattr(publish_server, "enqueue_plex_refresh", enqueue)
     return enqueue
 
 
@@ -996,6 +1170,56 @@ def make_gate(monkeypatch):
         return job_gate.JobGate(kind_capacity_provider)
 
     return build
+
+
+@pytest.fixture(autouse=True)
+def _no_seek_index_subprocess(monkeypatch):
+    """``publish_chapters`` checks the video's seek index in a new Python process (5 s limit); on a test's stand-in
+    file the answer is "nothing wrong" anyway. ``tests/processing/test_chapter_recovery.py`` covers the real function,
+    under its own name in ``chapter_recovery``."""
+    from media_preview_generator.processing import chapters
+
+    monkeypatch.setattr(chapters, "inspect_seek_index", lambda *args, **kwargs: None)
+
+
+@functools.cache
+def _chapter_jpeg(color: str) -> bytes:
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (1280, 720), color).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+def write_chapter_image(path, color: str = "red") -> None:
+    """Write a 1280x720 JPEG of one colour, the size of a chapter thumbnail."""
+    Path(path).write_bytes(_chapter_jpeg(color))
+
+
+@pytest.fixture(scope="session")
+def site(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> Path:
+    """The docs site, built once per test run and shared by every xdist worker (tooling tests of docs/)."""
+    from filelock import FileLock
+
+    shared = tmp_path_factory.getbasetemp()
+    if worker_id != "master":
+        shared = shared.parent  # one folder for every xdist worker, so the site is built once
+    out = shared / "docs-site"
+    log = shared / "docs-site.log"
+    with FileLock(str(shared / "docs-site.lock")):
+        if not log.exists():
+            result = build_site(out)
+            log.write_text(result.stdout + result.stderr, encoding="utf-8")
+            if result.returncode != 0:
+                pytest.fail(f"jekyll build failed:\n{result.stdout}\n{result.stderr}")
+        elif not (out / "index.html").is_file():
+            pytest.fail(f"an earlier jekyll build failed; its output is in {log}")
+    return out
+
+
+@pytest.fixture(scope="session")
+def build_output(site: Path) -> str:
+    return (site.parent / "docs-site.log").read_text(encoding="utf-8")
 
 
 def tls_error(handshake_message: str, *, verify_message: str | None = None):
@@ -1013,3 +1237,35 @@ def tls_error(handshake_message: str, *, verify_message: str | None = None):
         handshake = ssl.SSLCertVerificationError(1, handshake_message)
         handshake.verify_message = verify_message
     return requests.exceptions.SSLError(MaxRetryError(None, "/", reason=Urllib3SSLError(handshake)))
+
+
+@pytest.fixture
+def start_scheduler_manager(tmp_path, monkeypatch):
+    """Factory: build and start a ScheduleManager as the global singleton; stops it after the test.
+
+    A factory rather than an instance so a test can patch the clock or timezone first.
+    """
+    from media_preview_generator.web.scheduler import ScheduleManager
+
+    config_dir = str(tmp_path / "config")
+    os.makedirs(config_dir, exist_ok=True)
+    started: list = []
+
+    def _start():
+        manager = ScheduleManager(config_dir=config_dir, run_job_callback=None)
+        # Make this the global singleton so execute_scheduled_job uses it
+        monkeypatch.setattr("media_preview_generator.web.scheduler.schedule_manager", manager)
+        manager.start()
+        started.append(manager)
+        return manager
+
+    yield _start
+
+    for manager in started:
+        manager.stop()
+
+
+@pytest.fixture
+def scheduler_manager(start_scheduler_manager):
+    """Create and start a ScheduleManager, set as global singleton, clean up after."""
+    return start_scheduler_manager()

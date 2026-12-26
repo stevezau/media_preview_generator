@@ -1,13 +1,14 @@
 # Worker node for macOS
 
-Docker on a Mac can't use the GPU. A worker node installed natively gets GPU decoding. Use it for previews,
-Intro & Credits and loudness analysis on a Mac with Apple silicon while the app runs anywhere. It keeps the Mac awake
-while it runs.
+Docker on a Mac can't use the GPU. A worker node installed natively on a Mac with Apple silicon can, for previews,
+Intro & Credits, loudness analysis and voice activity. The app can run anywhere. The node keeps the Mac awake while it
+runs.
 
 ## What you need
 
-- A Mac with Apple silicon, signed in as the user who will run the node.
-- The app's version, `X.Y.Z`: the node must run the same version as the app. The installer supports 5.5.1 and later.
+- A Mac with Apple silicon, signed in as the user who will run the node. Before macOS 15 the install has to compile
+  OpenCV: it takes much longer and needs Xcode's command line tools (`xcode-select --install`).
+- The app's version, `X.Y.Z`: the node must run the same version as the app. The installer supports 5.6.0 and later.
 - Your media mounted on this Mac (Finder or SMB). The installer mounts nothing.
 - After the first install, macOS asks at the Mac's screen to let python reach network volumes. It asks again only
   when an update changes the Python build, and the installer says so. Click **Allow**: until then, jobs on
@@ -16,10 +17,9 @@ while it runs.
 
 ## Before you upgrade
 
-The installer replaces the FFmpeg that older nodes use. An app older than 5.5.1 can't send Dolby Vision Profile 5
-files to the new FFmpeg: it uses a tone-mapping method the new FFmpeg doesn't have, so those files fail or come
-out with a green and purple tint. Update the app first, or at the same time, then run the installer with the new
-`--version`.
+The installer replaces the FFmpeg that older nodes use. With an app older than 5.6.0, Dolby Vision Profile 5 files
+then fail or come out with a green and purple tint. Update the app first, or at the same time, then run the installer
+with the new `--version`.
 
 ## Install
 
@@ -45,7 +45,7 @@ files fail with a message about `tonemap_videotoolbox`, download `install-worker
 | `--port 9495` | Listens on another port (default 9494). Use another port if the Plex database node runs on the same Mac. |
 | `--allow-firewall` | Lets other machines reach the node when the macOS firewall is on. Asks for your password once. |
 
-The firewall entry names the environment's `python`.
+The firewall entry is for the node's own `python`.
 
 ## Add it in the app
 

@@ -11,47 +11,19 @@ from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.processing.multi_server import (
-    MultiServerStatus,
-    PublisherStatus,
-    process_canonical_path,
-)
-from media_preview_generator.servers import ServerRegistry
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherStatus
 from tests.integration.conftest import decode_bif
 
 
-@pytest.fixture
-def hdr_emby_registry(emby_credentials, media_root):
-    raw_servers = [
-        {
-            "id": "emby-int-1",
-            "type": "emby",
-            "name": "Test Emby",
-            "enabled": True,
-            "url": emby_credentials["EMBY_URL"],
-            "auth": {
-                "method": "password",
-                "access_token": emby_credentials["EMBY_ACCESS_TOKEN"],
-                "user_id": emby_credentials["EMBY_USER_ID"],
-            },
-            "server_identity": emby_credentials["EMBY_SERVER_ID"],
-            "libraries": [{"id": "movies", "name": "Movies", "remote_paths": ["/em-media/Movies"], "enabled": True}],
-            "path_mappings": [{"remote_prefix": "/em-media", "local_prefix": str(media_root)}],
-            "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 5},
-        }
-    ]
-    return ServerRegistry.from_settings(raw_servers)
-
-
 @pytest.mark.integration
-@pytest.mark.slow
 class TestHdr4kRealVideo:
     """Real 4K HDR clip → tonemap → real BIF.
 
     Skipped when the test fixture isn't generated.
     """
 
-    def test_4k_hdr_clip_produces_valid_bif(self, hdr_emby_registry, media_root, live_config):
+    def test_4k_hdr_clip_produces_valid_bif(self, live_registry, media_root, live_config):
         canonical_path = media_root / "Movies" / "Test 4K HDR (2024)" / "Test 4K HDR (2024).mkv"
         if not canonical_path.exists():
             pytest.skip(
@@ -62,30 +34,23 @@ class TestHdr4kRealVideo:
                 f'"{canonical_path}"'
             )
 
-        sidecar = canonical_path.parent / "Test 4K HDR (2024)-320-5.bif"
-        if sidecar.exists():
-            sidecar.unlink()
+        sidecar = canonical_path.parent / f"{canonical_path.stem}-320-5.bif"
 
-        try:
-            result = process_canonical_path(
-                canonical_path=str(canonical_path),
-                registry=hdr_emby_registry,
-                config=live_config,
-                gpu=None,
-                gpu_device_path=None,
-            )
-            assert result.status is MultiServerStatus.PUBLISHED, result.message
-            published = next(p for p in result.publishers if p.status is PublisherStatus.PUBLISHED)
-            assert published.adapter_name == "emby_sidecar"
+        result = process_canonical_path(
+            canonical_path=str(canonical_path),
+            registry=live_registry,
+            config=live_config,
+            gpu=None,
+            gpu_device_path=None,
+        )
+        assert result.status is MultiServerStatus.PUBLISHED, result.message
+        published = next(p for p in result.publishers if p.status is PublisherStatus.PUBLISHED)
+        assert published.adapter_name == "emby_sidecar"
 
-            assert sidecar.exists()
-            decoded = decode_bif(sidecar)
-            # 15-second clip @ every 5s = ~3 frames.
-            assert decoded["image_count"] >= 2, decoded
-            assert decoded["interval_ms"] == 5000
+        decoded = decode_bif(sidecar)
+        # 15-second clip @ every 5s = ~3 frames.
+        assert decoded["image_count"] >= 2, decoded
+        assert decoded["interval_ms"] == 5000
 
-            # The first frame should be a real JPEG of size > 0.
-            assert decoded["size_bytes"] > 1024
-        finally:
-            if sidecar.exists():
-                sidecar.unlink()
+        # The first frame should be a real JPEG of size > 0.
+        assert decoded["size_bytes"] > 1024

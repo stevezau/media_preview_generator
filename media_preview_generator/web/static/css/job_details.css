@@ -8,18 +8,30 @@
 #logsModal .job-file-path code { display: block; padding: 6px 0; color: var(--bs-body-color); overflow-wrap: anywhere; white-space: normal; user-select: all; }
 #logsModal #fileResultsTable { table-layout: fixed; width: 100%; }
 #logsModal #fileResultsTable th { font-size: 12px; font-weight: 600; }
+/* The header stays put while the rows scroll under it, so it is the dialog's fill with the header tint on top. */
+#logsModal #fileResultsTable thead th { background: linear-gradient(var(--inset), var(--inset)), var(--ov-panel); }
 #logsModal #fileResultsTable td { padding: .65rem 6px; font-size: 13px; vertical-align: top; overflow-wrap: anywhere; }
 #logsModal #fileResultsTable th:first-child { width: 46% !important; }
 #logsModal #fileResultsTable th:last-child { width: 10% !important; }
 #logsModal #fileResultsTable .badge { white-space: normal; text-align: left; line-height: 1.4; }
 #logsModal #fileResultsTable .badge[style] { opacity: 1 !important; }
 #logsModal #logsContent { padding-right: 52px !important; }
+#logsModal .log-nav-btn {
+    --bs-btn-color: var(--log-muted); --bs-btn-bg: var(--log-bg); --bs-btn-border-color: var(--log-faint);
+    --bs-btn-hover-color: var(--log-text); --bs-btn-hover-bg: var(--log-bg); --bs-btn-hover-border-color: var(--log-muted);
+    --bs-btn-active-color: var(--log-text); --bs-btn-active-bg: var(--log-bg); --bs-btn-active-border-color: var(--log-muted);
+}
 #logsModal #filePaginationFooter { gap: 8px; flex-wrap: wrap; }
 #logsModal #filePaginationControls { flex-wrap: wrap; gap: 2px; }
-#logsModal :focus-visible { outline: 2px solid var(--accent, #e5a00d); outline-offset: 3px; }
+#logsModal :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 #logsModal [hidden] { display: none !important; }
 #logsModal #fileResultsTable[data-view="requested"] th:first-child { width: 100% !important; }
 @media (max-width: 767.98px) {
+    /* The dialog is full-screen on a phone, so the log pane gets a share of it rather than a fixed height. */
+    #logsContent { max-height: 60vh !important; }
+    /* Two action buttons to a row, Close on its own at the bottom. */
+    .modal-footer.flex-wrap > .btn, .modal-footer.flex-wrap > a { flex: 1 1 calc(50% - 0.5rem); min-width: 0; }
+    .modal-footer.flex-wrap > .btn-secondary[data-bs-dismiss="modal"] { flex: 1 1 100%; }
     #logsModal #fileResultsTable { min-width: 0; }
     #logsModal #fileResultsTable thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     #logsModal #fileResultsTable tbody, #logsModal #fileResultsTable tr, #logsModal #fileResultsTable td { display: block; width: 100%; }

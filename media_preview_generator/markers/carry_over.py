@@ -42,29 +42,24 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import NamedTuple, TypeGuard
 
-from .decide import (
-    EOF_CLAMP_MS,
-    INTRO_RECAP_MAX_OVERLAP_MS,
-    MIN_SEGMENT_MS,
-    NO_EVIDENCE_REASON,
-    PREVIEW_CREDITS_MAX_OVERLAP_MS,
-    DecisionStatus,
-    TypeDecision,
-)
-from .models import SERVER_SOURCES, Marker, MarkerType, Source
-from .store import REPLACED_LENGTH_TOLERANCE_MS, FileRecord, MarkerStore, PreviousDecision
+from ..marker_types import EOF_CLAMP_MS, MIN_SEGMENT_MS, SERVER_SOURCES, Marker, MarkerType, Source
+from .decide import INTRO_RECAP_MAX_OVERLAP_MS, PREVIEW_CREDITS_MAX_OVERLAP_MS
+from .decide_model import DecisionStatus, TypeDecision
+from .decision_rules import Rule
+from .store import MarkerStore
+from .store_files import REPLACED_LENGTH_TOLERANCE_MS
+from .store_rows import FileRecord, PreviousDecision
 
 # ``Marker.decided_by`` of a carried marker (not a source: nothing answered for this file).
 CARRIED_OVER = "carried_over"
-CARRIED_OVER_REASON = "carried over from the file it replaced (same length)"
-MAX_LENGTH_CHANGE_MS = REPLACED_LENGTH_TOLERANCE_MS
+CARRIED_OVER_REASON = Rule.CARRIED_OVER.phrase
 _START_SEGMENTS = (MarkerType.INTRO, MarkerType.RECAP)
-# Types that must not overlap once both are decided (decide's cross-type checks), with how far they may.
+# Per type detection decides, the type it must not overlap once both are decided (decide's cross-type checks) and how
+# far it may. A preview comes only from the user, so it is never carried; the user's own still bounds the credits.
 _PAIRED = {
     MarkerType.INTRO: (MarkerType.RECAP, INTRO_RECAP_MAX_OVERLAP_MS),
     MarkerType.RECAP: (MarkerType.INTRO, INTRO_RECAP_MAX_OVERLAP_MS),
     MarkerType.CREDITS: (MarkerType.PREVIEW, PREVIEW_CREDITS_MAX_OVERLAP_MS),
-    MarkerType.PREVIEW: (MarkerType.CREDITS, PREVIEW_CREDITS_MAX_OVERLAP_MS),
 }
 # ``decided_by`` entries that aren't a source the user can turn off: the user's own marker, and a carried one.
 _ALWAYS_ON = frozenset({Source.USER.value, CARRIED_OVER})
@@ -75,7 +70,7 @@ Previous = Mapping[MarkerType, PreviousDecision | None]
 
 
 class ReadNow(NamedTuple):
-    """A content detector's reading of the new file that is today's verdict on it (``pipeline._read_now``).
+    """A content detector's reading of the new file that is today's verdict on it (``pipeline_currency._read_now``).
 
     Attributes:
         version: The version it read the file at, as stored (``evidence_versions``).
@@ -170,9 +165,9 @@ def carry_over(
         enabled: The sources turned on (None: every source); a marker none of whose deciding sources is on isn't
             carried.
         read_by: A type's content detectors whose stored answer is today's verdict on the new file, per source their
-            answers are stored under (``pipeline._content_read_by``), asked only for a marker that would be carried;
-            a marker only they decided, each at an older version than the one it read the new file at, isn't carried,
-            since the type has no evidence (none of them found it). None: no detector counts.
+            answers are stored under (``pipeline_currency._content_read_by``), asked only for a marker that would be
+            carried; a marker only they decided, each at an older version than the one it read the new file at, isn't
+            carried, since the type has no evidence (none of them found it). None: no detector counts.
 
     Returns:
         The decisions, a carried type decided by ``carried_over`` with :data:`CARRIED_OVER_REASON`.
@@ -181,7 +176,7 @@ def carry_over(
     wanted = frozenset(
         mtype
         for mtype, d in decisions.items()
-        if d.status is DecisionStatus.NO_EVIDENCE and d.reason == NO_EVIDENCE_REASON
+        if d.status is DecisionStatus.NO_EVIDENCE and d.rule in (Rule.NO_EVIDENCE, Rule.UNCONFIRMED_OPENING)
     )
     if not wanted:
         return out
@@ -195,7 +190,7 @@ def carry_over(
             markers = stored if all(is_carried_over(m) and not m.locked for m in stored) else ()
         elif (
             not held.spans
-            or abs(held.duration_ms - duration_ms) > MAX_LENGTH_CHANGE_MS
+            or abs(held.duration_ms - duration_ms) > REPLACED_LENGTH_TOLERANCE_MS
             or not _sources_on(held.decided_by, enabled)
             or (read_by is not None and _passed_over_by_a_newer_version(held, read_by(mtype)))
         ):
@@ -204,7 +199,9 @@ def carry_over(
             markers = tuple(m for times in held.spans if (m := _fitted(mtype, times, duration_ms)) is not None)
         markers = tuple(m for m in markers if not _overlaps(m, out))
         if markers:
-            out[mtype] = TypeDecision(mtype, DecisionStatus.DECIDED, markers, None, CARRIED_OVER_REASON)
+            out[mtype] = TypeDecision(
+                mtype, DecisionStatus.DECIDED, markers, None, CARRIED_OVER_REASON, rule=Rule.CARRIED_OVER
+            )
     return out
 
 

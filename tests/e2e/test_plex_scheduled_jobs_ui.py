@@ -7,9 +7,7 @@ pill, the "waiting" note on Library Health, and the Review & fix dialog sentence
 
 from __future__ import annotations
 
-import json
 import time
-from collections.abc import Generator
 
 import pytest
 from playwright.sync_api import Page, Route, expect
@@ -25,20 +23,11 @@ from media_preview_generator.library_health.models import (
 from media_preview_generator.library_health.store import HealthStore
 from media_preview_generator.servers.plex_scheduled_jobs import HOLD_PREVIEWS_CHECK_ID, readiness_check
 
-from ._mocks import mock_server_connection_probe
-from .conftest import expect_modal_shown, watch_modal_shown
+from ._helpers import expect_modal_shown, watch_modal_shown
+from ._mocks import _fulfill_json, mock_server_connection_probe
 
 SERVER_ID = "plex-1"
 LIBRARY_HEALTH_SERVER_ID = "e2e-plex"
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
-def _fulfill(route: Route, body: object, status: int = 200) -> None:
-    route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
 
 
 def _plex_server() -> dict:
@@ -71,7 +60,6 @@ def _readiness_payload() -> dict:
     section = {
         "id": "library_settings",
         "title": "Library settings",
-        "docs_anchor": "library-settings",
         "ok": False,
         "severity": "recommended",
         "checks": [check],
@@ -85,20 +73,20 @@ def _mock_servers(page: Page) -> dict:
     captured: dict = {"posts": []}
 
     def single(route: Route) -> None:
-        _fulfill(route, server) if route.request.method == "GET" else route.continue_()
+        _fulfill_json(route, server) if route.request.method == "GET" else route.continue_()
 
     def listing(route: Route) -> None:
-        _fulfill(route, {"servers": [server]}) if route.request.method == "GET" else route.continue_()
+        _fulfill_json(route, {"servers": [server]}) if route.request.method == "GET" else route.continue_()
 
     def jobs(route: Route) -> None:
         captured["posts"].append(route.request.method)
-        _fulfill(route, {"ok": True})
+        _fulfill_json(route, {"ok": True})
 
     mock_server_connection_probe(page, ok=True, server_name=server["name"])
     page.route("**/api/servers", listing)
     page.route(f"**/api/servers/{SERVER_ID}", single)
     page.route(f"**/api/servers/{SERVER_ID}/plex-scheduled-jobs", jobs)
-    page.route("**/api/servers/*/previews-readiness", lambda route: _fulfill(route, _readiness_payload()))
+    page.route("**/api/servers/*/previews-readiness", lambda route: _fulfill_json(route, _readiness_payload()))
     return captured
 
 
@@ -135,7 +123,7 @@ class TestSetupHealthRow:
 
 @pytest.mark.e2e
 class TestServerCardPill:
-    def test_card_shows_amber_to_fix_pill(self, authed_page: Page, app_url: str) -> None:
+    def test_card_shows_amber_recommended_pill(self, authed_page: Page, app_url: str) -> None:
         _mock_servers(authed_page)
         authed_page.goto(f"{app_url}/servers")
         authed_page.wait_for_load_state("domcontentloaded")
@@ -179,17 +167,9 @@ def _health_result(waiting: int, not_showing: int) -> ServerResult:
     )
 
 
-@pytest.fixture
-def health_store(tmp_path_factory) -> Generator[HealthStore, None, None]:
-    config_dir = next(tmp_path_factory.getbasetemp().glob("config_main*"))
-    store = HealthStore(str(config_dir / "library_health.db"))
-    yield store
-    store.remove_missing_servers(set())
-
-
 @pytest.mark.e2e
 class TestLibraryHealthWaiting:
-    NOTE = "12 show in Plex after its maintenance window"
+    NOTE = "12 waiting to show in Plex"
 
     def test_waiting_previews_show_a_note_and_no_amber_button(
         self, authed_page: Page, app_url: str, health_store: HealthStore
@@ -210,7 +190,7 @@ class TestLibraryHealthWaiting:
 
         card = authed_page.locator(".lh-server")
         expect(card.get_by_role("button", name="3 not showing in Plex")).to_be_visible()
-        expect(card).not_to_contain_text("maintenance window")
+        expect(card).not_to_contain_text("waiting to show in Plex")
 
     def test_review_and_fix_body_mentions_scheduled_jobs(
         self, authed_page: Page, app_url: str, health_store: HealthStore

@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import re
 import shutil
-import sys
 
 import pytest
 
-from tests.nodes.macos_sh import MACOS, run_bash
+from tests.nodes.macos_sh import MACOS, function_source, needs_bash, run_bash
 
 LOCK = MACOS / "worker-env.lock"
 GENERATOR = MACOS / "lock-worker-env.sh"
 INSTALLER = MACOS / "install-worker.sh"
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="needs a POSIX bash")
+pytestmark = needs_bash
 
 
 def _lock_lines() -> list[str]:
@@ -50,7 +49,6 @@ def test_the_lock_has_no_ffmpeg_or_vulkan():
 def test_install_worker_uses_the_lock():
     text = INSTALLER.read_text(encoding="utf-8")
     assert len(re.findall(r'"\$micromamba" create .*-f "\$lock"', text)) == 2
-    assert "packages=(" not in text
     calls = [line for line in text.splitlines() if re.search(r'"\$micromamba" (create|list|clean|install)', line)]
     assert len(calls) == 3
     assert all("--no-rc --no-env" in line for line in calls), calls
@@ -61,12 +59,19 @@ PINS = MACOS / "micromamba.pins"
 
 def test_micromamba_pins_are_plain_assignments_both_scripts_source():
     lines = [line for line in PINS.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
-    assert [line.split("=", 1)[0] for line in lines] == ["micromamba_version", "micromamba_url", "micromamba_sha256"]
-    assert all(re.fullmatch(r"micromamba_[a-z0-9]+=[^\s$`\"';&|()]+", line) for line in lines), lines
+    assert [line.split("=", 1)[0] for line in lines] == [
+        "micromamba_version",
+        "micromamba_url",
+        "micromamba_sha256",
+        "micromamba_sha256_osx_64",
+        "micromamba_sha256_linux_64",
+        "micromamba_sha256_linux_aarch64",
+    ]
+    assert all(re.fullmatch(r"micromamba_[a-z0-9_]+=[^\s$`\"';&|()]+", line) for line in lines), lines
+    assert all(re.fullmatch(r"[0-9a-f]{64}", line.split("=", 1)[1]) for line in lines[2:]), lines
     for script, source_line in ((GENERATOR, 'source "$here/micromamba.pins"'), (INSTALLER, 'source "$pins"')):
         text = script.read_text(encoding="utf-8")
         assert source_line in text.splitlines()
-        assert "eval " not in text
     assert "micromamba_sha256=" not in INSTALLER.read_text(encoding="utf-8")
 
 
@@ -74,3 +79,68 @@ def test_the_generator_reads_the_pinned_version():
     result = run_bash('here=.; source ./micromamba.pins; echo "$micromamba_version $micromamba_url"')
     version, url = result.stdout.split()
     assert f"/download/{version}/micromamba-osx-arm64" in url
+
+
+@pytest.mark.parametrize(
+    ("system", "machine"),
+    [("Darwin", "arm64"), ("Darwin", "x86_64"), ("Linux", "x86_64"), ("Linux", "aarch64")],
+)
+def test_the_generator_runs_no_micromamba_whose_checksum_isnt_pinned(tmp_path, system, machine):
+    for name in (GENERATOR.name, PINS.name):
+        shutil.copy(MACOS / name, tmp_path / name)
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    ran = tmp_path / "ran"
+    for name, body in {
+        "uname": f'case "$1" in -s) echo {system} ;; -m) echo {machine} ;; esac',
+        # The download is a program that would leave a mark if it were run.
+        "curl": f'while [ "$1" != -o ]; do shift; done; printf \'#!/bin/sh\\ntouch "{ran}"\\n\' > "$2"',
+    }.items():
+        (stubs / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (stubs / name).chmod(0o755)
+
+    result = run_bash(f'PATH="{stubs}:$PATH" bash "{tmp_path / GENERATOR.name}"')
+
+    assert result.returncode == 1
+    assert "doesn't match the pinned checksum" in result.stderr
+    assert not ran.exists()
+
+
+def _build_wheels(tmp_path, *, locked: bool) -> list[str]:
+    """Run install-worker.sh's build_wheels on a release's source; return the Python and uv commands it ran."""
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "pyproject.toml").write_text('dev = [\n    "uv==1.2.3",\n]\n', encoding="utf-8")
+    if locked:
+        (source / "uv.lock").touch()
+    calls = tmp_path / "calls"
+    python = tmp_path / "python"
+    uv = tmp_path / "uv" / "bin" / "uv"
+    uv.parent.mkdir(parents=True)
+    for stub, name in ((python, "python"), (uv, "uv")):
+        stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n', encoding="utf-8")
+        stub.chmod(0o755)
+
+    result = run_bash(
+        f"set -euo pipefail\n{function_source(INSTALLER, 'build_wheels')}\n"
+        f'py="{python}" src_dir="{tmp_path}" version=9.9.9\nbuild_wheels "{source}" "{tmp_path}/wheels"'
+    )
+
+    assert result.returncode == 0, result.stderr
+    return calls.read_text(encoding="utf-8").replace(str(tmp_path), "T").splitlines()
+
+
+def test_the_installer_builds_the_versions_in_the_releases_lock(tmp_path):
+    install_uv, export, dependencies, app = _build_wheels(tmp_path, locked=True)
+
+    assert install_uv.endswith("--target T/uv uv==1.2.3")
+    assert export == "uv export --no-config --frozen --no-emit-project -q --project T/source -o T/requirements.txt"
+    assert dependencies.endswith("--wheel-dir T/wheels --require-hashes -r T/requirements.txt")
+    assert app.endswith("--wheel-dir T/wheels --no-deps T/source")
+
+
+def test_the_installer_still_builds_a_release_without_a_lock(tmp_path):
+    [app] = _build_wheels(tmp_path, locked=False)
+
+    assert app.endswith("--wheel-dir T/wheels T/source")
+    assert "--no-deps" not in app

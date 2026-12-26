@@ -8,7 +8,7 @@
         <div class="ov-libtop">
             <div class="form-check mb-0">
                 <input class="form-check-input" type="checkbox" id="{{ prefix }}LibraryAll" checked onchange="toggleAllLibraries(this, '{{ prefix }}')">
-                <label class="form-check-label fw-bold" for="{{ prefix }}LibraryAll">All Libraries</label>
+                <label class="form-check-label fw-bold" for="{{ prefix }}LibraryAll">All libraries</label>
             </div>
             <div id="{{ prefix }}LibraryListCaption" class="ov-hint"></div>
             <span class="ov-sp"></span>
@@ -24,5 +24,5 @@
        lives on one server it names that server, so the user can confirm the implicit pin
        before submit; a mixed selection shows the multi-server fan-out message instead. #}
     <div id="{{ prefix }}ScopeBadge" class="ov-scope" data-scope="all"></div>
-    <div class="ov-err" id="{{ prefix }}LibrariesError" role="alert" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span>Pick at least one library, or turn on All Libraries.</span></div>
+    <div class="ov-err" id="{{ prefix }}LibrariesError" role="alert" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span>Pick at least one library, or turn on All libraries.</span></div>
 </section>

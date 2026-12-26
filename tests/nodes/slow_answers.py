@@ -10,11 +10,11 @@ from contextlib import contextmanager
 
 
 @contextmanager
-def _listening(handle: Callable[[socket.socket, threading.Event], None], *, scheme: str = "http") -> Iterator[str]:
+def listening(handle: Callable[[socket.socket, threading.Event], None], *, scheme: str = "http") -> Iterator[str]:
     """Run ``handle(conn, stop)`` on a thread per connection to a loopback listener; yield its URL.
 
-    ``stop`` is set when the block ends, so a handler mid-wait ends then. Leaving the block closes the listener and joins
-    every thread, so no socket outlives the test that opened it.
+    ``stop`` is set when the block ends, so a handler mid-wait ends then. Leaving the block closes the listener and
+    joins every thread, so no socket outlives the test that opened it.
     """
     server = socket.create_server(("127.0.0.1", 0))
     stop = threading.Event()
@@ -84,7 +84,7 @@ def dripping_server(body: bytes, *, drip_s: float, gap_s: float, sent_at_once: i
             except OSError:
                 return  # the app hung up
 
-    with _listening(handle) as url:
+    with listening(handle) as url:
         yield url
 
 
@@ -117,7 +117,7 @@ def answering_late(*, wait_s: float, pieces: list[bytes], gap_s: float = 0.0) ->
             except OSError:
                 pass  # the app gave up
 
-    with _listening(handle) as url:
+    with listening(handle) as url:
         yield url
 
 
@@ -136,7 +136,15 @@ def headers_dripping_server(
 
     Yields:
         The listener's URL.
+
+    Raises:
+        ValueError: ``drip_s / gap_s`` asks for fewer bytes than the status line and headers have.
     """
+    start, end = b"HTTP/1.1 200 OK\r\nX-Pad: ", b"\r\nContent-Type: application/json\r\n"
+    padding = round(drip_s / gap_s) - len(start) - len(end)
+    if padding < 1:
+        raise ValueError(f"drip_s / gap_s must be at least {len(start) + len(end) + 1}: a shorter drip can't be sent")
+    head = start + b"a" * padding + end
     answered = [0]
 
     def handle(conn: socket.socket, stop: threading.Event) -> None:
@@ -150,8 +158,6 @@ def headers_dripping_server(
                     if not chunk:
                         return
                     received += chunk
-                pad = b"a" * max(1, round(drip_s / gap_s) - 40)
-                head = b"HTTP/1.1 200 OK\r\nX-Pad: " + pad + b"\r\nContent-Type: application/json\r\n"
                 drips = dripped is None or answered[0] < dripped
                 answered[0] += 1
                 if drips:
@@ -165,5 +171,5 @@ def headers_dripping_server(
         except OSError:
             return  # the app hung up
 
-    with _listening(handle, scheme="https" if tls is not None else "http") as url:
+    with listening(handle, scheme="https" if tls is not None else "http") as url:
         yield url

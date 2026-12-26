@@ -1,13 +1,11 @@
 """Real ffmpeg on a generated clip: keyframe rows of the tail and 1 fps rows, on the CPU and (when present) CUDA."""
 
-import pathlib
-import shutil
 import subprocess
 
 import pytest
 
 from media_preview_generator.markers.credits import frames
-from tests.markers.credits.helpers import vaapi_node
+from tests.markers.credits.conftest import needs_encoder
 
 # Imported before ``tests/markers/conftest.py`` fakes it for every test: these tests read real files with it.
 readable_video_s = frames.readable_video_s
@@ -15,20 +13,14 @@ readable_video_s = frames.readable_video_s
 # The module's clips are encoded on the CPU in module fixtures, which pytest-timeout counts against the first test that
 # uses each one: up to about 35 s under a full xdist run, past the suite's 30 s.
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(180)]
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 
 @pytest.fixture(scope="module")
-def clip(tmp_path_factory):
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        pytest.skip("no ffmpeg")
-    if not pathlib.Path(FONT).is_file():
-        pytest.skip("no DejaVuSans font for the credit roll")
+def clip(ffmpeg, drawtext_font, tmp_path_factory):
     path = tmp_path_factory.mktemp("credits") / "clip.mkv"
     # 0–60 s bright moving pattern without text, 60–90 s white names on black; a keyframe every 2 s.
     story = "mandelbrot=size=640x360:rate=24,trim=duration=60,setpts=PTS-STARTPTS"
-    roll = f"color=c=black:size=640x360:rate=24:duration=30,drawtext=fontfile={FONT}:text='DIRECTED BY A NAME':fontcolor=white:fontsize=28:x=(w-tw)/2:y=h-40*t"
+    roll = f"color=c=black:size=640x360:rate=24:duration=30,drawtext=fontfile={drawtext_font}:text='DIRECTED BY A NAME':fontcolor=white:fontsize=28:x=(w-tw)/2:y=h-40*t"
     subprocess.run(
         [ffmpeg, "-v", "error", "-f", "lavfi", "-i", story, "-f", "lavfi", "-i", roll, "-filter_complex",
          "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-c:v", "libx264", "-g", "48", "-pix_fmt", "yuv420p",
@@ -39,18 +31,12 @@ def clip(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def ten_bit_clip(tmp_path_factory):
+def ten_bit_clip(ffmpeg, drawtext_font, tmp_path_factory):
     """The same roll as ``clip``, as 10-bit HEVC (a 4K HDR release's format): P010 surfaces on a GPU."""
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        pytest.skip("no ffmpeg")
-    if not pathlib.Path(FONT).is_file():
-        pytest.skip("no DejaVuSans font for the credit roll")
-    if "libx265" not in subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout:
-        pytest.skip("no HEVC encoder")
+    needs_encoder(ffmpeg, "libx265")
     path = tmp_path_factory.mktemp("credits-10bit") / "clip.mkv"
     story = "mandelbrot=size=640x360:rate=24,trim=duration=20,setpts=PTS-STARTPTS"
-    roll = f"color=c=black:size=640x360:rate=24:duration=20,drawtext=fontfile={FONT}:text='DIRECTED BY A NAME':fontcolor=white:fontsize=14:x=(w-tw)/2:y=h-20*t"
+    roll = f"color=c=black:size=640x360:rate=24:duration=20,drawtext=fontfile={drawtext_font}:text='DIRECTED BY A NAME':fontcolor=white:fontsize=14:x=(w-tw)/2:y=h-20*t"
     subprocess.run(
         [ffmpeg, "-v", "error", "-f", "lavfi", "-i", story, "-f", "lavfi", "-i", roll, "-filter_complex",
          "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-c:v", "libx265", "-x265-params", "keyint=48:log-level=error",
@@ -61,11 +47,8 @@ def ten_bit_clip(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def recording(tmp_path_factory):
+def recording(ffmpeg, tmp_path_factory):
     """A recorded-TV style .ts whose timestamps start 30000 s in, like a DVB capture's PCR base."""
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        pytest.skip("no ffmpeg")
     path = tmp_path_factory.mktemp("credits-ts") / "recording.ts"
     subprocess.run(
         [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10:duration=40", "-c:v", "libx264",
@@ -77,11 +60,8 @@ def recording(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def intra_clips(tmp_path_factory):
+def intra_clips(ffmpeg, tmp_path_factory):
     """The same 20 s of moving picture as an all-I H.264 at 24 fps, an MJPEG at 25 fps, and a 2 s GOP H.264."""
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        pytest.skip("no ffmpeg")
     root = tmp_path_factory.mktemp("intra")
     encodes = {
         "all-i.mkv": (24, ["-c:v", "libx264", "-g", "1", "-pix_fmt", "yuv420p"]),
@@ -101,15 +81,10 @@ def intra_clips(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def vp9_clips(tmp_path_factory):
+def vp9_clips(ffmpeg, tmp_path_factory):
     """The same 20 s of moving picture as VP9: a 2 s GOP in WebM and in Matroska, every frame a keyframe, and a single
     keyframe at 0 s."""
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        pytest.skip("no ffmpeg")
-    encoders = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
-    if "libvpx-vp9" not in encoders:
-        pytest.skip("no VP9 encoder")
+    needs_encoder(ffmpeg, "libvpx-vp9")
     root = tmp_path_factory.mktemp("vp9")
     vp9 = ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "1M"]
     encodes = {
@@ -137,11 +112,13 @@ def _pixels(planes):
 
 def _intra_rows(ffmpeg, path, **kwargs):
     return frames.decode_rows(path, ffmpeg=ffmpeg, start_s=3.0, length_s=None, keyframes_only=True, fps=None,
-                              detect_boxes=_pixels, **kwargs)  # fmt: skip
+                              detect_boxes=_pixels, start_time_s=frames.container_start_s(path, ffmpeg),
+                              **kwargs)  # fmt: skip
 
 
 def _rows(clip, **kwargs):
     ffmpeg, path = clip
+    kwargs.setdefault("start_time_s", frames.container_start_s(path, ffmpeg))
     return frames.decode_rows(path, ffmpeg=ffmpeg, detect_boxes=lambda planes: [()] * len(planes), **kwargs)
 
 
@@ -158,12 +135,9 @@ def test_cpu_one_frame_a_second_before_a_time(clip):
 
 
 @pytest.fixture(scope="module")
-def cut_short(tmp_path_factory):
+def cut_short(ffmpeg, tmp_path_factory):
     """A 120 s clip as Matroska and as a fast-start MP4, each whole and cut to its first 40 % of bytes (a download or
     copy that stopped): the header still states 120 s."""
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        pytest.skip("no ffmpeg")
     folder = tmp_path_factory.mktemp("cut-short")
     whole_mkv, whole_mp4 = folder / "whole.mkv", folder / "whole.mp4"
     subprocess.run(
@@ -184,7 +158,7 @@ def cut_short(tmp_path_factory):
 
 @pytest.mark.parametrize("container", ["mkv", "mp4"])
 def test_a_file_cut_short_reads_no_tail_and_is_measured_where_it_ends(cut_short, container):
-    from media_preview_generator.markers.probe import ffprobe_path_for, probe_media
+    from media_preview_generator.media.ffprobe import ffprobe_path_for, probe_media
 
     ffmpeg, files = cut_short
     whole, cut = files[container]
@@ -203,8 +177,8 @@ def test_a_recording_with_a_pcr_base_is_measured_in_file_seconds(recording):
 
 
 def test_a_recording_with_a_pcr_base_reports_file_seconds(recording):
-    # Without subtracting the container's start_time every row here reads 30020, 30021 …: the tail window, rule J and
-    # the published marker would all be tens of thousands of seconds out.
+    # Without subtracting the container's start_time every row here reads 30020, 30021 …: the tail window, the roll rule
+    # and the published marker would all be tens of thousands of seconds out.
     refine = _rows(recording, start_s=20.0, length_s=11.0, keyframes_only=False, fps=1, gpu=None, gpu_device_path=None)
     assert [round(r[0]) for r in refine] == list(range(20, 31))
     keyframes = _rows(
@@ -214,31 +188,6 @@ def test_a_recording_with_a_pcr_base_reports_file_seconds(recording):
     assert pts and pts[0] == 20.0 and pts == sorted(pts) and pts[-1] < 40.0
 
 
-@pytest.mark.gpu
-def test_vaapi_gives_the_same_timestamps(clip):
-    # Intel and AMD only: an NVIDIA-only host skips this; it runs where an Intel or AMD render node exists.
-    node = vaapi_node()
-    if node is None:
-        pytest.skip("no Intel or AMD render node")
-    device, gpu = node
-    cpu = _rows(clip, start_s=30.0, length_s=None, keyframes_only=True, fps=None, gpu=None, gpu_device_path=None)
-    vaapi = _rows(clip, start_s=30.0, length_s=None, keyframes_only=True, fps=None, gpu=gpu, gpu_device_path=device,
-                  download_format="nv12")  # fmt: skip
-    assert [r[0] for r in vaapi] == [r[0] for r in cpu]
-    assert vaapi == cpu  # the same frames, so the same luma to the tenth
-
-
-@pytest.mark.gpu
-def test_cuda_gives_the_same_timestamps(clip):
-    if shutil.which("nvidia-smi") is None:
-        pytest.skip("no NVIDIA GPU")
-    cpu = _rows(clip, start_s=30.0, length_s=None, keyframes_only=True, fps=None, gpu=None, gpu_device_path=None)
-    gpu = _rows(clip, start_s=30.0, length_s=None, keyframes_only=True, fps=None, gpu="NVIDIA",
-                gpu_device_path="cuda:0", download_format="nv12")  # fmt: skip
-    assert [r[0] for r in gpu] == [r[0] for r in cpu]
-    assert gpu == cpu  # the same frames, so the same luma to the tenth
-
-
 def test_a_10_bit_stream_is_downloaded_as_p010(ten_bit_clip):
     ffmpeg, path = ten_bit_clip
     assert frames.keyframe_thinning(path, ffmpeg) == frames.KeyframeThinning(None, False, "p010le")
@@ -246,6 +195,7 @@ def test_a_10_bit_stream_is_downloaded_as_p010(ten_bit_clip):
 
 def _all_rows(clip, *, scale, **kwargs):
     ffmpeg, path = clip
+    kwargs["start_time_s"] = frames.container_start_s(path, ffmpeg)
     window = {"start_s": 3.0, "length_s": None, "keyframes_only": True, "fps": None}
     keyframes = frames.decode_rows(path, ffmpeg=ffmpeg, detect_boxes=_pixels, scale=scale, **window, **kwargs)
     window = {"start_s": 20.0, "length_s": 8.0, "keyframes_only": False, "fps": 1}
@@ -255,11 +205,9 @@ def _all_rows(clip, *, scale, **kwargs):
 @pytest.mark.gpu
 @pytest.mark.parametrize("scale", [1, 2], ids=["320x180", "640x360"])
 @pytest.mark.parametrize("clip_name", ["clip", "ten_bit_clip"], ids=["8-bit", "10-bit"])
-def test_cuda_reads_the_frames_the_cpu_reads(request, clip_name, scale):
+def test_cuda_reads_the_frames_the_cpu_reads(cuda, request, clip_name, scale):
     # Every path scales the decoded frame with the same scaler: NVDEC's surfaces, downloaded whole in the stream's own
     # format (NV12 or P010), become the CPU decode's frames exactly -- keyframes and 1 fps alike, at either size.
-    if shutil.which("nvidia-smi") is None:
-        pytest.skip("no NVIDIA GPU")
     clip = request.getfixturevalue(clip_name)
     download = frames.keyframe_thinning(clip[1], clip[0]).download_format
     assert download == ("nv12" if clip_name == "clip" else "p010le")
@@ -271,12 +219,8 @@ def test_cuda_reads_the_frames_the_cpu_reads(request, clip_name, scale):
 @pytest.mark.gpu
 @pytest.mark.parametrize("scale", [1, 2], ids=["320x180", "640x360"])
 @pytest.mark.parametrize("clip_name", ["clip", "ten_bit_clip"], ids=["8-bit", "10-bit"])
-def test_vaapi_reads_the_frames_the_cpu_reads(request, clip_name, scale):
-    # Intel and AMD only: an NVIDIA-only host skips this; it runs where an Intel or AMD render node exists.
-    node = vaapi_node()
-    if node is None:
-        pytest.skip("no Intel or AMD render node")
-    device, vendor = node
+def test_vaapi_reads_the_frames_the_cpu_reads(vaapi, request, clip_name, scale):
+    device, vendor = vaapi
     clip = request.getfixturevalue(clip_name)
     download = frames.keyframe_thinning(clip[1], clip[0]).download_format
     cpu = _all_rows(clip, scale=scale, gpu=None, gpu_device_path=None, download_format=download)
@@ -318,9 +262,7 @@ def test_only_the_measured_stream_is_thinned(intra_clips):
 
 
 @pytest.mark.gpu
-def test_cuda_thins_an_intra_only_pass_the_same_way(intra_clips):
-    if shutil.which("nvidia-smi") is None:
-        pytest.skip("no NVIDIA GPU")
+def test_cuda_thins_an_intra_only_pass_the_same_way(cuda, intra_clips):
     ffmpeg, clips = intra_clips
     cpu = _intra_rows(ffmpeg, clips["all-i.mkv"], gpu=None, gpu_device_path=None, keep_every=48)
     gpu = _intra_rows(ffmpeg, clips["all-i.mkv"], gpu="NVIDIA", gpu_device_path="cuda:0", keep_every=48,
@@ -331,11 +273,8 @@ def test_cuda_thins_an_intra_only_pass_the_same_way(intra_clips):
 
 
 @pytest.mark.gpu
-def test_vaapi_thins_an_intra_only_pass_the_same_way(intra_clips):
-    node = vaapi_node()
-    if node is None:
-        pytest.skip("no Intel or AMD render node")
-    device, vendor = node
+def test_vaapi_thins_an_intra_only_pass_the_same_way(vaapi, intra_clips):
+    device, vendor = vaapi
     ffmpeg, clips = intra_clips
     cpu = _intra_rows(ffmpeg, clips["all-i.mkv"], gpu=None, gpu_device_path=None, keep_every=48)
     gpu = _intra_rows(ffmpeg, clips["all-i.mkv"], gpu=vendor, gpu_device_path=device, keep_every=48,
@@ -379,16 +318,14 @@ def test_an_all_key_vp9_stream_is_thinned_to_one_frame_per_two_seconds(vp9_clips
 
 
 def test_a_vp9_tail_without_a_keyframe_reads_no_frames_on_the_cpu(vp9_clips):
-    # Every packet is dropped and ffmpeg still exits 0: no rows, which rule J reads as a tail without a roll.
+    # Every packet is dropped and ffmpeg still exits 0: no rows, which the roll rule reads as a tail without a roll.
     ffmpeg, clips = vp9_clips
     assert _thinned_rows(ffmpeg, clips["one-key.webm"], frames.KeyframeThinning(None, True), gpu=None,
                          gpu_device_path=None) == []  # fmt: skip
 
 
 @pytest.mark.gpu
-def test_cuda_reads_a_vp9_keyframe_pass_the_same_way(vp9_clips):
-    if shutil.which("nvidia-smi") is None:
-        pytest.skip("no NVIDIA GPU")
+def test_cuda_reads_a_vp9_keyframe_pass_the_same_way(cuda, vp9_clips):
     ffmpeg, clips = vp9_clips
     drop = frames.KeyframeThinning(None, True, "nv12")
     cpu = _thinned_rows(ffmpeg, clips["gop48.webm"], drop, gpu=None, gpu_device_path=None)
@@ -401,12 +338,8 @@ def test_cuda_reads_a_vp9_keyframe_pass_the_same_way(vp9_clips):
 
 
 @pytest.mark.gpu
-def test_vaapi_reads_a_vp9_keyframe_pass_the_same_way(vp9_clips):
-    # Intel and AMD only: an NVIDIA-only host skips this; it runs where an Intel or AMD render node exists.
-    node = vaapi_node()
-    if node is None:
-        pytest.skip("no Intel or AMD render node")
-    device, vendor = node
+def test_vaapi_reads_a_vp9_keyframe_pass_the_same_way(vaapi, vp9_clips):
+    device, vendor = vaapi
     ffmpeg, clips = vp9_clips
     drop = frames.KeyframeThinning(None, True, "nv12")
     cpu = _thinned_rows(ffmpeg, clips["gop48.webm"], drop, gpu=None, gpu_device_path=None)

@@ -12,12 +12,12 @@ from typing import Any
 
 import requests
 
-from ..models import Candidate, MarkerType, MediaIds, Source
-from .online import LookupResult, confidence_value, http_session, ms_value, paced_get_json, result_from, valid_imdb
+from ...marker_types import SOURCE_LABELS, MarkerType, MediaIds, Source
+from .online import LookupResult, http_session, paced_get_json, result_from, spans_from, valid_imdb
 from .ratelimit import SourceLimiter, get_limiter
 
 BASE_URL = "https://api.introdb.app/segments"
-_LABEL = "IntroDB"
+_LABEL = SOURCE_LABELS[Source.INTRODB]
 # Bump when parsing changes what a stored answer would hold, so files are asked again.
 PARSER_VERSION = 1
 _SEGMENT_KEYS = (("intro", MarkerType.INTRO), ("recap", MarkerType.RECAP), ("outro", MarkerType.CREDITS))
@@ -75,7 +75,8 @@ class IntroDbClient:
             return LookupResult("unavailable", detail=f"{_LABEL} returned an unexpected response")
         if not _answer_matches(body, params):
             return LookupResult("unavailable", detail=f"{_LABEL} answered for a different episode")
-        return result_from(_candidates(body))
+        # Unlike TheIntroDB, a missing end is not documented as "end of file", so it is not guessed.
+        return result_from(spans_from(body, _SEGMENT_KEYS, Source.INTRODB))
 
 
 def _has_documented_fields(body: dict[str, Any]) -> bool:
@@ -92,17 +93,3 @@ def _answer_matches(body: dict[str, Any], params: dict[str, object]) -> bool:
     if str(body["imdb_id"]).lower() != str(params["imdb_id"]).lower():
         return False
     return all(body[key] == params[key] for key in ("season", "episode"))
-
-
-def _candidates(body: dict[str, Any]) -> list[Candidate]:
-    candidates = []
-    for key, mtype in _SEGMENT_KEYS:
-        seg = body.get(key)
-        if not isinstance(seg, dict):
-            continue
-        start, end = ms_value(seg.get("start_ms")), ms_value(seg.get("end_ms"))
-        # Unlike TheIntroDB, a missing end is not documented as "end of file", so it is not guessed.
-        if start is None or end is None or end <= start:
-            continue
-        candidates.append(Candidate(mtype, start, end, Source.INTRODB, confidence_value(seg.get("confidence"))))
-    return candidates

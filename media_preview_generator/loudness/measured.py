@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 
 from loguru import logger
 
-from ..results_versions import store
+from ..results_versions import registry, store
 from .plex_db import MEASUREMENT_FIELDS, VERSION_FIELD
 from .undecodable import db_path
 
@@ -70,20 +70,12 @@ def fingerprint(fields: Mapping[str, str]) -> str | None:
     return hashlib.sha256("\n".join(f"{name}={fields[name]}" for name in names).encode()).hexdigest()
 
 
-def _add_fingerprint_column(conn: sqlite3.Connection) -> None:
-    """Give the table of a release from before fingerprints its column, so the one-time copy can read it."""
-    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({_LEGACY_TABLE})")}
-    if "fingerprint" not in columns:
-        conn.execute(f"ALTER TABLE {_LEGACY_TABLE} ADD COLUMN fingerprint TEXT")
-
-
 def _connect(path: str | None) -> sqlite3.Connection:
     return store.connect(
         path or db_path(),
         _TABLE,
         _SCHEMA,
         migrate_from=(_LEGACY_TABLE, _COPY_LEGACY),
-        before_copy=_add_fingerprint_column,
     )
 
 
@@ -107,19 +99,17 @@ def record(
     part_hash: str | None,
     stream_index: int,
     codec: str,
-    version: int,
     path: str | None = None,
     *,
     fingerprint: str | None = None,
 ) -> bool:
-    """Remember the results version a stream was just measured with.
+    """Remember that a stream was just measured with the current results version (``registry.LOUDNESS_VERSION``).
 
     Args:
         server_id: The server whose Plex database was written.
         part_hash: Plex's hash of the part.
         stream_index: The stream's index in the file.
         codec: The stream's codec.
-        version: ``registry.LOUDNESS_VERSION`` of the measuring release.
         path: The store file; defaults to ``undecodable.db_path()``.
         fingerprint: ``fingerprint()`` of the values written. Without it the stream is never redone.
 
@@ -131,8 +121,18 @@ def record(
     try:
         with _lock, closing(_connect(path)) as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO measured_streams_by_server VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (server_id, part_hash, stream_index, codec, version, datetime.now(UTC).isoformat(), fingerprint),
+                "INSERT OR REPLACE INTO measured_streams_by_server "
+                "(server_id, part_hash, stream_index, codec, results_version, recorded_at, fingerprint) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    server_id,
+                    part_hash,
+                    stream_index,
+                    codec,
+                    registry.LOUDNESS_VERSION,
+                    datetime.now(UTC).isoformat(),
+                    fingerprint,
+                ),
             )
             conn.commit()
     except (sqlite3.Error, OSError) as exc:
@@ -154,13 +154,6 @@ def read_records(path: str | None = None) -> dict[Key, tuple[int, str | None]] |
         logger.debug("Loudness results-version store unreadable: {}", exc)
         return None
     return {(s, h, i, c): (v, f) for s, h, i, c, v, f in rows}
-
-
-def read_versions(path: str | None = None) -> dict[Key, int] | None:
-    """The recorded version of every ``(server_id, part_hash, stream_index, codec)``, or None when the store can't be
-    read."""
-    records = read_records(path)
-    return None if records is None else {key: version for key, (version, _) in records.items()}
 
 
 def forget(server_id: str, keys: Iterable[StreamKey], path: str | None = None) -> None:

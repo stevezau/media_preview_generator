@@ -28,43 +28,18 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 import requests
 from loguru import logger
 
 from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import PUBLISHED_LIKE_STATUSES
 from media_preview_generator.servers import ServerRegistry
+from tests.integration.conftest import jellyfin_server, set_library_options
 
 _JF_REMOTE_PREFIX = "/jf-media"
 _MEDIA_REL = ("Movies", "Test Movie H264 (2024)", "Test Movie H264 (2024).mkv")
-
-
-@pytest.fixture
-def offmedia_config(tmp_path):
-    config = MagicMock()
-    config.plex_url = ""
-    config.plex_token = ""
-    config.plex_config_folder = ""
-    config.path_mappings = []
-    config.plex_bif_frame_interval = 5
-    config.thumbnail_quality = 4
-    config.regenerate_thumbnails = False
-    config.gpu_threads = 0
-    config.cpu_threads = 2
-    config.gpu_config = []
-    config.tmp_folder = str(tmp_path / "tmp")
-    config.working_tmp_folder = str(tmp_path / "tmp")
-    Path(config.working_tmp_folder).mkdir(parents=True, exist_ok=True)
-    config.tmp_folder_created_by_us = False
-    config.ffmpeg_path = "/usr/bin/ffmpeg"
-    config.ffmpeg_threads = 2
-    config.tonemap_algorithm = "hable"
-    config.log_level = "INFO"
-    config.worker_pool_timeout = 120
-    config.plex_verify_ssl = True
-    return config
 
 
 def _jf_headers(token: str) -> dict[str, str]:
@@ -103,53 +78,42 @@ def _offmedia_sheet_dir(config_dir: str, item_id: str, width: int = 320) -> Path
 def _offmedia_registry(
     jellyfin_credentials: dict[str, str], *, lib_id: str, remote_media: str, media_root: Path, config_dir: str
 ) -> ServerRegistry:
-    jf_url = jellyfin_credentials["JELLYFIN_URL"].rstrip("/")
-    token = jellyfin_credentials["JELLYFIN_ACCESS_TOKEN"]
-    return ServerRegistry.from_settings(
-        [
-            {
-                "id": "jf-offmedia",
-                "type": "jellyfin",
-                "name": "Off-media Jellyfin",
-                "enabled": True,
-                "url": jf_url,
-                "auth": {"method": "api_key", "api_key": token},
-                "server_identity": jellyfin_credentials["JELLYFIN_SERVER_ID"],
-                "libraries": [
-                    {
-                        "id": lib_id,
-                        "name": "Movies",
-                        "remote_paths": [remote_media.rsplit("/", 2)[0]],
-                        "enabled": True,
-                    }
-                ],
-                "path_mappings": [{"remote_prefix": _JF_REMOTE_PREFIX, "local_prefix": str(media_root)}],
-                "output": {
-                    "adapter": "jellyfin_trickplay",
-                    "width": 320,
-                    "frame_interval": 10,
-                    "save_with_media": False,
-                    "jellyfin_config_folder": config_dir,
-                },
-            }
-        ],
+    server = jellyfin_server(
+        jellyfin_credentials,
+        media_root,
+        id="jf-offmedia",
+        name="Off-media Jellyfin",
+        libraries=[{"id": lib_id, "name": "Movies", "remote_paths": [remote_media.rsplit("/", 2)[0]], "enabled": True}],
+        output={
+            "adapter": "jellyfin_trickplay",
+            "save_with_media": False,
+            "jellyfin_config_folder": config_dir,
+        },
     )
+    return ServerRegistry.from_settings([server])
 
 
-def _set_library_options(jf_url: str, token: str, lib_id: str, options: dict) -> None:
-    requests.post(
-        f"{jf_url}/Library/VirtualFolders/LibraryOptions",
-        headers={**_jf_headers(token), "Content-Type": "application/json"},
-        json={"Id": lib_id, "LibraryOptions": options},
-        timeout=15,
-    ).raise_for_status()
+def _dispatch(registry: ServerRegistry, canonical: Path, config) -> tuple[str, list[str]]:
+    """Dispatch once; returns the publisher's status and the log lines at INFO and above."""
+    lines: list[str] = []
+    handler_id = logger.add(lines.append, level="INFO", format="{message}")
+    try:
+        result = process_canonical_path(
+            canonical_path=str(canonical),
+            registry=registry,
+            config=config,
+            gpu=None,
+            gpu_device_path=None,
+        )
+    finally:
+        logger.remove(handler_id)
+    return result.publishers[0].status.value, [line.rstrip("\n") for line in lines]
 
 
 @pytest.mark.integration
-@pytest.mark.slow
 class TestJellyfinOffMediaEndToEnd:
     def test_off_media_publish_register_and_serve(
-        self, jellyfin_credentials, jellyfin_config_dir, media_root, offmedia_config
+        self, jellyfin_credentials, jellyfin_config_dir, media_root, live_config
     ):
         jf_url = jellyfin_credentials["JELLYFIN_URL"].rstrip("/")
         token = jellyfin_credentials["JELLYFIN_ACCESS_TOKEN"]
@@ -174,15 +138,12 @@ class TestJellyfinOffMediaEndToEnd:
 
         try:
             # 1. Off-media library option must be false for Jellyfin to read the data folder.
-            opts = dict(original_opts)
-            opts["SaveTrickplayWithMedia"] = False
-            opts["EnableTrickplayImageExtraction"] = True
-            requests.post(
-                f"{jf_url}/Library/VirtualFolders/LibraryOptions",
-                headers={**_jf_headers(token), "Content-Type": "application/json"},
-                json={"Id": lib_id, "LibraryOptions": opts},
-                timeout=15,
-            ).raise_for_status()
+            set_library_options(
+                jf_url,
+                token,
+                lib_id,
+                {**original_opts, "SaveTrickplayWithMedia": False, "EnableTrickplayImageExtraction": True},
+            )
 
             if sheet_dir.parent.exists():
                 shutil.rmtree(sheet_dir.parent, ignore_errors=True)
@@ -191,13 +152,13 @@ class TestJellyfinOffMediaEndToEnd:
             result = process_canonical_path(
                 canonical_path=local_media,
                 registry=registry,
-                config=offmedia_config,
+                config=live_config,
                 gpu=None,
                 gpu_device_path=None,
             )
             # Assert the publish SUCCEEDED for our off-media server (publishers is
-            # non-empty even on failure — published_count counts real writes).
-            assert result.published_count == 1, (
+            # non-empty even on failure — the status says whether it wrote).
+            assert sum(p.status in PUBLISHED_LIKE_STATUSES for p in result.publishers) == 1, (
                 f"expected 1 published, got {[(p.server_id, p.status) for p in result.publishers]}"
             )
             assert result.publishers[0].server_id == "jf-offmedia"
@@ -246,15 +207,10 @@ class TestJellyfinOffMediaEndToEnd:
             )
         finally:
             shutil.rmtree(sheet_dir.parent, ignore_errors=True)
-            requests.post(
-                f"{jf_url}/Library/VirtualFolders/LibraryOptions",
-                headers={**_jf_headers(token), "Content-Type": "application/json"},
-                json={"Id": lib_id, "LibraryOptions": original_opts},
-                timeout=15,
-            )
+            set_library_options(jf_url, token, lib_id, original_opts)
 
     def test_log_names_why_a_jellyfin_preview_is_made_again(
-        self, jellyfin_credentials, jellyfin_config_dir, media_root, offmedia_config
+        self, jellyfin_credentials, jellyfin_config_dir, media_root, live_config
     ):
         """Issue #458: a Jellyfin user saw the same previews remade every night and the log never said why.
 
@@ -281,26 +237,14 @@ class TestJellyfinOffMediaEndToEnd:
         )
 
         def dispatch() -> tuple[str, list[str]]:
-            lines: list[str] = []
-            handler_id = logger.add(lines.append, level="INFO", format="{message}")
-            try:
-                result = process_canonical_path(
-                    canonical_path=str(local_media),
-                    registry=registry,
-                    config=offmedia_config,
-                    gpu=None,
-                    gpu_device_path=None,
-                )
-            finally:
-                logger.remove(handler_id)
-            why = [line.rstrip("\n") for line in lines if line.startswith("Needs a new preview:")]
-            return result.publishers[0].status.value, why
+            status, lines = _dispatch(registry, local_media, live_config)
+            return status, [line for line in lines if line.startswith("Needs a new preview:")]
 
         def needs(reason: str) -> list[str]:
             return [f"Needs a new preview: {local_media}. Off-media Jellyfin {reason}"]
 
         try:
-            _set_library_options(
+            set_library_options(
                 jf_url,
                 token,
                 lib_id,
@@ -315,7 +259,7 @@ class TestJellyfinOffMediaEndToEnd:
             assert dispatch() == ("skipped_output_exists", [])
 
             # Jellyfin prunes the tiles on its next refresh of the item when trickplay image extraction is off.
-            _set_library_options(
+            set_library_options(
                 jf_url,
                 token,
                 lib_id,
@@ -337,7 +281,7 @@ class TestJellyfinOffMediaEndToEnd:
                     break
                 time.sleep(1)
             assert not sheet_dir.exists(), "Jellyfin didn't remove the trickplay folder on refresh"
-            _set_library_options(
+            set_library_options(
                 jf_url,
                 token,
                 lib_id,
@@ -366,10 +310,10 @@ class TestJellyfinOffMediaEndToEnd:
             ), why
         finally:
             shutil.rmtree(sheet_dir.parent, ignore_errors=True)
-            _set_library_options(jf_url, token, lib_id, original_opts)
+            set_library_options(jf_url, token, lib_id, original_opts)
 
     def test_preview_for_a_changed_file_survives_jellyfins_next_refresh(
-        self, jellyfin_credentials, jellyfin_config_dir, media_root, offmedia_config
+        self, jellyfin_credentials, jellyfin_config_dir, media_root, live_config
     ):
         """Jellyfin's first refresh after a file changes deletes the item's trickplay.
 
@@ -404,23 +348,8 @@ class TestJellyfinOffMediaEndToEnd:
             resp.raise_for_status()
             return resp.json()["refreshed"]
 
-        def dispatch() -> tuple[str, list[str]]:
-            lines: list[str] = []
-            handler_id = logger.add(lines.append, level="INFO", format="{message}")
-            try:
-                result = process_canonical_path(
-                    canonical_path=str(local_media),
-                    registry=registry,
-                    config=offmedia_config,
-                    gpu=None,
-                    gpu_device_path=None,
-                )
-            finally:
-                logger.remove(handler_id)
-            return result.publishers[0].status.value, [line.rstrip("\n") for line in lines]
-
         try:
-            _set_library_options(
+            set_library_options(
                 jf_url,
                 token,
                 lib_id,
@@ -433,11 +362,11 @@ class TestJellyfinOffMediaEndToEnd:
             )
             refresh_if_changed()
             shutil.rmtree(sheet_dir.parent, ignore_errors=True)
-            assert dispatch()[0] == "published"
+            assert _dispatch(registry, local_media, live_config)[0] == "published"
 
             # The video changes (a remux or tag edit) and Jellyfin hasn't looked at it since.
             os.utime(local_media, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns + 3600 * 1_000_000_000))
-            status, lines = dispatch()
+            status, lines = _dispatch(registry, local_media, live_config)
             assert status == "published"
             assert (
                 f"Off-media Jellyfin hadn't re-read {local_media} since it changed; "
@@ -452,9 +381,9 @@ class TestJellyfinOffMediaEndToEnd:
             for _ in range(15):
                 assert (sheet_dir / "0.jpg").exists(), "Jellyfin deleted the new preview"
                 time.sleep(1)
-            assert dispatch()[0] == "skipped_output_exists"
+            assert _dispatch(registry, local_media, live_config)[0] == "skipped_output_exists"
         finally:
             os.utime(local_media, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
             refresh_if_changed()
             shutil.rmtree(sheet_dir.parent, ignore_errors=True)
-            _set_library_options(jf_url, token, lib_id, original_opts)
+            set_library_options(jf_url, token, lib_id, original_opts)

@@ -7,15 +7,15 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from ._helpers import open_worker_groups_settings
 from ._mocks import mock_dashboard_defaults
-from .test_worker_groups import _complete_setup, group_api, settings_page  # noqa: F401
 
 pytestmark = pytest.mark.e2e
 
 NODES = [
     {
-        "id": "storage",
-        "name": "storage",
+        "id": "tower",
+        "name": "tower",
         "state": "ready",
         "reason": "",
         "devices": [{"device": "cuda:0", "name": "Quadro P5000", "type": "nvidia", "status": "ok"}],
@@ -75,43 +75,43 @@ def offline_node_group(api: dict) -> None:
 def test_picker_lists_this_app_first_then_each_node_with_its_state(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
 ) -> None:
     group_api["state"]["nodes"] = NODES
-    settings_page(authed_page, app_url)
+    open_worker_groups_settings(authed_page, app_url)
     page = authed_page
     page.locator('[data-edit="cpu-night"]').click()
     picker = page.locator('[data-member="m-cpu"] [data-pick]')
     labels = picker.locator("optgroup").evaluate_all("groups => groups.map(g => g.label)")
-    assert labels == ["Main", "storage · Ready", "nuc · Access problem"]
-    storage = picker.locator('optgroup[label="storage · Ready"] option')
-    expect(storage).to_have_text(["storage · Quadro P5000", "storage · CPU (24 cores)"])
-    picker.select_option("node:storage:gpu:cuda:0")
+    assert labels == ["Main", "tower · Ready", "nuc · Access problem"]
+    tower = picker.locator('optgroup[label="tower · Ready"] option')
+    expect(tower).to_have_text(["tower · Quadro P5000", "tower · CPU (24 cores)"])
+    picker.select_option("node:tower:gpu:cuda:0")
     row = page.locator('[data-member="m-cpu"]')
-    expect(row.locator(".node-chip")).to_have_text("storage")
+    expect(row.locator(".node-chip")).to_have_text("tower")
     expect(row.locator("[data-node-zero]")).to_have_count(0)
     expect(row).to_contain_text("Loudness removed: it runs on CPU only.")
-    page.locator('[data-member="m-cpu"] [data-kind="previews"]').click()
+    page.locator('[data-member="m-cpu"] .jchip[data-kind="previews"]').click()
     page.locator("#workerGroupEditorApply").click()
     expect(page.locator("#workerGroupMessage")).to_contain_text("saved")
-    member = group_api["writes"][-1][2]["groups"][0]["members"][0]
+    member = group_api["writes"][-1]["body"]["groups"][0]["members"][0]
     assert member == {
         "id": "m-cpu",
         "resource": "gpu",
         "device": "cuda:0",
         "count": 2,
         "job_types": ["previews"],
-        "node": "storage",
+        "node": "tower",
     }
 
 
 def test_member_on_a_node_that_cannot_work_shows_why_it_has_zero(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
 ) -> None:
     group_api["state"]["nodes"] = NODES
-    settings_page(authed_page, app_url)
+    open_worker_groups_settings(authed_page, app_url)
     page = authed_page
     page.locator('[data-edit="cpu-night"]').click()
     page.locator('[data-member="m-cpu"] [data-pick]').select_option("node:nuc:cpu")
@@ -127,11 +127,11 @@ def test_member_on_a_node_that_cannot_work_shows_why_it_has_zero(
     expect(row.locator(".node-chip")).to_have_count(0)
     page.locator("#workerGroupEditorApply").click()
     expect(page.locator("#workerGroupMessage")).to_contain_text("saved")
-    assert "node" not in group_api["writes"][-1][2]["groups"][0]["members"][0]
+    assert "node" not in group_api["writes"][-1]["body"]["groups"][0]["members"][0]
 
 
-def test_picker_without_nodes_stays_a_flat_list(authed_page: Page, app_url: str, group_api: dict) -> None:  # noqa: F811
-    settings_page(authed_page, app_url)
+def test_picker_without_nodes_stays_a_flat_list(authed_page: Page, app_url: str, group_api: dict) -> None:
+    open_worker_groups_settings(authed_page, app_url)
     authed_page.locator('[data-edit="cpu-night"]').click()
     picker = authed_page.locator('[data-member="m-cpu"] [data-pick]')
     expect(picker.locator("optgroup")).to_have_count(0)
@@ -141,10 +141,10 @@ def test_picker_without_nodes_stays_a_flat_list(authed_page: Page, app_url: str,
 def test_settings_row_and_editor_flag_an_offline_node_member(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
 ) -> None:
     offline_node_group(group_api)
-    settings_page(authed_page, app_url)
+    open_worker_groups_settings(authed_page, app_url)
     page = authed_page
     chip = page.locator('#workerGroupRows [data-group-id="gpu-video"] .mchip').nth(1)
     expect(chip).to_contain_text("old-laptop · GTX 1650")
@@ -170,7 +170,7 @@ def test_settings_row_and_editor_flag_an_offline_node_member(
 def test_editor_says_why_a_node_member_has_no_workers_when_nothing_on_the_node_is_wrong(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
     state: str,
     cause: str,
     reason: str,
@@ -180,7 +180,7 @@ def test_editor_says_why_a_node_member_has_no_workers_when_nothing_on_the_node_i
     offline_node_group(group_api)
     laptop = next(node for node in group_api["state"]["nodes"] if node["id"] == "laptop")
     laptop.update(state=state, cause=cause, reason=reason)
-    settings_page(authed_page, app_url)
+    open_worker_groups_settings(authed_page, app_url)
     authed_page.locator('[data-edit="gpu-video"]').click()
     expect(authed_page.locator('[data-member="m-laptop"] [data-node-zero]')).to_have_text(f"{short} · 0 now")
 
@@ -188,7 +188,7 @@ def test_editor_says_why_a_node_member_has_no_workers_when_nothing_on_the_node_i
 def test_dashboard_shows_node_chip_zero_reason_and_offline_worker_card(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
 ) -> None:
     offline_node_group(group_api)
     mock_dashboard_defaults(authed_page)
@@ -225,7 +225,7 @@ def test_dashboard_shows_node_chip_zero_reason_and_offline_worker_card(
 def test_an_offline_nodes_line_doesnt_say_other_devices_keep_working_when_none_do(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
 ) -> None:
     """Every other group off: nothing else runs, so "other devices keep working" wasn't true."""
     offline_node_group(group_api)
@@ -255,7 +255,7 @@ def test_an_offline_nodes_line_doesnt_say_other_devices_keep_working_when_none_d
 def test_a_worker_cards_node_state_has_the_nodes_pages_name_and_colour(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
     node_state: str,
     text: str,
     tone: str,
@@ -296,7 +296,7 @@ def test_a_worker_cards_node_state_has_the_nodes_pages_name_and_colour(
 def test_a_worker_card_says_why_its_node_gives_it_no_work(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
     state: str,
     cause: str,
     text: str,
@@ -340,13 +340,13 @@ def _temp_problem_node(api: dict) -> None:
 def test_the_editors_zero_chip_is_short_stays_in_its_row_and_has_the_full_reason_as_its_tooltip(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
     width: int,
 ) -> None:
     """The chip carried the node's whole sentence on one line and ran up to 774 px past its card."""
     _temp_problem_node(group_api)
     authed_page.set_viewport_size({"width": width, "height": 844})
-    settings_page(authed_page, app_url)
+    open_worker_groups_settings(authed_page, app_url)
     authed_page.locator('[data-edit="gpu-video"]').click()
     row = authed_page.locator('[data-member="m-laptop"]')
     zero = row.locator("[data-node-zero]")
@@ -360,7 +360,7 @@ def test_the_editors_zero_chip_is_short_stays_in_its_row_and_has_the_full_reason
 def test_on_a_phone_the_dashboards_zero_chip_doesnt_cover_the_device_name(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
 ) -> None:
     """At 390 px "node's temp folder can't be used · 0 now" sat on top of the node chip and the GPU's name."""
     _temp_problem_node(group_api)
@@ -388,10 +388,10 @@ def test_on_a_phone_the_dashboards_zero_chip_doesnt_cover_the_device_name(
 def test_week_legend_names_a_node_device_apart_from_this_apps(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
 ) -> None:
     offline_node_group(group_api)
-    settings_page(authed_page, app_url)
+    open_worker_groups_settings(authed_page, app_url)
     legend = authed_page.locator("#workerWeekLegend")
     expect(legend).to_contain_text("old-laptop · ")
     expect(legend.locator("span", has_text="old-laptop · ")).to_have_count(1)
@@ -400,7 +400,7 @@ def test_week_legend_names_a_node_device_apart_from_this_apps(
 def test_the_dashboard_says_a_node_problem_once_and_links_the_node(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
 ) -> None:
     offline_node_group(group_api)
     group_api["state"]["warnings"] = [
@@ -425,19 +425,19 @@ def test_the_dashboard_says_a_node_problem_once_and_links_the_node(
 def test_a_member_switched_from_a_gpu_back_to_a_cpu_runs_loudness_again(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
 ) -> None:
     group_api["state"]["nodes"] = NODES
-    settings_page(authed_page, app_url)
+    open_worker_groups_settings(authed_page, app_url)
     page = authed_page
     page.locator('[data-edit="cpu-night"]').click()
     picker = page.locator('[data-member="m-cpu"] [data-pick]')
-    picker.select_option("node:storage:gpu:cuda:0")
+    picker.select_option("node:tower:gpu:cuda:0")
     expect(page.locator('[data-member="m-cpu"]')).to_contain_text("Loudness removed: it runs on CPU only.")
-    page.locator('[data-member="m-cpu"] [data-pick]').select_option("node:storage:cpu")
+    page.locator('[data-member="m-cpu"] [data-pick]').select_option("node:tower:cpu")
     row = page.locator('[data-member="m-cpu"]')
     expect(row).to_contain_text("Loudness added, as the group runs it.")
-    expect(row.locator('[data-kind="loudness"]')).to_have_attribute("aria-pressed", "true")
+    expect(row.locator('.jchip[data-kind="loudness"]')).to_have_attribute("aria-pressed", "true")
 
 
 LOCAL_WORKER = {
@@ -470,10 +470,10 @@ NODE_WORKER = {
 }
 
 
-def test_with_a_worker_on_a_node_this_apps_worker_cards_say_this_app(
+def test_with_a_worker_on_a_node_this_apps_worker_cards_say_main(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
 ) -> None:
     offline_node_group(group_api)
     mock_dashboard_defaults(authed_page)
@@ -500,7 +500,7 @@ def test_with_a_worker_on_a_node_this_apps_worker_cards_say_this_app(
 def test_without_a_worker_on_a_node_worker_cards_have_no_machine_chip(
     authed_page: Page,
     app_url: str,
-    group_api: dict,  # noqa: F811
+    group_api: dict,
 ) -> None:
     mock_dashboard_defaults(authed_page)
     authed_page.route("**/api/jobs/workers", lambda route: route.fulfill(json={"workers": [LOCAL_WORKER]}))

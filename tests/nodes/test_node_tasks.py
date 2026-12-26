@@ -1,4 +1,4 @@
-"""The node's task table: statuses, cancel/pause, log capture and paging, expiry, artifacts (spec §3 Task lifetime)."""
+"""The node's task table: statuses, cancel/pause, log capture and paging, expiry, artifacts."""
 
 from __future__ import annotations
 
@@ -12,20 +12,15 @@ import time
 import pytest
 from loguru import logger
 
-from media_preview_generator.nodes import protocol
+from media_preview_generator.nodes import protocol, temp_problem
 from media_preview_generator.nodes.protocol import OpError
 from media_preview_generator.nodes.server import tasks
+from media_preview_generator.nodes.temp_problem import TempProblem
+from media_preview_generator.utils import node_temp_root
+from tests.helpers.waiting import wait_for
+from tests.markers.fakes import SettableClock
 
 WAIT_S = 10.0
-
-
-def _until(check, timeout: float = WAIT_S) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if check():
-            return
-        time.sleep(0.01)
-    raise AssertionError("timed out waiting")
 
 
 @pytest.fixture
@@ -50,13 +45,21 @@ def make_table(tmp_path):
         table.close()
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    """The task table's clock, moved by the test. Only its module's ``time``: ``wait_for`` keeps the real one."""
+    now = SettableClock(1000.0)
+    monkeypatch.setattr(tasks, "_monotonic", now)
+    return now
+
+
 def _spec(media, op: str = "test.op", **extra) -> dict:
     return {"op": op, "path": "/data/a.mkv", "size": 10, "mtime_ns": None,
             "mapping": [{"app_prefix": "/data", "node_prefix": str(media)}], "gpu": None, "params": {}, **extra}  # fmt: skip
 
 
 def _finished(table: tasks.TaskTable, task_id: str) -> dict:
-    _until(lambda: table.poll(task_id)["status"] != protocol.STATUS_RUNNING)
+    wait_for(lambda: table.poll(task_id)["status"] != protocol.STATUS_RUNNING)
     return table.poll(task_id)
 
 
@@ -139,19 +142,6 @@ class TestStatuses:
 
         assert _finished(table, table.start(_spec(media)))["status"] == protocol.STATUS_CANCELLED
 
-    def test_the_apps_cancellation_error_is_status_cancelled(self, make_table, media):
-        from media_preview_generator.processing.generator import CancellationError
-
-        def op(ctx, node_path, params):
-            raise CancellationError("cancelled by user")
-
-        table = make_table({"test.op": op})
-
-        state = _finished(table, table.start(_spec(media)))
-
-        assert state["status"] == protocol.STATUS_CANCELLED
-        assert state["error"]["kind"] == protocol.KIND_CANCELLED
-
     def test_non_dict_result_fails(self, make_table, media):
         table = make_table({"test.op": lambda *a: ["not", "a", "dict"]})
 
@@ -174,14 +164,29 @@ class TestStatuses:
 
         _finished(table, table.start(_spec(media)))
 
-        _until(lambda: rechecks == [1])
+        wait_for(lambda: rechecks == [1])
 
-    def test_other_failures_dont_recheck_gpus(self, make_table, media):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            RuntimeError("boom"),
+            OpError(protocol.KIND_FAILED, "damaged file"),
+            OpError(protocol.KIND_CODEC_NOT_SUPPORTED, "no hevc"),
+        ],
+        ids=["exception", "failed", "codec"],
+    )
+    def test_other_failures_dont_recheck_gpus(self, make_table, media, error):
         rechecks = []
-        table = make_table({"test.op": lambda *a: {}}, on_gpu_failed=lambda: rechecks.append(1))
 
-        _finished(table, table.start(_spec(media)))
+        def op(ctx, node_path, params):
+            raise error
 
+        table = make_table({"test.op": op}, on_gpu_failed=lambda: rechecks.append(1))
+        task_id = table.start(_spec(media))
+
+        assert _finished(table, task_id)["status"] == protocol.STATUS_FAILED
+        # The re-check is asked for after the status turns readable: wait for the task's thread to end.
+        table.get(task_id).thread.join(WAIT_S)
         assert rechecks == []
 
 
@@ -269,8 +274,7 @@ class TestTempFolder:
     def test_ffmpeg_refused_the_temp_folder_by_permission_holds_the_node_with_the_puid_advice(
         self, make_table, media, monkeypatch, code
     ):
-        from media_preview_generator.nodes.registry import _temp_folder_advice
-        from media_preview_generator.processing.generator import _FOLDER_WRITE_TEXT, WorkingFolderError
+        from media_preview_generator.processing.ffmpeg_exits import FOLDER_WRITE_TEXT, WorkingFolderError
 
         def refused(*_args, **_kwargs):
             raise PermissionError(errno.EACCES, "Permission denied")
@@ -278,7 +282,7 @@ class TestTempFolder:
         def op(ctx, node_path, params):
             # The folder refuses the node's user from now on: a new folder there fails too.
             monkeypatch.setattr(tasks.tempfile, "mkdtemp", refused)
-            raise WorkingFolderError(code, _FOLDER_WRITE_TEXT[code][0], os.path.join(ctx.temp_dir, "frames"))
+            raise WorkingFolderError(code, FOLDER_WRITE_TEXT[code][0], os.path.join(ctx.temp_dir, "frames"))
 
         table = make_table({"test.op": op})
 
@@ -288,16 +292,17 @@ class TestTempFolder:
         message = state["error"]["message"]
         assert message.startswith(f"The node can't write to its temp folder {table.temp_root} ("), message
         assert "twice its frames' size" not in message
-        assert "check PUID and PGID" in _temp_folder_advice(message), message
+        # The check the app runs next names the cause the PUID/PGID advice goes by.
+        assert tasks.temp_folder_problem(table.temp_root, PermissionError(code, "refused")).kind == "permission"
 
     @pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM], ids=["no-permission", "not-permitted"])
     def test_a_permission_error_in_a_temp_folder_the_node_can_write_is_the_files(self, make_table, media, code):
         """The node's user made the task's folder: a refusal there while the folder takes new files is a security
         policy on one file, or FFmpeg's catch-all error (-1) read as EPERM, not the node's PUID/PGID."""
-        from media_preview_generator.processing.generator import _FOLDER_WRITE_TEXT, WorkingFolderError
+        from media_preview_generator.processing.ffmpeg_exits import FOLDER_WRITE_TEXT, WorkingFolderError
 
         def op(ctx, node_path, params):
-            raise WorkingFolderError(code, _FOLDER_WRITE_TEXT[code][0], os.path.join(ctx.temp_dir, "frames"))
+            raise WorkingFolderError(code, FOLDER_WRITE_TEXT[code][0], os.path.join(ctx.temp_dir, "frames"))
 
         table = make_table({"test.op": op})
 
@@ -335,10 +340,11 @@ class TestTempFolder:
         blocker = tmp_path / "a-file"
         blocker.write_text("x")
 
-        problem = tasks.probe_temp_folder(str(blocker / "node-tmp"))
+        problem = temp_problem.probe_temp_folder(str(blocker / "node-tmp"))
 
-        assert problem is not None and problem.startswith("The node can't write to its temp folder")
-        assert tasks.probe_temp_folder(str(tmp_path / "fine")) is None
+        assert problem is not None and problem.message.startswith("The node can't write to its temp folder")
+        assert problem.kind == "other"  # a file stands where a folder should be
+        assert temp_problem.probe_temp_folder(str(tmp_path / "fine")) is None
         assert os.listdir(tmp_path / "fine") == []
 
     def test_a_node_without_the_worker_role_makes_no_temp_folder(self, tmp_path):
@@ -385,8 +391,9 @@ class TestATempFolderThatFilledUp:
 
         _finished(table, table.start(_spec(media, "test.fills")))
 
-        assert table.filled_problem() == f"The node's temp folder {table.temp_root} filled up while working on a file " \
-            "(4 MB free)"  # fmt: skip
+        assert table.filled_problem() == TempProblem(
+            f"The node's temp folder {table.temp_root} filled up while working on a file (4 MB free)", "full"
+        )
 
     def test_it_reads_full_until_the_folder_has_more_room_than_the_task_had(self, make_table, media, free):
         table = self._table(make_table)
@@ -460,7 +467,9 @@ class TestATempFolderThatFilledUp:
         running = table.start(_spec(media, "test.fits"))
         _finished(table, table.start(_spec(media, "test.fills")))
 
-        assert table.filled_problem() == f"The node's temp folder {table.temp_root} filled up while working on a file"
+        assert table.filled_problem() == TempProblem(
+            f"The node's temp folder {table.temp_root} filled up while working on a file", "full"
+        )
         gate.set()
         _finished(table, running)
         assert table.filled_problem() is None
@@ -485,7 +494,7 @@ class TestClientTaskId:
 
         table = make_table({"test.op": op})
         first = table.start(_spec(media, client_task_id=self.CLIENT_ID))
-        _until(lambda: runs)
+        wait_for(lambda: runs)
         again = table.start(_spec(media, client_task_id=self.CLIENT_ID))
         release.set()
         _finished(table, first)
@@ -504,16 +513,16 @@ class TestClientTaskId:
 
         def op(ctx, node_path, params):
             seen["temp"] = ctx.temp_dir
-            _until(ctx.cancel_check)
+            wait_for(ctx.cancel_check)
             return {}
 
         table = make_table({"test.op": op})
         table.start(_spec(media, client_task_id=self.CLIENT_ID))
-        _until(lambda: "temp" in seen)
+        wait_for(lambda: "temp" in seen)
 
         assert table.delete(self.CLIENT_ID)
 
-        _until(lambda: not os.path.exists(seen["temp"]))
+        wait_for(lambda: not os.path.exists(seen["temp"]))
         assert self.CLIENT_ID not in table
 
     def test_a_start_that_arrives_after_its_delete_never_runs(self, make_table, media):
@@ -530,7 +539,7 @@ class TestClientTaskId:
     def test_a_deleted_id_is_forgotten_after_its_time(self, make_table, media, monkeypatch):
         table = make_table({"test.op": lambda *a: {}})
         now = [1000.0]
-        monkeypatch.setattr(tasks.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(tasks, "_monotonic", lambda: now[0])
         table.delete(self.CLIENT_ID)
         now[0] += tasks.DELETED_ID_KEEP_S + 1
 
@@ -553,7 +562,7 @@ class TestCancelAndPause:
 
         def op(ctx, node_path, params):
             started.set()
-            _until(ctx.cancel_check)
+            wait_for(ctx.cancel_check)
             return {"partial": True}
 
         table = make_table({"test.op": op})
@@ -571,7 +580,7 @@ class TestCancelAndPause:
 
         def op(ctx, node_path, params):
             started.set()
-            _until(ctx.cancel_check)
+            wait_for(ctx.cancel_check)
             raise RuntimeError("ffmpeg killed")
 
         table = make_table({"test.op": op})
@@ -585,9 +594,9 @@ class TestCancelAndPause:
         seen: list[bool] = []
 
         def op(ctx, node_path, params):
-            _until(ctx.pause_check)
+            wait_for(ctx.pause_check)
             seen.append(True)
-            _until(lambda: not ctx.pause_check())
+            wait_for(lambda: not ctx.pause_check())
             seen.append(False)
             return {}
 
@@ -595,7 +604,7 @@ class TestCancelAndPause:
         task_id = table.start(_spec(media))
 
         assert table.set_paused(task_id, True)
-        _until(lambda: seen == [True])
+        wait_for(lambda: seen == [True])
         assert table.set_paused(task_id, False)
 
         assert _finished(table, task_id)["status"] == protocol.STATUS_DONE
@@ -731,40 +740,50 @@ class TestExpiry:
 
         def op(ctx, node_path, params):
             seen["temp"] = ctx.temp_dir
-            _until(ctx.cancel_check)
+            wait_for(ctx.cancel_check)
             seen["cancelled"] = True
             return {}
 
         table = make_table({"test.op": op}, unpolled_expiry_s=0.2)
         task_id = table.start(_spec(media))
 
-        _until(lambda: task_id not in table)
+        wait_for(lambda: task_id not in table)
 
-        _until(lambda: seen.get("cancelled") and not os.path.exists(seen["temp"]))
+        wait_for(lambda: seen.get("cancelled") and not os.path.exists(seen["temp"]))
 
-    def test_polling_keeps_a_running_task_alive(self, make_table, media):
+    def test_polling_keeps_a_running_task_alive(self, make_table, media, clock):
         release = threading.Event()
 
         def op(ctx, node_path, params):
             release.wait(WAIT_S)
             return {}
 
-        table = make_table({"test.op": op}, unpolled_expiry_s=0.3)
+        table = make_table({"test.op": op}, unpolled_expiry_s=30)
         task_id = table.start(_spec(media))
-        for _ in range(10):
+        for _ in range(3):
+            clock.now += 20
+            table.reap()
             assert table.poll(task_id) is not None
-            time.sleep(0.1)
         release.set()
 
         assert _finished(table, task_id)["status"] == protocol.STATUS_DONE
 
-    def test_finished_task_kept_until_its_keep_time_after_the_last_poll(self, make_table, media):
-        table = make_table({"test.op": lambda ctx, p, q: {"temp": ctx.temp_dir}}, finished_keep_s=0.3)
+    def test_finished_task_kept_until_its_keep_time_after_the_last_poll(self, make_table, media, clock):
+        table = make_table({"test.op": lambda ctx, p, q: {"temp": ctx.temp_dir}}, finished_keep_s=30)
         task_id = table.start(_spec(media))
         temp = _finished(table, task_id)["result"]["temp"]
 
-        # Expiry drops the task from the table first and removes its temp dir just after, so wait for both.
-        _until(lambda: task_id not in table and not os.path.exists(temp))
+        clock.now += 29
+        table.reap()
+        assert table.poll(task_id) is not None
+        clock.now += 29  # past the keep time since it finished, not since that poll
+        table.reap()
+        assert task_id in table and os.path.isdir(temp)
+
+        clock.now += 2
+        table.reap()
+        # The reaper thread may have dropped it first and still be removing its folder.
+        wait_for(lambda: task_id not in table and not os.path.exists(temp))
 
     def test_delete_removes_at_once(self, make_table, media):
         table = make_table({"test.op": lambda ctx, p, q: {"temp": ctx.temp_dir}})
@@ -780,16 +799,16 @@ class TestExpiry:
 
         def op(ctx, node_path, params):
             seen["temp"] = ctx.temp_dir
-            _until(ctx.cancel_check)
+            wait_for(ctx.cancel_check)
             return {}
 
         table = make_table({"test.op": op})
         task_id = table.start(_spec(media))
-        _until(lambda: "temp" in seen)
+        wait_for(lambda: "temp" in seen)
 
         table.delete(task_id)
 
-        _until(lambda: not os.path.exists(seen["temp"]))
+        wait_for(lambda: not os.path.exists(seen["temp"]))
 
     def test_closing_cancels_running_ops_and_waits_for_them(self, make_table, media):
         """A node that stops (SIGTERM) waits for its cancelled ops, so their FFmpeg is stopped, not orphaned."""
@@ -797,14 +816,14 @@ class TestExpiry:
 
         def op(ctx, node_path, params):
             seen["temp"] = ctx.temp_dir
-            _until(ctx.cancel_check)
+            wait_for(ctx.cancel_check)
             time.sleep(0.3)  # stopping FFmpeg takes a moment
             stopped.set()
             return {}
 
         table = make_table({"test.op": op})
         table.start(_spec(media))
-        _until(lambda: "temp" in seen)
+        wait_for(lambda: "temp" in seen)
 
         table.close(wait_s=5)
 
@@ -865,7 +884,7 @@ class TestExpiry:
         monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
         monkeypatch.setenv("MODE", "node")
         monkeypatch.delenv("NODE_TEMP_DIR", raising=False)
-        root = tasks.default_temp_root()
+        root = node_temp_root()
         os.makedirs(root)
         log = os.path.join(scratch_dir(), "ffmpeg_output_4150646_1_2.log")
         with open(log, "w") as handle:
@@ -895,7 +914,7 @@ class TestStopping:
     def test_a_task_the_stop_cancelled_is_answered_as_stopped_not_unknown(self, make_table, media):
         # Emptied at close, the table answered the app's next poll "unknown task", which the app counts as the node
         # dropping the file: two routine restarts failed a healthy file.
-        table = make_table({"test.op": lambda ctx, node_path, params: _until(ctx.cancel_check) or {}})
+        table = make_table({"test.op": lambda ctx, node_path, params: wait_for(ctx.cancel_check) and {}})
         task_id = table.start(_spec(media))
 
         table.close(wait_s=5)
@@ -908,7 +927,7 @@ class TestStopping:
         assert table.delete(task_id) is True and table.poll(task_id) is None
 
     def test_the_stopping_node_waits_until_the_app_asked_after_each_task_it_stopped(self, make_table, media):
-        table = make_table({"test.op": lambda ctx, node_path, params: _until(ctx.cancel_check) or {}})
+        table = make_table({"test.op": lambda ctx, node_path, params: wait_for(ctx.cancel_check) and {}})
         task_id = table.start(_spec(media))
         table.close(wait_s=5)
 
@@ -918,8 +937,8 @@ class TestStopping:
                 table.poll(task_id)
 
         poller = threading.Thread(target=app_polls_later)
-        poller.start()
         started = time.monotonic()
+        poller.start()
         table.wait_until_told(timeout_s=5)
         waited = time.monotonic() - started
         poller.join(5)
@@ -927,7 +946,7 @@ class TestStopping:
         assert 0.25 <= waited < 2
 
     def test_the_stopping_node_waits_no_longer_than_asked_for_an_app_that_never_asks(self, make_table, media):
-        table = make_table({"test.op": lambda ctx, node_path, params: _until(ctx.cancel_check) or {}})
+        table = make_table({"test.op": lambda ctx, node_path, params: wait_for(ctx.cancel_check) and {}})
         table.start(_spec(media))
         table.close(wait_s=5)
 

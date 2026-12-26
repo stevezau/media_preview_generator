@@ -1,0 +1,106 @@
+"""A file missing on disk is looked for on every sibling mount; the warning and a debug line say where."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from media_preview_generator.processing.preview_sources import _missing_on_disk_message, probe_sibling_mounts
+
+
+def _registry_with_three_disks():
+    cfg = SimpleNamespace(
+        enabled=True,
+        path_mappings=[
+            {"local_prefix": "/disk"},
+            {"local_prefix": "/disk2"},
+            {"local_prefix": "/disk3"},
+        ],
+    )
+    return SimpleNamespace(configs=lambda: [cfg])
+
+
+CANON = "/disk/TV Shows/Show/Season 01/Show - S01E01.mkv"
+ON_DISK3 = "/disk3/TV Shows/Show/Season 01/Show - S01E01.mkv"
+
+
+class TestProbeSiblingMountsContract:
+    def test_returns_rebound_path_and_the_siblings_tried(self):
+        registry = _registry_with_three_disks()
+        with patch(
+            "os.path.isfile",
+            side_effect=lambda p: p == ON_DISK3,
+        ):
+            rebound, tried = probe_sibling_mounts(CANON, registry)
+        assert rebound == ON_DISK3
+        # Every sibling stat'd up to and including the hit is reported.
+        assert ON_DISK3 in tried
+
+    def test_returns_none_and_full_tried_list_when_no_sibling_holds_it(self, loguru_caplog):
+        registry = _registry_with_three_disks()
+        with patch(
+            "os.path.isfile",
+            return_value=False,
+        ):
+            rebound, tried = probe_sibling_mounts(CANON, registry)
+        assert rebound is None
+        # Both siblings (not the matched /disk) were probed and reported.
+        # Order between equal-length prefixes isn't contractual, so compare sets.
+        assert sorted(tried) == [
+            "/disk2/TV Shows/Show/Season 01/Show - S01E01.mkv",
+            "/disk3/TV Shows/Show/Season 01/Show - S01E01.mkv",
+        ]
+        debugs = " ".join(r.getMessage() for r in loguru_caplog.records if r.levelname == "DEBUG")
+        assert "/disk3/TV Shows/Show/Season 01/Show - S01E01.mkv" in debugs, debugs
+
+    def test_the_innermost_mount_is_the_one_replaced(self):
+        cfg = SimpleNamespace(
+            enabled=True,
+            path_mappings=[{"local_prefix": "/mnt"}, {"local_prefix": "/mnt/disk1"}, {"local_prefix": "/mnt/disk2"}],
+        )
+        registry = SimpleNamespace(configs=lambda: [cfg])
+        with patch(
+            "os.path.isfile",
+            side_effect=lambda p: p == "/mnt/disk2/tv/a.mkv",
+        ):
+            rebound, _tried = probe_sibling_mounts("/mnt/disk1/tv/a.mkv", registry)
+
+        assert rebound == "/mnt/disk2/tv/a.mkv"
+
+    def test_returns_empty_tried_list_when_no_siblings_to_probe(self):
+        """Single-mount install → nothing to probe, empty tried list."""
+        cfg = SimpleNamespace(enabled=True, path_mappings=[{"local_prefix": "/disk"}])
+        registry = SimpleNamespace(configs=lambda: [cfg])
+        rebound, tried = probe_sibling_mounts(CANON, registry)
+        assert rebound is None
+        assert tried == []
+
+
+class TestMissingOnDiskMessage:
+    def test_lists_probed_siblings_and_mount_hint(self):
+        msg = _missing_on_disk_message(CANON, ["/disk2/x.mkv", "/disk3/x.mkv"])
+        assert CANON in msg
+        assert "/disk2/x.mkv" in msg and "/disk3/x.mkv" in msg
+        # The diagnosis that would have saved hours: point at the mount.
+        assert "mounted inside this container" in msg
+
+    @pytest.mark.parametrize("siblings", [[], ["/disk2/x.mkv"]], ids=["no-siblings", "siblings-probed"])
+    def test_the_advice_is_true_for_a_scan_and_for_a_webhook(self, siblings):
+        """The function isn't told where the path came from, so the advice must hold for both a scan and a
+        webhook."""
+        msg = _missing_on_disk_message(CANON, siblings)
+        assert msg.startswith(f"Source video file is missing on disk: {CANON}. Either ")
+        # A new download announced before its copy finished (a webhook's usual case).
+        assert "it is still being copied" in msg
+        # A file the server still lists after it was deleted or moved (a scan's usual case).
+        assert "it was deleted or moved and the server still lists it" in msg
+        assert "The server drops it after its own library scan" in msg
+        assert "mounted inside this container" in msg
+
+    def test_base_message_when_no_siblings_probed(self):
+        msg = _missing_on_disk_message(CANON, [])
+        assert CANON in msg
+        # No phantom "also checked" clause when there was nothing to probe.
+        assert "Also checked" not in msg

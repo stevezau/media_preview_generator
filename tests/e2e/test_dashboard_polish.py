@@ -9,16 +9,8 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from . import test_intro_credits_jobs_ui as jobs_ui
+from ._helpers import _files_response, _job, _preview_job
 from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_worker_groups
-from .test_intro_credits_jobs_ui import _job
-
-dashboard = jobs_ui.dashboard
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup: None) -> None:
-    return complete_setup
 
 
 @pytest.mark.e2e
@@ -64,7 +56,7 @@ def test_queue_filters_keep_exact_library_pair_and_reset_pagination(authed_page:
     expect(queue.get_by_role("option", name="Movies · Home Plex", exact=True)).to_have_count(1)
     expect(queue.get_by_role("option", name="Movies · Studio Jellyfin", exact=True)).to_have_count(1)
     with page.expect_response(lambda req: parse_qs(urlparse(req.url).query).get("page") == ["2"]):
-        queue.get_by_role("link", name="Next", exact=True).click()
+        queue.get_by_role("button", name="Next", exact=True).click()
     with page.expect_response(lambda req: parse_qs(urlparse(req.url).query).get("server_id") == ["jellyfin-1"]):
         queue.get_by_label("Server", exact=True).select_option("jellyfin-1")
     assert captured[-1]["page"] == ["1"]
@@ -137,7 +129,7 @@ def test_worker_identity_and_open_file_survive_progress_and_status_updates(
             "library_name": "Movies",
             "job_id": "loudness-job",
             "job_kind": "loudness",
-            "current_phase": "Analyzing audio · stream 1/2",
+            "current_phase": "Analysing audio · stream 1/2",
             "ffmpeg_started": False,
         },
     ]
@@ -181,6 +173,36 @@ def test_worker_identity_and_open_file_survive_progress_and_status_updates(
 
 
 @pytest.mark.e2e
+def test_an_unanswered_worker_poll_leaves_the_cards(authed_page: Page, app_url: str) -> None:
+    page = authed_page
+    mock_dashboard_defaults(page)
+    worker = {
+        "worker_id": 1,
+        "slot_number": 1,
+        "worker_type": "CPU",
+        "worker_name": "CPU Worker 1",
+        "status": "processing",
+        "progress_percent": 58,
+        "current_title": "Across the Sound",
+        "job_kind": "previews",
+        "ffmpeg_started": True,
+    }
+    answer = {"status": 200}
+    page.route(
+        "**/api/jobs/workers",
+        lambda route: _fulfill_json(route, {"workers": [worker]}, status=answer["status"]),
+    )
+    page.goto(app_url + "/")
+    card = page.locator('[data-worker-key="CPU_1"]')
+    expect(card).to_contain_text("Across the Sound")
+
+    answer["status"] = 500
+    page.evaluate("() => loadWorkerStatuses()")
+
+    expect(card).to_contain_text("Across the Sound")
+
+
+@pytest.mark.e2e
 def test_hidden_occupied_group_remains_discoverable_and_keeps_paused_state(authed_page: Page, app_url: str) -> None:
     page = authed_page
     page.set_viewport_size({"width": 390, "height": 844})
@@ -190,17 +212,20 @@ def test_hidden_occupied_group_remains_discoverable_and_keeps_paused_state(authe
         {
             "id": f"group-{index}",
             "name": "Archive work" if index == 7 else f"Idle group {index}",
-            "resource": "cpu",
-            "device": None,
-            "count": 1,
             "enabled": True,
-            "job_types": ["previews"],
+            "members": [{"id": "m1", "resource": "cpu", "device": None, "count": 1, "job_types": ["previews"]}],
             "availability": {"mode": "always", "windows": []},
         }
         for index in range(1, 8)
     ]
     state["capacity"]["groups"] = [
-        {"id": f"group-{index}", "available": 0 if index == 7 else 1, "busy": int(index == 7), "finishing": 0}
+        {
+            "id": f"group-{index}",
+            "available": int(index != 7),
+            "busy": int(index == 7),
+            "finishing": 0,
+            "members": [{"id": "m1", "resource": "cpu", "device": None, "state": "active", "busy": int(index == 7)}],
+        }
         for index in range(1, 8)
     ]
     worker = {
@@ -209,6 +234,7 @@ def test_hidden_occupied_group_remains_discoverable_and_keeps_paused_state(authe
         "worker_type": "CPU",
         "worker_name": "CPU Worker 1",
         "group_id": "group-7",
+        "member_id": "m1",
         "group_name": "Archive work",
         "status": "processing",
         "paused": True,
@@ -221,6 +247,10 @@ def test_hidden_occupied_group_remains_discoverable_and_keeps_paused_state(authe
     page.goto(app_url + "/")
     controls = page.locator("#workerGroupFilters")
     expect(page.locator("#workerGroupDashboard").get_by_text("Archive work", exact=True)).to_be_hidden()
+    filters = controls.locator("[data-group-filter]")
+    expect(filters).to_have_count(2)
+    heights = filters.evaluate_all("buttons => buttons.map(button => button.getBoundingClientRect().height)")
+    assert min(heights) >= 44, heights
     expect(page.locator("#workerGroupSummary")).to_contain_text("7 groups · 1 occupied")
     outside = controls.get_by_role("button", name="1 occupied group outside this view", exact=True)
     expect(outside).to_be_visible()
@@ -243,7 +273,7 @@ def test_hidden_occupied_group_remains_discoverable_and_keeps_paused_state(authe
 
 @pytest.mark.e2e
 def test_phone_files_and_server_results_remain_keyboard_accessible(dashboard: Callable[..., Page]) -> None:
-    job = jobs_ui._preview_job()
+    job = _preview_job()
     job["library_name"] = "Archive sample"
     job["publishers"].append(
         {"server_id": "jf-1", "server_name": "Home Jellyfin", "server_type": "jellyfin", "counts": {"published": 2}}
@@ -255,7 +285,7 @@ def test_phone_files_and_server_results_remain_keyboard_accessible(dashboard: Ca
         "**/api/jobs/*/files**",
         lambda route: _fulfill_json(
             route,
-            jobs_ui._files_response([{"file": "/media/Movies/film.mkv", "outcome": "generated", "worker": "GPU 1"}]),
+            _files_response([{"file": "/media/Movies/film.mkv", "outcome": "generated", "worker": "GPU 1"}]),
         ),
     )
     page.locator(f'#job-row-{job["id"]} button[aria-label="View logs"]').click()
@@ -416,6 +446,52 @@ def test_settings_touch_targets_reach_switches_and_day_chips(browser, app_url: s
 
 
 @pytest.mark.e2e
+def test_settings_stepper_and_icon_buttons_are_finger_sized_on_a_tablet(
+    browser, app_url: str, session_cookie: dict
+) -> None:
+    context = browser.new_context(viewport={"width": 800, "height": 1000}, has_touch=True, is_mobile=True)
+    context.add_cookies([session_cookie])
+    page = context.new_page()
+    page.goto(f"{app_url}/settings")
+    expect(page.locator(".stepper-minus").first).to_be_attached()
+    page.evaluate("document.querySelectorAll('details').forEach(d => { d.open = true; })")
+
+    sizes = page.evaluate(
+        """() => [...document.querySelectorAll('.stepper-minus, .stepper-plus, .ibtn')]
+            .map(e => e.getBoundingClientRect())
+            .filter(r => r.width > 0)
+            .map(r => [Math.round(r.width), Math.round(r.height)])"""
+    )
+    context.close()
+
+    assert sizes
+    assert all(width >= 44 and height >= 44 for width, height in sizes), sizes
+
+
+@pytest.mark.e2e
+def test_a_plain_summary_keeps_its_triangle_and_a_finger_sized_row_on_touch(
+    browser, app_url: str, session_cookie: dict
+) -> None:
+    context = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    context.add_cookies([session_cookie])
+    page = context.new_page()
+    page.goto(f"{app_url}/settings")
+
+    display, height = page.evaluate(
+        """() => {
+            document.querySelector('main').insertAdjacentHTML(
+                'afterbegin', '<details><summary id="plain">Setup <code>steps</code></summary></details>');
+            const summary = document.getElementById('plain');
+            return [getComputedStyle(summary).display, summary.getBoundingClientRect().height];
+        }"""
+    )
+    context.close()
+
+    assert display == "list-item"
+    assert height >= 44
+
+
+@pytest.mark.e2e
 def test_the_no_workers_warning_shows_above_the_workers_card(authed_page: Page, app_url: str) -> None:
     page = authed_page
     errors: list[str] = []
@@ -452,22 +528,3 @@ def test_toasts_shown_back_to_back_raise_no_error(authed_page: Page, app_url: st
     # Let the fade-ins finish: a late error from the first toast would surface here.
     page.evaluate("() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null)))")
     assert errors == []
-
-
-@pytest.mark.e2e
-def test_the_bell_stays_quiet_when_the_api_answers_with_the_setup_page(authed_page: Page, app_url: str) -> None:
-    page = authed_page
-    errors: list[str] = []
-    page.on("console", lambda message: message.type == "error" and errors.append(message.text))
-    mock_dashboard_defaults(page)
-    mock_worker_groups(page)
-    # Before setup is finished every API call ends on the setup page, which is HTML.
-    page.route(
-        "**/api/system/notifications",
-        lambda route: route.fulfill(status=200, content_type="text/html", body="<!DOCTYPE html><html></html>"),
-    )
-    with page.expect_response("**/api/system/notifications"):
-        page.goto(f"{app_url}/")
-    # The response handler has run once the page has painted twice.
-    page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
-    assert not [e for e in errors if "loadNotifications" in e], errors

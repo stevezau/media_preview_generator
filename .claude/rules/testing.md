@@ -3,89 +3,34 @@ paths:
   - "tests/**/*.py"
 ---
 
-# Testing Conventions
+# Tests
 
-## Structure
+- `tests/<area>/test_<module>.py`, the area being the module's folder in the package. Tests of top-level modules and of
+  the repo's own tooling sit in `tests/`.
+- Tests of what the app image doesn't ship (workflows, `.claude/`, docs site, `scripts/`, the suite's setup) carry
+  `pytestmark = pytest.mark.tooling`. One that reads `docs/` or a top-level Markdown file also carries
+  `pytest.mark.docs`, or docs-only pushes skip it. The other markers are in `pyproject.toml`.
+- Media servers and the network are always faked outside `tests/integration`. Real files and SQLite under `tmp_path` are
+  fine, and so is real FFmpeg on a short generated clip, with a skip when it isn't installed.
+- From `tests/conftest.py`: `mock_config` (a real `Config` on temp folders; assign a field to change it), `flask_app`,
+  `client`, `auth_headers`, `loguru_caplog` (`caplog` that sees loguru), and the function `write_bif`. A module that sets
+  `SHARED_FLASK_APP` builds the app once for all its tests (`tests/module_app.py`).
+- Patch a name where it is looked up. `plex_client` imports `PlexServer` inside the function that uses it, so patch
+  `plexapi.server.PlexServer`.
 
-- Files: `test_{module}.py`
-- Classes: `Test{ClassName}` or `Test{FunctionGroup}`
-- Methods: `test_{behavior}_when_{condition}`
-- Pattern: Arrange / Act / Assert
+## Assert what the code controls
 
-## Fixtures (from tests/conftest.py)
-
-- `mock_config` -- pre-configured Config mock with sensible defaults
-- `mock_plex_server` -- PlexServer mock with library sections
-- `tmp_path` -- pytest built-in for temp directories
-
-## Mocking Patterns
-
-Environment variables:
-```python
-def test_config(monkeypatch):
-    monkeypatch.setenv('PLEX_URL', 'http://test:32400')
-```
-
-Subprocess (FFmpeg):
-```python
-@patch('media_preview_generator.media_processing.subprocess.run')
-def test_ffmpeg(mock_run, mock_config):
-    mock_run.return_value = MagicMock(returncode=0, stderr=b'')
-```
-
-File system:
-```python
-def test_bif(tmp_path, mock_config):
-    images_dir = tmp_path / "images"
-    images_dir.mkdir()
-    (images_dir / "00001.jpg").write_bytes(b'\xff\xd8\xff')
-```
-
-Plex API:
-```python
-@patch('media_preview_generator.plex_client.PlexServer')
-def test_plex(mock_plex_class, mock_config):
-    mock_server = MagicMock()
-    mock_plex_class.return_value = mock_server
-```
-
-## Markers
+A dispatcher bug hid for months: the test checked that `process_canonical_path` was called and with which path, never
+which `server_id_filter` it was given. Assert every argument the code under test decides. If dropping a parameter
+wouldn't fail the test, the parameter isn't tested.
 
 ```python
-@pytest.mark.gpu          # Requires GPU hardware (skipped in CI)
-@pytest.mark.integration  # Integration tests
-@pytest.mark.plex         # Requires Plex server
-@pytest.mark.slow         # Long-running
-@pytest.mark.e2e          # Browser tests (Playwright)
-```
-
-## Rules
-
-- External dependencies (Plex API, FFmpeg, filesystem) must always be mocked
-- New functionality requires corresponding tests
-- Use `monkeypatch` for env vars, `MagicMock` for objects
-
-## Asserting boundary calls
-
-When a test mocks a downstream call, **assert the kwargs the SUT controls — not just that the call happened**. The dispatcher → `process_canonical_path` regression that shipped to production (D34, job d9918149) hid for months because the test only checked `kwargs["canonical_path"]` and ignored `kwargs["server_id_filter"]`. The buggy code still called `process_canonical_path` once per item — the call count was right; the *arguments* were wrong.
-
-```python
-# BAD — bug-blind: passes regardless of which server_id_filter was forwarded
-mock_process.assert_called_once()
-
-# GOOD — asserts the contract the SUT is responsible for
 call = mock_process.call_args
 assert call.kwargs["canonical_path"] == "/data/x.mkv"
 assert call.kwargs["server_id_filter"] == "plex-default"
 ```
 
-Rule of thumb: if removing a parameter from the SUT wouldn't break the test, the test isn't covering that parameter.
+## Test every case of a branch
 
-## Cover the matrix, not one cell
-
-When a function branches on the type/state of an input (originator type, auth method, vendor, retry stage), write tests for **every cell** that produces different downstream behavior — not just the one happy path. The D34 dispatcher tested "Jellyfin pin" but not "Plex pin"; the buggy `if server_cfg.type is not ServerType.PLEX` branch was the one that mattered, and it had zero coverage.
-
-Quick checklist when writing tests for a branchy function:
-- List every distinct value the branching variable takes (ServerType.PLEX, .EMBY, .JELLYFIN; `pin=None` vs `pin="x"`; `retry_attempt=0` vs `>0`).
-- Multiply: that's your test matrix. Most cells need a row.
-- If a row would just duplicate another, add a one-liner explaining *why* they collapse — otherwise write it.
+When code branches on a value (server type, pin, auth method, `retry_attempt` 0 or more), write a case for each value
+that behaves differently. The same bug sat in the Plex case, and only the Jellyfin case had a test.

@@ -1,13 +1,13 @@
 """Real ffmpeg/ffprobe: a generated file with named chapters decodes to the right candidates."""
 
-import shutil
 import subprocess
 
 import pytest
 
-from media_preview_generator.markers.models import MarkerType
-from media_preview_generator.markers.probe import probe_media
+from media_preview_generator.marker_types import MarkerType
 from media_preview_generator.markers.sources.chapters import chapter_candidates
+from media_preview_generator.media.ffprobe import probe_media
+from tests.helpers.skips import needs_ffmpeg
 
 pytestmark = pytest.mark.integration
 
@@ -27,7 +27,7 @@ def _encode_with_chapters(meta, out) -> None:
     )  # fmt: skip
 
 
-@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
+@needs_ffmpeg
 def test_generated_mkv_with_chapters(tmp_path):
     meta = tmp_path / "meta.txt"
     meta.write_text(
@@ -45,10 +45,9 @@ def test_generated_mkv_with_chapters(tmp_path):
     assert types == [(MarkerType.RECAP, 0, 5000), (MarkerType.INTRO, 5000, 20000), (MarkerType.CREDITS, 50000, 60000)]
 
 
-@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
+@needs_ffmpeg
 def test_generated_mkv_generic_intro_dropped_next_to_op(tmp_path):
-    """End to end: a generic "Intro" chapter next to "OP" (the cold open) must not publish
-    ."""
+    """End to end: a generic "Intro" chapter next to "OP" (the cold open) must not publish."""
     meta = tmp_path / "meta.txt"
     meta.write_text(
         ";FFMETADATA1\n"

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import Any
 
 JOB_KIND_PREVIEWS = "previews"
@@ -17,6 +16,26 @@ JOB_KIND_INTRO_CREDITS = "intro_credits"
 JOB_KIND_LOUDNESS = "loudness"
 JOB_KIND_VOICE = "voice"
 JOB_KINDS: tuple[str, ...] = (JOB_KIND_PREVIEWS, JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE)
+# What each kind is called wherever its name stands alone: a job's title, badge, filter or warning.
+JOB_KIND_LABELS: dict[str, str] = {
+    JOB_KIND_PREVIEWS: "Previews",
+    JOB_KIND_INTRO_CREDITS: "Intro & Credits",
+    JOB_KIND_LOUDNESS: "Plex loudness",
+    JOB_KIND_VOICE: "Plex voice activity",
+}
+# What each kind is called inside a sentence ("waiting for preview worker capacity").
+JOB_KIND_SENTENCE_NAMES: dict[str, str] = {
+    JOB_KIND_PREVIEWS: "preview",
+    JOB_KIND_INTRO_CREDITS: "Intro & Credits",
+    JOB_KIND_LOUDNESS: "loudness analysis",
+    JOB_KIND_VOICE: "voice activity",
+}
+# A file's outcome, in every kind of job, when one server got its result and another server failed.
+PARTLY_FAILED = "partly_failed"
+# A job's priority: lower runs first.
+PRIORITY_HIGH = 1
+PRIORITY_NORMAL = 2
+PRIORITY_LOW = 3
 # Kinds with their own runner and their own pause (a job pause of theirs is the user's, kept across Pause all and a
 # restart); preview jobs pause through the global flag.
 SELF_PAUSED_KINDS: frozenset[str] = frozenset({JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE})
@@ -54,20 +73,8 @@ class ItemOutcome:
 
     @property
     def failed(self) -> bool:
-        """Whether the item counts as a failure."""
-        return self.outcome_key == "failed"
-
-
-def outcome_value(key: str) -> object:
-    """Wrap an outcome key for ``_notify_file_result``, which reads ``outcome.value``.
-
-    Args:
-        key: Outcome key to wrap.
-
-    Returns:
-        An object whose ``value`` attribute is ``key``.
-    """
-    return SimpleNamespace(value=key)
+        """Whether the item counts as a failure, to be tried again like any other."""
+        return self.outcome_key in ("failed", PARTLY_FAILED)
 
 
 def normalize_outcome(value: object, outcome_keys: tuple[str, ...]) -> ItemOutcome:

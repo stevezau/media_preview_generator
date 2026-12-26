@@ -10,11 +10,6 @@ from playwright.sync_api import Page, expect
 from . import _inspector_fixtures as fx
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 @pytest.mark.e2e
 class TestToolsMenuEntry:
     def test_one_entry_opens_the_inspector(self, authed_page: Page, app_url: str) -> None:
@@ -27,8 +22,7 @@ class TestToolsMenuEntry:
         labels = [t.strip() for t in items.all_inner_texts()]
         assert "Inspector" in labels
         # The two old entries are one page now.
-        assert "Preview Inspector" not in labels
-        assert "Intro & Credits" not in labels
+        expect(authed_page.locator("#navToolsDropdown + .dropdown-menu a[href*='inspector']")).to_have_count(1)
         authed_page.locator("#navToolsDropdown + .dropdown-menu a[href='/inspector']").click()
 
         expect(authed_page).to_have_url(f"{app_url}/inspector")

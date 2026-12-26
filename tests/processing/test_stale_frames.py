@@ -1,0 +1,223 @@
+"""Frames left by a previous run must never be counted as if this run had
+produced them.
+
+The frame-cache slot for a file is deterministic (``frames-<sha256[:16]>``),
+so a re-extraction lands in the *same* directory as the previous one. The
+rename step maps FFmpeg's ``img-%06d.jpg`` onto ``{frame_no * interval}.jpg``,
+so a run at a different thumbnail interval writes a *different* set of
+filenames (2 s → 0, 2, 4 …; 5 s → 0, 5, 10 …). Only the colliding names get
+overwritten, so the rest would survive and be counted into the BIF. A 1 h 55 m
+film at 2 s (3451 frames) re-generated at 5 s (1381 frames) would leave 4141
+JPGs: a BIF spanning 5 h 45 m, and Plex's scrubber drifting about 3x.
+
+Only the FFmpeg boundary is mocked; the rename/count/cleanup logic runs for
+real against ``tmp_path``.
+"""
+
+import os
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from media_preview_generator.processing.generator import generate_images
+from tests.helpers.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
+from tests.helpers.generate_images import generate_images_result
+from tests.helpers.multi_server import emby_registry, populate_frames, seed_canonical_file
+
+pytestmark = pytest.mark.usefixtures("ffprobe_through_run")
+
+
+def _ffmpeg_writing(n_frames: int, output_folder: str):
+    """Build a ``create_ffmpeg_runner`` stand-in whose runner writes
+    ``n_frames`` real ``img-%06d.jpg`` files, exactly as FFmpeg would.
+    """
+
+    def factory(**_kwargs):
+        def _run(use_skip=False, init_vulkan=False, **_):
+            for i in range(1, n_frames + 1):
+                with open(os.path.join(output_folder, f"img-{i:06d}.jpg"), "wb") as fh:
+                    fh.write(b"\xff\xd8\xff\xdbFRESH")
+            return 0, 1.0, "10x", []
+
+        return _run
+
+    return factory
+
+
+def _seed_previous_run(output_folder: str, interval: int, duration: float) -> int:
+    """Write the frames a previous run at ``interval`` would have left behind
+    (post-rename names: ``{frame_no * interval:010d}.jpg``). Returns the count.
+    """
+    n = int(duration // interval) + 1
+    for k in range(n):
+        with open(os.path.join(output_folder, f"{k * interval:010d}.jpg"), "wb") as fh:
+            fh.write(b"\xff\xd8\xff\xdbSTALE")
+    return n
+
+
+@pytest.fixture
+def sdr_config(mock_config):
+    """mock_config, pinned to a 5 s interval."""
+    mock_config.thumbnail_interval = 5
+    return mock_config
+
+
+@patch("media_preview_generator.processing.generator.probe_max_keyframe_gap", return_value=None)
+@patch("media_preview_generator.processing.media_details.MediaInfo")
+def test_generate_images_ignores_frames_left_by_a_previous_run(mock_mediainfo, _mock_probe, sdr_config, tmp_path):
+    """A previous run at a *different* interval must not inflate this run's
+    frame count.
+    """
+    mock_mediainfo.parse.return_value = MagicMock(video_tracks=[])
+    out = str(tmp_path)
+
+    duration = 6900.43  # 1 h 55 m 00 s
+    stale = _seed_previous_run(out, interval=2, duration=duration)
+    fresh = int(duration // 5) + 1  # what a 5 s run legitimately produces
+
+    with patch(
+        "media_preview_generator.processing.ffmpeg_runner.create_ffmpeg_runner",
+        _ffmpeg_writing(fresh, out),
+    ):
+        success, image_count, *_ = generate_images(str(tmp_path / "movie.mkv"), out, None, None, sdr_config)
+
+    assert success is True
+    # Counting the union of the 2 s and 5 s grids would give 4141.
+    assert image_count == fresh, f"stale frames from the previous {stale}-frame run were counted"
+    assert len(list(tmp_path.glob("*.jpg"))) == fresh
+
+
+@patch("media_preview_generator.processing.generator.probe_max_keyframe_gap", return_value=None)
+@patch("media_preview_generator.processing.media_details.MediaInfo")
+def test_generate_images_drops_tail_frames_when_source_gets_shorter(mock_mediainfo, _mock_probe, sdr_config, tmp_path):
+    """Same interval, but the source was replaced by a shorter cut.
+
+    The grids align, so nothing collides at the tail: the previous (longer)
+    run's high-numbered frames would survive and pad the BIF past the end of
+    the new, shorter movie. A distinct mechanism from the interval-change
+    case, with the same symptom.
+    """
+    mock_mediainfo.parse.return_value = MagicMock(video_tracks=[])
+    out = str(tmp_path)
+
+    _seed_previous_run(out, interval=5, duration=6900.0)  # the old, longer cut
+    fresh = int(3600.0 // 5) + 1  # re-extract of a 1 h cut
+
+    with patch(
+        "media_preview_generator.processing.ffmpeg_runner.create_ffmpeg_runner",
+        _ffmpeg_writing(fresh, out),
+    ):
+        _, image_count, *_ = generate_images(str(tmp_path / "movie.mkv"), out, None, None, sdr_config)
+
+    assert image_count == fresh, "tail frames from the previous longer cut survived"
+
+
+@patch("media_preview_generator.processing.keyframes._probe_video_end_seconds", return_value=6900.4)
+@patch("media_preview_generator.processing.generator.probe_max_keyframe_gap", return_value=None)
+@patch("media_preview_generator.processing.media_details.MediaInfo")
+def test_generate_images_warns_when_thumbnails_do_not_span_the_movie(
+    mock_mediainfo, _mock_probe, _mock_end_probe, sdr_config, tmp_path, loguru_caplog
+):
+    """Backstop: a BIF whose length disagrees with the runtime must be loud.
+
+    Drives the guard directly by having FFmpeg under-produce, which stands in
+    for any future route to a wrong count (partial unpack, truncated run).
+    The file itself is complete (its video runs to the end), so the shortfall
+    is unexplained.
+    """
+    track = MagicMock()
+    track.duration = 6900430  # ms — a 1 h 55 m film
+    mock_mediainfo.parse.return_value = MagicMock(video_tracks=[track])
+    out = str(tmp_path)
+
+    with patch(
+        "media_preview_generator.processing.ffmpeg_runner.create_ffmpeg_runner",
+        _ffmpeg_writing(50, out),  # nowhere near the ~1381 a 5 s interval needs
+    ):
+        _, image_count, *_ = generate_images(str(tmp_path / "movie.mkv"), out, None, None, sdr_config)
+
+    assert image_count == 50
+    assert "out of sync" in loguru_caplog.text
+    assert "Please report it" in loguru_caplog.text
+    assert "115 min" in loguru_caplog.text  # the real runtime is surfaced
+    _mock_end_probe.assert_called_once_with(
+        str(tmp_path / "movie.mkv"), pytest.approx(6900.43), ffmpeg_path=sdr_config.ffmpeg_path
+    )
+
+
+@patch("media_preview_generator.processing.generator.probe_max_keyframe_gap", return_value=None)
+@patch("media_preview_generator.processing.media_details.MediaInfo")
+def test_generate_images_stays_quiet_when_thumbnails_span_the_movie(
+    mock_mediainfo, _mock_probe, sdr_config, tmp_path, loguru_caplog
+):
+    """The guard must not cry wolf on a healthy extraction."""
+    track = MagicMock()
+    track.duration = 6900430
+    mock_mediainfo.parse.return_value = MagicMock(video_tracks=[track])
+    out = str(tmp_path)
+
+    fresh = int(6900.43 // 5) + 1
+    with patch(
+        "media_preview_generator.processing.ffmpeg_runner.create_ffmpeg_runner",
+        _ffmpeg_writing(fresh, out),
+    ):
+        generate_images(str(tmp_path / "movie.mkv"), out, None, None, sdr_config)
+
+    assert "out of sync" not in loguru_caplog.text
+
+
+# ---------------------------------------------------------------------------
+# The clean above empties the shared frame-cache slot, so a regenerate run
+# must hold the per-path generation lock while it does — otherwise a
+# concurrent non-regenerate dispatch could be cache-HITting that same
+# directory and reading the JPGs we are deleting.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("regenerate", [True, False])
+def test_shared_frame_slot_is_always_under_the_generation_lock(mock_config, tmp_path, regenerate):
+    """Both regenerate and non-regenerate dispatches write to the shared
+    ``frames-<hash>/`` slot, so both must hold the per-path lock.
+
+    Regenerate is the one that matters: it *empties* the slot before
+    extracting, so without the lock a concurrent cache-HIT reader would have
+    the JPGs deleted out from under it mid-publish.
+    """
+    from media_preview_generator.processing import multi_server as ms
+    from media_preview_generator.processing import preview_frames, publish_results
+    from media_preview_generator.processing.frame_cache import get_frame_cache
+
+    media = seed_canonical_file(tmp_path / "data" / "movies" / "Test (2024)")
+
+    lock = MagicMock()
+    real_cache = get_frame_cache(base_dir=tmp_path / "frame_cache")
+    spy = MagicMock(wraps=real_cache)
+    spy.generation_lock.return_value = lock
+    spy.frame_dir_for.side_effect = real_cache.frame_dir_for
+
+    held_while_writing: list[bool] = []
+
+    def fake_generate_images(video_file, output_folder, *args, **kwargs):
+        # Recorded, not asserted: the dispatch turns an exception raised here into a FAILED result.
+        held_while_writing.append(lock.acquire.called and not lock.release.called)
+
+        populate_frames(output_folder, 5)
+        return generate_images_result(5)
+
+    with (
+        patch.object(preview_frames, "get_frame_cache", return_value=spy),
+        patch.object(preview_frames, "generate_images", side_effect=fake_generate_images),
+    ):
+        result = ms.process_canonical_path(
+            canonical_path=str(media),
+            registry=emby_registry(tmp_path),
+            config=mock_config,
+            regenerate=regenerate,
+        )
+
+    assert held_while_writing == [True], "frames were written without the generation lock held"
+    assert result.status is publish_results.MultiServerStatus.PUBLISHED
+    assert lock.release.called, "the generation lock was not released"
+    if regenerate:
+        # Regenerate must re-extract, never take a cache hit.
+        assert not spy.get.called, "regenerate must not read the cache"

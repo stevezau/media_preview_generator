@@ -32,20 +32,16 @@ import logging  # stdlib logging only to hand libraries' records to loguru; app 
 import os
 import sys
 import threading
-from typing import Optional
+from typing import Any, Optional
 
 from loguru import logger
-from rich.console import Console
-from rich.markup import escape
 
-from .utils import log_viewer_hint, redact_secrets, redacted_traceback
+from .utils import get_config_dir, is_node_mode, log_viewer_hint, redact_secrets, redacted_traceback
 
 # ---------------------------------------------------------------------------
 # Module-level state
 # ---------------------------------------------------------------------------
 
-# Handler IDs managed by setup_logging() — only these are removed on
-# hot-reload so that per-job log sinks (added externally) are preserved.
 # Extra key on a record that belongs to one file's step-by-step job log. The job's own log takes it at its level; the
 # app-wide sinks keep it only when they log DEBUG, so the default app log holds job-level lines.
 PER_FILE_LOG = "per_file_log"
@@ -57,10 +53,16 @@ CONSOLE_ONLY = "node_secret"
 HELD = "node_held"
 _WARNING_NO = 30  # loguru's WARNING severity
 
+DEFAULT_LOG_LEVEL = "INFO"
+DEFAULT_LOG_ROTATION = "10 MB"
+DEFAULT_LOG_RETENTION = 5
+
 # Logs a line of one file's step-by-step story (a run's exit, its stderr tail): the job log shows it, the app-wide sinks
 # only at DEBUG, so a failed file's one ERROR is the app log's line for it.
 per_file_logger = logger.bind(**{PER_FILE_LOG: True})
 
+# Handler IDs managed by setup_logging() — only these are removed on
+# hot-reload so that per-job log sinks (added externally) are preserved.
 _managed_handler_ids: list[int] = []
 _initial_setup_done: bool = False
 _handler_lock = threading.Lock()
@@ -162,7 +164,7 @@ def _json_sink(message) -> None:
     if exc is not None:
         payload["exception"] = redacted_traceback(exc.value) if exc.value is not None else redact_secrets(str(exc))
     extra = record.get("extra", {})
-    for key in ("worker_id", "worker_type", "gpu_index", "media_title", "item_key"):
+    for key in ("worker_id", "worker_type", "gpu_index", "media_title", "canonical_path"):
         if key in extra and extra[key] is not None:
             payload[key] = extra[key]
     sys.stderr.write(_json.dumps(payload, default=str) + "\n")
@@ -278,8 +280,52 @@ def _app_sink_filter(log_level: str, *, console: bool):
 
 def get_app_log_path() -> str:
     """Return the absolute path to the structured ``app.log`` file."""
-    log_dir = os.path.join(os.environ.get("CONFIG_DIR", "/config"), "logs")
-    return os.path.join(log_dir, "app.log")
+    return os.path.join(get_config_dir(), "logs", "app.log")
+
+
+def _known_level(value: object) -> str | None:
+    """The level name loguru knows a stored value by, whatever its case; None for one it doesn't have."""
+    name = str(value).strip().upper()
+    try:
+        logger.level(name)
+    except ValueError:
+        return None
+    return name
+
+
+def _loguru_accepts(**file_options: Any) -> bool:
+    """Whether loguru can read these log file options, asked with a handler that never opens or writes a file."""
+    try:
+        logger.remove(logger.add(os.devnull, delay=True, filter=lambda _record: False, **file_options))
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _usable_settings(
+    log_level: str, rotation: str, retention: int | str
+) -> tuple[str, str, int | str, list[tuple[str, object, object]]]:
+    """The log settings with each value loguru can't read replaced by its default.
+
+    loguru raises on such a value. It comes from settings.json (typed by hand, or seeded from ``LOG_LEVEL``), so
+    raising here would stop every start, with no web UI left to correct it in.
+
+    Returns:
+        The level, rotation and retention to use, and ``(name on the Settings page, stored value, default used)`` for
+        each one replaced.
+    """
+    replaced: list[tuple[str, object, object]] = []
+    level = _known_level(log_level)
+    if level is None:
+        level = DEFAULT_LOG_LEVEL
+        replaced.append(("Log level", log_level, level))
+    if not _loguru_accepts(rotation=rotation):
+        replaced.append(("Rotation size", rotation, DEFAULT_LOG_ROTATION))
+        rotation = DEFAULT_LOG_ROTATION
+    if not _loguru_accepts(rotation=rotation, retention=retention):
+        replaced.append(("Retention", retention, DEFAULT_LOG_RETENTION))
+        retention = DEFAULT_LOG_RETENTION
+    return level, rotation, retention, replaced
 
 
 # ---------------------------------------------------------------------------
@@ -288,21 +334,19 @@ def get_app_log_path() -> str:
 
 
 def setup_logging(
-    log_level: str = "INFO",
-    console: Console | None = None,
+    log_level: str = DEFAULT_LOG_LEVEL,
     log_format: str | None = None,
-    rotation: str = "10 MB",
-    retention: int = 5,
+    rotation: str = DEFAULT_LOG_ROTATION,
+    retention: int | str = DEFAULT_LOG_RETENTION,
 ) -> None:
     """Create (or replace) the managed loguru handlers.
 
     Called once at startup from ``create_app()`` and again whenever the
-    user changes log settings via the web UI.
+    user changes log settings via the web UI. A level, rotation or retention
+    loguru can't read is replaced by its default, and a warning names it.
 
     Args:
-        log_level: Minimum level for all three handlers.
-        console: Rich Console for coordinated output (ignored when
-            *log_format* is ``"json"``).
+        log_level: Minimum level for all three handlers, in any case.
         log_format: ``"json"`` for structured JSON, ``"pretty"`` (default)
             for coloured output.  Falls back to ``LOG_FORMAT`` env var.
         rotation: Max file size before rotating (e.g. ``"10 MB"``).
@@ -314,20 +358,15 @@ def setup_logging(
     global _managed_handler_ids, _initial_setup_done
 
     with _handler_lock:
-        # On first call, strip loguru's default handler.
-        # On subsequent calls, remove only *our* handlers so that per-job
-        # log sinks added elsewhere are preserved.
+        # On first call, strip loguru's default handler. On later calls the
+        # previous call's handlers stay until the new ones are in, so a failure
+        # here never leaves the app without a log.
         if not _initial_setup_done:
             logger.remove()
             _initial_setup_done = True
-        else:
-            for hid in _managed_handler_ids:
-                try:
-                    logger.remove(hid)
-                except (ValueError, TypeError):
-                    pass
 
-        _managed_handler_ids = []
+        log_level, rotation, retention, replaced = _usable_settings(log_level, rotation, retention)
+        added: list[int] = []
         logger.configure(patcher=_mask_secrets)
 
         # Every handler below sets diagnose=False: loguru's default prints each traceback frame's variable values
@@ -343,15 +382,6 @@ def setup_logging(
                 enqueue=True,
                 diagnose=False,
             )
-        elif console:
-            hid = logger.add(
-                lambda msg: console.print(escape(redact_secrets(msg)), end=""),
-                level=log_level,
-                format=_CONSOLE_FORMAT,
-                filter=_app_sink_filter(log_level, console=True),
-                enqueue=True,
-                diagnose=False,
-            )
         else:
             hid = logger.add(
                 _write_stderr,
@@ -362,15 +392,15 @@ def setup_logging(
                 enqueue=True,
                 diagnose=False,
             )
-        _managed_handler_ids.append(hid)
+        added.append(hid)
 
         # --- 2. Persistent JSONL file (app.log) ---
-        log_dir = os.path.join(os.environ.get("CONFIG_DIR", "/config"), "logs")
+        log_path = get_app_log_path()
         try:
-            os.makedirs(log_dir, exist_ok=True)
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
             keep_line = _app_sink_filter(log_level, console=False)
             hid = logger.add(
-                os.path.join(log_dir, "app.log"),
+                log_path,
                 level=log_level,
                 format=_jsonl_format,
                 filter=lambda record: keep_line(record) and _jsonl_record_patcher(record),
@@ -380,14 +410,14 @@ def setup_logging(
                 enqueue=True,
                 diagnose=False,
             )
-            _managed_handler_ids.append(hid)
-        except (PermissionError, OSError) as exc:
+            added.append(hid)
+        except OSError as exc:
             logger.warning(
                 "Could not create the persistent log file at {}: {}. "
                 "Logging continues to the console and {}, but log history won't survive restarts. "
                 "Usually a permissions problem: make sure the user running this app can write to that folder "
                 "(check PUID/PGID and the volume mount).",
-                os.path.join(log_dir, "app.log"),
+                log_path,
                 exc,
                 log_viewer_hint(),
             )
@@ -403,10 +433,27 @@ def setup_logging(
                 enqueue=True,
                 diagnose=False,
             )
-            _managed_handler_ids.append(hid)
+            added.append(hid)
+
+        # Only *our* handlers go: per-job log sinks added elsewhere are preserved.
+        for hid in _managed_handler_ids:
+            try:
+                logger.remove(hid)
+            except (ValueError, TypeError):
+                pass
+        _managed_handler_ids = added
 
         # --- 4. Standard-library logging through the handlers above ---
         _route_stdlib_logging()
+
+    for name, stored, used in replaced:
+        logger.warning(
+            "{} is set to {!r}, which can't be used. Using {} until it is changed ({}).",
+            name,
+            stored,
+            used,
+            "LOG_LEVEL on this node" if is_node_mode() else "Settings → Logging",
+        )
 
 
 # ---------------------------------------------------------------------------

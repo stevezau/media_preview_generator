@@ -10,7 +10,8 @@ import os
 
 from loguru import logger
 
-from .markers_db import path_key
+from .disk import DiskLook
+from .markers_db import nfc_path
 from .models import Feature
 from .store import HealthStore, default_store
 
@@ -25,7 +26,7 @@ def record_failure(features: tuple[Feature, ...], path: str, reason: str) -> Non
         store = default_store()
         for feature in features:
             store.record_failure(feature, path, info.st_size, info.st_mtime_ns, reason)
-    except Exception as exc:  # noqa: BLE001 - bookkeeping must never fail a job
+    except Exception as exc:  # bookkeeping must never fail a job
         logger.debug("Could not record the failure for {}: {}", path, exc)
 
 
@@ -35,21 +36,34 @@ def clear_failure(features: tuple[Feature, ...], path: str) -> None:
         store = default_store()
         for feature in features:
             store.clear_failure(feature, path)
-    except Exception as exc:  # noqa: BLE001 - bookkeeping must never fail a job
+    except Exception as exc:  # bookkeeping must never fail a job
         logger.debug("Could not clear the recorded failure for {}: {}", path, exc)
 
 
 def unreadable_paths(store: HealthStore) -> dict[Feature, frozenset[str]]:
     """Per feature, the recorded paths whose file still has the size and mtime it had when it failed.
 
-    Only the few recorded paths are stat'ed, never the library. Paths come back as ``path_key``s.
+    Only the few recorded paths are stat'ed (and their folders listed), never the library. Paths come back as
+    ``nfc_path``s. A record whose file is gone or has changed is deleted; one that couldn't be looked at is kept, and
+    so is one whose folder lists nothing, as an unmounted share's does (``disk``).
     """
     still_failing: dict[Feature, set[str]] = {}
+    stale: list[tuple[Feature, str, int, int]] = []
+    look = DiskLook()
     for (feature, path), (size, mtime_ns) in store.failures().items():
         try:
             info = os.stat(path)
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            if not look.why_unseen(os.path.dirname(path), exc):
+                stale.append((feature, path, size, mtime_ns))
+            continue
+        except OSError as exc:
+            logger.debug("Could not look at {}: {}", path, exc)
             continue
         if (info.st_size, info.st_mtime_ns) == (size, mtime_ns):
-            still_failing.setdefault(feature, set()).add(path_key(path))
+            still_failing.setdefault(feature, set()).add(nfc_path(path))
+        else:
+            stale.append((feature, path, size, mtime_ns))
+    if stale:
+        store.remove_stale_failures(stale)
     return {feature: frozenset(paths) for feature, paths in still_failing.items()}

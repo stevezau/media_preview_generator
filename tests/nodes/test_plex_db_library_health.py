@@ -15,7 +15,6 @@ import tempfile
 import threading
 import time
 import tracemalloc
-import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -23,21 +22,33 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.library_health import plex, plex_rows
+from media_preview_generator.library_health import plex
 from media_preview_generator.library_health.models import CellState, Feature
 from media_preview_generator.loudness.guard import RemoteLoudnessDb
-from media_preview_generator.markers.publishers import plex_remote
-from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
-from media_preview_generator.markers.publishers.plex_chapters import CHAPTER_CAPABILITY
-from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, plex_db_path
-from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
-from tests.library_health.plex_fixture import SD_FLAG, build_plex_db, write_bif
-from tests.library_health.test_plex import _FULL_LOUDNESS, _THUMB, _cell, _cfg, _episode, _lib, _movie, _with_chapters
-from tests.markers.test_plex_db_publisher import _mountinfo, linux_mount_table
-from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app
-
-AUTH = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL)}
+from media_preview_generator.plex_db import database
+from media_preview_generator.plex_db import remote as remote_mod
+from media_preview_generator.plex_db.database import LocalPlexDb
+from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError, PublishError
+from media_preview_generator.plex_db.locks import plex_db_path
+from media_preview_generator.plex_db.remote import RemotePlexDb
+from tests.helpers.plex_rows import read_rows
+from tests.library_health.plex_fixture import (
+    _FULL_LOUDNESS,
+    _THUMB,
+    SD_FLAG,
+    _cell,
+    _cfg,
+    _episode,
+    _lib,
+    _movie,
+    _photo_item,
+    _with_chapters,
+    build_plex_db,
+    write_bif,
+)
+from tests.markers.plex_db_fixture import _mountinfo, linux_mount_table
+from tests.nodes.plex_db_harness import AUTH, NODE_URL, TOKEN, FlaskSession, node_app
 
 ITEMS = [
     _movie("A", "/m/a.mkv", "aa11", SD_FLAG, [_FULL_LOUDNESS], ["credits"]),
@@ -105,10 +116,10 @@ class TestTheCountsAreTheLocalCounts:
         node = node_app(str(node_folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
         body = {"section_ids": [1], "want_markers": False, "want_chapters": False, "deadline_s": 5}
         result = node.post("/v1/library-health/rows", json=body, headers=AUTH).get_json()["result"]
-        assert result["capability"] == plex_rows.LIBRARY_HEALTH_CAPABILITY
+        assert result["capability"] == database.LIBRARY_HEALTH_CAPABILITY
         conn = sqlite3.connect(plex_db_path(str(node_folder)))
         try:
-            expected = plex_rows.read_rows(conn, [1], want_markers=False, want_chapters=False)
+            expected = read_rows(conn, [1], want_markers=False, want_chapters=False)
         finally:
             conn.close()
         assert result["rows"] == expected
@@ -120,17 +131,40 @@ class TestWhenTheNodeCantCount:
     def test_an_older_helper_counts_previews_through_the_api_and_says_to_update_it(
         self, monkeypatch, node_folder, tmp_path, cfg
     ):
-        monkeypatch.setattr(plex_db_role, "CAPABILITIES", [CHAPTER_CAPABILITY])
+        monkeypatch.setattr(plex_db_role, "AGENT_VERSION", "1.2.3")
         session = _through_node(monkeypatch, node_folder, tmp_path)
         server = MagicMock()
-        server._connect.return_value.query.return_value = ET.fromstring("<MediaContainer/>")
+        server.listing_videos.return_value = []
 
         result = plex.count_plex(cfg, server, nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None)
 
         assert session.paths == ["/v1/ping"]
         assert result.access == plex.ACCESS_API_ONLY
         loudness = _cell(result, "1", Feature.LOUDNESS)
-        assert loudness.state == CellState.UNAVAILABLE and "1.2.0 or newer" in loudness.reason
+        assert loudness.state == CellState.UNAVAILABLE and "1.3.0 or newer" in loudness.reason
+
+    # What node 1.3.1 lists: its counts leave a Photo library's videos out.
+    NODE_1_3_1 = ["chapters_v1", "loudness_v1", "library_health_v1", "remove_own_markers", "voice_v1"]
+
+    @pytest.mark.parametrize("capabilities", [NODE_1_3_1, None], ids=["node-1.3.1", "this-build"])
+    def test_a_photo_library_is_counted_by_a_node_that_says_it_can(self, monkeypatch, tmp_path, capabilities):
+        folder = tmp_path / "node" / "Plex Media Server"
+        Path(plex_db_path(str(folder))).parent.mkdir(parents=True)
+        build_plex_db(plex_db_path(str(folder)), [_photo_item(12, "clip", "/p/clip.mp4"), _movie("A", "/m/a.mkv")])
+        if capabilities is not None:
+            monkeypatch.setattr(plex_db_role, "CAPABILITIES", capabilities)
+        _through_node(monkeypatch, folder, tmp_path)
+
+        result = _count(_cfg(tmp_path, [_lib(), _lib("9", "Phone", "photo")]))
+
+        photo = _cell(result, "9", Feature.PREVIEWS)
+        if capabilities is None:
+            assert (photo.state, photo.total) == (CellState.COUNTED, 1)
+        else:
+            assert photo.state == CellState.UNAVAILABLE
+            assert photo.reason == "Update the Plex database node to 1.3.2 to count this library"
+            assert not [t for t in result.todo if t.library_id == "9"]
+        assert _cell(result, "1", Feature.PREVIEWS).total == 1
 
     @linux_mount_table
     def test_a_database_on_a_network_share_on_the_node_is_an_error_naming_it(
@@ -167,12 +201,12 @@ class TestADatabaseThatCantBeReadIsRefusedAsItIs:
 
     def _rows(self, session: FlaskSession, wait_s: float = 5.0) -> dict:
         return RemotePlexDb(NODE_URL, TOKEN, session=session).library_health_rows(
-            [1], want_markers=True, want_chapters=True, deadline=time.monotonic() + wait_s, needs="1.2.0"
+            [1], want_markers=True, want_chapters=True, deadline=time.monotonic() + wait_s
         )
 
     def test_a_database_plex_is_writing_is_busy_and_lets_go_of_the_slot(self, journal_folder, tmp_path):
-        from media_preview_generator.markers.publishers import plex_db
         from media_preview_generator.nodes.server import app as app_module
+        from media_preview_generator.plex_db import locks
 
         app = node_app(str(journal_folder), mountinfo_path=_mountinfo(tmp_path))
         app.config[app_module.SERVER_THREADS] = 2  # one slot for the role
@@ -187,20 +221,20 @@ class TestADatabaseThatCantBeReadIsRefusedAsItIs:
 
         assert busy.value.state == Capability.UNREACHABLE
         assert str(busy.value).startswith("Plex is busy writing its database; ")
-        assert not plex_db._db_lock(plex_db_path(str(journal_folder))).locked()
+        assert not locks.db_lock(plex_db_path(str(journal_folder))).locked()
         assert len(self._rows(session)["parts"]) == 4  # the slot was given back: the next run counts
 
     def test_a_database_another_node_task_holds_is_busy_without_naming_intro_and_credits(
         self, journal_folder, tmp_path
     ):
-        from media_preview_generator.markers.publishers import plex_db
+        from media_preview_generator.plex_db import locks
 
         db = plex_db_path(str(journal_folder))
         entered, release = threading.Event(), threading.Event()
 
         def loudness_write_running() -> None:
             # The node's own lock, held alone as its loudness or marker write holds it.
-            with plex_db._holding_db_lock(db, time.monotonic() + 5):
+            with locks.holding_db_lock(db, time.monotonic() + 5):
                 entered.set()
                 release.wait(10)
 
@@ -264,22 +298,25 @@ class TestTheRouteRunsOnlyItsOwnQueries:
             {"section_ids": list(range(1, 1002))},
             {"section_ids": [1], "want_markers": "yes"},
             {"section_ids": [1], "want_chapters": 1},
-            {"section_ids": [1], "sql": "DELETE FROM media_parts"},
         ],
     )
     def test_a_body_that_isnt_what_it_should_be_is_refused(self, node_folder, tmp_path, body):
         node = node_app(str(node_folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
         response = node.post("/v1/library-health/rows", json=body, headers=AUTH)
-        if "sql" in body:
-            # Extra fields are ignored, never run: the answer is the fixed queries' rows.
-            assert response.status_code == 200
-            conn = sqlite3.connect(plex_db_path(str(node_folder)))
-            try:
-                assert conn.execute("SELECT COUNT(*) FROM media_parts").fetchone()[0] == 5
-            finally:
-                conn.close()
-        else:
-            assert response.status_code == 400
+        assert response.status_code == 400
+
+    def test_an_extra_field_is_ignored_and_never_run(self, node_folder, tmp_path):
+        node = node_app(str(node_folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
+        body = {"section_ids": [1], "sql": "DELETE FROM media_parts"}
+
+        response = node.post("/v1/library-health/rows", json=body, headers=AUTH)
+
+        assert response.status_code == 200
+        conn = sqlite3.connect(plex_db_path(str(node_folder)))
+        try:
+            assert conn.execute("SELECT COUNT(*) FROM media_parts").fetchone()[0] == 5
+        finally:
+            conn.close()
 
 
 class TestTheNodeIsBesideThisServersPlex:
@@ -376,10 +413,10 @@ class TestABigLibraryIsKeptCompressedUntilSent:
         result = node.post("/v1/library-health/rows", json=self.BODY, headers=AUTH).get_json()["result"]
         conn = sqlite3.connect(plex_db_path(str(big_folder)))
         try:
-            expected = plex_rows.read_rows(conn, [1], want_markers=True, want_chapters=True)
+            expected = read_rows(conn, [1], want_markers=True, want_chapters=True)
         finally:
             conn.close()
-        assert result == {"rows": expected, "capability": plex_rows.LIBRARY_HEALTH_CAPABILITY}
+        assert result == {"rows": expected, "capability": database.LIBRARY_HEALTH_CAPABILITY}
 
     @staticmethod
     def _failing_partway(monkeypatch, failure: Exception) -> None:
@@ -401,7 +438,7 @@ class TestABigLibraryIsKeptCompressedUntilSent:
     def _rows(big_folder, tmp_path) -> dict:
         session = FlaskSession(node_app(str(big_folder), mountinfo_path=_mountinfo(tmp_path)).test_client())
         return RemotePlexDb(NODE_URL, TOKEN, session=session).library_health_rows(
-            [1], want_markers=True, want_chapters=True, deadline=time.monotonic() + 5, needs="1.2.0"
+            [1], want_markers=True, want_chapters=True, deadline=time.monotonic() + 5
         )
 
     @pytest.mark.parametrize(
@@ -449,7 +486,7 @@ class TestABigLibraryIsKeptCompressedUntilSent:
         self, big_folder, tmp_path, monkeypatch
     ):
         self._failing_partway(monkeypatch, TypeError("Object of type bytes is not JSON serializable"))
-        with pytest.raises(plex_remote.AgentError, match="can't read"):
+        with pytest.raises(remote_mod.AgentError, match="can't read"):
             self._rows(big_folder, tmp_path)
 
     def test_spaces_keep_the_app_waiting_while_a_big_library_is_read_and_the_app_reads_past_them(
@@ -465,31 +502,31 @@ class TestABigLibraryIsKeptCompressedUntilSent:
         rows = self._rows(big_folder, tmp_path)
         conn = sqlite3.connect(plex_db_path(str(big_folder)))
         try:
-            assert rows == plex_rows.read_rows(conn, [1], want_markers=True, want_chapters=True)
+            assert rows == read_rows(conn, [1], want_markers=True, want_chapters=True)
         finally:
             conn.close()
 
     def test_the_node_stops_reading_past_what_the_app_reads_and_the_app_refuses_it_as_too_large(
         self, big_folder, tmp_path, monkeypatch
     ):
-        from media_preview_generator.markers.publishers import plex_db
+        from media_preview_generator.plex_db import locks
 
-        monkeypatch.setattr(plex_remote, "MAX_ANSWER_BYTES", 100_000)
+        monkeypatch.setattr(remote_mod, "MAX_ANSWER_BYTES", 100_000)
         monkeypatch.setattr(plex_db_role, "ROWS_CHUNK_CHARS", 512)
         node = node_app(str(big_folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
         sent = node.post("/v1/library-health/rows", json=self.BODY, headers=AUTH).get_data()
         assert 100_000 < len(sent) < 100_000 + 2 * 512 + 1000  # one piece past the cap, of a 4 MB library
-        assert not plex_db._db_lock(plex_db_path(str(big_folder))).locked()
+        assert not locks.db_lock(plex_db_path(str(big_folder))).locked()
 
-        with pytest.raises(plex_remote.AgentError, match="too large"):
+        with pytest.raises(remote_mod.AgentError, match="too large"):
             self._rows(big_folder, tmp_path)
 
     @pytest.mark.parametrize("pieces_read", [0, 1], ids=["before-the-first-byte", "while-the-rows-are-read"])
     def test_an_answer_the_app_hung_up_on_lets_go_of_the_database_and_its_slot(
         self, big_folder, tmp_path, monkeypatch, pieces_read
     ):
-        from media_preview_generator.markers.publishers import plex_db
         from media_preview_generator.nodes.server import app as app_module
+        from media_preview_generator.plex_db import locks
 
         monkeypatch.setattr(plex_db_role, "ROWS_KEEPALIVE_S", 0.0)  # a space after the first piece read
         monkeypatch.setattr(plex_db_role, "ROWS_CHUNK_CHARS", 512)
@@ -501,26 +538,27 @@ class TestABigLibraryIsKeptCompressedUntilSent:
         assert [next(pieces) for _ in range(pieces_read)] == [b" "] * pieces_read
         abandoned.close()
 
-        assert not plex_db._db_lock(plex_db_path(str(big_folder))).locked()
+        assert not locks.db_lock(plex_db_path(str(big_folder))).locked()
         again = node.post("/v1/library-health/rows", json=self.BODY, headers=AUTH)
         assert again.status_code == 200
-        assert again.get_json()["result"]["capability"] == plex_rows.LIBRARY_HEALTH_CAPABILITY
+        assert again.get_json()["result"]["capability"] == database.LIBRARY_HEALTH_CAPABILITY
 
 
 class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
     """Sent as it was read, Library Health's answer held the node's lock on Plex's database, its read transaction and
     the request's slot until the app had read all but its last 16 MB (waitress stops the sending thread there). An
     app that read slowly, or stopped without hanging up (its machine dropped off the network), left every file check
-    and marker or loudness write on the node waiting ("Another task is still using this Plex database") and Plex's WAL unable to checkpoint, for as long as that lasted."""
+    and marker or loudness write on the node waiting ("Another task is still using this Plex database") and Plex's
+    WAL unable to checkpoint, for as long as that lasted."""
 
     BODY = {"section_ids": [1], "want_markers": True, "want_chapters": True, "deadline_s": 5}
 
     @pytest.fixture(autouse=True)
     def plex_holds_the_database(self, monkeypatch):
         """The real lock probe runs, taking the node's lock; only its answer (Plex has the file open) is stubbed."""
-        from media_preview_generator.markers.publishers import plex_db
+        from media_preview_generator.plex_db import locks
 
-        monkeypatch.setattr(plex_db, "_shm_dms_locked_elsewhere", lambda _db: True)
+        monkeypatch.setattr(locks, "_shm_dms_locked_elsewhere", lambda _db: True)
 
     @staticmethod
     def _ask(app, asked: str):
@@ -530,7 +568,7 @@ class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
             return remote.file_checks(deadline=deadline).state
         if asked == "loudness file check":
             return RemoteLoudnessDb(MagicMock(), remote, server_name="Plex").file_checks(deadline=deadline).state
-        rows = remote.library_health_rows([1], want_markers=True, want_chapters=True, deadline=deadline, needs="1.2.0")
+        rows = remote.library_health_rows([1], want_markers=True, want_chapters=True, deadline=deadline)
         return len(rows["parts"])
 
     @pytest.mark.parametrize(
@@ -633,17 +671,16 @@ class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
         assert report.state is Capability.READY, report.message
         # And the answer that waited is whole once the app reads again: the capability comes last.
         assert len(received) > 10_000_000
-        assert f'"capability":"{plex_rows.LIBRARY_HEALTH_CAPABILITY}"}}}}'.encode() in received[-200:]
+        assert f'"capability":"{database.LIBRARY_HEALTH_CAPABILITY}"}}}}'.encode() in received[-200:]
 
     def test_an_app_reading_slowly_gets_the_whole_answer_from_a_node_without_a_writable_temp_folder(
         self, tmp_path, monkeypatch
     ):
         # waitress moved the part of an answer the app hadn't read yet past 1 MB to a temp file: on a node run with
         # --read-only there is none, so the answer stopped partway and Library Health never counted the library.
-        read_only = tmp_path / "read-only-tmp"
-        read_only.mkdir()
-        read_only.chmod(0o500)  # what --read-only makes of /tmp, and of every other folder tempfile tries
-        monkeypatch.setattr(tempfile, "tempdir", str(read_only))
+        # A folder that isn't there refuses a temp file for every user on every system; a read-only mode doesn't
+        # (Windows ignores it on a folder, and root writes there anyway).
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-temp-folder"))
         server = self._served(tmp_path, 12000, 600)  # a ~9 MB answer
         app = self._asked_over_http(server.effective_port)
         received = b""
@@ -657,9 +694,8 @@ class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
         finally:
             app.close()
             server.close()
-            read_only.chmod(0o700)
         assert received.startswith(b"HTTP/1.1 200")
         # The capability comes last (then the end of waitress's chunked encoding).
-        assert f'"capability":"{plex_rows.LIBRARY_HEALTH_CAPABILITY}"}}}}'.encode() in received[-200:], (
+        assert f'"capability":"{database.LIBRARY_HEALTH_CAPABILITY}"}}}}'.encode() in received[-200:], (
             f"the answer stopped after {len(received):,} bytes"
         )

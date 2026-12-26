@@ -46,7 +46,8 @@ def is_dolby_vision(hdr_format: str | None) -> bool:
     Used to identify DV content so the caller can choose the correct
     tone-mapping strategy:
 
-    * DV Profile 5 (no backward-compat HDR10 layer) — requires libplacebo.
+    * DV Profile 5 (no backward-compat HDR10 layer) — needs a tone mapper that reads the RPU (libplacebo, or
+      the OpenCL, CUDA or VideoToolbox filter).
     * DV Profile 7/8 (with HDR10 fallback) — the standard zscale/tonemap
       chain reads the HDR10 base layer and works correctly.
 
@@ -66,18 +67,28 @@ def is_dolby_vision(hdr_format: str | None) -> bool:
 _SDR_TRANSFERS = frozenset({"bt.709", "bt.601", "bt.470 system m", "bt.470 system b/g", "smpte 240m", "srgb/sycc"})
 # Dolby Vision profile tags (MediaInfo's HDR_Format_Profile, e.g. "dvhe.05 / ") whose base layer isn't viewable:
 # Profile 5, and AV1 10 (10.0 can't be told from 10.2).
-_NO_BASE_LAYER_TAG = re.compile(r"^(?:(?:dvhe|dvh1|dvav|dva1)\.05|dav1\.10)(?:\.\d+)?$")
+_PROFILE_5_TAG = re.compile(r"^(?:dvhe|dvh1|dvav|dva1)\.05(?:\.\d+)?$")
+_AV1_10_TAG = re.compile(r"^dav1\.10(?:\.\d+)?$")
 
 DynamicRange = Literal["sdr", "hdr", "dv_profile5"]
 
 
+def _profile_tags(hdr_format_profile: object) -> list[str]:
+    """The profile tags in MediaInfo's ``HDR_Format_Profile``; anything but a string holds none."""
+    if not isinstance(hdr_format_profile, str):
+        return []
+    return [tag for tag in (part.strip().lower() for part in hdr_format_profile.split("/")) if tag]
+
+
+def is_profile_5(hdr_format_profile: object) -> bool:
+    """Whether the file's Dolby Vision record says Profile 5."""
+    return any(_PROFILE_5_TAG.match(tag) for tag in _profile_tags(hdr_format_profile))
+
+
 def _profile_allows_sdr(hdr_format_profile: object) -> bool:
     """Whether the profile tag is present and none of its tags is Profile 5 or AV1 10."""
-    if not isinstance(hdr_format_profile, str):
-        return False
-    tags = [tag.strip().lower() for tag in hdr_format_profile.split("/")]
-    tags = [tag for tag in tags if tag]
-    return bool(tags) and not any(_NO_BASE_LAYER_TAG.match(tag) for tag in tags)
+    tags = _profile_tags(hdr_format_profile)
+    return bool(tags) and not is_profile_5(hdr_format_profile) and not any(_AV1_10_TAG.match(tag) for tag in tags)
 
 
 def dynamic_range(
@@ -90,7 +101,8 @@ def dynamic_range(
       tag is present and isn't Profile 5 or AV1 10.  Some re-encodes of Dolby Vision sources keep the record but
       carry no RPU; their picture is SDR and a non-Dolby-Vision player ignores the record.
     * ``"dv_profile5"``: every other Dolby Vision file.  A Profile 5 base layer is IPTPQc2, so its stream declares
-      no curve, and only libplacebo's Dolby Vision reshaping (or tonemap_cuda) gives correct colours.
+      no curve, and only a filter that applies the Dolby Vision reshaping (libplacebo, tonemap_opencl,
+      tonemap_cuda or tonemap_videotoolbox) gives correct colours.
 
     Dolby Vision needs both signals to count as SDR: the record's profile says whether a viewable base layer
     exists, and the declared curve says what that layer is.  When they disagree the file keeps the Profile 5
@@ -119,12 +131,14 @@ def dynamic_range(
 
 
 def track_dynamic_range(track: object) -> DynamicRange:
-    """:func:`dynamic_range` of a MediaInfo video track, reading its fields in one place."""
-    return dynamic_range(
-        getattr(track, "hdr_format", None),
-        getattr(track, "hdr_format_profile", None),
-        getattr(track, "transfer_characteristics", None),
-    )
+    """:func:`dynamic_range` of a MediaInfo video track (``read_media_info``), reading its fields in one place.
+
+    A Profile 5 video that declares its real matrix, IPTPQc2, declares PQ beside it and is still a true one.
+    """
+    profile = getattr(track, "hdr_format_profile", None)
+    if is_profile_5(profile) and getattr(track, "matrix_coefficients", None) == "IPT-PQ-C2":
+        return "dv_profile5"
+    return dynamic_range(getattr(track, "hdr_format", None), profile, getattr(track, "transfer_characteristics", None))
 
 
 def detect_dolby_vision_rpu_error(stderr_lines: list[str]) -> bool:
@@ -153,6 +167,17 @@ def detect_dolby_vision_rpu_error(stderr_lines: list[str]) -> bool:
     return any(sig in stderr_text for sig in fatal_signatures)
 
 
+_ZSCALE_FAILURE_RE = re.compile(
+    r"no path between colorspaces"
+    r"|zscale: generic error in an external library"
+    r"|parsed_zscale_\d+.*generic error in an external library"
+    r"|zscale\s*@\s*0x[0-9a-f]+\].*generic error in an external library"
+    # zscale says why on its own line ("code 1027: image dimensions must be divisible by subsampling factor"), and
+    # the generic error follows on another filter's line.
+    r"|\[parsed_zscale_\d+ @ [^\]]*\] code \d+:"
+)
+
+
 def detect_zscale_colorspace_error(stderr_lines: list[str]) -> bool:
     """Detect zscale filter failures caused by unsupported colorspace conversions.
 
@@ -170,26 +195,6 @@ def detect_zscale_colorspace_error(stderr_lines: list[str]) -> bool:
     if not stderr_lines:
         return False
 
-    stderr_text = " ".join(stderr_lines).lower()
-
-    # Exact substring signatures — the most reliable patterns.
-    fatal_signatures = [
-        "no path between colorspaces",
-        "zscale: generic error in an external library",
-    ]
-    if any(sig in stderr_text for sig in fatal_signatures):
-        return True
-
-    # FFmpeg may log the filter name in brackets with an address, e.g.
-    # [Parsed_zscale_1 @ 0x55eb] Generic error in an external library
-    # [vf#0:0/zscale @ 0x5f3a] Generic error in an external library
-    # Match these even when "zscale:" doesn't appear as a bare prefix.
-    if re.search(r"parsed_zscale_\d+.*generic error in an external library", stderr_text):
-        return True
-    if re.search(
-        r"zscale\s*@\s*0x[0-9a-f]+\].*generic error in an external library",
-        stderr_text,
-    ):
-        return True
-
-    return False
+    # Line by line: at DEBUG, FFmpeg names Parsed_zscale_N on every working HDR10 run, and "Generic error in an
+    # external library" is also how a CUDA failure ends.
+    return any(_ZSCALE_FAILURE_RE.search(line.lower()) for line in stderr_lines)

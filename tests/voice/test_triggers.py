@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.audio_jobs import follow_ups
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.jobs import orchestrator
 from media_preview_generator.loudness import job as loudness_job
@@ -15,7 +17,6 @@ from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.voice import job as voice_job
 from media_preview_generator.web import jobs
-from tests.test_scheduler import scheduler_manager, start_scheduler_manager  # noqa: F401, F811 - fixtures
 
 A = "/media/movies/a.mkv"
 B = "/media/movies/b.mkv"
@@ -38,14 +39,19 @@ def _server(sid="plex", server_type=ServerType.PLEX, voice=None, loudness=None):
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     manager = jobs.JobManager(config_dir=str(tmp_path))
-    for module in (triggers, audio_runner, jobs):
+    for module in (triggers, follow_ups, audio_runner, jobs):
         monkeypatch.setattr(module, "get_job_manager", lambda: manager)
     monkeypatch.setattr(voice_job, "start_voice_job_async", lambda *_: None)
     monkeypatch.setattr(loudness_job, "start_loudness_job_async", lambda *_: None)
     monkeypatch.setattr(triggers, "markers_enabled_anywhere", lambda: False)
     configs = [_server()]
-    monkeypatch.setattr(triggers, "_server_configs", lambda: configs)
+    _serve(monkeypatch, configs)
     return SimpleNamespace(manager=manager, configs=configs)
+
+
+def _serve(monkeypatch, configs):
+    monkeypatch.setattr(triggers, "_server_configs", lambda: configs)
+    monkeypatch.setattr(follow_ups, "saved_server_configs", lambda _entries: configs)
 
 
 def _voice(manager):
@@ -64,7 +70,7 @@ def _voice(manager):
     ids=["plex-on", "plex-off", "emby", "jellyfin", "emby-and-plex-on"],
 )
 def test_webhook_queues_voice_only_where_on(world, monkeypatch, configs, expected):
-    monkeypatch.setattr(triggers, "_server_configs", lambda: configs)
+    _serve(monkeypatch, configs)
     triggers.submit_webhook_jobs(paths=[A], source="sonarr", pin=None)
     queued = _voice(world.manager)
     assert len(queued) == expected
@@ -84,6 +90,23 @@ def test_webhook_joins_pending_voice_job(world):
     assert only.library_name == "Plex voice activity · 2 files"
     other = triggers.submit_webhook_jobs(paths=[A], source="radarr", pin=None)
     assert other != first and len(_voice(world.manager)) == 2
+
+
+@pytest.mark.parametrize(
+    ("joins_at", "due_at"), [(58, 118), (90, 150), (580, 600)], ids=["during-the-countdown", "after-it", "capped"]
+)
+def test_a_file_joining_a_waiting_audio_job_gets_its_delay_too(world, monkeypatch, joins_at, due_at):
+    triggers.submit_webhook_jobs(paths=[A], source="sonarr", pin=None, delay_s=60)
+    (job,) = _voice(world.manager)
+    created = datetime.fromisoformat(job.created_at)
+    job.config["retry_not_before"] = (created + timedelta(seconds=60)).isoformat()
+    monkeypatch.setattr(follow_ups, "_utcnow", lambda: created + timedelta(seconds=joins_at))
+
+    triggers.submit_webhook_jobs(paths=[B], source="sonarr", pin=None, delay_s=60)
+
+    cfg = _voice(world.manager)[0].config
+    assert cfg["file_paths"] == [A, B]
+    assert datetime.fromisoformat(cfg["retry_not_before"]) == created + timedelta(seconds=due_at)
 
 
 def test_webhook_does_not_join_a_loudness_job(world):
@@ -109,7 +132,7 @@ def test_webhook_pin_respected(world, monkeypatch, pin, second_voice, expected, 
     configs = [_server(), _server("plex-off", voice=second_voice), _server("emby", ServerType.EMBY, voice={})]
     if pin == "plex-off":
         configs[0] = _server(voice={"enabled": False})
-    monkeypatch.setattr(triggers, "_server_configs", lambda: configs)
+    _serve(monkeypatch, configs)
     triggers.submit_webhook_jobs(paths=[A], source="sonarr", pin=pin)
     queued = _voice(world.manager)
     assert len(queued) == expected
@@ -128,7 +151,7 @@ def preview(world):
 )
 def test_recently_added_follow_up_kinds(world, preview, kinds, voice_count, loudness_count):
     world.configs[0].loudness = {"enabled": True}
-    queued = orchestrator._queue_intro_credits_follow_ups(preview.id, [ProcessableItem(A, "plex")], "plex", kinds=kinds)
+    queued = orchestrator._queue_follow_ups(preview.id, [ProcessableItem(A, "plex")], "plex", kinds=kinds)
     assert len(_voice(world.manager)) == voice_count
     assert len([e for e in world.manager.get_all_jobs() if e.kind == "loudness"]) == loudness_count
     assert ("voice" in queued) == (kinds is None or "voice" in kinds)
@@ -149,51 +172,23 @@ def test_recently_added_follow_up_kinds(world, preview, kinds, voice_count, loud
 )
 def test_preview_follow_up(world, config, queued):
     head = world.manager.create_job(kind="previews", library_name="Movies", config=config)
-    result = orchestrator._queue_voice_follow_up(head.id, [ProcessableItem(A, "plex")], None)
+    result = orchestrator._queue_audio_follow_up(voice_job.VOICE_KIND, head.id, [ProcessableItem(A, "plex")], None)
     assert len(_voice(world.manager)) == int(queued)
     assert result == [entry.id for entry in _voice(world.manager)]
     if queued:
         assert _voice(world.manager)[0].config["follows_job_id"] == head.id
-    again = orchestrator._queue_voice_follow_up(head.id, [ProcessableItem(A, "plex")], None)
+    again = orchestrator._queue_audio_follow_up(voice_job.VOICE_KIND, head.id, [ProcessableItem(A, "plex")], None)
     assert again == [] and len(_voice(world.manager)) == int(queued)
 
 
-@pytest.fixture
-def tick(monkeypatch):
-    from media_preview_generator.web import scheduler
-
-    create = MagicMock(return_value=MagicMock(id="v-1"))
-    monkeypatch.setattr(voice_job, "create_voice_job", create)
-    unfinished = {"job": None}
-    monkeypatch.setattr(scheduler, "_unfinished_schedule_job", lambda schedule_id, kind: unfinished["job"])
-    return SimpleNamespace(create=create, unfinished=unfinished, run=scheduler._start_scheduled_voice_job)
-
-
-def test_schedule_tick_creates_one_and_skips_unfinished(tick):
-    assert tick.run("s1", [], "All", None, None, {"added_filter": "last_days"}, sort_by="random") is True
-    tick.create.assert_called_once_with(
-        library_name="Plex voice activity: All",
-        priority=3,
-        source="schedule",
-        libraries=[],
-        server_id=None,
-        parent_schedule_id="s1",
-        scan_filters={"added_filter": "last_days"},
-        sort_by="random",
-    )
-    tick.unfinished["job"] = SimpleNamespace(id="earlier-job")
-    tick.create.reset_mock()
-    assert tick.run("s1", [], "All", None, None) is False
-    tick.create.assert_not_called()
-
-
-def test_execute_scheduled_job_runs_the_voice_kind(scheduler_manager, monkeypatch):  # noqa: F811
+def test_execute_scheduled_job_runs_the_voice_kind(scheduler_manager, monkeypatch):
+    from media_preview_generator.voice.job import VOICE_KIND
     from media_preview_generator.web.scheduler import execute_scheduled_job
 
     started = MagicMock(return_value=True)
-    monkeypatch.setattr("media_preview_generator.web.scheduler._start_scheduled_voice_job", started)
+    monkeypatch.setattr("media_preview_generator.web.scheduler._start_scheduled_audio_job", started)
     config = {"job_kinds": ["voice"], "job_type": "full_library", "sort_by": "newest"}
     schedule = scheduler_manager.create_schedule(name="v", cron_expression="0 3 * * *", config=config)
     execute_scheduled_job(schedule["id"], [], "All", config, 1, None)
-    assert started.call_args.args[:5] == (schedule["id"], [], "All", 1, None)
+    assert started.call_args.args[:6] == (VOICE_KIND, schedule["id"], [], "All", 1, None)
     assert started.call_args.kwargs["sort_by"] == "newest"

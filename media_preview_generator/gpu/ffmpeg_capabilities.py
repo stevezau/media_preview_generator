@@ -16,13 +16,15 @@ from contextlib import contextmanager
 
 from loguru import logger
 
+from ..subprocesses import bounded_process
+
 # Minimum required FFmpeg version.  Everything below this is likely to
 # be missing hwaccel features we rely on (libplacebo apply_dolbyvision,
 # the tonemap_opencl Jellyfin patch, etc.).
 MIN_FFMPEG_VERSION = (7, 0, 0)
 
-# A first start can read FFmpeg and its libraries from a slow disk.
-_HWACCELS_TIMEOUT_S = 30
+# How long FFmpeg gets to answer a question about itself: a first start can read it and its libraries from a slow disk.
+_FFMPEG_ANSWER_TIMEOUT_S = 30
 _NO_ANSWER_RETRY_WAITS_S = (60, 300, 900)
 
 
@@ -40,9 +42,9 @@ def no_answer_wait_s(failures: int) -> int:
 
 def ffmpeg_binary() -> str:
     """Return the FFmpeg binary jobs run (jellyfin-ffmpeg when installed), so probes test the same build."""
-    from ..config import _resolve_ffmpeg_path
+    from ..config import resolve_ffmpeg_path
 
-    return _resolve_ffmpeg_path() or "ffmpeg"
+    return resolve_ffmpeg_path() or "ffmpeg"
 
 
 def _get_ffmpeg_version() -> tuple[int, int, int] | None:
@@ -54,74 +56,43 @@ def _get_ffmpeg_version() -> tuple[int, int, int] | None:
         missing ffmpeg, etc.).
     """
     try:
-        result = subprocess.run(
+        result = bounded_process.run_bounded(
             [ffmpeg_binary(), "-version"],
-            capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=5,
+            timeout=_FFMPEG_ANSWER_TIMEOUT_S,
         )
-        if result.returncode != 0:
-            logger.debug("Failed to get FFmpeg version: {}", result.stderr)
-            return None
+    except Exception as e:
+        logger.warning("Couldn't ask FFmpeg for its version: {}", e)
+        return None
+    if result.returncode != 0:
+        logger.warning(
+            "Couldn't ask FFmpeg for its version: it exited with code {}: {}",
+            result.returncode,
+            str(result.stderr or "").strip(),
+        )
+        return None
 
-        # Extract version from first line: "ffmpeg version 7.1.1-1ubuntu1.2 Copyright..."
-        version_line = result.stdout.split("\n")[0] if result.stdout else ""
-        logger.debug("FFmpeg version string: '{}'", version_line)
+    # The first line, e.g. "ffmpeg version 7.1.1-1ubuntu1.2 Copyright..." (a git build of a release says "n7.1").
+    version_line = result.stdout.split("\n")[0] if result.stdout else ""
+    logger.debug("FFmpeg version string: '{}'", version_line)
 
-        # Special-case date-based git builds (e.g., "ffmpeg version 2025-10-12-git-...")
-        # These are not semantic versions; treat as "unknown version" so we don't
-        # incorrectly parse the year as the major version.
-        if re.search(r"ffmpeg version \d{4}-\d{2}-\d{2}-", version_line):
-            logger.debug("Detected date-based FFmpeg git build; skipping semantic version parsing")
-            return None
+    # A date-named git build ("ffmpeg version 2025-10-12-git-...") has no version number; its year isn't one.
+    if re.search(r"ffmpeg version \d{4}-\d{2}-\d{2}-", version_line):
+        logger.debug("Date-named FFmpeg git build; no version number to read")
+        return None
 
-        # Try multiple patterns to handle different FFmpeg version formats
-        # Patterns ordered from most specific to least specific
-        patterns = [
-            (
-                r"ffmpeg version (\d+)\.(\d+)\.(\d+)",
-                3,
-            ),  # Standard: ffmpeg version 7.1.1
-            (r"version (\d+)\.(\d+)\.(\d+)", 3),  # Alternate: version 7.1.1
-            (
-                r"ffmpeg[^\d]*(\d+)\.(\d+)\.(\d+)",
-                3,
-            ),  # Flexible: any text between ffmpeg and version
-            (r"ffmpeg version (\d+)\.(\d+)", 2),  # Two-part version: ffmpeg version 8.0
-            (r"version (\d+)\.(\d+)", 2),  # Alternate: version 8.0
-            (
-                r"ffmpeg[^\d]*(\d+)\.(\d+)",
-                2,
-            ),  # Flexible: any text between ffmpeg and version
-            (r"ffmpeg version (\d+)", 1),  # Single version: ffmpeg version 8
-            (r"version (\d+)", 1),  # Alternate: version 8
-        ]
-
-        for pattern, num_groups in patterns:
-            version_match = re.search(pattern, version_line)
-            if version_match:
-                groups = version_match.groups()
-                # Pad with zeros if fewer than 3 components
-                major = int(groups[0])
-                minor = int(groups[1]) if num_groups >= 2 else 0
-                patch = int(groups[2]) if num_groups >= 3 else 0
-                logger.debug("FFmpeg version detected: {}.{}.{}", major, minor, patch)
-                return (major, minor, patch)
-
+    match = re.search(r"version n?(\d+)(?:\.(\d+))?(?:\.(\d+))?", version_line)
+    if not match:
         logger.debug("Could not parse FFmpeg version from: '{}'", version_line)
         return None
-
-    except Exception:
-        logger.warning(
-            "Couldn't read the FFmpeg version. Version-dependent GPU features assume the oldest supported version.",
-            exc_info=True,
-        )
-        return None
+    major, minor, patch = (int(part or 0) for part in match.groups())
+    logger.debug("FFmpeg version detected: {}.{}.{}", major, minor, patch)
+    return major, minor, patch
 
 
-def _check_ffmpeg_version() -> bool:
+def check_ffmpeg_version() -> bool:
     """Check if FFmpeg version meets minimum requirements.
 
     Returns:
@@ -130,9 +101,6 @@ def _check_ffmpeg_version() -> bool:
     """
     version = _get_ffmpeg_version()
     if version is None:
-        logger.warning(
-            "Couldn't read FFmpeg's version. Run `ffmpeg -version` in the container to check that it is installed."
-        )
         return True  # Don't fail if we can't determine version
 
     if version >= MIN_FFMPEG_VERSION:
@@ -173,7 +141,7 @@ def hwaccels_asked_once() -> Iterator[None]:
         _one_answer.active, _one_answer.hwaccels = False, None
 
 
-def _get_ffmpeg_hwaccels() -> list[str]:
+def get_ffmpeg_hwaccels() -> list[str]:
     """The hardware accelerators ``ffmpeg -hwaccels`` lists (e.g. ``["cuda", "vaapi", "vulkan"]``).
 
     Raises:
@@ -188,16 +156,15 @@ def _get_ffmpeg_hwaccels() -> list[str]:
 
 def _ask_ffmpeg_hwaccels() -> list[str]:
     try:
-        result = subprocess.run(
+        result = bounded_process.run_bounded(
             [ffmpeg_binary(), "-hwaccels"],
-            capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=_HWACCELS_TIMEOUT_S,
+            timeout=_FFMPEG_ANSWER_TIMEOUT_S,
         )
     except subprocess.TimeoutExpired as exc:
-        raise FFmpegNoAnswerError(f"didn't answer within {_HWACCELS_TIMEOUT_S} seconds") from exc
+        raise FFmpegNoAnswerError(f"didn't answer within {_FFMPEG_ANSWER_TIMEOUT_S} seconds") from exc
     except Exception as exc:
         raise FFmpegNoAnswerError(f"couldn't start: {exc}") from exc
     if result.returncode != 0:
@@ -209,7 +176,7 @@ def _ask_ffmpeg_hwaccels() -> list[str]:
     return [line for line in lines if not line.startswith("Hardware acceleration methods:")]
 
 
-def _is_hwaccel_available(hwaccel: str) -> bool:
+def is_hwaccel_available(hwaccel: str) -> bool:
     """Check if a specific hardware acceleration is available.
 
     Args:
@@ -222,7 +189,7 @@ def _is_hwaccel_available(hwaccel: str) -> bool:
     Raises:
         FFmpegNoAnswerError: FFmpeg couldn't be asked.
     """
-    is_available = hwaccel in _get_ffmpeg_hwaccels()
+    is_available = hwaccel in get_ffmpeg_hwaccels()
 
     if is_available:
         logger.debug("✓ {} hardware acceleration is available", hwaccel)
@@ -244,9 +211,9 @@ def ffmpeg_has_tonemap_cuda_dovi() -> bool:
     """Whether the FFmpeg jobs run has ``tonemap_cuda`` with the ``apply_dovi`` option (jellyfin-ffmpeg's patch).
 
     That filter reads the Dolby Vision RPU on an NVIDIA GPU, so Profile 5 can be tone-mapped from CUDA frames with no
-    Vulkan device. Probed with ``ffmpeg -h filter=tonemap_cuda``; concurrent first callers wait for the one probe. Only a
-    definite answer (FFmpeg exited 0, listing the option or not) is cached: a probe that couldn't run FFmpeg, timed out
-    or exited non-zero answers False this time and the next call probes again.
+    Vulkan device. Probed with ``ffmpeg -h filter=tonemap_cuda``; concurrent first callers wait for the one probe. Only
+    a definite answer (FFmpeg exited 0, listing the option or not) is cached: a probe that couldn't run FFmpeg, timed
+    out or exited non-zero answers False this time and the next call probes again.
 
     Returns:
         True when the filter and its option are listed; False when they aren't, or FFmpeg couldn't answer.
@@ -284,13 +251,12 @@ def _probe_dovi_filter(filter_name: str, tone_mapper: str, until_answered: str) 
     """
     cant_check = f"Couldn't check whether FFmpeg has {tone_mapper} tone mapping for Dolby Vision"
     try:
-        result = subprocess.run(
+        result = bounded_process.run_bounded(
             [ffmpeg_binary(), "-hide_banner", "-h", f"filter={filter_name}"],
-            capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=5,
+            timeout=_FFMPEG_ANSWER_TIMEOUT_S,
         )
     except Exception as e:
         logger.warning("{} ({}). {}", cant_check, e, until_answered)
@@ -339,7 +305,8 @@ def dv5_uses_cuda(gpu_type: str | None) -> bool:
         gpu_type: The GPU's type (``NVIDIA``, ``INTEL``, ``AMD``...), None for the CPU.
 
     Returns:
-        True for an NVIDIA GPU when this FFmpeg has ``tonemap_cuda`` with ``apply_dovi``. The probe runs only for NVIDIA.
+        True for an NVIDIA GPU when this FFmpeg has ``tonemap_cuda`` with ``apply_dovi``. The probe runs only for
+        NVIDIA.
     """
     return gpu_type == "NVIDIA" and ffmpeg_has_tonemap_cuda_dovi()
 

@@ -4,7 +4,9 @@ Usage: python scripts/check_prose.py [paths...]   (no paths: the default set bel
 
 Covers the README and other repo pages, the docs site, the Docker Hub and Unraid text, the app's templates and
 JS, and Python string literals (docstrings and comments excluded). Catches only what a regex can: dashes used as
-punctuation and a short list of padding words. The rest of `.claude/rules/writing.md` needs a reader.
+punctuation, a short list of padding words, the American spellings "analyzed" and
+"analyzing" (Plex's own "Analyze" labels stay as Plex writes them) and a word typed twice. The rest of
+`.claude/rules/writing.md` needs a reader.
 
 A line containing `prose-ok` is skipped: use it only for strings code must keep matching, such as a reason
 stored by an older version.
@@ -22,11 +24,16 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_GLOBS = [
     "README.md",
     "CONTRIBUTING.md",
+    "SECURITY.md",
     "DOCKERHUB_README.md",
+    "AI_POLICY.md",
+    "docker-compose.example.yml",
+    "nodes/*/docker-compose.yml",
+    "ca_profile.xml",
     "unraid-templates/*.xml",
     "unraid-templates/README.md",
-    "emby-plugin/README.md",
-    "jellyfin-plugin/README.md",
+    "plugins/emby/README.md",
+    "plugins/jellyfin/README.md",
     "nodes/**/README.md",
     "nodes/**/*.py",
     ".github/ISSUE_TEMPLATE/*.yml",
@@ -42,19 +49,23 @@ DEFAULT_GLOBS = [
     "media_preview_generator/web/static/js/*.js",
     "media_preview_generator/**/*.py",
 ]
-# docs/README.md is the maintainer's guide to the docs folder, not a site page.
-SKIP_PATHS = {"docs/README.md"}
-
 # A lone em dash is the app's empty-value placeholder (`value ?? "—"`, `<td>—</td>`, `| — |`), not punctuation.
-PLACEHOLDER_DASH = re.compile(r"""(["'`>|]\s*)—+(\s*["'`<|])""")
+# JS and Python can also spell either dash as its escape.
+EM_DASH = r"(?:—|\\u2014)+"
+PLACEHOLDER_DASH = re.compile(rf"""(["'`>|]\s*){EM_DASH}(\s*["'`<|])""")
 # ...or the whole of a line or string.
-PLACEHOLDER_LINE = re.compile(r"^\s*—+\s*$")
-DASH = re.compile(r"[—–]| -- ")
+PLACEHOLDER_LINE = re.compile(rf"^\s*{EM_DASH}\s*$")
+DASH = re.compile(r"[—–]|\\u201[34]| -- ")
 PADDING = re.compile(
     r"\b(genuinely|seamless(?:ly)?|effortless(?:ly)?|quietly|worth noting|worth knowing|it'?s important to note"
     r"|under the hood|out of the box)\b",
     re.IGNORECASE,
 )
+# The app and docs spell it the British way. "Analyze" alone passes: it is what Plex calls its own button and task.
+SPELLING = re.compile(r"\b(?:un)?analyz(?:ed|es|er|ers|ing)\b", re.IGNORECASE)
+# "on on": one literal space, and nothing around the pair that makes it markup or code ("btn btn--primary",
+# blanked Markdown code), which a plain \b(\w+)\s+\1\b reports by the thousand.
+DOUBLED = re.compile(r"(?<![\w\-.$/#])([A-Za-z]{2,}) \1(?![\w\-(=:/])", re.IGNORECASE)
 FENCE = re.compile(r"^\s*(```|~~~)")
 SKIP_MARK = "prose-ok"
 
@@ -138,11 +149,17 @@ def check(path: Path) -> list[str]:
         bare = "" if PLACEHOLDER_LINE.match(line) else PLACEHOLDER_DASH.sub(r"\1\2", line)
         if path.suffix == ".py":
             # A Python string that is nothing but a dash is a placeholder too.
-            bare = re.sub(r"""(['"])—+\1""", "", bare)
+            bare = re.sub(rf"""(['"]){EM_DASH}\1""", "", bare)
         if DASH.search(bare):
             problems.append(f"{number}: dash used as punctuation")
         for match in PADDING.finditer(line):
             problems.append(f"{number}: padding word '{match.group()}'")
+        # A Python string that is only the word is a stored key, not a sentence.
+        spelled = re.sub(r"""(['"])analyzed\1""", "", line) if path.suffix == ".py" else line
+        for match in SPELLING.finditer(spelled):
+            problems.append(f"{number}: American spelling '{match.group()}', write 'analys...'")
+        for match in DOUBLED.finditer(line):
+            problems.append(f"{number}: doubled word '{match.group()}'")
     return problems
 
 
@@ -152,7 +169,7 @@ def files(args: list[str]) -> list[Path]:
     found: set[Path] = set()
     for pattern in DEFAULT_GLOBS:
         found.update(ROOT.glob(pattern))
-    return sorted(p for p in found if p.is_file() and p.relative_to(ROOT).as_posix() not in SKIP_PATHS)
+    return sorted(p for p in found if p.is_file())
 
 
 def main(argv: list[str]) -> int:

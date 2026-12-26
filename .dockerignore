@@ -13,7 +13,6 @@ tests/
 htmlcov/
 coverage.xml
 *.cover
-.hypothesis/
 
 # Build artifacts
 dist/
@@ -55,16 +54,14 @@ env/
 
 # Documentation
 docs/
-*.rst
 
 # Unraid templates (not needed in image)
 unraid-templates/
 
-# Sources the app image never COPYs (it uses only scripts/fetch_textdet_model.py from here).
+# Sources the app image never COPYs (from scripts/ it uses only the fetch scripts below).
 # nodes/ stays in: the Plex database node image builds from the repo root context.
-emby-plugin/
-jellyfin-plugin/
-tools/
+plugins/
 scripts/*
 !scripts/fetch_textdet_model.py
 !scripts/fetch_voice_model.py
+!scripts/model_fetch.py

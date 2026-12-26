@@ -3,49 +3,63 @@ same picture in the episodes it repeats in.
 
 A theme tune ends on the show's title card, the same picture in every episode. A network ident, or music under a cold
 open, repeats in the audio too, but it ends over whatever each episode shows at that point. The last 3 s of a
-candidate are decoded at 2 fps as 64×36 grey in this episode and in its three partners with the longest matching runs, at
-their aligned times. Two frames match when their correlation is above 0.6 (two flat frames: when their mean
-brightness is within 12); the candidate passes when, in the median partner, at least 75% of the frame pairs match, or
-the last 1.5 s all match on pictures whose inside isn't flat (the same end card after shots that differ: an opening
-re-cut in later episodes). A partner with certainly no frames to compare (no video, or none at the instants) doesn't count, and a candidate with
-none passes; a file ffprobe or ffmpeg couldn't read is never a pass (``ReadFailedError``).
+candidate are decoded as 64×36 grey in this episode and in its three partners with the longest matching runs, and
+compared every half second at their aligned times. The sound lines two files up to within a few frames only, so the
+partner's pictures are also tried up to 0.375 s earlier and later, all moved alike, and the best counts: a title that
+moves fast looks like another picture 0.2 s on (Mayday S03E01). Two frames match when their correlation is above 0.6
+(two flat frames: when their mean brightness is within 12); the candidate passes when, in the median partner, at least
+75% of the frame pairs match, or the last 1.5 s all match on pictures whose inside isn't flat (the same end card after
+shots that differ: an opening re-cut in later episodes). A partner with certainly no frames to compare (no video, or
+none at the instants) doesn't count, and a candidate with none passes; a file ffprobe or ffmpeg couldn't read is never a
+pass (``ReadFailedError``).
 
 Decoded with the worker's GPU through the credit text decode (``credits.frames``: its hwaccel arguments, its one
 nearest-pixel software scaler, time limit, cancel, pause and stall handling, and the worker's ``ffmpeg_threads``),
 320×180 luma averaged down 5×5. That scaler gives the same frames on every vendor (measured byte for byte on NVIDIA
-and the CPU for this check, on Intel for credit text; AMD untested), so partners decoded by different workers' GPUs can't change the answer. A stretch the
-GPU can't decode is decoded again on the CPU on the spot, shown on the worker's row as previews' CPU fallback is.
+and the CPU for this check, on Intel for credit text; AMD untested), so partners decoded by different workers' GPUs
+can't change the answer. A stretch the GPU can't decode is decoded again on the CPU on the spot, shown on the worker's
+row as previews' CPU fallback is.
 """
 
 from __future__ import annotations
 
 import os
-import threading
+from collections import Counter
 from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
 from loguru import logger
 
+from ...media.ffprobe import ProbeError, ProbeStalledError, StreamStarts, ffprobe_path_for, stream_starts
+from ...subprocesses.freeze import Freeze
 from ..credits import frames
-from ..freeze import Freeze
-from ..probe import ProbeError, ProbeStalledError, StreamStarts, ffprobe_path_for, stream_starts
 from ..progress import WorkerProgress
+from . import gpu_decode
 from .matcher import Hit
 
-# Stored with every cached share: a change to how pictures are compared makes them compared again. Season audio's
-# answers carry it too (``season.SEASON_AUDIO_ANSWER_VERSION``), so the answers resting on the shares are due again.
-# 2: one nearest-pixel scaler on every vendor (was scale_cuda, scale_vaapi, or swscale's bicubic on the CPU).
-# 3: the end card (the last 1.5 s matching on pictures that aren't flat passes the stretch).
-# 4: a flat frame beside one that isn't is compared by correlation (was: never alike).
-CHECK_VERSION = 4
+# Stored with every cached share: raise it with any change to how pictures are compared, so they are compared again.
+# Season audio's answers carry it too (``season_files.SEASON_AUDIO_ANSWER_VERSION``), so those resting on the shares are
+# older then as well.
+CHECK_VERSION = 5
 # Idents and music beds under a cold open start near the file's start; a candidate starting at or before this is
 # checked, a later one is taken as it is (the window the rule was measured with).
 EARLY_START_S = 30.0
+# What is compared (the last ``TAIL_S``, ``FPS`` times a second) and what passes: ``MIN_SHARE`` of the frame pairs, two
+# frames alike above ``MIN_CORRELATION``, or for flat ones within ``FLAT_MEAN_DIFF`` in mean brightness. Measured as one
+# guard on 118 labelled episodes (91 right, 12 wrong, 15 missed) with the other season audio guards. The median of three
+# partners keeps one partner from another release from turning a correct intro down.
 TAIL_S = 3.0
 FPS = 2
+DECODE_FPS = 8
+# How far the partner's pictures are moved from where the sound puts them, nearest first. Within the decoded pad.
+ALIGNMENTS_S = (0.0, -0.125, 0.125, -0.25, 0.25, -0.375, 0.375)
 PARTNERS = 3
 MIN_SHARE = 0.75
+# How far before a stretch's end its last shared card is looked for: music often runs on past the title card into the
+# show (Top Gear S32's by 2-5 s, Big Love's by 7 s). Of 79 files whose end picture differed, 23 got an intro this way, 3
+# got other times and none lost one.
+WALK_BACK_S = 8.0
 MIN_CORRELATION = 0.6
 # 64×36 frames whose grey levels vary by less than this are flat (a black or white card): compared by brightness.
 FLAT_STD = 4.0
@@ -63,16 +77,12 @@ FRAME_H = 36
 DECODE_TIMEOUT_S = 120.0
 PROBE_TIMEOUT_S = 30.0
 # Frames are decoded from half a second before the first sample to half a second after the last, so the frame nearest
-# each sample (a 2 fps grid: at most 0.25 s away) is always there.
+# each sample is always there, moved or not.
 _PAD_S = 1.0 / FPS
+# Not tightened to DECODE_FPS: a file can have gaps between its frames.
 _NEAREST_S = 0.5 / FPS + 0.05
 _BLOCK_W = frames.FRAME_W // FRAME_W
 _BLOCK_H = frames.FRAME_H // FRAME_H
-# The GPUs (type, device) whose CPU fallback in this check has been warned about: one warning per GPU for the process,
-# since the check decodes a few seconds of many files and a format the GPU can't decode would warn for each one.
-_WARNED_DEVICES: set[tuple[str, str | None]] = set()
-_WARNED_LOCK = threading.Lock()
-
 Frames = list[tuple[float, np.ndarray]]
 
 
@@ -158,7 +168,7 @@ def _nearest(decoded: Frames, t: float) -> np.ndarray | None:
 
 def share_alike(times: Sequence[float], target: Frames, target_shift_s: float, partner: Frames,
                 partner_shift_s: float) -> float | None:  # fmt: skip
-    """The share of instants whose two frames match.
+    """The share of instants whose two frames match, at the best of ``ALIGNMENTS_S``.
 
     Args:
         times: :func:`sample_times`.
@@ -172,6 +182,13 @@ def share_alike(times: Sequence[float], target: Frames, target_shift_s: float, p
         have a frame in both that match, on a picture whose inside isn't flat (the same end card, whatever led into
         it).
     """
+    shares = [_share_at(times, target, target_shift_s, partner, partner_shift_s + moved) for moved in ALIGNMENTS_S]
+    return max((share for share in shares if share is not None), default=None)
+
+
+def _compared(times: Sequence[float], target: Frames, target_shift_s: float, partner: Frames,
+              partner_shift_s: float) -> tuple[list[bool | None], list[bool]]:  # fmt: skip
+    """Per instant, whether the two frames match (None without a frame in both), and whether they match on a card."""
     alike: list[bool | None] = []
     card: list[bool] = []  # alike, on a picture that isn't flat
     for t in times:
@@ -183,6 +200,12 @@ def share_alike(times: Sequence[float], target: Frames, target_shift_s: float, p
             same = frames_alike(x, y)
             alike.append(same)
             card.append(same and _card_picture(x))
+    return alike, card
+
+
+def _share_at(times: Sequence[float], target: Frames, target_shift_s: float, partner: Frames,
+              partner_shift_s: float) -> float | None:  # fmt: skip
+    alike, card = _compared(times, target, target_shift_s, partner, partner_shift_s)
     known = [verdict for verdict in alike if verdict is not None]
     if not known:
         return None
@@ -196,6 +219,41 @@ def passes(shares: Sequence[float | None]) -> bool:
     (True when none has any: the check couldn't be made)."""
     known = [share for share in shares if share is not None]
     return not known or float(np.median(known)) >= MIN_SHARE
+
+
+def card_times(start_s: float, end_s: float) -> list[float]:
+    """The instants a stretch's cards are looked for at, in fingerprint time: every half second of its last
+    ``WALK_BACK_S``, with the ``TAIL_S`` before them."""
+    return [float(t) for t in np.arange(max(start_s, end_s - WALK_BACK_S - TAIL_S), end_s, 1.0 / FPS)]
+
+
+def card_ends(times: Sequence[float], target: Frames, target_shift_s: float, partner: Frames,
+              partner_shift_s: float) -> tuple[float, ...]:  # fmt: skip
+    """Where a card both files show for ``END_CARD_INSTANTS`` instants could end, at any one of ``ALIGNMENTS_S``.
+
+    Args:
+        times: :func:`card_times`.
+        target: As :func:`share_alike`.
+        target_shift_s: As :func:`share_alike`.
+        partner: As :func:`share_alike`.
+        partner_shift_s: As :func:`share_alike`.
+
+    Returns:
+        The end of each instant that closes such a card, in fingerprint time, in order.
+    """
+    found: set[float] = set()
+    for moved in ALIGNMENTS_S:
+        _alike, card = _compared(times, target, target_shift_s, partner, partner_shift_s + moved)
+        for i in range(END_CARD_INSTANTS, len(card) + 1):
+            if all(card[i - END_CARD_INSTANTS : i]):
+                found.add(times[i - 1] + 1.0 / FPS)
+    return tuple(sorted(found))
+
+
+def last_shared_card(ends: Sequence[Sequence[float]]) -> float | None:
+    """The latest end of a card that more than half the partners show (:func:`card_ends` of each), or None."""
+    votes = Counter(end for partner in ends for end in partner)
+    return max((end for end, count in votes.items() if 2 * count > len(ends)), default=None)
 
 
 def _shrink(planes: np.ndarray) -> np.ndarray:
@@ -220,11 +278,10 @@ def decode_frames(
     fallback_callback: Callable[[str], None] | None = None,
     progress_callback: WorkerProgress | None = None,
 ) -> Frames:
-    """Decode a stretch at 2 fps, on the GPU when the worker has one and on the CPU when that fails.
+    """Decode a stretch at ``DECODE_FPS``, on the GPU when the worker has one and on the CPU when that fails.
 
-    A CPU fallback calls ``fallback_callback`` every time (the worker's row shows it, as it does previews' fallback)
-    and logs a warning once per GPU for the process (later ones at DEBUG). Only the stretch is decoded again, not the
-    whole file: the season step before it would otherwise run again.
+    A CPU fallback shows on the worker's row and in the log (:func:`gpu_decode.decode_or_on_cpu`). Only the stretch
+    is decoded again, not the whole file: the season step before it would otherwise run again.
 
     Args:
         path: The media file (read only).
@@ -241,7 +298,7 @@ def decode_frames(
         ffmpeg_threads: The GPU worker's own ``ffmpeg_threads`` for the GPU decode (``frames.decode_command``); the
             CPU fallback runs with ffmpeg's own thread count, as previews' does.
         fallback_callback: Told why, when the GPU decode fell back to the CPU.
-        progress_callback: The worker row's progress callback (``frames.run_decode``); a CPU fallback starts it over.
+        progress_callback: The file's progress callback (``frames.run_decode``); a CPU fallback counts as another step.
 
     Returns:
         (seconds from the start of the file, 64×36 grey frame) per decoded frame.
@@ -253,46 +310,31 @@ def decode_frames(
         frames.DecodeTimeoutError: The CPU decode ran past ``DECODE_TIMEOUT_S``.
         frames.FrameDecodeError: ffmpeg couldn't decode the stretch on the CPU either, or gave a frame no timestamp.
     """
-    name = os.path.basename(path)
-    try:
-        return _decode(path, start_s, length_s, ffmpeg, gpu, gpu_device_path, container_start_s, cancel_check,
-                       download_format, pause_check, ffmpeg_threads, progress_callback)  # fmt: skip
-    except frames.GpuDecodeError as exc:
-        if gpu is None:
-            raise
-        _note_cpu_fallback(gpu, gpu_device_path, name, exc, fallback_callback)
-    except frames.FrameDecodeError as exc:
-        # No decoder at all is the file's failure, not the GPU attempt's: the CPU would fail the same way.
-        if gpu is None or isinstance(exc, frames.NoDecoderError):
-            raise
-        raise GpuAttemptFailedError(str(exc)) from exc
-    return _decode(path, start_s, length_s, ffmpeg, None, None, container_start_s, cancel_check, download_format,
-                   pause_check, None, progress_callback)  # fmt: skip
 
+    def decoded(device: str | None, device_path: str | None, threads: int | None) -> Frames:
+        try:
+            return _decode(path, start_s, length_s, ffmpeg, device, device_path, container_start_s, cancel_check,
+                           download_format, pause_check, threads, progress_callback)  # fmt: skip
+        except frames.GpuDecodeError:
+            raise
+        except frames.FrameDecodeError as exc:
+            # No decoder at all is the file's failure, not the GPU attempt's: the CPU would fail the same way.
+            if device is None or isinstance(exc, frames.NoDecoderError):
+                raise
+            raise GpuAttemptFailedError(str(exc)) from exc
 
-def _note_cpu_fallback(
-    gpu: str,
-    gpu_device_path: str | None,
-    name: str,
-    exc: Exception,
-    fallback_callback: Callable[[str], None] | None,
-) -> None:
-    """Show a GPU decode's fallback to the CPU: on the worker's row every time, as a warning once per GPU."""
-    reason = f"The end-picture check couldn't decode {name} on the GPU and decoded it on the CPU: {exc}"
-    device = (gpu, gpu_device_path)
-    with _WARNED_LOCK:
-        first = device not in _WARNED_DEVICES
-        _WARNED_DEVICES.add(device)
-    if first:
-        logger.warning(
-            "The intro end-picture check couldn't decode {} on {} {} and decoded it on the CPU instead: {}. Later CPU "
-            "fallbacks of this check on this GPU are logged at DEBUG.",
-            name, gpu, gpu_device_path or "", exc,
-        )  # fmt: skip
-    else:
-        logger.debug("The end-picture check decodes {} on the CPU: {}", name, exc)
-    if fallback_callback is not None:
-        fallback_callback(reason)
+    return gpu_decode.decode_or_on_cpu(
+        decoded,
+        read="intro end-picture check",
+        path=path,
+        gpu=gpu,
+        gpu_device_path=gpu_device_path,
+        ffmpeg_threads=ffmpeg_threads,
+        row_message=(
+            f"The end-picture check couldn't decode {os.path.basename(path)} on the GPU and decoded it on the CPU"
+        ),
+        fallback_callback=fallback_callback,
+    )
 
 
 def _decode(
@@ -310,7 +352,7 @@ def _decode(
     progress_callback: WorkerProgress | None = None,
 ) -> Frames:
     command, hw_active = frames.decode_command(
-        ffmpeg, path, start_s=start_s, length_s=length_s, keyframes_only=False, fps=FPS, gpu=gpu,
+        ffmpeg, path, start_s=start_s, length_s=length_s, keyframes_only=False, fps=DECODE_FPS, gpu=gpu,
         gpu_device_path=gpu_device_path, download_format=download_format, ffmpeg_threads=ffmpeg_threads,
     )  # fmt: skip
     planes: list[np.ndarray] = []
@@ -337,7 +379,7 @@ def window(times: Sequence[float], shift_s: float) -> tuple[float, float]:
 
 
 class Reader:
-    """Measures end-picture shares, reading each file's start times and each decoded stretch once.
+    """Measures end-picture shares and shared cards, reading each file's start times and each decoded stretch once.
 
     Only a file that ffprobe and ffmpeg read cleanly gives an answer: a share, or None when there is certainly nothing
     to compare (no video stream, or ffmpeg exited cleanly without frames at the instants). A file that couldn't be read
@@ -394,7 +436,33 @@ class Reader:
             ReadFailedError: ffprobe or ffmpeg couldn't read one of the files (an error, a non-zero exit, a timeout).
             CheckUnavailableError: Cancelled, or earlier ffprobes are still stuck on their files.
         """
-        times = sample_times(start_s, end_s)
+        found = self._both(target, partner, sample_times(start_s, end_s), offset_s)
+        return None if found is None else share_alike(*found)
+
+    def card_ends(self, target: str, partner: str, start_s: float, end_s: float, offset_s: float) -> tuple[float, ...]:
+        """Where a card both files show in the last ``WALK_BACK_S`` of a candidate could end (:func:`card_ends`).
+
+        Args and errors are :meth:`share`'s.
+        """
+        found = self._both(target, partner, card_times(start_s, end_s), offset_s)
+        return () if found is None else card_ends(*found)
+
+    def stretch(self, path: str, start_s: float, length_s: float, *, partner: bool = False) -> Frames:
+        """The frames of any stretch of a file, not kept: none when it has no video. Errors are :meth:`share`'s.
+
+        Args:
+            path: The file.
+            start_s: Seconds from the start of the file.
+            length_s: How long.
+            partner: Whether it is another file than the worker's own.
+        """
+        starts = self._read_starts(path)
+        return self._decode(path, starts, start_s, length_s, partner=partner) if starts.has_video else []
+
+    def _both(
+        self, target: str, partner: str, times: list[float], offset_s: float
+    ) -> tuple[list[float], Frames, float, Frames, float] | None:
+        """Both files' frames at the instants, with each one's shift; None when either has no video."""
         own_starts, partner_starts = self._read_starts(target), self._read_starts(partner)
         if not times or not own_starts.has_video or not partner_starts.has_video:
             return None
@@ -402,7 +470,7 @@ class Reader:
         partner_shift = offset_s + partner_starts.audio_offset_s
         own = self._decoded(target, own_starts, times, own_shift)
         theirs = self._decoded(partner, partner_starts, times, partner_shift, partner=True)
-        return share_alike(times, own, own_shift, theirs, partner_shift)
+        return times, own, own_shift, theirs, partner_shift
 
     def _read_starts(self, path: str) -> StreamStarts:
         if path in self._failed:
@@ -423,38 +491,41 @@ class Reader:
     def _decoded(
         self, path: str, starts: StreamStarts, times: Sequence[float], shift_s: float, *, partner: bool = False
     ) -> Frames:
-        if path in self._failed:
-            raise self._failed[path]
         start_s, length_s = window(times, shift_s)
         key = (path, start_s, length_s)
-        if key not in self._frames:
-            from ...nodes import remote_ops
-            from ...nodes.executor import FileNotVisibleError, current_placement, reading_other_file
-
-            decode = remote_ops.decode_frames if current_placement() else decode_frames
-            try:
-                with reading_other_file(partner):
-                    self._frames[key] = decode(
-                        path,
-                        start_s,
-                        length_s,
-                        ffmpeg=self._ffmpeg,
-                        gpu=self._gpu,
-                        gpu_device_path=self._gpu_device_path,
-                        container_start_s=starts.container_s,
-                        cancel_check=self._cancel_check,
-                        download_format=frames.surface_format(starts.pix_fmt, turned=starts.turned),
-                        **self._worker,
-                    )
-            except frames.DecodeCancelledError as exc:
-                raise CheckUnavailableError("cancelled") from exc
-            except frames.FrameDecodeError as exc:  # a timeout or a non-zero exit on the CPU included
-                raise self._fail(path, exc) from exc
-            except FileNotVisibleError as exc:
-                if not partner:
-                    raise  # the worker hands the episode back for a worker that can see it
-                raise self._fail(path, exc, not_visible=True) from exc
+        if path in self._failed or key not in self._frames:
+            self._frames[key] = self._decode(path, starts, start_s, length_s, partner=partner)
         return self._frames[key]
+
+    def _decode(self, path: str, starts: StreamStarts, start_s: float, length_s: float, *, partner: bool) -> Frames:
+        if path in self._failed:
+            raise self._failed[path]
+        from ...nodes import remote_ops
+        from ...nodes.executor import FileNotVisibleError, current_placement, reading_other_file
+
+        decode = remote_ops.decode_frames if current_placement() else decode_frames
+        try:
+            with reading_other_file(partner):
+                return decode(
+                    path,
+                    start_s,
+                    length_s,
+                    ffmpeg=self._ffmpeg,
+                    gpu=self._gpu,
+                    gpu_device_path=self._gpu_device_path,
+                    container_start_s=starts.container_s,
+                    cancel_check=self._cancel_check,
+                    download_format=frames.surface_format(starts.pix_fmt, turned=starts.turned),
+                    **self._worker,
+                )
+        except frames.DecodeCancelledError as exc:
+            raise CheckUnavailableError("cancelled") from exc
+        except frames.FrameDecodeError as exc:  # a timeout or a non-zero exit on the CPU included
+            raise self._fail(path, exc) from exc
+        except FileNotVisibleError as exc:
+            if not partner:
+                raise  # the worker hands the episode back for a worker that can see it
+            raise self._fail(path, exc, not_visible=True) from exc
 
     def _fail(self, path: str, exc: Exception, *, not_visible: bool = False) -> ReadFailedError:
         gpu_attempt = isinstance(exc, GpuAttemptFailedError)

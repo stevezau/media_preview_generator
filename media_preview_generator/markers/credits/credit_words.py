@@ -1,7 +1,7 @@
 """Credit words: whether the text on a card is a credit (a role such as "Directed by", or a person's name).
 
-Rule J reads boxes, not words, so a lower third, a scoreboard or a sign looks the same as a credit card to it. The
-words tell them apart: a role ("Producer", "Dirigido por") on the card, or two or more lines that read as names.
+The roll rule reads boxes, not words, so a lower third, a scoreboard or a sign looks the same as a credit card to it.
+The words tell them apart: a role ("Producer", "Dirigido por") on the card, or two or more lines that read as names.
 Pure: the detector reads the card (``textrec``) and asks here.
 
 The vocabulary started as the one the #449 experiment scored 29 hand-labelled windows with, and is widened on the
@@ -19,14 +19,15 @@ from collections.abc import Sequence
 from pathlib import Path, PurePath
 
 # Credit roles and phrases in several languages, lower case, accents optional (OCR drops them). A phrase matches as
-# consecutive words. "presents" is left out on purpose: one edit makes it "present", the word of a time card
-# ("PRESENT DAY") on story.
-ROLE_WORDS: tuple[str, ...] = (
+# consecutive words. "presents" is left out on purpose: it is the word of a studio's presenting card
+# (``PRESENTER_WORDS``), not of a credit role.
+FUZZY_ROLE_WORDS: tuple[str, ...] = (
     "directed by", "director", "written by", "screenplay", "teleplay", "story by", "created by", "developed by",
     "based on", "produced by", "producer", "producers", "executive producer", "executive producers",
     "co-producer", "co-producers", "line producer", "associate producer", "associate producers",
     "music by", "music", "composer", "original score", "songs", "performed by", "courtesy of", "casting", "cast",
-    "starring", "co-starring", "introducing", "special appearance", "special appearances", "edited by", "editor", "editors", "film editor", "cinematography", "director of photography",
+    "starring", "co-starring", "introducing", "special appearance", "special appearances", "edited by", "editor",
+    "editors", "film editor", "cinematography", "director of photography",
     "photography", "production designer", "production design", "art director", "set decorator",
     "costume designer", "costume", "costumes", "makeup", "make-up", "hair", "stunts", "stunt coordinator",
     "visual effects", "special effects", "vfx", "animation", "animators", "supervisor", "supervisors",
@@ -52,7 +53,7 @@ EXACT_ROLE_WORDS: tuple[str, ...] = (
     "rezija", "scenarij", "glazba", "montaza", "uloge", "prijevod",
     # Swedish, Danish, Norwegian, Finnish, Dutch
     "regi", "manus", "klippning", "i rollerna", "scenografi", "oversattning", "regissor",
-    "instruktor", "instruktør", "manuskript", "medvirkende", "klipper",
+    "instruktor", "manuskript", "medvirkende", "klipper",
     "ohjaus", "kasikirjoitus", "kuvaus", "leikkaus", "musiikki", "tuottaja", "rooleissa", "lavastus", "suomennos",
     "muziek", "vertaling", "ondertiteling",
     # Turkish, Hungarian, Romanian, Indonesian
@@ -61,8 +62,7 @@ EXACT_ROLE_WORDS: tuple[str, ...] = (
     "scenariul", "imaginea", "montaj", "producator", "distributia",
     "sutradara", "penulis skenario", "produser", "pemeran", "penata musik",
 )  # fmt: skip
-_FUZZY_ROLE_WORDS = ROLE_WORDS
-ROLE_WORDS = (*ROLE_WORDS, *EXACT_ROLE_WORDS)
+ROLE_WORDS = (*FUZZY_ROLE_WORDS, *EXACT_ROLE_WORDS)
 # Roles in Japanese, Chinese (simplified and traditional) and Korean. These scripts run a role into the name beside
 # it with no space ("脚本金日一士"), so a role matches anywhere in a line. Two characters or more: one ("歌", "音")
 # turns up in any sentence.
@@ -75,7 +75,9 @@ CJK_ROLE_WORDS: tuple[str, ...] = (
     "감독", "연출", "극본", "각본", "제작", "프로듀서", "촬영", "편집", "음악", "미술", "조명", "출연", "원작", "기획",
     "キャスト", "スタッフ", "声優", "エンディングテーマ", "オープニングテーマ", "演员", "演員", "配音演员", "출연진", "스태프",
 )  # fmt: skip
-_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+# Kana, Han and Hangul letters, as a regex character class's ranges.
+_CJK_LETTERS = r"\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff"
+_CJK = re.compile(f"[{_CJK_LETTERS}]")
 # Small kana read as their full-size letters ("キヤスト" for "キャスト"): the reader often misses the size.
 _FULL_KANA = str.maketrans("ァィゥェォャュョッヮぁぃぅぇぉゃゅょっゎ", "アイウエオヤユヨツワあいうえおやゆよつわ")
 # A word at least this long also matches with one letter misread (the detector reads "DIRECCIÓN" as "DIREGCIÓN" and
@@ -84,7 +86,7 @@ FUZZY_MIN_LETTERS = 6
 # Roles matched exactly even when long: one edit turns "Camera 2" (a live shot's label) into "kamera".
 EXACT_ONLY: frozenset[str] = frozenset({"kamera"}) | (
     {word for role in EXACT_ROLE_WORDS for word in role.split()}
-    - {word for role in _FUZZY_ROLE_WORDS for word in role.split()}
+    - {word for role in FUZZY_ROLE_WORDS for word in role.split()}
 )
 # A line of more than this many words is a sentence or a merged row, not a role line: its words match exactly only (a
 # Spanish epilogue's "REPORTÓ" is one letter from "reparto").
@@ -114,10 +116,19 @@ SENTENCE_LINE_WORDS: frozenset[str] = frozenset({
 })  # fmt: skip
 
 
+# Latin letters NFKD leaves whole, to the plain letters they are written as without accents.
+_UNDECOMPOSED = str.maketrans({"ı": "i", "ø": "o", "ł": "l", "đ": "d", "æ": "ae", "œ": "oe"})
+
+
 def _plain(text: str) -> str:
     """Lower case without accents."""
     decomposed = unicodedata.normalize("NFKD", text.lower())
-    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).translate(_UNDECOMPOSED)
+
+
+def _plain_words(line: str) -> list[str]:
+    """A line's words, folded (:func:`_plain`) and without the punctuation at their edges ("MEMORIAM.")."""
+    return [_plain(word).strip("'.-") for word in _WORD.findall(line)]
 
 
 def _same_word(read: str, role: str, *, fuzzy: bool = True) -> bool:
@@ -145,15 +156,15 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
         lines: The card's lines as read.
 
     Returns:
-        The vocabulary entries matched (``ROLE_WORDS`` as whole words, ``CJK_ROLE_WORDS`` anywhere in a line); none on a line holding a sentence's word
-        (``SENTENCE_LINE_WORDS``).
+        The vocabulary entries matched (``ROLE_WORDS`` as whole words, ``CJK_ROLE_WORDS`` anywhere in a line); none on a
+        line holding a sentence's word (``SENTENCE_LINE_WORDS``).
     """
     found: list[str] = []
     for line in lines:
         if _CJK.search(line):
             full = line.translate(_FULL_KANA)
             found.extend(role for role in CJK_ROLE_WORDS if role.translate(_FULL_KANA) in full and role not in found)
-        words = [_plain(word).strip("'.-") for word in _WORD.findall(line)]
+        words = _plain_words(line)
         if SENTENCE_LINE_WORDS.intersection(word for word in _WORD.findall(line) if word.islower()):
             continue
         fuzzy = len(words) <= FUZZY_LINE_MAX_WORDS
@@ -171,10 +182,23 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
+# Languages (ISO 639-1) written in Latin letters, whose credits the reader can read. Serbian and others written in two
+# scripts are left out.
+LATIN_LANGUAGES = frozenset(
+    ("af ca cs cy da de en es et eu fi fil fr ga gl hr hu id is it lt lv "
+     "ms mt nb nl nn no pl pt ro sk sl sq sv sw tl tr vi").split()
+)  # fmt: skip
+
+
+def is_cjk(text: str) -> bool:
+    """Whether a text holds Japanese, Chinese or Korean characters."""
+    return bool(_CJK.search(text))
+
+
 def cjk_staff_card(lines: Sequence[str]) -> bool:
     """Whether a card in Japanese, Chinese or Korean is a staff or cast card: two different roles on it, or a line
-    starting with a role on a card of ``CJK_CARD_LINES`` lines or more. These roles are everyday words too ("撮影を始めよう",
-    "ご協力ありがとう"): a subtitle holds one on a line or two."""
+    starting with a role on a card of ``CJK_CARD_LINES`` lines or more. These roles are everyday words too
+    ("撮影を始めよう", "ご協力ありがとう"): a subtitle holds one on a line or two."""
     roles = [role for role in roles_in(lines) if role in CJK_ROLE_WORDS]
     if len(roles) >= 2:
         return True
@@ -221,8 +245,8 @@ _ORDINAL = re.compile(r"\d+(?:ST|ND|RD|TH)")
 
 def is_character_line(line: str) -> bool:
     """Whether a line names a character by title: an optional ordinal ("2ND"), a title (``CHARACTER_TITLES``), then at
-    least one more capitalised word, not all of them everyday words ("2ND LT ARUN KHETARPAL, PVC", "Detective Sarah Linden"; not
-    "MAJOR LEAGUE BASEBALL")."""
+    least one more capitalised word, not all of them everyday words ("2ND LT ARUN KHETARPAL, PVC", "Detective Sarah
+    Linden"; not "MAJOR LEAGUE BASEBALL")."""
     words = line.replace(".", " ").split()
     while words and _ORDINAL.fullmatch(words[0].upper()):
         words = words[1:]
@@ -233,9 +257,9 @@ def is_character_line(line: str) -> bool:
 
 
 def is_cast_list(lines: Sequence[str]) -> bool:
-    """Whether a card lists characters beside their actors: at least one character line (:func:`is_character_line`)
-    and about as many name lines that aren't, not all everyday words (one more or one fewer). A lower third names one person; an epilogue's
-    photo caption names its people in a sentence or on one line."""
+    """Whether a card lists characters beside their actors: at least one character line (:func:`is_character_line`) and
+    about as many name lines that aren't, not all everyday words (one more or one fewer). A lower third names one
+    person; an epilogue's photo caption names its people in a sentence or on one line."""
     if any(SENTENCE_LINE_WORDS.intersection(word for word in _WORD.findall(line) if word.islower()) for line in lines):
         return False
     characters = [line for line in lines if is_character_line(line)]
@@ -351,6 +375,19 @@ def _one_edit(word: str) -> set[str]:
     )
 
 
+# Shorter everyday words turn up by chance in text the reader can't read.
+EVERYDAY_LINE_MIN_LETTERS = 4
+
+
+def has_everyday_word(lines: Sequence[str]) -> bool:
+    """Whether any word of ``EVERYDAY_LINE_MIN_LETTERS`` or more letters on a card is an everyday English one. A card
+    with Japanese, Chinese or Korean on it is no English card, whatever title or studio it names."""
+    if any(is_cjk(line) for line in lines):
+        return False
+    words = (word for line in lines for word in _WORD.findall(line))
+    return any(len(word) >= EVERYDAY_LINE_MIN_LETTERS and is_everyday(word) for word in words)
+
+
 def is_everyday(word: str) -> bool:
     """Whether a word read off a card is an everyday English word, or a long one misread by a letter."""
     plain = _plain(word).strip("'.-")
@@ -368,16 +405,14 @@ PRESENTER_WORDS: frozenset[str] = frozenset({
 
 def is_presenter_line(line: str) -> bool:
     """Whether a line is only a studio's presenting words ("PRESENTS", "IN ASSOCIATION WITH")."""
-    words = [_plain(word).strip("'.-") for word in _WORD.findall(line)]
+    words = _plain_words(line)
     return bool(words) and all(word in PRESENTER_WORDS for word in words)
 
 
 def billed_words(lines: Sequence[str]) -> frozenset[str]:
     """The uncommon words of a card's billed names, lower case: what tells one billing card from another ("AND PEELE"
     and "KEYAND PEELE" are one title read twice, sharing "peele")."""
-    return frozenset(
-        _plain(word) for line in billed_names(lines) for word in _WORD.findall(line) if not is_everyday(word)
-    )
+    return frozenset(word for line in billed_names(lines) for word in _plain_words(line) if not is_everyday(word))
 
 
 def billed_names(lines: Sequence[str]) -> list[str]:
@@ -402,7 +437,7 @@ DEDICATION_WORDS: frozenset[str] = frozenset({
 
 def is_dedication(lines: Sequence[str]) -> bool:
     """Whether a card holds a dedication's words (``DEDICATION_WORDS``)."""
-    return any(_plain(word).lower() in DEDICATION_WORDS for line in lines for word in _WORD.findall(line))
+    return any(word in DEDICATION_WORDS for line in lines for word in _plain_words(line))
 
 
 def sign_lines(lines: Sequence[str]) -> int:
@@ -415,13 +450,13 @@ def sign_lines(lines: Sequence[str]) -> int:
 
 
 def name_lines(lines: Sequence[str]) -> int:
-    """How many of a card's lines read like a person's name."""
+    """How many names a card's lines hold, one line that lists several counting each (:func:`names_in`)."""
     return len(names_in(lines))
 
 
 # A name in Japanese, Chinese or Korean: 2 to 12 of their letters, with spaces or a middle dot between, no punctuation
 # a sentence holds ("坂本太郎", "島 崎 信 長", "クラウス").
-_CJK_NAME = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff・ ]{2,12}")
+_CJK_NAME = re.compile(rf"[{_CJK_LETTERS}・ ]{{2,12}}")
 
 
 def cjk_name_lines(lines: Sequence[str]) -> int:
@@ -442,6 +477,7 @@ def lower_name_lines(lines: Sequence[str]) -> int:
 
 # A file's own title, as its folder or name gives it: everything before the year, a brace, a bracket or " - "
 # (Radarr's "Title (Year) {tmdb-1}", Sonarr's "Show (Year) - S01E02 - Episode").
+_AND = re.compile(r"\s+(?:and|&)\s+", re.IGNORECASE)
 _TITLE_END = re.compile(r"\s*(?:\((?:19|20)\d\d\)|\{|\[|\s-\s)")
 _SEASON_FOLDER = re.compile(r"(?:season|series|staffel|saison|temporada)\s*\d+|specials", re.IGNORECASE)
 # A title shorter than this, written as letters and digits, is too likely a word on a sign ("UP", "HER").
@@ -450,32 +486,36 @@ TITLE_MIN_CHARS = 4
 TITLE_PART_MIN_CHARS = 6
 
 
-def _title_key(text: str) -> str:
+def title_key(text: str) -> str:
     """Letters and digits, lower case, without accents: how a title card reads whatever its spacing ("I CANONLY")."""
     return "".join(ch for ch in _plain(text) if ch.isalnum())
 
 
-def title_keys(path: str) -> frozenset[str]:
-    """The keys (:func:`_title_key`) of a file's title as its name and its folder give it (a show's folder above its
-    season folder), each at least ``TITLE_MIN_CHARS`` long."""
+def title_keys(path: str, *, either_and: bool = False) -> frozenset[str]:
+    """The keys (:func:`title_key`) of a file's title as its name and its folder give it (a show's folder above its
+    season folder), each at least ``TITLE_MIN_CHARS`` long. With ``either_and``, also as a card gives them with "&"
+    for "and" or the other way round ("HUDSON & REX" in "Hudson and Rex")."""
     file = PurePath(path)
     folder = file.parent.parent if _SEASON_FOLDER.fullmatch(file.parent.name) else file.parent
-    keys = {_title_key(_TITLE_END.split(name, maxsplit=1)[0]) for name in (file.stem, folder.name)}
+    titles = {_TITLE_END.split(name, maxsplit=1)[0] for name in (file.stem, folder.name)}
+    if either_and:
+        titles |= {_AND.sub(other, title) for title in titles for other in (" and ", " & ")}
+    keys = {title_key(title) for title in titles}
     return frozenset(key for key in keys if len(key) >= TITLE_MIN_CHARS)
 
 
 def title_keys_of(title: str | None) -> frozenset[str]:
-    """The key (:func:`_title_key`) of a bare title (a film's original-language title from its server), if it is at
+    """The key (:func:`title_key`) of a bare title (a film's original-language title from its server), if it is at
     least ``TITLE_MIN_CHARS`` long; empty for None."""
-    key = _title_key(title or "")
+    key = title_key(title or "")
     return frozenset({key}) if len(key) >= TITLE_MIN_CHARS else frozenset()
 
 
 def shows_title_start(lines: Sequence[str], keys: frozenset[str]) -> bool:
     """Whether a card reads the file's own title, or its first words where a logo leaves the rest unread ("SONS OF" of
-    "Sons of Anarchy"): its words, read together, are one of ``keys`` (at least ``TITLE_MIN_CHARS`` letters) or begin one (at least
-    ``TITLE_PART_MIN_CHARS``)."""
-    key = _title_key(" ".join(lines))
+    "Sons of Anarchy"): its words, read together, are one of ``keys`` (at least ``TITLE_MIN_CHARS`` letters) or begin
+    one (at least ``TITLE_PART_MIN_CHARS``)."""
+    key = title_key(" ".join(lines))
     if key in keys:
         return len(key) >= TITLE_MIN_CHARS
     return len(key) >= TITLE_PART_MIN_CHARS and any(title.startswith(key) for title in keys)
@@ -483,5 +523,6 @@ def shows_title_start(lines: Sequence[str], keys: frozenset[str]) -> bool:
 
 def shows_title(lines: Sequence[str], keys: frozenset[str]) -> bool:
     """Whether a card is the file's own title card: its words, read together, are one of ``keys`` (:func:`title_keys`,
-    and :func:`title_keys_of` for its original-language title) and nothing else ("I CANONLY" over "IMAGINE 2" in "I Can Only Imagine 2 (2026)")."""
-    return bool(lines) and _title_key(" ".join(lines)) in keys
+    and :func:`title_keys_of` for its original-language title) and nothing else ("I CANONLY" over "IMAGINE 2" in "I Can
+    Only Imagine 2 (2026)")."""
+    return bool(lines) and title_key(" ".join(lines)) in keys

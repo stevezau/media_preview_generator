@@ -6,30 +6,12 @@
 .dashboard-layout .num, .dashboard-layout .dash-stat-value { font-variant-numeric: tabular-nums; }
 
 /* ---- primitives ---- */
-.dashboard-layout .pill.bad { background: var(--bad-soft); color: var(--bad); }
-.dashboard-layout .pill.run { background: var(--run-soft); color: var(--run); }
-.dashboard-layout .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; display: inline-block; }
-.dashboard-layout .dot.ok { background: var(--ok); }
-.dashboard-layout .dot.run { background: var(--run); }
-.dashboard-layout .dot.bad { background: var(--bad); }
-.dashboard-layout .dot.warn { background: var(--warn); }
-.dashboard-layout .dot.live { animation: dash-pulse 1.8s ease-out infinite; }
-@keyframes dash-pulse {
-    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--run) 55%, transparent); }
-    100% { box-shadow: 0 0 0 7px transparent; }
-}
-.dashboard-layout .ibtn { width: 32px; height: 32px; display: inline-grid; place-items: center; flex: none; padding: 0; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--muted); text-decoration: none; transition: background-color .16s ease-out, color .16s ease-out; }
-.dashboard-layout .ibtn:hover { background: var(--inset); color: var(--bs-body-color); }
-.dashboard-layout .ibtn.danger:hover { background: var(--bad-soft); color: var(--bad); }
-.dashboard-layout .ibtn.is-open { color: var(--accent-text); background: var(--accent-soft); }
-.dashboard-layout .ibtn i { font-size: 15px; }
 .dashboard-layout :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 .dashboard-layout .sec-label { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
-.dashboard-layout .sec-label small { display: block; margin-top: 2px; font-size: 11px; font-weight: 500; letter-spacing: normal; text-transform: none; }
 
 .dashboard-layout .btn.dash-btn,
 .dashboard-layout .btn.dash-btn-primary { display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-ctl); font-weight: 600; transition: background-color .16s ease-out, border-color .16s ease-out, transform .16s ease-out; }
-.dashboard-layout .btn.dash-btn { height: var(--ctl-h); color: var(--bs-body-color); border-color: var(--line-strong); background: transparent; }
+.dashboard-layout .btn.dash-btn { height: var(--ctl-h); font-size: 14px; color: var(--bs-body-color); border-color: var(--line-strong); background: transparent; }
 .dashboard-layout .btn.dash-btn:hover { background: var(--inset); border-color: var(--faint); color: var(--bs-body-color); }
 .dashboard-layout .btn.dash-btn-primary { height: var(--ctl-h); font-size: 14px; background: var(--accent-fill); border-color: var(--accent-fill); color: var(--accent-ink); }
 .dashboard-layout .btn.dash-btn-primary:hover { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--accent-ink); filter: brightness(1.08); }
@@ -37,21 +19,21 @@
 .dashboard-layout .btn.dash-btn-sm:hover { background: var(--inset); border-color: var(--faint); color: var(--bs-body-color); }
 .dashboard-layout .btn:active { transform: translateY(1px); }
 
-/* ---- row 1: three equal cards that never collapse ---- */
-.dashboard-layout .dashboard-summary-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; gap: 1.25rem; margin: 0 0 1.25rem; }
-.dashboard-layout .dash-card { min-width: 0; min-height: 340px; margin: 0; display: flex; flex-direction: column; }
+/* ---- row 1: System on the left; quick actions above job statistics on the right, together as tall as System ---- */
+.dashboard-layout .dashboard-summary-row { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 8fr); align-items: stretch; gap: 1.25rem; margin: 0 0 1.25rem; }
+.dashboard-layout .dash-side { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 1.25rem; min-width: 0; }
+.dashboard-layout .dash-card { min-width: 0; margin: 0; display: flex; flex-direction: column; }
 .dashboard-layout .dash-card > .card-header { display: flex; align-items: center; gap: .625rem; min-height: 52px; }
 .dashboard-layout .dash-card > .card-body { flex: 1; display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; }
-.dashboard-layout .card-header a { text-transform: none; letter-spacing: normal; }
 @media (max-width: 1100px) {
     .dashboard-layout .dashboard-summary-row { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
-    .dashboard-layout .dash-card { min-height: 0; }
+    .dashboard-layout .dash-side { gap: 1rem; }
 }
 
 /* System */
 .dashboard-layout .dashboard-system-header { justify-content: space-between; flex-wrap: nowrap !important; }
 .dashboard-system-heading { min-width: 0; }
-.dashboard-system-header #systemStatus { flex-shrink: 0; margin-left: auto; font-size: 1rem; text-transform: none; letter-spacing: normal; }
+.dashboard-system-header #systemStatus { flex-shrink: 0; margin-left: auto; font-size: 1rem; }
 .system-connection-summary, .system-details-toggle { display: none; }
 .dashboard-layout .system-section { margin: 0; }
 .dashboard-layout .dash-servers { display: grid; gap: 4px; }
@@ -81,7 +63,8 @@
 .dashboard-layout .stepper output { min-width: 26px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* Quick actions */
-.dashboard-layout .dash-qa-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 10px; }
+.dashboard-layout .dash-qa-start { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.dashboard-layout .dash-qa-links { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 10px; }
 .dashboard-layout .dash-qa-links button.dash-tile-link { background: transparent; text-align: left; font: inherit; cursor: pointer; }
 .dashboard-layout .dash-qa-links button.dash-tile-link:disabled { opacity: .6; cursor: not-allowed; }
 .dashboard-layout .dash-tile-link { min-height: 44px; position: relative; min-width: 0; }
@@ -96,19 +79,32 @@
 .dashboard-layout .dash-tile-link small { color: var(--faint); font-size: 12px; }
 
 /* Job statistics */
-.dashboard-layout .dash-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.dashboard-layout .dash-stat { padding: 10px 12px; border-radius: var(--radius-ctl); background: var(--inset); border: 1px solid var(--line); min-width: 0; }
+.dashboard-layout .dash-stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.dashboard-layout .dash-stat { display: grid; gap: 2px; padding: 10px 12px; border-radius: var(--radius-ctl); background: var(--inset); border: 1px solid var(--line); min-width: 0; color: inherit; font: inherit; text-align: left; transition: background-color .16s ease-out, border-color .16s ease-out; }
+.dashboard-layout .dash-stat:hover { background: var(--surface-2); border-color: var(--line-strong); }
 .dashboard-layout .dash-stat-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .dashboard-layout .dash-stat-value { font-size: 26px; font-weight: 700; line-height: 1.15; }
 .dashboard-layout .dash-stat.ok .dash-stat-value { color: var(--ok); }
 .dashboard-layout .dash-stat.bad .dash-stat-value { color: var(--bad); }
 .dashboard-layout .dash-stat.run .dash-stat-value { color: var(--run); }
-.dashboard-layout .dash-stat.warn .dash-stat-value { color: var(--warn); }
+/* Nothing failed or running is not news: a zero stays quiet whatever its tile. */
+.dashboard-layout .dash-stat.is-zero .dash-stat-value { color: var(--faint); font-weight: 600; }
+/* Fewer columns, then no icons, before "Completed" outgrows its tile. The room to spare covers wider system fonts. */
+#jobStats { container-type: inline-size; }
+@container (max-width: 760px) {
+    .dashboard-layout .dash-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (max-width: 340px) {
+    .dashboard-layout .dash-stat-label i { display: none; }
+}
+@container (max-width: 280px) {
+    .dashboard-layout .dash-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .dashboard-layout .dash-mix { display: flex; height: 6px; margin-top: 12px; border-radius: 99px; overflow: hidden; background: var(--inset); gap: 2px; }
 .dashboard-layout .dash-mix i { display: block; min-width: 3px; }
 .dashboard-layout .dash-mix i.ok { background: var(--ok); }
 .dashboard-layout .dash-mix i.bad { background: var(--bad); }
-.dashboard-layout .dash-mix i.warn { background: var(--warn); }
+.dashboard-layout .dash-mix i.off { background: var(--faint); }
 .dashboard-layout .dash-mix i.run { background: var(--run); }
 .dashboard-layout .dash-schedule { margin-top: auto; display: grid; gap: 10px; }
 .dashboard-layout .dash-sched { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px; border-radius: var(--radius-card); background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent); }
@@ -122,21 +118,21 @@
 .dashboard-layout .dash-sched-when { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; }
 .dashboard-layout .dash-sched-when b { color: var(--bs-body-color); }
 .dashboard-layout .dash-sched-foot { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
-.dashboard-layout .dash-sched-foot i { color: var(--ok); }
+.dashboard-layout .dash-sched-foot i { color: var(--faint); }
 .dashboard-layout .dash-sched-foot.is-warn i { color: var(--warn); }
-
-/* Phones and narrow windows: icon controls are finger-sized whatever the pointer reports. */
-@media (max-width: 575.98px) {
-    .dashboard-layout .stepper button, .dashboard-layout .ibtn, .dashboard-layout .dash-btn-sm, .dashboard-layout .dash-tile-link, .dashboard-layout .btn.dash-btn, .dashboard-layout .btn.dash-btn-primary { min-width: 44px; min-height: 44px; }
-}
 
 /* ---- phone: system details start open; the toggle collapses them to the one-line summary ---- */
 @media (max-width: 767.98px) {
     .dashboard-layout .dashboard-system-header { gap: .5rem; }
     .dashboard-system-heading { flex: 1; }
-    .system-connection-summary { display: block; margin-top: .25rem; font-size: .8125rem; line-height: 1.4; font-weight: 400; text-transform: none; letter-spacing: normal; color: var(--bs-secondary-color); }
+    .system-connection-summary { display: block; margin-top: .25rem; font-size: .8125rem; line-height: 1.4; font-weight: 400; color: var(--bs-secondary-color); }
     .system-details-toggle { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 44px; height: 44px; padding: 0; margin-right: -.625rem; text-decoration: none; }
     .system-details-collapsed #systemDetails { display: none; }
+}
+
+@media (max-width: 767.98px) {
+    .dashboard-layout .dash-qa-start { grid-template-columns: minmax(0, 1fr); }
+    .dashboard-layout .dash-qa-links { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 480px) {
@@ -144,8 +140,13 @@
     .dashboard-layout .dash-stat-label { gap: 4px; font-size: 11px; }
 }
 
+@media (max-width: 389.98px) {
+    /* The words matter more than the icon here. */
+    .dashboard-layout .dash-sched.is-empty { grid-template-columns: minmax(0, 1fr) auto; }
+    .dashboard-layout .dash-sched.is-empty .dash-sched-ico { display: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-    .dashboard-layout .dot.live { animation: none; }
     /* Motion (transform, width) stops; colour and background feedback on hover and filters stays. */
     .dashboard-layout *, .dashboard-layout *::before, .dashboard-layout *::after { transition-property: color, background-color, border-color, opacity, box-shadow !important; }
 }

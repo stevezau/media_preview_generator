@@ -1,113 +1,96 @@
 """Keep queue controls stable during hover, and apply fresh rows after hover ends.
 
 The unified queue replaces its tbody on refresh. Rebuilding between mousedown
-and mouseup can swallow a Cancel click, so both container and descendant hover
-must defer replacement without permanently freezing the displayed jobs.
+and mouseup can swallow a Cancel click, so a hovered queue must defer the
+replacement without permanently freezing the displayed jobs.
 """
 
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 
-from ._mocks import mock_dashboard_defaults
+from ._helpers import _job, _logs
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
+def _running(job_id: str, name: str) -> dict:
+    return _job(job_id, status="running", library_name=name, completed_at=None)
 
 
 @pytest.mark.e2e
 class TestQueueHoverDefer:
-    @pytest.mark.parametrize("hover_target", ["container", "descendant"])
-    def test_queue_render_defers_while_hovered_and_refreshes_afterward(
-        self, authed_page: Page, app_url: str, hover_target: str
+    @pytest.mark.parametrize("target", ["row", "button"])
+    def test_queue_keeps_its_rows_while_hovered_and_refreshes_when_the_pointer_leaves(
+        self, authed_page: Page, dashboard, target: str
     ) -> None:
-        mock_dashboard_defaults(authed_page)
-        authed_page.goto(f"{app_url}/")
-        result = authed_page.evaluate(
-            """hoverTarget => {
-                const container = document.getElementById('jobQueue');
-                jobs = [{id: 'hover-job', status: 'running', library_name: 'Original library',
-                         config: {}, progress: {percent: 30, processed_items: 3, total_items: 10}}];
-                updateJobQueue(true);
-                const originalRow = document.getElementById('job-row-hover-job');
-                const originalButton = originalRow.querySelector('button');
-                const originalMatches = container.matches.bind(container);
-                const originalQuery = container.querySelector.bind(container);
-                container.matches = selector => selector === ':hover'
-                    ? hoverTarget === 'container' : originalMatches(selector);
-                container.querySelector = selector => selector === ':hover'
-                    ? (hoverTarget === 'descendant' ? originalButton : null) : originalQuery(selector);
-                try {
-                    jobs[0] = {...jobs[0], library_name: 'Updated library'};
-                    updateJobQueue();
-                    const deferred = {
-                        rowPreserved: document.getElementById('job-row-hover-job') === originalRow,
-                        buttonPreserved: originalRow.querySelector('button') === originalButton,
-                        title: originalRow.querySelector('.queue-job-title').textContent,
-                        pending: _jobQueueUpdatePending,
-                    };
-                    container.matches = selector => selector === ':hover' ? false : originalMatches(selector);
-                    container.querySelector = selector => selector === ':hover' ? null : originalQuery(selector);
-                    updateJobQueue();
-                    return {...deferred,
-                        refreshedTitle: container.querySelector('.queue-job-title').textContent,
-                        replacedAfterHover: document.getElementById('job-row-hover-job') !== originalRow,
-                        pendingAfterHover: _jobQueueUpdatePending};
-                } finally {
-                    container.matches = originalMatches;
-                    container.querySelector = originalQuery;
-                }
-            }""",
-            hover_target,
-        )
-        assert result == {
-            "rowPreserved": True,
-            "buttonPreserved": True,
-            "title": "Original library",
-            "pending": True,
-            "refreshedTitle": "Updated library",
-            "replacedAfterHover": True,
-            "pendingAfterHover": False,
-        }
+        # The fake clock holds the five-second poll, which would otherwise refresh the row after the pointer left.
+        authed_page.clock.install()
+        page = dashboard([_running("hover-job", "Original library")])
+        row = page.locator("#job-row-hover-job")
+        title = row.locator(".queue-job-title")
+        expect(title).to_have_text("Original library")
+        page.clock.pause_at(page.evaluate("Date.now()") + 60_000)
+        (row if target == "row" else row.get_by_role("button").first).hover()
+        # Taken once the pointer is on the row: until then, the reads the page makes as it loads may redraw it.
+        original = row.element_handle()
 
-    def test_queue_render_replaces_stale_rows_when_not_hovered(self, authed_page: Page, app_url: str) -> None:
-        mock_dashboard_defaults(authed_page)
-        authed_page.goto(f"{app_url}/")
-        result = authed_page.evaluate(
-            """() => {
-                const container = document.getElementById('jobQueue');
-                jobs = [{id: 'old-job', status: 'running', library_name: 'Library A',
-                         config: {}, progress: {percent: 30, processed_items: 3, total_items: 10}}];
-                updateJobQueue(true);
-                const initialTitle = container.querySelector('.queue-job-title').textContent;
-                const originalMatches = container.matches.bind(container);
-                const originalQuery = container.querySelector.bind(container);
-                container.matches = selector => selector === ':hover' ? false : originalMatches(selector);
-                container.querySelector = selector => selector === ':hover' ? null : originalQuery(selector);
-                try {
-                    jobs = [{id: 'new-job', status: 'running', library_name: 'Library B',
-                             config: {}, progress: {percent: 60, processed_items: 6, total_items: 10}}];
-                    updateJobQueue();
-                    return {initialTitle,
-                        updatedTitle: container.querySelector('.queue-job-title').textContent,
-                        oldRowRemoved: !document.getElementById('job-row-old-job'),
-                        newRowPresent: !!document.getElementById('job-row-new-job'),
-                        rowCount: container.querySelectorAll('.job-row').length,
-                        pending: _jobQueueUpdatePending};
-                } finally {
-                    container.matches = originalMatches;
-                    container.querySelector = originalQuery;
-                }
-            }"""
-        )
-        assert result == {
-            "initialTitle": "Library A",
-            "updatedTitle": "Library B",
-            "oldRowRemoved": True,
-            "newRowPresent": True,
-            "rowCount": 1,
-            "pending": False,
-        }
+        dashboard.jobs_ref["jobs"] = [_running("hover-job", "Updated library")]
+        page.evaluate("loadJobs()")
+
+        assert page.evaluate("jobs[0].library_name") == "Updated library"
+        assert original.is_visible(), "the hovered row was replaced"
+        expect(title).to_have_text("Original library")
+
+        page.locator("nav.navbar .navbar-brand").hover()
+
+        expect(title).to_have_text("Updated library")
+
+    def test_queue_replaces_stale_rows_when_not_hovered(self, authed_page: Page, dashboard) -> None:
+        page = dashboard([_running("old-job", "Library A")])
+        expect(page.locator("#job-row-old-job .queue-job-title")).to_have_text("Library A")
+        page.mouse.move(0, 0)
+
+        dashboard.jobs_ref["jobs"] = [_running("new-job", "Library B")]
+        page.evaluate("loadJobs()")
+
+        expect(page.locator("#job-row-new-job .queue-job-title")).to_have_text("Library B")
+        expect(page.locator("#job-row-old-job")).to_have_count(0)
+        expect(page.locator("#jobQueue .job-row")).to_have_count(1)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("path", ["/automation", "/settings", "/"])
+def test_reduced_motion_stops_pulses_and_smooth_scroll(authed_page: Page, app_url: str, path: str) -> None:
+    authed_page.emulate_media(reduced_motion="reduce")
+    authed_page.goto(f"{app_url}{path}")
+
+    assert authed_page.evaluate("getComputedStyle(document.documentElement).scrollBehavior") == "auto"
+    # A progress spinner keeps turning: a frozen one looks like a hang.
+    names = authed_page.evaluate("""() => ['dot live', 'spinner-border'].map((c) => {
+        const el = document.createElement('span');
+        el.className = c;
+        document.body.append(el);
+        const name = getComputedStyle(el).animationName;
+        el.remove();
+        return name;
+    })""")
+    assert names == ["none", "spinner-border"]
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(("motion", "behavior"), [("reduce", "auto"), ("no-preference", "smooth")])
+def test_reduced_motion_stops_scripted_smooth_scrolling(
+    authed_page: Page, app_url: str, motion: str, behavior: str
+) -> None:
+    """A scroll a script asks to be smooth overrides the stylesheet, so the script has to ask for none."""
+    _logs(authed_page)
+    authed_page.emulate_media(reduced_motion=motion)
+    authed_page.goto(f"{app_url}/logs")
+    authed_page.evaluate("""() => {
+        window.asked = [];
+        Element.prototype.scrollTo = function (options) { window.asked.push(options.behavior); };
+    }""")
+
+    authed_page.locator("#logScrollTop").click()
+
+    assert authed_page.evaluate("window.asked") == [behavior]

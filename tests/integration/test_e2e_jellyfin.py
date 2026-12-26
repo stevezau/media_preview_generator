@@ -2,28 +2,30 @@
 
 Mirrors the Emby + Plex live tests for completeness:
 
-* :class:`JellyfinServer` connects, lists libraries, lists items,
-  resolves item ids → paths.
+* :class:`JellyfinServer` resolves a path to an item id and back (connecting and listing are
+  ``test_e2e_vendor_connection.py``'s).
 * :class:`JellyfinTrickplayAdapter` writes valid 10×10 tile sheets
-  + manifest.json against a real path.
+  against a real path (and no manifest: Jellyfin reads the folder layout).
 * The Jellyfin webhook plugin's ``ItemAdded`` shape routes through
-  the universal endpoint and dispatches.
+  the universal endpoint and queues a Job.
 """
 
 from __future__ import annotations
 
-import json
-import shutil
-
 import pytest
 
 from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
-from media_preview_generator.processing.multi_server import (
-    MultiServerStatus,
-    PublisherStatus,
-    process_canonical_path,
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherStatus
+from tests.integration.conftest import (
+    find_movie,
+    jellyfin_server,
+    movie_path,
 )
-from tests.integration.conftest import assert_webhook_queued
+from tests.journeys.webhook_client import (
+    assert_webhook_queued,
+    post_webhook,
+)
 
 
 @pytest.mark.integration
@@ -43,124 +45,49 @@ class TestLiveJellyfinConnection:
 
 
 @pytest.mark.integration
-@pytest.mark.slow
 class TestLiveJellyfinTrickplay:
     """Real FFmpeg → real trickplay tile sheets in Jellyfin's ``<name>.trickplay/`` layout."""
 
     def test_trickplay_lands_with_tile_sheets(self, jf_registry, live_config, media_root):
-        canonical = str(media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv")
+        canonical = str(movie_path(media_root))
         trickplay_dir = JellyfinTrickplayAdapter.trickplay_dir(canonical)
 
-        # Clean up any leftovers so we can assert the tests created them.
-        if trickplay_dir.exists():
-            shutil.rmtree(trickplay_dir)
+        result = process_canonical_path(
+            canonical_path=canonical,
+            registry=jf_registry,
+            config=live_config,
+            gpu=None,
+            gpu_device_path=None,
+        )
+        assert result.status is MultiServerStatus.PUBLISHED, result.message
+        published = next(p for p in result.publishers if p.status is PublisherStatus.PUBLISHED)
+        assert published.adapter_name == "jellyfin_trickplay"
 
-        try:
-            result = process_canonical_path(
-                canonical_path=canonical,
-                registry=jf_registry,
-                config=live_config,
-                gpu=None,
-                gpu_device_path=None,
-            )
-            assert result.status is MultiServerStatus.PUBLISHED, result.message
-            published = next(p for p in result.publishers if p.status is PublisherStatus.PUBLISHED)
-            assert published.adapter_name == "jellyfin_trickplay"
-
-            # Jellyfin 10.10+ builds its own TrickplayInfo from the sheets; no manifest is written.
-            assert not list(trickplay_dir.parent.glob("*-320.json"))
-            # Fewer than 100 frames → a single 10x10 sheet, 0.jpg.
-            sheets_dir = trickplay_dir / "320 - 10x10"
-            assert sheets_dir.is_dir()
-            sheets = sorted(f.name for f in sheets_dir.iterdir() if f.suffix == ".jpg")
-            assert sheets == ["0.jpg"]
-            assert (sheets_dir / "0.jpg").read_bytes()[:2] == b"\xff\xd8"
-        finally:
-            if trickplay_dir.exists():
-                shutil.rmtree(trickplay_dir)
+        # Jellyfin 10.10+ builds its own TrickplayInfo from the sheets; no manifest is written.
+        assert not list(trickplay_dir.parent.glob("*-320.json"))
+        # Fewer than 100 frames → a single 10x10 sheet, 0.jpg.
+        sheets_dir = trickplay_dir / "320 - 10x10"
+        assert sheets_dir.is_dir()
+        sheets = sorted(f.name for f in sheets_dir.iterdir() if f.suffix == ".jpg")
+        assert sheets == ["0.jpg"]
+        assert (sheets_dir / "0.jpg").read_bytes()[:2] == b"\xff\xd8"
 
 
 @pytest.mark.integration
-@pytest.mark.slow
 class TestJellyfinNativeWebhook:
-    def test_jellyfin_itemadded_payload_queues_a_job(self, jellyfin_credentials, media_root, tmp_path, monkeypatch):
+    def test_jellyfin_itemadded_payload_queues_a_job(self, jellyfin_credentials, media_root, make_webhook_app):
         """jellyfin-plugin-webhook stock ItemAdded → universal router → queued Job."""
-        from media_preview_generator.web.app import create_app
-        from media_preview_generator.web.settings_manager import (
-            get_settings_manager,
-            reset_settings_manager,
-        )
+        app = make_webhook_app(jellyfin_server(jellyfin_credentials, media_root))
+        movie = find_movie(jellyfin_credentials["JELLYFIN_URL"], jellyfin_credentials["JELLYFIN_ACCESS_TOKEN"], "H264")
 
-        config_dir = tmp_path / "config"
-        config_dir.mkdir()
-        reset_settings_manager()
-        monkeypatch.setenv("CONFIG_DIR", str(config_dir))
-        monkeypatch.setenv("WEB_AUTH_TOKEN", "integration-test-token")
-
-        app = create_app(config_dir=str(config_dir))
-        app.config["TESTING"] = True
-
-        settings = get_settings_manager()
-        settings.set("webhook_secret", "integration-secret")
-        settings.set(
-            "media_servers",
-            [
-                {
-                    "id": "jf-int-1",
-                    "type": "jellyfin",
-                    "name": "Test Jellyfin",
-                    "enabled": True,
-                    "url": jellyfin_credentials["JELLYFIN_URL"],
-                    "auth": {
-                        "method": "api_key",
-                        "api_key": jellyfin_credentials["JELLYFIN_ACCESS_TOKEN"],
-                    },
-                    "server_identity": jellyfin_credentials["JELLYFIN_SERVER_ID"],
-                    "libraries": [
-                        {
-                            "id": "movies",
-                            "name": "Movies",
-                            "remote_paths": ["/jf-media/Movies"],
-                            "enabled": True,
-                        }
-                    ],
-                    "path_mappings": [{"remote_prefix": "/jf-media", "local_prefix": str(media_root)}],
-                    "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 5},
-                }
-            ],
-        )
-        settings.complete_setup()
-
-        # Find a real Jellyfin item id.
-        import requests
-
-        items_resp = requests.get(
-            f"{jellyfin_credentials['JELLYFIN_URL']}/Items",
-            params={
-                "Recursive": "true",
-                "IncludeItemTypes": "Movie",
-                "Fields": "Path",
-                "Limit": 50,
+        response = post_webhook(
+            app,
+            {
+                "NotificationType": "ItemAdded",
+                "ItemId": movie["Id"],
+                "ItemType": "Movie",
+                "ServerId": jellyfin_credentials["JELLYFIN_SERVER_ID"],
+                "ServerName": "Test Jellyfin",
             },
-            headers={"X-Emby-Token": jellyfin_credentials["JELLYFIN_ACCESS_TOKEN"]},
-            timeout=10,
         )
-        items_resp.raise_for_status()
-        target = next(i for i in items_resp.json()["Items"] if "H264" in (i.get("Path") or ""))
-        target_id = target["Id"]
-        canonical = target["Path"].replace("/jf-media", str(media_root), 1)
-
-        response = app.test_client().post(
-            "/api/webhooks/incoming",
-            headers={"X-Auth-Token": "integration-secret", "Content-Type": "application/json"},
-            data=json.dumps(
-                {
-                    "NotificationType": "ItemAdded",
-                    "ItemId": target_id,
-                    "ItemType": "Movie",
-                    "ServerId": jellyfin_credentials["JELLYFIN_SERVER_ID"],
-                    "ServerName": "Test Jellyfin",
-                }
-            ),
-        )
-        assert_webhook_queued(response, "jellyfin", canonical)
+        assert_webhook_queued(response, "jellyfin", movie["Path"].replace("/jf-media", str(media_root), 1))

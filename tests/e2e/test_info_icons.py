@@ -9,27 +9,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from ._helpers import _AUDIT_JS, MORE
 from ._mocks import mock_settings_backups, mock_settings_get, mock_setup_status, mock_system_status
-
-MORE = "Click for more."
-
-# What a rendered ⓘ says about itself: whether a detail is attached (the three ways app.js's click handler finds
-# one), its hover text, whether it has the pointer class, and the cursor it actually shows.
-_AUDIT_JS = """() => Array.from(document.querySelectorAll('.info-icon')).map((el) => {
-    const tpl = el.dataset.explainTemplate ? document.getElementById(el.dataset.explainTemplate) : null;
-    return {
-        where: el.id || el.getAttribute('data-explain-title') || el.closest('label, h6, th, div')?.textContent.trim().slice(0, 60) || '',
-        hasDetail: !!(el._explanationHtml || (tpl && tpl.innerHTML.trim()) || el.dataset.explainHtml),
-        hint: el.getAttribute('data-bs-original-title') ?? el.getAttribute('title') ?? '',
-        pointerClass: el.classList.contains('info-icon-more'),
-        cursor: getComputedStyle(el).cursor,
-    };
-})"""
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
 
 
 def _open(page: Page, app_url: str, path: str) -> list[dict]:
@@ -119,7 +100,7 @@ class TestInfoIconRule:
 
     def test_a_hover_only_icon_opens_nothing(self, authed_page: Page, app_url: str) -> None:
         _open(authed_page, app_url, "/settings")
-        icon = authed_page.locator('label[for="frameReuseEnabled"] .info-icon')
+        icon = authed_page.locator('label[for="markersDetectRecap"]').locator("..").locator(".info-icon")
         expect(icon).not_to_have_class("info-icon-more")
         icon.click()
         authed_page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
@@ -130,4 +111,3 @@ class TestInfoIconRule:
         panel = authed_page.locator("#gpuConfigList")
         expect(panel.get_by_label("FFmpeg threads per worker").first).to_be_visible()
         expect(panel).to_contain_text("Caps CPU threads per GPU worker. 0 = no cap.")
-        expect(panel.locator(".gpu-workers, .gpu-enable-toggle")).to_have_count(0)

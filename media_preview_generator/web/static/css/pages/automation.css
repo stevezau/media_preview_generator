@@ -1,17 +1,11 @@
 html {
     scroll-behavior: smooth;
-    scroll-padding-top: 6rem;
+    scroll-padding-top: calc(var(--navbar-h) + 2.5rem);
 }
 .section-card {
     margin-bottom: 1.5rem;
 }
 
-/* Shared dashboard components (.ibtn, .seg) are scoped to .dashboard-layout, so this page restates the
-   few it needs under .automation-page, using the same tokens. (.pill is shared in style.css.) */
-.automation-page .ibtn { width: 32px; height: 32px; display: inline-grid; place-items: center; flex: none; padding: 0; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--muted); transition: background-color .16s ease-out, color .16s ease-out; }
-.automation-page .ibtn:hover { background: var(--inset); color: var(--bs-body-color); }
-.automation-page .ibtn.danger:hover { background: var(--bad-soft); color: var(--bad); }
-.automation-page .ibtn i { font-size: 15px; }
 .automation-page .tile { width: 36px; height: 36px; flex: none; border-radius: 10px; display: grid; place-items: center; background: var(--panel-2); border: 1px solid var(--line); font-size: 17px; color: var(--muted); }
 .automation-page .help { font-size: 12px; color: var(--faint); margin: 0; }
 .automation-page .lead-copy { color: var(--muted); }
@@ -21,8 +15,8 @@ html {
 
 /* Sidebar — amber only on the active link; group labels stay neutral. */
 .automation-sidebar {
-    top: 5rem;
-    max-height: calc(100vh - 6rem);
+    top: calc(var(--navbar-h) + 1.5rem);
+    max-height: calc(100vh - var(--navbar-h) - 2.5rem);
     overflow-y: auto;
     padding-top: 0.5rem;
 }
@@ -61,7 +55,6 @@ html {
 }
 .automation-content { padding-bottom: 40vh; }
 .automation-mobile-nav { display: none; }
-.automation-mobile-feedback { display: none; }
 .automation-subheading {
     font-size: 13px;
     font-weight: 600;
@@ -71,10 +64,10 @@ html {
 .automation-page .section-card > .card-header {
     font-size: 15px;
     font-weight: 600;
-    letter-spacing: 0;
-    text-transform: none;
 }
 .automation-page .page-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* Nothing being saved: no empty box beside the pills. */
+.automation-page .autosave-indicator:empty { display: none; }
 
 /* Overview decision rows: icon tile, situation, one muted line, button on the right. */
 .automation-page .decision-list { display: grid; gap: 8px; }
@@ -107,26 +100,23 @@ html {
 /* Neutral inset notice; the warning colour lives on the icon tile only (no side stripe). */
 .automation-page .note { display: flex; gap: 12px; padding: 12px 14px; margin-bottom: 1.5rem; border-radius: var(--radius-ctl); background: var(--inset); border: 1px solid var(--line); }
 .automation-page .section-card .note { margin-bottom: 0; }
-.automation-page .note strong { display: block; }
+.automation-page .note > div > strong { display: block; }
 .automation-page .note p { margin: 0; color: var(--muted); font-size: 13px; }
-.automation-page .upgrade-caveat { border-left-width: 1px; background: var(--inset); }
+.automation-page .upgrade-caveat { border-left-width: 1px; background: var(--inset); font-size: 14px; }
 .automation-page .upgrade-caveat .tile { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
 .automation-page .info { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-radius: var(--radius-ctl); background: var(--run-soft); color: var(--run); font-size: 13px; }
 .automation-page .info a { color: inherit; text-decoration: underline; }
 
 /* Webhook URL field: input and copy button read as one control. */
-.automation-page .webhook-url { font-family: var(--mono); font-size: 13px; background: var(--inset); padding: 0 12px; height: 40px; border: 1px solid var(--line-strong); text-overflow: ellipsis; }
+.automation-page .webhook-url { font-family: var(--mono); font-size: 13px; background: var(--inset); padding: 0 12px; height: 40px; text-overflow: ellipsis; }
 .automation-page .input-group > .btn { height: 40px; width: 40px; padding: 0; border-color: var(--line-strong); color: var(--muted); }
 .automation-page .input-group > .btn:hover { background: var(--inset); color: var(--bs-body-color); }
 .automation-page .input-group > .btn.copied { color: var(--accent-text); background: var(--accent-soft); }
 .automation-page .input-group > .form-control { height: 40px; }
 
 /* *arr tabs: segmented group, active = raised surface. */
-.automation-page .nav-tabs.seg { display: inline-flex; max-width: 100%; padding: 3px; gap: 2px; border-radius: 10px; background: var(--inset); border: 1px solid var(--line); flex-wrap: nowrap; overflow-x: auto; }
+.automation-page .nav-tabs.seg { flex-wrap: nowrap; }
 .automation-page .nav-tabs.seg .nav-item { margin: 0; }
-.automation-page .nav-tabs.seg .nav-link { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; }
-.automation-page .nav-tabs.seg .nav-link:hover { color: var(--bs-body-color); }
-.automation-page .nav-tabs.seg .nav-link.active { background: var(--panel-2); color: var(--bs-body-color); box-shadow: 0 1px 2px rgba(0, 0, 0, .25); }
 
 /* Settings rows: label left, control right. */
 .automation-page .set { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--line); }
@@ -149,19 +139,24 @@ html {
 .automation-page .next-hero-when { display: flex; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
 .automation-page .next-hero-when b { color: var(--bs-body-color); }
 
-.automation-page .sched-table { --sched-cols: minmax(0, 3fr) minmax(0, 1.2fr) minmax(0, 1.2fr) 96px minmax(110px, 1fr) 96px 132px; display: block; width: 100%; background: transparent; }
+.automation-page .sched-table { --sched-cols: minmax(0, 2.2fr) minmax(0, 1.5fr) minmax(0, 1.2fr) 64px minmax(148px, 1fr) 96px 132px; display: block; width: 100%; background: transparent; }
 .automation-page .sched-table thead,
 .automation-page .sched-table tbody { display: grid; gap: 8px; }
 .automation-page .sched-table thead { margin-bottom: 8px; }
+/* The rows' own padding and border, so each heading starts above its column. */
+.automation-page .sched-table thead tr { padding: 0 15px; }
 .automation-page .sched-table tr { display: grid; grid-template-columns: var(--sched-cols); gap: 12px; align-items: center; }
-.automation-page .sched-table thead th { padding: 0 14px; border: 0; background: transparent !important; box-shadow: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--faint); }
+.automation-page .sched-table thead th { padding: 0; border: 0; background: transparent !important; box-shadow: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--faint); }
 .automation-page .sched-table tbody tr { padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius-ctl); background: var(--inset); }
 .automation-page .sched-table tbody td { display: block; min-width: 0; padding: 0; border: 0; background: transparent; box-shadow: none; font-size: 13px; color: var(--muted); }
 .automation-page .sched-table tbody td[colspan] { grid-column: 1 / -1; }
 .automation-page .sched-name { display: flex !important; align-items: center; gap: 10px; color: var(--bs-body-color) !important; }
 .automation-page .sched-name-text { min-width: 0; }
 .automation-page .sched-title { font-weight: 600; font-size: 14px; }
-.automation-page .sched-table .next { display: inline-flex; align-items: center; gap: 6px; color: var(--accent-text); font-size: 12px; font-weight: 600; }
+.automation-page .sched-table thead th:last-child { text-align: right; }
+.automation-page .sched-table .next { display: inline-flex; white-space: nowrap; align-items: center; gap: 6px; color: var(--bs-body-color); font-size: 13px; }
+.automation-page .sched-table .next .bi { color: var(--faint); font-size: 12px; }
+.automation-page .sched-table .badge { margin-left: 0 !important; }
 .automation-page .sched-table .next.off { color: var(--faint); }
 .automation-page .sched-kinds { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
 .automation-page .sched-kinds .ov-task { height: 20px; padding: 0 6px; border-radius: 6px; font-size: 11px; }
@@ -171,10 +166,10 @@ html {
 .automation-page .racts { display: flex; gap: 2px; justify-content: flex-end; }
 
 @media (max-width: 991.98px) {
-    html { scroll-padding-top: 10rem; }
+    html { scroll-padding-top: calc(var(--navbar-h) + 6.25rem); }
     .automation-mobile-nav {
         position: sticky;
-        top: 4.4rem;
+        top: calc(var(--navbar-h) + 8px);
         z-index: 1010;
         display: flex;
         gap: 2px;
@@ -182,9 +177,9 @@ html {
         padding: 3px;
         border: 1px solid var(--line);
         border-radius: 10px;
-        background: var(--inset);
+        /* Opaque: the page scrolls under it. */
+        background: linear-gradient(var(--inset), var(--inset)), var(--bs-body-bg);
     }
-    .automation-mobile-feedback { display: block; margin: -0.7rem 0 0.8rem; }
     .automation-mobile-nav button {
         flex: 1;
         min-height: 40px;
@@ -192,7 +187,9 @@ html {
         border-radius: 7px;
         background: transparent;
         color: var(--muted);
+        font-size: 13px;
         font-weight: 600;
+        white-space: nowrap;
     }
     .automation-mobile-nav button[aria-current] {
         background: var(--panel-2);
@@ -212,6 +209,7 @@ html {
     .automation-page .set:first-of-type .l { flex: 1 1 60%; }
     .automation-page .set:first-of-type .r { flex: none; }
     .automation-page .sched-table thead { display: none; }
+    .automation-page .sched-table .next { white-space: normal; }
     .automation-page .sched-table tbody tr {
         grid-template-columns: minmax(0, 1fr) auto;
         grid-template-areas: "name status" "lib lib" "sched pri" "next actions";
@@ -235,9 +233,6 @@ html {
 .automation-page .form-range::-webkit-slider-runnable-track { background: var(--line-strong); height: 4px; border-radius: 99px; }
 .automation-page .form-range::-moz-range-track { background: var(--line-strong); height: 4px; border-radius: 99px; }
 
-/* The switch is the state; the pill beside it only repeated it. Kept in the DOM because the sync script writes to it. */
-.automation-page #webhookStatePill { display: none; }
-.automation-page .priority-badge { font-size: 11px; font-weight: 600; }
 /* Payload and URL samples wrap instead of running past the card on narrow screens. */
 .automation-page #section-webhooks-custom code, .automation-page .webhook-url { overflow-wrap: anywhere; }
 .automation-page #section-webhooks-custom pre { max-width: 100%; }

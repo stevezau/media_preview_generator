@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ...job_kinds import JOB_KIND_LABELS, JOB_KIND_LOUDNESS
 from ..auth import api_token_required
 from . import api
 from ._audio_jobs import create_audio_job_response
@@ -23,4 +24,4 @@ def create_loudness_job_route():
     """
     from ...loudness.job import create_loudness_job
 
-    return create_audio_job_response(create_loudness_job, "Plex loudness")
+    return create_audio_job_response(create_loudness_job, JOB_KIND_LABELS[JOB_KIND_LOUDNESS])

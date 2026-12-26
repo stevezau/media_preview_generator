@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from media_preview_generator.audio_jobs.kind import PlexAudioContext
-from media_preview_generator.markers.publishers.base import Capability
+from media_preview_generator.plex_db.errors import Capability
 
 
 class _Context(PlexAudioContext):

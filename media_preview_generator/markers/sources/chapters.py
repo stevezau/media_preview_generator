@@ -26,13 +26,11 @@ from __future__ import annotations
 
 import re
 
-from ..models import Candidate, MarkerType, Source
-from ..probe import Chapter, MediaProbe
+from ...marker_types import Candidate, MarkerType, Source
+from ...media.ffprobe import Chapter, MediaProbe
 
 # Bump whenever a change here -- or to `external_ids.ids_from_path`'s episode rule, which callers pass as
 # `is_episode` -- changes the candidates a file's chapters give, so files probed before are read again.
-# 2: "Ending" reads as credits on an episode.
-# 3: non-English intro/credits chapter names (portability pass).
 CHAPTER_RULES_VERSION = 3
 
 # "End" alone is a common final-scene name, so it is deliberately not credits anywhere; "Ending" is

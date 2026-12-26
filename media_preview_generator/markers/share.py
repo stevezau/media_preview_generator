@@ -1,4 +1,6 @@
-"""Sharing this app's own markers with TheIntroDB, under the user's own key and only when TheIntroDB shows no times for that section.
+"""Share this app's own markers with TheIntroDB.
+
+Under the user's own key, and only when TheIntroDB shows no times for that section.
 
 Rules (which spans are worth sending), the queue (``theintrodb_shares``), the send step a job ends with, and the
 Inspector's per-type status. Only ids, the season and episode numbers and order, the episode's TheTVDB id, the times and
@@ -15,6 +17,19 @@ from typing import Any
 
 from loguru import logger
 
+from ..job_kinds import PRIORITY_LOW
+from ..marker_types import (
+    ONLINE_SOURCES,
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    SOURCE_LABELS,
+    Candidate,
+    Marker,
+    MarkerType,
+    MediaIds,
+    Source,
+)
+from ..utils import log_swallowed, utcnow
 from ..web.settings_manager import get_settings_manager
 from . import job_log
 from .external_ids import (
@@ -25,12 +40,10 @@ from .external_ids import (
     merge_ids,
     server_identity,
 )
-from .models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, MediaIds, Source, utcnow
 from .settings import GlobalMarkersSettings
-from .sources.online import LookupResult, PacedFailure, http_session, is_budget_exhausted, paced_post_json
+from .sources.online import LookupResult, PacedFailure, Refusal, http_session, paced_post_json
 from .sources.ratelimit import (
     MAP_LIMITER,
-    PRIORITY_LOW,
     SHARE_LIMITER_NAMES,
     SUBMIT_LIMITER,
     Acquire,
@@ -43,22 +56,17 @@ from .sources.theintrodb import (
     TheIntroDbClient,
     episode_address,
     id_param,
-    is_different_item,
-    is_forbidden,
-    is_key_refusal,
-    is_rate_limited,
     sendable_api_key,
 )
-from .store import (
+from .store import MarkerStore, get_marker_store
+from .store_rows import (
     SHARE_ALREADY_THERE,
     SHARE_EPISODE_MISMATCH,
     SHARE_REFUSED,
     SHARE_SENT,
     SHARE_WAITING,
     FileRecord,
-    MarkerStore,
     ShareRow,
-    get_marker_store,
 )
 
 CAP_PER_JOB = 200
@@ -84,7 +92,7 @@ MEDIA_NOT_FOUND_DETAIL = "media_not_found"
 NO_SEGMENT_DETAIL = "no_segment"
 
 MIN_SPAN_MS = 5_000
-_MAX_SPAN_MS = {
+MAX_SPAN_MS = {
     MarkerType.INTRO: 300_000,
     MarkerType.RECAP: 1_200_000,
     MarkerType.CREDITS: 1_800_000,
@@ -95,18 +103,23 @@ _TO_END_TYPES = frozenset({MarkerType.CREDITS, MarkerType.PREVIEW})
 _DURATION_RANGE_MS = (300_000, 21_600_000)
 # Answers that came from elsewhere (a crowd database or a server), and the ones that rest on this app's own reading.
 _BORROWED_SOURCES = ONLINE_SOURCES | SERVER_SOURCES
-_OWN_SOURCES = frozenset(
-    {Source.CHAPTERS, Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS, Source.CREDITS_TEXT, Source.USER}
-)
+_OWN_SOURCES = frozenset({Source.CHAPTERS, *SEASON_AUDIO_SOURCES, Source.CREDITS_TEXT, Source.USER})
 _COPY_SOURCES = ONLINE_SOURCES | {Source.SERVER_MARKERS_IMPORTED}
 _DETAIL_MAX = 120
+# Answers the job log shows as a warning.
+_WARNING_STATUSES = frozenset({SHARE_REFUSED, SHARE_EPISODE_MISMATCH})
 
 _send_lock = threading.Lock()
+# How often a job waiting for another job's sending checks whether it was cancelled or paused meanwhile.
+_TURN_POLL_S = 1.0
 
 
 @dataclass(frozen=True)
 class ShareRef:
-    """What a span is sent for: the title's ids, and for an episode TheTVDB's id for it and the order its numbers follow."""
+    """What a span is sent for.
+
+    The title's ids, and for an episode TheTVDB's id for it and the order its numbers follow.
+    """
 
     ids: MediaIds
     episode_tvdb: str | None
@@ -153,7 +166,7 @@ def is_sure(marker: Marker, mode: str) -> bool:
 
     A chapter in the file marks it, or the user set it. Season audio and credit text alone are never sent.
     """
-    return marker.locked or (mode == "sure" and "chapters" in marker.decided_by)
+    return marker.locked or (mode == "sure" and Source.CHAPTERS.value in marker.decided_by)
 
 
 def copied_from(marker: Marker, evidence: Sequence[Candidate], duration_ms: int | None) -> Source | None:
@@ -187,7 +200,7 @@ def _source_name(marker: Marker) -> str:
         except ValueError:
             continue
         if source in _BORROWED_SOURCES:
-            return job_log.SOURCE_LABELS[source]
+            return SOURCE_LABELS[source]
     return "another source"
 
 
@@ -218,7 +231,7 @@ def verdict(
         return "from_source", _source_name(marker)
     copy_source = copied_from(marker, evidence, duration_ms)
     if copy_source is not None:
-        return "copied", job_log.SOURCE_LABELS[copy_source]
+        return "copied", SOURCE_LABELS[copy_source]
     if mode == "mine" and not marker.locked:
         return "mine_only", ""
     if not is_sure(marker, mode):
@@ -227,7 +240,7 @@ def verdict(
         return "out_of_range", "start"
     start, end = _marker_span(marker, duration_ms)
     length = end - start
-    if length < MIN_SPAN_MS or length > _MAX_SPAN_MS[marker.type]:
+    if length < MIN_SPAN_MS or length > MAX_SPAN_MS[marker.type]:
         return "out_of_range", marker.type.value
     return None
 
@@ -352,16 +365,16 @@ def queue_file(
     mode: str,
     ref: Callable[[], ShareRef | None],
     log_title: str,
-    now: Any = None,
+    now: datetime | None = None,
     ref_is_free: bool = False,
 ) -> None:
     """Queue each type of a file that is worth sharing.
 
     A locked span is ready now; any other waits 24 hours so the user can fix it first. ``ref`` (which may ask a server)
     is called only when a row is new, its times changed or it was queued without an episode id. A queued span that
-    stopped qualifying, or whose ids can no longer be had, is dropped. With ``ref_is_free`` (the server already answered,
-    and definitely) ``ref`` is also checked for every unsent row, so ids that changed on the server replace the queued
-    ones.
+    stopped qualifying, or whose ids can no longer be had, is dropped. With ``ref_is_free`` (the server already
+    answered, and definitely) ``ref`` is also checked for every unsent row, so ids that changed on the server replace
+    the queued ones.
 
     Args:
         store: The marker store.
@@ -517,7 +530,7 @@ def _post(
 ) -> tuple[str, str, dict[str, Any]]:
     """POST one JSON body through its limiter; returns ``(outcome, detail, response body)``."""
     sent = paced_post_json(
-        "theintrodb",
+        "TheIntroDB",
         f"{API_ROOT}{path}",
         limiter=_limiter(limiter_name),
         session=http_session(),
@@ -540,10 +553,7 @@ def _post(
     if status == 409 and path == "/submit":
         return _OVERLAP, "", parsed
     if status == 429:
-        if parsed.get("code") != "usage_limit_exceeded":
-            return _PAUSE, "", parsed
-        _limiter(limiter_name).mark_exhausted()
-        return _DAILY, "", parsed
+        return _PAUSE, "", parsed
     if status >= 500:
         return _TRANSIENT, "", parsed
     return _REFUSED, _reason(parsed, status), parsed
@@ -573,7 +583,7 @@ class _Answers:
 
 
 def _still_wanted(store: MarkerStore, row: ShareRow, mode: str) -> bool:
-    """Whether the stored markers still say what the row would send; otherwise the row is dropped."""
+    """Whether the file's stored markers still qualify and still have the times the row would send."""
     markers = store.get_markers(row.file_id)
     spans = markers.get(row.type, ())
     rec_duration = row.duration_ms
@@ -624,7 +634,8 @@ def _map_episode(
         return _record(store, row, SHARE_REFUSED, f"{word} not sent, TheIntroDB turned it down ({payload})", payload)
     series_matches = id_param(row.ids) != ("tvdb_id", row.ids.tvdb) or str(payload.get("tvdb_id")) == row.ids.tvdb
     if str(payload.get("tvdb_episode_id")) != row.episode_tvdb or not series_matches:
-        return _mismatch(store, row)
+        line = f"{word} not sent, TheIntroDB matches these numbers to a different episode"
+        return _record(store, row, SHARE_EPISODE_MISMATCH, line, DIFFERENT_EPISODE_DETAIL)
     return None
 
 
@@ -637,31 +648,29 @@ def _share_one(
     answers: _Answers,
 ) -> str:
     """Send one span; returns the status it ended in (``SHARE_*``) or ``waiting`` when it stays queued."""
-    title = row.log_title
     word = row.type.value
     looked = _lookup(row, client, cancel_check, answers)
     if looked.status == "unavailable":
-        if is_forbidden(looked.detail):
+        if looked.reason is Refusal.ACCOUNT_LOCKED:
             raise _Stop(ACCOUNT_LOCKED_WARNING)
-        if is_key_refusal(looked.detail):
+        if looked.reason is Refusal.KEY_REFUSED:
             raise _Stop(KEY_REFUSED_WARNING)
-        if is_budget_exhausted(looked.detail):
-            raise _Stop(note=BUDGET_WAIT_NOTE)
-        if is_different_item(looked.detail):
-            return _different_title(store, row)
-        if is_rate_limited(looked.detail):
-            if looked.code == "usage_limit_exceeded":
-                _limiter("theintrodb").mark_exhausted()
+        if looked.reason is Refusal.BUDGET:
+            # Used up: the daily limit line. Otherwise what is left of the day is held back for finding markers.
+            if _limiter("theintrodb").exhausted():
                 raise _Stop(daily="theintrodb")
+            raise _Stop(note=BUDGET_WAIT_NOTE)
+        if looked.reason is Refusal.DIFFERENT_ITEM:
+            line = f"{word} not sent, TheIntroDB answered for a different title"
+            return _record(store, row, SHARE_EPISODE_MISMATCH, line, DIFFERENT_TITLE_DETAIL)
+        if looked.reason is Refusal.RATE_LIMITED:
             raise _Stop(note=SLOW_DOWN_NOTE)
         raise _Transient
     if looked.status == "not_applicable":
-        store.record_share_result(row.file_id, row.type, SHARE_REFUSED, looked.detail[:_DETAIL_MAX], row=row)
-        job_log.write_line(
-            job_log.titled(title, f"{word} not sent, TheIntroDB can't take this title ({looked.detail[:_DETAIL_MAX]})"),
-            "WARNING",
+        reason = looked.detail[:_DETAIL_MAX]
+        return _record(
+            store, row, SHARE_REFUSED, f"{word} not sent, TheIntroDB can't take this title ({reason})", reason
         )
-        return SHARE_REFUSED
     if looked.code == EPISODE_NOT_FOUND_DETAIL:
         return _record(
             store, row, SHARE_REFUSED, f"{word} not sent, TheIntroDB can't find this episode", EPISODE_NOT_FOUND_DETAIL
@@ -706,28 +715,16 @@ def _share_one(
     submission_id = "" if first.get("id") is None else str(first["id"])[:_DETAIL_MAX]
     span_end = "end" if row.end_ms is None else job_log.clock(row.end_ms)
     store.record_share_result(row.file_id, row.type, SHARE_SENT, submission_id, row=row, tidb=theirs)
-    job_log.write_line(job_log.titled(title, f"sent {word} {job_log.clock(row.start_ms)} → {span_end} to TheIntroDB"))
+    line = f"sent {word} {job_log.clock(row.start_ms)} → {span_end} to TheIntroDB"
+    job_log.write_line(job_log.titled(row.log_title, line))
     return SHARE_SENT
 
 
 def _record(store: MarkerStore, row: ShareRow, status: str, line: str, detail: str = "") -> str:
+    """Store why a span wasn't sent and say so in the job log; returns ``status``."""
     store.record_share_result(row.file_id, row.type, status, detail, row=row)
-    job_log.write_line(job_log.titled(row.log_title, line), "WARNING" if status == SHARE_REFUSED else "INFO")
+    job_log.write_line(job_log.titled(row.log_title, line), "WARNING" if status in _WARNING_STATUSES else "INFO")
     return status
-
-
-def _mismatch(store: MarkerStore, row: ShareRow) -> str:
-    store.record_share_result(row.file_id, row.type, SHARE_EPISODE_MISMATCH, DIFFERENT_EPISODE_DETAIL, row=row)
-    text = f"{row.type.value} not sent, TheIntroDB matches these numbers to a different episode"
-    job_log.write_line(job_log.titled(row.log_title, text), "WARNING")
-    return SHARE_EPISODE_MISMATCH
-
-
-def _different_title(store: MarkerStore, row: ShareRow) -> str:
-    store.record_share_result(row.file_id, row.type, SHARE_EPISODE_MISMATCH, DIFFERENT_TITLE_DETAIL, row=row)
-    text = f"{row.type.value} not sent, TheIntroDB answered for a different title"
-    job_log.write_line(job_log.titled(row.log_title, text), "WARNING")
-    return SHARE_EPISODE_MISMATCH
 
 
 def _stop_on(outcome: str, limiter_name: str) -> None:
@@ -751,6 +748,21 @@ def _stop_on(outcome: str, limiter_name: str) -> None:
         raise _Transient
 
 
+def _wait_for_turn(stopped: Callable[[], bool]) -> bool:
+    """Take ``_send_lock``, which the caller then releases.
+
+    Args:
+        stopped: Whether the caller was cancelled or paused; checked while another sender has the lock.
+
+    Returns:
+        False when the caller was stopped before its turn came; it doesn't have the lock then.
+    """
+    while not _send_lock.acquire(timeout=_TURN_POLL_S):
+        if stopped():
+            return False
+    return True
+
+
 def send_ready(
     *,
     store: MarkerStore,
@@ -759,13 +771,14 @@ def send_ready(
     pause_check: Callable[[], bool] | None,
     file_id: int | None = None,
     cap: int = CAP_PER_JOB,
-    now: Any = None,
+    now: datetime | None = None,
 ) -> list[str]:
     """Send the spans that are due: look each up, check the episode against TheIntroDB's, submit.
 
-    One sender at a time. A span TheIntroDB already has, an episode TheIntroDB numbers differently, and a refusal are
-    recorded and not tried again until the next check; a failure to reach TheIntroDB leaves the span queued. Nothing
-    is sent while TheIntroDB says the day's sharing limit is used up.
+    One sender at a time: a job waits for its turn until it is cancelled or paused. A span TheIntroDB already has and
+    an episode it numbers differently are recorded and looked at again after ``RECHECK_AFTER``; a refusal is final for
+    those times and ids. A failure to reach TheIntroDB leaves the span queued. Nothing is sent while TheIntroDB says
+    the day's sharing limit is used up.
 
     Args:
         store: The marker store.
@@ -786,7 +799,13 @@ def send_ready(
     now = now or utcnow()
     warnings: list[str] = []
     counts = {SHARE_SENT: 0, SHARE_ALREADY_THERE: 0, "skipped": 0}
-    with _send_lock:
+
+    def stopped() -> bool:
+        return (cancel_check is not None and cancel_check()) or (pause_check is not None and pause_check())
+
+    if not _wait_for_turn(stopped):
+        return []
+    try:
         rows = store.ready_shares(now=now, recheck_before=now - RECHECK_AFTER, limit=cap, file_id=file_id)
         if not rows:
             return []
@@ -799,7 +818,7 @@ def send_ready(
         failures_in_a_row = 0
         try:
             for row in rows:
-                if (cancel_check is not None and cancel_check()) or (pause_check is not None and pause_check()):
+                if stopped():
                     break
                 if not row.identity_complete:
                     store.drop_share(row.file_id, row.type)
@@ -831,6 +850,8 @@ def send_ready(
                 job_log.write_line(stop.note)
             elif stop.warning:
                 warnings.append(stop.warning)
+    finally:
+        _send_lock.release()
     if any(counts.values()):
         job_log.write_line(
             f"Shared with TheIntroDB: {counts[SHARE_SENT]} sent, {counts[SHARE_ALREADY_THERE]} already there, "
@@ -854,22 +875,28 @@ def send_soon(canonical_path: str, file_id: int, registry: Any) -> None:
     settings = get_global_settings()
     if sharing_key(settings) is None:
         return
-    threading.Thread(
+    sender = threading.Thread(
         target=_send_soon,
         args=(canonical_path, file_id, registry, settings),
         name="theintrodb-share",
         daemon=True,
-    ).start()
+    )
+    try:
+        sender.start()
+    except RuntimeError as exc:  # no thread to be had (a process limit): the markers are saved all the same
+        logger.warning("Couldn't start sharing markers with TheIntroDB: {}", exc)
 
 
 def _identity_from_servers(store: MarkerStore, file_id: int, registry: Any) -> ServerIdentity | None:
+    """What the first server that has the file says it is; None when none of them can say."""
     for state in store.publish_states(file_id):
-        if not state.item_id:
+        server = registry.get(state.server_id)
+        if server is None or not state.item_id:  # removed from this app since, or never found the file
             continue
         try:
-            raw = registry.get(state.server_id).get_external_ids(state.item_id)
+            raw = server.get_external_ids(state.item_id)
         except Exception as exc:
-            logger.debug("External ids for sharing failed: {}", type(exc).__name__)
+            log_swallowed("DEBUG", "External ids for sharing couldn't be read from {}: {!r}", server.name, exc, exc=exc)
             continue
         if isinstance(raw, dict):
             return server_identity(raw)
@@ -912,7 +939,7 @@ def _send_soon(canonical_path: str, file_id: int, registry: Any, settings: Globa
             file_id=file_id,
         )
     except Exception as exc:
-        logger.warning("Sharing a saved file with TheIntroDB failed: {}", type(exc).__name__)
+        log_swallowed("WARNING", "Sharing {} with TheIntroDB failed: {!r}", canonical_path, exc, exc=exc)
 
 
 def inspector_sharing(
@@ -936,8 +963,8 @@ def inspector_sharing(
         ``already_there``, ``episode_mismatch``, ``refused``) or a rule's reason (``from_source``, ``copied``,
         ``not_sure``, ``mine_only``, ``out_of_range``, ``several_spans``, ``overlaps``). ``at`` is the send time of a
         waiting span and the time of any other stored answer. ``detail`` is ``daily_limit`` on a waiting span once
-        TheIntroDB's limit is used up, and ``changed`` on a sent span whose times are no longer the file's. ``resets_at``
-        is when that limit resets (ISO 8601 UTC) when TheIntroDB said, else None.
+        TheIntroDB's limit is used up, and ``changed`` on a sent span whose times are no longer the file's.
+        ``resets_at`` is when that limit resets (ISO 8601 UTC) when TheIntroDB said, else None.
     """
     shared = sharing_key(settings)
     if shared is None:

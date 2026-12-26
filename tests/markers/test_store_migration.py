@@ -7,16 +7,21 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.marker_types import Marker, MarkerType
 from media_preview_generator.markers import store as store_mod
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import Marker, MarkerType
+from media_preview_generator.markers import store_rows, store_schema
+from media_preview_generator.markers.decide_model import (
+    DecisionStatus,
+    TypeDecision,
+)
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.store import MarkerStore
 
 T = MarkerType
 LOCKED_AT = "2026-09-02T10:00:00+00:00"
 
-# The two tables that changed, as schema 3 shipped them.
-_V3_MARKERS = """CREATE TABLE markers (
+# The tables before schema 4 keyed ``markers`` by type alone and kept one ``replaced_decisions`` marker per type.
+_PRE_V4_MARKERS = """CREATE TABLE markers (
     file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
     type TEXT NOT NULL,
     start_ms INTEGER NOT NULL,
@@ -26,7 +31,7 @@ _V3_MARKERS = """CREATE TABLE markers (
     updated_at TEXT NOT NULL,
     locked_at TEXT,
     PRIMARY KEY (file_id, type))"""
-_V3_REPLACED = """CREATE TABLE replaced_decisions (
+_PRE_V4_REPLACED = """CREATE TABLE replaced_decisions (
     file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
     type TEXT NOT NULL,
     start_ms INTEGER,
@@ -39,11 +44,11 @@ _V3_REPLACED = """CREATE TABLE replaced_decisions (
 
 def _schema_3_database(path: str) -> None:
     raw = sqlite3.connect(path)
-    for stmt in store_mod._SCHEMA:
+    for stmt in store_schema.SCHEMA:
         if stmt.startswith("CREATE TABLE IF NOT EXISTS markers "):
-            stmt = _V3_MARKERS
+            stmt = _PRE_V4_MARKERS
         elif stmt.startswith("CREATE TABLE IF NOT EXISTS replaced_decisions "):
-            stmt = _V3_REPLACED
+            stmt = _PRE_V4_REPLACED
         raw.execute(stmt)
     raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '3')")
     raw.execute(
@@ -80,8 +85,8 @@ def test_a_v3_database_upgrades_with_every_row_lock_and_a_backup(tmp_path):
     finally:
         store.close()
 
-    assert store_mod.BACKUP_SUFFIX == ".pre-v4.bak"
-    backup = sqlite3.connect(path + store_mod.BACKUP_SUFFIX)
+    assert store_schema.backup_suffix(store_schema.SCHEMA_VERSION) == ".pre-v4.bak"
+    backup = sqlite3.connect(path + store_schema.backup_suffix(store_schema.SCHEMA_VERSION))
     try:
         assert backup.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "3"
         assert "spans" not in {r[1] for r in backup.execute("PRAGMA table_info(replaced_decisions)")}
@@ -91,7 +96,7 @@ def test_a_v3_database_upgrades_with_every_row_lock_and_a_backup(tmp_path):
 
 def _schema_4_database_without_original_title(path: str) -> None:
     raw = sqlite3.connect(path)
-    for stmt in store_mod._SCHEMA:
+    for stmt in store_schema.SCHEMA:
         raw.execute(stmt.replace(",\n        original_title TEXT", ""))
     raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '4')")
     raw.execute(
@@ -103,10 +108,6 @@ def _schema_4_database_without_original_title(path: str) -> None:
     raw.close()
 
 
-def _columns(store: MarkerStore) -> list[str]:
-    return [r["name"] for r in store._conn.execute("PRAGMA table_info(files)")]
-
-
 def test_a_v4_database_gains_the_original_title_and_keeps_its_rows(tmp_path):
     path = str(tmp_path / "markers.db")
     _schema_4_database_without_original_title(path)
@@ -116,43 +117,69 @@ def test_a_v4_database_gains_the_original_title_and_keeps_its_rows(tmp_path):
         rec = store.get_file("/m/Film.mkv")
         assert (rec.id, rec.size, rec.duration_ms, rec.is_movie, rec.original_title) == (1, 100, 600000, True, None)
         assert store._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "4"
-        assert store_mod.SCHEMA_VERSION == 4
+        assert store_schema.SCHEMA_VERSION == 4
     finally:
         store.close()
 
 
-def test_opening_a_database_twice_adds_the_original_title_once(tmp_path):
+def test_a_database_without_the_shared_cards_gains_them_once_and_keeps_its_shares(tmp_path):
     path = str(tmp_path / "markers.db")
-    _schema_4_database_without_original_title(path)
-
-    first = MarkerStore(path)
-    first.close()
-    second = MarkerStore(path)
-    try:
-        assert _columns(second).count("original_title") == 1
-        assert second.get_file("/m/Film.mkv").id == 1
-    finally:
-        second.close()
-
-
-def test_an_original_title_is_stored_and_a_listing_without_one_keeps_it(tmp_path):
-    identity = store_mod.FileIdentity("/m/Film.mkv", 100, 1)
-    store = MarkerStore(str(tmp_path / "markers.db"))
-    try:
-        first = store.upsert_file(identity, duration_ms=600000, season_key=None, is_movie=True)
-        assert first.original_title is None
-        named = store.upsert_file(
-            identity, duration_ms=600000, season_key=None, is_movie=True, original_title="PREZIDENTKA"
+    raw = sqlite3.connect(path)
+    for stmt in store_schema.SCHEMA:
+        raw.execute(stmt.replace(",\n        card_ends TEXT", ""))
+    raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '4')")
+    for i in (1, 2):
+        raw.execute(
+            "INSERT INTO files (id, canonical_path, size, mtime_ns, duration_ms, season_key, is_movie, updated_at) "
+            "VALUES (?, ?, 100, 1, 600000, NULL, 0, '2026-09-01T00:00:00+00:00')",
+            (i, f"/m/S01E0{i}.mkv"),
         )
-        assert named.original_title == "PREZIDENTKA"
-        again = store.upsert_file(identity, duration_ms=600000, season_key=None, is_movie=True)
-        assert again.original_title == "PREZIDENTKA"
-        replaced = store.upsert_file(
-            store_mod.FileIdentity("/m/Film.mkv", 200, 2), duration_ms=600000, season_key=None, is_movie=True
+    raw.execute(
+        "INSERT INTO season_end_pictures (file_a, file_b, start_ms, end_ms, offset_ms, check_version, share) "
+        "VALUES (1, 2, 0, 26000, 0, 5, 0.5)"
+    )
+    raw.commit()
+    assert "card_ends" not in {r[1] for r in raw.execute("PRAGMA table_info(season_end_pictures)")}
+    raw.close()
+
+    MarkerStore(path).close()
+    store = MarkerStore(path)
+    try:
+        assert store.get_end_picture(store_rows.EndPictureKey(1, 2, 0, 26_000, 0), 5) == store_rows.CachedShare(
+            0.5, None
         )
-        assert replaced.original_title == "PREZIDENTKA"
     finally:
         store.close()
+
+
+def test_a_database_from_before_the_flag_learns_which_intros_other_episodes_told(tmp_path):
+    path = str(tmp_path / "markers.db")
+    raw = sqlite3.connect(path)
+    for stmt in store_schema.SCHEMA:
+        raw.execute(stmt.replace("told_by_others INTEGER NOT NULL DEFAULT 0,", ""))
+    raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '4')")
+    reasons = (Rule.KNOWN_TITLES.phrase, Rule.KNOWN_PICTURES.phrase, Rule.LISTED_TITLES.phrase)
+    for file_id, reason in enumerate(reasons, start=1):
+        raw.execute(
+            "INSERT INTO files (id, canonical_path, size, mtime_ns, duration_ms, season_key, is_movie, updated_at) "
+            "VALUES (?, ?, 100, 1, 600000, '/m', 0, '2026-09-01T00:00:00+00:00')",
+            (file_id, f"/m/S01E0{file_id}.mkv"),
+        )
+        raw.execute(
+            "INSERT INTO decisions (file_id, type, status, reason, settings_fingerprint, decided_at) "
+            "VALUES (?, 'intro', 'decided', ?, 'f', '2026-09-01T00:00:00+00:00')",
+            (file_id, f"{reason}; single source (season_audio)"),
+        )
+    raw.commit()
+    raw.close()
+
+    for _opened in range(2):
+        store = MarkerStore(path)
+        try:
+            told = [store.get_decisions(file_id)[MarkerType.INTRO].told_by_others for file_id in (1, 2, 3)]
+        finally:
+            store.close()
+        assert told == [True, True, False]
 
 
 def test_a_database_from_before_use_ours_only_gains_its_table(tmp_path):
@@ -174,25 +201,9 @@ def test_a_database_from_before_use_ours_only_gains_its_table(tmp_path):
         store.close()
 
 
-def test_shares_table_added_without_schema_bump(tmp_path):
-    path = str(tmp_path / "markers.db")
-    _schema_4_database_without_original_title(path)
-    raw = sqlite3.connect(path)
-    raw.execute("DROP TABLE IF EXISTS theintrodb_shares")
-    raw.commit()
-    raw.close()
-
-    store = MarkerStore(path)
-    try:
-        assert store.share_rows(1) == {}
-        assert store._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "4"
-    finally:
-        store.close()
-
-
 def _schema_4_database_without_share_identity(path: str, *, with_shares: bool = True) -> None:
     raw = sqlite3.connect(path)
-    for stmt in store_mod._SCHEMA:
+    for stmt in store_schema.SCHEMA:
         if "theintrodb_shares" in stmt and not with_shares:
             continue
         for column in (
@@ -249,6 +260,8 @@ def test_a_v4_db_without_the_shares_table_gets_the_full_table(tmp_path):
         assert {"episode_tvdb", "mapping", "tidb_tvdb", "tidb_season", "tidb_episode"} <= columns
         indexes = {r["name"] for r in store._conn.execute("PRAGMA index_list(theintrodb_shares)")}
         assert "idx_theintrodb_shares_tidb" in indexes
+        assert store.share_rows(1) == {}
+        assert store._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "4"
     finally:
         store.close()
 
@@ -261,7 +274,7 @@ def test_open_refuses_a_newer_schema_version_before_any_ddl(tmp_path, monkeypatc
     path = str(tmp_path / "markers.db")
     raw = sqlite3.connect(path)
     raw.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-    raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(store_mod.SCHEMA_VERSION + 1),))
+    raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(store_schema.SCHEMA_VERSION + 1),))
     raw.commit()
     raw.close()
 
@@ -314,28 +327,6 @@ _V1_DECISIONS = """CREATE TABLE decisions (
     PRIMARY KEY (file_id, type))"""
 
 
-# The tables before schema 4 keyed ``markers`` by type alone and kept one ``replaced_decisions`` marker per type.
-_PRE_V4_MARKERS = """CREATE TABLE markers (
-    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
-    type TEXT NOT NULL,
-    start_ms INTEGER NOT NULL,
-    end_ms INTEGER NOT NULL,
-    decided_by TEXT NOT NULL,
-    locked INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL,
-    locked_at TEXT,
-    PRIMARY KEY (file_id, type))"""
-_PRE_V4_REPLACED = """CREATE TABLE replaced_decisions (
-    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
-    type TEXT NOT NULL,
-    start_ms INTEGER,
-    end_ms INTEGER,
-    decided_by TEXT NOT NULL DEFAULT '[]',
-    duration_ms INTEGER NOT NULL,
-    seen_at TEXT NOT NULL,
-    PRIMARY KEY (file_id, type))"""
-
-
 # `files` before schema 3 added `missing_since`.
 _PRE_V3_FILES = """CREATE TABLE files (
     id INTEGER PRIMARY KEY,
@@ -352,7 +343,7 @@ def _schema_1_database(path, version="1"):
     """A markers.db as schema 1 left it: no `markers.locked_at`, no `decisions.decided_by`, and none of the tables
     added later without a version bump (`replaced_decisions`, `replaced_versions`)."""
     raw = sqlite3.connect(path)
-    for stmt in store_mod._SCHEMA:
+    for stmt in store_schema.SCHEMA:
         if stmt.startswith(
             (
                 "CREATE TABLE IF NOT EXISTS markers ",
@@ -376,14 +367,14 @@ def test_open_upgrades_an_older_schema_version(tmp_path):
     s = MarkerStore(path)
     try:
         row = s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-        assert row["value"] == str(store_mod.SCHEMA_VERSION)
+        assert row["value"] == str(store_schema.SCHEMA_VERSION)
     finally:
         s.close()
 
 
 def test_a_schema_1_database_gains_the_lock_and_proposal_columns_and_keeps_its_rows(tmp_path):
-    """The columns added after schema 1 must reach an existing install: `_SCHEMA` is CREATE TABLE IF NOT EXISTS, so without
-    `_MIGRATIONS[1]` this database keeps the schema-1 tables and every read of the new columns raises."""
+    """The columns added after schema 1 must reach an existing install: `_SCHEMA` is CREATE TABLE IF NOT EXISTS, so
+    without `_MIGRATIONS[1]` this database keeps the schema-1 tables and every read of the new columns raises."""
     path = str(tmp_path / "markers.db")
     _schema_1_database(path)
     raw = sqlite3.connect(path)
@@ -406,7 +397,7 @@ def test_a_schema_1_database_gains_the_lock_and_proposal_columns_and_keeps_its_r
     s = MarkerStore(path)
     try:
         version = s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"]
-        assert version == str(store_mod.SCHEMA_VERSION)
+        assert version == str(store_schema.SCHEMA_VERSION)
         assert s.get_locked(1) == {T.INTRO: (Marker(T.INTRO, 1000, 30000, ("user",), locked=True),)}
         assert s.locked_at(1) == {}  # a lock from before the column has no date, and that must not read as "today"
         decision = s.get_decisions(1)[T.CREDITS]
@@ -433,7 +424,7 @@ def test_a_schema_2_database_gains_the_missing_mark_and_keeps_its_rows(tmp_path)
     """`files.missing_since` must reach an existing install: without `_MIGRATIONS[2]` every read of a file raises."""
     path = str(tmp_path / "markers.db")
     raw = sqlite3.connect(path)
-    for stmt in store_mod._SCHEMA:
+    for stmt in store_schema.SCHEMA:
         if stmt.startswith("CREATE TABLE IF NOT EXISTS markers "):
             stmt = _PRE_V4_MARKERS
         elif stmt.startswith("CREATE TABLE IF NOT EXISTS replaced_decisions "):
@@ -456,7 +447,7 @@ def test_a_schema_2_database_gains_the_missing_mark_and_keeps_its_rows(tmp_path)
     try:
         assert s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "4"
         # The database as it was before, for a downgrade: copied once, next to it.
-        backup = sqlite3.connect(path + store_mod.BACKUP_SUFFIX)
+        backup = sqlite3.connect(path + store_schema.backup_suffix(store_schema.SCHEMA_VERSION))
         try:
             assert backup.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "2"
             assert backup.execute("SELECT canonical_path FROM files").fetchall() == [("/m/Show/S01E01.mkv",)]
@@ -475,16 +466,16 @@ def test_the_pre_v4_copy_is_made_once_and_never_for_a_new_or_current_database(tm
     fresh = str(tmp_path / "fresh" / "markers.db")
     MarkerStore(fresh).close()
     MarkerStore(fresh).close()  # schema 4 already
-    assert not os.path.exists(fresh + store_mod.BACKUP_SUFFIX)
+    assert not os.path.exists(fresh + store_schema.backup_suffix(store_schema.SCHEMA_VERSION))
 
     path = str(tmp_path / "old" / "markers.db")
     os.makedirs(os.path.dirname(path))
     _schema_1_database(path)
     MarkerStore(path).close()
-    first = os.path.getmtime(path + store_mod.BACKUP_SUFFIX)
+    first = os.path.getmtime(path + store_schema.backup_suffix(store_schema.SCHEMA_VERSION))
     MarkerStore(path).close()
-    assert os.path.getmtime(path + store_mod.BACKUP_SUFFIX) == first
-    assert not os.path.exists(path + store_mod.BACKUP_SUFFIX + ".partial")
+    assert os.path.getmtime(path + store_schema.backup_suffix(store_schema.SCHEMA_VERSION)) == first
+    assert not os.path.exists(path + store_schema.backup_suffix(store_schema.SCHEMA_VERSION) + ".partial")
 
 
 def _losing_the_open_race(path, winner):
@@ -518,7 +509,7 @@ def test_a_second_process_opening_the_same_schema_1_store_migrates_nothing(tmp_p
     try:
         assert entered == ["opened"], "the race window was never entered"
         assert loser._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == str(
-            store_mod.SCHEMA_VERSION
+            store_schema.SCHEMA_VERSION
         )
         columns = {r[1] for r in loser._conn.execute("PRAGMA table_info(markers)").fetchall()}
         assert "locked_at" in columns  # the winner's migration stands; the loser neither repeated nor undid it
@@ -534,7 +525,7 @@ def test_losing_the_race_to_a_newer_build_is_still_refused(tmp_path):
     """
     path = str(tmp_path / "markers.db")
     _schema_1_database(path)
-    newer = str(store_mod.SCHEMA_VERSION + 1)
+    newer = str(store_schema.SCHEMA_VERSION + 1)
 
     def a_newer_build_wins():
         raw = sqlite3.connect(path)
@@ -558,46 +549,26 @@ def test_losing_the_race_to_a_newer_build_is_still_refused(tmp_path):
         raw.close()
 
 
-def test_a_failed_migration_leaves_the_schema_version_where_it_was(tmp_path, monkeypatch):
-    """The migration and the version write share one transaction: a half-migrated database must never record 2."""
-    path = str(tmp_path / "markers.db")
-    _schema_1_database(path)
-    monkeypatch.setattr(
-        store_mod,
-        "_MIGRATIONS",
-        {1: ("ALTER TABLE markers ADD COLUMN locked_at TEXT", "ALTER TABLE nope ADD COLUMN x TEXT")},
-    )
-    with pytest.raises(sqlite3.OperationalError):
-        MarkerStore(path)
-    raw = sqlite3.connect(path)
-    try:
-        assert raw.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "1"
-        columns = {r[1] for r in raw.execute("PRAGMA table_info(markers)").fetchall()}
-        assert "locked_at" not in columns  # the first ALTER rolled back with the second
-    finally:
-        raw.close()
-
-
 def test_migration_runs_and_bumps_version(tmp_path, monkeypatch):
     """A real ALTER TABLE migration must actually run (not just an empty-migrations bump), and
     it must run BEFORE `_SCHEMA` -- a `_SCHEMA` index on the migration's new column would fail with
     "no such column" if a mutant applied `_SCHEMA` first, so its existence proves the ordering."""
     path = str(tmp_path / "markers.db")
     raw = sqlite3.connect(path)
-    for stmt in store_mod._SCHEMA:
+    for stmt in store_schema.SCHEMA:
         raw.execute(stmt)
     raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '0')")
     raw.commit()
     raw.close()
 
-    monkeypatch.setattr(store_mod, "_MIGRATIONS", {0: ("ALTER TABLE evidence ADD COLUMN probe TEXT",)})
+    monkeypatch.setattr(store_schema, "MIGRATIONS", {0: ("ALTER TABLE evidence ADD COLUMN probe TEXT",)})
     monkeypatch.setattr(
-        store_mod, "_SCHEMA", (*store_mod._SCHEMA, "CREATE INDEX IF NOT EXISTS idx_probe ON evidence(probe)")
+        store_schema, "SCHEMA", (*store_schema.SCHEMA, "CREATE INDEX IF NOT EXISTS idx_probe ON evidence(probe)")
     )
     s = MarkerStore(path)
     try:
         version = s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"]
-        assert version == str(store_mod.SCHEMA_VERSION)
+        assert version == str(store_schema.SCHEMA_VERSION)
         cols = {c[1] for c in s._conn.execute("PRAGMA table_info(evidence)").fetchall()}
         assert "probe" in cols
         index_exists = s._conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_probe'").fetchone()
@@ -611,15 +582,15 @@ def test_migration_failure_leaves_version_and_schema_unchanged(tmp_path, monkeyp
     leave schema_version unbumped; fixing the migration and reopening must then succeed cleanly."""
     path = str(tmp_path / "markers.db")
     raw = sqlite3.connect(path)
-    for stmt in store_mod._SCHEMA:
+    for stmt in store_schema.SCHEMA:
         raw.execute(stmt)
     raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '0')")
     raw.commit()
     raw.close()
 
     monkeypatch.setattr(
-        store_mod,
-        "_MIGRATIONS",
+        store_schema,
+        "MIGRATIONS",
         {0: ("ALTER TABLE evidence ADD COLUMN probe TEXT", "THIS IS NOT VALID SQL")},
     )
     with pytest.raises(sqlite3.OperationalError):
@@ -632,11 +603,11 @@ def test_migration_failure_leaves_version_and_schema_unchanged(tmp_path, monkeyp
     assert version == "0"
     assert "probe" not in cols
 
-    monkeypatch.setattr(store_mod, "_MIGRATIONS", {0: ("ALTER TABLE evidence ADD COLUMN probe TEXT",)})
+    monkeypatch.setattr(store_schema, "MIGRATIONS", {0: ("ALTER TABLE evidence ADD COLUMN probe TEXT",)})
     s = MarkerStore(path)
     try:
         row = s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-        assert row["value"] == str(store_mod.SCHEMA_VERSION)
+        assert row["value"] == str(store_schema.SCHEMA_VERSION)
         cols2 = {c[1] for c in s._conn.execute("PRAGMA table_info(evidence)").fetchall()}
         assert "probe" in cols2
     finally:

@@ -7,10 +7,11 @@ reads the season and the next ones reuse it.
 Three kinds of facts are kept:
 
 * What the disks say (the season's video files, the previous season's first episodes, each sibling's size and mtime).
-  Before an entry is reused, each folder of the season is stat'd and its mtime compared with the one recorded when the
-  listing was read (:meth:`SeasonEntry.watch`); a file added, removed or renamed (a Sonarr import) changes it, so the
-  entry is rebuilt, and so it is when a folder can't be stat'd. What the folder's mtime can't show, and so can be up to
-  ``ttl_s`` old, is a sibling overwritten in place (same name, new size or mtime) and a change in the previous season's
+  Before an entry is reused, each folder of the season is stat'd and its device, inode and mtime compared with the ones
+  recorded when the listing was read (:meth:`SeasonEntry.watch`); a file added, removed or renamed (a Sonarr import)
+  moves the mtime and a remount moves the device or inode, so the entry is rebuilt, and so it is when a folder can't be
+  stat'd. What that can't show, and so can be up to ``ttl_s`` old, is a change made in the same mtime tick as the
+  listing, a sibling overwritten in place (same name, new size or mtime) and a change in the previous season's
   folders. That is acceptable: the file being checked always stats itself and decides on its own identity, and the
   sibling's own check does the same when its turn comes. An episode checked just before its sibling was overwritten
   could see the old sibling before this cache existed too (the order of two checks was always a race).
@@ -53,13 +54,6 @@ def _folder_stamp(folder: str) -> tuple[int, int, int] | None:
     return st.st_dev, st.st_ino, st.st_mtime_ns
 
 
-def _folder_mtime_ns(folder: str) -> int | None:
-    try:
-        return os.stat(folder).st_mtime_ns
-    except OSError:
-        return None
-
-
 class SeasonResults:
     """What ``markers.db`` said about a season's files while ``MarkerStore.season_generation`` was ``generation``."""
 
@@ -80,17 +74,19 @@ class SeasonEntry:
         self._once: dict[str, Any] = {}
         self._results = SeasonResults(-1)
         self._guards: dict[str, threading.RLock] = {}
-        self._watched: dict[str, int | None] = {}
+        self._watched: dict[str, tuple[int, int, int] | None] = {}
 
     def watch(self, folders: Collection[str]) -> None:
-        """Record the folders' mtimes (None for one that can't be stat'd), to compare with in :meth:`folders_changed`.
+        """Record the folders' stamps (device, inode and mtime; None for one that can't be stat'd), to compare with in
+        :meth:`folders_changed`.
         Called before the folders are listed, so a change while they are listed shows up at the next check."""
-        self._watched = {folder: _folder_mtime_ns(folder) for folder in folders}
+        self._watched = {folder: _folder_stamp(folder) for folder in folders}
 
     def folders_changed(self) -> bool:
-        """Whether a watched folder's mtime differs from the recorded one, or it can't be stat'd now."""
+        """Whether a watched folder's device, inode or mtime differs from the recorded one, or it can't be stat'd
+        now."""
         for folder, recorded in self._watched.items():
-            current = _folder_mtime_ns(folder)
+            current = _folder_stamp(folder)
             if current is None or current != recorded:
                 return True
         return False
@@ -170,8 +166,8 @@ class SeasonCache:
                 del self._entries[folder]
 
     def listing(self, folder: str, read: Callable[[], Any]) -> Any:
-        """What ``read`` makes of a folder's listing, reused for ``ttl_s`` while the folder's device, inode and mtime stay
-        the ones stat'd before it was read. Nothing is kept when the folder can't be stat'd or changed less than
+        """What ``read`` makes of a folder's listing, reused for ``ttl_s`` while the folder's device, inode and mtime
+        stay the ones stat'd before it was read. Nothing is kept when the folder can't be stat'd or changed less than
         ``_SETTLED_NS`` ago, and an error ``read`` raises is passed on (nothing kept either).
 
         Args:

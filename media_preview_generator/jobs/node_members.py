@@ -1,4 +1,4 @@
-"""What the node registry says about worker group members that run on a remote node (spec §5, §10.2).
+"""What the node registry says about worker group members that run on a remote node.
 
 The worker pool reads one ``NodeHardware`` snapshot per reconcile and keeps it with its targets, so capacity, member
 snapshots and new worker slots all agree on the same view of each node until the next reconcile. Policies without a
@@ -9,8 +9,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from loguru import logger
+
+if TYPE_CHECKING:
+    from .worker import Worker
 
 # Settings hold no per-device FFmpeg thread value for a node's GPU (``gpu_config`` describes this app's GPUs), so a
 # node GPU worker uses the same default a local GPU gets when ``gpu_config`` has no entry for it.
@@ -21,6 +25,7 @@ MEMBER_STATE_NODE_UNAVAILABLE = "node_unavailable"
 _REASON_NODE_REMOVED = "node removed"
 _REASON_NODE_UNKNOWN = "node status unavailable"
 _REASON_GPU_MISSING = "GPU not found on this node"
+_REASON_GPU_FAILED = "GPU failed its test on this node"
 
 _failed_reads: set[str] = set()
 
@@ -61,17 +66,17 @@ class NodeHardware:
     def node_name(self, node_id: str) -> str:
         """The node's display name, falling back to its id."""
         view = self.views.get(node_id)
-        return (getattr(view, "name", "") or node_id) if view is not None else node_id
+        return (view.name or node_id) if view is not None else node_id
 
     def node_state(self, node_id: str) -> str | None:
         """The node's registry state (``ready``, ``offline``...), or ``None`` when the registry no longer knows it."""
         view = self.views.get(node_id)
-        return getattr(view, "state", None) if view is not None else None
+        return view.state if view is not None else None
 
     def node_cause(self, node_id: str) -> str:
         """Why an offline node is offline (``restarting``, ``rate_limited``...); ``""`` otherwise or when unknown."""
         view = self.views.get(node_id)
-        return str(getattr(view, "cause", "") or "") if view is not None else ""
+        return view.cause if view is not None else ""
 
     def member_can_come_back(self, policy: dict) -> bool:
         """Whether a node member has workers now, or may get them again without anyone changing anything.
@@ -95,7 +100,7 @@ class NodeHardware:
             return capacity is not None and capacity.reason == _REASON_NODE_UNKNOWN
         if self.member(policy).available:
             return True
-        return getattr(view, "state", None) in (STATE_OFFLINE, STATE_CONNECTING, STATE_GPU_LOST)
+        return view.state in (STATE_OFFLINE, STATE_CONNECTING, STATE_GPU_LOST)
 
     def node_ref(self, node_id: str | None) -> dict | None:
         """``{"id", "name"}`` for a worker status row; ``None`` for this app."""
@@ -121,9 +126,12 @@ class NodeHardware:
         if not capacity.gpu:
             return NodeMemberHardware(False, reason, name)
         view = self.views.get(node_id)
-        for index, gpu in enumerate(getattr(view, "gpus", ()) or ()):
-            if isinstance(gpu, dict) and gpu.get("device") == policy.get("device") and gpu.get("status") != "failed":
-                return NodeMemberHardware(True, "", name, dict(gpu), index)
+        for index, gpu in enumerate(view.gpus if view is not None else ()):
+            if isinstance(gpu, dict) and gpu.get("device") == policy.get("device"):
+                # The same rule as the registry's lost-GPU check: only a GPU the node reports "ok" takes work.
+                if gpu.get("status") == "ok":
+                    return NodeMemberHardware(True, "", name, dict(gpu), index)
+                return NodeMemberHardware(False, _REASON_GPU_FAILED, name)
         return NodeMemberHardware(False, _REASON_GPU_MISSING, name)
 
 
@@ -134,8 +142,7 @@ def registry_revision() -> int:
     """The registry's current revision; it bumps on any node state or capacity change."""
     from ..nodes.registry import get_registry
 
-    revision = getattr(get_registry(), "revision", 0)
-    return revision if type(revision) is int else 0
+    return get_registry().revision
 
 
 def read_node_hardware(policies: Iterable[dict]) -> NodeHardware:
@@ -156,14 +163,14 @@ def read_node_hardware(policies: Iterable[dict]) -> NodeHardware:
     from ..nodes.registry import NodeCapacity, get_registry
 
     registry = get_registry()
-    revision = getattr(registry, "revision", 0)
+    revision = registry.revision
     views: dict = {}
     capacities: dict = {}
     for node_id in node_ids:
         try:
             views[node_id] = registry.view(node_id)
             capacities[node_id] = registry.capacity(node_id)
-        except Exception as exc:  # noqa: BLE001 - any registry failure must read as "no capacity", not stop reconcile
+        except Exception as exc:  # any registry failure must read as "no capacity", not stop reconcile
             if node_id not in _failed_reads:
                 logger.warning(
                     "Could not read node {} from the node registry ({}); its members get no workers", node_id, exc
@@ -173,7 +180,7 @@ def read_node_hardware(policies: Iterable[dict]) -> NodeHardware:
             capacities[node_id] = NodeCapacity(False, False, _REASON_NODE_UNKNOWN)
         else:
             _failed_reads.discard(node_id)
-    return NodeHardware(revision if type(revision) is int else 0, views, capacities)
+    return NodeHardware(revision, views, capacities)
 
 
 def member_detected(policy: dict, local_devices: set[str] | dict, nodes: NodeHardware) -> bool:
@@ -204,7 +211,6 @@ def note_waiting_for_nodes(node_ids: Iterable[str]) -> None:
         logger.debug("Could not bring the next check of nodes {} forward: {}", sorted(node_ids), exc)
 
 
-def worker_node_id(worker: object) -> str | None:
-    """The node a worker runs on, or ``None`` for this app (also for stand-in workers without the attribute)."""
-    node_id = getattr(worker, "node_id", None)
-    return node_id if isinstance(node_id, str) and node_id else None
+def worker_node_id(worker: Worker) -> str | None:
+    """The node a worker runs on, or ``None`` for this app."""
+    return worker.node_id or None

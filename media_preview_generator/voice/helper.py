@@ -1,11 +1,13 @@
 """The voice activity helper process: ffmpeg's audio in, one speech bit per second out.
 
-    python -m media_preview_generator.voice.helper --ffmpeg F --path P --index N --seconds S
+    python -m media_preview_generator.voice.helper --ffmpeg F --path P --index N --seconds S [--start T]
     python -m media_preview_generator.voice.helper --check
 
 A process of its own so ONNX Runtime never loads into the web app and a kill (cancel, timeout) takes ffmpeg with it.
 It writes ``progress <audio seconds>`` lines to stderr and, last, one JSON line to stdout:
-``{"bits": "0101...", "audio_s": 123.4}``. Exit 0 on success, 2 when ffmpeg failed or the audio is much shorter than the file's video and audio run, 3 when the model can't be used.
+``{"bits": "0101...", "audio_s": 123.4}``. With ``--start`` only the ``--seconds`` from there are read.
+Exit 0 on success, 2 when ffmpeg failed on the file or the audio is much shorter than the file's video and audio run,
+3 when the model can't be used, 4 when ffmpeg was stopped or couldn't be run, which says nothing about the file.
 """
 
 from __future__ import annotations
@@ -19,10 +21,12 @@ import tempfile
 import numpy as np
 
 from .. import utils
+from ..audio_jobs.file_fault import HELPER_EXIT_FILE_FAULT, ffmpeg_failed_on_file
 from . import detector, extract
 
-EXIT_FFMPEG = 2
+EXIT_FFMPEG = HELPER_EXIT_FILE_FAULT
 EXIT_MODEL = 3
+EXIT_FFMPEG_NOT_RUN = 4
 CHUNK_BYTES = 3 * 64 * 1024
 PROGRESS_EVERY_S = 10.0
 # The audio must cover this share of the length the file's video and audio run, less a few seconds of slack.
@@ -41,7 +45,15 @@ def _stream(args: argparse.Namespace, windows: detector.WindowProbabilities) -> 
     errors = tempfile.TemporaryFile()
     # Dies with this helper: one killed while a pause holds them both would leave ffmpeg stopped for good.
     proc = subprocess.Popen(
-        utils.dies_with_parent(extract.command(args.ffmpeg, args.path, args.index)),
+        utils.dies_with_parent(
+            extract.command(
+                args.ffmpeg,
+                args.path,
+                args.index,
+                start_s=args.start,
+                length_s=args.seconds if args.start else None,
+            )
+        ),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=errors,
@@ -85,12 +97,13 @@ def _expected_audio_s(args: argparse.Namespace) -> float:
     reports its short real end, so it is judged against that end.
 
     Args:
-        args: The parsed helper arguments (``ffmpeg``, ``path``, ``seconds``).
+        args: The parsed helper arguments (``ffmpeg``, ``path``, ``seconds``, ``start``).
 
     Returns:
-        The probed length when it is positive and below ``--seconds``; otherwise ``--seconds`` (also when ffprobe fails).
+        What the probed length leaves after ``--start`` when that is below ``--seconds``; otherwise ``--seconds`` (also
+        when ffprobe fails or finds no length).
     """
-    from ..markers.probe import ProbeError, ffprobe_path_for, probe_media
+    from ..media.ffprobe import ProbeError, ffprobe_path_for, probe_media
 
     try:
         found = probe_media(args.path, ffprobe=ffprobe_path_for(args.ffmpeg), timeout_s=PROBE_TIMEOUT_S)
@@ -98,7 +111,7 @@ def _expected_audio_s(args: argparse.Namespace) -> float:
         return float(args.seconds)
     if found.duration_ms is None or found.duration_ms <= 0:
         return float(args.seconds)
-    return min(float(args.seconds), found.duration_ms / 1000)
+    return min(float(args.seconds), max(0.0, found.duration_ms / 1000 - args.start))
 
 
 def check() -> int:
@@ -123,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--path")
     parser.add_argument("--index", type=int)
     parser.add_argument("--seconds", type=int)
+    parser.add_argument("--start", type=float, default=0.0)
     args = parser.parse_args(argv)
     if args.check:
         return check()
@@ -136,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     windows = detector.WindowProbabilities(session)
     audio_s, failed = _stream(args, windows)
     if failed is not None:
-        return EXIT_FFMPEG
+        return EXIT_FFMPEG if ffmpeg_failed_on_file(failed) else EXIT_FFMPEG_NOT_RUN
     # ffmpeg can decode a truncated file to its end with exit 0: a map of mostly silence would be written as done.
     if audio_s < args.seconds * MIN_AUDIO_SHARE - MIN_AUDIO_SLACK_S:
         expected_s = _expected_audio_s(args)

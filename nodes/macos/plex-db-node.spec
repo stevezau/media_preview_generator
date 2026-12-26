@@ -5,58 +5,20 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 import os
+import sys
 
 HERE = SPECPATH  # noqa: F821 - PyInstaller defines it: the folder this spec is in
+STANDALONE = os.path.join(HERE, "..", "standalone")
+sys.path.insert(0, STANDALONE)
 
-# What the Windows spec leaves out, for the same reasons: the worker role and the app's web UI, which the Plex
-# database role never imports.
-EXCLUDES = [
-    "media_preview_generator.web",
-    "media_preview_generator.gpu",
-    "media_preview_generator.processing",
-    "media_preview_generator.jobs",
-    "media_preview_generator.nodes.server.ops",
-    "numpy",
-    "cv2",
-    "onnxruntime",
-    "sqlalchemy",
-    "apscheduler",
-    "plexapi",
-    "flask_socketio",
-    "pymediainfo",
-    "tkinter",
-    "gunicorn",
-    "setuptools",
-    "pkg_resources",
-    "_distutils_hack",
-    "PIL._avif",
-    "PIL.AvifImagePlugin",
-    "PIL._webp",
-    "PIL.WebPImagePlugin",
-    "PIL._imagingcms",
-    "PIL.ImageCms",
-    "PIL.ImageQt",
-    "PIL.ImageTk",
-]
-
-# Loaded by name inside functions (create_node_app mounts the role; the entry point and plex_db ask macplatform on
-# macOS only; --undo-loudness runs loudness.undo).
-HIDDEN = [
-    "media_preview_generator.loudness.undo",
-    "media_preview_generator.nodes.server.app",
-    "media_preview_generator.nodes.server.plex_db",
-    "media_preview_generator.nodes.server.macplatform",
-    "media_preview_generator.nodes.server.wsgi",
-    "media_preview_generator.markers.publishers.plex_chapters",
-    "waitress",
-]
+from bundle import EXCLUDES, HIDDEN  # found on the path just added
 
 a = Analysis(
-    [os.path.join(HERE, "..", "standalone", "plex_db_node.py")],
+    [os.path.join(STANDALONE, "plex_db_node.py")],
     pathex=[],
     binaries=[],
     datas=[],
-    hiddenimports=HIDDEN,
+    hiddenimports=[*HIDDEN, "media_preview_generator.plex_db.macplatform"],
     hookspath=[],
     runtime_hooks=[],
     excludes=EXCLUDES,
