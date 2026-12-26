@@ -11,8 +11,8 @@ from loguru import logger
 from ..utils import log_swallowed
 from .external_ids import ServerIdentity, merge_ids, show_folder
 from .job_log import show_name
-from .models import ONLINE_SOURCES, SOURCE_LABELS, MarkerType, MediaIds, Source
-from .pipeline_context import PipelineContext
+from .models import MarkerType, MediaIds, Source
+from .pipeline_context import ONLINE_LABELS, PipelineContext
 from .pipeline_item import ItemServers
 from .settings import GlobalMarkersSettings
 from .sources import introdb, skipdb, theintrodb
@@ -32,7 +32,6 @@ NO_DATA_RETRY_SPREAD_DAYS = 14
 SERIES_NO_ENTRY_MISSES = 3
 SERIES_NO_ENTRY_PAUSE = timedelta(days=7)
 _SERIES_PAUSED_SOURCES = frozenset({Source.THEINTRODB})
-ONLINE_LABELS = {source: SOURCE_LABELS[source] for source in ONLINE_SOURCES}
 PARSER_VERSIONS = {
     Source.THEINTRODB: theintrodb.PARSER_VERSION,
     Source.INTRODB: introdb.PARSER_VERSION,

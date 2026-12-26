@@ -17,10 +17,9 @@ from .audio.fingerprint import ChromaprintState
 from .audio.season import SeasonReadAhead
 from .credits.textdet_helper import TextDetState
 from .job_log import RunNotes, totals_line
-from .models import Candidate, MarkerType, Source
+from .models import ONLINE_SOURCES, SOURCE_LABELS, Candidate, MarkerType, Source
 from .models import utcnow as _utcnow
 from .outcomes import ServerStatus
-from .pipeline_lookups import ONLINE_LABELS
 from .publishers.base import CapabilityReport
 from .season_cache import SeasonCache
 from .settings import GlobalMarkersSettings
@@ -28,6 +27,7 @@ from .source_counts import DecidedByTally
 from .sources.online import LookupResult
 from .store import FileRecord, MarkerStore
 
+ONLINE_LABELS = {source: SOURCE_LABELS[source] for source in ONLINE_SOURCES}
 LocalDetector = Callable[..., "DetectorAnswer"]
 
 

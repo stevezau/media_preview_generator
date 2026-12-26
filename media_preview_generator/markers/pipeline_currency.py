@@ -19,10 +19,10 @@ from .decide import (
 )
 from .missing import gone_now
 from .models import SERVER_SOURCES, STALE_SERVER_MARKERS_DETAIL, Candidate, MarkerType, Source
-from .pipeline_context import LocalDetectorSpec, PipelineContext
+from .pipeline_context import ONLINE_LABELS, LocalDetectorSpec, PipelineContext
 from .pipeline_facts import Owning, answer_from_another_version, answered_at_this_version, decision_order, rests_only_on
 from .pipeline_item import ItemServers
-from .pipeline_lookups import ONLINE_LABELS, PARSER_VERSIONS
+from .pipeline_lookups import PARSER_VERSIONS
 from .store import DecisionRow, EvidenceRow, FileRecord, MarkerStore, PreviousDecision
 
 CHAPTERS_AND_SERVERS = frozenset({Source.CHAPTERS.value, *(s.value for s in SERVER_SOURCES)})

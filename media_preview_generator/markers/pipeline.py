@@ -65,7 +65,7 @@ from .outcomes import (
     file_outcome,
     kept_own_reason,
 )
-from .pipeline_context import LocalDetectorSpec, PipelineContext
+from .pipeline_context import ONLINE_LABELS, LocalDetectorSpec, PipelineContext
 from .pipeline_currency import (
     all_decided,
     carry_over_decisions,
@@ -128,7 +128,6 @@ from .pipeline_log import (
     start_stage,
 )
 from .pipeline_lookups import (
-    ONLINE_LABELS,
     STORED_LOOKUPS,
     count_skipped,
     enabled_types,
