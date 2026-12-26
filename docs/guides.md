@@ -1045,395 +1045,176 @@ You can turn on both. The scanner then catches any new-item event Plex drops.
 ---
 ## Intro & Credits
 
-Intro & Credits creates Skip Intro and Skip Credits markers for Plex, Jellyfin and Emby. Each file is checked once, using its
-chapters, online databases, the theme tune matched across a season, and the on-screen credit roll. The markers are then
-published to every server that has the file. A marker is published only when the evidence agrees. Otherwise nothing is
-written for that marker type. [Skip intro and credits](skip-intro-credits.md) explains the feature, and the
-[reference](reference.md#intro--credits) has every setting.
+Intro & Credits creates Skip Intro and Skip Credits markers for Plex, Jellyfin and Emby. Each file is checked once, and the
+markers go to every server that has it. Nothing is written for a marker type the evidence doesn't support.
+[Skip intro and credits](skip-intro-credits.md) explains the feature, and the [reference](reference.md#intro--credits) has
+every setting.
 
 ### Turning it on
 
-Detection settings are shared by every server and live in **Settings → Intro & Credits**. What each server receives is set
-per server, in **Servers → (server) → Edit → Processing → Intro & Credits → Send Intro & Credits markers to this server**. A
-server is off by default, even after you set up the shared settings.
+1. Choose what to find and where to look under **Settings → Intro & Credits**. These settings are shared by every server.
+   **What to detect** has **Intros** (TV episodes), **Credits** (TV episodes and movies) and **Recaps** (Jellyfin only, off
+   by default).
+2. Turn on **Servers → (server) → Edit → Processing → Intro & Credits → Send Intro & Credits markers to this server**. It is
+   off for every server until you do. Plex needs [database access](#plex-writing-straight-into-plexs-database). Jellyfin and
+   Emby need a plugin ([Jellyfin](#jellyfin-the-media-preview-bridge-plugin),
+   [Emby](#emby-the-media-preview-bridge-for-emby-plugin)).
+3. On the server's **Libraries** tab, switch on the libraries in the **Intro & Credits** column. It is separate from the
+   **Previews** column. Sports libraries start off. Plex Photo libraries aren't supported.
 
-Once the switch is on, that server's **Libraries** tab gets an **Intro & Credits** column beside **Previews**. Switch on the
-libraries that get markers. The two columns are independent: a library can get markers without previews, or previews without
-markers. Sports libraries start off, and you can switch one on by hand. Plex Photo libraries aren't supported.
-
-Turning the per-server switch off, or revoking the Plex database-write confirmation, takes effect immediately, including for a
-job that's already running: its next per-file write to that server is skipped.
+Turning the server switch off, or revoking the Plex database-write confirmation, applies at once, also to a running job.
 
 ### Sources and the publish rule
 
-In **Settings → Intro & Credits**, **Where to check** lists every source in the order it's checked. Drag to reorder. Each
-source's ⓘ says what it is and when it's used.
+**Settings → Intro & Credits → Where to check** lists the sources in the order they're checked. Drag to reorder.
 
-| Source | Notes |
+| Source | What it needs and what it's good for |
 |---|---|
-| Chapters inside the file | Free, and exact when present. On a TV episode (a file whose name has a season and an episode number) a chapter named `Ending` counts as credits. On a movie it doesn't, because it is usually the last scene. `End` alone never counts. An intro chapter counts as much longer than the rest of the season's when it is more than twice their median and more than 30 seconds longer than it, and at least 2 other episodes have one. It doesn't decide alone: another source that isn't a server's own marker has to agree. When none does, the other sources decide without the chapter where they can. |
-| TheIntroDB | Optional **API key** (masked once saved). Works without a key. Your own free key raises the daily limit. Off by default. See below. |
-| IntroDB.app | No key needed. TV only. |
-| SkipDB | Free. Counts only an answer matched to your file's own length, and only once another source agrees with it. |
-| Matching audio across a season | TV intros. Finds the theme tune a season's episodes share and publishes an intro by itself when nothing else answers, so a show no online database has still gets intros. Needs an ffmpeg with chromaprint, which the amd64 Docker image has. Elsewhere Settings shows **Not available** and why. It uses the CPU on the worker that runs the file. |
-| On-screen credit text | Finds where the credit roll starts from text on screen near the end of the file ([where it looks](#where-to-look-for-credits)). It publishes credits on its own, and stops the skip at the last credit when a scene follows the roll. When an episode shows names while its last scene is still playing, the skip starts after that scene ([details](#credits-over-an-episodes-last-scene)). A GPU worker uses its GPU when a quick self-test shows it finds the same text as the CPU. A CPU worker uses the CPU. On TV recordings with a channel logo or other on-screen graphics it is about as accurate as Plex's own credits detection. It gives no answer for a file with text on screen through most of its ending (a burnt-in timecode). On TV recordings with channel graphics it can skip into the story, and it can put credits on sports broadcasts, which have none. A file that stops before the length it says it has (a download cut short) has no ending to read: the job log says so, and the file isn't read again until it changes. A file that times out is left alone for a day unless it changes or you **Re-detect** it. |
-| Markers already on your servers | A second opinion only. See below. |
+| Chapters inside the file | Free, and exact when present. |
+| TheIntroDB | Online, TV and movies. Off by default. Works without a key (500 lookups a day). Your own free **API key** raises that. See [TheIntroDB](#theintrodb). |
+| IntroDB.app | Online, no key. TV only. |
+| SkipDB | Online, free. Counts only an answer matched to your file's length. |
+| Matching audio across a season | TV intros. Finds the theme tune a season's episodes share, so it covers shows no database has. Uses the CPU on the worker that runs the file. Needs an ffmpeg with chromaprint, which the amd64 Docker image has. |
+| On-screen credit text | Finds the credit roll from text near the end of the file. Runs on a GPU worker's GPU when it passes a quick self-test, otherwise on the CPU. |
+| Markers already on your servers | A second opinion only. |
 
-How a file is decided:
+On-screen credit text is weaker on TV recordings with a channel logo or other graphics (it can skip into the story), can put
+credits on sports broadcasts, and gives no answer when text stays on screen through most of the ending (a burnt-in
+timecode). A download cut short isn't read again until it changes. A file that times out waits a day, unless it changes or
+you **Re-detect** it.
 
-- Each marker type is decided on its own, so one can be sent when the other isn't found.
-- Two answers agree when their intro ends are within 5 seconds, or their credits starts within 10 seconds. When sources
-  agree, the one higher in your order supplies an intro's end or a credits start. Season audio's intro end is used over
-  IntroDB's or TheIntroDB's, and credit text can set where credits start.
-- Chapters decide on their own, unless two other independent sources agree on something different.
-- An online database's answer is published once an independent source agrees with it: credit text, season audio, another
-  database, or a server's own marker. IntroDB and TheIntroDB count as one source.
-- When season audio and an online database both have the titles but don't agree on where they end, the intro is the part
-  both cover. That part has to be at least 20 seconds long, or 10 when the show's name is on screen in season audio's
-  intro. With the name on screen and a season audio intro under 10 seconds, the listing has to cover all of it. When
-  one of your servers has its own intro marker, that part isn't written: the other rules here decide, or the server
-  keeps its marker.
-- Online databases sometimes list the recap or a scene as the intro. When season audio hears the titles somewhere else
-  and no two sources agree, season audio's intro is used if one of these is true:
-  - the show's name is on screen during it, or in the 2 seconds after it;
-  - the name isn't on screen in either place, at least three other episodes play the same sound, it starts 20 seconds or
-    more into the file, and the listing doesn't overlap it;
-  - one of your servers has its own intro marker that ends within 5 seconds of it, at least three other episodes play
-    the same sound, it starts 20 seconds or more into the file, and the listing doesn't overlap it;
-  - one of your servers has its own intro marker that ends within 5 seconds of it, and a single online database answers,
-    with times that overlap it.
+### How it decides<a id="agreement-and-order"></a>
 
-  An opening under 20 seconds at the very start of the file doesn't count here, and neither does one that a
-  server's own marker contradicts. A file with an intro chapter doesn't use this rule.
-- An online database can time a whole season on another release, for example one without the channel's logo at the start.
-  When IntroDB or TheIntroDB lists an intro of the same length as season audio's, and at least two other episodes of the
-  season are off by the same amount, the times season audio heard in your file are used. An intro under 20 seconds that
-  plays at the same time in every episode can be a logo, so it doesn't count. Neither does a listing that another source
-  agrees with, or any listing for a file with an intro chapter.
-- A single answer decides alone only when it checks your file's own cut: credit text (credits) or season audio (intros). A
-  lone IntroDB, TheIntroDB or SkipDB answer publishes an intro only when your files confirm it (see
-  [Season audio](#season-audio)), and never credits. When season audio finds an opening of 10 to 20 seconds
-  at the very start of the file, the show's name on screen, IntroDB, TheIntroDB or the show's other episodes have to
-  confirm it.
-- Answers fail the sanity checks if an intro runs to the end of the file, or credits start before the last 25% (or
-  before your credits window, and never before the middle). A movie's credits can start at most 15 minutes before the
-  end, or a tenth of the film if that is longer (or your movie window, if that is longer still). On an episode under 30
-  minutes, credit text and an online database that agree on a credits start may place it anywhere in the part searched
-  for credit text.
-- An intro that starts after 35% of the file needs two separate proofs. It may end up to 5 seconds into the credits, and
-  overlap the recap by up to 5 seconds. A recap that starts after 35% fails the sanity checks.
-  - A proof is one of these: IntroDB or TheIntroDB (they count as one), SkipDB, the file's own "Intro" chapter, a
-    server's own marker, the same sound in the show's other episodes (in at least three, or in two that have it as
-    their own intro), or a title card with only the show's name on screen. An intro that rests on the card has to end
-    at least 2 minutes before the credits.
-  - Two answers whose starts and ends are both within 0.06 seconds count as one, because one database copied the other.
-  - Such an intro also replaces an earlier one that rests on an intro chapter alone, or on a 10 to 20 second opening
-    that season audio alone found.
-- With **Keep Plex's** or **Keep Emby's** on, that server's own marker of a type stays unless it's impossible for the file
-  (outside it, or under 3 seconds).
-- If nothing clears the bar, nothing is written for that type. The file's other marker type is still sent, and you can add
-  or adjust one in the Inspector.
+Intros, credits and recaps are each decided on their own. A marker is published when one of
+these is true:
 
-Markers already on a Plex, Jellyfin or Emby server only confirm another source. They never publish on their own. They can
-shorten a skip (a later intro start, an earlier credits end), or take an intro's start back to where another source has
-it. When credits are already decided, credits a server marks again after a scene are added to them. The frames are
-checked against a server's credits marks when the file is read, so marks a server adds after this app has found the
-credits are used only as above until the file is read again. Plex keeps one
-marker set per item, so when a Plex item has another version whose length differs from this file's by more than 2
-seconds, that server's markers aren't used for this file. If you lose or reset the app's config folder, or remove and add the Plex server again, markers this app wrote to
-Plex before that read back as Plex's own for those files. They can shorten a marker, be the second opinion that publishes
-one, or keep one from being written. When you remove another plugin's markers from Jellyfin, use **Re-detect** on the file
-so they stop counting.
+- A chapter in the file has it, and no two other sources agree on something different. On a TV episode a chapter named
+  `Ending` counts as credits. On a movie it doesn't. `End` alone never counts. An intro chapter far longer than the rest of
+  the season's needs another source to agree.
+- Two independent sources agree: intro ends within 5 seconds, or credits starts within 10 seconds. IntroDB and TheIntroDB
+  count as one. The source higher in your order usually supplies the times.
+- One source that reads your file has it: on-screen credit text (credits) or matching audio across a season (intros). A
+  very short opening at the very start of the file (10 to 20 seconds) also needs the show's name on screen, an online
+  database or the show's other episodes to confirm it.
 
-A marker you lock is never replaced by detection. To let detection decide again, use **Back to automatic**. See
-[Adjusting, adding and locking markers](#adjusting-adding-and-locking-markers).
+IntroDB, TheIntroDB or SkipDB alone never publish credits. An intro listed by one of them alone needs your files to confirm
+it (see [season audio](#season-audio)). A marker is also left out when it can't be right: an intro that runs to the end of
+the file, credits before the last quarter (unless your [window](#where-to-look-for-credits) reaches further), or an intro
+starting after 35% of the file without two separate proofs.
 
-<a id="where-to-look-for-credits"></a>**Advanced → Where to look for credits** (collapsed by default) sets how far from
-the end of a file the on-screen credit text is searched for, separately for **TV episodes** and **Movies**. Each is
-**Automatic** (at least the last 7½ minutes of an episode and 15 minutes of a movie or of a file that isn't recognised
-as an episode, or the last tenth of a longer file) or 5, 10, 15, 20 or 30 minutes. Automatic fits nearly every library.
-When credits are already rolling at the start of the window, the search reads back 2 minutes at a time, only as far as a
-start could still be used: the last quarter of the file, and for a movie 15 minutes or a tenth of the file from the end,
-whichever is longer (or your movie window, if that is longer still). When an episode's search finds no credit text but
-an online database puts the credits start inside it, the 2 minutes around that start are read again at 2 frames a
-second. If several databases have a start, they have to agree. IntroDB and TheIntroDB times may come from a release that
-plays at the other speed (PAL against film), so on those files the same start adjusted to the file's speed is read too.
-One decode stops after 10 minutes. A file that runs out of time is tried again the next day. Raise a window only if
-credits are being missed because they start earlier than it reaches. A longer window takes longer to decode for every
-file. Credits never start before the middle of the file. Changing a window reads files again on the new window (files on
-Automatic are not read again). Locked markers are unaffected.
+When sources that agree contradict each other or a chapter, and neither season audio nor credit text settles it, only the
+part they share is used (the latest start for credits).
+If a server already has its own marker of that type, nothing is written and the server keeps it.
 
-**TheIntroDB.** The source is off by default, and pasting your own free key is optional. The key is masked (`****`) everywhere it's shown or returned by the
-API, and never logged. The usage line in Settings reads "N of today's lookups used · limit set by TheIntroDB". A key raises
-the daily limit. When the limit runs out the line says so and, when TheIntroDB gives a reset time, shows it. Files checked without
-TheIntroDB are tried again by the next Intro & Credits job that includes them after the limit resets. To choose when that
-happens, create a schedule with **Intro & Credits** ticked under **Automation → Schedules**, with your preferred cron
-expression and libraries. A show TheIntroDB has no entry for (talk shows, for example) is left alone for 7 days after 3 of its
-episodes come back empty. After the 7 days the show is asked again, and 3 more empty episodes pause it again. The log says so
-once per pause: "TheIntroDB has no entry for 3 or more episodes of \<show\> …". **Re-detect** in the Inspector always asks. For a show in DVD, absolute or another non-default episode order, TheIntroDB is asked only when your server has the episode's TheTVDB id.
-
-**Sharing with TheIntroDB.** To send the times this app finds back to TheIntroDB, add your own TheIntroDB key under **Settings → Intro & Credits**, turn on TheIntroDB there, then turn on **Share times this app finds**. The switch is disabled until a key is saved and TheIntroDB is on. This app sends intro, credits, recap and preview times under your account, and only when TheIntroDB shows no times for that section. A section TheIntroDB has marked as none is not sent either. Each request carries the title's id, the times, and the file's length when it is between 5 minutes and 6 hours. For an episode it also carries the season and episode numbers and the episode order your server uses, and the episode's TheTVDB id. It never sends file paths, file names or server names.
-
-Under **What to send**, pick one:
-
-- **Times from chapters in the file, and times you set.** Chapter times wait 24 hours so you can fix them in the Inspector first. Times you set are sent at once.
-- **Only times you set in the Inspector.**
-
-This app never sends times that came from TheIntroDB, IntroDB.app, SkipDB, a server's own markers, or credit text and season audio alone. It also skips times you set that match another source's times, a file with more than one section of a type, a section that overlaps another section of the file, credits or a preview that start at 0:00, and a section outside what TheIntroDB takes. Every section must be at least 5 seconds long. An intro can be at most 5 minutes, a recap 20 minutes, credits or a preview 30 minutes. An episode is sent only when your server has a TheTVDB id for the episode and TheIntroDB matches your server's season and episode numbers to that same episode. Specials and files that hold more than one episode are never sent. A film is not sent when the ids in its folder name differ from your server's.
-
-Sending happens at the end of each Intro & Credits job. Turning sharing on also covers files checked earlier, on the next job. The Inspector shows what happened to each type of a file, and the usage line under TheIntroDB in Settings reads "N sent today · N waiting · N already on TheIntroDB". A file that was already there, or that TheIntroDB matched to a different episode or title, is looked at again after about six months. When TheIntroDB's daily limit is reached, the rest are sent after it resets. The job log shows the reset time when TheIntroDB gives one. This app sends each section's times once. Times changed after that are not sent.
-
-A database that had no entry for a file is asked again once that answer is 14 to 28 days old, by the next job that includes
-the file. For regular re-checks, create a schedule with **Intro & Credits** ticked and set its cron expression (for example
-`0 3 * * sun` for Sundays at 03:00 in the schedule's timezone). Each job reuses saved answers that are still current and asks
-online sources again when their answers are due.
-
-After an update that improves detection, choose **Redo them** on the card in the bell, or **Redo** under **Settings →
-Intro & Credits** ([After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)). Locked
-markers stay unchanged. A marker already on your servers that the new rules alone would leave out stays until a new
-or changed answer disagrees with it. The log says "kept: published before a rule change". When a file is replaced by one of
-the same length (within a second) and no source finds anything for a marker type in it, the marker you had keeps its place,
-and the job log says "carried over from the file it replaced (same length)". A marker that only season audio or credit text
-found is not kept if a newer version of that check reads the new file and finds nothing. Anything the new file's own
-sources find is used instead, and a file of another length is decided from scratch.
-
-### How it decides
-
-These rules cover what the table and the list above leave open.
-
-#### Agreement and order
-
-- Once every marker type is settled by something other than chapters alone, season audio alone or what sources that
-  disagree have in common, the sources after that are skipped as not needed. Your servers' own markers are always read.
-- If SkipDB's credits disagree with a credits chapter, credit text is read too. If it agrees with SkipDB, those two decide.
-  If not, the chapter stands.
-- If two other sources (season audio can be one of them) agree on a different end for an intro chapter, season audio
-  settles it. When it agrees with an online answer, those two replace the chapter. When it agrees with the chapter, the
-  chapter stands. When it agrees with both, the one that ends first is used.
-- If two other sources agree on a different start for a credits chapter, credit text settles it the same way.
-- When the first intro chapter or the last credits chapter is contradicted and another chapter of that type has a source
-  that agrees with it, that other chapter is used. If it touches the chapter before it (intro) or after it (credits) and
-  that source covers both, they are used as one.
-- For intros and credits, when agreeing sources contradict a chapter, or each other, and neither season audio nor credit
-  text settles it, only what they have in common is used. An intro is the part they share, if it is at least 20 seconds
-  long. Credits start at the latest start any of them gives. When one of your servers has its own marker for that type,
-  nothing is written and the server keeps its marker.
-- An intro and a recap that overlap by more than 5 seconds are both left out. A recap from the file's own chapters is left
-  out alone, even when your servers already have it, if season audio and a second independent source have the intro. A
-  recap you locked always stays. A 10 to 20 second opening never takes a recap's place.
-- When a credits chapter is off the credit roll and no other source agrees with its start, the skip starts at the first
-  credit text. It ends no later than the chapter does.
-- When sources agree on an intro, it starts at the latest start that two of them give within 5 seconds of each other
-  (IntroDB and TheIntroDB count as two here). If no two do, it starts at the latest start any of them gives.
-- If that would leave less than 20 seconds, and season audio hears at least 20 seconds of titles that start more than 5
-  seconds earlier, the intro starts where season audio's does.
-- When sources agree on credits, the start comes from the first one in your order. Credit text supplies the start instead
-  when the two are more than 5 seconds apart. On an episode, it also does when that first one is an online database that
-  starts more than 1 second before credit text.
-- IntroDB's and TheIntroDB's credits may end up to 5 seconds past the end of your file. The skip then stops at the end of the file.
-- A lone SkipDB answer never publishes credits: they often start minutes before the real credit roll. Previous season
-  audio never publishes alone either.
+A marker you lock is never replaced by detection ([Adjusting, adding and locking markers](#adjusting-adding-and-locking-markers)).
 
 #### Server markers
 
-- Once credits are decided, a server's own credits start can move this app's later: when it is more than 10 seconds after the
-  decided start, and no server's marker covers that start or begins close to it. On an episode whose credits only online
-  databases found, 5 seconds is enough. The job log then says "start moved to the server's own marker". Intro ends
-  never move this way.
-- Season audio and a server's own marker never confirm each other. When only those two have an intro and they disagree,
-  the server keeps its own.
-- Markers a Jellyfin or Emby plugin imported from an online database (an AniSkip importer, say) count with the online
-  databases, not as a second opinion.
-- Markers this app wrote never count as the server's own on Jellyfin, or on Emby while the Media Preview Bridge plugin is
-  installed.
-- Emby keeps each version's markers apart, so only the file's own version is read.
+Markers already on a server never publish on their own. They confirm another source (season audio excepted), can shorten a
+skip, and can move a credits start later. Credits a server marks again after a scene are added.
+
+A Plex item's markers aren't used for a file when the item has another version more than 2 seconds longer or shorter. If you
+reset the app's config folder, or remove and add a Plex server again, markers this app wrote earlier count as Plex's own.
+After removing another plugin's markers from Jellyfin, **Re-detect** the file.
 
 #### Credits over an episode's last scene
 
-- When the last scene is still playing behind an episode's names, the skip starts after it. The app goes by people
-  talking. With little talk, the skip moves only if the scene still shows a place seen just before the names, the names
-  cover a small part of the picture, and at least 3 seconds of credits or logos follow. Names in Japanese, Chinese or
-  Korean stay as they are there.
-- When people talk through the scene and less than 3 seconds of credits or logos follow it, those names get no skip, and
-  a credits chapter on that scene isn't used.
-- Names on a plain panel beside the picture, or on a plain border around it, are credits even when people talk or sing
-  in the picture. The skip starts where the panel appears.
-- Names in Japanese, Chinese or Korean often run over an ending song, so their skip moves past a scene only when at least
-  as much is left after it as the scene took.
-- When more than 30 seconds of the episode follow it, a sign or caption in everyday English isn't taken for credits. If
-  every audio track is tagged with a language written in Latin letters, text there counts only when it holds credit
-  roles or a list of names.
-- **Skip Credits** can still jump over a quiet closing scene that runs to the end of the file, holds one shot for more
-  than 10 seconds, or moves to a new place as the names begin. It can also jump over any closing scene longer than 75
-  seconds.
+When the last scene is still playing behind an episode's names, the skip aims to start after it. **Skip Credits** can still
+jump over a quiet closing scene that runs to the end of the file, or one longer than 75 seconds. If a scene follows the
+credit roll, the skip stops at the last credit.
 
 #### Season audio
 
-Season audio compares an episode with the other episodes of its season. It finds intros up to 2 minutes long by itself.
-Chapters and online databases can give intros up to 5 minutes long.
+Season audio compares an episode with the video files of the same season in its folder (split seasons on several disks
+count as one). It finds intros up to 2 minutes long; chapters and online databases can give up to 5 minutes. It also
+confirms an intro that only an online database lists.
 
-- It uses the video files in the same folder whose names carry the same season number. In a folder with more than 40 of
-  them, it uses the 40 nearest by episode number.
-- If a season is split across disks, the show's folders for that season on every disk of the library count as one season.
-  Shows are told apart by the id in the folder name (`{tvdb-…}`, then `{tmdb-…}`, then `{imdb-…}`), or by the folder name
-  when there is none. If one disk can't be read, season audio waits instead of deciding without it.
-- It ignores studio and channel logos, rating cards and music under the cold open that repeat in every episode. A title
-  card after the cold open that lasts only a few seconds gets an intro only when an online database lists it. An intro
-  still playing 15 minutes into the file is left out rather than cut short, unless it is listed (see below).
-- An opening of 10 to 20 seconds at the very start of the file can be the titles or a logo, so it needs confirming. A
-  shorter one gets no intro. If the other episodes that could confirm it haven't been checked yet, the episode gets its
-  intro the next time a job checks it. The opening counts as an intro when one of these is true:
-  - IntroDB or TheIntroDB agrees with season audio or SkipDB on where it ends.
-  - Season audio finds it, and at least one frame of it, or of the 2 seconds after it, shows the show's name and no other
-    text. A channel's logo that stays on screen for 3 seconds without the name doesn't count as text. Most of a long
-    name is enough. The name doesn't count in a promo that also names two other shows from your library.
-  - Season audio finds it, and two other episodes of the season have the same opening. Each of those shows the show's name
-    on screen, or has it listed by IntroDB or TheIntroDB.
-  - Season audio finds it, and IntroDB or TheIntroDB lists an opening for this episode that ends up to 10 seconds later.
-    The intro ends where season audio's does, or with a title card that follows it in that time and shows the show's or
-    the episode's name. The episode's name is the words after its season and episode number in the file's name.
-  - Season audio finds it, and two other episodes of the show play the same sound after an opening scene, at least 20
-    seconds later than this episode does.
-  - Season audio finds no intro, IntroDB or TheIntroDB lists an opening of 10 to 25 seconds for this episode, and two
-    other episodes of the season play most of the same sound. The intro ends where that sound does.
-- A listing of IntroDB or TheIntroDB that holds the whole of a confirmed opening and runs up to 15 seconds past it, at a
-  title card after a channel's logo for example, doesn't count against it.
-- When SkipDB lists such an opening with the same times as IntroDB or TheIntroDB (within 60 ms), one copied the other. If at
-  least three other episodes of the season can be compared and none has that sound, the episode gets no intro.
-- Title music can run on into the show. If an opening that starts in the first 30 seconds ends on a different picture in
-  each episode, the intro can end at the last picture most of them share, within 8 seconds of where the music stops.
-- In some shows a presenter talks over the titles, so episodes share only the first and last seconds of the sound. In
-  others, a few episodes play a longer version of the titles. When season audio finds no other intro, or one without the
-  show's name on screen that is a short opening or is listed elsewhere online, the worker reads more of the start of the
-  video for the name. The titles count as an intro if:
-  - they start in the first 30 seconds of the file and last at least 10 seconds;
-  - two other episodes of the show share sound that ends at the same point. It can stop for up to 20 seconds and come
-    back, if the break is equally long in each of those episodes;
-  - the show's name is on screen where the shared sound ends. Without such a break, it must be the only text.
-- When no episode shares both the start and the end of such titles, two can share the start and two others the end, up to
-  3 seconds earlier or later. The show's name must then be the only text on screen.
-- When the presenter talks over the end too, the other episodes of the season tell where the titles end. The intro starts
-  where this episode plays the sound that at least two of them open on (three when a scene comes before it). Two of them
-  must end their titles within 3 seconds of a moment when the show's name is on screen in this episode. The intro ends
-  as the name leaves the screen.
-- If that finds no intro either, season audio looks for titles that follow a scene in the first 10 minutes. A stretch of
-  at least 6 seconds counts as the intro if two other episodes of the show start it in their first 75 seconds, and the
-  show's name is on screen during it with no other text. Only the two stretches that the most episodes play are checked
-  for the name.
-- An intro that other episodes confirmed or told is compared with them again the next time the episode is checked. It
-  stays as it was when fewer than two of them can be compared, or a disk of the season can't be read.
-- An intro found by the show's name on screen is used only when the other sources don't settle on one. When they do,
-  theirs stays as it is.
-- When only an online database lists an intro, your files can confirm it in two ways:
-  - two other episodes of the show play the same sound: at least half of what is listed, and 6 seconds or more. Titles at
-    the very start of the file must share 20 seconds, because a logo or a warning can be listed there. When the titles
-    play another song, it is enough that two episodes' intros are as long and end with the same sound at the listed end.
-    A shorter sound of 3 seconds or more counts when most of the season's other episodes play it, at least three of them,
-    and the listing starts 20 seconds or more into the file. When that sound runs past what is listed, the app compares
-    30 seconds either side of the listing and uses all of the sound they share;
-  - the show's name is on screen in this episode during what is listed, or just after it. The intro is then that title
-    card. The worker reads those frames only when the sound doesn't tell.
-- When an online database lists an intro after 35% of the file or past its first 15 minutes, or the file's "Intro"
-  chapter lists one after 35% of the file, season audio also listens there, 30 seconds either side of the listing, in
-  this episode and in the others of the season that list one. The intro is the part they share. If a listing with the same end starts later
-  than the sound, the intro starts there.
-- When nothing else gives an episode an intro, the show's other episodes can. It gets one if two of them already have an
-  intro whose sound this episode plays in its first 10 minutes: at least half of it, and 6 seconds or more. A file that
-  starts partway through the titles needs less: 6 seconds or more of their end, and a quarter of what it plays until then.
-  So does a file that plays the titles straight through where those episodes have clips in the middle: 6 seconds or more
-  of one part of the titles, and within 2 seconds of it 3 seconds or more up to their end.
-  - An opening of under 20 seconds at the very start of the file doesn't count when it is only the first part of the
-    intro in more of those episodes. It is usually a channel's promo.
-  - The intros that count are those set by hand, from a chapter, from an online listing another source agrees with, of
-    20 seconds or more, or that start 20 seconds or more into the episode. One found this way doesn't count for the next episode.
-  - One online listing of another place doesn't stop it. Two listings, a chapter or a server's own marker do. So does
-    an intro season audio found elsewhere in the file, when one of your servers has its own marker ending within 5
-    seconds of it.
-  - It takes an episode's intro from the episodes nearest to it, in any season. An episode checked before they have
-    theirs gets its intro the next time a job checks it.
-- When their sound isn't in the episode either, the worker compares pictures: a presenter can talk over the titles, or a
-  release can have other music. The same intros of the same season count.
-  - The episode gets the intro if it shows at least half the pictures of two of them and both end at the same point, or
-    80% and 10 seconds or more of one. A match of under 20 seconds at the very start of the file doesn't count, because
-    it is usually a logo.
-  - Pictures shared with only one other episode of the season, with or without an intro, count when they last 8 seconds
-    or more and the name of the show or of the episode is on screen during them or in the 3 seconds after. The intro
-    then runs to the end of that title card.
-  - The worker reads an episode's pictures once, from a minute before the season's earliest intro to a minute after its
-    latest one, in the first 10 minutes at most.
-- Some shows start their titles, play clips of the episode, then finish the titles, so a season's episodes share only
-  the first part. When that part starts in the first 10 seconds of the file and lasts 10 to 20 seconds, the show's other
-  seasons tell where the titles end. Everything up to there counts as one intro if:
-  - at least two other seasons open with the first part and end the titles within 5 seconds of each other;
-  - the titles go on within 20 seconds of the first part for at least 3 seconds, or straight on for at least 5;
-  - the whole intro, clips included, lasts 20 seconds or more.
-- Season audio can turn down the first part because too few episodes of the season share it clearly. The other seasons can
-  still complete it when at least two other episodes share it and at least 5 seconds of clips follow it.
-- Only the eight seasons nearest to the episode's own are compared. An episode checked before them gets its intro the next
-  time a job checks it.
-- A season can mix releases that play at slightly different speeds (European broadcasts, some web releases). Season audio
-  matches them at the season's speed and publishes the intro in the file's own time.
-- An episode that can't be fingerprinted (damaged audio, a stalled network read) is left out of the other episodes'
-  matching for a day while the file stays unchanged. Its own check and **Re-detect** still try it.
-- A new season's first episode has nothing to compare with yet, so it is compared with up to 4 fingerprinted episodes of
-  the previous season. Their folder is named like a season (`Season 1` next to `Season 2`), or the show keeps all its
-  episodes in one folder and their names carry the season number. The Inspector shows this as **Previous season audio**.
-- Saved fingerprints take up to about 28 KB per episode. The app clears the fingerprints of files that are gone while their
-  folder is still there. A file whose folder is missing (an unmounted library) keeps its fingerprint until it has been
-  missing for 30 days.
+- A new season's first episode is compared with a few episodes of the previous season. The Inspector shows **Previous season
+  audio**, which never publishes on its own.
+- An episode can get its intro on a later job, once other episodes have been checked. **Publish** in the
+  [Season view](#season-view) checks a whole season.
+- An intro still playing 15 minutes into the file is left out unless it is listed.
+- Saved fingerprints take up to about 28 KB per episode.
+
+#### Where to look for credits
+
+**Advanced → Where to look for credits** sets how far from the end of a file credit text is searched for, separately for
+**TV episodes** and **Movies**: **Automatic**, or 5, 10, 15, 20 or 30 minutes. Automatic reads at least the last 7½ minutes
+of an episode and 15 of a movie (the last tenth of a longer file), then further back while credits are still rolling. Raise
+it only if credits start earlier than that. A longer window takes longer for every file, and changing it reads files on that
+window again. Locked markers don't change.
+
+#### TheIntroDB
+
+The key is masked (`****`) and never logged. Settings shows "N of today's lookups used". When the daily limit runs out,
+files checked without TheIntroDB are tried again by the next Intro & Credits job after it resets. A show TheIntroDB has no
+entry for is left alone for 7 days after 3 of its episodes come back empty. **Re-detect** always asks. For a show in DVD,
+absolute or another non-default episode order, it is asked only when your server has the episode's TheTVDB id.
+
+##### Sharing with TheIntroDB
+
+Add your own key, turn TheIntroDB on, then turn on **Share times this app finds**. This app sends intro, credits, recap and
+preview times under your account, only where TheIntroDB shows no times for that section. Each request carries the title's
+id, the times and the file's length (when between 5 minutes and 6 hours), and for an episode the season and episode numbers,
+your server's episode order and the TheTVDB id. It never sends file paths, file names or server names.
+
+Under **What to send**, pick one:
+
+- **Times from chapters in the file, and times you set.** Chapter times wait 24 hours so you can fix them in the Inspector
+  first. Times you set are sent at once.
+- **Only times you set in the Inspector.**
+
+Times from other sources (TheIntroDB, IntroDB.app, SkipDB, a server's markers, credit text, season audio) are never sent,
+including times you set that match them. TheIntroDB takes sections of at least 5 seconds: intros up to 5 minutes, recaps
+up to 20, credits and previews up to 30. Specials and multi-episode files are never sent.
+
+Sending happens at the end of each Intro & Credits job, once per section: later changes aren't sent. The Inspector shows
+what happened to each file, and Settings reads "N sent today · N waiting · N already on TheIntroDB".
+
+#### Checking again
+
+A database that had no entry for a file is asked again after 14 to 28 days, by the next job that includes the file. For
+regular re-checks, create a schedule with **Intro & Credits** ticked under **Automation → Schedules**.
+
+After an update that improves detection, choose **Redo them** on the card in the bell, or **Redo** under **Settings → Intro &
+Credits** ([After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)). Locked markers stay
+unchanged.
+
+When a file is replaced by one of the same length and no source finds a marker in the new one, the old marker stays.
 
 ### When nothing is found
 
-If the sources can't settle an intro or credits, the app writes nothing for that type and the file shows **No markers
-found** with the reason. If the job sent the file's other markers, the file shows **Markers written** instead, and its
-reason in the Files panel names the missing marker and why. **Re-detect** in the Inspector asks every source again.
-**Adjust** lets you place the marker by hand: **Add intro** or **Add credits** puts one on the timeline for you to drag.
-Saving locks it, so later checks leave it alone.
+The app writes nothing for that type. The file shows **No markers found** with the reason, or **Markers written** when the
+other type was sent, with the reason in the Files panel. To fix it:
+
+- **Re-detect** in the [Inspector](#inspector) asks every source again. **How it was decided** there shows what each found.
+- **Adjust** lets you place the marker by hand (see below).
+
+For a wrong marker, adjust it in the same place, or use the Inspector's **Reset** menu.
 
 ### Adjusting, adding and locking markers
 
-Open the file in the [Inspector](#inspector) (**Tools → Inspector**). **Adjust** appears once a job has checked the file and
-read its length.
+Open the file in the [Inspector](#inspector) (**Tools → Inspector**). **Adjust** appears once a job has checked the file.
 
-- **Adjust** opens under the Timeline with frames read straight from the video, one second apart, around each edge. Click
-  the frame where an edge belongs, step it with **‹ 1s** / **1s ›**, or type the time. Credits (and a preview) can run to the
-  end of the file or end earlier. **Save and send to …** saves, and **Cancel** throws the edit away. Only a marker outside
-  the file, or one that ends before it starts, is refused.
-- In Adjust, an intro or credits that nothing was found for has **Add intro** or **Add credits**. It starts from round times
-  so they can't be mistaken for something the app found: an intro from 0:00 to 0:30, credits the last 60 seconds. Move its
-  edges to where it really is.
-- Saving locks. A saved marker is locked and published straight away to every server that has the file and has Intro &
-  Credits on. Detection and later jobs leave it alone. Your times are saved before any server is contacted, so a server that
-  fails can't lose your edit. When a server's row comes back waiting or failed, the save creates a High-priority Intro &
-  Credits job for the file that sends your markers (it doesn't detect again). A save waits at most 8 seconds on each server
-  and doesn't start a server it hasn't reached within 25 seconds. That row says "Couldn't publish to this server in time;
-  the next Intro & Credits job publishes it". If a job is already running on the file, the row says "Intro & Credits is
-  running for this file; the next job publishes your marker". Saving again before that job starts reuses it.
-- **Lock** (beside Adjust) locks the times the app already decided, unchanged, and publishes them. It lists the times and
-  where they go first (**Lock and send to …** / **Leave them as they are**). A type no server with Intro & Credits on can show is left out.
-- **Back to automatic** replaces Lock once anything on the file is locked. It asks first, then drops the lock. Your times
-  stay on the servers for now. The next check decides those types again and may move them, and **Re-detect** does that
-  straight away. It publishes nothing.
-- Your marker wins over **Keep Plex's** and **Keep Emby's**. The server's row says so, and the Inspector says it before you
-  save.
-- Recap markers a job decided, and preview markers you added, stay editable in Adjust. A preview marker comes only from
-  your own edit: detection never makes one. Only Jellyfin shows recaps and previews. On Emby before 4.11.0.14, an
-  edited credits end is accepted, but Emby's Skip Credits always skips to the end of the file, and the message after saving
-  says so.
+- **Adjust** shows frames from the video, one second apart, around each edge. Click the frame where an edge belongs, step
+  with **‹ 1s** / **1s ›**, or type the time. **Save and send to …** saves, **Cancel** discards.
+- **Add intro** and **Add credits** appear for a type nothing was found for. Move the edges to where it really is.
+- Saving locks the marker and publishes it to every server that has the file and has Intro & Credits on. Jobs leave it
+  alone. Your times are saved even if a server fails; a High-priority job then sends them.
+- **Lock** (beside Adjust) locks and publishes the times the app already decided.
+- **Back to automatic** drops the lock. The next check, or **Re-detect**, decides those types again.
+- Your marker wins over **Keep Plex's** and **Keep Emby's**.
+- Detection never makes a preview marker; you can add one. Only Jellyfin shows recaps and previews.
 
 #### Season view
 
 For a TV episode, the Inspector has a **This episode** / **Whole season** switch. **Whole season** lists the season's
-episodes, each with its intro (blue) and credits (orange) drawn on one shared scale, the times, the sources behind them, a
-lock icon when you locked one, and one dot per server (green: shows this app's markers, amber: waiting, red: failed, grey:
-off, skipped or nothing sent yet). A season of more than 40 episodes lists the 40 nearest, and the header says so. An episode
-with nothing found shows an empty dash (hover for the reason). Choosing a row opens that episode. **Whole season** reads only this app's own records, so a whole season loads at once. Use
-**This episode** to see what a server shows right now.
+episodes with their intro (blue) and credits (orange), the sources, a lock icon when you locked one, and one dot per server
+(green: shows this app's markers, amber: waiting, red: failed, grey: off, skipped or nothing sent yet). It shows this app's
+records. Use **This episode** to see what a server shows now. A season of more than 40 episodes lists the 40 nearest.
 
-**Publish N to M servers** (N is the number of episodes with a decided marker) creates a Normal-priority Intro & Credits job named `Intro & Credits: <show> · Season N` (or
-`· Specials`) for exactly the listed episodes: decided episodes go to every server that doesn't show them yet, and the rest are
-checked again. Clicking it again while that job is still pending or running reuses it. Searching for a show also lists every
-episode of a season with its state, right in the search results.
+**Publish N to M servers** creates a job for the listed episodes: decided ones go to every server that doesn't show them
+yet, and the rest are checked again.
 
 ### Plex: writing straight into Plex's database
 
@@ -1442,9 +1223,9 @@ this, so it's opt-in, with a one-time confirmation the first time you turn it on
 
 Requirements:
 
-- The app must run on the same machine as Plex, or you run a Plex database node next to Plex. SQLite's write mode (WAL)
-  doesn't work over a network filesystem, so a network-mounted database stays read-only. See
-  [Plex on another machine](#plex-on-another-machine-the-plex-database-node).
+- The app must run on the same machine as Plex, or you run a [Plex database node](#plex-on-another-machine-the-plex-database-node)
+  next to Plex. SQLite's write mode (WAL) doesn't work over a network filesystem, so a network-mounted database stays
+  read-only.
 - Map Plex's config folder into both containers from the identical host path. On unRAID, don't mix `/mnt/user` and
   `/mnt/cache` between the two containers. Both reach the same files, but the app proves it shares Plex's machine only if
   both open the database through the exact same path.
@@ -1453,210 +1234,121 @@ Requirements:
 - The app is tested against Plex 1.43. If a Plex update changes the database's shape, the app stops writing and shows a
   message.
 
+Don't turn off a library's own **Intro markers** or **Credits markers** setting (Edit library → Advanced). While it is off,
+Plex hides every skip marker of that type in the library, this app's included. **Servers → Edit → Setup Health** shows such a
+library under **Must fix** with a **Turn on** button. To stop Plex detecting on its own, set its server-wide **Generate intro
+video markers** and **Generate credits video markers** (Settings → Library) to **Never** instead
+([Setup Health](guides/previews-readiness.md#intro-credits)).
+
 If Plex's own detection re-analyses an item, it can replace this app's markers. The next Intro & Credits job that checks the
-file notices (see [Checking the servers still show them](#checking-the-servers-still-show-them)). Then the server's
-**When Plex has its own markers** setting decides:
+file notices. Then the server's **When Plex has its own markers** setting decides:
 
 | Setting | What happens |
 |---|---|
 | **Use this app's markers** (default) | This app writes its markers again. |
-| **Keep Plex's** | Plex's markers of that type stay, and the file's row says so, for example **Keeping Plex's credits**. The choice is per type: Plex's intro can be kept while this app's credits are still written. No job touches Plex's markers of that type, not even a forced **Re-detect**, until you switch the server to **Use this app's markers** or Plex no longer has markers of that type. |
+| **Keep Plex's** | Plex's markers of that type stay, also through **Re-detect**, until you switch to **Use this app's markers** or Plex no longer has them. This app still writes the types Plex has none of. |
 
-With **Keep Plex's**, a file Plex already has its own markers of a type for isn't read again for that type. **Check servers**
-still watches that marker. Once Plex no longer has it, or the server is switched to **Use this app's markers**, the file runs again. Markers
-that are simply gone are written again either way. **Keep Plex's** keeps only markers that can be right for the file. When
-every one of them starts or ends after the file does, or has no length, the file is read for that type and this app's markers
-are written. Plex's marker is also kept when it shows markers of a type this app has no record of writing on that item, unless
-they already match this app's. That covers markers from before Intro & Credits was turned on, markers Plex filled in after
-this app removed its own, and markers on an item after the app's Intro & Credits data was reset. The app remembers what it
-kept per Plex item.
-
-Plex keeps an item's markers when its file is replaced, so they can be the old file's. A type counts as **made for an earlier
-file** when Plex's database has no record of detecting it on the current file and its markers are older than that file. When
-the new file gives an answer, this app's replaces Plex's marker. When it gives none, **Keep Plex's** keeps Plex's. The job
-log marks those markers **(made for an earlier file)**, and the file's row says "Replaced Plex's intro: it was detected for
-an earlier file". When Plex's database can't tell (busy, or an older Plex database node), every Plex marker counts as
-before and the next job asks again.
-
-A marker you adjust or lock in the Inspector is the exception. It is written over Plex's own markers of that type even on a
-server set to **Keep Plex's**. Emby works the same way with **Keep Emby's**. **Back to automatic** drops the lock, and that
-type goes back to the setting.
-
-Don't turn off a library's own **Intro markers** or **Credits markers** setting (Edit library → Advanced). While it is off,
-Plex hides every skip marker of that type in the library, this app's included. **Servers → Edit → Setup Health** shows such a
-library under **Must fix** with a **Turn on** button. To stop Plex detecting on its own, set its server-wide **Generate intro
-video markers** and **Generate credits video markers** (Settings → Library) to **Never** instead. Setup Health offers **Set
-server-wide to Never** for that, except with **Keep Plex's**. See [Setup Health](guides/previews-readiness.md#intro-credits).
+With **Keep Plex's**, Plex's markers are still replaced in two cases: they can't fit the file (they run past its end, or
+have no length), or they were detected for an earlier file at that path and this app has an answer for the new one. A marker
+you adjust or lock in the Inspector is also written over Plex's. Emby works the same way with **Keep Emby's**.
 
 ### Plex on another machine: the Plex database node
 
 If this app and Plex run on different machines, run a **Plex database node** next to Plex, with Plex's config folder mounted.
-Use the Linux image in [`nodes/plex-db/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md)
-(`ghcr.io/stevezau/plex-marker-agent`), the Windows build in
-[`nodes/windows/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or the macOS build in
-[`nodes/macos/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md). The app asks the node
-to do the database write on Plex's machine. It is the only supported way to write markers to a Plex on another machine.
 Without it that Plex stays read-only for markers. On one machine you need a node only when Plex is installed on Windows or
 macOS and the app runs in Docker Desktop (see [Plex on another machine](#plex-on-another-machine)).
 
-1. Run the node as its README says: the compose file, the settings (`NODE_KEY`, `PLEX_CONFIG`, `PUID`/`PGID`) and the key.
+1. Run the node as its README says: the Linux image in
+   [`nodes/plex-db/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md)
+   (`ghcr.io/stevezau/plex-marker-agent`), the
+   [Windows build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or the
+   [macOS build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md).
 2. In the app, open **Settings → Nodes → Add node** and enter its address (for example `http://plex-host.lan:9494`) and key.
    See [Adding a node](#adding-a-node).
 3. Open **Servers → your Plex → Edit → Connection → Plex database** and pick the node. The one-time database-write
-   confirmation applies when you turn on Intro & Credits. Chapter thumbnails have their own opt-in under Processing and can
-   use this node while Intro & Credits is off.
-4. The node's card on the Nodes page shows its state (**Ready**, **Connecting…**, **Offline**, **Key refused**, **Update
-   needed**, **Turned off**). The app refuses a node version it doesn't accept and says which side to update. On the server's
-   **Connection** tab, a node that reports a new id and can't show it sits beside the same Plex shows **Not confirmed**. It
-   gets nothing until you type its key again on its Settings tab.
+   confirmation still applies when you turn on Intro & Credits.
 
-For Intro & Credits, the node writes one item's marker rows into Plex's library database. A compatible node also supports
-[chapter thumbnails](#plex-chapter-thumbnails), updating only existing chapter image references. It also writes
-[loudness](plex-loudness-normalization.md) and [voice activity](plex-subtitle-auto-sync.md), and runs Library Health's
-database counts. The app needs the node on version 1.3.0 or newer. It refuses a database that isn't on a local disk of
-its own machine, a database schema it doesn't know, and a Plex with no marker list yet, with the same messages a
-same-machine setup gives. While the node isn't answering, markers wait in this app and the next Intro & Credits job sends
-them. Setup Health shows a row for it (see [Setup Health](guides/previews-readiness.md#intro-credits)).
+The node's card on the Nodes page shows its state. The app needs node version 1.3.0 or newer and says which side to update.
+**Not confirmed** on the server's **Connection** tab means the node reports a new id: type its key again on its Settings tab.
+While the node isn't answering, markers wait and the next Intro & Credits job sends them. The node also serves
+[chapter thumbnails](#plex-chapter-thumbnails), [loudness](plex-loudness-normalization.md),
+[voice activity](plex-subtitle-auto-sync.md) and Library Health's database counts.
 
 ### Jellyfin: the Media Preview Bridge plugin
 
 Jellyfin has no core API for markers. The **Media Preview Bridge** plugin, the same one used for trickplay, also handles
-markers. The Processing tab's status block shows whether it's installed, its version, and an **Install** / **Update** button
-that works like the trickplay install. Markers show as Skip Intro, Skip Credits or Skip Recap, depending on what
-was decided, and as Skip Preview for a preview you added in the Inspector.
+markers. The Processing tab shows whether it's installed and its version, with an **Install** or **Update** button. Markers
+show as Skip Intro, Skip Credits, Skip Recap and (for a preview you added) Skip Preview.
 
 ### Emby: the Media Preview Bridge for Emby plugin
 
-Emby has no API for markers, so a small Emby plugin, **Media Preview Bridge for Emby**, stores them and writes them as Emby's
-own intro and credits chapter markers, next to the file's own chapters (which it never changes). It puts them back when a
-"Replace all metadata" or "Search for missing metadata" refresh deletes them, stops showing them once the file is replaced by a
-different file until this app sends markers for the new one, and forgets them when the item is removed from Emby.
+Emby has no API for markers, so the **Media Preview Bridge for Emby** plugin stores them as Emby's own intro and credits
+chapter markers, next to the file's own chapters, which it never changes. It puts them back when a metadata refresh deletes
+them.
 
-The Processing tab shows whether the plugin is installed and its version. When Emby's plugin catalog lists the plugin,
-**Install** installs it and restarts Emby. Otherwise the tab offers **Install by hand**: download the DLL for your Emby
-version (`MediaPreviewBridge.Emby-4.11.dll` for Emby 4.11, `MediaPreviewBridge.Emby-4.10.dll` for Emby 4.10,
-`MediaPreviewBridge.Emby-4.9.dll` for Emby 4.9) from the plugin's
-GitHub release (tags `emby-plugin-v…`), rename it to `MediaPreviewBridge.Emby.dll`, copy it into Emby's `plugins` folder
-(`/config/plugins` in the official Emby container) and restart Emby. The tab shows the plugin's version once Emby is
-back. The API key or user this app uses for Emby needs administrator rights.
+The Processing tab shows whether the plugin is installed and its version. **Install** (when Emby's plugin catalog lists it)
+installs it and restarts Emby. Otherwise use **Install by hand**:
 
-- On Emby 4.11.0.14 or newer with the newest plugin, the tab's **Can show** reads **Intro · credits**: the app sends the
-  credits start and end, so a scene after the credits stays. Markers sent before the plugin could send the end get it from
-  **Check servers**, without detecting them again.
-- Older Emby has no credits end, and **Can show** reads **Intro · credits start**. Its Skip Credits button always skips to the
-  end of the file, including any scene after the credits. The app still sends the decided credits start. When those credits
-  end before the file does, the file's row and the Inspector's Emby card say **Emby skips to the end of the file**.
-- Emby has no button for recaps or previews, so they aren't sent.
-- **When Emby has its own markers** works like Plex's setting. Emby can have intro and credits markers of its own, from its
-  intro detection (an Emby Premiere feature) or another plugin. **Use this app's markers** (the default) replaces them. **Keep Emby's**
-  leaves a type Emby already has and sends this app's only for the other types. The row says so, for example **1 marker(s);
-  keeping Emby's intro**, and the Inspector shows **Intro & Credits: keeps Emby's own**.
-- Emby keeps each version of a video (a movie in two cuts, an episode with two releases) as its own item with its own
-  chapters, so each version gets the markers decided for its own file. A file that Emby lists under another version's item
-  isn't written: **This file is Emby item 55, another version of item 53; markers not written**.
-- Emby only lets viewers skip intros when the Emby server has an active Emby Premiere key. Without one, Emby shows "Skip
-  Intro" a few times and then asks for Premiere instead of skipping. The credits "Up Next" prompt works either way. The key
-  is the server's, so it covers every user and app on that server. When the server has no key, the tab's amber **Emby
-  Premiere** row says so.
+1. Download the DLL for your Emby version from the plugin's GitHub release (tags `emby-plugin-v…`):
+   `MediaPreviewBridge.Emby-4.11.dll`, `MediaPreviewBridge.Emby-4.10.dll` or `MediaPreviewBridge.Emby-4.9.dll`.
+2. Rename it to `MediaPreviewBridge.Emby.dll`.
+3. Copy it into Emby's `plugins` folder (`/config/plugins` in the official Emby container) and restart Emby.
+
+The API key or user this app uses for Emby needs administrator rights.
+
+- On Emby 4.11.0.14 or newer with the newest plugin, the tab's **Can show** reads **Intro · credits**: a scene after the
+  credits stays. **Check servers** adds the credits end to markers sent earlier.
+- On older Emby, **Can show** reads **Intro · credits start**, and Skip Credits always skips to the end of the file.
+- Emby has no button for recaps or previews.
+- **When Emby has its own markers** works like Plex's setting. Emby's own come from its intro detection (Emby Premiere) or
+  another plugin.
+- Each version of a video is its own Emby item and gets its own file's markers.
+- Viewers can skip intros only when the Emby server has an active Emby Premiere key. Without one, Emby shows "Skip Intro" a
+  few times and then asks for Premiere. The credits "Up Next" prompt works either way.
 
 ### Multi-version Plex items
 
-When a Plex item has more than one version (a movie in two cuts, an episode with two releases), Plex serves one marker set for
-the whole item. A marker type shows up only once every version has a decided marker of that type and they agree within 2
-seconds. A newly added version that isn't decided yet hides that item's markers on Plex until it catches up. Jellyfin and
-Emby versions each get their own markers. The Inspector shows the version you opened, with a switch to the item's other
-versions that are on this app's disk.
+A Plex item with several versions (a movie in two cuts, an episode with two releases) has one marker set. A marker type shows
+only once every version has one and they agree within 2 seconds, so a newly added version hides the item's markers until it
+is checked. Jellyfin and Emby versions each get their own.
 
 ### Checking the servers still show them
 
-A server can lose or change this app's markers without this app doing anything: Plex's own detection replaces them, and a
-server that rescans a replaced file can drop them. So before a job reports a file **Up to date** on a server, it reads back
-what that server shows and writes this app's markers again when they're gone or different. If that read fails, the file stays
-**Up to date** for this job, and the job finishes with a warning such as **Couldn't check what 3 file(s) show on Home Plex**.
+Plex's own detection, or a server rescanning a replaced file, can drop this app's markers. So before a job reports a file
+**Up to date**, it reads back what the server shows and writes the markers again if they're gone or different. **Markers
+written** means the job changed what the server shows.
 
-**Markers written** means the job changed what the server shows. **Up to date** means the server already showed exactly this.
+When a webhook job publishes to a replaced file, a **Verify: …** job checks it again later (at least 10 minutes), because
+servers often rescan. There is none when the retry count under **Settings → Processing options → Retry policy** is 0.
 
-After a webhook job publishes to a file that was replaced (same path, new file), servers often rescan it shortly after. The
-job therefore creates one **Verify: …** job for those files. It waits three times the first retry delay (at least 10
-minutes, and its row reads **Checking again in 10 min**) and then checks them again. It follows **Settings → Processing
-options → Retry policy** (none when the retry count is 0). Only jobs for files a sender gave (webhooks and retries) queue
-one. Manual, Inspector and library jobs don't. A Verify job holds at most 500 files and never queues another Verify. For
-Jellyfin and Emby, a replaced file is always sent again when the plugin still holds the old file's size, even if the markers
-are unchanged.
-
-In the Inspector, **On your servers** says what each server shows viewers right now, for example **This app · intro
-0:41-1:12 and credits 41:48 → end**. A server whose markers differ also shows **Intro & Credits: the next job replaces what
-it shows** or **Intro & Credits: the next job adds them**, or **Intro & Credits: keeps Plex's own** (or Emby's) when the
-server's own markers replaced this app's and that server is set to keep them. A file no job has looked at yet says **Not
-checked yet** and lists what each server already has. **Check Intro & Credits now** checks it. The note **All versions of
-this item share one set of markers** appears only on a Plex item with more than one version.
+In the Inspector, **On your servers** says what each server shows now. **Check Intro & Credits now** checks a file no job has
+looked at.
 
 ### Check servers
 
-The checks above only run for files a job looks at. **Intro & Credits · Check servers** checks everything this app has
-published. It runs by itself by default at 04:30 whenever Intro & Credits is on for a server, and waits while processing is
-paused. Run it now from **Automation → Schedules** (the **Check servers** card, **Run now**) or with
-`POST /api/markers/reconcile`. It runs at Low priority unless you pick another.
+**Intro & Credits · Check servers** reads back everything this app has published and re-sends what is missing or changed,
+unless that server is set to keep its own. It runs daily at 04:30 while Intro & Credits is on for a server, and waits while
+processing is paused. Run it now from **Automation → Schedules** (the **Check servers** card, **Run now**) or with
+`POST /api/markers/reconcile`. It runs at Low priority, one at a time, up to 500 files per job; the rest follow on a later
+one.
 
-Check servers reads back every item whose last publish succeeded, on each server with Intro & Credits on, and sends this
-app's markers again where they're missing or changed, unless that server is set to keep its own. Only one runs at a time.
-Asking again while one is pending or running reuses it, with the message **A Check servers job is already pending**. When the
-job already there is paused, the message is **A Check servers job is paused. Resume or cancel it on the Dashboard.** **Re-run**
-on a finished Check servers job clears **Pause all**, as it does for any job. A marker you locked that a server didn't get is
-published again on every job until the server has it. One job takes at most 500 files, and it warns **N more changed
-file(s) are checked on a later run**. A job with nothing to fix finishes at once and logs **Every server checked still shows
-what this app published**.
-Check servers reads items 500 at a time, so progress moves. Pausing the job holds it until you resume. Only files whose
-markers are gone or different, whose Plex item gained or lost a version, or that the server replaced with a new item go
-through the normal rules again. A server set back to **Use this app's markers** gets this app's for the types it was keeping.
-
-Items whose last publish failed (Plex's database still busy, a server that stopped answering) aren't read back. Their files
-run again 1 day after the failure, then 2, 4, 8 and 16 days after each retry that fails too. After 5 retries they wait for
-the next job that runs those files. For files with decided credits, Check servers also re-reads a server's own markers when
-that server had none, because its own detection may have run since and can shorten this app's credits. It waits 1 day, then
-2, 4, 8 and 16 days, and stops after 5 empty re-reads.
-
-An item the server no longer has is dropped from the check without a message. If a file's row is **Waiting** because the server doesn't have it yet,
-and the server confirms the item is gone, the file gets one retry job first. If that job is cancelled or fails, or retries
-are off, nothing is dropped and the next run checks again. "Skipped Home Plex: …" means that server can't take markers.
-"Couldn't check Home Plex" means reading it raised an error, or a Jellyfin or Emby server failed 20 reads in a row.
-
-If the app restarts during a Check servers job, it continues with the files it had already listed and skips the ones it
-finished. Old Check servers schedules are deleted at startup, with a warning in the log.
+A publish that failed is tried again after 1, 2, 4, 8 and 16 days.
 
 ### Webhook follow-ups
 
-A webhook creates each job its file needs when it arrives: previews, Intro & Credits, Plex loudness and Plex voice activity,
-each only where that feature is on for the file's library, and none waits for another. A file no library holds (often a
-missing path mapping) gets no job. Webhook activity shows it as ignored, and the log says why, with the path mapping it
-likely needs. Each **Recently added** scan also creates a job of every other type ticked on its schedule, for the files it
-finds.
+A webhook creates a separate job for each feature that is on for the file's library: previews, Intro & Credits, Plex loudness
+and Plex voice activity. A file no library holds (often a missing path mapping) gets no job; webhook activity shows it as
+ignored, and the log says which path mapping it likely needs.
 
-The Intro & Credits job starts after the webhook delay, so the server can add the file first. A webhook pinned to one server
-(`/api/webhooks/server/<id>`, or `?server_id=`), an Emby or Jellyfin webhook, a file a Recently added scan found on Emby or
-Jellyfin, or a Recently added schedule pinned to one server publishes to that server only. Anything else goes to every
-server with Intro & Credits on. The job runs at Normal priority, or at Low when incoming jobs run at Low.
+The Intro & Credits job starts after the webhook delay. A webhook pinned to one server (`/api/webhooks/server/<id>`, or
+`?server_id=`), an Emby or Jellyfin webhook, or a **Recently added** scan of Emby or Jellyfin publishes to that server only.
+Anything else goes to every server with Intro & Credits on.
 
-If a file isn't on disk yet, a server hasn't indexed it, or Plex didn't answer its Plex Pass check, the job retries it with the
-same backoff as previews (see [Retries and attempts](#retries-and-attempts)). It stays one row in the list: **Pending** with a
-**Retry 1/5** chip, then **Running** while the retry checks the files still waiting. Files that were already done keep their
-results. A retry resolves the path the sender gave again, so a file that landed on a different disk than the first mapped one
-is still found. The row turns **Completed** once every file is in, or **Failed** when the retries run out with files still waiting
-(the Files panel lists them). **Retry now** starts the waiting retry at once. A retry batch holds at most 500 files at a time.
-A bigger backlog (a brand new library, say) is picked up on the next job.
-
-A file that arrives while an earlier webhook's Intro & Credits job is still waiting joins it (up to 500 files) when it came
-from the same sender or is in the same season, so a season pack becomes one Intro & Credits job. A new episode can change what
-the season's other episodes should get. They are checked again when an Intro & Credits job or schedule includes them. Use
-**Publish** in the Inspector's Season view to do that for one season at once.
+A file that isn't on disk or in a server's library yet is retried as previews are ([Retries and
+attempts](#retries-and-attempts)). The job stays one row, **Pending** with a **Retry 1/5** chip, and **Retry now** starts it
+at once. Files from the same sender or season that arrive while the job waits join it.
 
 ### Reading an Intro & Credits job's log
-
-A job starts with one line saying how many files it checks and why it ran: a webhook, a season job, a schedule, or a
-Re-detect you asked for. Each step of each file is then logged as it happens. A file opens with a
-line naming it, and every later line of that file starts with its title, so files checked at the same time can share the log.
-Every line starts with its date and time in the container's local time (its `TZ`, or the `/etc/localtime` you mounted). This
-is a film whose credit text a GPU worker read:
 
 ```
 [2026-10-02 13:49:15] INFO - Intro & Credits job 524d043e started: 1 file, Plex webhook
@@ -1670,98 +1362,60 @@ is a film whose credit text a GPU worker read:
 [2026-10-02 13:49:21] INFO - Done: 1 file · 1 sent to Plex · 0 nothing found
 ```
 
-- Each source you turned on gets one "Checking …" line with its answer, or why it wasn't asked. **(asked now)** means this job
-  asked. **(saved \<date\>)** means it reused the answer stored that day.
-- A source that wasn't asked says why: "not needed (already decided)", "skipped (daily limit reached)",
-  "skipped (no data for this show; asked again after \<date\>)" or "not read (every server keeps its own credits)". A film
-  leaves out IntroDB and season audio.
-- **Decided** gives each type and the sources behind it, or the reason nothing was found. It says when frames or audio
-  corrected a chapter or an online answer, for example "moved to the first credit card by credit text".
-- Credit text logs "the file ends before its stated length (27:10 of 44:02 readable)" for a cut-short file, and "read on the
-  CPU after the GPU read nothing" when the CPU read the ending instead.
-- The result of a published preview for a cut-short file says where the file ends. Markers past that point are left out or
-  shortened: on Plex by Plex's own length, elsewhere when the credits reader recorded the cut.
-- Each server gets one line starting with its name: `[Plex] Added …`, `Replaced …`, `Already up to date`, `Kept Plex's own
-  credits`, `Failed (…)`, `Waiting (…)` or `Not in Plex's library yet (…)` (the job tries it again).
-- A file that failed has its lines as warnings, with the reason.
-- A read that fails on a worker's GPU logs a warning with FFmpeg's last lines, then the worker reads the file again on the
-  CPU.
-- A file checked again with nothing to read and nothing new to send writes no lines. With the log level at **DEBUG** it
-  writes one "done … (nothing new to send)" line.
-- Files waiting for a retry get one line, for example "2 file(s) not in a server's library yet; retry 1 of 5 in 60s".
-- A file that a newer one replaced gets "Skipped: replaced by a newer file".
-- Every job ends with a totals line. It can end "· TheIntroDB skipped for 3 files".
+Each line of a file starts with its title. Times are the container's local time.
+
+- **(asked now)** means this job asked the source. **(saved \<date\>)** means it reused a stored answer.
+- "not needed (already decided)", "skipped (daily limit reached)" and the like say why a source wasn't asked.
+- **Decided** gives each type and the sources behind it, or why nothing was found.
+- Each server gets a line starting with its name: what was added, replaced, kept, waiting or failed.
+
+A file with nothing new writes no lines unless the log level is **DEBUG**.
 
 ### Troubleshooting Intro & Credits
 
-Each server's **Edit → Processing → Intro & Credits** section checks whether that server can receive markers right now.
-The first table covers what that check and Settings can report. The second covers what a file's row can say.
+**Edit → Processing → Intro & Credits** checks whether a server can receive markers now.
 
-| What you see | What it means and what to do |
+| What you see | What to do |
 |---|---|
-| Green badges and no warning banner | Everything needed to write markers checks out. Turn the server switch on if you haven't. |
-| No status block, only the off switch ("Intro & Credits is off for this server") | Turn on "Send Intro & Credits markers to this server". |
-| Plex: "Confirm the Plex database write to turn this on" | Writing needs a one-time confirmation per Plex server. Read the dialog and click "Enable for Plex". |
-| Plex: amber banner "Can't reach Plex to confirm Plex Pass, so markers wait until Plex answers" | Plex is probably restarting or updating. Affected files show **Waiting** and are retried. |
-| Plex: red **Not active** next to **Plex Pass** | Plex hides all markers without Plex Pass, even ones already in its database. Add Plex Pass to this Plex server. |
-| Plex: "Plex's database is on a network share (…)" | SQLite's write mode doesn't work over NFS, SMB or CIFS. Run this app on the same machine as Plex, or run a [Plex database node](#plex-on-another-machine-the-plex-database-node) next to Plex. When the message says "where the Plex database node runs", the node's mount is the network share. |
-| Plex: "…a filesystem this app doesn't recognise as a local disk (…); Plex stays read-only" | The app couldn't prove the folder is a real local disk. Check the mount, and open an issue if it is local. |
-| Plex: "Plex is running, but not with the database file this app sees at …" | This Plex has a different copy open. Map Plex's config folder into both containers from the identical host path (on unRAID, the same `/mnt/cache` or `/mnt/user` path Plex uses). |
-| Plex: "Plex doesn't have its database open through this folder right now…" | Start Plex and check the mounted path. Markers are written only while Plex is running. |
-| Plex: "Plex hasn't created its marker tag yet…" | Run Plex's own intro or credits analysis once on any item, then check again. |
-| Plex: "…data has an unknown shape; not writing markers." or "…more than one marker tag row…" | A Plex version this app doesn't recognise changed its database. Check for an app update and report your Plex version in an issue. |
-| Plex: "Plex's database was busy (held by another program) for N s…" or "Another task is still using this Plex database…" | Plex itself (a big scan or database optimize) or a tool that writes to Plex's database (Kometa and the like) kept it locked longer than a job waits (up to 2 minutes, or 10 seconds on a GPU or CPU worker). Cancelling the job stops the wait within a second when this app opens Plex's database itself. Through a Plex database node, the node's own wait (up to 2 minutes) runs out first. Usually nothing to do: the job tries again on the retry schedule. If it keeps happening, schedule that tool outside your Intro & Credits jobs. |
-| Plex: "This app (user N) can't write …" or "The Plex database node (user N) can't write …" | `PUID` or `PGID` doesn't match. Set this container's (or the node's) `PUID` and `PGID` to the user that owns Plex's files. |
-| Plex: "… the folder is read-only." | Plex's config folder is mounted read-only (`:ro`) or doesn't allow writes. Mount it read-write. |
-| Plex: "Disk full: Plex's database can't take any writes (…)." | Free up space on the disk that holds Plex's database. |
-| Jellyfin or Emby: red "Not installed" badge with **Install** | The plugin isn't on this server. Click **Install**. Emby restarts, and the tab checks again after 20 seconds. |
-| Emby: red "Not installed" with **Install by hand**, or "Media Preview Bridge for Emby isn't in the Emby plugin catalog yet…" | Emby's plugin catalog doesn't list the plugin yet, or didn't answer. Follow [the manual install](#emby-the-media-preview-bridge-for-emby-plugin), or try again once Emby answers. |
-| Jellyfin or Emby: amber "Update needed" badge with **Update** | The installed plugin predates markers support. Click **Update**, or for Emby copy the newer DLL in by hand and restart Emby. |
-| Jellyfin or Emby: "Can't reach this … server" or "Can't reach the Media Preview Bridge markers endpoint on this … server" | A connection problem. Confirm the server is up and reachable, then check again. |
-| Jellyfin or Emby: "… rejected this server's credentials; reconnect it" | The stored API key or login no longer works. Reconnect the server from the **Servers** page. |
-| Jellyfin or Emby: "… refused the Media Preview Bridge markers endpoint; this server's API key or user needs administrator rights" | Reconnect with an administrator account or API key. |
-| Emby shows "Unlock Feature" on **Skip Intro**, and the tab's amber **Emby Premiere** row reads "Viewers can't skip intros…" | Emby only skips intros on a server with an active Emby Premiere key. Add one to the Emby server. The markers are written either way, and the tab notices the key within an hour. |
-| Settings: **Matching audio across a season** shows "Not available" ("Needs an ffmpeg with the chromaprint muxer…") | This container's ffmpeg has no chromaprint (the arm64 image, or a custom ffmpeg). Use the amd64 Docker image. Every other source keeps working. A season audio intro can't be decided meanwhile, so nothing is written when the other sources can't settle it. |
-| Settings: **Matching audio across a season** shows "ffmpeg didn't answer the check for the chromaprint muxer; it is checked again in 10 minutes" | ffmpeg timed out or couldn't start. Nothing to do. Saved season audio answers still count, and the check runs again after 10 minutes. |
-| Settings: **On-screen credit text** shows "Not available" ("Needs ONNX Runtime and OpenCV…", "Needs the text detection model…" and similar) | The packages or model file are missing or damaged, which happens when running outside the Docker image, or the check timed out. Use the Docker image. Every other source keeps working. A timeout clears itself after 10 minutes. |
-| Log: "Credit text detection on \<device\>: CPU (\<reason\>)" although this host has a GPU | The GPU can't run text detection (for example "Vulkan reports no hardware GPU"). In Docker, check the GPU is passed into the container the way previews use it. If the reason is "this app can't read credits on this type of GPU", there is nothing to fix. The arm64 Docker image always reads credit text on the CPU; a Mac's [native worker node](remote-nodes.md) uses its GPU. |
-| Log: "Credits on \<device\>: read on the CPU until the app restarts…" (and a bell card "Credits are being read on the CPU") | This GPU read the accuracy-check test pictures differently from the CPU. Its workers read credit text on the CPU until the app restarts, and previews still use the GPU. If the log also mentions "GPU HANG", check the host's kernel log. On an Intel Tiger Lake or Alder Lake GPU, adding `i915.enable_guc=3` to the host's kernel options may fix it. On Unraid, add it to the `append` line of the flash drive's Syslinux config. On other Linux, put `options i915 enable_guc=3` in `/etc/modprobe.d/i915.conf` and rebuild the initramfs. Then reboot. When opening an issue, include the "Credit text details for a bug report" line. |
-| Log: "Credits on \<device\>: the GPU crashed (…) while reading credits" | That file is read on the CPU and the GPU is tried again after a wait that doubles with each failure in a row, up to 10 minutes. If it keeps failing, check the host's kernel log (`dmesg`) and include the "Credit text details for a bug report" line in an issue. |
-| Log: "Credits decoding on \<device\> doesn't match the reference decode…" | The GPU's decoded frames differ slightly from the CPU's, or it couldn't decode the test clip. Credits are still read on the GPU, and no fix is needed for the answers. For a decode error, check the GPU is passed into the container. If frames differ, open an issue with the line. |
-| Log: "Couldn't compare credits decoding on \<device\> with the CPU…" | The CPU couldn't decode the test clip, or the check timed out, so the GPU wasn't compared. Credits are still read on the GPU. |
-| Log: "Not fingerprinting \<episode\>: N earlier fingerprint ffmpegs are still stuck…" or "Not reading \<path\>: N earlier ffprobes are still stuck…" | Earlier reads stalled on the media mount. Check the mount (NFS or SMB) is responding. It clears on its own once the stuck reads finish, and the files are tried again on the next job. |
-| "Couldn't check this server's Intro & Credits status" or "Couldn't read this server's Intro & Credits state (…)" | Reload the page and check the logs for the error named in the message. One server's failure never blocks the rest of the page. |
+| "Intro & Credits is off for this server" | Turn on **Send Intro & Credits markers to this server**. |
+| Plex: "Confirm the Plex database write to turn this on" | Read the dialog and click **Enable for Plex**. |
+| Plex: "Can't reach Plex to confirm Plex Pass, so markers wait until Plex answers" | Plex is probably restarting. Affected files are retried. |
+| Plex: red **Not active** next to **Plex Pass** | Add Plex Pass to this Plex server. Plex hides all markers without it. |
+| Plex: "Plex's database is on a network share (…)" | Run this app on Plex's machine, or run a [Plex database node](#plex-on-another-machine-the-plex-database-node) next to Plex. If the message says "where the Plex database node runs", fix the node's mount. |
+| Plex: "…a filesystem this app doesn't recognise as a local disk (…); Plex stays read-only" | Check the mount, and open an issue if it is local. |
+| Plex: "Plex is running, but not with the database file this app sees at …" or "Plex doesn't have its database open through this folder right now…" | Start Plex, and map its config folder into both containers from the identical host path. |
+| Plex: "Plex hasn't created its marker tag yet…" | Run Plex's intro or credits analysis on any item, then check again. |
+| Plex: "…data has an unknown shape; not writing markers." or "…more than one marker tag row…" | Update this app. If it still happens, open an issue with your Plex version. |
+| Plex: "Plex's database was busy (held by another program) for N s…" or "Another task is still using this Plex database…" | The job retries it. If it keeps happening, schedule Kometa or other tools that write to Plex's database outside your Intro & Credits jobs. |
+| Plex: "This app (user N) can't write …" or "The Plex database node (user N) can't write …" | Set the app's (or node's) `PUID` and `PGID` to the user that owns Plex's files. |
+| Plex: "… the folder is read-only." | Mount Plex's config folder read-write (no `:ro`). |
+| Jellyfin or Emby: **Not installed** or **Update needed** | Click **Install** or **Update**. For Emby without a catalog listing, [install by hand](#emby-the-media-preview-bridge-for-emby-plugin). |
+| Jellyfin or Emby: "Can't reach …" | Check the server is up and reachable from this app. |
+| Jellyfin or Emby: "… rejected this server's credentials; reconnect it" or "… needs administrator rights" | Reconnect the server on the **Servers** page with an administrator account or API key. |
+| Emby shows "Unlock Feature" on **Skip Intro**, or the **Emby Premiere** row reads "Viewers can't skip intros…" | Add an Emby Premiere key to the Emby server. The tab notices it within an hour. |
+| Settings: **Matching audio across a season** shows **Not available** | Use the amd64 Docker image. The arm64 image and some custom ffmpeg builds lack chromaprint. |
+| Settings: **On-screen credit text** shows **Not available** | Use the Docker image. A timed-out check clears itself after 10 minutes. |
+| Log: "Credit text detection on \<device\>: CPU (\<reason\>)" on a GPU host | Check the GPU is passed into the container. "This app can't read credits on this type of GPU" needs nothing. The arm64 image always uses the CPU. |
+| Log: "Credits on \<device\>: read on the CPU until the app restarts…" or "…the GPU crashed…" | Files are read on the CPU. Check the host's kernel log (`dmesg`). For "GPU HANG" on an Intel Tiger Lake or Alder Lake GPU, add `i915.enable_guc=3` to the host's kernel options and reboot (Unraid: the `append` line of the flash drive's Syslinux config; other Linux: `options i915 enable_guc=3` in `/etc/modprobe.d/i915.conf`, then rebuild the initramfs). Include the "Credit text details for a bug report" line in an issue. |
+| Log: "Credits decoding on \<device\> doesn't match the reference decode…" | For a decode error, check the GPU is passed into the container. If frames differ, open an issue with the line. |
+| Log: "…earlier fingerprint ffmpegs are still stuck…" or "…earlier ffprobes are still stuck…" | Check the media mount (NFS or SMB) responds. The files are tried again on the next job. |
 
-A file's row for one server (the job's Files panel, the Inspector) can also say:
+A file's row (the job's Files panel, the Inspector) can also say:
 
-| Message | What it means and what to do |
+| Message | What to do |
 |---|---|
-| **Waiting**: "Can't reach Plex to confirm Plex Pass" or "Not in this server's library yet" | The file is retried, up to your retry count. |
-| **Waiting**: "Emby doesn't show which of this item's versions is this file yet…" | Wait while Emby scans. Otherwise fix the server's path mappings. |
-| **Waiting**: "Another Intro & Credits job is running this file; this job tries again in a few minutes" | Two jobs have the same file. The retry runs it, and the log says "N file(s) not released by another job yet; retry 1 of 5 in 60s". If no retry is left, the worker waits up to 15 minutes for the other job, or not at all while that job is paused. |
-| **Up to date**: "Keeping Plex's intro" (or credits), "Keeping Emby's intro" | The server is set to **Keep Plex's** or **Keep Emby's** and shows its own markers of that type. Switch it to **Use this app's markers** if you want this app's. The next job that checks the file writes them. |
-| **Written**: "Replaced Plex's own marker. This server is set to keep Plex's, but a marker you adjust always wins." | You adjusted or locked that marker in the Inspector. Click **Back to automatic** there to get the server's own back. |
-| Any row ending "…; Emby skips to the end of the file" | The credits end before the file does, and Emby before 4.11.0.14 has no credits end, so its Skip Credits skips to the end. Nothing to fix. |
-| **Skipped**: "This server was removed", "This server is turned off on the Servers page", "Intro & Credits is off for this server", "This library isn't selected for Intro & Credits on this server" | A setting changed while the job ran. Turn it back on, then run the library or Re-detect the file. For a library, use the **Edit → Libraries → Intro & Credits** column. |
-| **Skipped**: "This file is excluded on this server" | The file matches one of that server's exclude paths. Remove the exclusion if it's wrong. |
-| **Failed**: "This file is Emby item 55, another version of item 53; markers not written" | The job found another version's item for this file. Check how Emby grouped this item's versions. |
-| **Failed**: "Couldn't read this server's saved settings (…)" | Check the config volume and the log. The next job tries again. |
-| **Failed**: "Plex's database was busy (held by another program) for N s; this job tries again in a few minutes" | The job's retry writes it. The log says "N file(s) not written to Plex's busy database yet; retry 1 of 5 in 60s". A file still refused after the last retry stays **Failed**, and Check servers tries it again the next day. |
-| Job **Failed**: "All N file(s) weren't found on disk" | None of the job's files is on disk where the app looks. Open the Files panel for each file's reason. If the files should exist, check the disk is mounted and the server's path mappings. |
-| **Not found**: "File not found on disk" | The file is gone from its library (a series removed by Sonarr, or an upgrade that renamed the file). Its markers, including ones you locked or edited, are kept. A file is not marked missing while its library's folder is missing, empty or not answering (an unmounted or stalled disk), or while a symlink is still at the path. If it comes back, the next job that sees it takes the mark off. A file moved to another folder (same size and modified time) keeps everything at its new path. |
-| Job warning: "Couldn't share with TheIntroDB: it refused your key." | TheIntroDB turned down the key. Check the key under **Settings → Intro & Credits**, then run an Intro & Credits job. Times waiting to be sent stay queued. |
-| Job warning: "Couldn't share with TheIntroDB: your TheIntroDB account is locked." | TheIntroDB locked the account the key belongs to. A new key won't help; contact TheIntroDB. Times waiting to be sent stay queued. |
-| Job warning: "TheIntroDB's daily lookup limit was reached: N files were checked without it…", or a file reason ending "…; TheIntroDB not checked (daily limit reached)" | The daily limit ran out partway through the job. The warning says when the limit resets. After that, run an Intro & Credits job or create a schedule. Add your own TheIntroDB API key for a higher limit. |
-| Evidence detail: "Couldn't read this server's plugins, so its markers aren't used" | A Jellyfin or Emby server's plugin list couldn't be read. Its markers are read again on a later job. |
-| Evidence detail: "Markers on this server look imported from …; not a second opinion for that database" | That server's markers came from a plugin that imports a skip database, so they don't confirm that database's own answer. Expected. |
+| **Waiting**: "Emby doesn't show which of this item's versions is this file yet…" | Wait for Emby's scan. If it stays, fix the server's path mappings. |
+| **Skipped**: "This server was removed", "This server is turned off on the Servers page", "Intro & Credits is off for this server" or "This library isn't selected for Intro & Credits on this server" | Turn it back on, then run the library or **Re-detect** the file. |
+| **Skipped**: "This file is excluded on this server" | Remove that server's exclude path if it's wrong. |
+| **Failed**: "This file is Emby item 55, another version of item 53; markers not written" | Check how Emby grouped this item's versions. |
+| **Failed**: "Couldn't read this server's saved settings (…)" | Check the config volume and the log. |
+| "All N file(s) weren't found on disk" or "File not found on disk" | Check the disk is mounted and the server's path mappings. Markers of a missing file are kept, and follow a file you move. |
+| "Couldn't share with TheIntroDB: it refused your key." | Check the key under **Settings → Intro & Credits**, then run a job. Waiting times stay queued. |
+| "Couldn't share with TheIntroDB: your TheIntroDB account is locked." | Contact TheIntroDB. A new key won't help. |
+| "TheIntroDB's daily lookup limit was reached…" | Run a job after the reset time, or add your own key for a higher limit. |
 
-Per-file job outcomes use these labels in the job list and Files panel: **Markers written** (the job changed what a server
-shows), **Up to date** (every server already showed this), **Waiting** (a server hasn't indexed the file yet, or Plex didn't
-answer its Plex Pass check), **Skipped** (the server can't take markers right now, a setting changed while the job ran, or
-the file is a trailer or other extra), **No markers found**, and **No server with Intro & Credits on**. When a file's servers
-end differently, the file shows the one that still needs something: **Failed**, then **Waiting**, then **Markers written**,
-then **Up to date**. Each server's own result is on the file's row. Under a job's per-server results, **Decided by** counts how
-many files each source decided, per marker type. See [Decided-by counts](reference.md#decided-by-counts).
+A job's per-server results show **Decided by**: how many files each source decided
+([Decided-by counts](reference.md#decided-by-counts)).
 
 > [!NOTE]
 > Rolling back to a version before Intro & Credits needs an extra step. See
