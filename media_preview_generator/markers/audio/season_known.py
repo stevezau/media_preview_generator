@@ -21,9 +21,9 @@ from ..decide import (
 )
 from ..models import Candidate, Marker, MarkerType, Source
 from ..speed import play_alike, playback_speed
-from . import POINT_S, title_pictures
+from . import POINT_S, season_files, title_pictures
 from .matcher import IntroSegment, Run, pair_runs
-from .season_files import MAX_GROUP_EPISODES, season_and_episode
+from .season_files import season_and_episode
 from .season_matching import FILE_START_S, mostly_silence, opens_like_a_logo, told_like_a_logo
 from .season_members import (
     MIN_KNOWN_TITLES_S,
@@ -256,7 +256,7 @@ def _compared_with_known_titles(ctx: PipelineContext, rec: FileRecord) -> _Known
     # As many of each: a 59.94 fps file only matches others at 59.94 where the rest play at 25 (Peppa Pig), and a 29.97
     # fps one the film-rate episodes nearest it (Pokémon).
     for at_speed in (same_speed, unsure):
-        enough = len(known) + MAX_GROUP_EPISODES
+        enough = len(known) + season_files.MAX_GROUP_EPISODES
         for episode, other, intro in at_speed:
             if len(known) == enough:
                 break

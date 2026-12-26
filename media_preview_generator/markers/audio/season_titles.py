@@ -10,9 +10,9 @@ from typing import NamedTuple
 import numpy as np
 
 from ..decide import MAX_INTRO_MS, MIN_SEASON_OPENINGS
-from . import POINT_S, title_text
+from . import POINT_S, season_files, title_text
 from .matcher import GAP_PTS, MAX_BIT_DIFF, IntroSegment, Run, pair_runs, popcount32
-from .season_files import MAX_GROUP_EPISODES, season_and_episode
+from .season_files import season_and_episode
 from .season_matching import FILE_START_S, MIN_SHORT_OPENING_S, mostly_silence, opens_like_a_logo
 
 # Some of those are only the first part of the titles: clips of the episode play over the middle, or over the end, so
@@ -303,7 +303,7 @@ def season_titles(
         return None
     _count, minus_start_s, alike = max(places, key=lambda place: place[:2])
     pieces = [
-        opening_pieces(siblings[n], [*siblings[:n], *siblings[n + 1 :], *others][:MAX_GROUP_EPISODES])
+        opening_pieces(siblings[n], [*siblings[:n], *siblings[n + 1 :], *others][: season_files.MAX_GROUP_EPISODES])
         for n in sorted(alike)[:MAX_SIBLINGS_ASKED]
     ]
     ends_s = [[piece.end_s - minus_start_s for piece in found if piece.start_s < FILE_START_S] for found in pieces]

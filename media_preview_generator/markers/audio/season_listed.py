@@ -23,11 +23,11 @@ from ..decide import (
     timed_on_any_release,
 )
 from ..models import ONLINE_SOURCES, SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source
-from . import title_pictures, title_text
+from . import season_files, title_pictures, title_text
 from .fingerprint import window_s
 from .matcher import IntroSegment, Run
 from .season_clock import in_own_time
-from .season_files import SEASON_AUDIO_ANSWER_VERSION, sample, season_and_episode
+from .season_files import sample, season_and_episode
 from .season_known import (
     KNOWN_TITLES_SHARE,
     OPENING_PICTURES,
@@ -485,7 +485,7 @@ def _showing_the_name(heard: IntroSegment, shown: title_text.NameShown) -> Intro
 def contradicted_since(ctx: PipelineContext, rec: FileRecord) -> bool:
     """Whether the intro was listed elsewhere online only after this version of season audio answered, so that the
     frames of the titles it heard are still to be read (:func:`contradicting_listing`)."""
-    if ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) != SEASON_AUDIO_ANSWER_VERSION:
+    if ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) != season_files.SEASON_AUDIO_ANSWER_VERSION:
         return False
     return any(
         found.shows_name is None and contradicting_listing(ctx, rec, _segment_of(found), found) is not None
@@ -570,5 +570,5 @@ def frames_to_read(
 
 def _completed_before(ctx: PipelineContext, rec: FileRecord) -> bool:
     """Whether the other seasons completed the file's stored season audio answer, and this version made it."""
-    current = ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) == SEASON_AUDIO_ANSWER_VERSION
+    current = ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) == season_files.SEASON_AUDIO_ANSWER_VERSION
     return current and stored_run(ctx, rec).signature.partition(OTHER_SEASONS)[2] == COMPLETED

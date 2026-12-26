@@ -34,7 +34,7 @@ from ..credits import frames
 from ..decide import is_short_opening
 from ..models import SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source
 from ..progress import StepProgress, WorkerProgress
-from . import end_picture, title_pictures, title_text
+from . import end_picture, season_files, title_pictures, title_text
 from .fingerprint import (
     FingerprintBusyError,
     FingerprintError,
@@ -47,15 +47,7 @@ from .fingerprint import (
 )
 from .matcher import IntroCandidate, IntroSegment, Run
 from .season_clock import in_own_time, in_own_times
-from .season_files import (
-    MAX_GROUP_EPISODES,
-    SEASON_AUDIO_ANSWER_VERSION,
-    SEASON_AUDIO_VERSION,
-    folder_video,
-    log_once_in_a_while,
-    same_season,
-    season_and_episode,
-)
+from .season_files import folder_video, log_once_in_a_while, same_season, season_and_episode
 from .season_known import OPENING_PICTURES, compared_by_pictures, known_titles, show_names
 from .season_listed import (
     COMPLETED,
@@ -132,7 +124,7 @@ OPENING_RETRY = timedelta(days=1)
 # Pairs a checking thread matches for one episode's pick: one episode's worth (its own 39 at most, and a few more). The
 # quorum of a second opening asks for other episodes' pairs, up to all of the group's; more than this is a worker's job,
 # and the pairs it caches serve every sibling's check after it.
-MAX_INLINE_NEW_PAIRS = MAX_GROUP_EPISODES
+MAX_INLINE_NEW_PAIRS = season_files.MAX_GROUP_EPISODES
 
 
 def season_audio_due(rec: FileRecord, ctx: PipelineContext) -> bool:
@@ -168,7 +160,8 @@ def season_audio_due(rec: FileRecord, ctx: PipelineContext) -> bool:
     # A run by an earlier version of this detector over the same season files is held like its answer: only a redo
     # (or a changed season) reads it again.
     return not any(
-        view.signature(rec.canonical_path, version=v) == of_the_season for v in range(1, SEASON_AUDIO_VERSION)
+        view.signature(rec.canonical_path, version=v) == of_the_season
+        for v in range(1, season_files.SEASON_AUDIO_VERSION)
     )
 
 
@@ -397,7 +390,7 @@ def _shown_in_opening_before(ctx: PipelineContext, rec: FileRecord, opening: Can
     hasn't read its frames, or it isn't one."""
     if not is_short_opening(opening, rec.duration_ms or 0):
         return None
-    if ctx.store.evidence_version(rec.id, opening.source) != SEASON_AUDIO_ANSWER_VERSION:
+    if ctx.store.evidence_version(rec.id, opening.source) != season_files.SEASON_AUDIO_ANSWER_VERSION:
         return None
     same = (opening.source, opening.start_ms, opening.end_ms)
     stored = (c for c in ctx.store.get_evidence(rec.id) if (c.source, c.start_ms, c.end_ms) == same)
@@ -536,7 +529,7 @@ class _NameRead(NamedTuple):
 
 def _names_read_before(ctx: PipelineContext, rec: FileRecord) -> list[_NameRead]:
     """What this version read of the file's frames for the show's name."""
-    if ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) != SEASON_AUDIO_ANSWER_VERSION:
+    if ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) != season_files.SEASON_AUDIO_ANSWER_VERSION:
         return []
     return [
         _NameRead(start_s, end_s, title_text.NameShown(*shown))
@@ -582,7 +575,7 @@ def _with_stored_times(ctx: PipelineContext, rec: FileRecord, found: Candidate) 
     Its support (``origin``, ``confidence``) is always the new match's. The stored row is this file's as it is now:
     a changed file's evidence goes with its identity (``MarkerStore.upsert_file``).
     """
-    if ctx.store.evidence_version(rec.id, found.source) != SEASON_AUDIO_ANSWER_VERSION:
+    if ctx.store.evidence_version(rec.id, found.source) != season_files.SEASON_AUDIO_ANSWER_VERSION:
         return found
     for row in ctx.store.evidence_rows(rec.id):
         if row.source is not found.source or row.type is not MarkerType.INTRO:
@@ -923,7 +916,7 @@ def season_audio_spec(ffmpeg_path: str | None) -> LocalDetectorSpec | None:
         types=frozenset({MarkerType.INTRO}),
         detect=detect_season_audio,
         stores=SEASON_AUDIO_SOURCES,
-        version=SEASON_AUDIO_ANSWER_VERSION,
+        version=season_files.SEASON_AUDIO_ANSWER_VERSION,
         due=season_audio_due,
         needs_worker=season_audio_needs_worker,
         listing_unheard=season_audio_listing_unheard,

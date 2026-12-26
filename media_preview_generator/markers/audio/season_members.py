@@ -33,20 +33,17 @@ from ..models import Candidate, FileIdentity, Marker, MarkerType, Source
 from ..season_cache import SeasonCache, SeasonResults
 from ..sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from ..speed import FILM_FPS, PAL_FPS, playback_speed, retime_factor
-from . import title_pictures
+from . import season_files, title_pictures
 from .fingerprint import cached_fingerprint, fingerprint_window, has_cached_fingerprint, points_of
 from .matcher import IntroSegment, Run
 from .season_files import (
-    SEASON_AUDIO_VERSION,
     FolderVideo,
     SeasonGroup,
     folder_video,
-    folder_videos,
     other_season_files,
     previous_season_files,
     same_season,
     season_and_episode,
-    season_folders,
     season_group,
     server_configs,
 )
@@ -427,7 +424,7 @@ def season_signature(
     matched: Mapping[str, FileRecord] | None = None,
     on_disk: dict[str, list] | None = None,
     rates: Mapping[str, float | None] | None = None,
-    version: int = SEASON_AUDIO_VERSION,
+    version: int = season_files.SEASON_AUDIO_VERSION,
 ) -> str:
     """What an answer is based on (``version``: the detector's, the current one unless a held answer's is asked): each
     file's identity, whether it has its fingerprint, its frame rate (a rate read later can make the file one to retime)
@@ -476,9 +473,9 @@ class SeasonView:
 
     def _read_videos(self) -> tuple[tuple[FolderVideo, ...], frozenset[str]]:
         unreadable: set[str] = set()
-        folders = season_folders(self.canonical_path, self.configs, unreadable, self._ctx.seasons)
+        folders = season_files.season_folders(self.canonical_path, self.configs, unreadable, self._ctx.seasons)
         self._entry.watch(folders)
-        videos = tuple(video for folder in folders for video in folder_videos(folder, unreadable))
+        videos = tuple(video for folder in folders for video in season_files.folder_videos(folder, unreadable))
         if unreadable:
             self._ctx.seasons.forget(self._folder, self._entry)  # asked again by the next episode, as ever
         return videos, frozenset(unreadable)
@@ -534,16 +531,16 @@ class SeasonView:
         """The season's lock for one kind of :meth:`results` (``SeasonEntry.guard``)."""
         return self._entry.guard(key)
 
-    def signature(self, path: str, version: int = SEASON_AUDIO_VERSION) -> str:
+    def signature(self, path: str, version: int = season_files.SEASON_AUDIO_VERSION) -> str:
         """What an answer for ``path`` made from the files on disk now would be based on, by the detector's
         ``version`` (the current one unless a held answer's is asked; only the current one is cached)."""
         results = self.results()
-        if version == SEASON_AUDIO_VERSION and path in results.signatures:
+        if version == season_files.SEASON_AUDIO_VERSION and path in results.signatures:
             return results.signatures[path]
         group = self.group(path)
         with self.guard("signatures:" + "\0".join(group.episodes)):
             results = self.results()
-            if version != SEASON_AUDIO_VERSION:
+            if version != season_files.SEASON_AUDIO_VERSION:
                 return season_signature(
                     self._ctx, self.signature_paths(path, group), on_disk=results.items, version=version
                 )
