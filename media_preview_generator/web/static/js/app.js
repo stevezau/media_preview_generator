@@ -1671,7 +1671,6 @@ const JOB_KINDS = {
     },
 };
 const JOB_KIND_LABELS = Object.fromEntries(Object.entries(JOB_KINDS).map(([kind, spec]) => [kind, spec.label]));
-window.JOB_KIND_LABELS = JOB_KIND_LABELS;
 
 function _jobKindKey(kind) {
     return JOB_KINDS[kind] ? kind : JOB_KIND_PREVIEWS;
@@ -1687,6 +1686,7 @@ function _jobKindBadgeHtml(job) {
     return `<span class="badge text-bg-dark me-1 job-kind-badge"><i class="bi ${icon} me-1" aria-hidden="true"></i>${escapeHtml(label)}</span>`;
 }
 window._jobKindBadgeHtml = _jobKindBadgeHtml;
+window._jobKindLabel = (kind) => _jobKindSpec({ kind }).label;
 
 function _queueMetadataHtml(job, title) {
     const primaryId = String(job.server_id || '');

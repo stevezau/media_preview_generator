@@ -14,7 +14,8 @@
 .nd-list { display: grid; gap: 12px; }
 .nd-state { text-align: center; padding: 32px 0; }
 .nd-row { display: grid; grid-template-columns: 40px minmax(170px, 1fr) minmax(220px, 1.5fr) minmax(170px, .9fr) 220px; gap: 12px 16px; align-items: center; padding: 14px 18px; border: 1px solid var(--line); border-radius: var(--radius-card); }
-.nd-row.off { opacity: .7; }
+/* Dimmed but for what still works on it: its buttons, and the files it is finishing. */
+.nd-row.off > :not(.nd-acts, .nd-running) { opacity: .7; }
 .nd-ico { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); font-size: 18px; }
 .nd-id { min-width: 0; display: grid; gap: 3px; }
 .nd-name { margin: 0; font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

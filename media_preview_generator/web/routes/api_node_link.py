@@ -14,7 +14,6 @@ from functools import wraps
 from typing import Any
 
 from flask import g, jsonify, request
-from loguru import logger
 from werkzeug.exceptions import RequestEntityTooLarge, TooManyRequests
 
 from ...nodes import switch
@@ -63,7 +62,7 @@ def _node_key_required(view: Callable) -> Callable:
             if not matches() and not check_credentials(matches, scope=_WRONG_KEYS):
                 return refuse_node(wire.KIND_AUTH, wire.UNKNOWN_KEY)
         except TooManyRequests:
-            return refuse_node(wire.KIND_RATE_LIMITED, "Too many wrong keys from this address. Wait a minute")
+            return refuse_node(wire.KIND_RATE_LIMITED, "Too many wrong keys from this address. Try again in a minute.")
         try:
             return view(record, *args, **kwargs)
         except wire.Refused as exc:
@@ -132,12 +131,11 @@ def node_link_enabled(record: dict):
     if type(enabled) is not bool:
         raise _malformed("enabled")
     try:
-        found = switch.set_enabled(record["id"], enabled)
+        found = switch.set_enabled(record, enabled, "from its own machine")
     except ValueError as exc:
         raise wire.Refused(wire.KIND_REQUEST, f"Couldn't save the change: {exc}") from exc
     if not found:
-        raise wire.Refused(wire.KIND_GONE, "This node was removed from the app")
-    logger.info("{} {} from its own machine", "Resumed" if enabled else "Paused", record.get("name") or record["id"])
+        raise wire.Refused(wire.KIND_AUTH, wire.UNKNOWN_KEY)
     return jsonify({"enabled": enabled})
 
 

@@ -116,6 +116,7 @@ cancel or delete several at once. Cancelling a job that is waiting to retry canc
 | **Pause** in the **Workers** header | Stops all processing. No new jobs start (manual, scheduled or webhook), and files already running stop where they are and carry on when you resume. It survives restarts. |
 | **Resume** in the **Workers** header | Clears your manual pause. A [pause schedule](#pause-schedule) window can still hold processing until it ends. |
 | **Pause** / **Resume** on a job row | Pauses that job only, whatever its type. Its running files finish and no new ones start. A schedule's stop time or **Pause** in the Workers header still stops running files where they are. |
+| **Pause** / **Resume** on a node's card | Stops new files going to that node. See [Pausing a node](#pausing-a-node). |
 
 Holds you set by hand and holds a schedule sets are independent. Resuming by hand can't clear a schedule stop, and a
 schedule start can't clear a manual pause. **Resume** in the Workers header does not resume a job you paused on its own.
@@ -436,7 +437,7 @@ quick setup.
 - If the app's `https` certificate is self-signed or from your own certificate authority, mount a file that has it into
   the node's container and set `REQUESTS_CA_BUNDLE` to the file's path there. On a Mac, use the app's `http` address.
 - For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml)
-  and set `APP_URL` and `NODE_CODE` to the values in the command.
+  and copy the app's address and the code from the command into it.
 - About 20 worker nodes can call one app at once. With more, its pages get slow.
 
 ### Media folders and node states
@@ -450,8 +451,8 @@ On the node's **Media** tab, each row pairs a folder this app uses with the fold
 Only a **Ready** node gets work. The other states on its card are **Connecting…**, **Offline**, **Key refused**, **Update
 needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost** (only that GPU's workers stop),
 **Added twice** (one machine at two addresses) and **Paused**. Its **Setup Health** tab says what is wrong. Three
-files it can't see within 10 minutes pause it with **Access problem** until **Test access** passes (the app also re-checks
-every 5 minutes). If a node goes away mid-file, another worker takes the file.
+files it can't see within 10 minutes stop new work to it, with **Access problem** until **Test access** passes (the app
+also re-checks every 5 minutes). If a node goes away mid-file, another worker takes the file.
 
 ### Pausing a node
 
@@ -460,7 +461,8 @@ Click **Pause** on the node's card. It finishes the files it has, then takes no 
 The card lists the files the node is working on, with how far each one is.
 
 A paused Plex database node gets no work either: this app doesn't read or write Plex's database through it until you
-resume it.
+resume it. Loudness and voice activity jobs try their files again later. Markers found meanwhile are written by the next
+Intro & Credits job that covers the file.
 
 ### Moving a node to connect to the app
 

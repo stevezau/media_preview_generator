@@ -119,11 +119,7 @@ class TestNodeList:
         api = _open_nodes(
             authed_page,
             app_url,
-            [
-                _node(
-                    "n-off", "spare", "disabled", enabled=False, reason="Paused on the Nodes page or on its own machine"
-                )
-            ],
+            [_node("n-off", "spare", "disabled", enabled=False, reason="Paused. Resume it on the Nodes page.")],
         )
         api.health_answer = {
             "overall_ok": True,
@@ -145,7 +141,7 @@ class TestNodeList:
         }
         status = authed_page.locator("#node-n-off .nd-status")
         expect(status.locator(".pill")).to_have_text("Paused")
-        expect(status).not_to_contain_text("Paused on the Nodes page or on its own machine")
+        expect(status).not_to_contain_text("Paused. Resume it on the Nodes page.")
 
         _open_node(authed_page, "n-off")
         _node_tab(authed_page, "overview")

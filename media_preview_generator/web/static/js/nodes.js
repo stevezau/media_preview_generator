@@ -160,16 +160,15 @@
         return (item && (item.name || item.id)) || '';
     }
 
-    // "worker group GPUs", "worker groups GPUs, CPU Workers"; '' without items.
-    function named(kind, items) {
-        const names = (items || []).map(nameOf).filter(Boolean);
-        return names.length ? `${kind}${names.length > 1 ? 's' : ''}: ${names.join(', ')}` : '';
+    // "Worker group: GPUs", "Worker groups: GPUs, CPU Workers"; '' without items.
+    function named(kind, items, { separator = ': ', show = (name) => name } = {}) {
+        const names = (items || []).map(nameOf).filter(Boolean).map(show);
+        return names.length ? `${kind}${names.length > 1 ? 's' : ''}${separator}${names.join(', ')}` : '';
     }
 
-    // The same inside a sentence, where the quotes keep a name apart from its words: worker groups "GPUs", "Night".
+    // Inside a sentence the quotes keep a name apart from its words: worker groups "GPUs", "Night".
     function quoted(kind, items) {
-        const names = (items || []).map(nameOf).filter(Boolean).map((name) => `"${name}"`);
-        return names.length ? `${kind}${names.length > 1 ? 's' : ''} ${names.join(', ')}` : '';
+        return named(kind, items, { separator: ' ', show: (name) => `"${name}"` });
     }
 
     // Who uses the machine, from used_by ({groups: [{id, name}], servers: [{id, name}]}): "Worker groups: GPUs, CPU
@@ -251,11 +250,10 @@
     // One line per file a worker here holds: title, job type as the Dashboard names it, and how far it is.
     function runningLines(node) {
         const files = running(node);
-        const labels = window.JOB_KIND_LABELS || {};
         const lines = files.slice(0, RUNNING_LINES_MAX).map((file) => {
             const percent = Math.min(100, Math.max(0, Math.round(Number(file.percent) || 0)));
             return `<div class="nd-run"><span class="nd-run-title" title="${esc(file.title)}">${esc(file.title)}</span>`
-                + `<span class="nd-faint nd-run-kind">${esc(labels[file.kind] || labels.previews || file.kind)}</span>`
+                + `<span class="nd-faint nd-run-kind">${esc(window._jobKindLabel(file.kind))}</span>`
                 + `<span class="nd-run-pct">${percent}%</span>`
                 + `<span class="nd-run-bar" aria-hidden="true"><span style="width: ${percent}%"></span></span></div>`;
         });

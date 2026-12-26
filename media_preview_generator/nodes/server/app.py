@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import platform
 import time
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -53,9 +53,12 @@ class NodeServerState:
     tasks: tasks.TaskTable
     worker_info: Any = None
     plex_db: Any = None  # plex_db.PlexDbRole, imported only when the role is on
-    link_status: Callable[[], dict] | None = None  # link.LinkRunner.status, on a node that calls the app
-    link: Any = None  # that link.LinkRunner: the app's switch for this node is read and flipped over it
+    link: Any = None  # link.LinkRunner, on a node that calls the app
     asked_at: float | None = None  # when the app last sent a request with the key (time.monotonic)
+
+    def note_asked(self) -> None:
+        """The app sent a request with the key."""
+        self.asked_at = time.monotonic()
 
     def close(self, wait_s: float = 0.0) -> None:
         """Stop the background threads and cancel every task.
@@ -272,7 +275,9 @@ def create_node_app(
     if plex_config_dir is not None:
         from . import plex_db
 
-        state.plex_db = plex_db.register_plex_db(app, plex_config_dir=plex_config_dir, key=me.key, node_uid=me.id)
+        state.plex_db = plex_db.register_plex_db(
+            app, plex_config_dir=plex_config_dir, key=me.key, node_uid=me.id, on_asked=state.note_asked
+        )
 
     logger.info(
         "Node {} ({}) ready: version {}, roles {}, key from {}",
@@ -319,7 +324,7 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
             if request.headers.get(protocol.LINK_HEADER):
                 return refuse(protocol.KIND_REQUEST, 403, "This node only answers that on its own machine")
         else:
-            state.asked_at = time.monotonic()
+            state.note_asked()
         asked = request.headers.get(protocol.PROTOCOL_HEADER, "").strip()
         if protocol.whole_number(asked) != protocol.NODE_PROTOCOL:
             return refuse(
@@ -350,16 +355,17 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
         body: dict[str, Any] = {"stopping": table.stopping}
         if state.plex_db is not None:
             body["agent"] = state.plex_db.agent_block()
-        if state.link_status is not None:
-            body["app"] = state.link_status()
+        if state.link is not None:
+            body["app"] = state.link.status()
         return answer(body)
 
     @bp.get(protocol.ROUTE_STATUS)
     def status() -> Any:
         """What this node is doing, for the person at its machine."""
         app_block = None
-        if state.link_status is not None and state.link is not None:
-            app_block = {**state.link_status(), "enabled": state.link.enabled}
+        if state.link is not None:
+            enabled = state.link.enabled
+            app_block = {**state.link.status(), "paused": None if enabled is None else not enabled}
         asked_at = state.asked_at
         return answer(
             {
@@ -389,7 +395,7 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
             enabled = state.link.set_enabled(not paused)
         except AppProblem as problem:
             return refuse(protocol.KIND_FAILED, 502, str(problem))
-        return answer({"enabled": enabled})
+        return answer({"paused": not enabled})
 
     @bp.get(protocol.ROUTE_INFO)
     def info() -> Any:

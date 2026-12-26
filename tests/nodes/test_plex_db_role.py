@@ -226,6 +226,25 @@ class TestTheGuards:
         app = create_node_app(config_dir=str(tmp_path / "node"), roles=["plex_db"])
         assert "/v1/ping" in {rule.rule for rule in app.url_map.iter_rules()}
 
+    def test_the_apps_plex_database_requests_count_as_the_app_asking(self, tmp_path, monkeypatch):
+        """The Windows icon reads this: it said the app hadn't asked yet while the app wrote to Plex's database."""
+        from media_preview_generator.nodes import protocol
+        from media_preview_generator.nodes.server.app import create_node_app
+
+        monkeypatch.setenv("PLEX_CONFIG_DIR", str(tmp_path / "plex"))
+        app = create_node_app(config_dir=str(tmp_path / "node"), roles=["plex_db"], key=TOKEN)
+        client = app.test_client()
+        key = {"Authorization": f"Bearer {TOKEN}"}
+
+        def asked_s():
+            headers = {**key, protocol.PROTOCOL_HEADER: str(protocol.NODE_PROTOCOL)}
+            return client.get("/v1/status", headers=headers).get_json()["asked_s"]
+
+        assert client.get("/v1/ping", headers={"Authorization": "Bearer nope"}).status_code == 401
+        assert asked_s() is None
+        assert client.get("/v1/ping", headers={**key, remote.PROTOCOL_HEADER: "1"}).status_code == 200
+        assert asked_s() is not None
+
     def test_an_address_that_sent_too_many_wrong_keys_is_asked_to_wait_even_with_the_right_one(self, agent):
         from media_preview_generator.nodes.server import identity
 

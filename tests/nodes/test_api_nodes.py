@@ -801,10 +801,14 @@ class TestUpdate:
         assert resp.status_code == 200
         assert (_sm().nodes[0]["key"], _sm().nodes[0]["node_uid"]) == ("node-key", "uid-1")
 
-    def test_turning_it_off(self, client, nodes):
+    def test_turning_it_off_and_on_again(self, client, nodes, loguru_caplog):
         node_id = _add(client).get_json()["id"]
         row = client.put(f"/api/nodes/{node_id}", json={"enabled": False}).get_json()
         assert (row["enabled"], row["state"]) == (False, "disabled")
+        assert "Paused nuc on the Nodes page" in loguru_caplog.text
+
+        assert client.put(f"/api/nodes/{node_id}", json={"enabled": True}).get_json()["enabled"] is True
+        assert "Resumed nuc on the Nodes page" in loguru_caplog.text
 
     def test_a_pause_from_a_card_leaves_an_open_dialogs_save_good(self, client, nodes):
         row = _add(client).get_json()

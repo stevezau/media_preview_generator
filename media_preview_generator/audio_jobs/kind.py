@@ -144,9 +144,10 @@ class PlexAudioContext:
         """The server's Plex database, and "" when it can be written or why not.
 
         A writable answer holds for the job; any other is asked again after ``RECHECK_S``, so a moment when Plex was
-        restarting doesn't fail a whole library. A Plex database node this app refused (``details["node_refused"]``:
-        turned off, or its new id held) is asked again for the next file: the Nodes page or the registry's next check
-        lifts that at any moment, and the refusal costs no request.
+        restarting doesn't fail a whole library. A Plex database node this app sends nothing to
+        (``details["node_refused"]``: paused, still to be checked, its record gone or its new id held) is asked again
+        for the next file: the Nodes page or the registry's next check lifts that at any moment, and the refusal costs
+        no request.
         """
         with self._locks_lock:
             lock = self._locks.setdefault(cfg.id, threading.Lock())

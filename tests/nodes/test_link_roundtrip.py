@@ -98,7 +98,6 @@ class Node:
             self.runner = LinkRunner(
                 app_url, code, config_dir, self.state.identity, self.url, self.state.roles, timing=TIMING
             )
-            self.state.link_status = self.runner.status
             self.state.link = self.runner
             self.runner.start()
         self._stopped = False
@@ -465,11 +464,11 @@ class TestPause:
         for paused in (True, False):
             answer = self._own(link, node, "POST", protocol.ROUTE_PAUSE, json={"paused": paused})
 
-            assert answer["enabled"] is not paused
+            assert answer["paused"] is paused
             assert find_node(link.records(), node_id)["enabled"] is not paused
             (row,) = link.api("GET", "/nodes")["nodes"]
             assert row["enabled"] is not paused and (row["state"] == "disabled") is paused
-            assert self._own(link, node, "GET", protocol.ROUTE_STATUS)["app"]["enabled"] is not paused
+            assert self._own(link, node, "GET", protocol.ROUTE_STATUS)["app"]["paused"] is paused
         link.wait_ready(node_id)
 
     def test_pausing_in_the_app_lets_the_running_file_finish_once(self, link):
@@ -480,7 +479,7 @@ class TestPause:
         link.api("PUT", f"/nodes/{node_id}", json={"enabled": False})
 
         wait_for(
-            lambda: self._own(link, node, "GET", protocol.ROUTE_STATUS)["app"]["enabled"] is False,
+            lambda: self._own(link, node, "GET", protocol.ROUTE_STATUS)["app"]["paused"] is True,
             timeout=WAIT_S,
             what="the node to hear it is paused",
         )

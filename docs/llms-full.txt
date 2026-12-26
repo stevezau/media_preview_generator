@@ -1421,6 +1421,7 @@ cancel or delete several at once. Cancelling a job that is waiting to retry canc
 | **Pause** in the **Workers** header | Stops all processing. No new jobs start (manual, scheduled or webhook), and files already running stop where they are and carry on when you resume. It survives restarts. |
 | **Resume** in the **Workers** header | Clears your manual pause. A [pause schedule](https://mediapreviewgenerator.dev/guides/#pause-schedule) window can still hold processing until it ends. |
 | **Pause** / **Resume** on a job row | Pauses that job only, whatever its type. Its running files finish and no new ones start. A schedule's stop time or **Pause** in the Workers header still stops running files where they are. |
+| **Pause** / **Resume** on a node's card | Stops new files going to that node. See [Pausing a node](https://mediapreviewgenerator.dev/guides/#pausing-a-node). |
 
 Holds you set by hand and holds a schedule sets are independent. Resuming by hand can't clear a schedule stop, and a
 schedule start can't clear a manual pause. **Resume** in the Workers header does not resume a job you paused on its own.
@@ -1741,7 +1742,7 @@ quick setup.
 - If the app's `https` certificate is self-signed or from your own certificate authority, mount a file that has it into
   the node's container and set `REQUESTS_CA_BUNDLE` to the file's path there. On a Mac, use the app's `http` address.
 - For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml)
-  and set `APP_URL` and `NODE_CODE` to the values in the command.
+  and copy the app's address and the code from the command into it.
 - About 20 worker nodes can call one app at once. With more, its pages get slow.
 
 ### Media folders and node states
@@ -1755,8 +1756,8 @@ On the node's **Media** tab, each row pairs a folder this app uses with the fold
 Only a **Ready** node gets work. The other states on its card are **Connecting…**, **Offline**, **Key refused**, **Update
 needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost** (only that GPU's workers stop),
 **Added twice** (one machine at two addresses) and **Paused**. Its **Setup Health** tab says what is wrong. Three
-files it can't see within 10 minutes pause it with **Access problem** until **Test access** passes (the app also re-checks
-every 5 minutes). If a node goes away mid-file, another worker takes the file.
+files it can't see within 10 minutes stop new work to it, with **Access problem** until **Test access** passes (the app
+also re-checks every 5 minutes). If a node goes away mid-file, another worker takes the file.
 
 ### Pausing a node
 
@@ -1765,7 +1766,8 @@ Click **Pause** on the node's card. It finishes the files it has, then takes no 
 The card lists the files the node is working on, with how far each one is.
 
 A paused Plex database node gets no work either: this app doesn't read or write Plex's database through it until you
-resume it.
+resume it. Loudness and voice activity jobs try their files again later. Markers found meanwhile are written by the next
+Intro & Credits job that covers the file.
 
 ### Moving a node to connect to the app
 
@@ -3154,7 +3156,7 @@ Other machines that run work, added on the **Nodes** page and stored in `setting
 | `node_uid` | The id the machine reported last. Set by the app, not posted. A Plex database node with another id refuses requests and writes nothing. |
 | `name` | 1-80 characters, no line breaks, tabs or hidden characters. Unique: names that look the same (`Café`, `CAFÉ`) count as one. |
 | `url` | `http` or `https` address, for example `http://nuc.lan:9494`. A trailing `/` is dropped and the scheme and host are lower-cased. `400` for a query string, fragment, user name, password or an unusable host name. Empty for a node that calls the app. |
-| `connects` | `node` for a worker node that calls the app. Set by the app. Left out for a node added by address. |
+| `connects` | `node` for a worker node that calls the app. Set by the app, and only for such a node. A `NODE_ROW` says `address` for the others. |
 | `key` | The node's `NODE_KEY`, or the key it made on first start. The app makes it for a node that calls the app. Up to 200 printable ASCII characters, no spaces. Never returned or logged. Posting `****`, or leaving it out, keeps the stored key. |
 | `enabled` | Boolean. A node that is off is never checked and gets no work. |
 | `path_mappings` | Up to 50 rows of `{"app_prefix", "node_prefix"}`: a folder as this app sees it (starts with `/`) and the same folder as the node sees it. |
@@ -4131,8 +4133,8 @@ node. `running` lists the files its workers hold, each `{"title", "kind", "perce
 
 An unknown `id` is `404`.
 
-A worker node that calls the app uses these. `pair` takes the code from **Add node** and no sign-in. The others take the
-key `pair` returned, as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`. The access token doesn't open
+A worker node that calls the app uses these. `/api/node-link/pair` takes the code from **Add node** and no sign-in, and
+answers a key. The others take that key, as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`. The access token doesn't open
 them.
 
 | Method | Endpoint | What the node does |
