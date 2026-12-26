@@ -84,16 +84,14 @@ def test_the_menu_is_the_status_the_node_and_three_actions(parts):
     assert [i.enabled for i in items[:2]] == [False, False]
 
 
-def test_only_a_change_redraws(parts):
+def test_a_look_changes_the_tooltip_and_never_rebuilds_the_menu(parts):
     tray, node, _opened, _said = parts
     tray.refresh()
-    tray.refresh()
-    assert tray.icon.updates == 1
     assert tray.icon.title == "Media Preview Node: Ready. The app hasn't asked yet"
     node.view = View("trouble", "Stopped")
     tray.refresh()
-    tray.refresh()
-    assert tray.icon.updates == 2
+    assert tray.icon.updates == 0
+    assert tray.icon.title == "Media Preview Node: Stopped"
     # It keeps the name the node last gave.
     assert tray.view == View("trouble", "Stopped", "A&B, version 1")
 
@@ -151,3 +149,30 @@ def test_the_self_test_draws_every_look():
     if sys.platform != "win32":
         pytest.importorskip("PIL")
     assert tray_module.self_test() == 0
+
+
+@pytest.mark.parametrize("button", [tray_module.WM_RBUTTONUP, 0x202], ids=["right", "left"])
+def test_the_menu_is_rebuilt_as_it_opens_and_left_alone_while_open(button):
+    icon = FakeIcon()
+    seen: list[tuple[int, int]] = []
+
+    def handle(_wparam, lparam):
+        seen.append((lparam, icon.updates))
+        # Another click while the menu's own loop runs.
+        icon._message_handlers[tray_module.WM_TRAY_NOTIFY](0, lparam)
+
+    icon._message_handlers = {tray_module.WM_TRAY_NOTIFY: handle}
+    tray_module.rebuild_menu_on_open(icon)
+    for _ in range(2):
+        icon._message_handlers[tray_module.WM_TRAY_NOTIFY](0, button)
+    opens = button == tray_module.WM_RBUTTONUP
+    assert seen == ([(button, 1), (button, 2)] if opens else [(button, 0), (button, 0)])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="pystray's Windows side")
+def test_the_numbers_and_the_handler_are_the_installed_pystrays():
+    from pystray._util import win32
+
+    assert (tray_module.WM_TRAY_NOTIFY, tray_module.WM_RBUTTONUP) == (win32.WM_NOTIFY, win32.WM_RBUTTONUP)
+    icon = pystray.Icon("t", tray_module.draw("ready"))
+    assert tray_module.WM_TRAY_NOTIFY in icon._message_handlers

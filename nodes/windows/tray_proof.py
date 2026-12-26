@@ -62,13 +62,14 @@ def main() -> int:
     check(node.starter() == args.starter, f"the node's starter is read as {args.starter} ({node.starter()})")
     wait("the node answers")
     said_running = line()
-    check(said_running not in ("Stopped", "Starting…"), f"the status line of a running node: {said_running!r}")
+    check(said_running.startswith("Ready."), f"the status line from the real node: {said_running!r}")
 
     before = system.own_processes()
     if args.starter == "logon":
         check(len(before) == 1, f"the node's process is found ({before})")
     press("Restart")
     wait("after Restart the node answers")
+    check(line().startswith("Ready."), f"and reads Ready again: {tray.view.line!r} ({tray.view.node!r})")
     if args.starter == "logon":
         after = system.own_processes()
         check(len(after) == 1 and after != before, f"Restart made a new process ({before} -> {after})")
@@ -84,6 +85,7 @@ def main() -> int:
     tray.start()
     settle()
     wait("the node starts again")
+    check(line().startswith("Ready."), f"and reads Ready: {tray.view.line!r}")
     return 0
 
 

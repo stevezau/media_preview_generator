@@ -14,10 +14,8 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Protocol
 
-from ..protocol import DEFAULT_PORT, NODE_PROTOCOL, PROTOCOL_HEADER, ROUTE_HEALTH, sendable_key
+from ..protocol import DEFAULT_PORT, NODE_PROTOCOL, PROTOCOL_HEADER, ROUTE_HEALTH, ROUTE_STATUS, sendable_key
 from .status import Reply, View, describe
-
-ROUTE_STATUS = "/v1/status"
 
 STARTER_LOGON = "logon"
 STARTER_TASK = "task"

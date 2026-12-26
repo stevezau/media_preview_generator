@@ -24,6 +24,9 @@ POLL_S = 5.0
 # After a refused key, asking often would use up the node's limit on wrong keys for this PC's address.
 REFUSED_POLL_S = 30.0
 _TOOLTIP_MAX = 127
+# Windows' own message numbers: pystray's notification (WM_USER + 11) and the right button coming up.
+WM_TRAY_NOTIFY = 0x400 + 11
+WM_RBUTTONUP = 0x205
 _DOT = {status.LOOK_READY: (46, 160, 67), status.LOOK_STARTING: (140, 140, 140), status.LOOK_TROUBLE: (215, 58, 73)}
 
 log = logging.getLogger("mpg.node.tray")
@@ -41,6 +44,31 @@ def draw(look: str) -> Any:
         pen.rectangle((left, 45, left + 7, 50), fill=(235, 235, 235))
     pen.ellipse((32, 30, 62, 60), fill=_DOT[look], outline=(255, 255, 255), width=3)
     return image
+
+
+def rebuild_menu_on_open(icon: Any) -> None:
+    """Draw the menu's text when it is opened, and never while it is open: rebuilding closes or blanks it.
+
+    pystray builds a Windows menu ahead of time and has no "about to open" callback, so this wraps its handler for the
+    icon's clicks (``_message_handlers``, of the pinned pystray).
+    """
+    handle = icon._message_handlers[WM_TRAY_NOTIFY]
+    showing = False
+
+    def on_notify(wparam: int, lparam: int) -> None:
+        nonlocal showing
+        # The menu runs its own message loop, so a click on the icon can arrive while it is open.
+        if showing:
+            return
+        showing = True
+        try:
+            if lparam == WM_RBUTTONUP:
+                icon.update_menu()
+            handle(wparam, lparam)
+        finally:
+            showing = False
+
+    icon._message_handlers[WM_TRAY_NOTIFY] = on_notify
 
 
 def _menu_text(text: str) -> str:
@@ -76,13 +104,12 @@ class Tray:
         )
 
     def refresh(self) -> None:
-        """Ask the node, and redraw what changed."""
+        """Ask the node, and redraw the icon and tooltip. The menu reads ``view`` when it is next opened."""
         with self._looking:
             view = self.node.look()
             # A node that stops answering keeps the name it last gave.
             if view.node == APP_NAME:
                 view = replace(view, node=self.view.node)
-            # Only a change redraws: redrawing closes a menu that is open.
             if view == self.view:
                 return
             look_changed = view.look != self.view.look
@@ -93,7 +120,6 @@ class Tray:
                 if look_changed:
                     self.icon.icon = draw(view.look)
                 self.icon.title = f"{APP_NAME}: {view.line}"[:_TOOLTIP_MAX]
-                self.icon.update_menu()
 
     def show_log(self) -> None:
         if not os.path.isfile(self.node.log):
@@ -153,6 +179,8 @@ class Tray:
         import pystray
 
         self.icon = pystray.Icon("MediaPreviewNode", draw(self.view.look), APP_NAME, self.menu())
+        if sys.platform == "win32":
+            rebuild_menu_on_open(self.icon)
 
         def setup(icon: Any) -> None:
             icon.visible = True

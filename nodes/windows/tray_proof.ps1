@@ -59,6 +59,37 @@ public static class Windows32 {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string name, string title);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuString(IntPtr menu, uint item, StringBuilder text, int size, uint flags);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    public static List<IntPtr> WindowsOf(uint wanted, string classSuffix, bool visibleOnly) {
+        var found = new List<IntPtr>();
+        EnumWindows((window, data) => {
+            uint pid;
+            GetWindowThreadProcessId(window, out pid);
+            var name = new StringBuilder(256);
+            GetClassName(window, name, name.Capacity);
+            if (pid == wanted && name.ToString().EndsWith(classSuffix) && (!visibleOnly || IsWindowVisible(window))) {
+                found.Add(window);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+    // The text of each entry of an open popup menu (MN_GETHMENU, then MF_BYPOSITION); separators read as "".
+    public static List<string> MenuTexts(IntPtr popup) {
+        var menu = SendMessage(popup, 0x01E1, IntPtr.Zero, IntPtr.Zero);
+        var texts = new List<string>();
+        for (uint i = 0; i < GetMenuItemCount(menu); i++) {
+            var text = new StringBuilder(256);
+            GetMenuString(menu, i, text, text.Capacity, 0x400);
+            texts.Add(text.ToString());
+        }
+        return texts;
+    }
     public static List<string> ClassesOf(uint wanted) {
         var found = new List<string>();
         EnumWindows((window, data) => {
@@ -98,11 +129,44 @@ Check ($entry -eq "`"$TrayExe`" --port $Port") "the icon's logon entry: $entry"
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($TrayShortcut)
 Check ($shortcut.TargetPath -eq $TrayExe -and $shortcut.Arguments -eq "--start --port $Port") `
     "the Start menu shortcut starts the node and shows the icon"
-Check (Wait-Until { (Test-Path $trayLog) -and (Get-Content -Raw $trayLog) -match "\(" }) "the running icon looked at the node"
+Check (Wait-Until { (Test-Path $trayLog) -and (Get-Content -Raw $trayLog) -match "INFO Ready\." }) `
+    "the running icon reads Ready from the real node"
 "--- tray.log ---"; Get-Content $trayLog
 Check ((Get-Content -Raw $trayLog) -notmatch $key) "the icon's log doesn't hold the key"
 
+# The running icon's own menu, opened as a right click opens it, then read while the icon keeps looking at the node.
 $first = @(Get-Tray)[0].Id
+function Get-Popup { @([Windows32]::WindowsOf($first, "#32768", $true)) }
+function Save-Screen([string]$Name) {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+        ([System.Drawing.Graphics]::FromImage($picture)).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+        New-Item -ItemType Directory -Force tray-screens | Out-Null
+        $picture.Save((Join-Path (Resolve-Path tray-screens) "$Name.png"))
+    } catch { "No screenshot: $($_.Exception.Message)" }
+}
+[Windows32]::SetCursorPos(600, 600) | Out-Null
+foreach ($window in [Windows32]::WindowsOf($first, "SystemTrayIcon", $false)) {
+    # pystray's notification (WM_USER + 11) with WM_RBUTTONUP.
+    [Windows32]::PostMessage($window, 0x40B, [IntPtr]::Zero, [IntPtr]0x205) | Out-Null
+}
+Check (Wait-Until { (Get-Popup).Count -eq 1 }) "a right click opens the running icon's menu"
+$popup = (Get-Popup)[0]
+$texts = @([Windows32]::MenuTexts($popup))
+Check ($texts.Count -eq 6 -and $texts[0] -like "Ready.*" -and $texts[1] -like "*, version *" -and
+    ($texts[3..5] -join ",") -eq "Show log,Restart,Quit") "the menu reads: $($texts -join ' | ')"
+Save-Screen "menu-open"
+Start-Sleep -Seconds 12
+Check (@(Get-Popup).Count -eq 1 -and (Get-Popup)[0] -eq $popup) "it stays open while the icon looks again"
+Check ((@([Windows32]::MenuTexts($popup)) -join "|") -eq ($texts -join "|")) "and its text doesn't change under the pointer"
+# WM_CANCELMODE closes a menu.
+foreach ($window in [Windows32]::WindowsOf($first, "SystemTrayIcon", $false)) {
+    [Windows32]::PostMessage($window, 0x1F, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+}
+Check (Wait-Until { (Get-Popup).Count -eq 0 }) "and closes"
+
 $second = Start-Process -FilePath $TrayExe -ArgumentList "--port $Port" -PassThru
 Check ($second.WaitForExit(30000)) "a second start exits"
 Check (@(Get-Tray).Count -eq 1 -and @(Get-Tray)[0].Id -eq $first) "and leaves the first icon alone"
