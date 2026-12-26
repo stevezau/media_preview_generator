@@ -1,6 +1,7 @@
 """Who this node is: a stable id, a display name, and the key the app must send.
 
-``<CONFIG_DIR>/node.json`` holds ``{"id", "key", "announced"}``, written with mode 0600. The id never changes, so the
+``<CONFIG_DIR>/node.json`` holds ``{"id", "key", "announced"}``, and ``"app"`` once a node that calls the app has
+paired with it (:class:`Link`). It is written with mode 0600. The id never changes, so the
 app can tell this node from another one answering at the same address. The key the node expects is, in order: the one
 passed in, ``NODE_KEY``, ``AGENT_TOKEN`` (what a Plex helper was set up with), else the generated one in node.json,
 shown once in the console the first time it is the one in use (``announced`` records that it was).
@@ -18,14 +19,14 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from loguru import logger
 
 from ...utils import atomic_json_save, get_config_dir
-from ..protocol import KEY_MAX_LEN, sendable_key
+from ..protocol import KEY_MAX_LEN, ROLE_PLEX_DB, sendable_key
 from .nodelog import SECRET_EXTRA
 
 IDENTITY_FILE = "node.json"
@@ -284,8 +285,27 @@ def _unreadable(path: str, exc: OSError) -> str:
     )
 
 
-def _load_or_create(config_dir: str) -> dict[str, Any]:
-    path = os.path.join(config_dir, IDENTITY_FILE)
+def links_to_app(environ: Mapping[str, str], roles: list[str] | None = None) -> bool:
+    """Whether this node calls the app (``APP_URL``) instead of being added by its address.
+
+    A node with the Plex database role is always added by its address.
+
+    Args:
+        environ: The environment, its ``FILE__`` values already read.
+        roles: The roles the node serves (default ``NODE_ROLES``).
+    """
+    if not environ.get("APP_URL", "").strip():
+        return False
+    chosen = roles if roles is not None else environ.get("NODE_ROLES", "").split(",")
+    return ROLE_PLEX_DB not in (role.strip() for role in chosen)
+
+
+def _read(path: str) -> dict[str, Any] | None:
+    """What ``node.json`` holds, every field of it, or None when there is no file.
+
+    Raises:
+        SystemExit: It can't be read, or isn't a node identity file.
+    """
     # Regenerating would silently give the node a new id and key, and every app that added it would refuse it; so the
     # node stops, and says what deleting the file costs.
     rekeys = "Deleting it gives the node a new id and key, and every app that added it has to add it again."
@@ -293,20 +313,27 @@ def _load_or_create(config_dir: str) -> dict[str, Any]:
         with open(path, encoding="utf-8") as handle:
             stored = json.load(handle)
     except FileNotFoundError:
-        stored = None
+        return None
     except OSError as exc:
         raise SystemExit(_unreadable(path, exc)) from exc
     except ValueError as exc:
         raise SystemExit(f"{path} isn't valid JSON; restore it from a backup and restart. {rekeys}") from exc
+    if (
+        not isinstance(stored, dict)
+        or not isinstance(stored.get("id"), str)
+        or not stored["id"].strip()
+        or not isinstance(stored.get("key"), str)
+    ):
+        raise SystemExit(f"{path} isn't a node identity file; restore it from a backup and restart. {rekeys}")
+    return stored
+
+
+def _load_or_create(config_dir: str) -> dict[str, Any]:
+    path = os.path.join(config_dir, IDENTITY_FILE)
+    stored = _read(path)
     if stored is not None:
-        if (
-            not isinstance(stored, dict)
-            or not isinstance(stored.get("id"), str)
-            or not stored["id"].strip()
-            or not isinstance(stored.get("key"), str)
-        ):
-            raise SystemExit(f"{path} isn't a node identity file; restore it from a backup and restart. {rekeys}")
-        return {"id": stored["id"], "key": stored["key"], "announced": stored.get("announced") is True}
+        # Whatever else it holds goes back with it at the next write.
+        return {**stored, "announced": stored.get("announced") is True}
     data = {"id": uuid.uuid4().hex, "key": secrets.token_urlsafe(32), "announced": False}
     try:
         _write_private(path, data)
@@ -377,12 +404,54 @@ def stored_key(config_dir: str) -> str:
     return str(stored["key"])
 
 
-def load_identity(config_dir: str | None = None, *, key: str | None = None) -> NodeIdentity:
+@dataclass(frozen=True)
+class Link:
+    """What pairing gave a node that calls the app. ``code_hash`` names the code it was paired with, so the same one
+    left in the node's settings isn't used again."""
+
+    url: str
+    key: str
+    node_id: str
+    code_hash: str
+
+    def __repr__(self) -> str:
+        return f"Link(url={self.url!r}, node_id={self.node_id!r})"
+
+
+def load_link(config_dir: str) -> Link | None:
+    """The link in node.json, or None when the node has none. Makes no file.
+
+    Raises:
+        SystemExit: node.json can't be read, or isn't a node identity file.
+    """
+    block = (_read(os.path.join(config_dir, IDENTITY_FILE)) or {}).get("app")
+    if not isinstance(block, dict):
+        return None
+    values = {name: block.get(name) for name in ("url", "key", "node_id", "code_hash")}
+    if not all(isinstance(value, str) for value in values.values()):
+        return None
+    link = Link(**values)  # type: ignore[arg-type]
+    return link if sendable_key(link.key) and sendable_key(link.node_id) else None
+
+
+def store_link(config_dir: str, link: Link) -> None:
+    """Keep ``link`` in node.json, beside everything it holds.
+
+    Raises:
+        OSError: node.json can't be written.
+        SystemExit: node.json can't be read.
+    """
+    stored = _load_or_create(config_dir)
+    _write_private(os.path.join(config_dir, IDENTITY_FILE), {**stored, "app": asdict(link)})
+
+
+def load_identity(config_dir: str | None = None, *, key: str | None = None, announce_key: bool = True) -> NodeIdentity:
     """Read (or create on first start) this node's identity.
 
     Args:
         config_dir: Where ``node.json`` lives (default :func:`~media_preview_generator.utils.get_config_dir`).
         key: An explicit key; wins over the environment and node.json.
+        announce_key: False for a node that calls the app: nobody types its key, so it isn't shown.
 
     Returns:
         The identity.
@@ -411,7 +480,7 @@ def load_identity(config_dir: str | None = None, *, key: str | None = None) -> N
     else:
         chosen, source = check_key(stored["key"], os.path.join(folder, IDENTITY_FILE) + "'s key"), IDENTITY_FILE
         # Not "when created": a node first started with NODE_KEY and later without it runs on this key from then on.
-        if not stored["announced"]:
+        if announce_key and not stored["announced"]:
             _announce_key(chosen, folder)
             _mark_announced(folder, stored)
     return NodeIdentity(id=stored["id"], name=name, key=chosen, key_source=source)

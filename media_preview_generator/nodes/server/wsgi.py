@@ -29,7 +29,9 @@ from typing import Any
 
 from loguru import logger
 
+from ...utils import get_config_dir
 from ...worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
+from ..link.wire import clean_app_url
 from ..protocol import DEFAULT_PORT
 from .app import (
     CONTAINER_SETTINGS,
@@ -40,13 +42,15 @@ from .app import (
     create_node_app,
     env_from_files,
 )
-from .identity import caller_key, caller_network
+from .identity import caller_key, caller_network, links_to_app
 
 # This module's clock, so a test can move it without moving every thread's.
 _monotonic = time.monotonic
 
 # Every interface: the app on another machine is the whole point.
 DEFAULT_HOST = "0.0.0.0"  # nosec B104
+# A node that calls the app is only asked by itself: its link and its health check.
+LINKED_HOST = "127.0.0.1"
 DEFAULT_THREADS = 16
 # A connection with no whole request for this long is closed: one sending a request slowly can't keep its slot.
 CHANNEL_TIMEOUT_S = 60
@@ -101,6 +105,8 @@ REQUEST_BYTES_PER_CALLER = REQUEST_BYTES_BUDGET // 4
 # in the image s6 kills the node sooner, 3 s after the SIGTERM (see tasks.STOP_TELL_WAIT_S).
 SHUTDOWN_WAIT_S = 5.0
 STOP_POLL_S = 0.2
+# How long a stopping node gives the answers it is sending to the app before it says goodbye.
+LINK_STOP_WAIT_S = 2.0
 # Windows only (None elsewhere). Without it another program there can bind the port this node listens on, with the
 # SO_REUSEADDR that waitress itself sets, and answer the app in the node's place.
 _SO_EXCLUSIVEADDRUSE = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
@@ -393,7 +399,7 @@ def listen_address(environ: Mapping[str, str]) -> tuple[str, str]:
         The host, and the port as it was written (:func:`_port` checks it). ``AGENT_PORT`` is the Plex marker agent's
         name for the port, still read when ``NODE_PORT`` isn't set.
     """
-    host = environ.get("NODE_HOST", "").strip() or DEFAULT_HOST
+    host = LINKED_HOST if links_to_app(environ) else environ.get("NODE_HOST", "").strip() or DEFAULT_HOST
     port = environ.get("NODE_PORT", "").strip() or environ.get("AGENT_PORT", "").strip() or str(DEFAULT_PORT)
     return host, port
 
@@ -428,6 +434,23 @@ def _port(value: str) -> int | None:
 def host_port(host: str, port: int | str) -> str:
     """``host:port`` as a URL writes it: an IPv6 address in brackets (``[::]:9494``, not ``:::9494``)."""
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def _link_runner(state: Any, port: int) -> Any:
+    """What calls the app; only a node with APP_URL loads what that takes."""
+    from .link import LinkRunner
+
+    url, _ = clean_app_url(os.environ["APP_URL"])  # create_node_app refused one that isn't an address
+    runner = LinkRunner(
+        str(url),
+        os.environ.get("NODE_CODE", "").strip(),
+        get_config_dir(),
+        state.identity,
+        f"http://{host_port(LINKED_HOST, port)}",
+        state.roles,
+    )
+    state.link_status = runner.status
+    return runner
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -479,6 +502,9 @@ def _serve(argv: list[str] | None) -> int:
         logger.error("The node didn't start: NODE_PORT is {!r}, which isn't a port number from 1 to 65535", args.port)
         return 1
     args.port = port
+    linked = links_to_app(os.environ)
+    if linked:
+        args.host = LINKED_HOST  # --host too: nothing off this machine has to reach it
     try:
         app = create_node_app()
     except SystemExit as exc:
@@ -506,11 +532,15 @@ def _serve(argv: list[str] | None) -> int:
         except Exception:  # the node must still stop its tasks below
             logger.opt(exception=True).error("The node's server stopped with an error")
 
+    # Made before anything is served, so the health answer never goes without it.
+    runner = _link_runner(state, args.port) if linked else None
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
     logger.info("Listening on http://{} ({} threads)", host_port(args.host, args.port), args.threads)
     serving = threading.Thread(target=serve, name="node-server", daemon=True)
     serving.start()
+    if runner is not None:
+        runner.start()  # once the node's own routes answer
     while not stopping and serving.is_alive():
         serving.join(STOP_POLL_S)
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
@@ -520,6 +550,8 @@ def _serve(argv: list[str] | None) -> int:
     state.close(wait_s=SHUTDOWN_WAIT_S)
     # Still serving, so the app hears the tasks were stopped by a restart rather than finding them gone afterwards.
     state.tasks.wait_until_told()
+    if runner is not None:
+        runner.stop(LINK_STOP_WAIT_S)  # after the line above: it carries the app's questions about the tasks
     server.close()
     logger.info("Node stopped")
     return 0
