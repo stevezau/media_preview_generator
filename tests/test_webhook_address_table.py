@@ -14,13 +14,13 @@ import json
 import os
 import re
 import threading
-from datetime import datetime
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.web import webhook_history
+from media_preview_generator.web import webhook_batching, webhook_history
 from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -28,6 +28,7 @@ pytest_plugins = ["tests.helpers.webhook_fixtures"]
 
 SHARED_FLASK_APP = True
 _TOKEN = "table-token-12345678"
+_NOW = datetime.now(UTC)
 _TABLE = Path(__file__).parent / "data" / "webhook_address_table.json"
 
 _ADDRESSES = [
@@ -219,9 +220,18 @@ class _Recorder:
         return json.loads(re.sub(r"(started|ignored) (\d+)s ago", r"\1 Ns ago", text))
 
 
+class _StoppedClock(datetime):
+    """The time the deliveries arrive: a wait measured on a running clock is a second short on a slow machine."""
+
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> datetime:
+        return _NOW.astimezone(tz)
+
+
 @pytest.fixture
 def world(shared_flask_app, clean_webhook_state, monkeypatch):
     seen = _Recorder()
+    monkeypatch.setattr(webhook_batching, "datetime", _StoppedClock)
     settings = get_settings_manager()
     settings.set("media_servers", _SERVERS)
     settings.set("webhook_secret", _TOKEN)
@@ -259,7 +269,7 @@ def _join_refreshes() -> None:
 def _wait_s(config: dict) -> int | None:
     if "webhook_fire_at" not in config:
         return None
-    return round(datetime.fromisoformat(config["webhook_fire_at"]).timestamp() - datetime.now().timestamp())
+    return round(datetime.fromisoformat(config["webhook_fire_at"]).timestamp() - _NOW.timestamp())
 
 
 def _job_view(job, seen: _Recorder) -> dict:
