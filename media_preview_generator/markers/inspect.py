@@ -30,14 +30,13 @@ from .decide_agreement import marker_agreement
 from .decide_model import EOF_CLAMP_MS, DecisionStatus, resolve_end_ms
 from .decide_refine import shortened_by
 from .decide_sources import CHAPTER_OVER_STORY_DETAIL
-from .decision_rules import Rule
+from .decision_rules import RowState, Rule
 from .external_ids import ids_from_path, season_label
 from .job_log import show_name
 from .models import (
     MAX_CREDITS_SPANS,
     SEASON_AUDIO_SOURCES,
     SERVER_SOURCES,
-    STALE_SERVER_MARKERS_DETAIL,
     Candidate,
     Marker,
     MarkerType,
@@ -1266,7 +1265,7 @@ def _evidence_dict(
         "detail": CHAPTER_OVER_STORY_DETAIL if on_story else row.detail,
         "fetched_at": row.fetched_at,
         "label": row.label,
-        "stale": row.detail == STALE_SERVER_MARKERS_DETAIL,
+        "stale": row.state is RowState.MADE_FOR_EARLIER_FILE,
         "verdict": verdict,
     }
 

@@ -42,6 +42,7 @@ from media_preview_generator.markers.decide_model import (
 )
 from media_preview_generator.markers.decide_refine import LATEST_START_REASON
 from media_preview_generator.markers.decide_sources import SHARED_PART_REASON
+from media_preview_generator.markers.decision_rules import RowState
 from media_preview_generator.markers.job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
@@ -67,7 +68,6 @@ from media_preview_generator.markers.job_log import (
     worker_completed_line,
 )
 from media_preview_generator.markers.models import (
-    STALE_SERVER_MARKERS_DETAIL,
     Candidate,
     Marker,
     MarkerType,
@@ -1005,8 +1005,9 @@ def _publisher_by_item(publishers, paths):
 # ---------------------------------------------------------------------------------------------------------------------
 
 
-def _row(source, mtype=None, start=None, end=None, *, origin="", label="", detail=""):
-    return EvidenceRow(source, origin, mtype, start, end, None, detail, "2026-09-27T00:00:00+00:00", label)
+def _row(source, mtype=None, start=None, end=None, *, origin="", label="", detail="", state=None):
+    detail = state.phrase if state else detail
+    return EvidenceRow(source, origin, mtype, start, end, None, detail, "2026-09-27T00:00:00+00:00", label, state)
 
 
 def _decided(mtype, start, end, *sources, reason="", locked=False):
@@ -1019,7 +1020,7 @@ NONE_DECIDED = {
     T.CREDITS: said(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "no evidence"),
 }
 BOTH = frozenset({T.INTRO, T.CREDITS})
-UNUSABLE = {"unusable": "couldn't be used (unreadable, another cut, or its library hides a type in Plex)"}
+UNUSABLE = {RowState.UNUSABLE: "couldn't be used (unreadable, another cut, or its library hides a type in Plex)"}
 
 
 def _lines_for(source_ids, rows, notes, *, skipped=None, decisions=NONE_DECIDED, is_episode=True, servers=()):
@@ -1395,20 +1396,20 @@ class TestSourceLines:
                 [
                     _row(
                         Source.SERVER_MARKERS, T.CREDITS, 2_508_000, 2_590_000, origin="plex-1",
-                        detail=STALE_SERVER_MARKERS_DETAIL,
+                        state=RowState.MADE_FOR_EARLIER_FILE,
                     )
                 ],
                 True,
                 "Checking Plex's own markers… credits 41:48–43:10 (made for an earlier file; asked now)",
             ),
             (
-                [_row(Source.SERVER_MARKERS, origin="plex-1", detail="unusable")],
+                [_row(Source.SERVER_MARKERS, origin="plex-1", state=RowState.UNUSABLE)],
                 True,
-                f"Checking Plex's own markers… {UNUSABLE['unusable'][:-1]}; asked now)",
+                f"Checking Plex's own markers… {UNUSABLE[RowState.UNUSABLE][:-1]}; asked now)",
             ),
             (
                 # A reason and "(saved <date>)" join inside the reason's own bracket, not stack a second one.
-                [_row(Source.SERVER_MARKERS, origin="plex-1", detail="unusable")],
+                [_row(Source.SERVER_MARKERS, origin="plex-1", state=RowState.UNUSABLE)],
                 False,
                 "Checking Plex's own markers… couldn't be used (unreadable, another cut, or its library hides a "
                 "type in Plex; saved 2026-09-27)",

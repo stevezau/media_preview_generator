@@ -20,6 +20,7 @@ from media_preview_generator.markers import (
 from media_preview_generator.markers.decide import DECIDE_RULES, DECIDE_RULES_VERSION
 from media_preview_generator.markers.decide import decide as decide_mod
 from media_preview_generator.markers.decide_model import DecisionStatus
+from media_preview_generator.markers.decision_rules import RowState
 from media_preview_generator.markers.job_log import RunNotes
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import (
@@ -257,9 +258,7 @@ class TestRulesVersions:
         _run(_ctx(store, reg, settings_raw=INTRO_DEFAULTS), media, {"emby-1": ready_publisher("emby_bridge")})
         rec = store.get_file(media)
         rows = [r for r in store.evidence_rows(rec.id) if r.origin == "emby-1"]
-        assert [(r.source, r.type, r.detail) for r in rows] == [
-            (Source.SERVER_MARKERS, None, pipeline_facts.UNUSABLE_SERVER_MARKERS_DETAIL)
-        ]
+        assert [(r.source, r.type, r.detail) for r in rows] == [(Source.SERVER_MARKERS, None, RowState.UNUSABLE.phrase)]
         server.get_emby_marker_state.assert_called_once_with("item-emby-1", missing_route_is_empty=True)
 
 
