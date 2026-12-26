@@ -214,10 +214,10 @@ jobs:
           icon="$HOME/Applications/Media Preview Node.app"
           codesign --verify --strict "$icon" || { echo "::error::install.sh left no signed menu bar app"; exit 1; }
           for _ in $(seq 1 60); do
-            launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.nodeicon" | grep -q "state = running" && break
+            launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.nodeicon" | grep "state = running" >/dev/null && break
             sleep 0.5
           done
-          launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.nodeicon" | grep -q "state = running" \
+          launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.nodeicon" | grep "state = running" >/dev/null \
             || { echo "::error::the menu bar icon doesn't run"; exit 1; }
           echo "ok   the menu bar icon runs"
           if xattr -r "$install_dir" | grep -q com.apple.quarantine; then

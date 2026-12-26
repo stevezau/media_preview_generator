@@ -68,6 +68,7 @@ end tell
 APPLESCRIPT
 }
 picture() {
+    sleep 1
     tell_icon "click menu bar item 1 of last menu bar" >/dev/null
     sleep 1
     screencapture -x "$shots/$1.png"
