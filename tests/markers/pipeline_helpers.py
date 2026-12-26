@@ -9,15 +9,20 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from media_preview_generator.ffprobe import Chapter, MediaProbe, probe_media
 from media_preview_generator.markers import (
     intro_passes,
     pipeline,
+    pipeline_item,
     pipeline_log,
     pipeline_publish,
     pipeline_server_markers,
+    pipeline_setup,
 )
 from media_preview_generator.markers.audio import season_members
+from media_preview_generator.markers.audio.fingerprint import ChromaprintState
 from media_preview_generator.markers.decide_model import FileLimits
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.pipeline import check_item, process_item
@@ -249,3 +254,43 @@ def settings(credits_window=None, **sources):
     if credits_window is not None:
         block["credits_window"] = credits_window
     return block
+
+
+@pytest.fixture
+def context_deps(store):
+    """Everything ``build_context`` reads from outside, stubbed with nothing to find; a test changes what it needs."""
+    with (
+        patch.object(pipeline_setup, "get_global_settings", return_value=load_global({})) as settings,
+        patch.object(pipeline_setup, "get_marker_store", return_value=store),
+        patch.object(pipeline_setup, "build_clients", return_value={}) as clients,
+        patch.object(pipeline_setup, "chromaprint_state", return_value=ChromaprintState.ABSENT) as state,
+        patch("media_preview_generator.markers.audio.season.chromaprint_ffmpeg", return_value=None) as ffmpeg,
+    ):
+        yield SimpleNamespace(settings=settings, clients=clients, chromaprint_state=state, chromaprint_ffmpeg=ffmpeg)
+
+
+def another_episode(media, number=2):
+    """A sibling episode file beside ``media``."""
+    other = os.path.join(os.path.dirname(media), f"Rick and Morty (2013) - S01E0{number}.mkv")
+    with open(other, "wb") as f:
+        f.write(b"y" * 100)
+    return other
+
+
+ONLINE_ALONE_REASON = "only TheIntroDB has the {}; an online answer needs a check against the file"
+
+
+def _ticks(ms):
+    return ms * 10_000
+
+
+CREDITS_DEFAULTS = {"detect": {"intro": False, "credits": True}}
+
+
+INTRO_DEFAULTS = {"detect": {"intro": True, "credits": False}}
+
+
+@pytest.fixture(autouse=True)
+def short_path_lock_slice(monkeypatch):
+    """A worker waiting for another job's file asks whether to stop every 50 ms, not 0.5 s."""
+    monkeypatch.setattr(pipeline_item, "_PATH_LOCK_SLICE_S", 0.05)

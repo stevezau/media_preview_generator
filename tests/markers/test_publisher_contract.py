@@ -1,9 +1,9 @@
 """What the pipeline relies on from every real publisher built by ``publisher_for``.
 
 ``write`` returns what is ours on the server item afterwards; ``previous`` is what this app last left on that item (None
-when unknown); ``atomic_writes`` says whether a failed write can have left anything behind. ``MagicMock`` publishers in
-``test_pipeline.py`` never exercise that, so this runs the real Plex (temp database with Plex 1.43's schema), Jellyfin
-and Emby (autospec'd servers) publishers.
+when unknown); ``atomic_writes`` says whether a failed write can have left anything behind. The ``MagicMock``
+publishers in ``test_pipeline_publish.py`` never exercise that, so this runs the real Plex (temp database with
+Plex 1.43's schema), Jellyfin and Emby (autospec'd servers) publishers.
 """
 
 from __future__ import annotations
