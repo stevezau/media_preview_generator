@@ -1,0 +1,91 @@
+"""CI: press the tray's own menu items against the node installed on this Windows PC (``tray_proof.ps1``).
+
+Real Windows calls (the logon entry or boot task, the processes, pystray's menu); only the dialogs and Notepad are
+recorded instead of shown.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+
+from media_preview_generator.nodes.desktop import tray as tray_module
+from media_preview_generator.nodes.desktop import windows
+from media_preview_generator.nodes.desktop.node import Node, get, node_dir
+from media_preview_generator.nodes.protocol import ROUTE_HEALTH
+
+
+def check(condition: bool, what: str) -> None:
+    print(("ok   " if condition else "FAIL ") + what, flush=True)
+    if not condition:
+        raise SystemExit(1)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--install-dir", required=True)
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--starter", choices=["logon", "task"], required=True)
+    args = parser.parse_args()
+
+    system = windows.WindowsSystem(args.install_dir, os.environ["USERNAME"])
+    node = Node(system, folder=node_dir(os.environ), port=args.port, environ={})
+    said: list[str] = []
+    opened: list[str] = []
+    tray = tray_module.Tray(node, open_log=opened.append, message=lambda _title, text: said.append(text))
+
+    def settle() -> None:
+        if tray.action is not None:
+            tray.action.join(timeout=60)
+        check(not said, f"no error dialog ({said})")
+
+    def press(label: str) -> None:
+        item = next(i for i in tray.menu().items if i.text == label)
+        item(None)
+        settle()
+
+    def answers() -> bool:
+        return get(args.port, ROUTE_HEALTH).code == 200
+
+    def wait(what: str) -> None:
+        deadline = time.monotonic() + 40
+        while not answers() and time.monotonic() < deadline:
+            time.sleep(0.5)
+        check(answers(), what)
+
+    def line() -> str:
+        tray.refresh()
+        return tray.view.line
+
+    check(node.starter() == args.starter, f"the node's starter is read as {args.starter} ({node.starter()})")
+    wait("the node answers")
+    said_running = line()
+    check(said_running not in ("Stopped", "Starting…"), f"the status line of a running node: {said_running!r}")
+
+    before = system.own_processes()
+    if args.starter == "logon":
+        check(len(before) == 1, f"the node's process is found ({before})")
+    press("Restart")
+    wait("after Restart the node answers")
+    if args.starter == "logon":
+        after = system.own_processes()
+        check(len(after) == 1 and after != before, f"Restart made a new process ({before} -> {after})")
+
+    press("Show log")
+    check(opened == [node.log], f"Show log opens {node.log}")
+
+    press("Quit")
+    check(not answers() and not system.own_processes(), "Quit stopped the node")
+    said_stopped = line()
+    check(said_stopped == "Stopped", f"a stopped node reads Stopped ({said_stopped!r})")
+
+    tray.start()
+    settle()
+    wait("the node starts again")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

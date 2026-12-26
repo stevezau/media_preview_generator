@@ -266,7 +266,7 @@ Then use the Step 1 command with the [NVIDIA flags](#nvidia-gpu). Don't add `--d
 
 **AMD and Intel** GPUs are not used under Docker on Windows, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run a [worker node](remote-nodes.md) on a Linux machine with the GPU.
 
-**Plex installed on Windows (not in Docker):** previews work as they are. Intro & Credits, chapter thumbnails, loudness, voice activity and full Library Health counts need a [Plex database node for Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) beside Plex, added as `http://host.docker.internal:9494`.
+**Plex installed on Windows (not in Docker):** previews work as they are. Intro & Credits, chapter thumbnails, loudness, voice activity and full Library Health counts need a [Plex database node for Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) beside Plex, added as `http://host.docker.internal:9494`. Its notification area icon shows whether it runs, and restarts or stops it.
 
 ### macOS
 

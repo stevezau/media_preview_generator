@@ -3,7 +3,7 @@
     Stop and remove the Plex database node for this Windows user.
 
 .DESCRIPTION
-    Stops the node, removes its logon entry and its program folder, and removes its start-at-boot task and firewall
+    Stops the node and its icon, removes their logon entries, the Start menu shortcut and the program folder, and removes its start-at-boot task and firewall
     rule when there are any (asking for elevation once; if that doesn't run, nothing is removed). The node's own
     folder (%LOCALAPPDATA%\MediaPreviewGenerator\node: its id, key, log and loudness undo record) stays, so a
     reinstall keeps the key the app already has.
@@ -57,6 +57,8 @@ if ($elevated) {
     }
 }
 
+Stop-OwnTray
+Remove-TrayEntries
 Get-OwnNode | Stop-Process -Force
 Start-Sleep -Milliseconds 500
 Remove-ItemProperty -Path $RunKey -Name $RunValue -ErrorAction SilentlyContinue
