@@ -325,6 +325,15 @@ class TestHowAChainEnds:
         # As the retry's start left it: not ended.
         assert head.status is JobStatus.RUNNING
 
+    def test_a_retry_that_fails_leaves_a_chain_whose_next_retry_waits(self, world, monkeypatch):
+        world.files = {"/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        (retry,) = world.retries(head)
+        world.jm.create_job(library_name="Retry", config=dict(retry.config), kind="intro_credits")
+        monkeypatch.setattr(job_runner, "build_items", MagicMock(side_effect=RuntimeError("boom")))
+        assert world.run(retry).status is JobStatus.FAILED
+        assert world.jm.get_job(head.id).status is JobStatus.RUNNING
+
     @pytest.mark.parametrize("warned", [False, True])
     def test_a_stop_ends_only_the_chain_whose_retry_completed(self, world, monkeypatch, warned):
         """A retry that a stop leaves Running for the next start (it has a warning) leaves its chain open too."""

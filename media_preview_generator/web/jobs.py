@@ -997,11 +997,20 @@ class JobManager(JobRecoveryMixin, JobControlMixin, JobLogsMixin, JobRetentionMi
         Failed KPI inflated — see discussion #239.
 
         Refuses (returns False) if the head OR any descendant is currently
-        running; the caller should cancel first.
+        running, or the job is a retry its head still waits for (nothing would
+        end the head then); the caller should cancel first.
         """
         deleted_ids: list[str] = []
         with self._lock:
             if job_id not in self._jobs:
+                return False
+            job = self._jobs[job_id]
+            if (
+                job.status not in TERMINAL_STATUSES
+                and job.config.get("is_retry")
+                and job.config.get("parent_job_id") in self._jobs
+            ):
+                logger.warning("Refusing to delete job {}: the job it retries still waits for it", job_id)
                 return False
             child_ids = _retry_child_ids_of(job_id, self._jobs)
             blockers = [jid for jid in (job_id, *child_ids) if jid in self._running_job_ids]

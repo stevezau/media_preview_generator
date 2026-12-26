@@ -607,9 +607,9 @@ def end_unstarted_retry_chain(job_manager: JobManager, job_id: str, budget: Retr
 
 
 def end_retry_chain(
-    job_manager: JobManager, job_config: dict, budget: RetryBudget, plan: RetryPlan, tally: FileTally
+    job_manager: JobManager, job_id: str, job_config: dict, budget: RetryBudget, plan: RetryPlan, tally: FileTally
 ) -> None:
-    """Finish a chain's head after a retry that queued no further retry.
+    """Finish a chain's head after a retry that queued no further retry, unless another one is already on its way.
 
     With nothing left to retry the chain is completed, with a warning for files no retry covered. With files left and
     no retry, it is exhausted. The head shows either as FAILED when it has something to report and none of the chain's
@@ -617,7 +617,8 @@ def end_retry_chain(
 
     Args:
         job_manager: The job manager.
-        job_config: The retry job's config.
+        job_id: The retry job.
+        job_config: Its config.
         budget: Where it stands in its retries.
         plan: What it left to retry.
         tally: The chain's per-file results.
@@ -626,7 +627,7 @@ def end_retry_chain(
     if not head_id:
         return
     head = job_manager.get_job(head_id)
-    if head is None:
+    if head is None or another_retry_is_live(job_manager, head_id, job_id):
         return
     reason: str | None
     if plan.paths:

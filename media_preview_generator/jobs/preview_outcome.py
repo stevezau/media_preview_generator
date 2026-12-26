@@ -99,7 +99,7 @@ def finish_preview_run(
         status = "cancelled"
 
     if budget.is_retry and not retry_job_id and status != "cancelled":
-        end_retry_chain(job_manager, job_config, budget, plan, tally)
+        end_retry_chain(job_manager, job_id, job_config, budget, plan, tally)
 
     if status == "cancelled":
         job_manager.add_log(job_id, "WARNING - Job cancelled by user")

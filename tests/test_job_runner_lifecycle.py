@@ -370,14 +370,16 @@ class TestRetryChain:
         assert jm.get_job(child.id).status == JobStatus.CANCELLED
         assert jm.get_job(head.id).status == JobStatus.CANCELLED
 
-    def test_a_head_with_another_retry_still_waiting_is_left_alone(self, app):
+    @pytest.mark.parametrize("ending", ["fails", "leaves-nothing-to-retry"])
+    def test_a_head_with_another_retry_still_waiting_is_left_alone(self, app, ending):
         head, child, overrides = self._chain()
         get_job_manager().create_job(library_name="Retry", config={"is_retry": True, "parent_job_id": head.id})
 
-        with _processing(self._raise):
+        with _processing(self._raise if ending == "fails" else lambda *a, **k: RunResult(outcome={"generated": 1})):
             start_job_async(child.id, overrides)
 
-        assert get_job_manager().get_job(head.id).status != JobStatus.FAILED
+        assert get_job_manager().get_job(child.id).status in (JobStatus.FAILED, JobStatus.COMPLETED)
+        assert get_job_manager().get_job(head.id).status not in (JobStatus.FAILED, JobStatus.COMPLETED)
 
     def test_a_pause_moves_the_saved_due_time_of_a_waiting_retry(self, app, monkeypatch):
         head, child, overrides = self._chain()

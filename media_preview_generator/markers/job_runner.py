@@ -37,6 +37,7 @@ from ..jobs.lifecycle import (
     RetryStart,
     SlotWait,
     add_job_log,
+    another_retry_is_live,
     has_ended,
     hold_pause_from_before_restart,
     job_freeze_check,
@@ -1196,7 +1197,7 @@ def _end_chain_of_ended_retry(jm, job_id: str, cfg: dict) -> None:
     """Give the chain head its final status when its retry ended without doing so: it failed, or was cancelled.
 
     Without this the visible job would show Running (or wait to retry) until a restart. A retry parked, or left for a
-    restart to revive, isn't over, and its head is left alone.
+    restart to revive, isn't over, and its head is left alone, as is the head of a failed one with another on its way.
 
     Args:
         jm: The job manager.
@@ -1211,7 +1212,7 @@ def _end_chain_of_ended_retry(jm, job_id: str, cfg: dict) -> None:
         jm.cancel_job(head_id)
     elif retry.status == JobStatus.FAILED:
         head = jm.get_job(head_id)
-        if head is None:
+        if head is None or another_retry_is_live(jm, head_id, job_id):
             return
         # What the chain's other files came to; a retry queued before that was carried has only the head's counts.
         baseline = cfg.get(CHAIN_BASELINE)

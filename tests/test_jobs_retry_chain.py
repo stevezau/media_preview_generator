@@ -1193,6 +1193,16 @@ class TestDeleteJobCascadesToRetryChildren:
         # A deleted job is cancelled for any thread still holding its id, finished or not.
         assert jm.is_cancellation_requested(first_id) is True
 
+    def test_a_retry_still_counting_down_is_deleted_only_with_its_head(self, jm):
+        # Alone, its thread would stop and nothing would end the head, which waits for it.
+        head_id, first_id, _second_id = _seed_failed_chain_with_children(jm)
+        waiting = jm.create_job(library_name="Retry: Foo", config={"is_retry": True, "parent_job_id": head_id})
+
+        assert jm.delete_job(waiting.id) is False
+        assert jm.get_job(waiting.id) is not None and not jm.is_cancellation_requested(waiting.id)
+        assert jm.delete_job(first_id) is True
+        assert jm.delete_job(head_id) is True
+
     def test_delete_chain_head_refuses_when_child_is_running(self, jm):
         head_id, first_id, second_id = _seed_failed_chain_with_children(jm)
         # Force the first child into the running set so it can't be safely
