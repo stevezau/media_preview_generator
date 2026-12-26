@@ -13,14 +13,29 @@ import numpy as np
 import pytest
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe
-from media_preview_generator.markers import intro_passes
+from media_preview_generator.markers import (
+    intro_passes,
+    pipeline_detectors,
+)
 from media_preview_generator.markers.audio import POINT_S, season_files, season_members
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
+from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.servers.base import ServerType
-from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, Audio, Plant, noise, season_spec
+from tests.markers.audio.helpers import (
+    DUR,
+    EARLY_OFFSETS,
+    N_POINTS,
+    SEASON_RAW,
+    Audio,
+    Plant,
+    fake_points,
+    noise,
+    season_spec,
+)
+from tests.markers.audio.store_helpers import store_fingerprint
 from tests.markers.fakes import ready_publisher
-from tests.markers.pipeline_helpers import _ctx, _registry, _run
+from tests.markers.pipeline_helpers import _clients, _ctx, _registry, _run
 from tests.markers.store_seeds import lock_marker
 
 TITLES = 21
@@ -206,3 +221,71 @@ def _fingerprint_seasons(store, *seasons: list[str]) -> None:
 
 def _at_the_start(*numbers: int) -> dict[int, tuple[float, float] | None]:
     return {e: (0.0, 0.0) if e in numbers else None for e in range(1, 10)}
+
+
+def _detect_and_store(ctx, rec):
+    """The season audio detector on one file, its answer stored the way the pipeline stores it."""
+    pipeline_detectors.run_detector(
+        ctx,
+        rec,
+        season_spec(),
+        gpu=None,
+        gpu_device_path=None,
+        phase=lambda _t: None,
+        cancel_check=None,
+        pause_check=None,
+    )
+    return [c for c in ctx.store.get_evidence(rec.id) if c.source is Source.SEASON_AUDIO]
+
+
+def _introdb_answer(start_ms, end_ms):
+    return _clients(introdb=LookupResult("ok", (Candidate(MarkerType.INTRO, start_ms, end_ms, Source.INTRODB),)))
+
+
+def _early_ms(path: str) -> int:
+    return round(EARLY_OFFSETS[re.search(r"S\d\dE\d\d", path).group(0)] * POINT_S * 1000)
+
+
+def _end_picture_keys(store):
+    with store._lock:
+        return [tuple(r) for r in store._conn.execute("SELECT file_a, file_b FROM season_end_pictures").fetchall()]
+
+
+def _cache_previous_season(store, paths):
+    for p in paths:
+        store_fingerprint(store, p, fake_points(p), season_key=os.path.dirname(p))
+
+
+def _constant_then_intro(seed: int, value: int, gap: int, size: int = 3_000, constant: int = 2_000) -> np.ndarray:
+    """``constant`` points of one value, ``gap`` points of this episode's own noise, then the shared 40 s intro."""
+    body = noise(seed, size)
+    body[:constant] = value
+    body[constant + gap : constant + gap + 323] = noise(77, 323)
+    return body
+
+
+def _store_fingerprint(store, path, points):
+    rec = store_fingerprint(store, path, points, season_key=os.path.dirname(path))
+    store.set_frame_rate(rec.id, None, identity=(rec.size, rec.mtime_ns))  # probed, as this build probes every member
+    return rec
+
+
+def _check(ctx, path, chapters, publisher=None):
+    out, _ = _run(ctx, path, {"plex-1": publisher or ready_publisher()}, probe_effect=chapters.probe)
+    return out
+
+
+def _episode_noise(path):
+    return noise(int(re.search(r"E(\d+)", os.path.basename(path)).group(1)), 3_000)
+
+
+def _job(store, registry, items, chapters, *, detectors=()):
+    """One Intro & Credits job over ``items``: a check, then the worker when the check hands it over."""
+
+    def run(ctx, path):
+        if _check(ctx, path, chapters) is None:
+            _run(ctx, path, {"plex-1": ready_publisher()}, stage="process", probe_effect=chapters.probe)
+
+    job = _ctx(store, registry, settings_raw=SEASON_RAW, detectors=detectors)
+    for path in items:
+        run(job, path)

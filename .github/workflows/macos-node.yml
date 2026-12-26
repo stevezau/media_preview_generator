@@ -81,6 +81,7 @@ on:
       - "tests/markers/conftest.py"
       - "tests/markers/audio/helpers.py"
       - "tests/markers/audio/season_helpers.py"
+      - "tests/markers/audio/store_helpers.py"
       - "tests/markers/pipeline_helpers.py"
       - "tests/markers/publisher_contract_helpers.py"
       - "tests/markers/store_seeds.py"
