@@ -43,7 +43,8 @@ In the container, `DEV_RELOAD=true` turns on live reload.
 
 ## Checks
 
-Before every push, run the third line, `ruff` and `mypy`. They take about a minute and fail most often on GitHub.
+Before every push, run the docs and tooling tests, `ruff` and `mypy`. They take about a minute and fail most often on
+GitHub.
 
 ```bash
 pytest                          # unit tests (skips gpu, e2e, integration and tooling)
