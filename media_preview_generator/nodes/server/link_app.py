@@ -27,7 +27,6 @@ _REASONS = {
     client.UNREACHABLE_TIMEOUT: "no answer in time",
     client.UNREACHABLE_DNS: "no machine of that name was found",
     client.UNREACHABLE_TLS: "it doesn't answer over https",
-    client.UNREACHABLE_TLS_CERTIFICATE: "this node doesn't trust its certificate",
 }
 
 
@@ -117,12 +116,17 @@ class AppConnection:
                         raise AppProblem(f"{self.url} didn't answer as the app. Check the address in the command.")
         except (requests.RequestException, HTTPError, OSError, ValueError) as exc:
             self._generation += 1
-            raise AppUnreachable(self._unreachable(exc)) from exc
+            raise self._unreachable(exc) from exc
         return self._read(response, bytes(raw), route)
 
-    def _unreachable(self, exc: Exception) -> str:
+    def _unreachable(self, exc: Exception) -> AppProblem:
         reason = client.unreachable(self.url, exc).reason if isinstance(exc, requests.RequestException) else ""
-        return f"Can't reach {self.url} ({_REASONS.get(reason, 'no connection')})."
+        if reason == client.UNREACHABLE_TLS_CERTIFICATE:
+            return AppProblem(
+                f"This node doesn't trust the certificate of {self.url}. Use the app's http address, or set "
+                "REQUESTS_CA_BUNDLE on the node to a file that has the certificate."
+            )
+        return AppUnreachable(f"Can't reach {self.url} ({_REASONS.get(reason, 'no connection')}).")
 
     def _read(self, response: requests.Response, raw: bytes, route: str) -> dict[str, Any]:
         status = response.status_code

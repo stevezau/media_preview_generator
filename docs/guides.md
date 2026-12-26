@@ -432,7 +432,8 @@ quick setup.
   the second). **Docker, Intel or AMD** passes `--device /dev/dri:/dev/dri`. Without `/dev/dri` on the machine the
   container doesn't start ("error gathering device information").
 - Over plain `http`, a machine that takes over the app's address could give the node work. Give the app a fixed address,
-  or use `https`.
+  or use `https`. If the app's certificate is self-signed or from your own certificate authority, set
+  `REQUESTS_CA_BUNDLE` on the node as [below](#a-node-behind-a-reverse-proxy).
 - For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml)
   and set `APP_URL` and `NODE_CODE` to the values in the command.
 

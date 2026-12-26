@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -14,8 +15,10 @@ import threading
 from pathlib import Path
 
 import pytest
+import requests
 from flask import Flask, Response, jsonify, redirect, request
 from loguru import logger
+from urllib3.exceptions import MaxRetryError
 
 from media_preview_generator import __version__
 from media_preview_generator.nodes.link import wire
@@ -307,6 +310,18 @@ class TestWhatItSays:
 
         assert lines.count(f"Can't reach {url} (connection refused). Check the address in the command.") == 1
         assert lines.count("Can't reach") == 1
+
+    def test_a_certificate_the_node_doesnt_trust_is_said_with_what_helps(self, start, lines, monkeypatch):
+        def refuse(*args, **kwargs):
+            untrusted = ssl.SSLCertVerificationError("certificate verify failed")
+            raise requests.exceptions.SSLError(MaxRetryError(None, "/", untrusted))
+
+        monkeypatch.setattr(requests.Session, "request", refuse)
+
+        start("https://app.example")
+
+        lines.wait("This node doesn't trust the certificate of https://app.example. Use the app's http address, or set")
+        assert lines.count("Check the address") == 0
 
     def test_removed_from_the_app(self, fake, start, config_dir, me, lines):
         paired_link(config_dir)
