@@ -56,6 +56,12 @@ class AnswerVersion:
             return stored % self.version_step < self.version % self.version_step
         return stored < self.version
 
+    def older_sql(self, column: str) -> tuple[str, list[int]]:
+        """:meth:`is_older` for a column of stored versions, as an SQL condition and its parameters."""
+        if self.version_step:
+            return f"{column} % ? < ?", [self.version_step, self.version % self.version_step]
+        return f"{column} < ?", [self.version]
+
 
 def answer_versions() -> tuple[AnswerVersion, ...]:
     """The detectors that read the file itself, each at its version now.
@@ -143,16 +149,14 @@ def _files_with_older_answers(db_path: str, answers: list[AnswerVersion]) -> dic
     by_source = {source.value: answer for answer in answers for source in answer.sources}
     wanted, params = [], []
     for answer in answers:
-        # ``AnswerVersion.is_older``, in SQL.
-        stored = "v.version % ?" if answer.version_step else "v.version"
-        current = answer.version % answer.version_step if answer.version_step else answer.version
+        is_older, versions = answer.older_sql("v.version")
         sources = sorted(source.value for source in answer.sources)
         types = sorted(mtype.value for mtype in answer.types)
         wanted.append(
-            f"(v.source IN ({_marks(sources)}) AND {stored} < ? AND NOT EXISTS (SELECT 1 FROM markers m "
+            f"(v.source IN ({_marks(sources)}) AND {is_older} AND NOT EXISTS (SELECT 1 FROM markers m "
             f"WHERE m.file_id = v.file_id AND m.locked = 1 AND m.type IN ({_marks(types)})))"
         )
-        params += [*sources, *([answer.version_step] if answer.version_step else []), current, *types]
+        params += [*sources, *versions, *types]
     try:
         conn = open_readonly(db_path)
         try:

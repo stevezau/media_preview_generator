@@ -15,9 +15,9 @@ from media_preview_generator.library_health.store import HealthStore
 from media_preview_generator.marker_types import MarkerType
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from tests.library_health.embyish_fixture import FakeEmbyishServer, embyish_item
 from tests.library_health.plex_fixture import FakeLocalDb, _episode, build_plex_db
 from tests.library_health.runner_helpers import FakeRegistry
-from tests.library_health.test_embyish import _item, _Server
 
 SERVER_ID = "s1"
 FILES = ["/media/f1.mkv", "/media/f2.mkv"]
@@ -61,8 +61,9 @@ def _server(server_type, tmp_path, monkeypatch):
         return MagicMock(), "3"  # the show and the season take the ids before it
     chapters = [{"MarkerType": "IntroStart"}, {"MarkerType": "CreditsStart"}]
     segments = [{"Type": "Intro"}, {"Type": "Outro"}]
-    server = _Server(
-        [_item(1, Chapters=chapters), _item(2, Chapters=chapters)], segments={"i1": segments, "i2": segments}
+    server = FakeEmbyishServer(
+        [embyish_item(1, Chapters=chapters), embyish_item(2, Chapters=chapters)],
+        segments={"i1": segments, "i2": segments},
     )
     return server, "i1"
 
