@@ -5,16 +5,12 @@ import os
 from unittest.mock import MagicMock, patch
 
 import pytest
-from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
 
 # Imported before any test patches ``web.jobs.get_job_manager``: both bind it at import time, and a first import under
 # that patch would keep the fake for every later test in the worker.
 from media_preview_generator.markers import reconcile, triggers
-from media_preview_generator.web.scheduler import (
-    ScheduleManager,
-    execute_scheduled_job,
-)
+from media_preview_generator.web.scheduler import ScheduleManager
 from tests.helpers.scheduler_setup import _logged_errors
 
 
@@ -22,6 +18,8 @@ class TestLibraryHealthNightly:
     """The internal library-health job, 03:00 by default."""
 
     def test_registered_at_three_am_and_hidden_from_user_schedules(self, scheduler_manager):
+        from apscheduler.triggers.cron import CronTrigger
+
         job = scheduler_manager.scheduler.get_job("__library_health_nightly")
         assert job is not None
         assert isinstance(job.trigger, CronTrigger)
@@ -120,7 +118,7 @@ class TestRetiredCheckServersSchedules:
         }
 
     def test_the_schedule_is_deleted_with_a_warning_and_its_jobstore_entries_go(self, tmp_path):
-        from media_preview_generator.web.scheduler import execute_schedule_stop
+        from media_preview_generator.web.scheduler import execute_schedule_stop, execute_scheduled_job
 
         config_dir = str(tmp_path / "config")
         self._write(config_dir, {"old": self._entry("old", self.LEGACY), "keep": self._entry("keep", {})})
@@ -147,6 +145,8 @@ class TestRetiredCheckServersSchedules:
             manager.stop()
 
     def test_a_stale_tick_of_a_retired_schedule_does_nothing(self, scheduler_manager):
+        from media_preview_generator.web.scheduler import execute_scheduled_job
+
         callback = MagicMock()
         scheduler_manager.set_run_job_callback(callback)
         with patch.object(triggers, "create_intro_credits_job") as create:
@@ -325,6 +325,7 @@ class TestStartRemovesLeftoverScheduleJobs:
     def test_crons_of_schedules_missing_from_the_file_are_removed_and_the_rest_kept(self, tmp_path):
         from media_preview_generator.web.scheduler import (
             execute_schedule_stop,
+            execute_scheduled_job,
             run_markers_check_servers_daily,
         )
 
@@ -357,6 +358,8 @@ class TestStartRemovesLeftoverScheduleJobs:
         }
 
     def test_nothing_is_removed_when_schedules_json_failed_to_load(self, tmp_path):
+        from media_preview_generator.web.scheduler import execute_scheduled_job
+
         config_dir = tmp_path / "config"
         config_dir.mkdir()
         (config_dir / "schedules.json").write_text("{not json")

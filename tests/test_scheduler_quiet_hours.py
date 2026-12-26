@@ -9,10 +9,6 @@ from loguru import logger
 # Imported before any test patches ``web.jobs.get_job_manager``: both bind it at import time, and a first import under
 # that patch would keep the fake for every later test in the worker.
 from media_preview_generator.markers import reconcile, triggers
-from media_preview_generator.web.scheduler import (
-    ScheduleManager,
-    execute_scheduled_job,
-)
 
 # ========================================================================
 # Per-schedule stop_time
@@ -402,6 +398,8 @@ class TestPausedIntroCreditsJobsAfterAScheduleChanges:
 
     @staticmethod
     def _tick(schedule_id, config):
+        from media_preview_generator.web.scheduler import execute_scheduled_job
+
         execute_scheduled_job(schedule_id, [], "All", dict(config), None, None)
 
     @staticmethod
@@ -735,6 +733,8 @@ class TestStopTimeSavedWithoutItsZero:
     """A stop time on disk such as "6:00" keeps working, and is shown so the edit window can hold it."""
 
     def test_it_is_padded_at_load_and_keeps_its_stop_cron(self, tmp_path):
+        from media_preview_generator.web.scheduler import ScheduleManager
+
         record = {"name": "n", "enabled": True, "trigger_type": "cron", "trigger_value": "0 1 * * *"}
         (tmp_path / "schedules.json").write_text(json.dumps({"schedules": {"s1": {**record, "stop_time": "6:00"}}}))
 

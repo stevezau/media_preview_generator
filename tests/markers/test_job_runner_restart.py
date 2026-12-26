@@ -16,7 +16,6 @@ from media_preview_generator.markers.models import FileIdentity, Marker, MarkerT
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.markers.store import MarkerStore
-from media_preview_generator.web.job_models import JobStatus
 from tests.markers.fakes import (
     NOT_IN_LIBRARY_ROW,
     job_item,
@@ -261,6 +260,7 @@ class TestRestart:
     @pytest.mark.parametrize("kind", [JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS])
     @pytest.mark.parametrize("by_schedule", [False, True], ids=["by-hand", "by-stop-time"])
     def test_requeue_after_restart_keeps_each_kinds_owned_pause(self, tmp_path, kind, by_schedule):
+        from media_preview_generator.web.job_models import JobStatus
         from media_preview_generator.web.jobs import JobManager
 
         config_dir = str(tmp_path)
@@ -281,6 +281,7 @@ class TestRestart:
 
     def test_a_job_its_stop_time_paused_is_held_paused_as_the_stop_times_after_a_restart(self, tmp_path, monkeypatch):
         # Real JobManager: the revived job is loaded paused, and the hold's stop-time pause must still take.
+        from media_preview_generator.web.job_models import JobStatus
         from media_preview_generator.web.jobs import JobManager
 
         before = JobManager(config_dir=str(tmp_path))
@@ -468,6 +469,7 @@ class TestLeftoverJobsAfterRestart:
         self, tmp_path, monkeypatch, auto_requeue, age_hours
     ):
         from media_preview_generator.markers import triggers
+        from media_preview_generator.web.job_models import JobStatus
         from media_preview_generator.web.scheduler import _start_scheduled_intro_credits_job
 
         after, sm, start, (scheduled_id, follow_up_id, preview_id) = self._boot(
@@ -504,6 +506,8 @@ class TestLeftoverJobsAfterRestart:
         assert new_follow_up is not None
 
     def test_revived_jobs_are_not_failed(self, tmp_path, monkeypatch):
+        from media_preview_generator.web.job_models import JobStatus
+
         after, _sm, start, (scheduled_id, follow_up_id, preview_id) = self._boot(
             tmp_path, monkeypatch, auto_requeue=True, age_hours=0
         )
