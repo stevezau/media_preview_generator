@@ -308,12 +308,18 @@ def answer_basis(chapter_ms: int | None) -> str:
 
 
 def file_credits_limits_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int, int]:
-    """``decide_model.credits_limits_ms`` for a file, with the user's windows."""
-    return credits_limits_ms(
+    """``decide_model.credits_limits_ms`` for a file, with the user's windows and its length: a movie's cap is never
+    less than ``frames.TAIL_FRACTION`` of the file, which is how much of a long film's end is read.
+
+    Of 24 films over 2 h 30, nine gained or moved to credits that the server's own marker or the chapter agrees with,
+    and one gained wrong ones.
+    """
+    window_ms, movie_cap_ms = credits_limits_ms(
         is_episode=rec.season_key is not None,
         tv_window_s=ctx.settings.credits_tv_s,
         movie_window_s=ctx.settings.credits_movie_s,
     )
+    return window_ms, max(movie_cap_ms, int((rec.duration_ms or 0) * frames.TAIL_FRACTION))
 
 
 def credits_chapter_hint_ms(rec: FileRecord, ctx: PipelineContext) -> int | None:

@@ -20,7 +20,13 @@ from ...filesystem import disk_identity
 from ...shutdown import is_shutting_down
 from ..carry_over import is_carried_over
 from ..decide_agreement import AUDIO_OR_SERVER
-from ..decide_model import MAX_INTRO_MS, DecisionStatus, intro_chapter_length_ms, intro_chapter_limit_ms
+from ..decide_model import (
+    AFTER_A_SCENE_MS,
+    MAX_INTRO_MS,
+    DecisionStatus,
+    intro_chapter_length_ms,
+    intro_chapter_limit_ms,
+)
 from ..decide_sources import MIN_SEASON_OPENINGS
 from ..external_ids import ids_from_path
 from ..missing import adopt_moved
@@ -68,11 +74,6 @@ MAX_PICTURED_EPISODES = 12
 INTRO_PICTURES = "pictures of the intro"
 # An intro only these decided rests on its sound alone.
 _HEARD_ONLY = frozenset(s.value for s in AUDIO_OR_SERVER)
-# How much later counts as following a scene: how much later than in this file another episode plays an opening's
-# sound (:func:`opening_plays_later`), and how far into its own file an intro (:func:`_tells_others`) or a listing
-# (:func:`_where_most_agree`) starts. Of season audio's stretches under 20 s, those starting at 20 to 30 s agree with
-# another source's intro for 16 of 18 that have one, those at 10 to 20 s for 1 of 5.
-MIN_OPENING_SCENE_S = 20.0
 # Between the season's signature and what an answer made with the show's other seasons says of them
 # (:func:`with_other_seasons`): their signature while it waits for them, or that they completed it.
 OTHER_SEASONS = "+"
@@ -283,10 +284,7 @@ def _tells_others(marker: Marker, told_by_others: bool) -> bool:
         return True
     if is_carried_over(marker) or told_by_others:
         return False
-    if (
-        marker.start_ms >= MIN_OPENING_SCENE_S * 1000
-        or marker.end_ms - marker.start_ms >= MIN_FILE_START_LENGTH_S * 1000
-    ):
+    if marker.start_ms >= AFTER_A_SCENE_MS or marker.end_ms - marker.start_ms >= MIN_FILE_START_LENGTH_S * 1000:
         return True
     return not _HEARD_ONLY.issuperset(marker.decided_by)
 

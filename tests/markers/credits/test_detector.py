@@ -1806,6 +1806,8 @@ class TestDetect:
             (MOVIE, None, None, 5100.0),  # a 100 min movie on Automatic: the 900 s cap
             (MOVIE, None, 1800, 4200.0),  # a 30 min movie window raises the cap to its own reach
             (MOVIE, None, 300, 5100.0),  # a small window never lowers the cap
+            # A 3 h movie on Automatic: a tenth of the file, the tail that is read, not 900 s.
+            (dataclasses.replace(MOVIE, duration_ms=10_800_000), None, None, 9720.0),
             (EPISODE, None, None, 990.0),  # a 22 min episode: the last 25 %
             (EPISODE, 600, None, 720.0),  # a 10 min TV window reaches further, never before the middle
             # Neither a movie nor in a season: the movie window's tail, but no movie cap.

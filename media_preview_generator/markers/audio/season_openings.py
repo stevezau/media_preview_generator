@@ -15,7 +15,14 @@ import numpy as np
 
 from ..decide import COPIED_OPENING_REASON, HEARD_OPENING_REASON, LISTING_MOVED_REASON
 from ..decide_agreement import INTRO_END_TOLERANCE_MS, listing_shift_ms
-from ..decide_model import fits_anywhere, is_short_opening, resolve_end_ms, starts_late, timed_on_any_release
+from ..decide_model import (
+    AFTER_A_SCENE_MS,
+    fits_anywhere,
+    is_short_opening,
+    resolve_end_ms,
+    starts_late,
+    timed_on_any_release,
+)
 from ..decide_sources import (
     LISTED_PAST_OPENING_MS,
     MIN_SEASON_OPENINGS,
@@ -36,7 +43,6 @@ from .season_files import sample, season_and_episode
 from .season_matching import MIN_FILE_START_LENGTH_S
 from .season_members import (
     MIN_KNOWN_TITLES_S,
-    MIN_OPENING_SCENE_S,
     SeasonView,
     cached_points,
     current_record,
@@ -539,7 +545,8 @@ def opening_plays_later(
             episode
             for episode, runs in shared
             if any(
-                r.b_start_s - r.a_start_s >= MIN_OPENING_SCENE_S and r.a_end_s - r.a_start_s >= least_s for r in runs
+                r.b_start_s - r.a_start_s >= AFTER_A_SCENE_MS / 1000 and r.a_end_s - r.a_start_s >= least_s
+                for r in runs
             )
         }
 

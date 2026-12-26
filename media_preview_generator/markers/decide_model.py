@@ -27,7 +27,8 @@ MIN_SEGMENT_MS = 3_000
 # convention, not measured.
 MAX_INTRO_MS = 300_000
 # How far before its end a movie's credits can start. In 102 movies with credits chapters the longest ran 852 s, and
-# 95 % of them 563 s or less.
+# 95 % of them 563 s or less. A film longer than 2 h 30 gets a tenth of its length instead
+# (``credits.detector_due.file_credits_limits_ms``).
 MOVIE_CREDITS_MAX_FROM_END_MS = 900_000
 # Where in the file an intro or recap can start at the latest without a second proof, and credits or a preview at the
 # earliest (rule 2). Season audio listens to the part before the first one (``audio.fingerprint.WINDOW_FRACTION``, which
@@ -90,10 +91,10 @@ ONLINE_END_PAST_FILE_MS = 5_000
 # How many other episodes must play titles after a scene to outweigh a listing when neither shows the show's name: a
 # name in script letters or drawn as a logo can't be read (The Cook of Castamar, ONE PIECE).
 MIN_HEARD_OVER_LISTED = 3
-# Sound this early in the file itself can be a logo or a rating card that every episode opens with, so it never
-# outweighs a listing (:func:`heard_after_a_scene`). Season audio takes a start from 20 s on as after a scene where no
-# listing is being outweighed (``audio.season_members.MIN_OPENING_SCENE_S``).
-HEARD_AFTER_A_SCENE_MS = 30_000
+# An opening that starts at least this far into a file follows a scene; sound before it can be a logo or a rating card
+# that every episode opens with. Of season audio's stretches under 20 s, those starting at 20 to 30 s agree with another
+# source's intro for 16 of 18 that have one, those at 10 to 20 s for 1 of 5.
+AFTER_A_SCENE_MS = 20_000
 
 
 class DecisionStatus(str, Enum):
@@ -283,7 +284,7 @@ def heard_after_a_scene(
     (``Candidate.shows_name``): at least ``MIN_HEARD_OVER_LISTED`` other episodes play them, after a scene, and none of
     the times listed holds a part of them (longer titles can). Their frames aren't read for the name where a server has
     the same titles (``on_a_server``), which says as much."""
-    if (audio.shows_name is not False and not on_a_server) or audio.start_ms < HEARD_AFTER_A_SCENE_MS:
+    if (audio.shows_name is not False and not on_a_server) or audio.start_ms < AFTER_A_SCENE_MS:
         return False
     end_ms = resolve_end_ms(audio, duration_ms)
     return support_of(audio) >= MIN_HEARD_OVER_LISTED and all(

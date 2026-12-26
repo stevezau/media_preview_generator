@@ -13,7 +13,14 @@ import numpy as np
 
 from ..decide import LATE_NAME_REASON
 from ..decide_agreement import INTRO_END_TOLERANCE_MS
-from ..decide_model import MAX_INTRO_MS, is_short_opening, resolve_end_ms, starts_late, timed_on_any_release
+from ..decide_model import (
+    AFTER_A_SCENE_MS,
+    MAX_INTRO_MS,
+    is_short_opening,
+    resolve_end_ms,
+    starts_late,
+    timed_on_any_release,
+)
 from ..decide_sources import LISTED_PAST_OPENING_MS, listed_opening_ends_ms
 from ..models import ONLINE_SOURCES, SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source
 from . import season_files, title_pictures, title_text
@@ -33,7 +40,6 @@ from .season_known import (
 from .season_matching import MIN_FILE_START_LENGTH_S, told_like_a_logo
 from .season_members import (
     MIN_KNOWN_TITLES_S,
-    MIN_OPENING_SCENE_S,
     OTHER_SEASONS,
     SeasonView,
     cached_points,
@@ -147,7 +153,7 @@ def _where_most_agree(
     ``MIN_HEARD_PAST_OPENING`` of them: a title card of 5 s (The League S06E12), or one in a listing that holds the
     scene before it too (Scorpion S04E09). None when they don't, or for a listing at the file's start, where logos
     play."""
-    if span[0] < MIN_OPENING_SCENE_S * 1000:
+    if span[0] < AFTER_A_SCENE_MS:
         return None
     of_the_season = [(episode, runs) for episode, runs in shared if episode[0] == season]
     most = len({episode for episode, _runs in of_the_season}) // 2 + 1
